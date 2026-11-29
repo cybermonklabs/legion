@@ -362,9 +362,11 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 // that carries it is then red in that census, and an edit of the table alone cannot carry it
 // here too. Issue i of the body carries value i of each list, and a list shorter than the longest
 // starts again at its first value, so the thirteen issues carry every value of every list. Each
-// issue's architect carries a failure, a pending cause and a held task, as a worker does. No
-// other body carries them on an architect, so without this body no record describes those keys
-// at their architect paths, and the value comparison reads no value there. Each issue also carries
+// issue's architect carries a failure, a pending cause, a held task, a wait and a hold, as a
+// worker does. No other body carries them on an architect, so without this body no record
+// describes those keys at their architect paths, and the value comparison reads no value there.
+// Each hold's `step` takes a design step, the architect's value i and the worker's value i+1, so
+// the thirteen issues carry every step at both key paths of `hold.step`. Each issue also carries
 // a merge wait with every key of one, whose `mergeState` and `toldState` take value i of the
 // merge states, so the thirteen issues carry all eight words at both key paths. A gated step on an
 // ancestor's basis carries the `basis` its status writes it with. Every issue of the line is held,
@@ -425,9 +427,10 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 		record.GiveUpUndecodable, record.GiveUpConsumerMovedPast}
 
 	// claimView is a claim that failed with cause, whose pending cause is the next word of the
-	// list and whose held task was queued for taskPhase: every key of a failure and of a held
-	// task, so the architect's paths carry as many keys as a worker's do.
-	claimView := func(session string, update UpdateState, cause int, taskPhase phase.Phase) ClaimView {
+	// list, whose held task was queued for taskPhase, and which carries a wait and a hold on step:
+	// every key of a failure, of a held task, of a wait and of a hold, so the architect's paths
+	// carry as many keys as a worker's do.
+	claimView := func(session string, update UpdateState, cause int, taskPhase phase.Phase, step record.DesignStep) ClaimView {
 		return ClaimView{
 			Session:     session,
 			State:       "failed",
@@ -443,6 +446,9 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 				Phase: taskPhase, QueuedAt: at,
 				SendFailures: 1, LastSendError: "post the prompt: dial tcp 10.42.0.17:13371: connect: connection refused",
 			},
+			Wait: &WaitView{ID: "5e2b7c41-9d36-4a8f-b0c2-7e14d9a3f685", WaitingOn: "the review of the pull request",
+				WakeAt: at.Add(time.Hour), DeclaredAt: at},
+			Hold: &HoldView{Step: step, ArtifactID: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", Version: 7},
 		}
 	}
 	notSlot := false
@@ -456,7 +462,8 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 		// The architect's task is queued for the phase after the one the issue was held from, and
 		// the worker's for that phase itself, so each view carries every phase over the thirteen.
 		// The worker's cause starts three words further along the list than the architect's.
-		architect := claimView("ses_architect_"+key, updateWords[i%len(updateWords)], i, phaseWords[(i+1)%len(phaseWords)])
+		architect := claimView("ses_architect_"+key, updateWords[i%len(updateWords)], i, phaseWords[(i+1)%len(phaseWords)],
+			stepWords[i%len(stepWords)])
 		step := GatedStepView{Step: stepWords[i%len(stepWords)], Status: statusWords[i%len(statusWords)]}
 		if step.Status == GatedStepOpenOnBasis || step.Status == GatedStepPendingOnBasis {
 			step.Basis = &GatedStepBasis{Issue: "VALUES-100", ArtifactID: "f3b8d1a6-5c27-4e90-8a14-6e9c2d7b0f58", Version: 2}
@@ -473,7 +480,8 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 			HoldReason:    string(holdWords[i%len(holdWords)]),
 			Architect:     &architect,
 			Workers: map[claim.Role]PhaseView{
-				claim.RoleImplementer: {Claim: claimView("ses_implementer_"+key, updateWords[(i+1)%len(updateWords)], i+3, heldFrom)},
+				claim.RoleImplementer: {Claim: claimView("ses_implementer_"+key, updateWords[(i+1)%len(updateWords)], i+3, heldFrom,
+					stepWords[(i+1)%len(stepWords)])},
 			},
 			PullRequest: &PullRequestView{
 				Repo: "acme/widgets", Number: 2000 + i, Head: "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29", State: "open",

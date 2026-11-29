@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // The words a woken role reads: WakeTask for each wake and each stop, and the retells a cancel and
@@ -22,6 +23,9 @@ func TestWakeTaskNamesItsWake(t *testing.T) {
 		{kind: pods.WakeRoleMessage, detail: "legion-LEGION-208-implementer", want: "role topic"},
 		{kind: pods.WakeAgentMessage, detail: "session-1", want: "sent to your session"},
 		{kind: pods.WakeBackstop, detail: "the backstop came due", want: "backstop"},
+		{kind: pods.WakeWaitTime, detail: waitTimeTask(record.ClaimWait{ID: "wait-1", WaitingOn: "the review of the head"}),
+			want: "The time of your wait wait-1 came."},
+		{kind: pods.WakeDesignGate, detail: gateMovedTask("LEGION-208"), want: "The design gate of LEGION-208 moved."},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			task := WakeTask(tc.kind, tc.detail, StoppedByRelease)
@@ -192,6 +196,8 @@ func TestACancelledWakeTaskKeepsThePausesWordsOfASettlementOrABackstop(t *testin
 	for _, tc := range []struct{ kind, detail string }{
 		{kind: pods.WakeChecks, detail: "head1 failed build"},
 		{kind: pods.WakeBackstop, detail: "the backstop armed for LEGION-208's implementer came due"},
+		{kind: pods.WakeWaitTime, detail: "Your wait for the review ended at 2026-11-14T10:00:00Z."},
+		{kind: pods.WakeDesignGate, detail: gateMovedTask("LEGION-208")},
 	} {
 		for _, suffix := range []string{"", appended} {
 			paused := WakeTask(tc.kind, tc.detail, StoppedByPause) + suffix
@@ -234,7 +240,7 @@ func TestARetellRendersTheWakeAgainFromItsKindAndDetail(t *testing.T) {
 	t.Parallel()
 	const appended = " The review round's two sentences follow the wake's task."
 	const tricky = "legion-LEGION-208-implementer) while your pod was gone. (and more"
-	for _, kind := range []string{pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeBackstop, pods.WakeDelivery} {
+	for _, kind := range []string{pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeBackstop, pods.WakeWaitTime, pods.WakeDesignGate, pods.WakeDelivery} {
 		for _, tc := range []struct {
 			name     string
 			from, to WakeStop

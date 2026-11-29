@@ -42,7 +42,7 @@ func TestAGateOpeningOnAnAncestorsApprovalNamesItAndNoPersonsApprovalOfTheRoot(t
 		{
 			name:   "a registration on an approved basis opens the gate",
 			steps:  config.DesignGateRootIssues.Steps(),
-			want:   "The design gate of LEGION-208 opened: every step the deployment gates now stands open. A merge the closed gate held is released." + basisOpening,
+			want:   "The design gate of LEGION-208 opened: every gated step that someone registered now stands open. A merge the closed gate held is released." + basisOpening,
 			took:   map[record.DesignStep]int{record.DesignStepSpec: 4},
 			opened: 4,
 		},
@@ -50,7 +50,7 @@ func TestAGateOpeningOnAnAncestorsApprovalNamesItAndNoPersonsApprovalOfTheRoot(t
 			name:  "a person's approval of another step opens the gate beside a step on a basis",
 			steps: twoSteps(),
 			want: "The design gate of LEGION-208 opened: a person approved version 2 of its criteria document (artifact-criteria), " +
-				"and every step the deployment gates now stands open. A merge the closed gate held is released." + basisOpening,
+				"and every gated step that someone registered now stands open. A merge the closed gate held is released." + basisOpening,
 			took:   map[record.DesignStep]int{record.DesignStepSpec: 4, record.DesignStepCriteria: 2},
 			opened: 2,
 		},

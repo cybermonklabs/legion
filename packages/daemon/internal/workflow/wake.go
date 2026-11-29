@@ -27,11 +27,13 @@ import (
 // owns a kept volume, kept that Sandbox Suspended with its volume. A wake resumes one of those
 // claims, which relaunches its session in a fresh pod that provisions the workspace from the
 // issue's pushed branch (WorkspaceAfterRelease), or mounts the kept volume as the roles left it.
-// Five things wake a pod, and this file holds four of them: the CI settlement, the role message
-// and the agent message the Envoy listener reports, and the stored backstop. The fifth — a
-// delivery the daemon already had for a role of the pod — needs nothing here, because a delivery
-// to a suspended claim already resumes it (supervise's deliverResuming) and the delivery is its
-// own account of why the pod came back.
+// Seven things wake a pod, and this file holds four of them: the CI settlement, the role message
+// and the agent message the Envoy listener reports, and the stored backstop. The fifth, the time
+// of a wait the released worker declared, and the sixth, a move of the design gate over a released
+// merger, wake through wakeReleased as they do (waitDue, wait.go; deliverGateMove, gate.go). The
+// seventh — a delivery the daemon already had for a role of the pod — needs nothing here, because
+// a delivery to a suspended claim already resumes it (supervise's deliverResuming) and the
+// delivery is its own account of why the pod came back.
 //
 // Every wake acts only on a claim that is still `released`, of an issue still in the workflow
 // whose tree is live, and a role comes back once while its pod is on its way: the role's one open
@@ -121,6 +123,16 @@ type Pods interface {
 	// cutover's repair reads it to pass over a merger something will still wake
 	// (cutoverMergerRepair).
 	OpenPodBackstop(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (bool, error)
+	// IssueReleasing is whether an idle release of issue's pod is in progress: the release's mark
+	// stands (issue_releases), so its rows may still stop the pod's roles and take the pod away.
+	// The design gate's move reads it (deliverGateMove): a role message to a merger whose pod is
+	// being released can find no session to reach.
+	IssueReleasing(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
+	// CancelPodBackstopsOfRole drops the open backstops of issue's role in the caller's
+	// transaction: the design gate's opening cancels the backstop of every merger of the tree in
+	// merging, since the opening's one delivery is that merger's task for the opening
+	// (deliverGateMove).
+	CancelPodBackstopsOfRole(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) error
 	// WaitsForItsSlot is whether issue owes a worker a start of its current phase and generation
 	// that waits for its admission slot while no slot of the issue stands
 	// (record.SuperviseRequest.NeedsSlot, which the outbox holds back until the slot comes): such
@@ -287,8 +299,16 @@ func WakeTask(kind, detail string, stop WakeStop) string {
 			"session, for 72 hours after it was stored. A message that neither stored, such as a direct send " +
 			"that Envoy refused, does not reach you, and its sender must send it again."
 	case pods.WakeBackstop:
+		// "As it stands" and not "where you left it": a merger's backstop wake can reach it behind
+		// the note of a closed design gate (MergerGateNote), and its phase as it stands then is to
+		// merge nothing, which a call to take up its work where it left it would contradict.
 		return preamble + "The wake is " + backstop + " running out: " + detail +
-			". Nothing else asked for you, so take up your phase where you left it."
+			". Nothing else asked for you, so go on with your phase as it stands."
+	case pods.WakeWaitTime, pods.WakeDesignGate:
+		// The detail is the wake's own task — the wait's (waitTimeTask) or the gate's
+		// (gateMovedTask) — which says what the wake is. The gate's state goes in front of the whole
+		// prompt at its send (the start's GateMessage mark, MergerGateMessage).
+		return preamble + detail
 	default:
 		return preamble + "The wake is " + kind + ": " + detail + "."
 	}
@@ -314,9 +334,10 @@ func wakeWords(stop WakeStop) (preamble, away, backstop string) {
 // of the start it dropped. A wake taken after the release recorded the role does not cancel the
 // release, but a cancel for another cause can still follow it, and then the pod never went away.
 //
-// Two wakes reach the role only through that task: a CI settlement, whose woken role is told no
-// message of its own (tellChecks), and the backstop. For those the answer depends on what stopped
-// the session the task was written for. A task that begins with WakeTask of the wake for a
+// Four wakes reach the role only through that task: a CI settlement, whose woken role is told no
+// message of its own (tellChecks), the backstop, a wait's time (pods.WakeWaitTime), and the
+// design gate's own move of a merger (pods.WakeDesignGate). For those the answer depends on what
+// stopped the session the task was written for. A task that begins with WakeTask of the wake for a
 // session an idle release stopped (StoppedByRelease) says that the pod was released, which the
 // cancel makes false. Its answer is WakeTask of the same wake for a release that did not finish
 // (stoppedByCancelledRelease), and then the rest of the task, so the review round's sentences the
@@ -324,8 +345,8 @@ func wakeWords(stop WakeStop) (preamble, away, backstop string) {
 // with WakeTask of the wake for a session a project's pause stopped (StoppedByPause) was taken
 // while the release stood (store.PodRecords.PauseOfWake). It says that the pod was kept. The
 // cancel kept the pod, so those words stay true, and the answer is that task as it is: the role
-// must still read the settlement or the backstop. A task that begins with neither is no task this
-// daemon wrote for that wake, and answers "".
+// must still read the settlement, the backstop, the wait's time or the gate's move. A task that
+// begins with neither is no task this daemon wrote for that wake, and answers "".
 //
 // Every other wake answers "": a message wake's message reaches the session anyway, so the
 // resume needs none of its text. The text of a message wake for a session a release stopped also
@@ -333,7 +354,9 @@ func wakeWords(stop WakeStop) (preamble, away, backstop string) {
 // resume that carries a message wake's task is that of a root architect a retro's finding woke,
 // whose builder takes the task from TakenOverWakeTask instead.
 func CancelledWakeTask(kind, detail, task string) string {
-	if kind != pods.WakeChecks && kind != pods.WakeBackstop {
+	switch kind {
+	case pods.WakeChecks, pods.WakeBackstop, pods.WakeWaitTime, pods.WakeDesignGate:
+	default:
 		return ""
 	}
 	if strings.HasPrefix(task, WakeTask(kind, detail, StoppedByPause)) {
@@ -809,9 +832,24 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 // again, each idle period and backstop, for the whole wait. The slot's start brings the worker
 // back, with its task. An issue the daemon records as waiting on another issue owes no such start
 // while that mark stands, so its backstop is read by the bound above first.
+//
+// A merger the design gate holds is not woken by its backstop while the gate is closed
+// (dispatch://INFRA-2040 R1, D13 of its plan): its turn would come during the hold with nothing
+// it may do. The hold is read in this fact's own transaction before the row is fired
+// (backstopHeld), ahead of the bound above, and while it holds the fact writes nothing and answers
+// Unspent: the row stays due and unfired and no resume is recorded, so
+// pod_resumes_one_open_per_role refuses no later wake of the merger (a CI settlement, a message),
+// and intake.ApplyFact forgets the event id, so the first tick that reads the gate open applies
+// the same pod-backstop:<id> again and takes it. That is the merger's one wake of an opening no
+// gate row writes, such as `gates.design` emptied across a restart. The wake tick passes over
+// such a backstop before it applies any fact (HeldMergers, internal/daemon's fireDueBackstops);
+// this read decides a fact that raced the gate's, closed after the tick read it open.
 func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodBackstopDue) (intake.Result, error) {
 	if e.cfg.Pods == nil {
 		return intake.Result{}, nil
+	}
+	if held, err := e.backstopHeld(ctx, tx, fact.Issue, fact.Role); err != nil || held {
+		return intake.Result{Unspent: held}, err
 	}
 	waits, err := e.backstopWaits(ctx, tx, fact)
 	if err != nil || waits {
@@ -841,6 +879,94 @@ func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodB
 	detail := fmt.Sprintf("the backstop armed for %s's %s came due", fact.Issue, fact.Role)
 	_, err = e.wakeReleased(ctx, tx, issue, released, pods.WakeBackstop, detail)
 	return intake.Result{}, err
+}
+
+// backstopHeld is whether the design gate holds role's work on key (HeldByDesignGate), read in tx
+// as the wake tick's filter reads it (heldMergers): the issue and its tree's gate rows under the
+// deployment's gated steps. Only a merger can be held, so no other role's backstop reads anything;
+// an issue the record does not hold is held by nothing, and its backstop finds no claim to wake.
+func (e *Engine) backstopHeld(ctx context.Context, tx pgx.Tx, key string, role claim.Role) (bool, error) {
+	if role != claim.RoleMerger {
+		return false, nil
+	}
+	held, err := heldMergers(ctx, tx, e.store, e.cfg.Project, e.cfg.Steps, []string{key})
+	_, holds := held[key]
+	return holds, err
+}
+
+// HeldMergers is, of issues, every one whose merger the design gate holds (HeldByDesignGate), with
+// the closed gate's row that holds it, by issue. It is the wake tick's own filter
+// (internal/daemon's fireDueBackstops), read once per tick over the issues of the mergers'
+// backstops that came due, so a held merger's backstop costs that read each minute and no fact's
+// transaction, as the silence sweep's filter spares a held merger (QuietByDesign). podBackstopDue
+// asks the same rule again inside each fact, so a gate that closed after this read is decided
+// there.
+//
+// It reads in batches, never per issue: the issues, then their trees' gate rows. An issue the
+// record does not hold is answered nothing, and its fact finds no claim to wake.
+func (e *Engine) HeldMergers(ctx context.Context, tx pgx.Tx, issues []string) (map[string]record.DesignGate, error) {
+	return heldMergers(ctx, tx, e.store, e.cfg.Project, e.cfg.Steps, issues)
+}
+
+// heldMergers is HeldMergers over store, for issues of project, under steps, the steps the
+// deployment gates. It is the batched read of the hold that the wake tick's filter, the backstop's
+// fact (backstopHeld) and the state's source (HoldsNow) ask. The silence sweep's filter reads the
+// same rule over the same rows through its own batch (QuietByDesign, readWaitTermsOf), which also
+// reads the waits. A deployment that gates no step holds no merger (HeldByDesignGate), so it reads
+// nothing.
+func heldMergers(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep, issues []string) (map[string]record.DesignGate, error) {
+	held := make(map[string]record.DesignGate)
+	if len(issues) == 0 || len(steps) == 0 {
+		return held, nil
+	}
+	read, err := store.IssuesOf(ctx, tx, project, issues)
+	if err != nil {
+		return nil, err
+	}
+	trees := make([]string, 0, len(read))
+	for _, issue := range read {
+		trees = append(trees, issue.Tree)
+	}
+	gates, err := store.Gates(ctx, tx, trees)
+	if err != nil {
+		return nil, err
+	}
+	for _, issue := range read {
+		if gate, holds := HeldByDesignGate(issue, claim.RoleMerger, record.TreeGate{Steps: steps, Rows: gates[issue.Tree]}); holds {
+			held[issue.Key] = gate
+		}
+	}
+	return held, nil
+}
+
+// HoldsNow is, of claims, every merger claim the design gate holds now (HeldByDesignGate), with
+// the closed gate's row that holds it, by the claim's token. It is what the state shows on each
+// claim (internal/projection's Project, which may not read this package and is handed it, as it
+// is handed StandingWaitsNow's waits), so a merger carries its hold on its view exactly while the
+// outbox's fence holds its phase start. Only a merger can be held, so the claims of every other
+// role read nothing, and a project with no merger claim costs no read at all.
+//
+// It reads in batches, never per claim: the mergers' issues, then their trees' gate rows
+// (heldMergers). project is the Dispatch project, and steps the steps the deployment gates. A
+// claim whose issue the record of project does not hold is held by nothing.
+func HoldsNow(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep, claims []supervise.Claim) (map[claim.Token]record.DesignGate, error) {
+	var issues []string
+	for _, current := range claims {
+		if current.Role == claim.RoleMerger {
+			issues = append(issues, current.Issue)
+		}
+	}
+	held, err := heldMergers(ctx, tx, store, project, steps, issues)
+	if err != nil || len(held) == 0 {
+		return nil, err
+	}
+	holds := make(map[claim.Token]record.DesignGate, len(held))
+	for _, current := range claims {
+		if gate, found := held[current.Issue]; found && current.Role == claim.RoleMerger {
+			holds[current.Token] = gate
+		}
+	}
+	return holds, nil
 }
 
 // backstopWaits is whether the backstop fact names a row of an issue the daemon records as
@@ -904,7 +1030,22 @@ func (e *Engine) backstopWaits(ctx context.Context, tx pgx.Tx, fact intake.PodBa
 // writes the one outbox row that resumes the role and gives it the task naming the wake. Both are
 // this transaction's, so a wake this daemon took is a wake whose start row is queued: a take that
 // committed without one is what wedges a role, which is why the outbox's own delivery wake, which
-// resumes a claim in process instead, heals a refused wake (wakeForDelivery).
+// resumes a claim in process instead, heals a refused wake (wakeForDelivery). It answers whether
+// it woke the role; wakeReleasedWith answers the id of that start row, and 0 where it woke nothing.
+//
+// A wake that takes the pod and whose cause is news — a CI settlement, a message to the role or one
+// to the session — ends the woken claim's wait in the same transaction, before its start row is
+// queued (endWokenWait): R3's third end, so the start row's task is the claim's new work and is
+// delivered. The backstop's wake ends none.
+//
+// The daemon's own task of a released claim — the time of its wait (pods.WakeWaitTime,
+// writeWaitTimeTask) and the design gate's own task of a merger (pods.WakeDesignGate,
+// deliverGateMove) — is woken through wakeReleasedWith, whose start row carries that task's marks
+// as its plain start would: the wait it names (record.SuperviseRequest.WaitID), which the outbox
+// finishes the row on with no delivery while a newer wait stands, and the mark that its task opens
+// with the gate's own message (record.SuperviseRequest.GateMessage), which the claim's send builds
+// as the gate stands then, so a wake written at the close and sent after the opening says that the
+// gate opened. Every other wake carries neither.
 //
 // The resume's time is the take's: the engine's clock now (e.now()). The stuck warning
 // (internal/daemon's warnStuckResumes) and the stranded report (Stranded, StrandedReleaseWake)
@@ -938,33 +1079,43 @@ func (e *Engine) backstopWaits(ctx context.Context, tx pgx.Tx, fact intake.PodBa
 // since such a resume was itself written after every release there is, or dated to the give-up of
 // the release it was taken under.
 func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issue, released supervise.Claim, kind, detail string) (bool, error) {
+	row, err := e.wakeReleasedWith(ctx, tx, issue, released, kind, detail, record.SuperviseRequest{})
+	return row != 0, err
+}
+
+// wakeReleasedWith is wakeReleased whose start row carries marks' WaitID and GateMessage, the marks
+// of the daemon's own task the wake gives (wakeOrStart), and which answers that row's id, 0 where
+// it woke nothing. marks names nothing else of the row.
+func (e *Engine) wakeReleasedWith(ctx context.Context, tx pgx.Tx, issue *record.Issue, released supervise.Claim, kind, detail string,
+	marks record.SuperviseRequest,
+) (int64, error) {
 	root, err := e.store.Issue(ctx, tx, issue.Tree)
 	if err != nil || root == nil {
-		return false, err
+		return 0, err
 	}
 	var retroRun uint64
 	var retroWake bool
 	if !pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow) {
 		if retroRun, retroWake, err = RetroWakeOf(ctx, e.store, tx, *issue, released.Token, e.now()); err != nil || retroRun == 0 && !retroWake {
-			return false, err
+			return 0, err
 		}
 	}
 	pause, stopping, err := e.cfg.Pods.PauseOfWake(ctx, tx, issue.Key, released.Token, 0)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	queued, err := e.cfg.Pods.StartQueued(ctx, tx, issue.Key, released.Role, issue.Generation)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	if queued {
 		e.logOnCommit(ctx, "wake: the role is coming back on a start already queued; this wake takes nothing",
 			"issue", issue.Key, "role", released.Role, "kind", kind, "detail", detail)
-		return false, nil
+		return 0, nil
 	}
 	newest, closed, err := e.cfg.Pods.ClosePodGoneResume(ctx, tx, issue.Key, released.Role)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	if closed {
 		e.warnOnCommit(ctx, "wake: a pod went away under an open resume of a released role; this wake closes that resume and takes its own",
@@ -972,7 +1123,10 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 	}
 	taken, err := e.cfg.Pods.TakePodWake(ctx, tx, issue.Key, released.Role, kind, e.now(), pause)
 	if err != nil || !taken {
-		return false, err
+		return 0, err
+	}
+	if err := e.endWokenWait(ctx, tx, *issue, *root, released.Token, released.Role, kind, detail); err != nil {
+		return 0, err
 	}
 	stop := StoppedByRelease
 	if stopping != 0 {
@@ -980,9 +1134,10 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 	}
 	e.logOnCommit(ctx, "wake: a released pod is coming back", "issue", issue.Key, "role", released.Role, "kind", kind, "detail", detail,
 		"pause", pause, "stopped_by_pause", stopping)
-	row := wakeRow(*issue, released.Role, kind, detail, pause, WakeTask(kind, detail, stop))
-	row.RetroRun, row.RetroWake = retroRun, retroWake
-	return true, e.enqueue(ctx, tx, issue.Key, row)
+	start := wakeRow(*issue, released.Role, kind, detail, pause, WakeTask(kind, detail, stop))
+	start.WaitID, start.GateMessage = marks.WaitID, marks.GateMessage
+	start.RetroRun, start.RetroWake = retroRun, retroWake
+	return e.enqueueID(ctx, tx, issue.Key, start)
 }
 
 // RetroWakeOf is the retro after a close that a wake of issue's claim token is for, at now: run is

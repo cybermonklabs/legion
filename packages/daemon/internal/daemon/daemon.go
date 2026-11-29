@@ -598,11 +598,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// The arms a launch runs in are read from the daemon's own store (launchVariants), not
 		// from here: the operator's spawn draws a tree's experiments with no workflow
 		// configured, and the launch that follows it must honour the draw it made.
-		// Only a daemon with the workflow configured has issue records to read a phase or a tree
-		// from; Stage 2's supervision runs on claims alone, where every delivery holds and every
-		// tree closes.
+		// Only a daemon with the workflow configured has issue records to read a phase, a wait, a
+		// gate or a tree from; Stage 2's supervision runs on claims alone, where every delivery
+		// holds, no wait holds one back, no task carries a design gate's note, and every tree
+		// closes.
 		plan.phaseHolds, plan.rootHears, plan.treeClosable = workflow.phaseHolds, workflow.rootHears, workflow.treeClosable
 		plan.lookHolds = workflow.lookHolds
+		plan.waitHolds, plan.endWait, plan.gateNote = workflow.waitHolds, workflow.endWait, workflow.gateNote
 		plan.retroWakeHolds, plan.retroAfterCloseHolds = workflow.retroWakeHolds, workflow.retroAfterCloseHolds
 		plan.phaseRole = workflow.phaseRole
 		plan.cacheRepositories = workflow.cacheRepositories
@@ -1337,12 +1339,16 @@ type plan struct {
 	// repository state's own (repositories.renames, which is cfg.RepositoryRenames). Never nil,
 	// as installed is not.
 	left *appauth.LeftOut
-	// phaseHolds, lookHolds, retroWakeHolds, retroAfterCloseHolds, rootHears, rootTask, designNews,
-	// taskText, workingCopy and treeClosable are the workflow's answers to the supervisor's
-	// predicates; nil without a workflow, where every delivery is sent as it was queued and every
-	// tree closes.
+	// phaseHolds, lookHolds, waitHolds, endWait, gateNote, retroWakeHolds, retroAfterCloseHolds,
+	// rootHears, rootTask, designNews, taskText, workingCopy and treeClosable are the workflow's
+	// answers to the supervisor's predicates; nil without a workflow, where every delivery is sent
+	// as it was queued, no wait holds one back or is ended at a send, no task carries a design
+	// gate's note, and every tree closes.
 	phaseHolds           func(ctx context.Context, issue string, p phase.Phase, generation uint64) (bool, error)
 	lookHolds            func(ctx context.Context, issue string, look supervise.CheckLook, lookID string) (bool, error)
+	waitHolds            func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, bool, error)
+	endWait              func(ctx context.Context, c supervise.Claim, d supervise.Delivery, wait string) error
+	gateNote             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (supervise.GateNote, error)
 	retroWakeHolds       func(ctx context.Context, issue string) (bool, error)
 	retroAfterCloseHolds func(ctx context.Context, issue string, run supervise.RetroRun) (bool, error)
 	rootHears            func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
@@ -2124,6 +2130,13 @@ type supervision struct {
 	// transaction each. The workflow sets it where it attaches, before supervision restores or
 	// launches any claim, as it sets the supervisor's durable-state callback there.
 	applySweepFacts func(ctx context.Context, facts []sweptFact) error
+	// quietByDesign answers, of the role runs it is given, the claims whose quiet the record
+	// explains by a reason of the daemon's own — a merger the closed design gate holds, or a wait
+	// that stands (workflowRuntime.quietByDesign, workflow's Engine.QuietByDesign) — read once per
+	// sweep over the claims the silence sweep would otherwise mint a fact for, so no such claim
+	// costs a fact's transaction each minute (tellSilentPhaseWorkers). nil in a deployment with no
+	// workflow, as applySweepFacts is; the workflow sets both where it attaches.
+	quietByDesign func(ctx context.Context, keys []record.RoleRunKey) (map[claim.Token]struct{}, error)
 	// backstopMu guards backstopOwed: the owner notices of turns the stall backstop ended that
 	// the store has refused, by claim, waiting for the next sweep to write them
 	// (stallBackstopped, tellStallsOwed). A mutex, because the machine's own goroutine records
@@ -2345,6 +2358,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Registrar:               p.secretsRegistrar,
 		PhaseHolds:              p.phaseHolds,
 		LookHolds:               p.lookHolds,
+		WaitHolds:               p.waitHolds,
+		EndWait:                 p.endWait,
+		GateNote:                p.gateNote,
 		RetroWakeHolds:          p.retroWakeHolds,
 		RetroAfterCloseHolds:    p.retroAfterCloseHolds,
 		PhaseRole:               p.phaseRole,
@@ -3297,7 +3313,9 @@ func (l *servingLatch) serving() bool { return l.served.Load() }
 // anything waits — the workflow's outbox and the controller keeper would otherwise wait on a
 // machine whose relaunch holds it, and the stop on them — and then drains the API until drainBy,
 // letting the decisions its routes asked for finish, and ends them when the drain does (endDrain).
-func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt time.Time, bootID int64, listener net.Listener, s *supervision, p plan, workflow *workflowRuntime) error {
+//
+// w is the workflow's runtime, nil for a daemon with no workflow.
+func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt time.Time, bootID int64, listener net.Listener, s *supervision, p plan, w *workflowRuntime) error {
 	// A daemon with no workflow reads the records through the project's scope as one with it does
 	// (projectRecords), with no lane to wake.
 	records := record.Store(projectRecords{Store: record.NewStore(), project: cfg.Project})
@@ -3324,24 +3342,24 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// no intake for: the API answers their routes 503 then. It is left a nil interface rather than
 	// a nil *intake.GiveUps, which the API would read as an intake.
 	var giveUps api.GiveUps
-	if workflow != nil {
-		catchUps = workflow.catchUps
-		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
-		claimReady, prepare, unread, await = workflow.claimReady, workflow.prepareObserved, workflow.repositoryUnread, workflow.awaitRecovery
-		handoffCompleted = workflow.handoffCompleted
-		roleHoldersChanged = workflow.roleHoldersChanged
-		githubAPI = workflow.githubAPI
-		consumerLag = workflow.consumers.Lag
-		pauses = workflow.pauses.service
-		architectStalls = workflow.admission.ArchitectStallArms
+	if w != nil {
+		catchUps = w.catchUps
+		records, handlers, client, tokens, grants = w.records, w.handlers, w.dispatch, w.apps, w.grants
+		claimReady, prepare, unread, await = w.claimReady, w.prepareObserved, w.repositoryUnread, w.awaitRecovery
+		handoffCompleted = w.handoffCompleted
+		roleHoldersChanged = w.roleHoldersChanged
+		githubAPI = w.githubAPI
+		consumerLag = w.consumers.Lag
+		pauses = w.pauses.service
+		architectStalls = w.admission.ArchitectStallArms
 		// A replay applies a stored message through the handlers a live delivery runs, on the
 		// consumers' pool and spec, so it is judged as the same message delivered now would be.
-		replays, err := intake.NewGiveUps(workflow.consumers.Records(), workflow.handlers...)
+		replays, err := intake.NewGiveUps(w.consumers.Records(), w.handlers...)
 		if err != nil {
 			return fmt.Errorf("build the replay of the intake's give-ups: %w", err)
 		}
 		giveUps = replays
-		stateRun = workflow.stateRun
+		stateRun = w.stateRun
 	}
 	// Under `controller: daemon` the keeper launches and keeps the project's controller, and takes
 	// its ready. The liveness sweep runs beside it under either mode, never behind it.
@@ -3385,6 +3403,8 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		RepositoryUnread:   unread,
 		AwaitRecovery:      await,
 		RoleFor:            phase.RoleFor,
+		WaitStands:         workflow.WaitStandsNow,
+		Holds:              workflow.HoldsNow,
 		Record:             records,
 		Dispatch:           client,
 		Tokens:             tokens,
@@ -3469,17 +3489,17 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		}
 		return err
 	})
-	if workflow != nil {
+	if w != nil {
 		// The workflow's loops, the boot fact, the orphan keeper and the controller watch each run
 		// for the life of the process beside the others, so each takes a hold mark of its own
 		// (store.ForConcurrentWorker): a mark they shared would have one loop's open transaction
 		// refuse the rest their first connection.
-		group.Go(func() error { return workflow.run(store.ForConcurrentWorker(serving)) })
+		group.Go(func() error { return w.run(store.ForConcurrentWorker(serving)) })
 		// The boot fact runs beside the already-started API server, so a slow census of claims
 		// never delays /healthz or repeats LEGION-653's boot-time deadlock. A failure while the
 		// daemon serves is retried (runBooted); only the daemon's stop ends it unapplied.
 		group.Go(func() error {
-			workflow.runBooted(store.ForConcurrentWorker(serving), bootID)
+			w.runBooted(store.ForConcurrentWorker(serving), bootID)
 			return nil
 		})
 	}
@@ -4085,6 +4105,24 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if err != nil {
 		return api.State{}, nil, err
 	}
+	// Each wait that stands, judged here for the same reason and in the same snapshot: whether a
+	// wait stands is the daemon's one rule over the record (workflow.WaitStands), and a claim
+	// carries its wait on its view only while it does, so a wait row with no end that no longer
+	// stands — a fresh session, a phase that moved — shows on no claim. It is read in batches for
+	// the whole project, never per claim.
+	waits, err := workflow.StandingWaitsNow(ctx, tx, records, s.project, s.gatedSteps)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	// Each merger the design gate holds, judged here for the same reason and in the same snapshot:
+	// the hold is the daemon's one rule over the issue and its tree's gate rows
+	// (workflow.HeldByDesignGate), the rule the outbox's fence reads, so a merger carries its hold
+	// on its view exactly while the fence holds its phase start. It is read in batches for the
+	// project's merger claims, never per claim.
+	holds, err := workflow.HoldsNow(ctx, tx, records, s.project, s.gatedSteps, claims)
+	if err != nil {
+		return api.State{}, nil, err
+	}
 	// A wake waits in one of two places, and the state names both as one list (api.WakesWaitingOf):
 	// a launch waits in its claim's machine, in memory alone, since no store holds one and a
 	// restart raises the wave again through its own paths; a paced catch-up waits on its
@@ -4102,7 +4140,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	}
 	state, err := projection.Project(ctx, projection.Inputs{
 		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap, Steps: s.gatedSteps,
-		Experiments: s.experiments, Claims: claims, Stranded: stranded, Reports: s.reports(),
+		Experiments: s.experiments, Claims: claims, Stranded: stranded, Waits: waits, Holds: holds, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held, paced), Now: now,
 	})
 	if err != nil {
@@ -4131,11 +4169,11 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	// one surface that says why a quiet pod still runs. pod_holds is
 	// keyed on the claim token's spelling of the project, as the idle pass writes it
 	// (releaseUnownedPods says why the two spellings differ).
-	holds, err := s.store.StandingPodHoldsTx(ctx, tx, s.projectToken)
+	podHolds, err := s.store.StandingPodHoldsTx(ctx, tx, s.projectToken)
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	for key, hold := range holds {
+	for key, hold := range podHolds {
 		if view, shown := state.Issues[key]; shown {
 			view.PodHold = api.PodHoldViewOf(hold)
 			state.Issues[key] = view

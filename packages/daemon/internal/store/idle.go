@@ -963,10 +963,11 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		&view.CheckLookOpen, &view.WorkspaceCheckQueued); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the queued rows of %s for its idle view: %w", issue, err)
 	}
-	if err := tx.QueryRow(ctx, `select exists (select 1 from issue_releases where project = $1 and issue = $2)`,
-		project, issue).Scan(&view.Releasing); err != nil {
-		return pods.IdleView{}, fmt.Errorf("read whether %s is being released: %w", issue, err)
+	releasing, err := issueReleasing(ctx, tx, project, issue)
+	if err != nil {
+		return pods.IdleView{}, err
 	}
+	view.Releasing = releasing
 	// The release the daemon last declined for the issue, which holds the pod while it stands
 	// (pods.IdleDecline). A view with no such row reads the zero decline. The pod the runtime holds
 	// now is no fact of this store's: the daemon's pass sets it (pods.IdleView.PodUID).

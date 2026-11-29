@@ -157,6 +157,8 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 		Handlers:          []intake.Handler{engine},
 		Dispatch:          h.handoffs,
 		RoleFor:           workflow.RoleFor,
+		WaitStands:        workflow.WaitStandsNow,
+		Holds:             workflow.HoldsNow,
 		Tokens:            handoffTokens{},
 		GitHubAPI:         github.url,
 	}).Handler
@@ -376,6 +378,43 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 				checkReadBoth(t, func(f *lookIDFixture, _ string) *httptest.ResponseRecorder {
 					return f.h.request(http.MethodPost, "/legion/v1/claims/owed", OwedRequest{
 						ClaimToken: f.token, SessionID: f.session, Secret: "wrong-secret",
+					}, nil)
+				})
+			},
+		},
+		"POST /legion/v1/claims/wait": {
+			search: func(t *testing.T) {
+				// The fixture's tester serves a look of the check of a done issue, which works no
+				// open phase, so its declaration is refused and records nothing.
+				f := newLookIDFixture(t, true)
+				rec := f.h.request(http.MethodPost, "/legion/v1/claims/wait", WaitRequest{
+					ClaimToken: f.token, SessionID: f.session, Secret: f.secret,
+					WaitingOn: "CI on the pull request", WakeAt: time.Now().Add(time.Hour).Format(time.RFC3339),
+				}, nil)
+				assertBodyHidesLookID(t, "after send refusal", rec)
+				refused(t, rec, http.StatusConflict, "WAIT_NOT_OPEN_PHASE")
+				checkReadBoth(t, func(f *lookIDFixture, _ string) *httptest.ResponseRecorder {
+					return f.h.request(http.MethodPost, "/legion/v1/claims/wait", WaitRequest{
+						ClaimToken: f.token, SessionID: f.session, Secret: "wrong-secret",
+						WaitingOn: "CI on the pull request", WakeAt: time.Now().Add(time.Hour).Format(time.RFC3339),
+					}, nil)
+				})
+			},
+		},
+		"POST /legion/v1/claims/wait-news": {
+			search: func(t *testing.T) {
+				// A report of news against a wait the claim never declared ends nothing.
+				f := newLookIDFixture(t, true)
+				rec := f.h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+					ClaimToken: f.token, SessionID: f.session, Secret: f.secret, WaitID: "no-such-wait",
+				}, nil)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("claims/wait-news = %d, want 200: %s", rec.Code, rec.Body)
+				}
+				assertBodyHidesLookID(t, "after send 200", rec)
+				checkReadBoth(t, func(f *lookIDFixture, _ string) *httptest.ResponseRecorder {
+					return f.h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+						ClaimToken: f.token, SessionID: f.session, Secret: "wrong-secret", WaitID: "no-such-wait",
 					}, nil)
 				})
 			},

@@ -88,6 +88,11 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "The controller registration's watched workflows", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(watchedWorkflowsContract)"),
 	}},
+	// The wait entry's row of shapeAnswer (contract_20261127164432_wait.go), which takes `wait` and
+	// `hold` off the owed answer; the Design's table predates the entry.
+	{row: "The owed answer's wait and hold", compares: []comparisonSite{
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(waitContract)"),
+	}},
 	{row: "A caller's recorded contract", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "recordedContractAtOrBelow", "n >= DaemonAPIVersion()"),
 		comparedIn("internal/api/shaping.go", "restoreContract", "n < ServingFloor"),

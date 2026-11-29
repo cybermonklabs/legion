@@ -106,6 +106,7 @@ async function daemon(
     "/legion/v1/handoff/complete": await daemonFixture("handoff-complete.json"),
     "/legion/v1/phase/backward": {},
     "/legion/v1/claims/release-records": RELEASE_RECORDS,
+    "/legion/v1/claims/wait": await daemonFixture("wait.json"),
   }
   const requests: Request[] = []
   const stub = (async (input, init) => {
@@ -189,6 +190,9 @@ test("answerLegionTool tells the host an update answered and nothing of a comple
     updateAnswered: () => {
       calls.push("update")
     },
+    waitDeclared: () => {
+      calls.push("wait")
+    },
   }
   await answerLegionTool(
     runtime,
@@ -245,7 +249,7 @@ test("a named look of a running issue reaches the daemon through executeLegionTo
   })
 })
 
-test("declares the six phase-worker operations under one op, and names the Envoy publish tool as Claude Code shows it", () => {
+test("declares the seven phase-worker operations under one op, and names the Envoy publish tool as Claude Code shows it", () => {
   const definition = legionToolDefinition()
   expect(definition.name).toBe("legion")
   expect(definition.inputSchema).toMatchObject({
@@ -257,6 +261,7 @@ test("declares the six phase-worker operations under one op, and names the Envoy
           "handoff_complete",
           "request_backward_move",
           "ready_for_update",
+          "declare_wait",
           "read_build",
         ],
       },
@@ -270,6 +275,7 @@ test("declares the six phase-worker operations under one op, and names the Envoy
       return_to: { type: "integer", minimum: 1 },
       reason: { type: "string" },
       round: { type: "string" },
+      waiting_on: { type: "string" },
     },
     required: ["op"],
   })
@@ -281,7 +287,10 @@ test("declares the six phase-worker operations under one op, and names the Envoy
     legionToolDescription({
       envoyPublish: "mcp__legion__envoy_publish",
       before: PHASE_OP_SENTENCES.readRecord + PHASE_OP_SENTENCES.readReleaseRecords,
-      after: PHASE_OP_SENTENCES.requestBackwardMove + PHASE_OP_SENTENCES.readBuild,
+      after:
+        PHASE_OP_SENTENCES.requestBackwardMove +
+        PHASE_OP_SENTENCES.declareWait +
+        PHASE_OP_SENTENCES.readBuild,
     }),
   )
 })
@@ -560,7 +569,7 @@ test("refuses before the claim registered, an operation a phase worker has not, 
   await expect(
     executeLegionTool(runtime, { op: "set_status", issue: "LEGION-208" }),
   ).rejects.toThrow(
-    "op is one of read_record, read_release_records, handoff_complete, request_backward_move, ready_for_update, read_build",
+    "op is one of read_record, read_release_records, handoff_complete, request_backward_move, ready_for_update, declare_wait, read_build",
   )
   await expect(
     executeLegionTool(runtime, { op: "read_record", issue: "LEGION-208", summary: "x" }),
@@ -569,6 +578,58 @@ test("refuses before the claim registered, an operation a phase worker has not, 
     "handoff_complete requires summary",
   )
   expect(requests).toEqual([])
+})
+
+// dispatch://INFRA-2040: the phase worker declares its wait with its own claim, as its
+// ready_for_update is authenticated, and the tool hands the wait's id to the pane's phase hook
+// (`onWaitDeclared`, which the channel server sets to the hook's `waitDeclared`), so news the
+// channel server writes after the call is reported against that wait. A declaration the tool
+// refuses posts nothing and tells the hook nothing.
+test("declare_wait posts the declaration with the claim's own credential and hands the wait's id to the phase hook", async () => {
+  const { client, requests } = await daemon()
+  const declared: string[] = []
+  const runtime = {
+    daemon: client,
+    claim: () => implementer,
+    handoffReport: async () => ({ commit: "c" }),
+    branchHead: noBranchHead,
+    onWaitDeclared: (waitId: string) => {
+      declared.push(waitId)
+    },
+  }
+
+  for (const [refused, reason] of [
+    [{ op: "declare_wait", wake_at: "2026-11-14T08:00:00Z" }, "declare_wait requires waiting_on"],
+    [
+      { op: "declare_wait", waiting_on: "the review", wake_at: "tomorrow" },
+      "declare_wait's wake_at is an RFC 3339 time, as 2026-11-02T09:00:00Z is",
+    ],
+  ] as const) {
+    await expect(executeLegionTool(runtime, refused)).rejects.toThrow(reason)
+  }
+  expect(requests).toEqual([])
+  expect(declared).toEqual([])
+
+  const answer = await executeLegionTool(runtime, {
+    op: "declare_wait",
+    waiting_on: "the review of LEGION-207's pull request",
+    wake_at: "2026-11-14T08:00:00Z",
+  })
+  expect(answer).toEqual(await daemonFixture("wait.json"))
+  expect(requests).toEqual([
+    {
+      method: "POST",
+      path: "/legion/v1/claims/wait",
+      body: {
+        claimToken: implementer.claimToken,
+        sessionId: implementer.sessionID,
+        secret: implementer.secret,
+        waitingOn: "the review of LEGION-207's pull request",
+        wakeAt: "2026-11-14T08:00:00Z",
+      },
+    },
+  ])
+  expect(declared).toEqual(["3f6c2a9e-8b14-4d7a-9e25-1c0b7f4d2a68"])
 })
 
 // R6: a role reads which plugin build its own process runs. The build is this module's own

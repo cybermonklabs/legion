@@ -1,11 +1,17 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { LegionOwedResponse } from "@legion/contracts/legion-api";
+import { z } from "zod";
+import { LOCAL_ENVOY_NOTICE } from "./envoy-notice";
 import {
   assistantRanTool,
   assistantText,
-  isInbound,
+  inboundOf,
   LAST_MESSAGE_LIMIT,
   owedReminder,
   phaseStallEntryFrom,
+  quietReminderText,
   recordedPhaseStall,
   reminderText,
   stepPhaseStall,
@@ -145,18 +151,35 @@ test("a record's last message reads back no longer than the notice quotes", () =
   });
 });
 
-// An inbound message moves the rhythm's count and nothing else: a user message (the daemon's
-// task, a person's direct message) and an Envoy delivery (the update round's message among them)
-// are each the same input, and none says anything of what the claim owes.
-test("every message from outside the session is one inbound input, and the reminder's own is none", () => {
-  expect(isInbound({ role: "user", content: "Run the update." })).toBe(true);
-  expect(isInbound({ role: "custom", customType: "envoy-message", details: {} })).toBe(true);
-  expect(isInbound({ role: "custom", customType: "legion-phase-reminder" })).toBe(false);
-  expect(isInbound({ role: "assistant", content: [] })).toBe(false);
-  for (const state of ["active", "waiting", "awaiting-update"] as const) {
-    expect(stepPhaseStall({ state, count: 3 }, { kind: "inbound" })).toEqual({
-      state: { state: "active", count: 0 },
-    });
+// A message from outside the session moves the rhythm's count and nothing else of the machine:
+// news (an Envoy delivery, a person's direct message) and a daemon prompt (its task, the update
+// round's) each start the count again, and neither says anything of what the claim owes. The two
+// differ in whether they end a wait the worker declared, which is the reminder's to report
+// (`src/phase-reminder.ts`), not the rhythm's. A message's kind says which it is: a user message
+// is a daemon prompt, and an Envoy card is news under the card's own key, where it carries one.
+test("news and a daemon prompt each start the count again, and the reminder's own message is neither", () => {
+  expect(inboundOf({ role: "user", content: "Run the update." })).toEqual({ kind: "prompt" });
+  expect(inboundOf({ role: "custom", customType: "envoy-message", details: {} })).toEqual({
+    kind: "news",
+  });
+  expect(
+    inboundOf({
+      role: "custom",
+      customType: "envoy-message",
+      details: { event_id: "evt-1", dedupe_key: "publish.6f2a9c1e4b7d40a8b3e5c9d1f0a2b4c6" },
+    })
+  ).toEqual({ kind: "news", deliveryKey: "publish.6f2a9c1e4b7d40a8b3e5c9d1f0a2b4c6" });
+  expect(
+    inboundOf({ role: "custom", customType: "envoy-message", details: LOCAL_ENVOY_NOTICE })
+  ).toBeUndefined();
+  expect(inboundOf({ role: "custom", customType: "legion-phase-reminder" })).toBeUndefined();
+  expect(inboundOf({ role: "assistant", content: [] })).toBeUndefined();
+  for (const kind of ["news", "prompt"] as const) {
+    for (const state of ["active", "waiting", "awaiting-update"] as const) {
+      expect(stepPhaseStall({ state, count: 3 }, { kind })).toEqual({
+        state: { state: "active", count: 0 },
+      });
+    }
   }
 });
 
@@ -176,12 +199,12 @@ test("a worker that answered the update message stands in awaiting-update, where
     state: { state: "awaiting-update", count: 0 },
   });
   // What ends this wait is the daemon: the round replaces the pod, and the task it held behind
-  // the round arrives in the process that comes back as its own prompt, an inbound message.
-  expect(stepPhaseStall(answered.state, { kind: "inbound" })).toEqual({
+  // the round arrives in the process that comes back as its own prompt.
+  expect(stepPhaseStall(answered.state, { kind: "prompt" })).toEqual({
     state: { state: "active", count: 0 },
   });
   // Nothing reminds into this wait, so `reminded` can only be a timer armed before the answer;
-  // it is counted and the rhythm is active again, as it is out of a WAITING reply's wait.
+  // it is counted and the rhythm is active again, as it is out of background work's wait.
   expect(stepPhaseStall(answered.state, { kind: "reminded" })).toEqual({
     state: { state: "active", count: 1 },
   });
@@ -204,8 +227,8 @@ test("awaiting-update is recorded as the waiting it is a kind of", () => {
 
 // A worker whose turn ends while its own background job runs is not stalled: that job's
 // result starts the next turn, and a reminder in between would be telling a working worker that
-// it has done nothing. It buys the same quiet wait a WAITING line does, which is what bounds it:
-// a job that never finishes is a wait the host's waiting delay ends.
+// it has done nothing. It buys the quiet wait, which is what bounds it: a job that never finishes
+// is a wait the host's waiting delay ends.
 test("a settle with the worker's own background work running earns no reminder", () => {
   expect(
     stepPhaseStall(
@@ -226,6 +249,62 @@ test("a settle with no background work left running earns a reminder, as it alwa
   }
 });
 
+// dispatch://INFRA-2040: a WAITING line buys nothing. A worker that waits on something outside
+// its own work declares the wait (`declare_wait`), and the daemon's answer says while it stands;
+// a reply that only says so earns what any other reply earns.
+test("a settle whose reply ends with a WAITING line earns the reminder a settle without it earns", () => {
+  for (const lastAssistantText of [
+    "WAITING: CI on the pull request",
+    "Pushed the change.\n**WAITING** on the reviewer.",
+    "> WAITING for the architect's answer",
+  ]) {
+    expect(
+      stepPhaseStall({ state: "active", count: 2 }, { kind: "settle", lastAssistantText })
+    ).toEqual(
+      stepPhaseStall(
+        { state: "active", count: 2 },
+        { kind: "settle", lastAssistantText: "Pushed the change." }
+      )
+    );
+  }
+});
+
+// The record carries the wait the plugin knows of and every report of news the daemon has not
+// answered, so a relaunched process reports news against that wait and sends those reports
+// again. A malformed report is dropped rather than refusing the record, and a record an earlier
+// build wrote, with neither key, still reads.
+test("a record carries the standing wait and the unsent reports of news, and reads them back", () => {
+  expect(
+    phaseStallEntryFrom({
+      state: "active",
+      count: 1,
+      reported: false,
+      waitId: "wait-1",
+      unsentNews: [
+        { waitId: "wait-1", deliveryKey: "publish.0123456789abcdef0123456789abcdef" },
+        { waitId: "wait-1" },
+        { waitId: "" },
+        { deliveryKey: "publish.0123456789abcdef0123456789abcdef" },
+        { waitId: "wait-1", deliveryKey: "" },
+        "wait-1",
+      ],
+    })
+  ).toEqual({
+    state: "active",
+    count: 1,
+    reported: false,
+    waitId: "wait-1",
+    unsentNews: [
+      { waitId: "wait-1", deliveryKey: "publish.0123456789abcdef0123456789abcdef" },
+      { waitId: "wait-1" },
+      { waitId: "wait-1" },
+    ],
+  });
+  expect(phaseStallEntryFrom({ state: "active", count: 1, waitId: 7, unsentNews: "none" })).toEqual(
+    { state: "active", count: 1, reported: false }
+  );
+});
+
 test("a settle in a quiet wait earns none, and the wait ends on a reminder", () => {
   expect(
     stepPhaseStall(
@@ -238,18 +317,49 @@ test("a settle in a quiet wait earns none, and the wait ends on a reminder", () 
   });
 });
 
+/** `packages/contracts/fixtures/daemon-api/merger-closed-note.json`: one tree, the closed gate
+ * that holds its merger as the owed answer gives it, and the note the daemon builds from them
+ * (`mergerClosedNote` in `packages/daemon/internal/workflow/gate.go`). */
+const MergerClosedNote = z.object({
+  tree: z.string().min(1),
+  hold: LegionOwedResponse.shape.hold.unwrap(),
+  note: z.string().min(1),
+});
+
+// D15 of dispatch://INFRA-2040's plan: the reminder a held merger gets for a tool call written as
+// text ends with the daemon's own closed note, word for word. The daemon's test
+// (TestMergerClosedGateNoteIsTheContractFixturesNote in `packages/daemon/internal/workflow`) holds
+// its sentence to the same fixture, so a change to the sentence on one side alone fails a test.
+test("the reminder during a hold ends with the daemon's own closed note, word for word", () => {
+  const fixture = MergerClosedNote.parse(
+    JSON.parse(
+      readFileSync(
+        path.resolve(
+          import.meta.dir,
+          "../../contracts/fixtures/daemon-api/merger-closed-note.json"
+        ),
+        "utf8"
+      )
+    )
+  );
+  const call = '<invoke name="legion"><parameter name="op">handoff_complete</parameter>';
+
+  expect(quietReminderText(call, fixture.tree, fixture)).toEndWith(` ${fixture.note}`);
+  expect(quietReminderText("Pushed.", fixture.tree, fixture)).toBeUndefined();
+});
+
 // dispatch://INFRA-2746 R4: the reminder goes only to a role the daemon answers owes work, the
 // work of a phase or of a production check, so every sentence of it holds for both. What each
 // refusal's answer means is owedReminder's doc comment; this test finds each sentence by the code
 // it names. The opening and the last sentence are the live proofs' needles:
 // scripts/e2e/lib/claude-transcript.sh reads the last, and the real Oh My Pi's case
-// (packages/pi-legion/extensions/legion-phase-stall-omp.test.ts) reads the opening. The WAITING
-// sentence is dispatch://INFRA-2040's to change.
+// (packages/pi-legion/extensions/legion-phase-stall-omp.test.ts) reads the opening. The sentences
+// about a wait are dispatch://INFRA-2040's: they tell the role to declare it with `declare_wait`.
 test("the reminder text says what to do when handoff_complete is refused HANDOFF_NOT_CURRENT_PHASE", () => {
   const waiting =
-    "If you are waiting on something (CI, a review, a person), reply with a line starting " +
-    "WAITING that names what you are waiting on: that buys a quiet wait, and then this " +
-    "reminder comes again.";
+    "If you are waiting on something outside your own work (CI, a review, a person), call the " +
+    "`legion` tool with op `declare_wait`, `waiting_on` naming what you wait on and `wake_at` the " +
+    "RFC 3339 time to wake you, then end your turn.";
   for (const work of ["the testing phase of LEGION-208", "the production check of LEGION-208"]) {
     const reminder = owedReminder(work);
     const sentences = reminder.split(/(?<=\.) /);

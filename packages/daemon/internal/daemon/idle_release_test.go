@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -215,16 +217,23 @@ func newIdleRig(t *testing.T) *idleRig {
 // daemon's plugin contract and the configured image.
 func newIdleRigIn(t *testing.T, at phase.Phase) *idleRig {
 	t.Helper()
+	return newIdleRigOf(t, idleIssueIn(at, "implement it"))
+}
+
+// idleIssueIn is the rig's root, LEGION-208, standing in at on run 1 with the status the workflow
+// records for at. In awaiting_children it records the wait on its children that stopped the
+// implementer's phase, whose task was task.
+func idleIssueIn(at phase.Phase, task string) record.Issue {
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: at, Generation: 1,
-		Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
+		Status: workflow.PhaseStatus(at), Rank: "U", LastDispatchSeq: 1}
 	if at == phase.AwaitingChildren {
 		waited := time.Now().UTC().Add(-time.Hour)
-		issue.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: "implement it",
+		issue.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: task,
 			Reason: endedTheImplementersPhase.Reason, Since: waited}
 		issue.ChildrenWaitedAt = &waited
 	}
-	return newIdleRigOf(t, issue)
+	return issue
 }
 
 // newIdleRigOf is the rig over issue, its implementer at the issue's generation and holding the
@@ -233,6 +242,18 @@ func newIdleRigIn(t *testing.T, at phase.Phase) *idleRig {
 // issue's tree as admission admits one (outboxTreeStore).
 func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idleRig {
 	t.Helper()
+	return newIdleRigAs(t, claim.RoleImplementer, "implement it", nil, issue, above...)
+}
+
+// newIdleRigAs is newIdleRigOf with its one live claim role's, in session ses-<role>, idle with
+// task pending in the issue's phase, or holding no task where the issue waits on its children.
+// seed, when set, writes more of the issue's record in a transaction of its own before the claim
+// is seeded.
+func newIdleRigAs(t *testing.T, role claim.Role, task string,
+	seed func(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) error,
+	issue record.Issue, above ...record.Issue,
+) *idleRig {
+	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -240,11 +261,16 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 		putOutboxIssue(t, pool, records, other)
 	}
 	putOutboxIssue(t, pool, records, issue)
+	if seed != nil {
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error { return seed(ctx, tx, records, issue) }); err != nil {
+			t.Fatalf("seed the record of %s: %v", issue.Key, err)
+		}
+	}
 	st := outboxTreeStore(t, pool, issue.Tree)
 	// The store of a daemon with a workflow, which an idle release needs: its claim writes queue
-	// the role-holder publication (store.PublishRoleHolders), so the seeded idle implementer
-	// leaves one queued row of that kind before any release is decided, and a test reads what a
-	// pass queued with queuedBy.
+	// the role-holder publication (store.PublishRoleHolders), so the seeded idle claim leaves one
+	// queued row of that kind before any release is decided, and a test reads what a pass queued
+	// with queuedBy.
 	st.PublishRoleHolders(nil)
 
 	// The workspace holds nothing that origin does not hold until a test scripts work into it
@@ -255,32 +281,32 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	// The teardown records the release through the supervisor's store, as the daemon's does.
 	sup.store = st
 
-	token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
-	locator, err := rt.Spawn(ctx, runtime.SpawnSpec{Claim: token, Role: claim.RoleImplementer})
+	token := mustClaimToken(t, issue.Key, role)
+	locator, err := rt.Spawn(ctx, runtime.SpawnSpec{Claim: token, Role: role})
 	if err != nil {
 		t.Fatalf("mint a locator: %v", err)
 	}
 	// The pod's Sandbox is named as the Kubernetes runtime names it, from a role claim of the
 	// issue (sandbox.SandboxName, which the runtime's own IssueSandbox answers): the roles of an
-	// issue share one Sandbox, so the implementer's token names the pod's.
+	// issue share one Sandbox, so the claim's token names the pod's.
 	rt.sandboxName = sandbox.SandboxName(token)
-	pending := supervise.Delivery{ID: "outbox:7", Task: "implement it", Phase: phase.Implementing,
+	pending := supervise.Delivery{ID: "outbox:7", Task: task, Phase: issue.Phase,
 		Generation: issue.Generation, QueuedAt: time.Now().UTC().Add(-time.Hour)}
 	stored := supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: issue.Generation, ServingGeneration: issue.Generation,
-		State: supervise.StateIdle, Locator: &locator, Session: "ses-implementer",
-		SessionFile: "/tmp/implementer.jsonl", PluginContract: api.DaemonAPIVersion(), Pending: &pending}
+		Role: role, TreeEpoch: 1, Generation: issue.Generation, ServingGeneration: issue.Generation,
+		State: supervise.StateIdle, Locator: &locator, Session: "ses-" + string(role),
+		SessionFile: "/tmp/" + string(role) + ".jsonl", PluginContract: api.DaemonAPIVersion(), Pending: &pending}
 	waits := issue.Phase == phase.AwaitingChildren
 	if waits {
 		stored.Pending = nil
 		if err := st.PutClaim(ctx, stored); err != nil {
-			t.Fatalf("seed the idle implementer: %v", err)
+			t.Fatalf("seed the idle %s: %v", role, err)
 		}
 	} else if err := st.PutClaimAndDelivery(ctx, stored, pending); err != nil {
-		t.Fatalf("seed the idle implementer: %v", err)
+		t.Fatalf("seed the idle %s: %v", role, err)
 	}
 	if _, err := sup.restore(ctx, []supervise.Claim{stored}); err != nil {
-		t.Fatalf("restore the idle implementer: %v", err)
+		t.Fatalf("restore the idle %s: %v", role, err)
 	}
 	machine, ok := sup.Machine(token)
 	if !ok {

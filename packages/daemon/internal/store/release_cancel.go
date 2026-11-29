@@ -23,13 +23,16 @@ import (
 // in idle.go and issue_release.go.
 
 // DroppedWake is what a cancel tells the builder of one role's resume (ReleaseWokenRow) of the
-// role's wake. Kind, Detail and Task are the wake kind, the detail and the task of the start the
-// cancel deleted (dropWakesUnderRelease; record.SuperviseRequest.WakeKind, WakeDetail and Task),
-// each "" where the cancel found no start of the wake. Kind is the kind that the start's task was
-// rendered with (workflow.WakeTask), and the builder needs that kind to render the task again.
-// The role's newest resume can be the resume of another wake of the role, of another kind. A
-// start that an earlier daemon queued carries no detail, so its task cannot be rendered again
-// (retellStarts says why), and the cancel tells its builder no kind, detail or task for that role.
+// role's wake. Kind, Detail, Task, WaitID and GateMessage are the wake kind, the detail, the task
+// and the daemon's own task marks of the start the cancel deleted (dropWakesUnderRelease;
+// record.SuperviseRequest's WakeKind, WakeDetail, Task, WaitID and GateMessage), each zero where
+// the cancel found no start of the wake. Kind is the kind that the start's task was rendered with
+// (workflow.WakeTask), and the builder needs that kind to render the task again; WaitID and
+// GateMessage travel on the resume's start when the builder keeps the task of a wait's time or the
+// design gate's own start. The role's newest resume can be the resume of another wake of the
+// role, of another kind. A start that an earlier daemon queued carries no detail, so its task
+// cannot be rendered again (retellStarts says why), and the cancel tells its builder no kind,
+// detail, task or mark for that role.
 //
 // RetroRun and RetroWake are the marks of a retro Legion runs after a close that the resume
 // carries (record.SuperviseRequest.RetroRun and RetroWake). The outbox fences a start that carries
@@ -46,6 +49,8 @@ import (
 // the cancel deleted carried it, beside that start's kind, detail and task; false otherwise.
 type DroppedWake struct {
 	Kind, Detail, Task string
+	WaitID             string
+	GateMessage        bool
 	RetroRun           uint64
 	RetroWake          bool
 }
@@ -795,8 +800,10 @@ func dropWakesUnderRelease(ctx context.Context, tx pgx.Tx, project, issue string
 				and outbox.payload->>'role' in (select role from woken)
 			returning outbox.id, outbox.payload->>'role' as role, outbox.payload->>'wakeKind' as kind,
 				coalesce(outbox.payload->>'task', '') as task, outbox.payload->>'wakeDetail' as detail,
+				coalesce(outbox.payload->>'waitId', '') as wait_id, coalesce(outbox.payload->>'gateMessage', '') = 'true' as gate_message,
 				coalesce((outbox.payload->>'retroWake')::boolean, false) as retro_wake)
-		select w.role, coalesce(s.kind, ''), coalesce(s.id, 0), coalesce(s.task, ''), s.detail, coalesce(s.retro_wake, false)
+		select w.role, coalesce(s.kind, ''), coalesce(s.id, 0), coalesce(s.task, ''), s.detail,
+			coalesce(s.wait_id, ''), coalesce(s.gate_message, false), coalesce(s.retro_wake, false)
 		from woken w left join started s on s.role = w.role
 		order by w.id desc, s.id desc`,
 		project, issue, wake, roles, last)
@@ -810,7 +817,7 @@ func dropWakesUnderRelease(ctx context.Context, tx pgx.Tx, project, issue string
 		var start int64
 		var detail *string
 		var got DroppedWake
-		if err := rows.Scan(&role, &got.Kind, &start, &got.Task, &detail, &got.RetroWake); err != nil {
+		if err := rows.Scan(&role, &got.Kind, &start, &got.Task, &detail, &got.WaitID, &got.GateMessage, &got.RetroWake); err != nil {
 			return nil, fmt.Errorf("delete the wakes taken while the release of %s stood: %w", issue, err)
 		}
 		if _, seen := dropped[claim.Role(role)]; seen {

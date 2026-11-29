@@ -801,6 +801,21 @@ func (p *PodRecords) OpenPodBackstop(ctx context.Context, tx pgx.Tx, issue strin
 	return open, nil
 }
 
+// IssueReleasing is whether an idle release of issue's pod is in progress (issueReleasing): its
+// mark stands, so its rows may still stop the pod's roles and take the pod away.
+func (p *PodRecords) IssueReleasing(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+	return issueReleasing(ctx, tx, p.project, issue)
+}
+
+// CancelPodBackstopsOfRole drops the open backstops of issue's role in the caller's transaction
+// (CancelPodBackstops, the package function, with the role): the design gate's opening cancels the
+// backstop of every merger of the tree in merging, in the opening's own transaction. It is
+// CancelPodBackstops' one-role form: that method drops every open backstop of the issue, for a
+// parent that moves into awaiting_children.
+func (p *PodRecords) CancelPodBackstopsOfRole(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) error {
+	return CancelPodBackstops(ctx, tx, p.project, issue, role)
+}
+
 // WaitsForItsSlot is whether issue owes a worker a start that waits for its admission slot while
 // no slot of the issue stands (slotWaitingStart): the issue gave its slot back to wait on another,
 // or had its work come back, and waits in the admission line. The outbox holds that start back

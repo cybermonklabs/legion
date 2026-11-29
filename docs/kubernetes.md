@@ -3658,6 +3658,26 @@ A `linger_close` row that carries `retrosEnded` comes due once the hour after th
 In a tree whose linger still runs, it suspends the root architect that a finding woke, and it deletes the root's pod.
 In a tree past its linger, it is the close that the tree owes: the claims and the workspace of each issue whose retro its linger's end left open, and of the root architect that a finding woke.
 
+**On a database that a release of the declared wait migrated, the wait's way back runs first.**
+That release, cybermonklabs/legion#4030, writes the kind check again in its migration `20261129050100_outbox_kinds_with_the_wait_due`, as the list of `20261126164240_run_retros` with `wait_due` added.
+The block below deletes the version row of `20261126164240_run_retros`, so the roll-forward runs that migration again, and its list, which has no `wait_due`, becomes the check.
+Its `ADD CONSTRAINT` fails on each `wait_due` row that the outbox holds (SQLSTATE 23514), and the roll-forward fails with it.
+So on such a database, run the way back of `20261129050100_outbox_kinds_with_the_wait_due` before the block below, with every daemon of the database stopped and in the same way.
+It is the last paragraph of that migration's header, which `migrations.WayBack` returns:
+
+```sql
+begin;
+update claim_waits set ended_at = now(), end_cause = 'way back', ended_by = 'store/migrations:20261129050100' where ended_at is null;
+delete from outbox where kind = 'wait_due';
+delete from schema_version where version = 20261129050100;
+commit;
+```
+
+It ends each wait that stands, deletes each `wait_due` row and deletes its own version row.
+So the roll-forward runs that migration again after `20261126164240_run_retros`, and its list, with `wait_due`, is the check again.
+What it costs is each wait that stood at the rollback: after the roll-forward, its worker declares a new wait if it still waits.
+The way backs of the other two migrations of that release also run at such a rollback, `20261129050200_pending_delivery_gate_message` before this one and `20261129050000_claim_waits` after it, as their lines in the list of the migrations recorded above `20261111225552_phase_entry` say.
+
 **Those queued rows must go before the earlier image is pinned.**
 The release before decodes an outbox payload strictly (`record.DecodeOutboxPayload`, `DisallowUnknownFields` in `record/outbox.go`) and knows neither the kind `retro_bound`, nor a `supervise` row's `retroRun` or `retroWake`, nor a `linger_close` row's `retrosEnded`.
 So it fails each such row at every attempt, and its issue's lifecycle lane behind it.
@@ -4590,6 +4610,9 @@ That statement was run on 2026-11-26 at 01:26Z against PostgreSQL 18.7, on a scr
 20261126164240_run_retros, of dispatch://INFRA-5602, adds the table `run_retros` and the columns `claims.serving_retro_run` and `pending_task_deliveries.retro_run`, writes the outbox's kind check again after 20261126163320_state_events does, with `retro_bound` added to that migration's list, the three state kinds and `merge_holds_changed` among it, reads `phases.entry_raised_at` in its fill and writes none of the six, so the block holds over it; a rollback to a release before it takes the steps of its own section first, [Rolling back the release that runs a closed issue's retro after its close](#rolling-back-the-release-that-runs-a-closed-issues-retro-after-its-close), which delete the queued rows the release before cannot decode, drop the table and the two columns and delete its version row, with every daemon of the database stopped: `outbox`, `claims` and `pending_task_deliveries` hold the rows of every project that shares the database.
 20261127171352_production_check_look_id, of dispatch://INFRA-3518, adds `production_checks.look_id`, `production_checks.look_id_look`, `production_checks.look_id_opened_at`, `production_checks.opened_generation` and `pending_task_deliveries.look_id`, null on every row it finds, and touches none of the six, so the block holds over it and leaves the five columns standing, which the earlier release names in no statement; a rollback to a release before it takes the steps of its own section first, with every daemon of the database stopped: [Rolling back the release whose look report gives its look id](#rolling-back-the-release-whose-look-report-gives-its-look-id) says what that section's block does and why, and the migration's own header carries that block.
 20261127193428_claim_left, of dispatch://INFRA-3144, adds `issues.claim_left`, null on every issue it finds, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header first, with every daemon of the database stopped, which deletes each queued `claim_release` row that carries `session`, a key the release before refuses as one it does not know, drops the column and deletes its version row ([Rolling back the release that releases a left session's claim](#rolling-back-the-release-that-releases-a-left-sessions-claim)).
+20261129050000_claim_waits, of cybermonklabs/legion#4030, adds the table `claim_waits`, which holds each wait a phase worker declares, and touches none of the six, so the block holds over it and leaves the table standing, which the earlier release names in no statement; a rollback to a release before it runs the way back in its own header first, after the way backs of 20261129050200_pending_delivery_gate_message and, where it is run, 20261129050100_outbox_kinds_with_the_wait_due, with every daemon of the database stopped, which rewrites the wake kind of each queued start of a wait's time (`wait_time`) to `backstop` and takes off its `wakeDetail`, and takes the `waitId` key off each supervise row, since the earlier release refuses that wake kind and that key on every attempt; it keeps its version row, since the table stays.
+20261129050100_outbox_kinds_with_the_wait_due, of cybermonklabs/legion#4030, writes the outbox's kind check again after 20261126164240_run_retros does, with `wait_due` added to that migration's list, and touches none of the six, so the block holds over it; the earlier release puts `wait_due` in no outbox lane, so it never runs a row of that kind, and the roll forward runs each such row that came due meanwhile; a rollback to a release before 20261126164240_run_retros also runs the way back in its own header, with every daemon of the database stopped and before the steps of [Rolling back the release that runs a closed issue's retro after its close](#rolling-back-the-release-that-runs-a-closed-issues-retro-after-its-close), which ends each wait that stands, deletes each `wait_due` row and deletes its version row, so the roll forward writes its list, with `wait_due`, after the list of 20261126164240_run_retros again.
+20261129050200_pending_delivery_gate_message, of cybermonklabs/legion#4030, adds `pending_task_deliveries.gate_message` and touches none of the six; a rollback past it also runs the way back in its own header, which rewrites the wake kind of each queued start of the design gate's own wake (`design_gate`) to `backstop` and takes off its `wakeDetail`, strips the `gateMessage` key from each outbox row, drops the column and deletes its version row, since the earlier release cannot decode a start row that carries that wake kind or that key.
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
 The SQL was run on 2026-11-13 at 04:00Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 133 migrations and leaving 133 versions recorded, the highest 20261112180548, and that held four outbox rows:
@@ -9888,7 +9911,9 @@ The agent of a retro after a close is reminded too, since the answer says it owe
 A worker that owes its phase and goes quiet is sent its task again by the daemon's silence sweep, not by a reminder.
 The sweep calls such a worker silent once its last step is older than `worker_silence_minutes` (30 minutes by default); for an issue the daemon records as waiting on another issue (its admission slot given back for the wait), it uses `WaitSilenceBound`, 24 hours, in place of that bound (`internal/workflow/effects.go`), and it writes no start row for that worker while the record stands, only one `worker-silent` notice to the issue's architect past the 24 hours.
 The normal bound applies again at the first pass after the issue takes a slot, so a worker quiet past `worker_silence_minutes` then gets its task at once.
-A phase worker whose phase is open is reminded five minutes after a turn that did not complete it, and fifteen minutes after one whose reply opened with a `WAITING` line or that ended with background work of its own still running (`reminderMs` and `waitingMs`, `packages/pi-shared/src/stall-limits.ts`), so of the workers in an open phase only one that said what it waits on is released.
+The sweep sends no task and no `worker-silent` notice about a worker whose declared wait stands or a merger that the closed design gate holds.
+A phase worker whose phase is open is reminded five minutes after a turn that did not complete it, and fifteen minutes after one that ended with background work of its own still running (`reminderMs` and `waitingMs`, `packages/pi-shared/src/stall-limits.ts`).
+While a wait that the worker declared with the `legion` tool's `declare_wait` stands, or while the closed design gate holds a merger, no reminder is due, so of the workers in an open phase only a worker whose declared wait stands, or a merger that the closed design gate holds, is released.
 Each live claim of the pod must also have reported to the daemon, after its last turn, that it runs no background work.
 Neither the pod's image nor its claims' plugin contracts hold it: a pod on another image than the configuration names, a pod with a live claim on another plugin contract than the daemon's, Oh My Pi or Claude Code, and a pod with any other drift that drains are released as any other idle pod, and the issue's next pod is built from the configuration then, on the configured image ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
 The daemon must still read the pod's image, and holds the pod under `image` where it cannot: no Sandbox, no pod, a pod that is not the Sandbox's own, an ended pod, an issue key no Sandbox name can be built from, or a failed read of the runtime's store.
@@ -10049,6 +10074,8 @@ The wakes are these:
   A message that Envoy or Dispatch stored reaches the woken session from its own consumer, for 72 hours after it was stored.
   A message that neither stored, such as a direct send that Envoy refused, does not reach it, and its sender must send it again;
 
+- the time of a wait that a phase worker of the pod declared with the `legion` tool's `declare_wait` (its `wake_at`), if nothing ended the wait before it: the daemon then sends the worker a task that gives the wait's text and says that its time came;
+
 - the backstop, `runtime.kubernetes.idle_release.backstop_minutes` after the release (60 minutes by default), for each phase worker of the pod whose phase is open.
   It stands in for a wait that raises no event of its own: a Dispatch topic the role subscribed to, CI of a repository that is not the issue's, a deploy run, a Kubernetes Job.
   An architect gets no backstop, since every wake of an architect is a daemon task or notice, a message, or a CI settlement of an issue it owns in `accepting`.
@@ -10069,6 +10096,12 @@ The wakes are these:
   The daemon sends such news to a worker level with its row's entry whatever it completed, such as a reviewer whose approval stands (`newsClaimTakes`, `internal/daemon/design_news_holders.go`).
   Once a send of it fails before any turn, no news reconcile, repair or silence sweep sends it again, so for such a worker the backstop is the one wake that delivers it.
   A worker also gets no backstop when a wake of it came while the release ran, since that wake already brings the worker back in the new pod.
+
+The backstop wakes no phase worker whose declared wait stands: the wait's time wakes it instead.
+So a message to that worker whose wake is lost waits until the wait's time, not until the backstop.
+While the closed design gate holds a merger, its backstop does not wake it and stays due.
+The gate's opening cancels that backstop, because the opening's own delivery reaches the merger.
+When the hold ends with no gate row written, as when `gates.design` is emptied across a restart, the first pass of the wake tick that finds no hold takes the backstop, which is then the merger's one wake.
 
 The run and the entry a worker serves are the ones the daemon's answer of what a claim owes reads (`Claim.ServingAt`, `internal/supervise/machine.go`), and the release, a pause's stop, a paused cancel of a release, a workspace check's paused decline of a release and the reminder hold read them the same way.
 A fresh claim whose first task is not yet delivered serves that task's run and entry, so it owes its phase: it gets the backstop, and a past-due reminder wake it reported holds its pod.

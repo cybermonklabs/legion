@@ -1092,10 +1092,11 @@ func TestARegisteredVerificationDocumentHoldsTheTreeUntilItsOwnApproval(t *testi
 // A new version of a registered Verification document closes the standing gate under the workers
 // already running, as a new spec version does: the merger and the root architect are told it
 // closed, and the predicate the merger's start hold reads (standingGateOpen, which the outbox's
-// designGateClosed asks through classify.StandingGate) holds the merge until a person approves
-// that version. The approval opens the gate, and they are told that too: each took the version
-// before, so each is owed the new one's news, and the task that carries it leads with the opening,
-// its told row recording the opening as owed in place of the opened message (openingDelivery).
+// mergerHeld asks through HeldByDesignGate and classify.StandingGate) holds the merge until a
+// person approves that version. The approval opens the gate, and they are told that too: each took
+// the version before, so each is owed the new one's news, and the task that carries it leads with
+// the opening, its told row recording the opening as owed in place of the opened message
+// (openingDelivery).
 func TestANewVerificationVersionClosesTheGateAndHoldsTheMerger(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1116,8 +1117,9 @@ func TestANewVerificationVersionClosesTheGateAndHoldsTheMerger(t *testing.T) {
 	applyMirrored(t, pool, engine, "criteria-2", intake.DispatchArtifact{
 		Key: gatedRoot, ArtifactID: criteriaDoc, Kind: intake.DispatchArtifactVersion, Version: 2})
 	closed := gateMovedBody(record.DesignStepCriteria, criteriaDoc, 2, false)
+	mergerClosed := mergerClosedNote(gatedRoot, record.DesignStepCriteria, criteriaDoc, 2)
 	assertRoleMessages(t, pool, gatedRoot, []record.RoleMessage{
-		{Role: treeRoleToken(t, gatedRoot, claim.RoleMerger), Body: closed},
+		{Role: treeRoleToken(t, gatedRoot, claim.RoleMerger), Body: mergerClosed},
 		{Role: treeRoleToken(t, gatedRoot, claim.RoleArchitect), Body: closed},
 	})
 	if engine.standingGateOpen(gatesOf(t, pool, gatedRoot)) {
@@ -1126,7 +1128,7 @@ func TestANewVerificationVersionClosesTheGateAndHoldsTheMerger(t *testing.T) {
 
 	applyMirrored(t, pool, engine, "criteria-approved-2", stepApproval(gatedRoot, criteriaDoc, 2, record.EventMark{Seq: 11}))
 	assertRoleMessages(t, pool, gatedRoot, []record.RoleMessage{
-		{Role: treeRoleToken(t, gatedRoot, claim.RoleMerger), Body: closed},
+		{Role: treeRoleToken(t, gatedRoot, claim.RoleMerger), Body: mergerClosed},
 		{Role: treeRoleToken(t, gatedRoot, claim.RoleArchitect), Body: closed},
 	})
 	assertOpeningsOwed(t, pool, gatedRoot, gatedRoot+"/architect", gatedRoot+"/holder")

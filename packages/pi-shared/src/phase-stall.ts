@@ -1,3 +1,4 @@
+import type { LegionOwed } from "@legion/contracts/legion-api";
 import { lastCustomEntry } from "./custom-entry";
 import { LOCAL_ENVOY_NOTICE } from "./envoy-notice";
 
@@ -21,24 +22,29 @@ import { LOCAL_ENVOY_NOTICE } from "./envoy-notice";
  * The machine keeps the reminder's rhythm and nothing of the issue's phase: whether
  * a settle is reminded at all is the daemon's answer alone, asked at that settle. A process that
  * restarts, or a pod that is replaced, therefore changes nothing about whether a role is
- * reminded: it holds no state a restart could reset, and an inbound message moves the rhythm and
- * nothing else, so the daemon's own update message reaching a role whose phase has finished
- * reminds it of nothing (dispatch://INFRA-2746).
+ * reminded: it holds no state a restart could reset, and a message from outside the session
+ * (news or a daemon prompt) moves the rhythm and nothing else, so the daemon's own update
+ * message reaching a role whose phase has finished reminds it of nothing (dispatch://INFRA-2746).
+ *
+ * The same answer says whether a wait the worker declared with the `legion` tool's
+ * `declare_wait` stands, and whether the closed design gate holds a merger
+ * (dispatch://INFRA-2040). While either stands, the reminder sends nothing but the one for a tool
+ * call written as text (`quietReminderText`). Only the worker's own background work keeps the
+ * quiet wait (`waitingMs`).
  */
 
 /** Where the reminder's rhythm stands:
  * - `active`: a turn that settles now earns a reminder, if the daemon answers that the claim
  *   owes work;
- * - `waiting`: the worker's last reply said with a WAITING line what it waits on, or its turn
- *   ended with background work of its own still running; both buy the longer quiet wait
- *   `LEGION_STALL_WAITING_MS` before the next reminder;
+ * - `waiting`: the worker's turn ended with background work of its own still running, which buys
+ *   the longer quiet wait `LEGION_STALL_WAITING_MS` before the next reminder;
  * - `awaiting-update`: the worker has answered the daemon's update message (`ready_for_update`),
  *   so it is to start nothing until the daemon comes back to it. This wait earns no reminder and
  *   no wait of any length, because the daemon is what wakes the worker: a round, once opened,
  *   ends only by replacing its pod or because that pod is gone, so the process is replaced and the
  *   session comes back on the new pod with the task the round held behind it (`endPodUpdate` in
- *   `packages/daemon/internal/supervise/table.go`). That task arrives as the daemon's own prompt,
- *   which is an inbound message and makes the rhythm `active` again. A reminder steered into
+ *   `packages/daemon/internal/supervise/table.go`). That task arrives as the daemon's own prompt
+ *   (`prompt`), which makes the rhythm `active` again. A reminder steered into
  *   this wait would instead start a turn of work the replacement throws away, and before the
  *   round's bound a turn in progress holds that replacement back (INFRA-484).
  * The reminding never stops where a reminder is the worker's only wake: one that changes nothing
@@ -54,10 +60,16 @@ export interface PhaseStallState {
 }
 
 export type PhaseStallInput =
-  /** A message arrived from outside the session (`isInbound`): the daemon's task, an Envoy
-   * delivery, a person's direct message. It says nothing of what the claim owes, which is the
-   * daemon's answer at the next settle; it is something happening, so the count starts again. */
-  | { readonly kind: "inbound" }
+  /** News reached the session from outside it: an Envoy delivery, a message to the role, a
+   * person's direct message. It says nothing of what the claim owes, which is the daemon's answer
+   * at the next settle; it is something happening, so the count starts again. It is also the one
+   * input that ends a wait the worker declared: the reminder reports it to the daemon
+   * (`PhaseReminder.news` in `src/phase-reminder.ts`). */
+  | { readonly kind: "news" }
+  /** A prompt of the daemon's reached the session: a task, the resume task, the update task, the
+   * wait's own task. It starts the count again as news does, and ends no wait the worker
+   * declared. */
+  | { readonly kind: "prompt" }
   /** The `legion` tool's `ready_for_update` returned without throwing: the worker has pushed
    * what it wants kept and answered the daemon's update message on its pod (INFRA-484). */
   | { readonly kind: "update-answered" }
@@ -99,19 +111,29 @@ export interface PhaseStallStep {
  * the daemon relaunches with `--resume` restores it from its branch. */
 export const PHASE_STALL_ENTRY = "legion-phase-stall";
 
-/** A line of the final message that starts with WAITING (after any markdown emphasis or quoting). */
-const WAITING_REPLY = /^\W*WAITING\b/m;
-
 /** The opening of a tool call written as text in the Anthropic invoke markup, with or without a
  * namespace prefix: the shape the Stage 3 model emitted in place of a `tool_use` block. */
 const TOOL_CALL_SHAPED = /<(?:[\w-]+:)?(?:function_calls\b|invoke\s+name\s*=|parameter\s+name\s*=)/;
 
+/** What the reminder tells a worker that waits on something outside its own work: declare the
+ * wait with the `legion` tool's `declare_wait`, and what ends it. A message to the worker ends the
+ * wait and wakes the worker. The update round's message ends no wait (D9 of dispatch://INFRA-2040's
+ * plan), as `declare_wait`'s own sentence says (`PHASE_OP_SENTENCES` in `./legion-phase-ops`). A
+ * message whose wake is lost waits until the wait's time. */
+const DECLARE_WAIT =
+  "If you are waiting on something outside your own work (CI, a review, a person), call the " +
+  "`legion` tool with op `declare_wait`, `waiting_on` naming what you wait on and `wake_at` the " +
+  "RFC 3339 time to wake you, then end your turn. A message to you ends the wait and wakes you. " +
+  "The update round's message does not end the wait. A message whose wake is lost waits until " +
+  "the wait's time.";
+
 /** What a worker whose turn ended with `work` owed is told, `work` being the daemon's own name for
  * it (`LegionOwed.work`: "the testing phase of LEGION-208", "the production check of
  * LEGION-208", "the retro after the close of LEGION-208"). It is sent only to a role whose answer
- * says that it owes `work` (`src/phase-reminder.ts`): an answer that the claim owes nothing, and a
- * read that fails (`UNREAD_CHECK`), send no reminder. So every sentence of it is true of a role
- * that owes work.
+ * says that it owes `work` and names no wait and no hold (`src/phase-reminder.ts`): an answer that
+ * the claim owes nothing, and a read that fails (`UNREAD_CHECK`), send no reminder, and one that
+ * names a wait or a hold sends at most `quietReminderText`. So every sentence of it is true of a
+ * role that owes work.
  *
  * Each kind of work is finished by the `legion` tool's `handoff_complete`, and the four sentences
  * on a refusal cover a phase and a check. A phase's completion is refused
@@ -176,36 +198,33 @@ const TOOL_CALL_SHAPED = /<(?:[\w-]+:)?(?:function_calls\b|invoke\s+name\s*=|par
  *
  * The opening names the work, and the last sentence is the needle the live proofs match
  * (`scripts/e2e/stage3-4b13b-acceptance.sh`, `scripts/e2e/stage4b-sandbox-tree.sh`,
- * `scripts/e2e/lib/claude-transcript.sh`): keep both word for word. The sentence about a wait is
- * dispatch://INFRA-2040's to change. This is the one copy, read by both hosts: the Claude Code
- * bridge kept its own (`packages/daemon/internal/claudebridge/stall.go`, deleted with INFRA-220)
- * until the bridge became pure transport. */
+ * `scripts/e2e/lib/claude-transcript.sh`): keep both word for word. The sentences about a wait
+ * are dispatch://INFRA-2040's (`DECLARE_WAIT`). This is the one copy, read by both hosts: the
+ * Claude Code bridge kept its own (`packages/daemon/internal/claudebridge/stall.go`, deleted with
+ * INFRA-220) until the bridge became pure transport. */
 export function owedReminder(work: string): string {
   return (
     `Your turn ended with ${work} still owed: the Legion daemon's record holds it open for your ` +
     "role. If that work is done, call the `legion` tool now with op `handoff_complete` and the " +
-    "fields your role's instructions give. If you are waiting on something (CI, a review, a " +
-    "person), reply with a line starting WAITING that names what you are waiting on: that buys a " +
-    "quiet wait, and then this reminder comes again. If the daemon refuses your " +
-    "`handoff_complete` `HANDOFF_NOT_CURRENT_PHASE`, do nothing more for that work: the daemon " +
-    "sends you any next task itself. If it refuses your check report `CHECK_NOT_OPEN`, read its " +
-    "answer: when the answer says that the issue has no open production check, do nothing more " +
-    "for that report, and when the answer names an open check that opened at another time than " +
-    "the `check_opened_at` you gave, report again with `check_opened_at` and `look_id` from your " +
-    "newest task of that check's current look, which the answer names, or, if you hold no task " +
-    "of that look, do nothing more for that report, since the daemon sends you any next task of " +
-    "the check itself. If it refuses your " +
-    "check report `CHECK_LOOK_NOT_OPEN`, the `look_id` you gave is not the id of the current " +
-    "look: if your newest task of that check's current look, which the answer names, gives a " +
-    "`look_id` other than the one you gave, report again with `check_opened_at` and `look_id` " +
-    "from that task, and otherwise do nothing more for that report, since the daemon sends you " +
-    "any next task of the check itself. If it answers `HANDOFF_ALREADY_RECORDED` while this " +
-    "reminder still comes, it " +
-    "keeps the refusal of an earlier completion under that key and took none: read your record " +
-    "with the `legion` tool's `read_record` and the refusal your first completion got, write a " +
-    "new version of your handoff and complete naming it, or, if your phase writes no handoff, " +
-    "tell your architect. This reminder repeats at the end of every turn for as long as the " +
-    "daemon's record holds that work open."
+    `fields your role's instructions give. ${DECLARE_WAIT} No reminder comes while the wait ` +
+    "stands. If the daemon refuses your `handoff_complete` `HANDOFF_NOT_CURRENT_PHASE`, do " +
+    "nothing more for that work: the daemon sends you any next task itself. If it refuses your " +
+    "check report `CHECK_NOT_OPEN`, read its answer: when the answer says that the issue has no " +
+    "open production check, do nothing more for that report, and when the answer names an open " +
+    "check that opened at another time than the `check_opened_at` you gave, report again with " +
+    "`check_opened_at` and `look_id` from your newest task of that check's current look, which " +
+    "the answer names, or, if you hold no task of that look, do nothing more for that report, " +
+    "since the daemon sends you any next task of the check itself. If it refuses your check " +
+    "report `CHECK_LOOK_NOT_OPEN`, the `look_id` you gave is not the id of the current look: if " +
+    "your newest task of that check's current look, which the answer names, gives a `look_id` " +
+    "other than the one you gave, report again with `check_opened_at` and `look_id` from that " +
+    "task, and otherwise do nothing more for that report, since the daemon sends you any next " +
+    "task of the check itself. If it answers `HANDOFF_ALREADY_RECORDED` while this reminder " +
+    "still comes, it keeps the refusal of an earlier completion under that key and took none: " +
+    "read your record with the `legion` tool's `read_record` and the refusal your first " +
+    "completion got, write a new version of your handoff and complete naming it, or, if your " +
+    "phase writes no handoff, tell your architect. This reminder repeats at the end of every " +
+    "turn for as long as the daemon's record holds that work open and no wait stands."
   );
 }
 
@@ -222,6 +241,42 @@ export function reminderText(lastAssistantText: string, work: string): string {
   return TOOL_CALL_SHAPED.test(lastAssistantText) ? TEXT_TOOL_CALL + reminder : reminder;
 }
 
+/** The closed design gate that holds a merger, as the owed answer gives it (`LegionOwed.hold`):
+ * the gated step whose row holds it, the document registered for that step, and the version of it
+ * that is with its reviewer. */
+export type GateHold = NonNullable<LegionOwed["hold"]>;
+
+/** The one reminder a settling message earns while a wait the worker declared stands, or the
+ * closed design gate holds the claim (the owed `answer`'s `hold`): the reminder for a tool call
+ * written as text, which says that the call did not run and asks for a real one, and asks for no
+ * `handoff_complete`. Undefined when the message holds no tool call written as text: then nothing
+ * is due while the wait or the hold stands. It takes the hold off the answer, so the read-set
+ * census (`daemon-client.test.ts`) sees each field of the hold it reads.
+ *
+ * During a hold it also carries the closed note's sentence (dispatch://INFRA-2040, D15), word for
+ * word the closed form of the daemon's `workflow.MergerGateNote` (`mergerClosedNote` in
+ * `packages/daemon/internal/workflow/gate.go`), which every task of a held merger opens with, so a
+ * merger told to repeat its call is told in the same words that the gate holds its merge. The
+ * fixture `packages/contracts/fixtures/daemon-api/merger-closed-note.json` holds the two to each
+ * other: the daemon's test and this package's test both read it. `tree` is the key of the
+ * claim's tree root (`ClaimCapability.tree`), the tree the daemon names: the owed answer names
+ * none, and the gate is the tree's. */
+export function quietReminderText(
+  lastAssistantText: string,
+  tree: string,
+  answer: Pick<LegionOwed, "hold">
+): string | undefined {
+  if (!TOOL_CALL_SHAPED.test(lastAssistantText)) return undefined;
+  const hold = answer.hold;
+  if (hold === undefined) return TEXT_TOOL_CALL.trimEnd();
+  return (
+    TEXT_TOOL_CALL +
+    `The design gate of ${tree} closed: version ${hold.version} of its ${hold.step} document ` +
+    `(${hold.artifactId}) is with its reviewer. Merge nothing, enqueue nothing, and take a pull ` +
+    "request you queued back out of the merge queue."
+  );
+}
+
 /**
  * The next state, and whether the settle has earned a reminder. The count moves only on
  * `reminded`, which the host applies once it has actually put the reminder in front of the worker,
@@ -231,9 +286,12 @@ export function reminderText(lastAssistantText: string, work: string): string {
  */
 export function stepPhaseStall(state: PhaseStallState, input: PhaseStallInput): PhaseStallStep {
   switch (input.kind) {
-    case "inbound":
-      // A delivery may be what the worker waited on, and the daemon's task is what ends the
-      // update wait: either way something happened, and the count starts again.
+    case "news":
+    case "prompt":
+      // News may be what the worker waited on, and the daemon's task is what ends the update
+      // wait: either way something happened, and the count starts again. Whether news ends a wait
+      // the worker declared is the daemon's to answer, so the reminder reports it there
+      // (`src/phase-reminder.ts`); the rhythm is the same for both.
       return { state: { state: "active", count: 0 } };
     case "update-answered":
       // The worker has answered the update message and is to start nothing until the daemon comes
@@ -263,10 +321,10 @@ export function stepPhaseStall(state: PhaseStallState, input: PhaseStallInput): 
       // Either wait stands as it is until whatever ends that wait ends it.
       if (state.state !== "active") return { state };
       // A worker waiting on its own background job is not stalled: the job's own result starts
-      // the next turn. It buys the same quiet wait a WAITING line does, which is also what bounds
+      // the next turn. That is the one thing that buys the quiet wait, which is also what bounds
       // it — a job that never finishes is a wait the host's waiting delay ends, and the reminder
       // comes again then rather than never.
-      if (input.backgroundWork === true || WAITING_REPLY.test(input.lastAssistantText)) {
+      if (input.backgroundWork === true) {
         return { state: { state: "waiting", count: state.count } };
       }
       return { state, remind: true };
@@ -274,31 +332,48 @@ export function stepPhaseStall(state: PhaseStallState, input: PhaseStallInput): 
   }
 }
 
-/** Whether an arriving message came from outside the session. The daemon delivers its task as the
- * RPC `prompt`, which Oh My Pi records as a user message; an Envoy delivery arrives as an
- * `envoy-message` custom message. A person's direct message from Dispatch that the Envoy extension
- * sent in as the user's own turn is a user message as well, or for a `/skill:` the host's
- * `skill-prompt` custom message, which `extensions/legion.ts` recognises before asking this
- * (`matchInjectedUserTurn`). Anything else (the host's own continuations, this check's reminder
- * among them, the Envoy extension's own notices and its wake for cards the host folded with no
- * turn, both carrying `LOCAL_ENVOY_NOTICE`, tool results, the model's replies) is not.
- * A reminder the plugin sends through `pi.sendMessage` carries its own custom type for that reason:
- * a `role: "user"` message or an `envoy-message` would make the reminder reset its own count. */
-export function isInbound(message: unknown): boolean {
-  if (typeof message !== "object" || message === null || !("role" in message)) return false;
-  if (message.role === "user") return true;
-  return (
-    message.role === "custom" &&
-    "customType" in message &&
-    message.customType === "envoy-message" &&
-    !(
-      "details" in message &&
-      typeof message.details === "object" &&
-      message.details !== null &&
-      "localNotice" in message.details &&
-      message.details.localNotice === LOCAL_ENVOY_NOTICE.localNotice
-    )
-  );
+/** What an arriving message from outside the session is (`inboundOf`): a daemon `prompt`, or
+ * `news`, with the delivery's own key where the message carries one. */
+export type Inbound =
+  | { readonly kind: "prompt" }
+  | { readonly kind: "news"; readonly deliveryKey?: string };
+
+/** What an arriving message is, by its kind and never by its text (D8 of dispatch://INFRA-2040's
+ * plan), or undefined when it did not come from outside the session. The daemon delivers its task
+ * as the RPC `prompt`, which Oh My Pi records as a user message: a `prompt`, which ends no wait the
+ * worker declared. An Envoy delivery arrives as an `envoy-message` custom message: `news`, with
+ * the card's `details.dedupe_key` as its key. pi-envoy's `handCard` copies that key from the frame
+ * (`ledgerIdentity` in `@legion/envoy-client/delivery-ledger`) when it names the frame's event, the
+ * update ask's key among them (D9 of the same plan); a card that carries none is news with no key.
+ * A person's direct message from Dispatch that the Envoy extension sent in as the user's own turn
+ * is a user message as well, or for a `/skill:` the host's `skill-prompt` custom message:
+ * `extensions/legion.ts` recognises it before asking this (`matchInjectedUserTurn`), and takes it
+ * as news with no key. Anything else (the host's own continuations, this check's reminder among
+ * them, the Envoy extension's own notices and its wake for cards the host folded with no turn,
+ * both carrying `LOCAL_ENVOY_NOTICE`, tool results, the model's replies) is neither. A reminder
+ * the plugin sends through `pi.sendMessage` carries its own custom type for that reason: a
+ * `role: "user"` message or an `envoy-message` would make the reminder reset its own count. */
+export function inboundOf(message: unknown): Inbound | undefined {
+  if (typeof message !== "object" || message === null || !("role" in message)) return undefined;
+  if (message.role === "user") return { kind: "prompt" };
+  if (
+    message.role !== "custom" ||
+    !("customType" in message) ||
+    message.customType !== "envoy-message"
+  ) {
+    return undefined;
+  }
+  const details =
+    "details" in message && typeof message.details === "object" && message.details !== null
+      ? message.details
+      : undefined;
+  if (details === undefined) return { kind: "news" };
+  if ("localNotice" in details && details.localNotice === LOCAL_ENVOY_NOTICE.localNotice) {
+    return undefined;
+  }
+  return "dedupe_key" in details && typeof details.dedupe_key === "string"
+    ? { kind: "news", deliveryKey: details.dedupe_key }
+    : { kind: "news" };
 }
 
 /** The text blocks of an assistant message, joined; empty for anything else. A text block is
@@ -427,11 +502,20 @@ function lastPhaseStallData(branch: readonly unknown[]): object | undefined {
  * keeps: a file and a transcript written on every settle hold no more than the notice can use. */
 export const LAST_MESSAGE_LIMIT = 500;
 
-/** What one recorded entry carries. The machine never reads `reported`, `reportKey` and
- * `lastMessage`, and each host persists them its own way — the Oh My Pi transcript entry, the
- * Claude Code state file — but they ride the same record, so a relaunch mid-run neither repeats an
- * accepted notice, nor loses the key a refused one is retried under, nor sends one that has
- * forgotten what the worker last said. */
+/** One report of news the daemon has not answered yet: the wait it names (`waitId`), and the
+ * reported delivery's own key, verbatim, absent for a person's message, which has none
+ * (`LegionWaitNewsRequest`). */
+export interface WaitNewsReport {
+  readonly waitId: string;
+  readonly deliveryKey?: string;
+}
+
+/** What one recorded entry carries. The machine never reads `reported`, `reportKey`,
+ * `lastMessage`, `waitId` and `unsentNews`, and each host persists them its own way — the Oh My
+ * Pi transcript entry, the Claude Code state file — but they ride the same record, so a relaunch
+ * mid-run neither repeats an accepted notice, nor loses the key a refused one is retried under,
+ * nor sends one that has forgotten what the worker last said, nor forgets the wait news is
+ * reported against or a report of news the daemon never answered. */
 export interface PhaseStallEntry {
   readonly state: RecordedPhaseStall;
   readonly count: number;
@@ -440,6 +524,13 @@ export interface PhaseStallEntry {
   /** The head (`LAST_MESSAGE_LIMIT`) of what the worker said as its last turn settled; absent
    * while it has said nothing, and in a record an earlier build wrote. */
   readonly lastMessage?: string;
+  /** The id of the wait the worker declared (`declare_wait`) that the plugin last knew to stand:
+   * news after it is reported against it. Absent where none is known. */
+  readonly waitId?: string;
+  /** The reports of news the daemon has not answered, oldest first: each is sent again at the
+   * next turn's end, timer or boot. A wait one of them names has ended in the plugin, whatever
+   * the daemon's answer still says. Absent where none is kept. */
+  readonly unsentNews?: readonly WaitNewsReport[];
 }
 
 /** Whether the architect has already been told about the run of reminders one record belongs to,
@@ -452,6 +543,18 @@ function phaseStallReportFrom(data: object): {
   const key =
     "reportKey" in data && typeof data.reportKey === "string" ? data.reportKey : undefined;
   return { reported, reportKey: key };
+}
+
+/** The report one recorded element holds, as a list of none or one, so a malformed element of a
+ * record is dropped rather than refusing the record. */
+function waitNewsReportFrom(value: unknown): WaitNewsReport[] {
+  if (typeof value !== "object" || value === null) return [];
+  if (!("waitId" in value) || typeof value.waitId !== "string" || value.waitId === "") return [];
+  const key =
+    "deliveryKey" in value && typeof value.deliveryKey === "string" && value.deliveryKey !== ""
+      ? value.deliveryKey
+      : undefined;
+  return [{ waitId: value.waitId, ...(key === undefined ? {} : { deliveryKey: key }) }];
 }
 
 /** The record one entry's data holds, or undefined when it holds no state this build understands.
@@ -467,12 +570,19 @@ export function phaseStallEntryFrom(data: object | undefined): PhaseStallEntry |
     "lastMessage" in data && typeof data.lastMessage === "string"
       ? data.lastMessage.slice(0, LAST_MESSAGE_LIMIT)
       : "";
+  const waitId = "waitId" in data && typeof data.waitId === "string" ? data.waitId : "";
+  const unsentNews =
+    "unsentNews" in data && Array.isArray(data.unsentNews)
+      ? data.unsentNews.flatMap(waitNewsReportFrom)
+      : [];
   return {
     state: stall.state,
     count: stall.count,
     reported: report.reported,
     ...(report.reportKey === undefined ? {} : { reportKey: report.reportKey }),
     ...(lastMessage === "" ? {} : { lastMessage }),
+    ...(waitId === "" ? {} : { waitId }),
+    ...(unsentNews.length === 0 ? {} : { unsentNews }),
   };
 }
 

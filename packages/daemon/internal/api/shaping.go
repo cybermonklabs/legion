@@ -261,6 +261,13 @@ func recordedContractAtOrBelow(n int) int {
 // that entry's number (entryNumber(claimStartContract)). It follows strip, and placedByPod places
 // the caller of an answer that carries the key by its pod.
 //
+// The owed answer's row takes off `wait` and `hold`, the two keys the wait entry
+// (contract_20261127164432_wait.go) added to the owed answer as it added them to each claim view
+// of the state and the record, below that entry's number (entryNumber(waitContract),
+// withoutOwedWaitAndHold). It follows strip, as every band does. Its caller states its contract in
+// pluginContractHeader, since the answer arrived with its route at the repository correction's
+// entry and every plugin from shapedAnswersContract on states it, so placedByPod does not name it.
+//
 // On the other side, a caller below fixAttemptsContract is served the two keys that contract
 // removed, each as a stand-in, the one row of the numbered entries' stand-ins (standIns). A
 // settings key no reader types is owed neither a stand-in nor a band, whatever a contract did to
@@ -270,8 +277,8 @@ func recordedContractAtOrBelow(n int) int {
 //
 // It reports what it took off the body beside the body itself. The state's row fills it on the
 // one application it makes, and every other row reports nothing, the record's, the release
-// records', the refusal's and the two registrations' included: the log holds a line for the state
-// alone (recordShaping), so those routes record nothing.
+// records', the refusal's, the two registrations' and the owed answer's included: the log holds a
+// line for the state alone (recordShaping), so those routes record nothing.
 func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 	var took tookOff
 	switch id {
@@ -361,6 +368,15 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 			action.PhaseNotRestarted = ""
 		}
 		return action, took
+	case AnswerOwed:
+		owed, isOwed := body.(OwedResponse)
+		if !isOwed {
+			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
+		}
+		if strip < entryNumber(waitContract) {
+			owed = withoutOwedWaitAndHold(owed)
+		}
+		return owed, took
 	case answerUnparsed:
 		// The identity too, and for a reason of its own: no plugin parses these bodies, so no
 		// contract describes a shape for them (writeUnparsedAnswer).
@@ -2229,6 +2245,23 @@ func withoutClaimRoundReport(issue Issue) (Issue, bool) {
 	})
 }
 
+// withoutWaitAndHold is the issue with no claim view carrying `wait` or `hold`, the two keys
+// waitContract added to the claim views.
+func withoutWaitAndHold(issue Issue) (Issue, bool) {
+	return withEachClaimView(issue, func(view ClaimView) ClaimView {
+		view.Wait, view.Hold = nil, nil
+		return view
+	})
+}
+
+// withoutOwedWaitAndHold is owed with no `wait` and no `hold`, the two keys waitContract added to
+// the owed answer. Both are pointers with `omitempty`, absent wherever the answer holds none, and
+// owed is a value of its own, so the answer the route built is left as it was.
+func withoutOwedWaitAndHold(owed OwedResponse) OwedResponse {
+	owed.Wait, owed.Hold = nil, nil
+	return owed
+}
+
 // withoutLeakCheckCause is the issue with no claim view carrying `leakCheckCause`, the one key
 // leakCheckCauseContract added to this route; nothing else of that contract is on it.
 func withoutLeakCheckCause(issue Issue) (Issue, bool) {
@@ -2392,11 +2425,14 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 // claim start entry and at the watched-workflows entry, and their writers answer from no
 // snapshot of their own, so writeAnswer reads the claims for them (placingClaims). A registration
 // that carries no such key is the same body at every contract, so it reads none. Every other
-// answer writeAnswer writes is the identity at every contract, and so is a plain refusal (a
-// claim.Refusal or a Failure), so a read of the claims for one of them would decide nothing. A
+// answer writeAnswer writes but one is the identity at every contract, and so is a plain refusal
+// (a claim.Refusal or a Failure), so a read of the claims for one of them would decide nothing. A
 // serving-down added to one of them reaches the caller of a pod only once this answers true for
-// it. The state and the record are no question for it: their routes hand in their own snapshot's
-// claims (writeAnswerFrom).
+// it. The one is the owed answer, whose shape moved at the wait entry (withoutOwedWaitAndHold):
+// it arrived at the repository correction's entry, above shapedAnswersContract, and the pod's
+// reading counts no claim at shapedAnswersContract or above (podContracts), so no pod can place
+// a caller below the wait entry and only the header it states does. The state and the record are
+// no question for it: their routes hand in their own snapshot's claims (writeAnswerFrom).
 func placedByPod(id AnswerID, body any) bool {
 	switch id {
 	case AnswerReleaseRecords:

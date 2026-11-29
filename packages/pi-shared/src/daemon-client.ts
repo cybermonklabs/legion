@@ -54,6 +54,10 @@ import {
   LegionTaskStopRequest,
   LegionTurnOutcomeRequest,
   LegionTurnOutcomeResponse,
+  LegionWaitNewsRequest,
+  LegionWaitNewsResponse,
+  LegionWaitRequest,
+  LegionWaitResponse,
   LegionWaveReleaseRequest,
   LegionWaveReleaseResponse,
 } from "@legion/contracts/legion-api";
@@ -116,6 +120,10 @@ export type ActivityInput = z.input<typeof LegionActivityRequest>;
  * the claim owes now. */
 export type OwedInput = z.input<typeof LegionOwedRequest>;
 
+/** `api.WaitNewsRequest`: the claim, the session it records, the registration's secret, the wait
+ * the news came after, and the delivery's own key when the news has one. */
+export type WaitNewsInput = z.input<typeof LegionWaitNewsRequest>;
+
 export interface LegionDaemonClient {
   /** The daemon's whole state. */
   readonly state: () => Promise<LegionState>;
@@ -171,6 +179,22 @@ export interface LegionDaemonClient {
     input: OwedInput,
     options?: { readonly signal?: AbortSignal }
   ) => Promise<LegionOwed>;
+  /** `api.WaitRequest`: a phase worker declaring that it waits on something outside its own work
+   * until `wakeAt`, so the daemon's wakes leave it be until then (dispatch://INFRA-2040). It is
+   * authenticated by the claim's secret and held to the session the claim records, as
+   * `readyForUpdate` is. The answer is the wait as the daemon recorded it, which a newer
+   * declaration replaces. */
+  readonly declareWait: (
+    input: z.input<typeof LegionWaitRequest>
+  ) => Promise<z.output<typeof LegionWaitResponse>>;
+  /** `api.WaitNewsRequest`: news reached the session after the declaration of the wait `waitId`
+   * names, so the daemon ends that wait. It is authenticated as `declareWait` is, and the answer
+   * says whether this report ended the wait. `signal` aborts the request, its answer's body
+   * included: the phase reminder bounds the report as it bounds the owed read. */
+  readonly waitNews: (
+    input: WaitNewsInput,
+    options?: { readonly signal?: AbortSignal }
+  ) => Promise<z.output<typeof LegionWaitNewsResponse>>;
   /** The deployment's idle-release records of one window: every release, resume and hold the
    * daemon recorded at or after `since`, oldest first. It is authenticated by the claim, as
    * `activity` is, and the claim's secret rides in the body rather than a query string, which
@@ -916,6 +940,16 @@ export function createLegionDaemonClient(
     // async, so a request the contract refuses comes back as a rejected promise, not a throw.
     owed: async (input, options) =>
       post("/legion/v1/claims/owed", LegionOwedRequest, LegionOwedResponse, input, options?.signal),
+    declareWait: (input) =>
+      post("/legion/v1/claims/wait", LegionWaitRequest, LegionWaitResponse, input),
+    waitNews: async (input, options) =>
+      post(
+        "/legion/v1/claims/wait-news",
+        LegionWaitNewsRequest,
+        LegionWaitNewsResponse,
+        input,
+        options?.signal
+      ),
     releaseRecords: (input) =>
       post(
         "/legion/v1/claims/release-records",

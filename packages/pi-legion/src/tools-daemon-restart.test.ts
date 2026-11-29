@@ -162,6 +162,7 @@ function toolFor(
       throw new Error("no controller grant expected");
     },
     onUpdateAnswered: () => undefined,
+    onWaitDeclared: () => undefined,
     handoffReport: async () => ({ handoffId: HANDOFF_ID, handoffVersion: 1, commit: COMMIT }),
     branchHead: async () => "",
     dispatch: async () => {

@@ -836,26 +836,30 @@ func scanIssue(row scanner) (*Issue, error) {
 	return &issue, nil
 }
 
-// phaseColumns is the columns of a phases row as scanPhase reads them, in its order.
+// phaseColumns is the columns of a phases row as scanPhase reads them, in its order, the one list
+// Phases and PhasesOf both select.
 const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, coalesce(entry_from, ''), entry_given_task, entry_given_entry, entry_given_generation, reviewed_head, step_task, step_place`
 
 func (s *Postgres) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error) {
-	rows, err := tx.Query(ctx, `select `+phaseColumns+` from phases
-		where issue = $1 order by role`, issue)
-	if err != nil {
-		return nil, fmt.Errorf("list phases for %s: %w", issue, err)
-	}
-	defer rows.Close()
 	phases := []PhaseRow{}
-	for rows.Next() {
-		phase, err := scanPhase(rows)
-		if err != nil {
-			return nil, fmt.Errorf("list phases for %s: %w", issue, err)
-		}
-		phases = append(phases, phase)
-	}
-	if err := rows.Err(); err != nil {
+	if err := eachPhase(ctx, tx, func(phase PhaseRow) { phases = append(phases, phase) },
+		`select `+phaseColumns+` from phases where issue = $1 order by role`, issue); err != nil {
 		return nil, fmt.Errorf("list phases for %s: %w", issue, err)
+	}
+	return phases, nil
+}
+
+// PhasesOf is the phases rows of each of issues, by issue (Store.PhasesOf): one query whatever
+// the number of issues, each issue's rows in role order as Phases reads them. No issues read
+// nothing — the query is not made.
+func (s *Postgres) PhasesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PhaseRow, error) {
+	phases := make(map[string][]PhaseRow, len(issues))
+	if len(issues) == 0 {
+		return phases, nil
+	}
+	if err := eachPhase(ctx, tx, func(phase PhaseRow) { phases[phase.Issue] = append(phases[phase.Issue], phase) },
+		`select `+phaseColumns+` from phases where issue = any($1) order by issue, role`, issues); err != nil {
+		return nil, fmt.Errorf("read the phases of %v: %w", issues, err)
 	}
 	return phases, nil
 }
@@ -895,6 +899,24 @@ func (s *Postgres) AllPhases(ctx context.Context, tx pgx.Tx, project string) (ma
 		return nil, fmt.Errorf("list the phases of the issues of %s: %w", project, err)
 	}
 	return phases, nil
+}
+
+// eachPhase runs query, a select of phaseColumns, with args in tx, and hands found each phases row
+// it reads, in the query's order: the one scan Phases and PhasesOf share.
+func eachPhase(ctx context.Context, tx pgx.Tx, found func(PhaseRow), query string, args ...any) error {
+	rows, err := tx.Query(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		phase, err := scanPhase(rows)
+		if err != nil {
+			return err
+		}
+		found(phase)
+	}
+	return rows.Err()
 }
 
 // PhaseEntries reads the entry of every phases row of issues, the moment it was raised and whether
@@ -4817,10 +4839,12 @@ func (s *Postgres) QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string
 }
 
 // readRoleClaims hands each claim of tokens to found, in no order: the one statement RoleRuns and
-// RoleClaims share, with the task pending on each claim read beside it (the two tables are
-// written apart and read together, as claimSelect reads them). The task's id is read with it,
-// since the id is what says a delivery is the daemon's own delivery of a relaunch's record, which
-// a reader of a role run reads as no work (supervise.Delivery.Relaunch; workflow's owed and
+// RoleClaims share, with the task pending on each claim and its wait with no end read beside it
+// (the tables are written apart and read together, as claimSelect reads the first two). Each join
+// matches at most one row of a claim: pending_task_deliveries is keyed by the claim, and
+// claim_waits_standing holds one row with no end per claim. The task's id is read with it, since
+// the id is what says a delivery is the daemon's own delivery of a relaunch's record, which a
+// reader of a role run reads as no work (supervise.Delivery.Relaunch; workflow's owed and
 // readyWorkerTask). So is whether the task is one of news alone (supervise.Delivery.NewsOnly),
 // read from the delivery's own column (pending_task_deliveries.news_only), which is no task of its
 // phase to any reader of a role run (supervise.Delivery.StillWorked, supervise.HoldsWork) and no
@@ -4851,10 +4875,13 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		c.tree, c.suspended_by, c.last_start_row, c.retired_at_write_mark, c.given_entry,
 		c.last_ready, c.handshake_entry, c.handshake_generation, c.handshake_queued_at, c.handshake_confirmed_at,
 		c.update_round, c.step_at, c.turn_started_at,
-		c.activity_at, c.activity_background, c.activity_next_reminder_at,
+		c.activity_at, c.activity_background, c.activity_next_reminder_at, c.session,
 		d.claim_token is not null, coalesce(d.delivery_id, ''), coalesce(d.generation, 0), coalesce(d.phase, ''), coalesce(d.entry, 0), d.queued_at, d.confirmed_at,
-		coalesce(d.interrupted, false), coalesce(d.news_only, false), coalesce(d.check_look, 0), d.check_opened_at, coalesce(d.look_id, '')
-		from claims c left join pending_task_deliveries d on d.claim_token = c.token where c.token = any($1)`, tokens)
+		coalesce(d.interrupted, false), coalesce(d.news_only, false), coalesce(d.check_look, 0), d.check_opened_at, coalesce(d.look_id, ''),
+		`+claimWaitColumns+`
+		from claims c left join pending_task_deliveries d on d.claim_token = c.token
+		left join claim_waits w on w.project = c.project and w.claim_token = c.token and w.ended_at is null
+		where c.token = any($1)`, tokens)
 	if err != nil {
 		return fmt.Errorf("read the claims of %d role runs: %w", len(tokens), err)
 	}
@@ -4881,11 +4908,14 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		// has no activity_next_reminder_at. The zero time left in each is what says so to the
 		// rule that reads them (workflow.SilentPhaseWorker).
 		var reported, reminder *time.Time
-		if err := rows.Scan(&token, &held.State, &held.Launch, &cause, &heldFor, &held.Tree, &held.SuspendedBy, &held.LastStartRow, &held.RetiredAtWriteMark,
+		// The wait's columns are all null for a claim with no wait row that has no end, which the
+		// left join matches nothing for (waitScan).
+		var wait waitScan
+		if err := rows.Scan(append([]any{&token, &held.State, &held.Launch, &cause, &heldFor, &held.Tree, &held.SuspendedBy, &held.LastStartRow, &held.RetiredAtWriteMark,
 			&held.GivenEntry, &ready, &held.Handshake.Entry, &held.Handshake.Generation, &handshakeQueued, &handshakeConfirmed,
-			&held.UpdateRound, &stepped, &turnStarted, &reported, &held.ActivityBackground, &reminder,
+			&held.UpdateRound, &stepped, &turnStarted, &reported, &held.ActivityBackground, &reminder, &held.Session,
 			&pending, &task.ID, &task.Generation, &task.Phase, &task.Entry, &queued, &confirmed, &task.Interrupted, &task.NewsOnly,
-			&task.CheckLook.Look, &lookOpened, &task.LookID); err != nil {
+			&task.CheckLook.Look, &lookOpened, &task.LookID}, wait.dest()...)...); err != nil {
 			return fmt.Errorf("read the claims of %d role runs: %w", len(tokens), err)
 		}
 		held.FailureCause = supervise.DecodeCause(cause, heldFor)
@@ -4922,6 +4952,7 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 			}
 			held.Pending = &task
 		}
+		held.Wait = wait.wait()
 		found(claim.Token(token), &held)
 	}
 	if err := rows.Err(); err != nil {

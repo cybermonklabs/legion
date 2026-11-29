@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -215,11 +216,16 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // 20261120055717 among them, is one main's run applied. One rewrites claims_suspended_by_check,
 // one deletes the controller notices of two kinds the daemon no longer writes, and 20261126110259
 // rewrites outbox_kind_check over the rows main's daemon left, and so do dispatch://INFRA-3931's
-// state events (20261126163320) and, last, dispatch://INFRA-5602's run retros (20261126164240),
-// neither of which main has recorded either. The upgrade applies all five whatever main's newest
-// version is: Store.apply asks each migration whether its own version is recorded.
+// state events (20261126163320) and dispatch://INFRA-5602's run retros (20261126164240), neither
+// of which main has recorded either. dispatch://INFRA-2040's three stand above all of them and
+// above main's newest, the claim left (20261127193428): the table of the waits phase workers
+// declare (claimWaitsVersion), the kind list with the wait's time (waitDueVersion), which
+// rewrites the check last, and the mark of the design gate's own task on a pending delivery
+// (gateMessageVersion). The upgrade applies all eight whatever main's newest version is:
+// Store.apply asks each migration whether its own version is recorded.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	20261115060739: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true, runRetrosVersion: true,
+	claimWaitsVersion: true, waitDueVersion: true, gateMessageVersion: true,
 }
 
 // A daemon of this release is also deployed over a database main migrated once main recorded each
@@ -233,15 +239,17 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // admission pass moves into awaiting_children in the middle of its worker's phase, and a
 // pending_basis_seed and a reparent_seed for each read of a root's design-gate basis and of a
 // re-parented root (20261122154643). The upgrade applies this branch's kind lists with the merge
-// holds change (20261126110259), the state events (20261126163320) and then the run retros
-// (20261126164240) over those rows, and `ADD CONSTRAINT … CHECK` validates the rows the table
-// holds, so a list that left any of the eight kinds out would fail Migrate (SQLSTATE 23514) and
-// leave the daemon unable to boot. After the upgrade the outbox takes a merge_holds_changed row,
-// the kind 20261126110259 adds: the three lists stand above 20261122154643's, which does not name
-// the kind, and the run retros' list, which names it too, is the last word of the check. The
-// negative controls are each of the eight kinds taken out of any of the three lists, where the
-// Migrate below then fails on that pending row, and merge_holds_changed taken out of the last one,
-// where the row queued after the upgrade is refused.
+// holds change (20261126110259), the state events (20261126163320), the run retros
+// (20261126164240) and then the wait's time (20261129050100) over those rows, and `ADD CONSTRAINT
+// … CHECK` validates the rows the table holds, so a list that left any of the eight kinds out
+// would fail Migrate (SQLSTATE 23514) and leave the daemon unable to boot. After the upgrade the
+// outbox takes a merge_holds_changed row, the kind 20261126110259 adds, a row of each of the three
+// state kinds, which 20261126163320 adds, a retro_bound row, which 20261126164240 adds, and a
+// wait_due row: the wait's list names every kind of the lists below it and its own, and is the
+// last word of the check. The negative controls are each of the eight kinds taken out of any of
+// the four lists, where the Migrate below then fails on that pending row, and
+// merge_holds_changed, a state kind, retro_bound or wait_due taken out of the last one, where the
+// row queued after the upgrade is refused.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -278,9 +286,15 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 			t.Fatalf("%s rows after the upgrade = %d, want the pending one kept", kind, pending)
 		}
 	}
-	if _, err := store.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ('merge_holds_changed', 'LEGION-208', '{}', 0, now(), '')`); err != nil {
-		t.Fatalf("queue a merge_holds_changed row after the upgrade: %v", err)
+	for _, kind := range []string{"merge_holds_changed", "state_change", "state_admission", "state_boot", "retro_bound", "wait_due"} {
+		issue := "LEGION-208"
+		if strings.HasPrefix(kind, "state_") {
+			issue = "LEGION"
+		}
+		if _, err := store.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ($1, $2, '{}', 0, now(), '')`, kind, issue); err != nil {
+			t.Fatalf("queue a %s row after the upgrade: %v", kind, err)
+		}
 	}
 }
 

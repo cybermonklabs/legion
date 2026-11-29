@@ -1238,6 +1238,37 @@ type Deps struct {
 	// decides rather than this answer. A delivery carrying no look id never holds. nil holds every
 	// delivery.
 	LookHolds func(ctx context.Context, issue string, look CheckLook, lookID string) (bool, error)
+	// WaitHolds names the wait c's phase worker declared when it stands now, "" when none does,
+	// and says whether it holds d back (dispatch://INFRA-2040 R3): d is a task the claim had
+	// already taken when it declared — one a death in its turn took back (Delivery.Interrupted,
+	// interrupted), or one of a phase entry no higher than the entry it had taken — or the
+	// daemon's own delivery of a relaunch's record (Delivery.Relaunch, queueRelaunch), which
+	// hands no work and ends no wait. Any other task is new work, which the wait does not hold:
+	// the answer only decides and writes nothing, and the send ends the wait just before d leaves
+	// (EndWait). It is asked of every delivery sendPending is about to send a phase worker, once
+	// the phase check has kept it, and never of an architect's or the controller's, which declare
+	// no wait. It is asked holding the machine's lock, so it takes no lock of the daemon's. nil
+	// holds no delivery.
+	WaitHolds func(ctx context.Context, c Claim, d Delivery) (wait string, holds bool, err error)
+	// EndWait ends wait, the standing wait of c's phase worker that WaitHolds named and that does
+	// not hold d, as d's send ends it (dispatch://INFRA-2040 R3's third end, D4 of its plan): in a
+	// write of its own, just before d leaves, once every other hold of the send has let d
+	// through, so the end names a send that happens. A wait some fact ended or replaced meanwhile
+	// keeps that end. It is asked holding the machine's lock, so it takes no lock of the daemon's.
+	// The daemon supplies it with WaitHolds.
+	EndWait func(ctx context.Context, c Claim, d Delivery, wait string) error
+	// GateNote is the design gate's state that d, a delivery of c's merger, carries at its send
+	// (dispatch://INFRA-2040 R7): the note the workflow builds from the gate of the merger's tree
+	// as it stands at that moment (workflow.MergerGateNote), which the prompt opens with
+	// (Delivery.message), and nothing for a merger whose tree has no registered gated step. For the
+	// design gate's own task (Delivery.GateMessage, R8) it is the gate's whole message, built the
+	// same way (workflow.MergerGateMessage): the closing message while the gate is closed, and the
+	// opening message once it stands open. It is asked before every send of a merger's delivery,
+	// once every other hold has let it through, and of no other role's; the note is never stored
+	// and never rotates the delivery's id, so a task queued before the gate moved and sent after it
+	// says what the gate is at the send. It is asked holding the machine's lock, so it takes no
+	// lock of the daemon's. nil carries no note.
+	GateNote func(ctx context.Context, c Claim, d Delivery) (GateNote, error)
 	// RetroWakeHolds says whether the tree root issue still takes the wake of a retro's finding
 	// whose task its architect's claim holds (Delivery.RetroWake): its tree has left the workflow
 	// or lingers, and a retro after a close of it is open or the last one ended within the hour
@@ -1872,6 +1903,11 @@ type Machine struct {
 	// held is the suspension held for the agent's turn (holdSuspension), or for a launch's ready
 	// (holdSuspendUntilReady), nil for none.
 	held *RequestSuspend
+	// waitHeld is the last delivery a phase worker's standing wait held back (waitHolds) and the
+	// wait that held it, so the line that says so is written once for each, rather than at every
+	// sweep, hello and ready that asks again while the wait stands. It is memory only, as askFirst
+	// is: a restarted daemon writes it once more.
+	waitHeld heldByWait
 	// heldLaunch is whether the held suspension waits over a launch — one holdSuspendUntilReady
 	// keeps until the agent says ready — and false whenever held is nil: it is set with held and
 	// cleared with it (dropHeld, letGo). A project pause's stop owes the role that launch at the
@@ -2616,16 +2652,17 @@ const (
 //     owed write at its head (repair), finds the mark and publishes nothing, and it answers an
 //     error for as long as the write stays owed. A write the store refuses outright is not owed
 //     (writeOwed): the mark stays in memory alone, the row's next attempt finds it and finishes,
-//     and after a restart, which loads the claim without it, the sweep asks the role again under
-//     a new row's dedupe key.
+//     and after a restart, which loads the claim without it, the sweep asks the role again in a
+//     new row, under the ask's own dedupe key all the same (record.UpdateAskKey: one claim and
+//     one round opening give one key).
 //
 // What is left is a daemon that dies between a delivered publish and the write of its mark, a
 // crash rather than a stop, which the write outlives. It boots with the row still queued and the
-// claim unmarked, so the row publishes once more, under the row's own dedupe key
-// (record.OutboxKey), which the listener answers as a repeat, forwarding nothing, to a holder it
-// already forwarded that key to within its dedupe window (ten minutes, in the listener's memory).
-// Past that window, or across a listener restart, the role reads the ask twice: one message more,
-// never an ask lost (dispatch://INFRA-4109 R4 accepts it).
+// claim unmarked, so the row publishes once more, under the ask's own dedupe key
+// (record.UpdateAskKey, the outbox's updateAsk), which the listener answers as a repeat,
+// forwarding nothing, to a holder it already forwarded that key to within its dedupe window (ten
+// minutes, in the listener's memory). Past that window, or across a listener restart, the role
+// reads the ask twice: one message more, never an ask lost (dispatch://INFRA-4109 R4 accepts it).
 //
 // It is no event, as PodUpdateTold is none: the outbox's publish is what reaches the role, and the
 // mark is bookkeeping of it.
@@ -5435,10 +5472,12 @@ func (m *Machine) forgetSend() {
 // Store.AdmitClaim and Store.CheckLaunch keep today's behaviour and take no deadline: what they
 // wait on is an advisory lock another transaction holds, so a deadline there would fail a launch
 // that was only queued behind its predecessor. So do the reads of the record — PhaseHolds,
-// RetroWakeHolds, RetroAfterCloseHolds, RootHears, RootTask, DesignNews, TreeClosable — which
-// decide what the next write will say rather than hold the row, and whose failure costs the
-// decision and nothing after it. The deadline is what keeps a database that has stopped answering
-// from holding the machine's lock for the length of the outage.
+// WaitHolds, GateNote, RetroWakeHolds, RetroAfterCloseHolds, RootHears, RootTask, DesignNews,
+// TreeClosable — which decide what the next write will say rather than hold the row, and whose
+// failure costs the decision and nothing after it. So does EndWait, which writes the end of a wait
+// in the record and not the claim's row, and whose failure costs the send it was asked for and
+// nothing after it. The deadline is what keeps a database that has stopped answering from holding
+// the machine's lock for the length of the outage.
 //
 // A call the deadline cut short after the database was handed it, while the decision's own context
 // still runs, is made once more, at once, under a fresh deadline (claimWriteTries, cutByBound): one

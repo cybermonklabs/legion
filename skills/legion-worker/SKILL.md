@@ -31,7 +31,7 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 - A refused completion is information, not a retry loop.
   Quote the answer verbatim to the architect, and do what its code asks in `skill://legion-worker/references/stop-rules.md`.
 
-- Wait in these cases, and end the turn with a `WAITING` line that names what you wait on:
+- Wait in these cases, and declare each wait with the `legion` tool's `declare_wait`, which names what you wait on, before the turn ends:
 
   - a planner on a decision the plan itself needs, because a plan completed around an open decision carries that gap into every later phase;
 
@@ -53,6 +53,7 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 
 - A released pod is not a stop.
   Your session, phase and task are kept, and the next pod restores your unpushed tracked work; nothing else of the disk survives but a volume the deployment keeps.
+  A message whose wake is lost waits until your wait's time, so choose that time with this in mind.
 
 - When another role's topic answers 404, read its handoff with `dispatch handoff-read`.
 

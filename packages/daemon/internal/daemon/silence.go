@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -67,13 +68,23 @@ func workerBackgroundEventID(token claim.Token, generation uint64, reported time
 // carries what the sweep read, the moment and the bound, so the handler judges against the bound
 // the sweep used rather than one an operator changed since.
 //
+// One reason for a quiet is the record's and not the live claim's: a merger the closed design
+// gate holds, and a worker whose wait stands (dispatch://INFRA-2040 R1 and R3). The handler
+// refuses both and leaves the fact unspent, so a fact minted for one would open a transaction on
+// the fact lock every minute for as long as the hold or the wait stood. So the claims the filter
+// lets through are put to the record once per sweep (supervision.quietByDesign, one read-only
+// transaction of batched reads, made only where some claim got this far), and none of the claims
+// it answers is minted a fact. A failed read mints nothing for the sweep and is logged: the next
+// sweep reads again, and nothing of a silence is lost to it, since an unspent id is the same id.
+//
 // A claim of an issue the daemon records as waiting on another issue
 // (record.Issue.ReleasedForWaitAt) gets no repair fact, whose handler would leave it unspent
 // while that record stands, and gets the wait notice fact once its last step is past
 // workflow.WaitSilenceBound (silenceFact). The mark is read once a pass, for the distinct issues
-// of the claims past the bound whose report explains none of their quiet, and not at all for a
-// pass with no such claim (store.Store.IssuesReleasedForWait), so such a worker costs no fact
-// transaction a minute while it waits.
+// of the claims past the bound whose report explains none of their quiet and whose quiet the
+// record gives no reason of the daemon's own for, and not at all for a pass with no such claim
+// (store.Store.IssuesReleasedForWait), so such a worker costs no fact transaction a minute while
+// it waits.
 //
 // Each claim's facts are minted in claim order, its silence fact before its background fact.
 //
@@ -93,10 +104,10 @@ func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []super
 		index  int
 		silent bool
 	}
-	// judged is every claim past the bound, in claim order; silentIssues is the issue of each
-	// silent one, which the wait mark is read for.
+	// judged is every claim past the bound that may be minted a fact, in claim order, and keys is
+	// the role run of each, which the record is read for once (quietExplained).
 	var judged []judgedClaim
-	var silentIssues []string
+	var keys []record.RoleRunKey
 	for i := range claims {
 		c := &claims[i]
 		if c.Issue == "" || c.Role == "" || c.Role == claim.RoleArchitect {
@@ -112,14 +123,40 @@ func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []super
 			continue
 		}
 		silent := !workflow.ReportExplainsQuiet(c.ActivityBackground, c.ActivityNextReminderAt, now)
+		// A claim whose own report explains its quiet, and that reports no background work past its
+		// bound, is minted no fact whatever the record says, so the record is not read for it.
+		if _, told := backgroundStalledFact(c, s.cfg.WorkerBackground, now); !told && !silent {
+			continue
+		}
 		judged = append(judged, judgedClaim{index: i, silent: silent})
-		if silent {
+		keys = append(keys, record.RoleRunKey{Token: c.Token, Issue: c.Issue, Role: c.Role, Generation: c.ServingRun()})
+	}
+	if len(judged) == 0 {
+		return
+	}
+	explained, err := s.quietExplained(ctx, keys)
+	if err != nil {
+		s.log.Warn("the silence sweep could not read which claims a wait or the design gate explains; it tells the workflow of none and reads them again at the next sweep",
+			"claims", len(judged), "error", err)
+		return
+	}
+	// unexplained is every judged claim whose quiet the record gives no reason for, and
+	// silentIssues the issue of each silent one, which the wait mark is read for.
+	unexplained := judged[:0]
+	var silentIssues []string
+	for _, j := range judged {
+		c := &claims[j.index]
+		if _, held := explained[c.Token]; held {
+			continue
+		}
+		unexplained = append(unexplained, j)
+		if j.silent {
 			silentIssues = append(silentIssues, c.Issue)
 		}
 	}
 	waiting := s.issuesReleasedForWait(ctx, silentIssues)
 	var facts []sweptFact
-	for _, j := range judged {
+	for _, j := range unexplained {
 		c := &claims[j.index]
 		if j.silent {
 			if fact, told := silenceFact(c, bound, now, waiting[c.Issue]); told {
@@ -135,6 +172,16 @@ func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []super
 	}
 	// workflowRuntime.applySweepFacts logs every failure, and the next sweep retries it.
 	_ = s.applySweepFacts(ctx, facts)
+}
+
+// quietExplained is, of the claims keys names, the ones the record gives a reason of the daemon's
+// own for their quiet (supervision.quietByDesign), by token; none where no workflow answers that,
+// which leaves every such claim to its handler, which refuses it all the same.
+func (s *supervision) quietExplained(ctx context.Context, keys []record.RoleRunKey) (map[claim.Token]struct{}, error) {
+	if s.quietByDesign == nil {
+		return nil, nil
+	}
+	return s.quietByDesign(ctx, keys)
 }
 
 // silenceFact is the fact for a claim past bound whose session's report explains none of its

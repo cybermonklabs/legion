@@ -85,6 +85,17 @@ const noBranchHead = async (): Promise<string> => {
   throw new Error("branchHead is not expected in this test");
 };
 
+type LegionToolDeps = Parameters<typeof createLegionTool>[0];
+
+/** `createLegionTool` for a case: `onWaitDeclared` does nothing unless the case gives its own. */
+function legionTool(
+  deps: Omit<LegionToolDeps, "onWaitDeclared"> & {
+    readonly onWaitDeclared?: LegionToolDeps["onWaitDeclared"];
+  }
+): RegisteredTool {
+  return createLegionTool({ onWaitDeclared: () => undefined, ...deps });
+}
+
 /** The claim's registration secret: random, as the daemon's is, since the pane holds it. */
 const CLAIM_SECRET = fixtureSecret("claim");
 const DISPATCH_TOKEN = fixtureSecret("dispatch");
@@ -222,7 +233,7 @@ const EVERY_SESSION: readonly LegionToolSession[] = [
 ];
 
 const toolFor = (active: LegionToolSession) =>
-  createLegionTool({
+  legionTool({
     pi,
     daemon: recordingDaemon({}).daemon,
     controllerGrant: noControllerGrant,
@@ -275,6 +286,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
         "handoff_complete",
         "ready_for_update",
         "read_build",
+        "declare_wait",
         "read_state",
         "set_status",
         "replace_pod",
@@ -328,6 +340,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
     // Zod renders a whole number with no stated bound above as the largest safe integer.
     return_to: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
     round: { type: "string" },
+    waiting_on: { type: "string" },
     status: { type: "string", enum: ["todo", "backlog", "icebox"] },
     phase: { type: "string", enum: [...LEGION_PHASES] },
     settings: { type: "boolean" },
@@ -439,7 +452,7 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
   };
   const { calls, daemon } = recordingDaemon({ state });
   const run = async (session: LegionToolSession, parameters: Record<string, unknown>) =>
-    createLegionTool({
+    legionTool({
       pi,
       daemon,
       controllerGrant: noControllerGrant,
@@ -451,7 +464,7 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     }).execute("", parameters, undefined, undefined, context());
   const architect = claimSession("architect");
   const worker = claimSession("implementer");
-  const phaseWorkerTool = createLegionTool({
+  const phaseWorkerTool = legionTool({
     pi,
     daemon,
     controllerGrant: noControllerGrant,
@@ -631,7 +644,7 @@ test("retry_or_escalate takes a reason", async () => {
   const { calls, daemon } = recordingDaemon({});
   const architect = claimSession("architect");
   const run = async (parameters: Record<string, unknown>) =>
-    createLegionTool({
+    legionTool({
       pi,
       daemon,
       controllerGrant: noControllerGrant,
@@ -690,7 +703,7 @@ test("retry_or_escalate takes a reason", async () => {
 // fields it takes alone: it may name no single issue (release_children, whose field is `issues`).
 test("rerun_child refuses a reason before any grant, naming issue and the dispatch comment the why goes in", async () => {
   const { calls, daemon } = recordingDaemon({});
-  const tool = createLegionTool({
+  const tool = legionTool({
     pi,
     daemon,
     controllerGrant: noControllerGrant,
@@ -768,7 +781,7 @@ test("read_release_records reads the window with this session's claim, and repor
   };
   const { calls, daemon } = recordingDaemon({ answers: { releaseRecords: records } });
   const toolFor = (session: LegionToolSession, answering = daemon) =>
-    createLegionTool({
+    legionTool({
       pi,
       daemon: answering,
       controllerGrant: noControllerGrant,
@@ -866,7 +879,7 @@ test("a workflow refusal tells the agent both its code and message", async () =>
       detail: "LEGION-208 is in phase reviewing, not accepting; this sign-off changed nothing",
     }
   );
-  const tool = createLegionTool({
+  const tool = legionTool({
     pi,
     daemon: (() => ({
       grant: async () => ({ grantId: "grant-208" }),
@@ -966,7 +979,7 @@ const gateTool = (
   dispatch: () => Promise<DispatchClient | undefined>,
   sessionIssue = "LEGION-208"
 ) =>
-  createLegionTool({
+  legionTool({
     pi,
     daemon,
     controllerGrant: noControllerGrant,
@@ -1353,7 +1366,7 @@ test("register_plan takes the document reference the Dispatch tools take and ans
   });
   const { calls, daemon } = recordingDaemon({ answers: { planRegister: taken } });
   const run = (parameters: Record<string, unknown>, sessionIssue = "LEGION-208") =>
-    createLegionTool({
+    legionTool({
       pi,
       daemon,
       controllerGrant: noControllerGrant,
@@ -1422,7 +1435,7 @@ test("register_plan passes on the daemon's refusal of a plan with its code and e
     { code: "PLAN_REFUSED" }
   );
   const { daemon } = recordingDaemon({ answers: { planRegister: refusal } });
-  const result = await createLegionTool({
+  const result = await legionTool({
     pi,
     daemon,
     controllerGrant: noControllerGrant,
@@ -1451,7 +1464,7 @@ test("register_plan passes on the daemon's refusal of a plan with its code and e
 test("stop_task stops the task its block names, and is the architect's alone", async () => {
   const { calls, daemon } = recordingDaemon({});
   const run = (session: LegionToolSession, parameters: Record<string, unknown>) =>
-    createLegionTool({
+    legionTool({
       pi,
       daemon,
       controllerGrant: noControllerGrant,
@@ -1546,7 +1559,7 @@ const LOOK_ID = "AW4FVNJMOMMYLHJQ7XVPHX5RIA";
 
 test("a named look's report posts its check_opened_at and look_id, and a step's completion posts neither", async () => {
   const { calls, daemon } = recordingDaemon({ state: stateAt("testing") });
-  const tool = createLegionTool({
+  const tool = legionTool({
     pi,
     daemon,
     controllerGrant: noControllerGrant,
@@ -1600,7 +1613,7 @@ test("handoff_complete finds the phase's handoff record and the pushed tip, and 
     jj: JjRunner = paneJj(),
     latestHandoff: LatestHandoff = paneDispatch(reads)
   ) =>
-    createLegionTool({
+    legionTool({
       pi,
       daemon,
       controllerGrant: noControllerGrant,
@@ -1768,7 +1781,7 @@ test("the planner, the tester and the reviewer post their phase's handoff record
   ] as const) {
     const reads: string[] = [];
     const { calls, daemon } = recordingDaemon({ state: stateAt(phase) });
-    const result = await createLegionTool({
+    const result = await legionTool({
       pi,
       daemon,
       controllerGrant: noControllerGrant,
@@ -1820,7 +1833,7 @@ test("the retro's handoff_complete posts its rating of the plan as planRating an
   const reads: string[] = [];
   const { calls, daemon } = recordingDaemon({ state: stateAt("retro") });
   const reason = "The plan's tester step caught the regression the review would have missed.";
-  const result = await createLegionTool({
+  const result = await legionTool({
     pi,
     daemon,
     controllerGrant: noControllerGrant,
@@ -1876,7 +1889,7 @@ test("a completion once the issue moved on posts the role's own newest record of
     const { calls, daemon } = recordingDaemon({
       state: { issues: { [issue]: { key: issue, phase } } },
     });
-    const result = await createLegionTool({
+    const result = await legionTool({
       pi,
       daemon,
       controllerGrant: noControllerGrant,
@@ -1927,7 +1940,7 @@ test("an implementer whose issue is in testing posts its implement record, thoug
   const asked: string[] = [];
   const workspace = paneJj(STANDING, false);
   const { calls, daemon } = recordingDaemon({ state: stateAt("testing") });
-  const result = await createLegionTool({
+  const result = await legionTool({
     pi,
     daemon,
     controllerGrant: noControllerGrant,
@@ -1979,7 +1992,7 @@ test("a tester with no record on a held issue posts @-, and the daemon's answer 
     state: stateAt("held"),
     answers: { handoffComplete: refusal },
   });
-  const result = await createLegionTool({
+  const result = await legionTool({
     pi,
     daemon,
     controllerGrant: noControllerGrant,
@@ -2046,7 +2059,7 @@ test("a report on its closed issue's production check carries a verdict and no c
     },
   });
   const run = (session: LegionToolSession, parameters: Record<string, unknown>) =>
-    createLegionTool({
+    legionTool({
       pi,
       daemon,
       controllerGrant: noControllerGrant,
@@ -2118,7 +2131,7 @@ test("a report on its closed issue's production check carries a verdict and no c
       },
     },
   });
-  const testerAtDone = await createLegionTool({
+  const testerAtDone = await legionTool({
     pi,
     daemon: testerDaemon,
     controllerGrant: noControllerGrant,
@@ -2158,7 +2171,7 @@ test("a report on its closed issue's production check carries a verdict and no c
   const { calls: closedCalls, daemon: closedDaemon } = recordingDaemon({
     state: { issues: { "LEGION-208": { key: "LEGION-208", phase: "done" } } },
   });
-  const implementerAtDone = await createLegionTool({
+  const implementerAtDone = await legionTool({
     pi,
     daemon: closedDaemon,
     controllerGrant: noControllerGrant,
@@ -2194,7 +2207,7 @@ test("a report on its closed issue's production check carries a verdict and no c
 /** The tester's `handoff_complete` with `parameters`, over `daemon`. A report resolves no handoff
  * record and no commit: the report is never asked. */
 function testerReport(daemon: () => LegionDaemonClient) {
-  const tool = createLegionTool({
+  const tool = legionTool({
     pi,
     daemon,
     controllerGrant: noControllerGrant,
@@ -2311,7 +2324,7 @@ test("a refused completion surfaces the daemon's code", async () => {
     state: stateAt("implementing"),
     answers: { handoffComplete: refusal },
   });
-  const tool = createLegionTool({
+  const tool = legionTool({
     pi,
     daemon,
     controllerGrant: noControllerGrant,
@@ -2473,6 +2486,9 @@ function controllerTool(daemon: () => LegionDaemonClient, minted: string[]): Reg
     },
     onUpdateAnswered: () => {
       throw new Error("a controller answers no update message");
+    },
+    onWaitDeclared: () => {
+      throw new Error("a controller declares no wait");
     },
     handoffReport: noHandoffReport,
     branchHead: noBranchHead,
@@ -2777,7 +2793,7 @@ test("an architect's operation set is the tree's operations and none of the agen
   const opSchema = z.toJSONSchema(toolFor(claimSession("architect")).parameters as z.ZodType)
     .properties?.op;
   const declared = typeof opSchema === "object" ? (opSchema.enum ?? []).map(String) : [];
-  expect(declared).toHaveLength(29);
+  expect(declared).toHaveLength(30);
   for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
     const tool = toolFor(architect);
     const available: string[] = [];
@@ -2814,7 +2830,7 @@ test("an architect's operation set is the tree's operations and none of the agen
 test("an architect's agent action is refused as unavailable before any grant", async () => {
   for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
     const { calls, daemon } = recordingDaemon({});
-    const tool = createLegionTool({
+    const tool = legionTool({
       pi,
       daemon,
       controllerGrant: noControllerGrant,
@@ -2866,6 +2882,7 @@ test("read_build answers the package and version this process loaded, both contr
       daemon,
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
+      onWaitDeclared: () => undefined,
       handoffReport: noHandoffReport,
       branchHead: noBranchHead,
       dispatch: noDispatch,
@@ -2891,7 +2908,7 @@ test("read_build answers the package and version this process loaded, both contr
 test("read_build says the daemon stated no contract, and belongs to the controller session too", async () => {
   const { daemon } = recordingDaemon({});
   const toolFor = (active: LegionToolSession) =>
-    createLegionTool({
+    legionTool({
       pi,
       daemon,
       controllerGrant: noControllerGrant,
@@ -3165,7 +3182,7 @@ test("pause and resume are offered to no architect and no phase worker", async (
   const claims = EVERY_SESSION.filter((session) => session.kind !== "controller");
   expect(claims).toHaveLength(7);
   for (const session of claims) {
-    const tool = createLegionTool({
+    const tool = legionTool({
       pi,
       daemon,
       controllerGrant: noControllerGrant,
@@ -3399,7 +3416,7 @@ test("a phase worker and an architect have neither replay_give_up nor discard_gi
   const claims = EVERY_SESSION.filter((session) => session.kind !== "controller");
   expect(claims).toHaveLength(7);
   for (const session of claims) {
-    const tool = createLegionTool({
+    const tool = legionTool({
       pi,
       daemon,
       controllerGrant: noControllerGrant,
@@ -3426,6 +3443,74 @@ test("a phase worker and an architect have neither replay_give_up nor discard_gi
     }
   }
   expect(posted).toEqual([]);
+});
+
+// dispatch://INFRA-2040: a phase worker declares its wait with its own claim, as its
+// ready_for_update is authenticated, and the tool hands the session the id of the wait the daemon
+// recorded, which the session's phase reminder reports news against. An architect and the
+// controller are refused it by the operation's name, before any request.
+test("a phase worker's declare_wait posts the declaration with its claim and tells the session the wait's id", async () => {
+  const { posted, daemon } = goldenDaemon({ "/legion/v1/claims/wait": "wait.json" });
+  const declared: Array<readonly [string, string]> = [];
+  const toolOf = (session: LegionToolSession) =>
+    createLegionTool({
+      pi,
+      daemon,
+      controllerGrant: noControllerGrant,
+      onUpdateAnswered: () => undefined,
+      onWaitDeclared: (waitContext, waitId) => {
+        declared.push([waitContext.sessionManager.getSessionId(), waitId]);
+      },
+      handoffReport: noHandoffReport,
+      branchHead: noBranchHead,
+      dispatch: noDispatch,
+      session: () => session,
+    });
+  const parameters = {
+    op: "declare_wait",
+    waiting_on: "the review of LEGION-207's pull request",
+    wake_at: "2026-11-14T08:00:00Z",
+  };
+
+  const result = await toolOf(claimSession("reviewer")).execute(
+    "",
+    parameters,
+    undefined,
+    undefined,
+    context()
+  );
+  expect(result.isError).toBeUndefined();
+  expect(result.details).toEqual(daemonFixture("wait.json"));
+  expect(posted).toEqual([
+    [
+      "/legion/v1/claims/wait",
+      {
+        claimToken: roleToken("omp", "LEGION-208", "reviewer"),
+        sessionId: "ses_208",
+        secret: CLAIM_SECRET,
+        waitingOn: "the review of LEGION-207's pull request",
+        wakeAt: "2026-11-14T08:00:00Z",
+      },
+    ],
+  ]);
+  expect(declared).toEqual([["ses_208", "3f6c2a9e-8b14-4d7a-9e25-1c0b7f4d2a68"]]);
+
+  for (const session of EVERY_SESSION.filter((candidate) => candidate.kind !== "phase-worker")) {
+    await expect(
+      toolOf(session).execute("", parameters, undefined, undefined, context())
+    ).resolves.toEqual({
+      content: [
+        {
+          type: "text",
+          text: `declare_wait is not available to ${session.kind === "architect" ? "an" : "a"} ${session.kind} session`,
+        },
+      ],
+      details: {},
+      isError: true,
+    });
+  }
+  expect(posted).toHaveLength(1);
+  expect(declared).toHaveLength(1);
 });
 
 test("read_state with no field summarizes 92 issues under the tool's limit, naming every one", async () => {
@@ -3644,9 +3729,9 @@ test("read_state's summary names the live trees and each held issue with its rea
 
   const golden = await summaryLinesOf(goldenDaemon({ "/legion/v1/state": "state.json" }).daemon);
   expect(admissionLines(golden)).toEqual([
-    "active LEGION-208 LEGION-210 LEGION-212 LEGION-218 LEGION-219 LEGION-220",
+    "active LEGION-208 LEGION-210 LEGION-212 LEGION-218 LEGION-219 LEGION-220 LEGION-221",
     "waiting LEGION-212 LEGION-211 LEGION-216",
-    "trees LEGION-208 LEGION-210 LEGION-211 LEGION-212 LEGION-215 LEGION-216 LEGION-218 LEGION-219",
+    "trees LEGION-208 LEGION-210 LEGION-211 LEGION-212 LEGION-215 LEGION-216 LEGION-218 LEGION-219 LEGION-221",
     "blocked LEGION-209 on LEGION-210 LEGION-213",
     "blocked LEGION-216 on LEGION-210",
     "held LEGION-209 dispatch_blocker by LEGION-210 LEGION-213",

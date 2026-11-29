@@ -182,6 +182,11 @@ type workflowRuntime struct {
 	idleStore   *store.Store
 	idleRuntime issuePods
 	idleTick    time.Duration
+	// heldBackstops is each due backstop this boot's wake tick left due because the design gate
+	// holds its merger, by the backstop's row id (fireDueBackstops): what logs the hold once per
+	// backstop and per boot, and the taking once, when the first tick that reads the gate open
+	// takes it. Only the wake tick's goroutine reads or writes it.
+	heldBackstops map[int64]struct{}
 	// idleRepositoryDrifted is whether the issue's pod was built from a repository its record no
 	// longer holds (supervision.podRepositoryDrifted), the idle rule's repository hold. It is a
 	// function and not the runtime for the reason plan.recordedRepository is one: the
@@ -890,13 +895,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// pass reports only with the state events on, which the boot turns on after this.
 	w.lingerWake = newLingerWake()
 	w.admission.UseLingerWake(w.lingerWake.arm)
-	// The mirror runs before both deciders, and that order is load-bearing. The engine decides
-	// whether to start a child and admission whether to admit a root inside this same
-	// transaction, from the mirror's rows, so the row an event carries must already be written
-	// when they look. Neither could write it itself: the engine returns early on an event whose
-	// sequence or status it has already seen (Engine.dispatchIssue), which is exactly the
-	// blocked-by-only edit this mirror exists for, and admission runs second in any case.
-	w.handlers, w.reviewAppLogin = []intake.Handler{blockers.NewMirror(w.records, cfg.Project), w.engine, w.admission}, reviewAppLogin
+	w.handlers, w.reviewAppLogin = factHandlers(w.records, cfg.Project, w.engine, w.admission), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	// The boot writes through the bare records, so it asks for no follow of a record it fills:
 	// backfillRepositories says why.
@@ -915,6 +914,25 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		return nil, err
 	}
 	return w, nil
+}
+
+// factHandlers is the chain every fact of the project is applied through (intake.ApplyFact), in
+// the order the daemon applies them: the API's facts, the durable consumers', the outbox's and
+// supervision's alike.
+//
+// The mirror runs before both deciders, and that order is load-bearing. The engine decides
+// whether to start a child and admission whether to admit a root inside this same
+// transaction, from the mirror's rows, so the row an event carries must already be written
+// when they look. Neither could write it itself: the engine returns early on an event whose
+// sequence or status it has already seen (Engine.dispatchIssue), which is exactly the
+// blocked-by-only edit this mirror exists for, and admission runs second in any case.
+//
+// The wait reconciler runs last, after both deciders, and that order is load-bearing too: it
+// ends each wait the fact stopped standing from what the record reads once every other write of
+// the fact is made (workflow.WaitReconciler), admission's among them, so a re-admission's new
+// generation ends a wait in the fact that wrote it.
+func factHandlers(records record.Store, project string, engine *workflow.Engine, admission *admit.Admission) []intake.Handler {
+	return []intake.Handler{blockers.NewMirror(records, project), engine, admission, workflow.NewWaitReconciler(engine)}
 }
 
 // queueGatedStepsPublish queues the deployment's design-gate steps for the project's Dispatch
@@ -1570,6 +1588,89 @@ func (w *workflowRuntime) lookHolds(ctx context.Context, key string, look superv
 	return holds, nil
 }
 
+// waitHolds answers supervise's Deps.WaitHolds from the record, through the workflow's one rule
+// (workflow.Engine.WaitHoldsSend): the standing wait of c's worker, "" for none, and whether it
+// holds d — a task the claim had already taken when it declared, one a death in its turn took back
+// or one of a phase entry no higher than the entry it had taken, or the daemon's own delivery of a
+// relaunch's record (supervise.Delivery.Relaunch), which hands no work. Any other delivery is new
+// work, which the wait does not hold: the machine ends the wait just before that delivery leaves
+// (endWait, dispatch://INFRA-2040 R3's third end).
+//
+// It only reads, in a read-only transaction of its own, which takes no lock of the daemon's: the
+// machine asks it holding its own lock, as it asks phaseHolds.
+func (w *workflowRuntime) waitHolds(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, bool, error) {
+	var wait string
+	var holds bool
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		wait, holds, err = w.engine.WaitHoldsSend(ctx, tx, c.Token, d)
+		return err
+	}); err != nil {
+		return "", false, fmt.Errorf("weigh the send of %s against the wait of %s: %w", d.ID, c.Token, err)
+	}
+	return wait, holds, nil
+}
+
+// endWait answers supervise's Deps.EndWait: it ends wait, the standing wait of c's worker that d's
+// send ends as new work, through the workflow's one end of it (workflow.Engine.EndWaitAtSend), in
+// a transaction of its own, and logs `wait: ended` once that transaction commits (store.OnCommit).
+// The fact lock is not taken, and not needed: sendPending sends only to a ready or idle claim, and
+// a wait is declared only in a turn, so the declaration and this end never run at once for one
+// claim, and the end is a compare-and-set on the wait's id that leaves a wait some fact ended
+// meanwhile as that fact ended it.
+func (w *workflowRuntime) endWait(ctx context.Context, c supervise.Claim, d supervise.Delivery, wait string) error {
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return w.engine.EndWaitAtSend(ctx, tx, c, d, wait)
+	}); err != nil {
+		return fmt.Errorf("end the wait %s of %s at the send of %s: %w", wait, c.Token, d.ID, err)
+	}
+	return nil
+}
+
+// gateNote answers supervise's Deps.GateNote: the design gate's state that a task of c's merger
+// carries at its send (dispatch://INFRA-2040 R7), built by the workflow's one rule
+// (workflow.MergerGateNote) from the merger's issue and its tree's gate rows as the record holds
+// them at that moment, and for the gate's own task (supervise.Delivery.GateMessage, R8) the
+// gate's whole message, built from the same reading (workflow.MergerGateMessage). The machine asks
+// it holding its own lock, as it asks phaseHolds, so the read is a read-only transaction of its
+// own and takes no lock of the daemon's.
+func (w *workflowRuntime) gateNote(ctx context.Context, c supervise.Claim, d supervise.Delivery) (supervise.GateNote, error) {
+	build := workflow.MergerGateNote
+	if d.GateMessage {
+		build = workflow.MergerGateMessage
+	}
+	return readMergerGateNote(ctx, w.pool, w.records, w.gatedSteps, c.Issue, c.Role, build)
+}
+
+// readMergerGateNote is the design gate's state that a task or the update ask of role on the issue
+// key carries now, as build writes it (workflow.MergerGateNote, or workflow.MergerGateMessage for
+// the gate's own task): the issue and its tree's gate rows under steps, the steps the deployment
+// gates, read in a read-only transaction of its own. Only a merger's carries one, and only under a
+// deployment that gates a step, since no other is ever held or told the gate's state, so no other
+// reads anything; an issue the record does not hold carries none.
+func readMergerGateNote(ctx context.Context, pool *store.Pool, records record.Store, steps []record.DesignStep,
+	key string, role claim.Role, build func(record.Issue, claim.Role, record.TreeGate) supervise.GateNote) (supervise.GateNote, error) {
+	var note supervise.GateNote
+	if role != claim.RoleMerger || len(steps) == 0 {
+		return note, nil
+	}
+	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := records.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return err
+		}
+		rows, err := records.GatesOf(ctx, tx, issue.Tree)
+		if err != nil {
+			return err
+		}
+		note = build(*issue, role, record.TreeGate{Steps: steps, Rows: rows})
+		return nil
+	}); err != nil {
+		return supervise.GateNote{}, fmt.Errorf("read the design gate of the tree of %s for its %s: %w", key, role, err)
+	}
+	return note, nil
+}
+
 // retroWakeHolds answers supervise's Deps.RetroWakeHolds from the record: whether the tree root
 // key, whose architect's claim holds the task of a retro's wake, still takes that wake
 // (workflow.RetroWakeStands, the rule the outbox's start of the wake is fenced on too), at this
@@ -2133,8 +2234,16 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	// takes the lock every fact applies under: a read of the live records for the repository
 	// caches (refreshLive) never publishes over an issue it is recording. It settles the runs its
 	// writes end as a fact does (intake.OpenSettlers), before it commits.
+	//
+	// The pass also names itself as the fact its writes are caused by (intake.WithAppliedFact), so
+	// a wait any of its writes ends — the engine's own transitions it applies among them — is ended
+	// by this pass, which has no event id of its own.
+	pass := "recovery"
+	if boot {
+		pass = "boot"
+	}
 	var refused []string
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(intake.WithAppliedFact(ctx, "reconcile", pass+":"+w.bootID), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize the reconcile with every fact: %w", err)
@@ -2196,6 +2305,13 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		}
 		var err error
 		if refused, err = w.admission.Reconcile(ctx, tx, listed, target, position); err != nil {
+			return err
+		}
+		// The reconcile is the one admission pass outside a fact: its re-admissions, promotions
+		// and recorded observations are written in this transaction, so the waits they stopped end
+		// in it, as the last handler ends a fact's (workflow.WaitReconciler), ended by this pass
+		// under the name it applies itself as (intake.WithAppliedFact above).
+		if err := w.engine.EndStaleWaits(ctx, tx); err != nil {
 			return err
 		}
 		return settle(ctx, tx)
@@ -2348,6 +2464,23 @@ func (w *workflowRuntime) applySweepFacts(ctx context.Context, facts []sweptFact
 	return first
 }
 
+// quietByDesign is the whole of what the silence sweep reads of the record before it mints its
+// facts (supervision.quietByDesign): the engine's batched reading of which of keys' claims a
+// closed design gate holds or a standing wait explains (workflow's Engine.QuietByDesign), in a
+// read-only transaction of its own and outside the fact lock, as the sweep's read of which of its
+// facts are applied already is (applySweepFacts).
+func (w *workflowRuntime) quietByDesign(ctx context.Context, keys []record.RoleRunKey) (map[claim.Token]struct{}, error) {
+	var quiet map[claim.Token]struct{}
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		quiet, err = w.engine.QuietByDesign(ctx, tx, keys)
+		return err
+	}); err != nil {
+		return nil, fmt.Errorf("read which claims a wait or the design gate explains: %w", err)
+	}
+	return quiet, nil
+}
+
 // attach gives the workflow what only supervision has: the outbox, built on its supervisor and
 // its runtime, and the deployment's budget limits, which a failed claim's fact carries to the
 // workflow engine (applyTerminal). The pace a paced catch-up's wake line names is the
@@ -2385,6 +2518,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.limits = supervision.supervisor.deps.Limits
 	supervision.supervisor.OnDurableState(w.claimDurableState)
 	supervision.applySweepFacts = w.applySweepFacts
+	supervision.quietByDesign = w.quietByDesign
 	if w.pauses != nil {
 		// The flag is read again at each sweep (decision 18), so a pause made or ended through
 		// another daemon of a rolling restart reaches this daemon's machines within one sweep.

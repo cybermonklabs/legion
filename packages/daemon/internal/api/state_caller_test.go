@@ -527,6 +527,13 @@ func withoutEntryKeys(t *testing.T, body []byte) []byte {
 // is the full state with exactly the keys that row's own contract holds back taken out of it.
 func withoutLeakCheckCauses(t *testing.T, body []byte) []byte {
 	t.Helper()
+	return withoutClaimViewKey(t, body, "leakCheckCause")
+}
+
+// withoutClaimViewKey is a state body with no claim view — an issue's architect, or the claim of
+// any of its workers — carrying key.
+func withoutClaimViewKey(t *testing.T, body []byte, key string) []byte {
+	t.Helper()
 	var served map[string]any
 	if err := json.Unmarshal(body, &served); err != nil {
 		t.Fatalf("decode state %s: %v", body, err)
@@ -534,12 +541,12 @@ func withoutLeakCheckCauses(t *testing.T, body []byte) []byte {
 	for _, issue := range served["issues"].(map[string]any) {
 		issue := issue.(map[string]any)
 		for _, view := range decodedClaimViews(issue) {
-			delete(view, "leakCheckCause")
+			delete(view, key)
 		}
 	}
 	encoded, err := json.Marshal(served)
 	if err != nil {
-		t.Fatalf("encode the state %s without its leak-check causes: %v", body, err)
+		t.Fatalf("encode the state %s without the claim views' %s: %v", body, key, err)
 	}
 	return encoded
 }
@@ -657,20 +664,27 @@ func withRepositoriesAt152(t *testing.T, body []byte) []byte {
 }
 
 // servedAt is a state body with the shapes applied that a caller at contract is served beside the
-// keys a row of the table below names column by column: each claim view without the two keys
-// shapedAnswersContract added (api's withoutClaimRoundReport) where contract is below it, and
-// what servedShape applies. It serves the table as withoutQuietKeys does: a row's baseline is the
-// full state with exactly the keys that row's own contract holds back taken out of it.
+// keys a row of the table below names column by column: each claim view without the two keys the
+// wait entry added (api's withoutWaitAndHold) where contract is below its number
+// (entryNumber(waitContract)), without the two keys shapedAnswersContract added (api's
+// withoutClaimRoundReport) where contract is below that, and what servedShape applies. It serves
+// the table as withoutQuietKeys does: a row's baseline is the full state with exactly the keys
+// that row's own contract holds back taken out of it.
 func servedAt(t *testing.T, body []byte, contract int) []byte {
 	t.Helper()
 	var served map[string]any
 	if err := json.Unmarshal(body, &served); err != nil {
 		t.Fatalf("decode state %s: %v", body, err)
 	}
-	if contract < shapedAnswersContract {
-		for _, issue := range served["issues"].(map[string]any) {
-			issue := issue.(map[string]any)
-			for _, view := range decodedClaimViews(issue) {
+	for _, issue := range served["issues"].(map[string]any) {
+		issue := issue.(map[string]any)
+		for _, view := range decodedClaimViews(issue) {
+			if contract < entryNumber(waitContract) {
+				for _, key := range waitKeys {
+					delete(view, key)
+				}
+			}
+			if contract < shapedAnswersContract {
 				for _, key := range roundReportKeys {
 					delete(view, key)
 				}
@@ -698,13 +712,15 @@ func servedAt(t *testing.T, body []byte, contract int) []byte {
 // experiment assignments, the two times of each issue's entry task, each repository's `apps`, the
 // project's pause, each root's `treeRuns`, the gated steps of a root on an ancestor's basis, the
 // four keys of a correction of an issue's repository, the daemon block's `stateSeq`, the
-// repository caches' word for the source of their capability row and the intake's give-ups among
-// the keys it is served without, and its repositories block in the shape contract 152 gave it,
-// since such a pod is below every row of stateNarrowings and of valueStrips. The measure of a tree
-// that has stopped is read in finer grain by quiet_time_test.go, the two times by
-// architect_handshake_test.go and the sequence by state_seq_test.go. A pod at this contract, and a
-// caller in no pod — the operator's `legion state`, whose open-rounds line reads both fields,
-// whose queue line reads those wakes and whose tool-call line reads the step records — are served
+// repository caches' word for the source of their capability row, the intake's give-ups, each
+// claim view's wait and each merger's hold among the keys it is served without, and its
+// repositories block in the shape contract 152 gave it, since such a pod is below every row of
+// stateNarrowings and of valueStrips. The measure of a tree that has stopped is read in finer
+// grain by quiet_time_test.go, the two times by architect_handshake_test.go, the sequence by
+// state_seq_test.go, the wait by state_wait_test.go and the hold by state_hold_test.go. A pod at
+// this contract, and a caller in no pod — the operator's `legion state`, whose open-rounds line
+// reads both fields, whose queue line reads those wakes, whose tool-call line reads the step
+// records, whose waits line reads the waits and whose holds line reads the holds — are served
 // everything. The claims are the state snapshot's own, so there is no readable state whose
 // caller's contract is unknown: a snapshot without them is no state, and the route refuses it.
 func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
@@ -1009,6 +1025,9 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 			// keys and `daemon.stateSeq`. Every row but the three served this daemon's own body is served
 			// the repositories block in contract 152's shape before any key of it is taken out
 			// (withRepositoriesAt152); those three are served the block repositoriesLiveContract writes.
+			// None of these pods is served a claim view's `wait` or `hold`, the two keys of the wait
+			// entry, which is above every contract a pod's claims place a caller at (podContracts), so
+			// servedAt takes both off every row's want.
 			if tc.rounds && tc.stall {
 				want := full
 				if !tc.answers {
@@ -1123,8 +1142,10 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 			// `treeRuns` gone, the key gateBasisContract added beside the gated steps of a root on an
 			// ancestor's basis, which go with `gatedSteps` itself for a caller this far back
 			// (withoutGateBasis), with `dispatchCredential` gone, the key dispatchCredentialContract
-			// added (withoutDispatchCredential), and with `daemon.stateSeq`, `daemon.stateId` and
-			// `daemon.stateRun` gone, the keys stateSeqContract added (withoutStateSeq).
+			// added (withoutDispatchCredential), with `daemon.stateSeq`, `daemon.stateId` and
+			// `daemon.stateRun` gone, the keys stateSeqContract added (withoutStateSeq), and with each
+			// claim view's `wait` and `hold` gone, the two keys the wait entry added
+			// (withoutWaitAndHold).
 			// Every row that reaches here is below all of them, so every one of them goes whatever
 			// the row is; contract 132's strip takes a word of the line's `kind` and no key, and
 			// this fixture stands no member of that kind.
@@ -1191,10 +1212,14 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 					if !tc.stall {
 						delete(view, "step")
 					}
-					// Every row that reaches here is below shapedAnswersContract, below
-					// leakCheckCauseContract and below recordFieldsContract too, so none of its
-					// callers is served the two keys contract 193 added to a claim view, the
-					// `leakCheckCause` contract 87 added or the six the decided record added.
+					// Every row that reaches here is below the wait entry's number, below
+					// shapedAnswersContract, below leakCheckCauseContract and below
+					// recordFieldsContract too, so none of its callers is served the two keys the wait
+					// entry added to a claim view, the two contract 193 added, the `leakCheckCause`
+					// contract 87 added or the six the decided record added.
+					for _, key := range waitKeys {
+						delete(view, key)
+					}
 					for _, key := range roundReportKeys {
 						delete(view, key)
 					}

@@ -101,6 +101,7 @@ const tool = createLegionTool({
   session: () => ({ kind: "architect", ...input.claim }),
   controllerGrant: () => unexpected("controller grant"),
   onUpdateAnswered: () => undefined,
+  onWaitDeclared: () => undefined,
   handoffReport: () => unexpected("handoff report"),
   branchHead: () => unexpected("branch head"),
   dispatch: async () => board,

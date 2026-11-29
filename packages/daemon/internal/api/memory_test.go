@@ -45,15 +45,18 @@ func drawnAt(t *testing.T, experiment string) string {
 // hold, every root carries whether its tree runs, one issue carries the correction of its
 // repository and one the change Dispatch has named that the daemon has not applied, its capability
 // report holds the repository caches' row with that source's own word, and the body carries the
-// daemon's Dispatch credential under dispatch_token_broker. The same record ten seconds into a
-// pause is the paused state (pausedState), which carries `paused`; narrowing_test.go's
-// narrowingState puts that pause beside this state, so one state proves every band of
-// stateNarrowings, that they compose, and the value strip of a capability row's `source` beside
-// them. It stands no member of the line of the kind 132 added, whose value strip
+// daemon's Dispatch credential under dispatch_token_broker. LEGION-208's implementer carries the
+// wait it declared, which stands, and LEGION-221's merger the closed design gate's hold. The same
+// record ten seconds into a pause is the paused state (pausedState), which carries `paused`;
+// narrowing_test.go's narrowingState puts that pause beside this state, so one state proves every
+// band of stateNarrowings, that they compose, and the value strip of a capability row's `source`
+// beside them. It stands no member of the line of the kind 132 added, whose value strip
 // waiting_on_issue_test.go proves, and the pause's other key, `lastPause`, is the last-pause
 // fixture's. What the quiet-time band is measured on in finer grain — both halves on each member
 // of one tree, and neither on an issue whose tree has left the workflow — is quiet_time_test.go's
-// state of its own, and what the gate-basis band is, gate_basis_wire_test.go's.
+// state of its own, what the gate-basis band is, gate_basis_wire_test.go's, what the wait's band
+// is measured on, a wait that stands and one that does not, state_wait_test.go's, and the hold's,
+// state_hold_test.go's.
 
 // issueViews is every issue of a state body, decoded as the plugin's reader sees it, by key.
 func issueViews(t *testing.T, body []byte) map[string]map[string]any {
@@ -136,13 +139,16 @@ var (
 // gateBasisContract's row takes — and a pod at this daemon's declared contract (DaemonAPIVersion),
 // a pod whose claims record no contract and a caller in no pod — the operator's `legion state`,
 // whose memory line reads the draws, whose experiment lines read the assignments, whose queue line
-// reads the wakes, whose tool-call line reads the step records and whose merge-wait line reads the
-// waits — are served all of them, the basis and every root's `treeRuns` with the rest.
+// reads the wakes, whose tool-call line reads the step records, whose merge-wait line reads the
+// waits on GitHub, whose waits line reads the waits workers declared and whose holds line reads
+// the design gate's holds — are served all of them, the basis and every root's `treeRuns` with the
+// rest.
 func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(memoryContract-1))
 	fullWakes, fullCarried := wakesServed(t, full)
 	fields := []string{"memoryGroup", "updateRound", "gatedSteps", "waitingLine", "leakCheckCause", TreeMovedAtField, QuietHoursField,
-		"assignments", "apps", "treeRuns", "basis", string(GatedStepOpenOnBasis), string(GatedStepPendingOnBasis), "dispatchCredential"}
+		"assignments", "apps", "treeRuns", "basis", string(GatedStepOpenOnBasis), string(GatedStepPendingOnBasis), "dispatchCredential",
+		"wait", "hold"}
 	for _, field := range append(fields, recordFieldKeys...) {
 		field := `"` + field + `"`
 		if !strings.Contains(string(full), field) {
@@ -287,6 +293,12 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		// every row here, so one column answers for both. No pod reading places a caller at that
 		// contract (podContracts), so only the rows served this daemon's own body are served it.
 		basis bool
+		// waiting is whether the caller is served a claim view's `wait`, the wait its worker
+		// declared while it stands, and a merger's `hold`, the design gate's hold on it (the wait
+		// entry, entryNumber(waitContract), which added both). No pod reading places a caller at
+		// that entry (podContracts), so only the rows served this daemon's own body are served
+		// either.
+		waiting bool
 	}{
 		{name: "a pod whose plugin is a contract behind", remote: statePodAddr + ":41000", claims: podClaims(memoryContract - 1), rounds: true, contract: memoryContract - 1},
 		{name: "a pod below PodUpdateContract, below every narrowing", remote: statePodAddr + ":41000", claims: podClaims(supervise.PodUpdateContract - 1), contract: supervise.PodUpdateContract - 1},
@@ -382,9 +394,9 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		// (contract_shapes_test.go).
 		{name: "a pod at pauseContract", remote: statePodAddr + ":41000", claims: podClaims(pauseContract), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, contract: pauseContract},
 		{name: "a pod just below shapedAnswersContract", remote: statePodAddr + ":41000", claims: podClaims(shapedAnswersContract - 1), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, contract: shapedAnswersContract - 1},
-		{name: "a pod at this contract", remote: statePodAddr + ":41000", claims: podClaims(DaemonAPIVersion()), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, seq: true, caches: true, giveUps: true, contract: DaemonAPIVersion(), basis: true, credential: true},
-		{name: "a pod whose claims record no contract", remote: statePodAddr + ":41000", claims: podClaims(0), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, seq: true, caches: true, giveUps: true, contract: DaemonAPIVersion(), basis: true, credential: true},
-		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(memoryContract - 1), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, seq: true, caches: true, giveUps: true, contract: DaemonAPIVersion(), basis: true, credential: true},
+		{name: "a pod at this contract", remote: statePodAddr + ":41000", claims: podClaims(DaemonAPIVersion()), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, seq: true, caches: true, giveUps: true, contract: DaemonAPIVersion(), basis: true, credential: true, waiting: true},
+		{name: "a pod whose claims record no contract", remote: statePodAddr + ":41000", claims: podClaims(0), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, seq: true, caches: true, giveUps: true, contract: DaemonAPIVersion(), basis: true, credential: true, waiting: true},
+		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(memoryContract - 1), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, seq: true, caches: true, giveUps: true, contract: DaemonAPIVersion(), basis: true, credential: true, waiting: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := stateFrom(t, populatedState(t), tc.remote, tc.claims)
@@ -405,28 +417,30 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 			// and LEGION-214's is no live tree, so neither carries a measure whoever asks.
 			drawn := map[string]bool{"LEGION-208": true, "LEGION-209": true, "LEGION-220": true}
 			gated := map[string]bool{"LEGION-207": true, "LEGION-208": true, "LEGION-210": true, "LEGION-211": true, "LEGION-212": true,
-				"LEGION-214": true, "LEGION-215": true, "LEGION-216": true, "LEGION-218": true, "LEGION-219": true}
+				"LEGION-214": true, "LEGION-215": true, "LEGION-216": true, "LEGION-218": true, "LEGION-219": true, "LEGION-221": true}
 			onBasis := map[string]bool{"LEGION-207": true, "LEGION-214": true}
 			lined := map[string]bool{"LEGION-211": true, "LEGION-212": true, "LEGION-216": true}
 			measured := map[string]bool{"LEGION-208": true, "LEGION-209": true, "LEGION-210": true, "LEGION-211": true, "LEGION-212": true,
-				"LEGION-215": true, "LEGION-216": true, "LEGION-218": true, "LEGION-219": true, "LEGION-220": true}
+				"LEGION-215": true, "LEGION-216": true, "LEGION-218": true, "LEGION-219": true, "LEGION-220": true, "LEGION-221": true}
 			// The issues the fixture holds an experiment answer for: the drawn tree's root and
 			// its children, each under its tree's draw and its own, and LEGION-210, whose
 			// hand-over settled it at no arm, which is an answer and so a row.
 			assigned := map[string]bool{"LEGION-208": true, "LEGION-209": true, "LEGION-210": true, "LEGION-220": true}
 			// The issues whose current phase names a role carry the entry numbers (entried
 			// below): LEGION-208 and LEGION-220, whose implementers hold the work their rows name,
-			// LEGION-211, whose implementer is behind it, and the reviewing roots LEGION-218 and
-			// LEGION-219, whose reviewers hold theirs. The held, awaiting_person and done issues
-			// carry neither whoever asks. LEGION-208 alone carries the two times: every other
-			// issue would carry an architect's handshake too, a root its own architect's in every
-			// phase and a child its own architect's, and no other architect claim of the fixture
-			// holds one: LEGION-218's, which the operator suspended, LEGION-219's, which a close
-			// retired, and LEGION-220's, which failed, were never queued an entry of this run. The
+			// LEGION-211, whose implementer is behind it, the reviewing roots LEGION-218 and
+			// LEGION-219, whose reviewers hold theirs, and LEGION-221, whose merger the design gate
+			// holds. The held, awaiting_person and done issues carry neither whoever asks. LEGION-208
+			// alone carries the two times: every other issue would carry an architect's handshake
+			// too, a root its own architect's in every phase and a child its own architect's, and no
+			// other architect claim of the fixture holds one: LEGION-218's, which the operator
+			// suspended, LEGION-219's, which a close retired, and LEGION-220's, which failed, were
+			// never queued an entry of this run, and LEGION-221 holds no architect claim. The
 			// architect-stalled arms leave with the two times, and the daemon names one for
 			// LEGION-210, a root no architect claim stands for, and for LEGION-219, whose retired
 			// architect no start of its run waits to relaunch (admit's architectClaimUnreachable).
-			entried := map[string]bool{"LEGION-208": true, "LEGION-211": true, "LEGION-218": true, "LEGION-219": true, "LEGION-220": true}
+			entried := map[string]bool{"LEGION-208": true, "LEGION-211": true, "LEGION-218": true, "LEGION-219": true, "LEGION-220": true,
+				"LEGION-221": true}
 			timed := map[string]bool{"LEGION-208": true}
 			stalled := map[string]bool{"LEGION-210": true, "LEGION-219": true}
 			waits := map[string]bool{"LEGION-218": true, "LEGION-219": true}
@@ -482,6 +496,22 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 			}
 			if leak := strings.Contains(string(body), `"leakCheckCause"`); leak != tc.leak {
 				t.Errorf("the state %s carries a claim view's leakCheckCause = %v, want %v", body, leak, tc.leak)
+			}
+			claimWaits, claimHolds := false, false
+			for _, view := range claimViews(t, body) {
+				if _, carried := view["wait"]; carried {
+					claimWaits = true
+				}
+				if _, carried := view["hold"]; carried {
+					claimHolds = true
+				}
+			}
+			if claimWaits != tc.waiting {
+				t.Errorf("the state %s carries a claim view's wait = %v, want %v", body, claimWaits, tc.waiting)
+			}
+			// The design gate's hold leaves at the wait's contract, beside it (withoutWaitAndHold).
+			if claimHolds != tc.waiting {
+				t.Errorf("the state %s carries a claim view's hold = %v, want %v", body, claimHolds, tc.waiting)
 			}
 			for _, key := range recordFieldKeys {
 				if carries := strings.Contains(string(body), `"`+key+`"`); carries != tc.failure {
@@ -689,6 +719,10 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 					}
 					if !tc.leak {
 						delete(view, "leakCheckCause")
+					}
+					if !tc.waiting {
+						delete(view, "wait")
+						delete(view, "hold")
 					}
 				}
 			}
