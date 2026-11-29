@@ -680,32 +680,40 @@ func (s *roleSend) timedOut() {
 		s.role, s.item.EventID, cmp.Or(s.shown.Holder, "(none)"), publishDeliveryWindow, sendDeliveryFailed))
 }
 
-// answeredLateForward answers forwarded, which the stream stored at seq for the send's holder, when
-// the stream stored it later than the fence and this route's budget after resolvedAt, the
-// resolution that chose that holder (roles.ForwardStoredTooLate), and reports whether it answered.
-// The listener's own clock at the acknowledgement is the first test, which a forward stored in
-// time passes with no read. A forward that test finds late is read back (readStoredFrame) and
-// judged by the stream's own time of the store: late only when that time is late for resolvedAt
-// too and the frame passes frameStoredLate. So a frame another request stored promptly, which this
-// attempt met as a duplicate, is never withdrawn, and every withdrawn frame is one a duplicate
-// reads the kept lane for (lateFrameWithdrawn). A frame that is not late answers nothing here, and
-// a read that fails is the 503 maybe_stored (maybeStored), since the frame may stand or be late.
-// A late one is answered by what its withdrawal finds (withdrawLateForward says the rule) on the
-// kept lane of the frame's own role (frameRole), by which the session relay and a takeover pass
-// copy it: a withdrawn forward is the 504 delivery_failed a send whose window ended gets
-// (deliveryFailed), its error wrapping roles.ErrForwardStoredTooLate, so every client that retries
-// a 504 sends the message again and the retry resolves the holder afresh; a forward that could be
-// neither withdrawn nor left standing is the 503 maybe_stored, since a takeover may still copy it
-// or no pass may ever copy it; and a forward the frame's role's holder still holds the role for,
-// or that a takeover's copy already carries, answers nothing here, and the send is answered as
-// delivered. The forward stored a copy, which marked the charge (sendToRole), and the route's
-// record holds no forward for an answered one (confirm), so its retry is judged as a first send. A
-// retry that resolves the same holder meets the withdrawn frame as a duplicate of its forward,
-// finds the mark and forwards the frame again past it (sendToRole, standing).
-func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time, forwarded contracts.Envelope, seq uint64) bool {
+// answeredLateForward answers forwarded, which the stream acknowledged storing (ack) for the send's
+// holder, when this attempt stored it and the stream stored it later than the fence and this
+// route's budget after resolvedAt, the resolution that chose that holder
+// (roles.ForwardStoredTooLate), and reports whether it answered. Only a frame this attempt stored
+// is judged here: a new copy, or a duplicate of a send of this attempt that went out unanswered
+// (bus.StoredAck.Resent). A frame another send stored, which this attempt met as a duplicate, is
+// never withdrawn here: sendToRole settles it (standing, lateFrameWithdrawn), which reads the
+// stream's answer against any mark its own sender writes. The listener's own clock at the
+// acknowledgement is the first test, which a forward stored in time passes with no read. A forward
+// that test finds late is read back (readStoredFrame) and judged by the stream's own time of the
+// store: late only when that time is late for resolvedAt too and the frame passes frameStoredLate,
+// so every withdrawn frame is one a duplicate reads the kept lane for (lateFrameWithdrawn). A
+// frame that is not late answers nothing here, and a read that fails is the 503 maybe_stored
+// (maybeStored), since the frame may stand or be late. A late one is answered by what its
+// withdrawal finds (withdrawLateForward says the rule) on the kept lane of the frame's own role
+// (frameRole), by which the session relay and a takeover pass copy it: a withdrawn forward is the
+// 504 delivery_failed a send whose window ended gets (deliveryFailed), its error wrapping
+// roles.ErrForwardStoredTooLate, so every client that retries a 504 sends the message again and
+// the retry resolves the holder afresh; a forward that could be neither withdrawn nor left
+// standing is the 503 maybe_stored, since a takeover may still copy it or no pass may ever copy
+// it; and a forward the frame's role's holder still holds the role for, or that a takeover's copy
+// already carries, answers nothing here, and the send is answered as delivered. The forward
+// stored a copy, which marked the charge (sendToRole), and the route's record holds no forward
+// for an answered one (confirm), so its retry is judged as a first send. A retry that resolves the
+// same holder meets the withdrawn frame as a duplicate of its forward, finds the mark and forwards
+// the frame again past it (sendToRole, standing).
+func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time, forwarded contracts.Envelope, ack bus.StoredAck) bool {
+	if ack.Duplicate && !ack.Resent {
+		return false
+	}
 	if !roles.ForwardStoredTooLate(resolvedAt, s.d.delivery.now(), sendRequestBudget) {
 		return false
 	}
+	seq := ack.Sequence
 	// The read has roleForwardTimeout of its own, as the withdrawal's own steps do: the send's
 	// window may have ended while the stream stored the forward.
 	readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
@@ -971,7 +979,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 			ack, err := d.delivery.forwardAndWait(subject, attempt, msgID, window)
 			if err == nil {
 				send.record.charge.stored()
-				if send.answeredLateForward(ctx, resolvedAt, attempt, ack.Sequence) {
+				if send.answeredLateForward(ctx, resolvedAt, attempt, ack) {
 					return
 				}
 				held := attempt

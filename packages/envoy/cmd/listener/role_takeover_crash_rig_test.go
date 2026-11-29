@@ -62,6 +62,10 @@ type crashRig struct {
 	// storeOffsets is, for each forward of the listener's that the stream stored, by its stream
 	// sequence, how far the row's clock ran ahead of the stream's when it did (recordStore).
 	storeOffsets sync.Map
+	// afterStore, when set, is the answer a forward of the listener's gives once the stream
+	// answered it, with that answer, in place of the answer itself: a row holds or loses an
+	// acknowledgement of a forward the stream stored (afterStoreOf).
+	afterStore atomic.Pointer[func(contracts.Envelope, bus.StoredAck) (bus.StoredAck, error)]
 }
 
 func newCrashRig(t *testing.T) *crashRig {
@@ -99,7 +103,14 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string) *crashRig {
 		if err != nil {
 			return nil, err
 		}
-		return rig.recordStore(wait), nil
+		stored := rig.recordStore(wait)
+		return func() (bus.StoredAck, error) {
+			ack, err := stored()
+			if after := rig.afterStore.Load(); after != nil && err == nil {
+				return (*after)(item, ack)
+			}
+			return ack, err
+		}, nil
 	}
 	storedAt := rig.storedAt
 	cfg.takeoverFaults.storedAt.Store(&storedAt)
@@ -162,6 +173,13 @@ func (rig *crashRig) recordStore(wait func() (bus.StoredAck, error)) func() (bus
 		}
 		return ack, err
 	}
+}
+
+// afterStoreOf sets the answer every forward of the listener's gives once the stream answered it
+// (afterStore), for the rest of the row.
+func (rig *crashRig) afterStoreOf(after func(contracts.Envelope, bus.StoredAck) (bus.StoredAck, error)) {
+	rig.afterStore.Store(&after)
+	rig.t.Cleanup(func() { rig.afterStore.Store(nil) })
 }
 
 // storedAt is the listener's read of the time the stream stored the message at seq, which the

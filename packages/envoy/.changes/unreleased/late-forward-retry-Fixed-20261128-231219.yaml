@@ -1,25 +1,30 @@
 kind: Fixed
 body: |-
   A role publish through `POST /v1/messages/publish` whose forward was stored late is now judged by
-  the time the stream stored it. The listener withdraws a forward only when the stream stored it
-  late both for the resolution that chose its holder and for the forward's own `issued_at`, and it
-  reads the claim of the role the forward's topic names, so a forward another request stored in
-  time is never withdrawn. A withdrawal mark that meets another late send's mark is answered
-  `504`, not `200`. A forward the stream answers as a duplicate of a frame stored that late asks
-  the stream whether the frame was withdrawn: it publishes the frame's takeover copy to the role's
-  kept lane, under the id the mark takes. A copy that stores, or one already there, stands and
-  reaches the role's holder; a mark means the frame was withdrawn, and the listener forwards the
-  frame again to the holder, under its own event id and a `Nats-Msg-Id` every listener derives
-  from the frame (`<forward id>:past-withdrawn:<sequence>`), so a retry whose holder's relay
-  acknowledged the withdrawn frame is no longer answered `200` for a frame no session reads. The
-  kept lane's drain settles a kept copy whose forward meets such a frame the same way. A duplicate
-  of a frame stored in time reads the frame back and nothing of the kept lane. When the copy or the
-  read of its answer fails, and on an edge listener, the send is answered `503` with
+  the time the stream stored it. A send withdraws only a frame it stored itself, and only when the
+  stream stored it late both for the resolution that chose its holder and for the frame's own
+  `issued_at`; it reads the claim of the role the frame's topic names. A frame another send stored,
+  a retry under the same key among them, is never withdrawn by the send that meets it. Such a
+  duplicate reads the frame back once. A frame stored in time, or one the kept lane's drain or
+  Dispatch's outbox forwarded (it carries `kept_at`), is answered at once, with no read of the kept
+  lane. For a frame stored late, the listener publishes the frame's takeover copy to the role's
+  kept lane under the id the withdrawal mark takes, and the stream decides: a copy that stores, or
+  a copy already there inside its hour, stands and reaches the role's holder; a mark, or a copy
+  whose hour has ended, means no copy stands, and the listener forwards the frame again to the
+  holder, under its own event id and a `Nats-Msg-Id` every listener derives from the frame
+  (`<forward id>:past-withdrawn:<sequence>`). So a retry whose holder's relay acknowledged a
+  withdrawn frame is no longer answered `200` for a frame no session reads. The kept lane's drain
+  settles a kept copy whose forward meets such a frame the same way. When the copy or the read of
+  its answer fails, and on an edge listener, the send is answered `503` with
   `code: "maybe_stored"`, `Retry-After: 1` and the error `envoy: the stream holds this message's
   forward, stored late, and whether it was withdrawn could not be settled: <reason>`, recorded
   `late_frame_unsettled`. A `200` for a frame of another role, met under a reused key, names no
-  holder. A holder whose own consumer still holds such a frame can be sent the message twice under
-  one event id, which its host shows once. No new bucket and no new grant.
+  holder. A holder can be handed the message more than once under one event id, which its host
+  shows once: when its own consumer still holds a frame whose copy stands, when a copy reached it
+  before its hour ended, and when a later duplicate meets a forward past a withdrawn frame, which
+  keeps that frame's `issued_at` and so is settled through its copy too. A duplicate of a frame
+  stored in time is still answered `200` at once when the relay's copy of that frame ended with no
+  holder. No new bucket and no new grant.
 time: 2026-11-28T23:12:19Z
 custom:
     Issue: late-forward-retry

@@ -788,13 +788,14 @@ func TestAKeptRetryDrainedIntoAWithdrawnFrameReachesTheHolder(t *testing.T) {
 	}
 }
 
-// Two late sends of one message meet one frame: the first stores it past its fence, and the
-// second, held as long, meets it as a duplicate, late for its own resolution too. The second's
-// withdrawal mark lands first; the first's mark meets it as a duplicate, which the first reads
-// back at the sequence the stream names (keptMarkAt): a mark, so the frame is withdrawn and the
-// first send is answered 504 as well, never 200 for a frame no session will read. The sender's
-// retry then reaches B, which holds the role, once.
-func TestTwoLateSendsOfOneFrameAreBothAnsweredItsWithdrawal(t *testing.T) {
+// Two late sends of one message meet one frame: the first stores it past its fence, withdraws it
+// and is answered 504; the second, held as long, meets it as a duplicate, late for its own
+// resolution too. A send withdraws only a frame it stored (answeredLateForward), so the second
+// stores no mark: it settles the frame through its takeover copy, which meets the first's mark,
+// forwards the frame past it to B, which holds the role now, and is answered 200 for that forward,
+// naming B and the frame's event id. B receives the message once, and the kept lane holds the one
+// mark.
+func TestASecondLateSendOfOneFrameForwardsPastItsWithdrawal(t *testing.T) {
 	t.Parallel()
 	rig, _ := newLateForwardRig(t)
 	const a, b, role = "ses_lateretry_twice_a", "ses_lateretry_twice_b", "lateretry-twice"
@@ -822,20 +823,6 @@ func TestTwoLateSendsOfOneFrameAreBothAnsweredItsWithdrawal(t *testing.T) {
 		}
 	}
 	rig.hold.Store(&hold)
-	// The first withdrawal mark publish waits until the row lets it go; every later one goes at
-	// once.
-	marking, mark := make(chan struct{}), make(chan struct{})
-	var landed sync.Once
-	land := func() { landed.Do(func() { close(mark) }) }
-	t.Cleanup(land)
-	var markPublishes atomic.Int32
-	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{withdrawPublish: func(r string) error {
-		if r == role && markPublishes.Add(1) == 1 {
-			close(marking)
-			<-mark
-		}
-		return nil
-	}})
 
 	firstAnswered, secondAnswered := make(chan *httptest.ResponseRecorder, 1), make(chan *httptest.ResponseRecorder, 1)
 	go func() { firstAnswered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
@@ -846,32 +833,25 @@ func TestTwoLateSendsOfOneFrameAreBothAnsweredItsWithdrawal(t *testing.T) {
 	rig.idle(rig.cfg(), role)
 	rig.clock.advance(56 * time.Minute)
 	open(0)
-	testwait.Receive(t, "the first send storing its frame late and waiting before its mark", marking)
+	first := testwait.Receive(t, "the first send's answer", firstAnswered)
 	open(1)
 	second := testwait.Receive(t, "the second send's answer", secondAnswered)
-	land()
-	first := testwait.Receive(t, "the first send's answer once its mark was published", firstAnswered)
 	t.Logf("the first send answered %d %s; the second %d %s", first.Code, first.Body.String(), second.Code, second.Body.String())
-	for _, sent := range []struct {
-		what     string
-		recorder *httptest.ResponseRecorder
-	}{
-		{"the first send, which stored the frame", first},
-		{"the second send, which met it as a duplicate", second},
-	} {
-		var failure listenerwire.RoleSendFailure
-		if err := json.Unmarshal(sent.recorder.Body.Bytes(), &failure); err != nil || sent.recorder.Code != http.StatusGatewayTimeout ||
-			failure.Reason != string(sendDeliveryFailed) || !strings.Contains(failure.Error, roles.ErrForwardStoredTooLate.Error()) {
-			t.Fatalf("%s answered %d %s, want 504 delivery_failed naming %q: the frame is withdrawn and no session will read it",
-				sent.what, sent.recorder.Code, sent.recorder.Body.String(), roles.ErrForwardStoredTooLate)
-		}
+	var failure listenerwire.RoleSendFailure
+	if err := json.Unmarshal(first.Body.Bytes(), &failure); err != nil || first.Code != http.StatusGatewayTimeout ||
+		failure.Reason != string(sendDeliveryFailed) || !strings.Contains(failure.Error, roles.ErrForwardStoredTooLate.Error()) {
+		t.Fatalf("the first send, which stored the frame, answered %d %s, want 504 delivery_failed naming %q: the row withdraws nothing",
+			first.Code, first.Body.String(), roles.ErrForwardStoredTooLate)
 	}
 	frame := firstFrameOf(t, rig, a, message)
-	if marks := withdrawalMarks(t, rig, role, frame.item.EventID); marks != 1 {
-		t.Fatalf("the kept lane holds %d withdrawal marks of the frame, want 1", marks)
+	answer := requireAnswered(t, "the second send, which met the withdrawn frame as a duplicate", second, b)
+	if answer.EventID != frame.item.EventID {
+		t.Fatalf("the second send's 200 names event %s, want the frame's, %s", answer.EventID, frame.item.EventID)
 	}
-	retry := requireAnswered(t, "the sender's retry", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body), b)
-	heardOnce(t, toB, b, message, retry.EventID)
+	heardOnce(t, toB, b, message, frame.item.EventID)
+	if marks := withdrawalMarks(t, rig, role, ""); marks != 1 {
+		t.Fatalf("the kept lane holds %d withdrawal marks, want the first send's one alone", marks)
+	}
 }
 
 // A late forward past another role's withdrawn frame is judged on that frame's role. A sender
@@ -927,4 +907,175 @@ func TestALateForwardPastAFrameOfAnotherRoleIsJudgedOnThatRole(t *testing.T) {
 	if got := framesOf(crashDrain(toB, time.Second), message); len(got) != 0 {
 		t.Fatalf("%s, which no longer holds the first role, received the message %d times", b, len(got))
 	}
+}
+
+// A frame the kept lane's drain forwarded is never late, whatever its issued_at says
+// (frameStoredLate): a copy kept 55 minutes is forwarded to A when A takes the role, and the
+// stream stores that forward while its acknowledgement is lost, so the walk leaves the copy to the
+// next one. The sweep's walk forwards the copy again, the stream answers it a duplicate of the
+// drain's own frame, and the walk confirms the copy with nothing more: no takeover copy is stored
+// on the kept lane, and A receives the message once. Judged by its issued_at, the frame would be
+// late, its takeover copy would stand on the lane, and A would be handed the message again.
+func TestADrainDuplicateOfItsOwnForwardOfALongKeptCopyStoresNothingMore(t *testing.T) {
+	t.Parallel()
+	rig, _ := newLateForwardRig(t)
+	const a, role = "ses_lateretry_drained_a", "lateretry-drained"
+	const message = "a copy kept 55 minutes whose forward's acknowledgement is lost"
+	kept := rig.publish(role, message)
+	if kept.status != http.StatusAccepted || !kept.Kept {
+		t.Fatalf("the publish to a role nobody holds answered %d %s, want 202 kept", kept.status, kept.raw)
+	}
+	rig.clock.advance(55 * time.Minute)
+	var lost atomic.Bool
+	rig.afterStoreOf(func(item contracts.Envelope, ack bus.StoredAck) (bus.StoredAck, error) {
+		if item.EventID == kept.EventID && item.KeptAt != nil && !ack.Duplicate && lost.CompareAndSwap(false, true) {
+			return bus.StoredAck{}, fmt.Errorf("%w: the row lost the acknowledgement of a forward the stream stored", bus.ErrUnacknowledged)
+		}
+		return ack, nil
+	})
+	toA := rig.relayed(a, answerDone)
+	rig.claim(rig.mux, a, role)
+	rig.idle(rig.cfg(), role)
+	if !lost.Load() {
+		t.Fatal("the drain never forwarded the kept copy: the row loses no acknowledgement")
+	}
+	rig.sweep(rig.cfg(), role)
+	heardOnce(t, toA, a, message, kept.EventID)
+	if events := rig.kept(role); len(events) != 1 {
+		t.Fatalf("role %s's kept lane holds %v after the drain met its own forward as a duplicate, want the one kept copy", role, events)
+	}
+}
+
+// A forward the stream stored in time is not withdrawn when its acknowledgement reaches the
+// listener late: the publish's forward to A is stored, its acknowledgement is held while B takes
+// the role (with no handover of its own) and the listener's clock moves 56 minutes, and released,
+// it is late by the listener's clock alone. Read back, the frame is in time by the stream's own
+// clock, so the publish is answered 200 naming A, no mark is stored, and the sweep's takeover pass
+// copies the frame to B, which receives the message once. Withdrawn, the mark would land before
+// any copy and B would never receive the message.
+func TestAForwardTheStreamStoredInTimeAndAcknowledgedLateIsNotWithdrawn(t *testing.T) {
+	t.Parallel()
+	rig, _ := newLateForwardRig(t)
+	const a, b, role = "ses_lateretry_lateack_a", "ses_lateretry_lateack_b", "lateretry-lateack"
+	const message = "a forward stored in time whose acknowledgement comes late"
+	toB := rig.relayed(b, answerDone)
+	rig.gone(a)
+	rig.claim(rig.away, a, role)
+	body := keyedRoleMessage(t, role, crashSender, message)
+	stored, gate := make(chan struct{}), make(chan struct{})
+	var heldOnce, releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	rig.afterStoreOf(func(item contracts.Envelope, ack bus.StoredAck) (bus.StoredAck, error) {
+		if item.PayloadSummary == message {
+			heldOnce.Do(func() { close(stored) })
+			<-gate
+		}
+		return ack, nil
+	})
+	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{skipClaimHandover: func(r string) bool { return r == role }})
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
+	testwait.Receive(t, "the publish's forward to "+a+" stored and its acknowledgement held", stored)
+	rig.claim(rig.mux, b, role)
+	rig.clock.advance(56 * time.Minute)
+	release()
+	first := requireAnswered(t, "the publish whose forward the stream stored in time",
+		testwait.Receive(t, "the publish's answer once its acknowledgement was released", answered), a)
+	if marks := withdrawalMarks(t, rig, role, ""); marks != 0 {
+		t.Fatalf("the kept lane holds %d withdrawal marks, want none: the frame was stored in time", marks)
+	}
+	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{})
+	rig.sweep(rig.cfg(), role)
+	heardOnce(t, toB, b, message, first.EventID)
+}
+
+// An edge listener stores nothing on a kept lane, so it cannot ask the stream whether a late frame
+// it meets as a duplicate was withdrawn: the frame of a withdrawn late forward, met by an edge
+// listener's send, is answered 503 with code maybe_stored and Retry-After 1 under
+// lateFrameUnsettledPrefix, recorded late_frame_unsettled, and the kept lane holds nothing more.
+func TestAnEdgeListenerMeetingALateFrameAnswersItUnsettled(t *testing.T) {
+	t.Parallel()
+	rig, _ := newLateForwardRig(t)
+	const a, b, role = "ses_lateretry_edge_a", "ses_lateretry_edge_b", "lateretry-edge"
+	const message = "a late frame an edge listener meets"
+	rig.relayed(b, answerDone)
+	withdrawLateForwardTo(t, rig, a, b, role, message)
+	frame := firstFrameOf(t, rig, a, message)
+	before := rig.kept(role)
+
+	edge := rig.cfg()
+	edge.edge = &edgeGrant{}
+	deps := &listenerDeps{client: rig.deps.client, registry: rig.deps.registry, sessions: rig.deps.sessions,
+		consumers: rig.deps.consumers, delivery: &edge, confirmed: newConfirmedRecord(t)}
+	item := frame.item
+	item.DedupeKey = strings.TrimPrefix(item.DedupeKey, roleForwardDedupePrefix)
+	recorder := httptest.NewRecorder()
+	send := &roleSend{w: recorder, record: &requestRecord{logger: edge.logger, line: "listener publish", laneKey: "topic", item: &item},
+		d: deps, ctx: t.Context(), item: item, role: role, arrived: time.Now()}
+	send.hold(roles.Resolution{State: roles.Live, Holder: a})
+	if _, _, answered := send.standing(t.Context(), frame.seq); !answered {
+		t.Fatalf("the edge listener's send settled the late frame %d itself and answered nothing, want the 503 of a frame it cannot settle", frame.seq)
+	}
+	var refusal listenerwire.APIError
+	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil || recorder.Code != http.StatusServiceUnavailable ||
+		refusal.Code != listenerwire.CodeMaybeStored || recorder.Header().Get("Retry-After") != "1" ||
+		!strings.HasPrefix(refusal.Error, lateFrameUnsettledPrefix+": ") {
+		t.Fatalf("the edge listener answered %d %s (Retry-After %q), want 503 code %s under %q with Retry-After 1",
+			recorder.Code, recorder.Body.String(), recorder.Header().Get("Retry-After"), listenerwire.CodeMaybeStored, lateFrameUnsettledPrefix)
+	}
+	if lines := linesIn(rig.harness.logs.String(), "listener publish", map[string]any{"outcome": string(outcomeLateFrameUnsettled)}); len(lines) != 1 {
+		t.Fatalf("the listener wrote %d request lines recorded %s, want 1", len(lines), outcomeLateFrameUnsettled)
+	}
+	if after := rig.kept(role); len(after) != len(before) {
+		t.Fatalf("role %s's kept lane holds %v after the edge listener's send, %v before it: the edge stored on the lane", role, after, before)
+	}
+}
+
+// A late frame that was not withdrawn - its holder A still held the role - is copied to the kept
+// lane by A's relay once the role has no holder, and the copy's hour ends with no holder taking it.
+// A takes the role again, and the sender's retry meets the frame as a duplicate: the frame's
+// takeover copy meets the ended copy, which left the lane with no further forward, so the route
+// forwards the frame past it as past a mark, and A receives the message once, under the frame's
+// event id. Answered as a copy that stands, the retry would be 200 while no session receives the
+// message.
+func TestARetryMeetingALateFrameWhoseKeptCopyEndedForwardsPastIt(t *testing.T) {
+	t.Parallel()
+	rig, _ := newLateForwardRig(t)
+	const a, role = "ses_lateretry_ended_a", "lateretry-ended"
+	const message = "a late frame whose kept copy ended with no holder"
+	rig.gone(a)
+	if recorder := rig.claimThrough(rig.away, a, role, lateForwardProcess); recorder.Code != http.StatusOK {
+		t.Fatalf("%s claims %s: status %d %s; want 200", a, role, recorder.Code, recorder.Body.String())
+	}
+	body := keyedRoleMessage(t, role, crashSender, message)
+	held, release := rig.holdForward(message)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
+	testwait.Receive(t, "the publish's forward to "+a+" passing its fence and waiting", held)
+	rig.clock.advance(56 * time.Minute)
+	release()
+	first := requireAnswered(t, "the publish whose late forward's holder still holds the role",
+		testwait.Receive(t, "the publish's answer once its forward was released", answered), a)
+	if marks := withdrawalMarks(t, rig, role, ""); marks != 0 {
+		t.Fatalf("the kept lane holds %d withdrawal marks, want none: %s still held the role", marks, a)
+	}
+	releaseRoleThrough(t, rig.away, rig.harness.registry, a, role, lateForwardProcess)
+	frame := rig.awaitStored(contracts.LegacyAgentSubject(a), first.EventID, "the late forward on "+a+"'s own subject")
+	back := comeBack(t, rig, a, role, message, frame.seq, false)
+	if events := rig.kept(role); len(events) != 1 {
+		t.Fatalf("role %s's kept lane holds %v, want the copy %s's relay made of the frame", role, events, a)
+	}
+	rig.clock.advance(roleKeepWindow + time.Minute)
+	rig.claim(rig.mux, a, role)
+	rig.idle(rig.cfg(), role)
+	if got := framesOf(crashDrain(back, time.Second), message); len(got) != 0 {
+		t.Fatalf("%s received the ended copy %d times, want none", a, len(got))
+	}
+
+	retry := requireAnswered(t, "the retry", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body), a)
+	if retry.EventID != first.EventID {
+		t.Fatalf("the retry's 200 names event %s, want the frame's, %s", retry.EventID, first.EventID)
+	}
+	heardOnce(t, back, a, message, first.EventID)
 }

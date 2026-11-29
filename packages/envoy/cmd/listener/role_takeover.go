@@ -991,9 +991,9 @@ func isWithdrawnFrame(item contracts.Envelope, msgID, role string) bool {
 //     which the walk hands the role's holder: not withdrawn.
 //
 // Every duplicate the mark's publish meets is read back at its sequence (keptMarkAt): a mark is a
-// withdrawal, whoever stored it - another late send that met the same frame, or a send of this
-// call that went out unanswered (bus.StoredAck.Resent) - and a copy is not. One that cannot be
-// read back is taken for the mark, since answering it delivered would lose the message. A publish
+// withdrawal - one a send of this call stored that went out unanswered (bus.StoredAck.Resent) -
+// and a copy is not. One that cannot be read back is taken for the mark, since answering it
+// delivered would lose the message. A publish
 // that failed is made once more, because a repeat under the id is itself the read of which came
 // first. When the repeat fails too, the error is returned: the forward may still be copied by a
 // later pass or not at all. That 503 is accepted deliberately. Its sender's retry gives the role's
@@ -1064,21 +1064,28 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 }
 
 // keptMarkAt reports whether the message stored at seq on role's kept lane is a withdrawal mark
-// (isWithdrawnFrame) rather than a takeover copy: a message there that does not decode is taken
-// for a mark, since answering it delivered would lose the message. A read that fails, or finds
-// nothing at seq, is the error, which withdrawLateForward takes for the mark and a duplicate of a
-// late frame answers with the 503 that asks again (lateFrameWithdrawn).
+// (keptMessageAt). A read that fails, or finds nothing at seq, is the error, which
+// withdrawLateForward takes for the mark.
 func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, seq uint64) (bool, error) {
+	_, mark, err := keptMessageAt(ctx, cfg, role, seq)
+	return mark, err
+}
+
+// keptMessageAt reads the message stored at seq on role's kept lane, and reports whether it is a
+// withdrawal mark (isWithdrawnFrame) rather than a takeover copy: a message there that does not
+// decode is taken for a mark, since answering it delivered would lose the message. A read that
+// fails, or finds nothing at seq, is the error.
+func keptMessageAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, seq uint64) (bus.StoredMessage, bool, error) {
 	subject := bus.KeptRoleSubject(role)
 	stored, err := cfg.client.NextStoredMessage(ctx, subject, seq)
 	if err != nil {
-		return false, fmt.Errorf("read sequence %d of %s: %w", seq, subject, err)
+		return bus.StoredMessage{}, false, fmt.Errorf("read sequence %d of %s: %w", seq, subject, err)
 	}
 	if stored.Sequence != seq {
-		return false, fmt.Errorf("the stream holds nothing at sequence %d of %s, and its next message there is at %d", seq, subject, stored.Sequence)
+		return bus.StoredMessage{}, false, fmt.Errorf("the stream holds nothing at sequence %d of %s, and its next message there is at %d", seq, subject, stored.Sequence)
 	}
 	frame, err := readRoleFrame(stored.Data)
-	return err != nil || isWithdrawnFrame(frame.envelope(), stored.MsgID, role), nil
+	return stored, err != nil || isWithdrawnFrame(frame.envelope(), stored.MsgID, role), nil
 }
 
 // lateFrameAge is how long after the resolution that chose its holder the stream's store of a
@@ -1098,9 +1105,15 @@ const streamClockAllowance = time.Minute
 // is answered with no read of the kept lane, whatever its issued_at says. The publish route builds
 // its envelope, issued_at with it, before it resolves the holder its forward goes to, so a forward
 // the stream stored late for a resolution of its own send passes, the allowance taking up the two
-// clocks' difference; a frame its own request stored promptly does not, whatever the send that
-// meets it as a duplicate resolved.
+// clocks' difference. A frame the kept lane's drain forwarded, or Dispatch's outbox from a kept
+// copy, carries the time the copy was kept (KeptAt) and the issued_at of a message that may have
+// waited its hour on the lane, so its issued_at says nothing of the forward: it never passes. Only
+// the publish route withdraws, and only a frame its own attempt stored (answeredLateForward), which
+// carries no KeptAt, so such a frame is never withdrawn.
 func frameStoredLate(frame contracts.Envelope, storedAt time.Time) bool {
+	if frame.KeptAt != nil {
+		return false
+	}
 	return storedAt.Sub(time.UnixMilli(frame.IssuedAt)) >= lateFrameAge-streamClockAllowance
 }
 
@@ -1150,9 +1163,13 @@ var errLateFrameUnsettled = errors.New("whether a late frame stands was not sett
 // first:
 //   - It stores the copy: no mark can land after it, and the copy stands, which a handover of the
 //     lane hands the role's holder (startHandover). Not withdrawn.
-//   - It answers a duplicate: the message at the sequence it names (keptMarkAt) is the mark, which
-//     withdraws the frame, or a copy, which stands, and whose lane a handover is started for too,
-//     since the copy may be this publish's own, its answer lost.
+//   - It answers a duplicate: the message at the sequence it names (keptMessageAt) is the mark,
+//     which withdraws the frame, or a copy. A copy whose hour has ended by the listener's clock
+//     (keptCopyEnded, as the walk judges it) left the lane with no further forward, so the frame
+//     is taken as withdrawn too and forwarded past, as past a mark: the holder may then be handed
+//     the message once more, under the frame's event id, where the copy reached it inside its
+//     hour. A copy inside its hour stands, and a handover of its lane is started too, since the
+//     copy may be this publish's own, its answer lost.
 //
 // That is one publish and at most one read, however long the lane is. A copy that stands hands the
 // role's holder the frame's message under the frame's event id, so a holder whose own consumer
@@ -1186,7 +1203,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	if err != nil {
 		return false, fmt.Errorf("%w: %v", errLateFrameUnsettled, err)
 	}
-	withdrawn := false
+	withdrawn, ended := false, false
 	if ack.Duplicate {
 		readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
 		defer cancelRead()
@@ -1195,8 +1212,12 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 				err = fmt.Errorf("read sequence %d of %s: %w", ack.Sequence, bus.KeptRoleSubject(role), err)
 			}
 		}
+		var copyAt bus.StoredMessage
 		if err == nil {
-			withdrawn, err = keptMarkAt(readCtx, cfg, role, ack.Sequence)
+			copyAt, withdrawn, err = keptMessageAt(readCtx, cfg, role, ack.Sequence)
+		}
+		if err == nil && !withdrawn && keptCopyEnded(cfg.now(), copyAt.Time) {
+			withdrawn, ended = true, true
 		}
 		if err != nil {
 			return false, fmt.Errorf("%w: %v", errLateFrameUnsettled, err)
@@ -1211,6 +1232,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		slog.Uint64("forward_sequence", seq),
 		slog.Uint64("kept_sequence", ack.Sequence),
 		slog.Bool("copy_stored", !ack.Duplicate),
+		slog.Bool("copy_ended", ended),
 		slog.Bool("withdrawn", withdrawn))
 	return withdrawn, nil
 }
