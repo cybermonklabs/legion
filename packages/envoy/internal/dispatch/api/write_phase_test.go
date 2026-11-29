@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -138,7 +137,9 @@ func TestAThreadReadWaitsForAWritersReadPhase(t *testing.T) {
 		return false, false
 	})
 
-	mark := time.Now()
+	// The mark is read off the database's clock, the one the product clamps read_through to
+	// (its now()), so the assertion below compares two stamps of one clock.
+	mark := databaseNow(t, database.Pool)
 	marks := make(chan *httptest.ResponseRecorder, 1)
 	go func() { marks <- markThreadRead(t, handler, "alice", root.ID, mark) }()
 	if response, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the thread read", marks); early {
@@ -191,10 +192,11 @@ func transactionIDHolders(t *testing.T, database *store.Store) (int, string) {
 // inserts, so a moment with no holder does not show it has ended; its row of search_term_totals,
 // written in the same transaction, does. A test that counts every backend waits it out first, as
 // the refusal tests wait it out, so what it counts afterwards is the writers it drives. Each of its
-// two waits has one bound, the test binary's deadline (testwait.UntilPolling).
+// two waits has one bound, the test binary's deadline (testwait.Until), and its give-up prints
+// what it read last.
 func awaitNoTransactionIDHolder(t *testing.T, database *store.Store) {
 	t.Helper()
-	testwait.UntilPolling(t, 5*time.Millisecond, "the TEST project's search term statistics to be refreshed (its search_term_totals row)", func() (bool, bool) {
+	testwait.Until(t, "the TEST project's search term statistics to be refreshed (whether its search_term_totals row exists)", func() (bool, bool) {
 		var refreshed bool
 		if err := database.Pool.QueryRow(context.Background(), `
 			select exists (select 1 from search_term_totals where project_key = 'TEST')
@@ -203,9 +205,13 @@ func awaitNoTransactionIDHolder(t *testing.T, database *store.Store) {
 		}
 		return refreshed, refreshed
 	})
-	testwait.UntilPolling(t, 5*time.Millisecond, "no backend to hold a transaction id (the holders and what they run)", func() (string, bool) {
+	type holding struct {
+		Holders int
+		Running string
+	}
+	testwait.Until(t, "no backend to hold a transaction id (the holders and what they run)", func() (holding, bool) {
 		holders, running := transactionIDHolders(t, database)
-		return fmt.Sprintf("%d: %s", holders, running), holders == 0
+		return holding{Holders: holders, Running: running}, holders == 0
 	})
 }
 
@@ -333,7 +339,7 @@ func TestTwoPatchesOfOneIssueSerializeOnItsOwnerLockAndLoseNoUpdate(t *testing.T
 	answers := make(chan *httptest.ResponseRecorder, 2)
 	go addLabel("alpha", answers)
 	go addLabel("bravo", answers)
-	testwait.UntilPolling(t, 5*time.Millisecond, "two PATCHes to wait on the issue's owner lock (the waiters)", func() (int, bool) {
+	testwait.Until(t, "two PATCHes to wait on the issue's owner lock (the waiters)", func() (int, bool) {
 		select {
 		case response := <-answers:
 			t.Fatalf("a PATCH answered %d %s while another transaction held the issue's owner lock", response.Code, response.Body.String())

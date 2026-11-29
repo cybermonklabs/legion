@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -198,15 +197,21 @@ func (f answerSurvivesFixture) upload(t *testing.T, content string) {
 // what the issue and its document read, and answers that state, so a case waits for the
 // settlement itself rather than for a duration or for a rendering that precedes it. The pending
 // settlement is read before the state, so a settlement that commits between the two reads is in
-// the state answered. A settlement that never runs fails the case with everything the wait read.
-// Its one bound is the test binary's deadline (testwait.UntilPolling).
+// the state answered. A settlement that never runs fails the case with everything the wait read,
+// whether a settlement was owed and then the state. Its one bound is the test binary's deadline
+// (testwait.Until).
 func (f answerSurvivesFixture) await(t *testing.T, what string, holds func(answerSurvivesState) bool) answerSurvivesState {
 	t.Helper()
-	return testwait.UntilPolling(t, 20*time.Millisecond, "the server to show "+what+", with no settlement owed (what it read last)", func() (answerSurvivesState, bool) {
+	type reading struct {
+		Owed  bool
+		State answerSurvivesState
+	}
+	got := testwait.Until(t, "the server to show "+what+", with no settlement owed (owed, then the state)", func() (reading, bool) {
 		owed := documentOwesSettlement(t, f.database, f.artifactID)
 		state := f.measure(t)
-		return state, !owed && (holds == nil || holds(state))
+		return reading{Owed: owed, State: state}, !owed && (holds == nil || holds(state))
 	})
+	return got.State
 }
 
 // measure reads what every assertion above is made of: every ask row of the issue, the ask block

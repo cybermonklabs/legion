@@ -152,10 +152,11 @@ func (f *uploadRaceFixture) request(ctx context.Context, method, target string, 
 }
 
 // waitForWriteToEngage returns once the second request has entered its document operation or
-// waits on a database lock. Its one bound is the test binary's deadline (testwait.UntilPolling).
+// waits on a database lock. Its one bound is the test binary's deadline (testwait.Until), and its
+// give-up prints how many backends waited on a lock at its last read.
 func (f *uploadRaceFixture) waitForWriteToEngage(t *testing.T) {
 	t.Helper()
-	testwait.UntilPolling(t, 5*time.Millisecond, "the second write to enter its document operation or wait on a database lock (the backends waiting on a lock)", func() (int, bool) {
+	testwait.Until(t, "the second write to enter its document operation or wait on a database lock (the backends waiting on a lock)", func() (int, bool) {
 		select {
 		case <-f.docs.engaged:
 			return 0, true

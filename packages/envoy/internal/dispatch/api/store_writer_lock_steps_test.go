@@ -18,11 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// storeStepWait bounds how long a run waits for the write under test to queue behind a hold, and
-// how long a write that was let go is given to commit. Both are far above what the work takes; a
-// run that passes either is the write waiting on something it should not, not a slow machine.
+// storeStepWait is read only by askBlockOpened (object_node_lock_steps_test.go), as three of it:
+// how long that write under test gives a settlement to open its ask. It runs on a goroutine other
+// than the test's, where a wait of testwait's could not fail the test. The waits of this file go
+// through the shared wait (testwait.Until, testwait.Receive), which takes no bound of its own.
 const storeStepWait = 20 * time.Second
 
 // TestEveryApiStoreWriterTakesTheStoreLockOrder is this package's half of the check
@@ -965,13 +967,8 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 			}
 		}
 		release()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("%s, once let go at %s: %v", writer.name, step.name, err)
-			}
-		case <-time.After(storeStepWait):
-			t.Fatalf("%s did not commit within %s of being let go at %s", writer.name, storeStepWait, step.name)
+		if err := testwait.Receive(t, fmt.Sprintf("%s to commit once let go at %s", writer.name, step.name), done); err != nil {
+			t.Fatalf("%s, once let go at %s: %v", writer.name, step.name, err)
 		}
 		storetest.RequireNoMarkedCause(t, rig.database, writer.name+" let go at "+step.name)
 	}
@@ -1132,11 +1129,12 @@ func (r *storeWriterRig) beginHolder(t *testing.T, ctx context.Context) (pgx.Tx,
 
 // waitQueued waits for the write's backend to queue behind holder, polling through holder's own
 // connection (storetest.QueuedBehind). A write that answers first never waited at the step, and
-// one that never queues is waiting somewhere the step is not; each fails naming the step.
+// one that never queues is waiting somewhere the step is not; each fails naming the step. The
+// wait is the shared wait's (testwait.Until), whose give-up prints the statement the write ran at
+// its last read.
 func (r *storeWriterRig) waitQueued(t *testing.T, ctx context.Context, holder pgx.Tx, backend uint32, done <-chan error, what string) {
 	t.Helper()
-	deadline := time.Now().Add(storeStepWait)
-	for {
+	testwait.Until(t, what+" to queue there (the statement it runs)", func() (string, bool) {
 		select {
 		case err := <-done:
 			t.Fatalf("%s finished without waiting there: %v", what, err)
@@ -1147,13 +1145,10 @@ func (r *storeWriterRig) waitQueued(t *testing.T, ctx context.Context, holder pg
 			t.Fatalf("%s: %v", what, err)
 		}
 		if queued {
-			return
+			return "queued", true
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s never queued there within %s; it runs %q", what, storeStepWait, r.runningStatement(t, ctx, backend))
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+		return r.runningStatement(t, ctx, backend), false
+	})
 }
 
 // statementSpace is a run of whitespace in a statement, which normalizedStatement folds.

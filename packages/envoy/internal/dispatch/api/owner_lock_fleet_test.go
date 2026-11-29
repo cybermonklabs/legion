@@ -347,31 +347,35 @@ func TestAnEarlierBuildsWriteAfterItArrivesBesideAWriteInFlightIsKept(t *testing
 				arrived <- err
 			}()
 			// The arrival either goes through, which it must not, or waits on the PATCH's backend.
+			// A try that finds neither reads the backends that block the arrival (pg_blocking_pids),
+			// so a give-up names what the arrival waits on in place of the PATCH.
 			type arrivalSeen struct {
-				through bool
-				err     error
+				Through  bool
+				Err      error
+				Blocking []int32
+				Patch    uint32
 			}
-			seen := testwait.UntilPolling(t, 5*time.Millisecond, arrival.name+" to go through or wait for the PATCH",
+			seen := testwait.Until(t, fmt.Sprintf("%s (backend %d) to go through or wait for the PATCH (the backends that block it, and the PATCH's)", arrival.name, arrivalPID),
 				func() (arrivalSeen, bool) {
 					select {
 					case err := <-arrived:
-						return arrivalSeen{through: true, err: err}, true
+						return arrivalSeen{Through: true, Err: err, Patch: pid}, true
 					default:
 					}
-					var blocked bool
-					if err := fixture.database.Pool.QueryRow(ctx, `select $2::integer = any(pg_blocking_pids($1))`, arrivalPID, pid).Scan(&blocked); err != nil {
+					var blocking []int32
+					if err := fixture.database.Pool.QueryRow(ctx, `select pg_blocking_pids($1)`, arrivalPID).Scan(&blocking); err != nil {
 						t.Fatal(err)
 					}
-					return arrivalSeen{}, blocked
+					return arrivalSeen{Blocking: blocking, Patch: pid}, slices.Contains(blocking, int32(pid))
 				})
-			if seen.err != nil {
-				t.Fatalf("%s: %v", arrival.name, seen.err)
+			if seen.Err != nil {
+				t.Fatalf("%s: %v", arrival.name, seen.Err)
 			}
-			if seen.through {
+			if seen.Through {
 				t.Errorf("%s went through in %s while this build's PATCH, which read no earlier build in the fleet, was between its owner lock and its write; want it to wait for that PATCH (the owner lock gate)",
 					arrival.name, time.Since(began).Round(time.Millisecond))
 			}
-			waited := !seen.through
+			waited := !seen.Through
 			earlierWrite := func() {
 				tx, err := fixture.database.Pool.Begin(ctx)
 				if err != nil {
@@ -446,11 +450,11 @@ func TestAnEarlierBuildsWriteAfterItArrivesBesideAWriteInFlightIsKept(t *testing
 
 // awaitTheGateFree waits until document owes no settlement and no backend holds or waits for the
 // owner lock gate: an earlier build's arrival made then waits on the gate for nothing the test did
-// not start itself. Its one bound is the test binary's deadline (testwait.UntilPolling), which
-// names what was still owed or held if it comes first.
+// not start itself. Its one bound is the test binary's deadline (testwait.Until), whose give-up
+// names what was still owed or held.
 func awaitTheGateFree(t *testing.T, database *store.Store, document string) {
 	t.Helper()
-	testwait.UntilPolling(t, 10*time.Millisecond, "the seeded document to owe no settlement and the owner lock gate to be free",
+	testwait.Until(t, "the seeded document to owe no settlement and the owner lock gate to be free",
 		func() (string, bool) {
 			var owed, held bool
 			if err := database.Pool.QueryRow(context.Background(), `

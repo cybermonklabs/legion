@@ -14,21 +14,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// withDeadline bounds every request the handler serves by the test binary's deadline less
-// testwait's margin (30 s), the moment testwait's own waits give up, and by nothing under
-// -timeout 0. A wedged pool would otherwise hold its connections until go test's alarm kills the
-// process, which reports no failing test and leaves the pool cleanup unrun; at that moment the
-// request aborts, the connections go back, and the test says which scenario wedged. A request a
-// loaded machine runs slowly is no wedge, and runs to its end.
+// withDeadline bounds every request the handler serves by the shared wait's bound
+// (testwait.Context): the test binary's deadline less testwait's margin, the moment testwait's own
+// waits give up, or the end of the test, and nothing else under -timeout 0. A wedged pool would
+// otherwise hold its connections until go test's alarm kills the process, which reports no failing
+// test and leaves the pool cleanup unrun; at that moment the request aborts, the connections go
+// back, and the test says which scenario wedged. A request a loaded machine runs slowly is no
+// wedge, and runs to its end.
 func withDeadline(t *testing.T, handler http.Handler) http.Handler {
-	end, bounded := t.Deadline()
+	bound := testwait.Context(t)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !bounded {
-			handler.ServeHTTP(w, r)
-			return
-		}
-		ctx, cancel := context.WithDeadline(r.Context(), end.Add(-30*time.Second))
+		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
+		stop := context.AfterFunc(bound, cancel)
+		defer stop()
 		handler.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -71,7 +70,7 @@ func TestConcurrentAnchoredWritesDoNotWedgeTheirPool(t *testing.T) {
 						}, "alice").Code
 				}(index)
 			}
-			group.Wait()
+			testwait.Returns(t, fmt.Sprintf("the %d concurrent anchored writes to answer (a wedged pool never lets them)", writers), group.Wait)
 
 			for index, status := range statuses {
 				if status != http.StatusCreated {
@@ -160,7 +159,7 @@ func TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool(t *testing.T) {
 				"body":   "held write",
 			}, "alice").Code
 	}()
-	<-gate.entered // the first write holds a connection and the issue row
+	testwait.Receive(t, "the first anchored write to reach MarkQuote, holding a connection and the issue row", gate.entered)
 
 	writes.Add(1)
 	go func() {
@@ -179,7 +178,7 @@ func TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool(t *testing.T) {
 	waitForAcquiredConns(t, database, maxConns)
 
 	release()
-	writes.Wait()
+	testwait.Returns(t, "the held anchored write and the write queued behind it to answer once released (a wedged pool never lets them)", writes.Wait)
 
 	for index, status := range statuses {
 		if status != http.StatusCreated {
