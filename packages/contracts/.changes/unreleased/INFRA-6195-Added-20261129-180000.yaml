@@ -1,7 +1,7 @@
 kind: Added
 body: |-
-  Eleven exports for the document websocket, generated into Go beside
-  `DOCUMENT_SCHEMA_CLOSE_CODE` so the server and the dashboard cannot drift apart. Nine are the
+  Ten exports for the document websocket, generated into Go beside
+  `DOCUMENT_SCHEMA_CLOSE_CODE` so the server and the dashboard cannot drift apart. Eight are the
   closes it refuses a browser with:
 
   - `DOCUMENT_TOO_LARGE_CLOSE_CODE` (4413) with `DOCUMENT_TOO_LARGE_CLOSE_REASON`
@@ -21,12 +21,6 @@ body: |-
     most one room may hold, or the document past the structs ygo decodes in one update (counting
     the items a delete inside a run splits), or because its edit history has used up what the
     room lets its applies scan. The dashboard offers that rebuild beside the notice.
-  - `DOCUMENT_REBUILT_CLOSE_REASON` (`DOC_REBUILT`): the browser still holds the edit history a
-    rebuild of the document replaced, so its update is refused whole and the edits it typed
-    against that history cannot be kept. The dashboard says "Someone else rebuilt this document,
-    so the edits you had not sent could not be kept. Dispatch has reloaded the rebuilt document."
-    and offers no rebuild, since the route answers a rebuild of a document just rebuilt with
-    `409`.
   - `DOCUMENT_UPDATE_REFUSED_CLOSE_REASON` (`DOC_UPDATE_REFUSED`): the update holds content the
     document does not take (bytes the decoder refuses, an embed or raw binary content, or a root
     the Proof editor never writes), or it leaves a document the server cannot render where it
