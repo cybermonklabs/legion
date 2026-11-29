@@ -1186,9 +1186,12 @@ func (s *server) storeArtifact(
 		// its own, as an edit and a replacement of one of its documents take none (docs'
 		// RefuseRequirementOnView): the document's row is still queued, so its issue is the
 		// upload's own. One let through holding a requirement block on an issue that is no view
-		// marks the issue's spec its own on this write's ledger, so in this transaction.
+		// marks the issue's spec its own on this write's ledger, so in this transaction. The tree
+		// read here is the one the check of who writes its blocks reads too (refuseSpecWriterOfSeed),
+		// which judges a new document of an issue alone.
+		var written *pmdoc.Node
 		if created && target.IssueKey != nil {
-			written := ledger.ReadBackOf(artifact.ID, documentMarkdown)
+			written = ledger.ReadBackOf(artifact.ID, documentMarkdown)
 			if written == nil {
 				if written, err = pmdoc.ParseRendering(documentMarkdown); err != nil {
 					s.writeHandlerError(w, err)
@@ -1204,7 +1207,7 @@ func (s *server) storeArtifact(
 		// lock and before the version: a refusal returns with every write of the upload still
 		// queued, so nothing of it is stored and no event is appended.
 		if created {
-			err = refuseSpecWriterOfSeed(documentCtx, tx, writer, artifact, documentMarkdown)
+			err = refuseSpecWriterOfSeed(documentCtx, tx, writer, artifact, written)
 		} else {
 			err = specBlocks.refuse(documentCtx, tx)
 		}

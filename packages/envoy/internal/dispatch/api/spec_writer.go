@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -611,17 +612,18 @@ func (write specBlockWrite) refuse(ctx context.Context, q queryer) error {
 }
 
 // refuseSpecWriterOfSeed is the check of writer's write that creates the document artifact with
-// seeded, the markdown its seed stored (docs.API.SeedText), for a document the check judges block
-// by block (specWriterJudgesBlocks): the document held no block before, so each block of a type the
-// check holds is one the write created (refuseSpecWriterOfBlocks). Its blocks are read from that
-// markdown (docs.VersionBlocks), since a seed appends its update to the store with no fork of the
+// seeded, the tree of the markdown its seed stored (docs.API.SeedText), as the write read it back
+// or the caller parsed it, for a document the check judges block by block
+// (specWriterJudgesBlocks): the document held no block before, so each block of a type the check
+// holds is one the write created (refuseSpecWriterOfBlocks). Its blocks are read from that tree
+// (docs.TypedBlocksOf), since a seed appends its update to the store with no fork of the
 // transaction holding it, and the document's own read (docs.API.Blocks) finds none of them there.
 // It reads nothing for a person, nor for a document the check does not judge so.
-func refuseSpecWriterOfSeed(ctx context.Context, q queryer, writer specWriter, artifact model.Artifact, seeded string) error {
+func refuseSpecWriterOfSeed(ctx context.Context, q queryer, writer specWriter, artifact model.Artifact, seeded *pmdoc.Node) error {
 	if writer.person || !specWriterJudgesBlocks(artifact) {
 		return nil
 	}
-	_, after, err := docs.VersionBlocks(seeded)
+	_, after, err := docs.TypedBlocksOf(seeded)
 	if err != nil {
 		return err
 	}

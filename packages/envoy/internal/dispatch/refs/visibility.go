@@ -555,7 +555,7 @@ func setStored(node *model.GraphNode, stored StoredNode) {
 // or a constraint carries none of it. A read that binds its predicates through the gate
 // (authorOnlyGate) decides from the same kinds whether the end needs a predicate at all (gate).
 //
-// The test is gated on the row's kind (staleOfKindSQL), so over any other kind it reads nothing,
+// The test is gated on the row's kind (StaleOfKindSQL), so over any other kind it reads nothing,
 // but the planner costs a predicate by every branch it holds: it charges the test's recursive
 // walk, which it reckons at ten steps, to every row the predicate filters, whatever that row's
 // kind. Bound over the sources of an issue's references - asks, comments, messages and documents,
@@ -607,7 +607,7 @@ func (k NodeKinds) gate() (bind, inSQL bool) {
 // address rewrites the registry declares applied per kind, the kind read as the store keys it
 // (StoredKindSQL: an edge's lens_block is the store's block), and the comparison of the kind of
 // the row it reads (authorIsOfRow). kinds is what the read knows the column can hold (NodeKinds):
-// an end that can be a node of a standing kind is held to not stale (staleOfKindSQL), as
+// an end that can be a node of a standing kind is held to not stale (StaleOfKindSQL), as
 // VisibleKind holds one, and any other end is not tested at all. byRefKey says the ids are the
 // ones the to side of an edge carries, which are already the ids the store keys a node by; the
 // from side carries an artifact's uuid instead, and that kind's rewrite translates it.
@@ -635,7 +635,7 @@ func visibleEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param s
 	}
 	stale := ""
 	if kinds.mayBeStanding() {
-		stale = ` and not ` + staleOfKindSQL(kindExpr, idExpr)
+		stale = ` and not ` + StaleOfKindSQL(kindExpr, idExpr)
 	}
 	visible := visibleWhere(StoredKindSQL(kindExpr), address, authorIsOfRow(`visible_node`, param))
 	if gated {
@@ -667,11 +667,11 @@ func gatedEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param str
 // lens_block, a block of a document a block.
 //
 // A node the store holds no row for is visible, as VisibleKind reads one. A stale node of a
-// standing kind is not (staleOfKindSQL), as VisibleKind holds one.
+// standing kind is not (StaleOfKindSQL), as VisibleKind holds one.
 func VisibleNode(kindExpr, idExpr, param string) string {
 	return VisibilityMarker + `the row's own kind */(` + graphstore.AddressKindSQL(kindExpr, idExpr) + ` in (` +
 		registrySQL.kinds + `) and ` + visibleWhere(StoredKindSQL(kindExpr), idExpr, authorIsOfRow(`visible_node`, param)) +
-		` and not ` + staleOfKindSQL(kindExpr, idExpr) + `)`
+		` and not ` + StaleOfKindSQL(kindExpr, idExpr) + `)`
 }
 
 // VisibleNodeOfRow is VisibleNode over the `graph_nodes` row a read has already left-joined for
@@ -685,17 +685,17 @@ func VisibleNode(kindExpr, idExpr, param string) string {
 func VisibleNodeOfRow(kindExpr, idExpr, alias, param string) string {
 	return VisibilityMarker + `the row's own kind */(` + graphstore.AddressKindSQL(kindExpr, idExpr) + ` in (` +
 		registrySQL.kinds + `) and coalesce(` + visibleHeldRow(alias, authorIsOfRow(alias, param)) + `, true)` +
-		` and not ` + staleOfKindSQL(kindExpr, idExpr) + `)`
+		` and not ` + StaleOfKindSQL(kindExpr, idExpr) + `)`
 }
 
 // VisibleRow is the predicate over a `graph_nodes` row a read already holds, whatever its kind:
 // the same test, with the comparison of the row's own kind (authorIsOfRow) and no second read of
 // the table to make it. A read that walks the store's own table binds it (loadStoreNodes), and so
 // does the count of an arm whose tuples come out of nodes of several kinds (liveVisibleNodeOf). A
-// stale row of a standing kind is no row it admits (staleOfKindSQL), as VisibleKind holds one.
+// stale row of a standing kind is no row it admits (StaleOfKindSQL), as VisibleKind holds one.
 func VisibleRow(alias, param string) string {
 	return VisibilityMarker + `the row's own kind */(` + visibleHeldRow(alias, authorIsOfRow(alias, param)) +
-		` and not ` + staleOfKindSQL(alias+`.kind`, alias+`.id`) + `)`
+		` and not ` + StaleOfKindSQL(alias+`.kind`, alias+`.id`) + `)`
 }
 
 // VisibleGoneRow is the predicate over a `graph_nodes` row a read already holds that every read
@@ -790,7 +790,7 @@ var storeAdmitsAuthor = sync.OnceValues(func() ([]string, string) {
 // binds a predicate only where its node can be reserved for its author binds it through this gate:
 // in SQL, here, for a node whose kind is a column of the read (gatedEnd), and in Go for one
 // whose kind is a literal of the build or a column of kinds the read knows (gateKeeps,
-// NodeKinds.gate). The staleness test of a standing kind (staleOfKindSQL) is no visibility test,
+// NodeKinds.gate). The staleness test of a standing kind (StaleOfKindSQL) is no visibility test,
 // and no part of the gate: every caller keeps it beside the gate.
 func authorOnlyGate(kindExpr, idExpr, visible string) string {
 	_, admitted := storeAdmitsAuthor()

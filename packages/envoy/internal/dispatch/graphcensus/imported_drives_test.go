@@ -895,19 +895,19 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindConstraint, graphstore.TupleAuthoredBy}:     {graphstore.KindConstraint},
 		},
 	}, {
-		// The requirement's constrained_by appended to that constraint.
+		// The requirement's constrained_by appended to that constraint. The spec query's record holds the requirement's relations (R14), so the append marks the issue's queries owed and the drain the route runs once it has committed appends a version of the spec query (drainMark): the version's node, a query version with its definition_version.
 		Name: "api/reasoning_write.go#writeReasoningPointer, an append", Database: r.database,
-		Sites: []string{"api/reasoning_write.go#writeReasoningPointer"},
+		Sites: []string{"api/reasoning_write.go#writeReasoningPointer", "docs/query_marks.go#drainMark", "docs/mutation.go#WriteVersionNode"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, nodeRoute(requiring, refs.BlockRef("dispatch://"+requiring+"/spec", "r1"), "pointers"), map[string]any{
 				"kind": graphstore.TupleConstrainedBy, "action": "append", "to": constraint,
 			}, "alice", http.StatusOK)
 		},
-		Counts: map[graphcensus.StoredKind][]string{{refs.BlockNodeKind, graphstore.TupleConstrainedBy}: {graphstore.KindConstraint}},
+		Counts: merged(map[graphcensus.StoredKind][]string{{refs.BlockNodeKind, graphstore.TupleConstrainedBy}: {graphstore.KindConstraint}}, versionCounted, queryVersionCounted),
 	}, {
-		// The trade-off lens's has_kind moved to another kind of the catalogue (graphstore.Retarget).
+		// The trade-off lens's has_kind moved to another kind of the catalogue (graphstore.PlanRetarget).
 		Name: "api/reasoning_write.go#writeReasoningPointer, a retarget", Database: r.database,
-		Sites: []string{"api/reasoning_write.go#writeReasoningPointer", "graphstore/reasoning.go#Retarget"},
+		Sites: []string{"api/reasoning_write.go#writeReasoningPointer"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, nodeRoute(r.issue, lens, "pointers"), map[string]any{
 				"kind": graphstore.TupleHasKind, "action": "retarget", "from": "trade-off", "to": "botec",

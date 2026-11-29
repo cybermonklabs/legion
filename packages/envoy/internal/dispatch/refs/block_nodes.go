@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -1024,11 +1023,12 @@ func authoredSourcesOf(markdown string, nodes []model.ArtifactBlock, located []t
 
 // requirementFromLine is the span, in markdown, of the From: line of the requirement whose text
 // body is markdown[from:to], the line that names where the requirement came from: from the last
-// "From:" that begins a word outside every code context of markdown (code, text.CodeRanges) to
-// the end of its line, so words that quote the label in code - "reads its `From:` line" - name no
-// source, and the line the requirement ends on does. A code context is the one the mentions the
-// line holds were placed by: a code span ends with its paragraph, and an indented code block is
-// code as a fenced one is. written is false for a text that holds none.
+// "From:" that begins a word outside every code context of markdown (code, text.CodeRanges, read
+// with text.InCode) to the end of its line, so words that quote the label in code - "reads its
+// `From:` line" - name no source, and the line the requirement ends on does. A code context is the
+// one the mentions the line holds were placed by: a code span ends with its paragraph, and an
+// indented code block is code as a fenced one is. A label begins a word where no `_`, letter or
+// digit (text.IsLetterOrDigit) stands before it. written is false for a text that holds none.
 func requirementFromLine(markdown string, from, to int, code []text.CodeRange) (start, end int, written bool) {
 	const label = "From:"
 	for at := to; ; {
@@ -1037,17 +1037,8 @@ func requirementFromLine(markdown string, from, to int, code []text.CodeRange) (
 			return 0, 0, false
 		}
 		start, at = from+found, from+found
-		_, quoted := slices.BinarySearchFunc(code, start, func(candidate text.CodeRange, offset int) int {
-			switch {
-			case candidate.End <= offset:
-				return -1
-			case candidate.Start > offset:
-				return 1
-			}
-			return 0
-		})
 		before, _ := utf8.DecodeLastRuneInString(markdown[from:start])
-		if quoted || before == '_' || unicode.IsLetter(before) || unicode.IsDigit(before) {
+		if text.InCode(code, start) || before == '_' || text.IsLetterOrDigit(before) {
 			continue
 		}
 		if line := strings.IndexByte(markdown[start:to], '\n'); line >= 0 {

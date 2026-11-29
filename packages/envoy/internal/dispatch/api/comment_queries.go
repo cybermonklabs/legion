@@ -72,9 +72,10 @@ func nodeAnchoredComments(shaped []shapedComment, anchors map[string]*model.Comm
 }
 
 // anchoredNodeStateExpr is the state a node-anchored comment's node answers: gone where the node is
-// stale (refs.StaleSQL), else its graph_nodes row's state, live where there is none.
-func anchoredNodeStateExpr(kindExpr, idExpr string) string {
-	return `case when ` + refs.StaleSQL(kindExpr, idExpr) + ` then '` + graphstore.StateGone + `' else coalesce(n.state, '` + graphstore.StateLive + `') end`
+// stale (refs.StaleOfKindSQL, which reads nothing for a node of a kind that cannot be stale), else
+// the state of its graph_nodes row aliased row, live where there is none.
+func anchoredNodeStateExpr(row, kindExpr, idExpr string) string {
+	return `case when ` + refs.StaleOfKindSQL(kindExpr, idExpr) + ` then '` + graphstore.StateGone + `' else coalesce(` + row + `.state, '` + graphstore.StateLive + `') end`
 }
 
 // commentAnchorNodeSQL joins to the comments row c, as the lateral `named`, the node its anchor
@@ -89,7 +90,7 @@ var (
 		       case when c.node_anchor is not null then c.node_anchor->>'node_id' else ` + graphstore.AnchorBlockAddressSQL("c") + ` end as id
 	) named
 	left join graph_nodes n on n.kind = named.kind and n.id = named.id`
-	anchoredNodeStateSQL = anchoredNodeStateExpr(`named.kind`, `named.id`)
+	anchoredNodeStateSQL = anchoredNodeStateExpr(`n`, `named.kind`, `named.id`)
 )
 
 // nodeAnchorsStatement is the node each comment $1 names whose anchor names one

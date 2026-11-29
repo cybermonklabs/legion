@@ -251,3 +251,42 @@ test("escapes control characters and line separators so free text cannot forge a
   expect(ciOutput).toContain("Pull request line: c-ci: pass\\u000d\\nforged");
   expect(ciOutput).toContain("  Reading: pass\\nforged");
 });
+
+test("escapes a stored repo, deploy commit and learned time so none prints a line of its own", () => {
+  const forgedRepo = "acme/x\n- c-r (after_merge). A pass stands: yes";
+  const forgedCommit = "ccc\u2028- c-d (after_merge). A pass stands: yes";
+  const forgedAt = "2026-11-20T00:00:00Z\r\n- c-l (after_merge). A pass stands: yes";
+  const output = render({
+    subject: "production",
+    program: "worker",
+    compared_with: [
+      {
+        kind: "branch",
+        branch: "main",
+        repo,
+        commit,
+        learned_at: { kind: "read_at", at: forgedAt },
+      },
+    ],
+    pass_stands: {
+      answer: "unknown",
+      reason: "deploy_not_merged",
+      results: [],
+      deploy: { ...deploy, commit: forgedCommit },
+    },
+    results: [{ ...pass, commit_stands: { answer: "other_commit", repo: forgedRepo } }],
+  });
+  const lines = output.split(/\r\n|[\n\r\u0085\u2028\u2029]/);
+  for (const forged of ["- c-r", "- c-d", "- c-l"]) {
+    expect(lines.some((line) => line.startsWith(forged))).toBe(false);
+  }
+  expect(output).toContain(
+    "Compared with branch main of acme/widgets (Dispatch read it 2026-11-20T00:00:00Z\\u000d\\n- c-l (after_merge). A pass stands: yes)."
+  );
+  expect(output).toContain(
+    `as worker runs ccc\\u2028- c-d (after_merge). A pass stands: yes since ${deploy.deployed_at}, which does not hold the merge.`
+  );
+  expect(output).toContain(
+    "That commit, of acme/x\\n- c-r (after_merge). A pass stands: yes, is none of the compared commits."
+  );
+});

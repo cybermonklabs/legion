@@ -715,9 +715,9 @@ func storeKinds() []StoreKind {
 			" retraction of every relation out of each - the lens's part_of, has_kind and authored_by, the finding's" +
 			" part_of and authored_by - which over-states a lens with no finding and under-states one with several",
 	}, {
-		// Counted off graphstore.Retarget, which the pointer route (api's writeReasoningPointer)
-		// moves a pointer through: the retraction of the far end it held and the assertion of the
-		// new one.
+		// Counted off a pointer's move as graphstore.PlanRetarget answers it, which the pointer
+		// route (api's writeReasoningPointer) writes in a batch of its own and graphstore.Retarget
+		// writes through Write: the retraction of the far end it held and the assertion of the new one.
 		Name: "pointer_retarget", MovedBy: movedWithLenses, Tuples: 2, Assumed: 1 * sizingWindowDays,
 		Driver: "assumed at 1 a day, since production writes no pointer before the lenses child ships: a retarget of" +
 			" a lens's, a risk's or a requirement's pointer, the retraction of the far end it held and the assertion" +

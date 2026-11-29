@@ -778,7 +778,7 @@ func (b *issueTreeBuilder) underPage(order []refs.Target) map[refs.Target]bool {
 // holds. No comment holds both.
 var commentAnchorsStatement = `
 	select c.id::text, c.anchor, c.node_anchor,
-	       case when c.node_anchor is not null then ` + anchoredNodeStateExpr(`c.node_anchor->>'node_kind'`, `c.node_anchor->>'node_id'`) + ` end
+	       case when c.node_anchor is not null then ` + anchoredNodeStateExpr(`n`, `c.node_anchor->>'node_kind'`, `c.node_anchor->>'node_id'`) + ` end
 	from comments c
 	left join graph_nodes n on c.node_anchor is not null and n.kind = c.node_anchor->>'node_kind' and n.id = c.node_anchor->>'node_id'
 	where c.id = any($1::uuid[]) and (c.anchor is not null or c.node_anchor is not null)`

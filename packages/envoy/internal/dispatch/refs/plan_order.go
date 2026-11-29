@@ -363,15 +363,6 @@ func (hang planHang) rowSQL(kind, id string) string {
 	return kind + ` = '` + string(hang.item) + `' and item.id = case when ` + kind + ` = '` + string(hang.item) + `' then (` + id + `)::uuid end`
 }
 
-// itemBlockKindsSQL is the kind of a block of each item kind, as a list of SQL literals.
-func itemBlockKindsSQL() string {
-	kinds := make([]string, 0, len(itemKinds))
-	for _, item := range itemKinds {
-		kinds = append(kinds, `'`+item.BlockKind()+`'`)
-	}
-	return strings.Join(kinds, ", ")
-}
-
 // TreeParentSQL is the body of a lateral read of the node the node of kind kind and id id, each SQL
 // of text, stands under in its issue's tree, as docs.WalkIssueTree hangs it, a row (kind, id,
 // conversed) each: for a conversation item, the hang of planHangs its row takes, in their order -
@@ -406,11 +397,11 @@ func TreeParentSQL(kind, id string, partOf func(kind, id string) string, anchor 
 	}
 	items := make([]string, 0, len(itemKinds))
 	for _, item := range itemKinds {
-		items = append(items, `'`+string(item)+`'`)
+		items = append(items, string(item))
 	}
 	arms = append(arms, `select stated.to_kind, stated.to_id, false
 				from (`+partOf(kind, id)+`) stated (to_kind, to_id)
-				where `+kind+` not in (`+strings.Join(items, ", ")+`, `+itemBlockKindsSQL()+`)`)
+				where `+kind+` not in `+blockKindList(items...))
 	return strings.Join(arms, `
 				union all
 				`)
@@ -421,7 +412,7 @@ func TreeParentSQL(kind, id string, partOf func(kind, id string) string, anchor 
 // an item of a kind whose part_of hang its row takes, where each column that hang's unset names is
 // null; an item of a kind with no part_of hang never.
 func treePlacedByPartOfSQL(kind, id string) string {
-	tests := []string{kind + ` not in (` + itemBlockKindsSQL() + `)`}
+	tests := []string{kind + ` not in ` + itemBlockKinds}
 	for _, item := range itemKinds {
 		at := slices.IndexFunc(planHangs, func(hang planHang) bool { return hang.item == item && hang.placesByPartOf() })
 		if at < 0 {
