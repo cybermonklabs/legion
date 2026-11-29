@@ -37,8 +37,8 @@ func sessionDirectGetDenied(deny ...string) string {
 // report the stream stored however late the stream acknowledges it. The hand-off's read contexts
 // and its window (legionHandoff.clock, listenerDeliveryHandlerConfig.handoffGiveUpClock) run on
 // clocks nothing moves too, and the registry store opens with handoffRegistryOptions: its
-// listings' scan idle bound on a clock nothing moves, and the bus's own request wait, 10 s, as the
-// JetStream MaxWait of each get and put it makes.
+// listings' scan idle bound on a clock nothing moves, and the time left to the shared give-up as
+// the JetStream MaxWait of each get and put it makes.
 func unreadHandoffRig(t *testing.T, sessionID string, named bool, deny ...string) (*bus.Client, listenerDeliveryHarness, *clocktest.Fake) {
 	t.Helper()
 	server, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
@@ -52,7 +52,7 @@ func unreadHandoffRig(t *testing.T, sessionID string, named bool, deny ...string
 	fake := clocktest.New(time.Unix(0, 0))
 	harness.config.clock = fake
 	harness.sessions.StopWatch()
-	agents, err := legionagents.Open(t.Context(), client.Conn, append(handoffRegistryOptions(), legionagents.WithReplicas(1))...)
+	agents, err := legionagents.Open(t.Context(), client.Conn, append(handoffRegistryOptions(t), legionagents.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}

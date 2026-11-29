@@ -219,11 +219,11 @@ func TestReleasedRolesMarkedSendIsHandedToItsDaemonAndRaisesNoWake(t *testing.T)
 // no delivery exception. The hand-off's read contexts and its window (legionHandoff.clock,
 // listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks nothing moves, and the registry
 // store opens with handoffRegistryOptions: its listings' scan idle bound on a clock nothing moves,
-// and the bus's own request wait, 10 s, as the JetStream MaxWait of each get and put it makes.
+// and the time left to the shared give-up as the JetStream MaxWait of each get and put it makes.
 func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 	harness := unplaceableHarness(t)
 	const released, unnamed = "ses_released_thread", "ses_unnamed_thread"
-	agents, err := legionagents.Open(t.Context(), harness.client.Conn, append(handoffRegistryOptions(), legionagents.WithReplicas(1))...)
+	agents, err := legionagents.Open(t.Context(), harness.client.Conn, append(handoffRegistryOptions(t), legionagents.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}

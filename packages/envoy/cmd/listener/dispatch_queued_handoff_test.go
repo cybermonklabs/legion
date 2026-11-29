@@ -32,14 +32,14 @@ import (
 // hand-off's read contexts and its window (legionHandoff.clock,
 // listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks nothing moves, and the registry
 // store opens with handoffRegistryOptions: its listings' scan idle bound on a clock nothing moves,
-// and the bus's own request wait, 10 s, as the JetStream MaxWait of each get and put it makes.
+// and the time left to the shared give-up as the JetStream MaxWait of each get and put it makes.
 func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp(t *testing.T) {
 	t.Parallel()
 	harness := unplaceableHarness(t)
 	ctx := testwait.Context(t)
 	const target = "ses_dispatch_queued_impl"
 
-	agents, err := legionagents.Open(t.Context(), harness.client.Conn, append(handoffRegistryOptions(), legionagents.WithReplicas(1))...)
+	agents, err := legionagents.Open(t.Context(), harness.client.Conn, append(handoffRegistryOptions(t), legionagents.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}

@@ -128,12 +128,15 @@ func newQuietKnownSessionRig(t *testing.T) *knownSessionRig {
 // start waits for that read only where its first open of the bucket succeeded. A row waits for the
 // open as well: under load the first open can give up on its own bound and leave a store that opens
 // the bucket on a later attempt of its own, and a session the row registers before then is
-// recorded with no principal, so the handover gate refuses every claim that names it.
-func openKnownSessionsOn(t *testing.T, conn *natsgo.Conn, clock func() time.Time) *session.KnownSessions {
+// recorded with no principal, so the handover gate refuses every claim that names it. options are
+// added to the store's own, so a row that needs each call of the store answered passes
+// session.WithKnownSessionServeWait(untilGiveUp(t)).
+func openKnownSessionsOn(t *testing.T, conn *natsgo.Conn, clock func() time.Time, options ...session.KnownSessionsOption) *session.KnownSessions {
 	t.Helper()
-	known, err := session.OpenKnownSessions(t.Context(), conn,
+	known, err := session.OpenKnownSessions(t.Context(), conn, append([]session.KnownSessionsOption{
 		session.WithKnownSessionReplicas(1),
-		session.WithKnownSessionClock(clock))
+		session.WithKnownSessionClock(clock),
+	}, options...)...)
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}

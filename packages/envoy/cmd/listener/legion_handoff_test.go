@@ -664,14 +664,14 @@ func TestHandOffToLegionHandsARoleOnlyToItsTokensOwnProject(t *testing.T) {
 // hand-off's read contexts and its window (legionHandoff.clock,
 // listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks nothing moves, and the registry
 // store opens with handoffRegistryOptions: its listings' scan idle bound on a clock nothing moves,
-// and the bus's own request wait, 10 s, as the JetStream MaxWait of each get and put it makes.
+// and the time left to the shared give-up as the JetStream MaxWait of each get and put it makes.
 func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWithoutTheHandoff(t *testing.T) {
 	t.Parallel()
 	harness := unplaceableHarness(t)
 	ctx := testwait.Context(t)
 	const sessionID = "ses-not-a-legion-agent"
 
-	agents, err := legionagents.Open(t.Context(), harness.client.Conn, append(handoffRegistryOptions(), legionagents.WithReplicas(1))...)
+	agents, err := legionagents.Open(t.Context(), harness.client.Conn, append(handoffRegistryOptions(t), legionagents.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
@@ -730,13 +730,25 @@ func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWit
 	}
 }
 
-// handoffRegistryOptions are the Legion agent registry store's options for the hand-off rows: a
+// handoffRegistryOptions are the Legion agent registry store's options for t's hand-off rows: a
 // listing's scan idle bound (legionagents.ReadTimeout) on a clock nothing moves (unmovedClock), and
-// the bus's own request wait, 10 s, as the JetStream MaxWait of each get and put the store makes
-// (legionagents.WithReadWait), where production's is ReadTimeout: a client a row needs answered
-// keeps the bus's 10 s.
-func handoffRegistryOptions() []legionagents.Option {
-	return []legionagents.Option{legionagents.WithScanClock(unmovedClock()), legionagents.WithReadWait(10 * time.Second)}
+// the time left to the shared give-up (untilGiveUp) as the JetStream MaxWait of each get and put
+// the store makes (legionagents.WithReadWait), where production's is ReadTimeout.
+func handoffRegistryOptions(t testing.TB) []legionagents.Option {
+	return []legionagents.Option{legionagents.WithScanClock(unmovedClock()), legionagents.WithReadWait(untilGiveUp(t))}
+}
+
+// untilGiveUp is the time left to the shared give-up (testwait.GiveUpAt(t)), read on the clock the
+// waits read (testwait.Now) when it is called: the request wait of a client a row needs answered,
+// so a request the server answers late is not ended early, and one it never answers ends no sooner
+// than the give-up and fails by name. Under -timeout 0, where there is no give-up, it is a span no
+// wait reaches (1<<60 ns, about 36 years).
+func untilGiveUp(t testing.TB) time.Duration {
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return time.Duration(1 << 60)
+	}
+	return end.Sub(testwait.Now())
 }
 
 // subscribeWakes subscribes to the wake topic the Legion daemons read, before anything that

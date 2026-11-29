@@ -46,12 +46,16 @@ const (
 	// (ackWatch.redeliverNow). So the row orders what happens during the wait, which a wait the
 	// server timed would leave to the machine's speed: row e registers its session again before it
 	// asks. It is also the wait for the stream's acknowledgement of a stored publish that the rigs'
-	// binary is built with (publishAckWaitBuild, aloneListenerBinary).
+	// binary is built with (publishAckWaitBuild, aloneListenerBinary). An hour is past every guard
+	// that runs these rows, today envoy-go-race's 30-minute -timeout for cmd/listener
+	// (.github/workflows/ci-job-envoy-go-race.yaml), to which envoy-go's legs leave the package's
+	// untagged tests; a guard raised to reach the value moves the value.
 	aloneProcessWindow = time.Hour
 	// aloneProcessAckWait is the ack wait of the durable every listener process of these rigs
 	// creates (consumerAckWaitBuild, aloneListenerBinary): longer than the agent wait
 	// (aloneProcessWindow), so no delivery the server makes again after an ack wait ends a wait
-	// before the row moves it.
+	// before the row moves it. Twice aloneProcessWindow, it is past every guard that value is past,
+	// today envoy-go-race's 30-minute -timeout for cmd/listener, and moves with it.
 	aloneProcessAckWait = 2 * aloneProcessWindow
 	// aloneWindow is the agent wait of the rows that run the listener's delivery handler in this
 	// process (startAloneDelivery's cfg.unplaceableRetryWindow): a NAK delay the server times, short,

@@ -373,7 +373,10 @@ func startEnvelopeDeliveryThrough(t *testing.T, harness listenerDeliveryHarness,
 	// The run takes the listener's own consumer policy (applyListenerConsumerPolicy) over this one
 	// subject. Its ack wait is an hour, longer than any run of a test, so no row's verdict turns on
 	// how long a delivery's work takes: every redelivery a row reads is one its handler asks for by
-	// NAK, or one the row asks for itself (ackWatch.redeliverNow).
+	// NAK, or one the row asks for itself (ackWatch.redeliverNow). An hour is past every guard that
+	// runs these rows, today envoy-go-race's 30-minute -timeout for cmd/listener
+	// (.github/workflows/ci-job-envoy-go-race.yaml), to which envoy-go's legs leave the package's
+	// untagged tests; a guard raised to reach the value moves the value.
 	config := natsgo.ConsumerConfig{Durable: consumer, DeliverSubject: inbox}
 	applyListenerConsumerPolicy(&config, []string{subject})
 	config.AckWait = time.Hour
