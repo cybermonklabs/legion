@@ -34,9 +34,9 @@ func TestARereadThatMeetsItsConnectionClosedEndsTheWatcher(t *testing.T) {
 		kvwatch.WithStreamProbeInterval(0), kvwatch.WithRereadBackoff(backoff))
 	t.Cleanup(w.Stop)
 	w.Start()
-	eventually(t, "the read's scan idle wait", func() bool { return len(timers.armed(kvwatch.ScanIdleTimeout)) > 0 })
-	now.advance(kvwatch.ScanIdleTimeout)
-	timers.last(t, kvwatch.ScanIdleTimeout).fire()
+	eventually(t, "the read's scan idle wait", func() bool { return len(timers.armed(kvwatch.BackoffScanIdleTimeout)) > 0 })
+	now.advance(kvwatch.BackoffScanIdleTimeout)
+	timers.last(t, kvwatch.BackoffScanIdleTimeout).fire()
 	eventually(t, "the re-read of the timed-out scan to be armed", func() bool { return len(timers.armed(backoff.Wait(0))) > 0 })
 
 	conn.Close()
@@ -119,7 +119,7 @@ func TestARereadBackoffDoublesToItsCapAndStartsAgainOnceAReadCompletes(t *testin
 		t.Helper()
 		eventually(t, fmt.Sprintf("read %d's idle wait", read), func() bool { return idles() >= read })
 		eventually(t, fmt.Sprintf("re-read %d to be armed", reread), func() bool {
-			now.advance(kvwatch.ScanIdleTimeout)
+			now.advance(kvwatch.BackoffScanIdleTimeout)
 			arm.fireIdle(t)
 			return arm.waits() == reread
 		})

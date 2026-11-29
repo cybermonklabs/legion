@@ -4,11 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"io"
 	"net"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -143,99 +141,42 @@ func consumerSent(fields [][]byte) bool {
 	return len(fields) == withReply && bytes.HasPrefix(fields[3], []byte("$JS.ACK."))
 }
 
-// watchTimes is a bucket's jetstream handle that records when each watch was asked for.
-type watchTimes struct {
+// watchCount is a bucket's jetstream handle that counts the watches asked of it.
+type watchCount struct {
 	jetstream.KeyValue
-	mu sync.Mutex
-	at []time.Time
+	asked atomic.Int32
 }
 
-func (w *watchTimes) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
-	w.mu.Lock()
-	w.at = append(w.at, time.Now())
-	w.mu.Unlock()
+func (w *watchCount) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	w.asked.Add(1)
 	return w.KeyValue.Watch(ctx, keys, opts...)
 }
 
-// times is when each watch was asked for, oldest first.
-func (w *watchTimes) times() []time.Time {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return slices.Clone(w.at)
-}
-
-// consumerCreate is one consumer create of a watch of the verify requests the server took, as the
-// test's subscription to the creates got it: when, and how the consumer starts delivering,
-// "last_per_subject" for a new watch and "by_start_sequence", at Start, for nats.go's ordered
-// consumer made again.
-type consumerCreate struct {
-	At     time.Time
-	Policy string
-	Start  uint64
-}
-
-// verifyCreatesOf subscribes, on conn, to every consumer create of the CI bucket's stream that the
-// account conn is in sends, before anything it counts is sent, and returns the reading of those of
-// a watch of the verify requests, in the order the server took them.
-func verifyCreatesOf(t *testing.T, conn *natsgo.Conn) func() []consumerCreate {
-	t.Helper()
-	filter := ".$KV." + bus.CIStateBucket + "." + verifyRequestKeys
-	var mu sync.Mutex
-	var creates []consumerCreate
-	sub, err := conn.Subscribe("$JS.API.CONSUMER.CREATE.KV_"+bus.CIStateBucket+".>", func(msg *natsgo.Msg) {
-		if !strings.HasSuffix(msg.Subject, filter) {
-			return
-		}
-		var request struct {
-			Config struct {
-				DeliverPolicy string `json:"deliver_policy"`
-				OptStartSeq   uint64 `json:"opt_start_seq"`
-			} `json:"config"`
-		}
-		create := consumerCreate{At: time.Now(), Policy: "unread"}
-		if json.Unmarshal(msg.Data, &request) == nil {
-			create.Policy, create.Start = request.Config.DeliverPolicy, request.Config.OptStartSeq
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		creates = append(creates, create)
-	})
-	if err != nil {
-		t.Fatalf("subscribe to the CI bucket's consumer creates: %v", err)
-	}
-	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the subscription to the consumer creates: %v", err)
-	}
-	return func() []consumerCreate {
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Clone(creates)
-	}
-}
+// count is how many watches were asked for.
+func (w *watchCount) count() int { return int(w.asked.Load()) }
 
 // A read of the verify requests whose server sends the client nothing -- no record and no idle
 // heartbeat -- costs one consumer create, and the next one comes only with the re-read the watch's
 // backoff arms. nats.go makes an ordered consumer again at each check of its heartbeats that heard
-// nothing, every 10 s, from the stream's first sequence while it has delivered no record: a walk of
-// the bucket whole that the backoff would not hold back, unless the watch stops the read first,
-// within verifyScanIdle, 2 s before nats.go's first check. That span is a wall-clock bound, so the
+// nothing, every 10 s, by start sequence from the stream's first sequence while it has delivered no
+// record: a walk of the bucket whole that the backoff would not hold back, unless the watch stops
+// the read first, within kvwatch.BackoffScanIdleTimeout. That span is a wall-clock bound, so the
 // test runs on the real clock, as the package's tests run, one at a time.
 //
 // Meanwhile the verify loop lists the requests every second, as it does every 5 s in production:
-// were that stop the watcher's end, a listing would make the watcher again at once, a create before
-// the re-read's.
+// were that stop the watcher's end, a listing would make the watcher again at once, a new watch
+// before the re-read's, which the watcher's own handle never sees.
 func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	openVerifyingStore(t, conn)
-	putStalledRequest(t, conn)
-	creates := verifyCreatesOf(t, conn)
+	putStalledRequest(t, openVerifyingStore(t, conn))
+	creates := testnats.FollowConsumerCreates(t, conn, "KV_"+bus.CIStateBucket)
+	verifyFilter := ".$KV." + bus.CIStateBucket + "." + verifyRequestKeys
 
 	relayed := testnats.Connect(t, droppingDeliveries(t, testnats.URL(t)))
 	t.Cleanup(relayed.Close)
 	base := dispatchWriter(t, relayed).store.kv()
-	watches := &watchTimes{KeyValue: base.WatchHandle()}
+	watches := &watchCount{KeyValue: base.WatchHandle()}
 	handle := bus.NewKeyValue(base.Legacy(), watches, base.Streams())
 	requests := NewVerifyWatch(logging.New("writer"))
 	t.Cleanup(func() {
@@ -266,66 +207,58 @@ func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
 	defer listing.Wait()
 	defer close(done)
 
-	got := testwait.Until(t, "two consumer creates of a watch of the verify requests", func() ([]consumerCreate, bool) {
-		got := creates()
-		return got, len(got) >= 2
+	// asked is how many watches the watcher had asked of its own handle when the second create of a
+	// watch of the verify requests was read: the re-read's watch is asked before its create is sent.
+	var seen []testnats.ConsumerCreate
+	asked := 0
+	testwait.Until(t, "two consumer creates of a watch of the verify requests", func() (int, bool) {
+		for _, create := range creates.Take(t) {
+			if strings.HasSuffix(create.Subject, verifyFilter) {
+				seen = append(seen, create)
+			}
+		}
+		asked = watches.count()
+		return len(seen), len(seen) >= 2
 	})
 	if followed.Load() {
-		t.Fatalf("a listing found the watch of the verify requests following its bucket: a read completed, so no read stalled (consumer creates %+v)", got)
+		t.Fatalf("a listing found the watch of the verify requests following its bucket: a read completed, so no read stalled (consumer creates %+v)", seen)
 	}
-	at := watches.times()
-	if len(at) == 0 {
-		t.Fatalf("the server took the consumer creates %+v of a watch of the verify requests, and the watch asked for none through the handle it lists on", got)
+	for i, create := range seen {
+		t.Logf("consumer create %d of a watch of the verify requests: %s from %d", i+1, create.DeliverPolicy, create.OptStartSeq)
 	}
-	since := func(when time.Time) time.Duration { return when.Sub(at[0]).Round(10 * time.Millisecond) }
-	for i, create := range got {
-		t.Logf("consumer create %d: %s after the first read's watch, %s from %d", i+1, since(create.At), create.Policy, create.Start)
+	for _, create := range seen[:2] {
+		if create.DeliverPolicy != "last_per_subject" {
+			t.Fatalf("a consumer create of a watch of the verify requests starts %s from %d: nats.go made the stalled read's consumer again, a walk from the stream's first sequence that the backoff does not hold back (creates %+v)", create.DeliverPolicy, create.OptStartSeq, seen)
+		}
 	}
-	for i, when := range at {
-		t.Logf("watch %d of the verify requests: %s after the first", i+1, since(when))
-	}
-	if len(at) < 2 || !got[1].At.After(at[1]) {
-		t.Fatalf("the second consumer create of a watch of the verify requests (%s from %d, %s after the first read's watch) came before the re-read's watch (the watcher had asked for %d watches): one create for the stalled read, and the next only with its re-read",
-			got[1].Policy, got[1].Start, since(got[1].At), len(at))
+	if asked < 2 {
+		t.Fatalf("the second consumer create of a watch of the verify requests came when the watcher had asked its own handle for %d watches: a new watch made by no re-read, a listing's repair of a watcher it read as ended (creates %+v)", asked, seen)
 	}
 }
 
 // stalledRequestSHA is the head of the verify request putStalledRequest writes.
 var stalledRequestSHA = strings.Repeat("a", 40)
 
-// putStalledRequest writes a verify request into the CI bucket on conn, so a read's scan has a
-// record to wait for, one its server never sends on through droppingDeliveries.
-func putStalledRequest(t *testing.T, conn *natsgo.Conn) {
+// putStalledRequest writes a verify request through s, as the listener's summary loop does
+// (Store.requestVerify), so a read's scan has a record to wait for, one its server never sends on
+// through droppingDeliveries.
+func putStalledRequest(t *testing.T, s *Store) {
 	t.Helper()
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
-	bucket, err := js.KeyValue(bus.CIStateBucket)
-	if err != nil {
-		t.Fatalf("bind the CI bucket: %v", err)
-	}
-	request := verifyRequest{Kind: "verify", Owner: "stalled", Repo: "reads", Number: "1", SHA: stalledRequestSHA, Generation: 1}
-	value, err := json.Marshal(request)
-	if err != nil {
-		t.Fatalf("encode the verify request: %v", err)
-	}
-	if _, err := bucket.Put(verifyKey(request.Owner, request.Repo, request.Number, request.SHA), value); err != nil {
+	if _, err := s.requestVerify(t.Context(), State{Owner: "stalled", Repo: "reads", Number: "1", SHA: stalledRequestSHA}, 1); err != nil {
 		t.Fatalf("write a verify request: %v", err)
 	}
 }
 
-// A connection that closes while a re-read waits is found by the next listing whose writer is on
-// another connection, as a writer on the bus's replacement of a closed connection is. The watcher
-// retired the read it is to re-read, so no subscription's end records the close, and its re-read,
-// which would meet the closed connection, comes only once the backoff's wait has passed; the test
-// fires no wait. The listing makes the watcher again on its writer's connection, and lists the
-// request from a copy that follows the bucket.
+// A connection that closes while a re-read waits is found by the next listing: the watcher retired
+// the read it is to re-read, so no subscription's end records the close, and its re-read, which
+// would meet the closed connection, comes only once the backoff's wait has passed; the test fires
+// no wait. The watcher says it needs a read (kvwatch.Watcher.NeedsRead), so a listing through a
+// writer on the bus's replacement of the connection makes it again there, and lists the request
+// from a copy that follows the bucket.
 func TestAListingRepairsAWatchWhoseConnectionClosedWhileItsRereadWaited(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	openVerifyingStore(t, conn)
-	putStalledRequest(t, conn)
+	putStalledRequest(t, openVerifyingStore(t, conn))
 	relayed := testnats.Connect(t, droppingDeliveries(t, testnats.URL(t)))
 	t.Cleanup(relayed.Close)
 	waits := &fakeWaits{}
@@ -344,7 +277,7 @@ func TestAListingRepairsAWatchWhoseConnectionClosedWhileItsRereadWaited(t *testi
 		t.Fatalf("a listing over a scan that delivers nothing answered %+v, want an error", listed)
 	}
 	timedOut := waits.idle(t, 1)
-	clock.advance(verifyScanIdle)
+	clock.advance(kvwatch.BackoffScanIdleTimeout)
 	timedOut()
 	waits.reread(t, 1)
 	relayed.Close()

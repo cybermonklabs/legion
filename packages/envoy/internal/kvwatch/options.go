@@ -50,14 +50,16 @@ func (b Backoff) Wait(n int) time.Duration {
 // timing out, a stream that answers a watch's create and not its completion check -- would walk it
 // every few seconds for as long as the failure lasts. A read that completes starts the backoff
 // again. While a re-read of a copy that does not follow its bucket waits, the watcher keeps no
-// subscription (retire), so nats.go makes no consumer for it in that wait, and a connection that
-// closes in the wait is found by the re-read, which ends the watcher (reread): give such a watcher
-// a scan idle timeout under 10 s (WithScanIdleTimeout), so a read whose scan stalls is retired
-// before nats.go's first check of its consumer's heartbeats. Without this option a watcher re-reads
-// at the fixed delays, and keeps the read it is to re-read running until the re-read replaces it,
-// as the listener's caches do.
+// subscription (retire), so nats.go makes no consumer for it in that wait. That holds only while a
+// stalled read is retired before nats.go's first check of its consumer's heartbeats, so this option
+// also sets the scan idle timeout, to BackoffScanIdleTimeout. Without this option a watcher
+// re-reads at the fixed delays, and keeps the read it is to re-read running until the re-read
+// replaces it, as the listener's caches do.
 func WithRereadBackoff(backoff Backoff) Option {
-	return func(w *Watcher) { w.rereadBackoff = backoff }
+	return func(w *Watcher) {
+		w.rereadBackoff = backoff
+		w.scanIdle = BackoffScanIdleTimeout
+	}
 }
 
 // Timer is a pending wait an AfterFunc armed, which a repair that worked, or a read that made the
@@ -72,8 +74,9 @@ type AfterFunc func(d time.Duration, f func()) Timer
 // a re-read that failed to start, none after a recreate a stream read found, or the re-read
 // backoff's wait in place of either: WithRereadBackoff), the wait before a
 // scheduled read (WithScheduledRead), the wait before the next stream probe, and a read's scan idle
-// wait (the idle timeout, ScanIdleTimeout by default, and what remains of it when it is armed
-// again: idleExpired). The production waits are a minute and seconds, so a test hands in its own,
+// wait (the idle timeout, ScanIdleTimeout by default and BackoffScanIdleTimeout with a re-read
+// backoff, and what remains of it when it is armed again: idleExpired). The production waits are a
+// minute and seconds, so a test hands in its own,
 // keeps each callback and fires it itself rather than sleeping for it.
 func WithAfterFunc(after AfterFunc) Option {
 	return func(w *Watcher) { w.after = after }
@@ -89,9 +92,7 @@ func WithNow(now func() time.Time) Option {
 
 // WithScanIdleTimeout sets how long a read's scan may deliver nothing before the read ends as timed
 // out, in place of ScanIdleTimeout: for a test whose watcher runs on the real clock and the real
-// AfterFunc, as a store's tests build theirs, and for a watcher with a re-read backoff, whose
-// timed-out read must end before nats.go's first heartbeat check makes its consumer again
-// (WithRereadBackoff, cistore.VerifyWatch).
+// AfterFunc, as a store's tests build theirs.
 func WithScanIdleTimeout(idle time.Duration) Option {
 	return func(w *Watcher) { w.scanIdle = idle }
 }

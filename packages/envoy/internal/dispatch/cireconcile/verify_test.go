@@ -67,18 +67,14 @@ func runAt(pull fakePull, id int64, name, status, conclusion, observedAt string)
 	return atHead(gitHubRepository, pull.sha, checkRun(id, name, status, conclusion, otherApp, observedAt))
 }
 
-// requests is every verify request the bucket holds, as the verify loop lists them.
+// requests is every verify request the bucket holds, as the verify loop lists them (listing).
 func (h *harness) requests() []contracts.CIVerifyRequest {
 	h.t.Helper()
-	writer, err := h.reconciler.Open()
-	if err != nil {
-		h.t.Fatalf("open a writer: %v", err)
+	got := h.listing()
+	if got.Err != nil {
+		h.t.Fatalf("list the verify requests: %v", got.Err)
 	}
-	requests, err := writer.VerifyRequests(h.ctx)
-	if err != nil {
-		h.t.Fatalf("list the verify requests: %v", err)
-	}
-	return requests
+	return got.Requests
 }
 
 // waitForRequest polls the bucket until it holds a verify request of the harness's head past

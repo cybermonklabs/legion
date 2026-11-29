@@ -18,8 +18,9 @@ import (
 // stop has armed its own: time.Timer.Stop does not wait for a callback already started. A test
 // that counts or fires its waits turns the stream probe off (kvwatch.WithStreamProbeInterval(0)),
 // whose waits it would otherwise record among them. A read's scan idle wait, armed for
-// kvwatch.ScanIdleTimeout, is kept apart (idles), since every read arms one: waits, asked and
-// fireIt count and fire the others, and fireIdle fires the last idle wait.
+// kvwatch.ScanIdleTimeout or, with a re-read backoff, kvwatch.BackoffScanIdleTimeout, is kept apart
+// (idles), since every read arms one: waits, asked and fireIt count and fire the others, and
+// fireIdle fires the last idle wait.
 type armed struct {
 	mu    sync.Mutex
 	delay time.Duration
@@ -32,7 +33,7 @@ func (a *armed) afterFunc() kvwatch.AfterFunc {
 	return func(d time.Duration, f func()) kvwatch.Timer {
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		if d == kvwatch.ScanIdleTimeout {
+		if d == kvwatch.ScanIdleTimeout || d == kvwatch.BackoffScanIdleTimeout {
 			a.idles = append(a.idles, f)
 			return (*armedTimer)(a)
 		}

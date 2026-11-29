@@ -80,6 +80,33 @@ func (w *Watcher) WaitComplete(ctx context.Context) error {
 	}
 }
 
+// WaitFollowing blocks until the copy follows its bucket (Following), and then returns nil: a caller
+// that must answer from a copy a read has confirmed since the copy last stopped following, not from
+// one served through a stale episode, waits on this rather than on WaitComplete
+// (cistore.VerifyWatch's listing, right after a repair or a re-read began a read). It returns early,
+// as WaitComplete does, on the current watcher's terminal error (Err) and on a stop, and with ctx's
+// error when ctx ends first.
+func (w *Watcher) WaitFollowing(ctx context.Context) error {
+	for {
+		w.mu.RLock()
+		err, stopped, following, changed := w.err, w.stopped, w.following, w.completeChanged
+		w.mu.RUnlock()
+		switch {
+		case err != nil:
+			return err
+		case following:
+			return nil
+		case stopped:
+			return fmt.Errorf("%s watcher stopped before a read of its bucket completed", w.name)
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
 // wakeComplete wakes every WaitComplete waiter, which then reads the state the caller changed.
 // The caller holds mu for writing, so a waiter that took the channel before this reading of the
 // state is woken, and one that takes it after reads the new state with the channel that replaces
@@ -122,12 +149,22 @@ func (w *Watcher) Disconnected() {
 // it: the current generation's scan has ended or never began, and no re-read (of a timed-out scan,
 // or of a recreated bucket a read of its stream found) is armed. Such a copy is repaired by nothing
 // but a Rewatch, for instance when the reconnect hook's Rewatch failed while the old watcher
-// survived, so the listener's self-health check reads it as a watcher to rebuild. A stopped watcher
-// needs nothing.
+// survived, so the listener's self-health check reads it as a watcher to rebuild. A watcher with a
+// re-read backoff that retired its read while the re-read waits (retire) needs one too once its
+// connection is closed: nats.go never opens a closed connection again, so the re-read would only
+// meet it, and no subscription is left whose end would record the close. Only such a watcher has no
+// subscription and no error while a re-read is armed, so the listener's caches, which have no
+// backoff, read as before. A stopped watcher needs nothing.
 func (w *Watcher) NeedsRead() bool {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
-	return !w.stopped && !w.following && !w.reading && w.rereadTimer == nil
+	if w.stopped || w.following {
+		return false
+	}
+	if !w.reading && w.rereadTimer == nil {
+		return true
+	}
+	return w.err == nil && w.watcher == nil && w.rereadTimer != nil && connectionClosed(w.kv, nil)
 }
 
 // stopFollowing records that the copy no longer follows its bucket, under mu: the read under way,

@@ -14,9 +14,9 @@
 // kv.go:1210-1236, unfixed through v1.55.0). The jetstream watcher has no timer and closes its
 // updates only on its subscription goroutine's exit, so no send can follow the close, and a watcher
 // may be stopped at any moment provided it is read until it closes. It has no idle bound either, so
-// the watcher owns its scan's: a read whose scan delivers nothing for ScanIdleTimeout ends as timed
-// out (consume), and a watcher with a re-read backoff retires that read's subscription while its
-// re-read waits (retire).
+// the watcher owns its scan's: a read whose scan delivers nothing for ScanIdleTimeout, or
+// BackoffScanIdleTimeout with a re-read backoff, ends as timed out (consume), and a watcher with a
+// re-read backoff retires that read's subscription while its re-read waits (retire).
 //
 // Every watcher a watch installs is a read of the whole bucket (Cache), or of the keys it watches
 // alone (WithKeys). The cache keeps every entry through the read, takes each delivered record as an
@@ -127,7 +127,7 @@ type Watcher struct {
 	// again (scheduledTimer): 0, for no scheduled read, unless WithScheduledRead set it.
 	scheduledInterval time.Duration
 	// scanIdle is how long a read's scan may deliver nothing before the read ends as timed out
-	// (idleExpired): ScanIdleTimeout unless WithScanIdleTimeout replaced it.
+	// (idleExpired): ScanIdleTimeout unless WithRereadBackoff or WithScanIdleTimeout replaced it.
 	scanIdle time.Duration
 	// rereadBackoff is how long each re-read waits (WithRereadBackoff), the zero value for the fixed
 	// delays; rereads counts the re-reads armed since the last read that completed, under mu.
@@ -705,11 +705,13 @@ func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started ti
 
 // closed handles the end of sub, generation's watcher, whose updates nats.go has closed: it cancels
 // sub's context, which releases the goroutine nats.go parks on it, and, when sub is still the
-// current generation's watcher, records the end as the watcher's terminal error (recordEnd).
+// current watcher, records the end as the watcher's terminal error and reports it (recordEnd,
+// reportEnd). The current watcher is always the current generation's: a watch sets it only as it
+// moves the generation.
 func (w *Watcher) closed(sub *subscription, generation uint64) {
 	sub.cancel()
 	w.mu.Lock()
-	if generation != w.generation || w.watcher != sub {
+	if w.watcher != sub {
 		// Replaced, stopped, or retired while a re-read waits (retire): the end belongs to no
 		// live watcher.
 		w.mu.Unlock()
@@ -718,13 +720,20 @@ func (w *Watcher) closed(sub *subscription, generation uint64) {
 	err := errors.New(w.name + " watcher stopped")
 	w.recordEnd(generation, err)
 	w.mu.Unlock()
+	w.reportEnd(err)
+}
+
+// reportEnd logs the watcher's own end, which recordEnd recorded, at WARN, and releases readiness,
+// once the caller has let mu go. The refill rig matches the line's text
+// (internal/testnats/cmd/refillrig, judge_interrupt.go and judge_recreate_live.go).
+func (w *Watcher) reportEnd(err error) {
 	w.logger().Warn(w.name+" watcher stopped", slog.String("error", err.Error()))
 	w.signalReady()
 }
 
 // recordEnd records err, under mu, as the terminal error of generation, the current one: the
 // watcher ended on its own, its subscription closed (closed) or a re-read met its connection closed
-// for good (reread). The caller logs the end at WARN and releases readiness once it has let mu go.
+// for good (reread). The caller reports it (reportEnd) once it has let mu go.
 func (w *Watcher) recordEnd(generation uint64, err error) {
 	w.watcher = nil
 	w.clearIdleArm()

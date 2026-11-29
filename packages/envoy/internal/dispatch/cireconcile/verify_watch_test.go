@@ -31,71 +31,21 @@ import (
 // subject its consumer's create is sent on (`$JS.API.CONSUMER.CREATE.<stream>.<name>.<filter>`).
 const verifyWatchFilter = "$KV." + bus.CIStateBucket + ".verify.*.*.*.*"
 
-// verifyCreate is one consumer create of a watch of the verify requests, as its request names it:
-// how the consumer starts delivering, "last_per_subject" for a new watch, which walks the stream
-// from its first sequence, and "by_start_sequence" for nats.go's ordered consumer resuming at the
-// record after the last one it delivered, and that start.
-type verifyCreate struct {
-	Policy string
-	Start  uint64
-}
-
-// verifyCreates is the consumer creates of watches of the verify requests the harness's NATS
-// account sends from the moment countVerifyCreates subscribes to them.
-type verifyCreates struct {
-	h   *harness
-	sub *nats.Subscription
-}
-
-// countVerifyCreates subscribes, on the harness's own connection, which nats.go carries across a
-// reconnect and which sends the writers' requests too, to every consumer create of the CI bucket's
-// stream, before anything it counts is sent.
-func (h *harness) countVerifyCreates() *verifyCreates {
+// followVerifyCreates follows the consumer creates of the CI bucket's stream on the harness's own
+// connection, which nats.go carries across a reconnect and which sends the writers' requests too,
+// before anything it counts is sent.
+func (h *harness) followVerifyCreates() *testnats.ConsumerCreates {
 	h.t.Helper()
-	sub, err := h.bus.Conn.SubscribeSync("$JS.API.CONSUMER.CREATE.KV_" + bus.CIStateBucket + ".>")
-	if err != nil {
-		h.t.Fatalf("subscribe to the CI bucket's consumer creates: %v", err)
-	}
-	h.t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := h.bus.Conn.Flush(); err != nil {
-		h.t.Fatalf("flush the subscription to the consumer creates: %v", err)
-	}
-	return &verifyCreates{h: h, sub: sub}
+	return testnats.FollowConsumerCreates(h.t, h.bus.Conn, "KV_"+bus.CIStateBucket)
 }
 
-// take answers every create of a watch of the verify requests the server sent before a round trip
-// made now, in the order they were sent, and leaves out the creates of other consumers of the
-// stream (the listener's watch of every key among them).
-func (c *verifyCreates) take() []verifyCreate {
-	c.h.t.Helper()
-	if err := c.h.bus.Conn.Flush(); err != nil {
-		c.h.t.Fatalf("flush before reading the consumer creates: %v", err)
-	}
-	pending, _, err := c.sub.Pending()
-	if err != nil {
-		c.h.t.Fatalf("read the consumer creates pending: %v", err)
-	}
-	var creates []verifyCreate
-	for range pending {
-		msg, err := c.sub.NextMsg(testwait.Poll)
-		if err != nil {
-			c.h.t.Fatalf("read a consumer create the flush had brought: %v", err)
-		}
-		if !strings.HasSuffix(msg.Subject, "."+verifyWatchFilter) {
-			continue
-		}
-		var request struct {
-			Config struct {
-				DeliverPolicy string `json:"deliver_policy"`
-				OptStartSeq   uint64 `json:"opt_start_seq"`
-			} `json:"config"`
-		}
-		if err := json.Unmarshal(msg.Data, &request); err != nil {
-			c.h.t.Fatalf("decode the consumer create sent on %s: %v", msg.Subject, err)
-		}
-		creates = append(creates, verifyCreate{Policy: request.Config.DeliverPolicy, Start: request.Config.OptStartSeq})
-	}
-	return creates
+// verifyCreatesOf is the creates of a watch of the verify requests among creates, in their order,
+// leaving out the creates of other consumers of the stream (the listener's watch of every key among
+// them).
+func verifyCreatesOf(creates []testnats.ConsumerCreate) []testnats.ConsumerCreate {
+	return slices.DeleteFunc(creates, func(create testnats.ConsumerCreate) bool {
+		return !strings.HasSuffix(create.Subject, "."+verifyWatchFilter)
+	})
 }
 
 // ciBucket is a handle on the CI bucket as it is now.
@@ -151,29 +101,6 @@ func verifyHead(n int) contracts.CIHead {
 	return contracts.CIHead{Owner: "answered", Repo: "requests", Number: strconv.Itoa(n), SHA: fmt.Sprintf("%040x", n)}
 }
 
-// leaveVerifyMarkers writes n verify requests and deletes each, as the listener and the verify
-// loop leave every request once it is answered: a delete marker on its key for the bucket's TTL.
-// It checks that the bucket holds a message on each of the n keys, so a count that comes out low
-// is not a setup that left nothing to walk.
-func (h *harness) leaveVerifyMarkers(n int) {
-	h.t.Helper()
-	kv := h.ciBucket()
-	for i := range n {
-		head := verifyHead(1000 + i)
-		h.mustPutVerifyRequest(kv, head, 1)
-		if err := kv.Delete(verifyRequestKey(head)); err != nil {
-			h.t.Fatalf("delete the verify request of %+v: %v", head, err)
-		}
-	}
-	info, err := h.bus.JS().StreamInfo("KV_"+bus.CIStateBucket, &nats.StreamInfoRequest{SubjectsFilter: "$KV." + bus.CIStateBucket + ".verify.>"})
-	if err != nil {
-		h.t.Fatalf("read the CI bucket's verify subjects: %v", err)
-	}
-	if len(info.State.Subjects) < n {
-		h.t.Fatalf("the CI bucket holds messages on %d verify keys after %d requests were written and deleted, want at least %d", len(info.State.Subjects), n, n)
-	}
-}
-
 // listed is what one listing answered: the requests, or the error.
 type listed struct {
 	Requests []contracts.CIVerifyRequest
@@ -207,28 +134,25 @@ func (l listed) holdsHead(head contracts.CIHead) bool {
 // that request.
 func (h *harness) waitListed(head contracts.CIHead, revision uint64) contracts.CIVerifyRequest {
 	h.t.Helper()
-	got := testwait.Until(h.t, fmt.Sprintf("a listing of the verify request of %s at revision %d", head.SHA, revision), func() (listed, bool) {
+	return testwait.Until(h.t, fmt.Sprintf("a listing of the verify request of %s at revision %d", head.SHA, revision), func() (contracts.CIVerifyRequest, bool) {
 		got := h.listing()
-		return got, got.holds(head, revision)
-	})
-	for _, request := range got.Requests {
-		if request.Head == head {
-			return request
+		index := slices.IndexFunc(got.Requests, func(request contracts.CIVerifyRequest) bool {
+			return request.Head == head && request.Revision == revision
+		})
+		if got.Err != nil || index < 0 {
+			return contracts.CIVerifyRequest{}, false
 		}
-	}
-	return contracts.CIVerifyRequest{}
+		return got.Requests[index], true
+	})
 }
 
-// Twenty verify passes over a bucket that holds fifty delete markers of answered requests make one
-// consumer create of a watch of the verify requests: the first pass makes the watch and every later
-// pass lists from it. A watch made for each listing made one create a pass, twenty here, each a
-// walk of the stream from its first sequence. Each pass listed the requests, so a pass that made no
-// watch because it never listed does not count as one that made none.
+// Twenty verify passes make one consumer create of a watch of the verify requests: the first pass
+// makes the watch and every later pass lists from it. Each pass listed the requests, so a pass that
+// made no watch because it never listed does not count as one that made none.
 func TestTwentyVerifyPassesMakeOneWatchOfTheVerifyRequests(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, reviewerAppID)
-	h.leaveVerifyMarkers(50)
-	creates := h.countVerifyCreates()
+	creates := h.followVerifyCreates()
 
 	for range 20 {
 		h.verifyPass()
@@ -237,7 +161,7 @@ func TestTwentyVerifyPassesMakeOneWatchOfTheVerifyRequests(t *testing.T) {
 	if h.logged("ci verify did not list the verify requests") {
 		t.Fatalf("a verify pass did not list the requests:\n%s", h.logs.String())
 	}
-	if got := creates.take(); len(got) != 1 || got[0].Policy != "last_per_subject" {
+	if got := verifyCreatesOf(creates.Take(t)); len(got) != 1 || got[0].DeliverPolicy != "last_per_subject" {
 		t.Fatalf("twenty verify passes sent %d consumer creates of a watch of the verify requests (%+v), want one new watch", len(got), got)
 	}
 }
@@ -317,10 +241,9 @@ func TestAfterTheNATSServerRestartsTheVerifyWatchResumesWithNoNewWatch(t *testin
 	t.Parallel()
 	server, uri := testnats.Start(t)
 	h := newVerifyHarnessOn(t, reviewerAppID, uri)
-	h.leaveVerifyMarkers(10)
 	before := verifyHead(1)
 	h.waitListed(before, h.mustPutVerifyRequest(h.ciBucket(), before, 1))
-	creates := h.countVerifyCreates()
+	creates := h.followVerifyCreates()
 
 	server.Stop(t)
 	server.Start(t)
@@ -336,13 +259,13 @@ func TestAfterTheNATSServerRestartsTheVerifyWatchResumesWithNoNewWatch(t *testin
 	h.waitListed(after, revision)
 
 	first := h.ciStreamInfo().State.FirstSeq
-	got := creates.take()
+	got := verifyCreatesOf(creates.Take(t))
 	t.Logf("the consumer creates of the verify requests' watch after the restart: %+v; the bucket's first sequence %d", got, first)
 	if len(got) == 0 {
 		t.Fatalf("no consumer create of the verify requests' watch came after the restart: the server lost the consumer, so its resume must create one, and this count saw none")
 	}
 	for _, create := range got {
-		if create.Policy != "by_start_sequence" || create.Start <= first {
+		if create.DeliverPolicy != "by_start_sequence" || create.OptStartSeq <= first {
 			t.Fatalf("the creates after the restart are %+v, want each a resume by start sequence past the bucket's first sequence %d, and no new watch", got, first)
 		}
 	}
