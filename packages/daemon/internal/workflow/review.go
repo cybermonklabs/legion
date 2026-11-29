@@ -983,7 +983,8 @@ func (e *Engine) RefusesRound(review intake.PullRequestReview, pr record.PullReq
 //     review step that started at X ends with the review of X, also after the fix beside it
 //     pushed, since only the fix pushes while it runs.
 //   - Every other review - a person's, delivered by its webhook - decides as it did before, save
-//     that its approval ends the round only once the reviewer has completed it (reviewRound).
+//     that its approval ends the round only once the reviewer has completed it
+//     (personApprovalRound).
 func (e *Engine) refusesRound(review intake.PullRequestReview, pr record.PullRequest, besideFix string) RoundRefusal {
 	if !e.byReviewApp(review.Author) {
 		if review.ReadFromList {
@@ -1235,7 +1236,8 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	// no round. An approval is judged against the head it names when the review ends
 	// (classify.ApprovalStands). Every review that gets here decides the round, and the only
 	// review-App review that does is the reviewer's own (RefusesRound), so a review the review App
-	// did not submit is a person's, whose approval waits for the reviewer's completion (reviewRound).
+	// did not submit is a person's, whose approval waits for the reviewer's completion
+	// (personApprovalRound).
 	if !record.StandsIn(*issue, phase.Reviewing) {
 		return intake.Result{}, nil
 	}
@@ -1531,18 +1533,12 @@ func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome)
 // architect and the reviewer once for each head and finding (record.ReviewDecision.ToldStuck),
 // since the checks that would have cleared it are over and nothing else is on its way to move the
 // issue.
-// A person's approval (record.ReviewDecision.Person) ends the round only once the reviewer has
-// completed it at the approved head, whatever the pull request's state: an agent can submit an
-// approval on a person's account, and nothing in the review tells it from the person's own, so a
-// round it ended could take a head the reviewer never approved to acceptance, or to the retro and
-// the merge where no acceptance step follows. Until the completion the round waits, and the
-// reviewer's own review, submitted after the person's, is the newest deciding review and decides
-// the round in its place (review). A completion that names the approved head
-// (record.PhaseRow.HandoffCommit) with no review of the reviewer's own ends the round on the
-// person's approval, by the rules above. A completion at another head, or at none, leaves the
-// round stuck (stuckApprovedOtherCode, personApprovalUnreadReason): the reviewer has not read the
-// approved code, so the architect asks it for a review of the head. While the round waits for the
-// completion, the merge-state reads of the head go on as for any approval of it.
+// A person's approval (record.ReviewDecision.Person) of the head is weighed first by the one rule
+// of a person's approval (personApprovalRound): it waits for the reviewer's completion at the
+// head, and a completion at another head, or at none, leaves the round stuck. A completion at the
+// head with no review of the reviewer's own ends the round on the person's approval, by the rules
+// above. While the round waits for the completion, the merge-state reads of the head go on as for
+// any approval of it.
 // The round reads no CI verdict: what a check concluded moves nothing and
 // decides no round - only whether every check reported has concluded, which is what GitHub's own
 // state is waiting for - and the reviewer reads the head's checks on GitHub itself. A completed round
@@ -1567,13 +1563,8 @@ func (e *Engine) reviewRound(issue record.Issue, row record.PhaseRow, pr *record
 	}
 	switch {
 	case decided == "approved" && classify.ApprovalStands(*pr, row.Decision.Head):
-		if row.Decision.Person {
-			if !completed {
-				return round{waitsOnMergeState: classify.RoundWaitsOnMergeState(issue, row, pr)}
-			}
-			if row.HandoffCommit != row.Decision.Head {
-				return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.HeadSHA, reason: personApprovalUnreadReason(row, *pr)}
-			}
+		if held, approved := personApprovalRound(issue, row, pr, pr.HeadSHA); !approved {
+			return held
 		}
 		switch pr.State {
 		case record.PullRequestClosed:
@@ -1616,17 +1607,52 @@ func (e *Engine) reviewRound(issue record.Issue, row record.PhaseRow, pr *record
 	return round{}
 }
 
-// personApprovalUnreadReason is what the architect is told of a round a person's approval of the
-// head decides (record.ReviewDecision.Person) once the reviewer has completed at another head, or
-// at none: the reviewer has not read the code the person approved, so the completion does not end
-// the round on that approval (reviewRound).
-func personApprovalUnreadReason(row record.PhaseRow, pr record.PullRequest) string {
+// personApprovalRound is the one rule of a person's approval (record.ReviewDecision.Person), row
+// being the reviewer's row holding an approval of of, the head the approval must be of: pr's head,
+// or the commit the running review step started at beside a fix of its task (ReviewBesideFix). An
+// agent can submit an approval on a person's account, and nothing in the review tells it from the
+// person's own, so a round it ended could take a head the reviewer never approved to acceptance,
+// or to the retro and the merge where no acceptance step follows. So the approval ends the round
+// only once the reviewer has completed it at of (record.PhaseRow.HandoffCommit), whatever the pull
+// request's state. Until the completion the round waits, and the reviewer's own review, submitted
+// after the person's, is the newest deciding review and decides the round in its place (review).
+// A completion at another head, or at none, leaves the round stuck on code the reviewer has not
+// read (stuckApprovedOtherCode, personApprovalUnreadReason), so the architect asks it for a review
+// of of.
+//
+// It answers approved for an approval that is no person's, and for a person's once the reviewer
+// has completed at of: the caller then weighs it as any approval of of. Otherwise it answers the
+// round the approval leaves: waiting, on GitHub's answer for the head too where the approval
+// stands there (classify.RoundWaitsOnMergeState), or stuck.
+func personApprovalRound(issue record.Issue, row record.PhaseRow, pr *record.PullRequest, of string) (held round, approved bool) {
+	switch {
+	case !row.Decision.Person:
+		return round{}, true
+	case !row.Completed():
+		return round{waitsOnMergeState: classify.RoundWaitsOnMergeState(issue, row, pr)}, false
+	case row.HandoffCommit != of:
+		return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.HeadSHA, reason: personApprovalUnreadReason(row, *pr, of)}, false
+	}
+	return round{}, true
+}
+
+// personApprovalUnreadReason is what the architect is told of a round a person's approval
+// (record.ReviewDecision.Person) decides once the reviewer has completed it at another head than
+// of, or at none (personApprovalRound): that a person approved, that the reviewer has not read the
+// code the person approved, and that only the reviewer's own APPROVE of of, the head whose review
+// ends the round, or a REQUEST_CHANGES ends it. Where of is not pr's head, it is the commit the
+// review step started at beside a fix, and the reason says so.
+func personApprovalUnreadReason(row record.PhaseRow, pr record.PullRequest, of string) string {
 	completedAt := row.HandoffCommit
 	if completedAt == "" {
 		completedAt = "no head"
 	}
+	ends := of
+	if of != pr.HeadSHA {
+		ends += ", the commit its review step started at beside a fix,"
+	}
 	return fmt.Sprintf("a person approved head %s on pull request #%d, and the reviewer completed its round at %s, so it has not read the approved code: only the reviewer's own APPROVE of %s or a REQUEST_CHANGES ends the round",
-		row.Decision.Head, pr.Number, completedAt, pr.HeadSHA)
+		row.Decision.Head, pr.Number, completedAt, ends)
 }
 
 // undecidedReason is what the architect is told of a round its reviewer completed with no review
@@ -1671,9 +1697,11 @@ func (e *Engine) implementationReady(ctx context.Context, tx pgx.Tx, issue recor
 // (ReviewBesideFix) ends the round as approved where it does not stand at the open pull request's
 // head, which the fix's push moved or is moving: the review step that started at X ends with the
 // review of X, and what runs after the fix is the fix's way (besideFix). A person's approval of X
-// (record.ReviewDecision.Person) ends it so only once the reviewer has completed the round at X,
-// as a person's approval of the head does (reviewRound). An approval of the head itself is
-// weighed as every approval is.
+// (record.ReviewDecision.Person) is weighed by the rule of a person's approval at X
+// (personApprovalRound), as a person's approval of the head is at the head: it waits for the
+// reviewer's completion at X, and a completion at another head leaves the round stuck, its reason
+// naming X as the head whose review ends it. An approval of the head itself is weighed as every
+// approval is.
 //
 // A round GitHub will not merge from (stuckMergeState) is the one cause the reviewer cannot
 // decide, and the whole of its path - its own dedup, its own message to the reviewer, a notice
@@ -1686,9 +1714,11 @@ func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		if err != nil {
 			return false, err
 		}
-		if besideFix != "" && row.Decision.Head == besideFix &&
-			(!row.Decision.Person || (row.Completed() && row.HandoffCommit == row.Decision.Head)) {
+		if besideFix != "" && row.Decision.Head == besideFix {
 			r = round{outcome: roundApproved}
+			if held, approved := personApprovalRound(issue, row, pr, besideFix); !approved {
+				r = held
+			}
 		}
 	}
 	switch r.outcome {

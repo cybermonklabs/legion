@@ -109,13 +109,13 @@ func fixReader(fix record.TaskFix) *record.CIReader {
 
 // ciReceivers is who is told of a settlement of issue's pull request: the architect that owns the
 // issue (owningArchitect), the role of the step the issue stands in, and the implementer, whose
-// code the checks ran on, except in merging, where the merge and what breaks it are the merger's
-// (cybermonklabs/legion#4979). A phase the architect itself holds (accepting) is the owner's own
-// step, so the owner is told once, as the owner. A step no worker holds (no role) and the
-// implementer named twice, as the role of its own step, are left to eachRecipient, which tells
-// nobody for the one and each token once (addressRoles). Who is told is not who reads: each
-// receiver's row carries the work ciReaders gives it (readerOf), so a receiver that reads for no
-// current work gets a row the outbox finishes undelivered.
+// code the checks ran on, except in merging, where the merge and what breaks it are the merger's.
+// A phase the architect itself holds (accepting) is the owner's own step, so the owner is told
+// once, as the owner. A step no worker holds (no role) and the implementer named twice, as the role
+// of its own step, are left to eachRecipient, which tells nobody for the one and each token once
+// (addressRoles). Who is told is not who reads: each receiver's row carries the work ciReaders
+// gives it (readerOf), so a receiver that reads for no current work gets a row the outbox finishes
+// undelivered.
 func (e *Engine) ciReceivers(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]roleRecipient, error) {
 	owner, err := e.owningArchitect(ctx, tx, issue)
 	if err != nil {

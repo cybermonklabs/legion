@@ -310,9 +310,12 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 // fact's settle has ended every open start of that task at the generation that asked. The old
 // generation's agent can push until its own start ends, so dropFixWay asks for the deletion and
 // queues none. Where a start of that task is still open, this queues nothing and says so, and the
-// next leave or new generation of the task asks again. A deletion the task's own end queued
-// already (queueTaskEnd) is queued again here, naming the same branches, which the second row
-// deletes as the first did (TestALeaveOfATaskInItsMergeQueuesItsDeletionAgain).
+// next leave or new generation of the task asks again. A deletion it queues leaves the fact's ask:
+// one fact settles more than once (a start's settle, settleStart, then the fact's own), and a later
+// settle that read the ask again would find a start the fact opened since, such as the retro a
+// close opens, and say it queued nothing. A deletion the task's own end queued already
+// (queueTaskEnd) is queued again here, naming the same branches, which the second row deletes as
+// the first did (TestALeaveOfATaskInItsMergeQueuesItsDeletionAgain).
 func (e *Engine) queueDeletesAfterOldRuns(ctx context.Context, tx pgx.Tx, runs *factRuns) error {
 	for task, issue := range runs.deleteAfterOldRuns {
 		starts, err := e.store.StepRuns(ctx, tx, []string{task.issue})
@@ -334,6 +337,7 @@ func (e *Engine) queueDeletesAfterOldRuns(ctx context.Context, tx pgx.Tx, runs *
 		if err := e.queueBesideDelete(ctx, tx, issue, task.place.Task); err != nil {
 			return err
 		}
+		delete(runs.deleteAfterOldRuns, task)
 	}
 	return nil
 }

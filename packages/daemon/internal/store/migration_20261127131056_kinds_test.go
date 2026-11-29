@@ -8,9 +8,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// laterKind stands for an outbox kind another migration adds to outbox_kind_check, one that sorts
-// above the fix migration on main or lands on a database before it does: main's merge_holds_changed,
-// pending_basis_seed and reparent_seed are three such kinds today.
+// laterKind stands for an outbox kind another writer's migration adds to outbox_kind_check: one
+// whose migration sorts above the fix migration, or reaches a database before the fix migration
+// does. The test adds it to the check itself (extendKindCheck), so any kind that neither the check
+// before the fix migration nor the fix migration's own kinds hold stands for it.
 const laterKind = "merge_holds_changed"
 
 // extendKindCheck adds kinds to outbox_kind_check as a migration of another writer does, keeping

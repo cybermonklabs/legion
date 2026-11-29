@@ -375,12 +375,11 @@ func TestTheSameRunsAreReportedOnce(t *testing.T) {
 
 // A settlement whose only change is skipped runs, beside a newer run of a check that keeps the word
 // success, is reported to nobody on a task that takes a fix, as it is told to nobody on any other
-// task (tellChecks, dispatch://INFRA-6293 R6): every review starts a Large PR lanes run whose jobs
-// skip, and every title edit runs pr-title again. The first settlement at fixHead is reported; the
-// second, which adds the lanes' two skipped runs and a newer pr-title run that stays success,
-// writes no CI news row; and the third, which adds a newer failed run of build, is reported. Its
-// red is the guard taken out of tellChecks: the second settlement is then reported to each
-// receiver.
+// task (tellChecks): every review starts a Large PR lanes run whose jobs skip, and every title edit
+// runs pr-title again. The first settlement at fixHead is reported; the second, which adds the
+// lanes' two skipped runs and a newer pr-title run that stays success, writes no CI news row; and
+// the third, which adds a newer failed run of build, is reported. Its red is the guard taken out of
+// tellChecks: the second settlement is then reported to each receiver.
 func TestASettlementOfSkippedRunsAloneIsReportedToNobody(t *testing.T) {
 	t.Parallel()
 	r := reviewing(t)
@@ -422,8 +421,7 @@ func reportedWord(t *testing.T, body string, run record.CIRun) string {
 	return clause[:end]
 }
 
-// The CI news names a skipped run skipped beside a succeeded one, as main's fix of a skipped check
-// names it (cybermonklabs/legion#4541, dispatch://INFRA-4135 R1): one settlement at fixHead of runs
+// The CI news names a skipped run skipped beside a succeeded one: one settlement at fixHead of runs
 // GitHub concluded success and runs it concluded skipped, interleaved in name order, gives each
 // receiver one report, beside a running review and at the end hold, whose runs and whose body name
 // each skipped run skipped and each succeeded run success, in that one report, and no skipped run

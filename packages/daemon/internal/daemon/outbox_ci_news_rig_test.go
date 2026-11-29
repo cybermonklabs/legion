@@ -61,12 +61,11 @@ type ciGate struct {
 
 // ciListener is Envoy's listener as the whole-daemon CI news tests' daemon reaches it. A publish to
 // a role topic no session holds is answered 404 holder_lapsed with the holder gone, which notify
-// reads as notify.ErrNoHolder (the production listener's answer for a released role's topic since
-// cybermonklabs/legion#4088), and counted. A publish to any other topic, or to a role topic a test
-// said a session holds (hold), is taken and kept with its key; JetStream keeps one message for
-// each key in its dedupe window, so delivered counts a key once. A test may hold the next publish
-// to a topic at a gate (gate). The clean session stop is answered as a listener with no record of
-// the session answers it.
+// reads as notify.ErrNoHolder (the production listener's answer for a released role's topic), and
+// counted. A publish to any other topic, or to a role topic a test said a session holds (hold), is
+// taken and kept with its key; JetStream keeps one message for each key in its dedupe window, so
+// delivered counts a key once. A test may hold the next publish to a topic at a gate (gate). The
+// clean session stop is answered as a listener with no record of the session answers it.
 type ciListener struct {
 	url     string
 	mu      sync.Mutex

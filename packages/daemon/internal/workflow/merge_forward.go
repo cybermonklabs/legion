@@ -164,10 +164,10 @@ func (e *Engine) fixHoldsBranch(ctx context.Context, tx pgx.Tx, issue record.Iss
 // branch, so a conflict that waited for it is judged now. It asks nobody and writes no reason.
 // Where the record holds the task's head in a confirmed conflict (classify.ConflictRound), it asks
 // for a fresh read of GitHub's merge state once the transaction commits (Config.ReadMergeState),
-// whose answer is judged at that head as every confirmed conflict is (mergeability, R0 of
-// dispatch://INFRA-4374): a conflict R0 leaves alone stays recorded, and one it acts on is asked
-// then, once. Where the conflicting head is no longer the task's head, it reads nothing: the reads
-// the head's move owes decide.
+// whose answer is judged at that head as every confirmed conflict is (mergeability,
+// classify.ConflictNeedsMerge): a conflict that rule leaves alone stays recorded, and one it acts
+// on is asked then, once. Where the conflicting head is no longer the task's head, it reads
+// nothing: the reads the head's move owes decide.
 func (e *Engine) mergeForwardAfterFix(ctx context.Context, tx pgx.Tx, key string) error {
 	pr, err := e.store.PullRequest(ctx, tx, key)
 	if err != nil || pr == nil || pr.State != record.PullRequestOpen || !classify.ConflictRound(*pr) {

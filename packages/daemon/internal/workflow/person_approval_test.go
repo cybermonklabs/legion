@@ -162,3 +162,43 @@ func TestAPersonsApprovalAfterTheCompletionEndsTheRoundAndOneOfABehindHeadWaits(
 		}
 	})
 }
+
+// A person's approval of X, the commit the review step started at beside a fix, is held to the
+// person's rule at X: the fix pushes Y, and the reviewer completes its round at Y, so it has not
+// read the code the person approved. The round stays in reviewing, and the architect is told once,
+// in a reason that names the person's approval of X and the reviewer's own APPROVE of X as what
+// ends the round, and no APPROVE of Y, which the reviewer is told not to give beside a fix. The
+// reviewer's own approval of X then ends the round. Its red is such an approval weighed as an
+// approval of other code, whose reason says the reviewer approved X and asks for an APPROVE of Y.
+func TestAPersonsApprovalOfXBesideAFixNamesXAsTheHeadThatEndsTheRound(t *testing.T) {
+	t.Parallel()
+	r := besideTheFix(t)
+	r.apply("a person's approval of X", personApprovalAt(fixHead, stepClock))
+	r.fixPushes(headTwo)
+	r.apply("the reviewer's completion at Y", reviewerCompletesAt(headTwo))
+
+	assertPhase(t, r.pool, phase.Reviewing)
+	told := reviewStuckNotices(t, r.pool)
+	if len(told) != 1 {
+		t.Fatalf("review-stuck notices %+v, want one: the reviewer completed at %s, not at %s, which a person approved", told, headTwo, fixHead)
+	}
+	reason := told[0].Reason
+	for _, want := range []string{
+		"a person approved head " + fixHead,
+		"the reviewer completed its round at " + headTwo,
+		"only the reviewer's own APPROVE of " + fixHead + ", the commit its review step started at beside a fix, or a REQUEST_CHANGES ends the round",
+	} {
+		if !strings.Contains(reason, want) {
+			t.Errorf("the review-stuck notice's reason = %q, want it to say %q", reason, want)
+		}
+	}
+	for _, never := range []string{"the reviewer approved", "APPROVE of " + headTwo} {
+		if strings.Contains(reason, never) {
+			t.Errorf("the review-stuck notice's reason = %q, want no %q: a person approved %s, and beside the fix the review of %s ends the round", reason, never, fixHead, fixHead)
+		}
+	}
+
+	r.reviewOf(2, "approved", fixHead)
+	r.assertApprovalOfXDecided()
+	r.assertLeftTheReview()
+}

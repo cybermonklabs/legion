@@ -94,9 +94,10 @@ func (e *Engine) startFix(ctx context.Context, tx pgx.Tx, issue record.Issue, fi
 
 // fixTask is the task of fix, a run of the step that runs as at: the task a start of that step
 // is told (task), in that step's phase, its working copy line naming the fix's own working copy
-// (fixDirOf), and right after that line, ahead of the step's lines, the sentences of the fix, each
-// built from the start's typed facts (startFacts): what it fixes (fixSentence), each other check
-// it holds, the merge forward its implementer owes, which the fix makes first
+// (fixDirOf). The sentences of the fix come after the line that follows it, the `Continue …
+// Phase: …` line (taskOpening), and ahead of the step's own lines, which open with its `Task:`
+// line; each is built from the start's typed facts (startFacts): what it fixes (fixSentence),
+// each other check it holds, the merge forward its implementer owes, which the fix makes first
 // (owedMergeSentence), and how it pushes (fixPushSentence).
 func (e *Engine) fixTask(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, fix record.TaskFix, at phase.Phase) (string, error) {
 	fixing := issue

@@ -69,7 +69,8 @@ func TestTheReadScriptsPassIsReadAsTheCommandPrintedTheRatings(t *testing.T) {
 // planLine is one finished issue as `dispatch plans` prints it: `<ISSUE> closed <closed_at> plan
 // <plan> ratings <ratings> time <time> failed steps <n> on set model <on> off <off> unknown
 // <unknown> fixes <n>` (envoy-client's plans.ts), the line of an issue in no experiment's group,
-// which every issue read here and in the live proof is; the line of an issue of a group adds
+// which every issue read here and in the live proof is; the command leaves ` fixes <n>` out where
+// the Dispatch that answered sends no count of fixes, and the line of an issue of a group adds
 // ` variant <experiment>/<variant>` at its end. printedRatings is the ratings' text as printed,
 // and ratings is that text read.
 type planLine struct {
@@ -101,10 +102,11 @@ type printedRating struct {
 // plan-ratings-read.sh's awk anchors it.
 var planHeaderPattern = regexp.MustCompile(`^(\S+): (\d+) finished issues$`)
 
-// planLinePattern reads one finished issue's line, which ends in its three counts and then its
-// count of fixes, as plan-ratings-read.sh's awk anchors it. The ratings are read apart
-// (parseRatings), and no check of the driver reads the count of fixes.
-var planLinePattern = regexp.MustCompile(`^(\S+) closed (\S+) plan (none|(?:default|owner) \(\d+ tasks: [^)]*\)) ratings (none|.*) time (-|\d+h\d+m) failed steps (\d+) on set model (-|\d+) off (-|\d+) unknown (-|\d+) fixes \d+$`)
+// planLinePattern reads one finished issue's line, as plan-ratings-read.sh's awk anchors it: it
+// ends in its three counts, then its count of fixes where the line holds one, then its variant
+// where it names one. The ratings are read apart (parseRatings), and no check of the driver reads
+// the count of fixes or the variant.
+var planLinePattern = regexp.MustCompile(`^(\S+) closed (\S+) plan (none|(?:default|owner) \(\d+ tasks: [^)]*\)) ratings (none|.*) time (-|\d+h\d+m) failed steps (\d+) on set model (-|\d+) off (-|\d+) unknown (-|\d+)(?: fixes \d+)?(?: variant [a-z0-9-]+/[a-z0-9-]+)?$`)
 
 // parsePlans reads the output of `dispatch plans --project project`: the header `<project>: <n>
 // finished issues`, then exactly n lines of issues.
@@ -190,9 +192,11 @@ func parseRatings(text string) ([]printedRating, error) {
 // place or a space before it is no rating, and the header is `<project>: <n> finished issues` with
 // nothing after it. The scale is the daemon's (steprecord.RatingLeast to steprecord.RatingMost):
 // its top is a rating, and a rating past either end, or out of another number, is none. The line
-// ends in the three counts, each a whole number or `-`, and then its count of fixes. A line that
-// ends at its failed steps, as the command printed it before the counts, is no finished issue, and
-// neither is one that ends at its counts, as the command printed it before it counted fixes.
+// ends in the three counts, each a whole number or `-`, then its count of fixes where the Dispatch
+// that answered sends one, then its variant where the issue is in an experiment's group. A line
+// that ends at its failed steps is no finished issue, since the command prints the three counts
+// there, `-` for each a Dispatch sends none of; nor is one whose end after the counts is anything
+// but a count of fixes, a variant `<experiment>/<variant>`, or the two in that order.
 func TestThePlansParserReadsOnlyWhatTheCommandPrints(t *testing.T) {
 	t.Parallel()
 	if parsed, err := parsePlans("SR1", plansPrintedWith(`4/5 "x"`)); err != nil || len(parsed) != 1 || len(parsed[0].ratings) != 1 || parsed[0].ratings[0] != (printedRating{rating: 4, reason: "x"}) {
@@ -226,10 +230,17 @@ func TestThePlansParserReadsOnlyWhatTheCommandPrints(t *testing.T) {
 			t.Errorf("the line ending %q after its failed steps parsed as %+v, %v; want an error naming the line: the command prints the three counts there", ending, parsed, err)
 		}
 	}
-	for _, tail := range []string{" unknown 0", " unknown 0 fixes", " unknown 0 fixes 0 1"} {
+	for _, tail := range []string{" unknown 0", " unknown 0 variant planning/b", " unknown 0 fixes 0 variant planning/b"} {
+		out := strings.Replace(plansPrintedWith(`4/5 "x"`), " unknown 0 fixes 0", tail, 1)
+		if parsed, err := parsePlans("SR1", out); err != nil || len(parsed) != 1 {
+			t.Errorf("the line ending %q parsed as %+v, %v; want one finished issue: the command leaves out a count of fixes the Dispatch sends none of, and ends the line of an issue of an experiment's group with its variant", tail, parsed, err)
+		}
+	}
+	for _, tail := range []string{" unknown 0 fixes", " unknown 0 fixes 0 1", " unknown 0 fixes 0 variant planning", " unknown 0 fixes 0 variant planning/b now",
+		" unknown 0 fixes 0 variant Planning/b", " unknown 0 variant planning/b fixes 0"} {
 		out := strings.Replace(plansPrintedWith(`4/5 "x"`), " unknown 0 fixes 0", tail, 1)
 		if parsed, err := parsePlans("SR1", out); err == nil {
-			t.Errorf("the line ending %q parsed as %+v, want an error: the command ends each line with its three counts and then its fixes, each a count", tail, parsed)
+			t.Errorf("the line ending %q parsed as %+v, want an error: the command ends each line with its three counts, then its count of fixes where it holds one, then its variant where it names one", tail, parsed)
 		}
 	}
 }
