@@ -21,7 +21,7 @@ Where a row says to ask a person, a child's own architect asks the architect abo
 | `checks-red` | The daemon asked the implementation step's agent, or in `merging` the merger, to merge the base forward; the issue stays in its phase. Start nothing ("A conflicting head" in acceptance.md). |
 | `review-stuck` | No review decides the round, or the approval is of other code: tell the reviewer on the notice's `topic` to approve the head or request changes; ask a person when it answers again with no review. GitHub will not merge the head (no `topic`): sort its `reason` as your role prompt says. |
 | `pr-merged` | Merged, not closed: it waits to reach `merging`, or for the issues beneath it. Start nothing. |
-| `pr-closed-unmerged` | Decide whether the work reopens, restarts or ends, and give the reason. A phase worker makes the repository change. |
+| `pr-closed-unmerged` | Decide whether the work reopens, restarts or ends, and give the reason. A phase worker makes the repository change, or you where the step is yours. |
 | `pull-request-missing` | Tell the implementer to open the pull request from the branch the reason names, or open it yourself where the step is yours. |
 | `child-status` | A child left, re-entered, joined the tree or started. The daemon starts what runs. |
 | `child-closed` | Section 2. File any new child it calls for as `skill://legion-architect/references/decomposition.md` says, and release it at once. |

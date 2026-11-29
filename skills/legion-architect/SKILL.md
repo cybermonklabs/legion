@@ -40,7 +40,7 @@ The daemon starts every worker and moves every phase; you write code only in you
 4. Decompose, adopt, split across repositories or record a wait on other work as `skill://legion-architect/references/decomposition.md` says.
 
 5. Before you write or give an issue's plan, read `skill://legion-architect/references/plan.md`:
-   a root's plan comes before `register_gate`, a child's before `release_children`, and an issue with none runs the default steps, but an issue of the group `owner-alone` runs its one step, `implementer:owner`, yours.
+   a root's plan comes before `register_gate`, a child's before `release_children`, and an issue with none runs the default steps, but an issue of the group `owner-alone` runs its one step, `implementer:owner`, its own architect's.
    Before you stop a task or change a plan Legion runs, read `skill://legion-architect/references/plan-changes.md`.
 
 6. A root: file every child before `dispatch request-approval` (or `register_gate` where your line gates no step):
