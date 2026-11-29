@@ -2970,13 +2970,13 @@ type Store interface {
 	// StepRuns is every row of starts of each of issues, by issue and place, in one read: what the
 	// end of a step's run reads of the issues one fact touched (workflow's settleRuns).
 	StepRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]IssueStepRun, error)
-	// MarkOwnerStepTold records whom the owner-step of the run step names reached, told, and at,
-	// the moment of that telling, as the end of its notice: the daemon's outbox writes it as the
-	// listener takes the notice (Postgres.MarkOwnerStepTold). A new run of the place has reached
-	// nobody, and no notice of it has ended (RaiseStepStarts, OpenUncountedStep reset both).
-	MarkOwnerStepTold(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep, told OwnerTold, at time.Time) error
+	// MarkOwnerStepTold records whom the owner-step of the run step names reached, told: the
+	// daemon's outbox writes it as the listener takes the notice (Postgres.MarkOwnerStepTold). A
+	// new run of the place has reached nobody, and no notice of it has ended (RaiseStepStarts,
+	// OpenUncountedStep reset both).
+	MarkOwnerStepTold(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep, told OwnerTold) error
 	// MarkOwnerStepEnded records at as the end of the owner-step of the run step names where the
-	// outbox finished its row with no telling (Postgres.MarkOwnerStepEnded).
+	// outbox finished its row, told or not (Postgres.MarkOwnerStepEnded).
 	MarkOwnerStepEnded(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep, at time.Time) error
 	// ForgetOwnerStepTold clears whom the owner-step of the run step names reached, and keeps the
 	// moment its notice ended (Postgres.ForgetOwnerStepTold).

@@ -140,23 +140,23 @@ type OwnerTold struct {
 }
 
 // MarkOwnerStepTold records that the owner-step of the run step names reached told, for the
-// publish the listener took at the moment at (the daemon's ownerStepTold, which says what told
-// names), and that at is the end of that notice (MarkOwnerStepEnded): a telling ends the notice as
-// the finish of an undelivered row does. It writes only while that run is the place's open run, so
-// a notice of a run that ended, or of a run a later start replaced, marks nothing. A published row
-// is deleted, so this is the one record that a session holds the notice, which the owner's
-// catch-up at a launch reads (workflow's claimReady, OwnerStepTold).
-func (s *Postgres) MarkOwnerStepTold(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep, told OwnerTold, at time.Time) error {
-	if _, err := tx.Exec(ctx, `update step_starts set owner_told_launch = $6, owner_told_session = $7, owner_notice_ended_at = $8
+// publish the listener took (the daemon's ownerStepTold, which says what told names). The end of
+// that notice is MarkOwnerStepEnded's, which the outbox writes for every row it finishes, told or
+// not. It writes only while that run is the place's open run, so a notice of a run that ended, or
+// of a run a later start replaced, marks nothing. A published row is deleted, so this is the one
+// record that a session holds the notice, which the owner's catch-up at a launch reads
+// (workflow's claimReady, OwnerStepTold).
+func (s *Postgres) MarkOwnerStepTold(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep, told OwnerTold) error {
+	if _, err := tx.Exec(ctx, `update step_starts set owner_told_launch = $6, owner_told_session = $7
 		where issue = $1 and task = $2 and kind = $3 and place = $4 and starts = $5 and run = 'open'`,
-		issue, step.Task, step.Kind, step.Place, step.Starts, int64(told.Launch), storetext.Text(told.Session), at.UTC()); err != nil {
+		issue, step.Task, step.Kind, step.Place, step.Starts, int64(told.Launch), storetext.Text(told.Session)); err != nil {
 		return fmt.Errorf("record the owner-step of %s %s/%s/%d told: %w", issue, step.Task, step.Kind, step.Place, err)
 	}
 	return nil
 }
 
-// MarkOwnerStepEnded records at as the moment the owner-step of the run step names ended with no
-// telling: the outbox finished its row undelivered (the daemon's ownerStepEnded). It is bound to
+// MarkOwnerStepEnded records at as the moment the owner-step of the run step names ended: the
+// outbox finished its row, told or not (the daemon's ownerStepEnded). It is bound to
 // that run as MarkOwnerStepTold is: it writes only while the run is the place's open run at the
 // count of starts step names, so the late end of a notice of an earlier run leaves the moment of
 // the run open now as it is. The owner's silence runs from the later of its last step and this

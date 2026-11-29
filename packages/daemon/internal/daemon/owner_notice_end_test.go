@@ -355,17 +355,20 @@ func (c *endCase) rehold(spent int) {
 
 // Every end of an owner-step row marks the end of its notice: each row drives the owner-step of an
 // open run of an acceptance to one end, and owner_notice_ended_at then holds the moment of that
-// end. The rows are the telling and each of the eight ends of a row without a telling: (a) the last
-// copy of a receipt_timeout re-send, not held again; (b) a copy not held again because its
-// architect stopped with its finished tree; (c) a holder that refuses the delivery mode; (d) NATS
-// that denies the listener the forward; (e) no holder, where the architect will not hold its role
-// again; (f) an issue with no architect; (g) an architect stopped with its finished tree; (h) a step
-// that no longer runs. A last row holds a stale notice: run 2 of the acceptance started while the
-// owner-step of run 1 was queued, and the end of the notice of run 1 leaves owner_notice_ended_at
-// of run 2 as it was, so the owner's silence over run 2 still runs from its own moments.
+// end. The rows are the telling and each end of a row without a telling: (a) the last copy of a
+// receipt_timeout re-send, not held again; (b) a copy not held again because its architect
+// stopped with its finished tree; (c) a holder that refuses the delivery mode; (d) NATS that
+// denies the listener the forward; (e) no holder, where the architect will not hold its role
+// again; (f) an issue with no architect; (g) an architect stopped with its finished tree; (h) a
+// step that no longer runs. The executor writes the end once for every row it finishes (notice),
+// and the re-hold once for each copy it does not queue, (a) and (b) (reholdNotice). A last row
+// holds a stale notice: run 2 of the acceptance started while the owner-step of run 1 was queued,
+// and the end of the notice of run 1 leaves owner_notice_ended_at of run 2 as it was, so the
+// owner's silence over run 2 still runs from its own moments.
 //
-// The controls: one end of the list left without its write fails that end's row; and a write not
-// bound to the run of the notice fails the stale row, because the clock of run 2 moves.
+// The controls: the executor's write left out fails every row but (a), (b) and the stale row;
+// either write of the re-hold left out fails its row; and a write not bound to the run of the
+// notice fails the stale row, because the clock of run 2 moves.
 func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 	t.Parallel()
 	denied := fmt.Errorf("publish notice: listener returned 403 Forbidden: %w", notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish"})

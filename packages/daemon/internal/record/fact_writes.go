@@ -102,8 +102,9 @@ func noteIssueWrite(ctx context.Context, key string) {
 // writes again (workflow's endOffWalk). Each writer of a row keeps the write with the count in its
 // own transaction (RaiseStepStarts, OpenUncountedStep), so a committed row names one; the 0 that a
 // row with none reads as is the read's default alone. NoticeEndedAt is the moment the last
-// owner-step of the run ended, told (MarkOwnerStepTold) or not (MarkOwnerStepEnded), zero where
-// none has: the owner's silence runs from the later of its last step and that moment.
+// owner-step of the run ended, told or not (MarkOwnerStepEnded), zero where none has: the owner's
+// silence runs from the latest of its last step, the run's start and that moment
+// (workflow.OwnerSilentSince).
 type IssueStepRun struct {
 	Issue string
 	Place StepPlace

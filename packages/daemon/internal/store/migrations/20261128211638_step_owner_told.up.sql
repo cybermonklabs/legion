@@ -15,13 +15,13 @@
 -- a run no owner-step has reached (record.Postgres.RaiseStepStarts, OpenUncountedStep), 0 and ''.
 --
 -- step_starts.owner_notice_ended_at is the moment the last owner-step of the place's open run
--- ended: told, as the publish the listener took (record.Postgres.MarkOwnerStepTold), or not, as the
--- outbox finished its row undelivered (record.Postgres.MarkOwnerStepEnded), each written only for
--- the open run the notice names, so the late end of a notice of an earlier run writes nothing. The
--- owner's silence runs from the later of its last step and this moment (the daemon's ownersSilent,
--- workflow's ownerSilent and ownerBackstopFired), so a notice that reached no turn opens a silence
--- of its own, and the periodic pass tells the owner once more after the bound. Null is no end: a
--- start of the place resets it.
+-- ended: the outbox finished its row, told or not (the daemon's ownerStepEnded,
+-- record.Postgres.MarkOwnerStepEnded), written only for the open run the notice names, so the late
+-- end of a notice of an earlier run writes nothing. The owner's silence runs from the latest of
+-- its last step, the run's start and this moment (workflow.OwnerSilentSince, which the daemon's
+-- ownersSilent and workflow's ownerSilent and ownerBackstopFired read), so a notice that reached no
+-- turn opens a silence of its own, and the periodic pass tells the owner once more after the
+-- bound. Null is no end: a start of the place resets it.
 --
 -- Every row the table already holds takes the defaults, 0, '' and null: no publish was recorded, so
 -- the next launch of each owner at an acceptance that is still owed tells it the acceptance, once.

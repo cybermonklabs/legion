@@ -433,7 +433,7 @@ func TestALaunchTellsTheOwnersAcceptanceAgainOnlyToASessionNotToldIt(t *testing.
 	mark := func(r *acceptanceRig, told record.OwnerTold) {
 		t.Helper()
 		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.MarkOwnerStepTold(ctx, tx, r.issue.Key, record.NoticeStep{Task: r.task, Kind: "step", Place: 5, Starts: 1}, told, base)
+			return r.records.MarkOwnerStepTold(ctx, tx, r.issue.Key, record.NoticeStep{Task: r.task, Kind: "step", Place: 5, Starts: 1}, told)
 		}); err != nil {
 			t.Fatalf("mark the owner-step told: %v", err)
 		}
@@ -502,9 +502,10 @@ const ownerToldMigration = 20261128211638
 // A database the release before wrote, filled by plain SQL in the columns of that release, holds
 // LEGION-208 at accepting on the default steps and LEGION-210 at retro, each with its open run.
 // It boots on this release (Store.Migrate applies the told migration), and each issue goes on:
-// the silent pass tells LEGION-208's owner its acceptance, which the outbox marks told on the new
-// columns, and the root architect's sign_off takes it to its retro; LEGION-210's implementer moves
-// it back to implementing, a new start that resets the told columns.
+// the silent pass queues LEGION-208's owner-step; the test then marks it told on the new columns,
+// as the outbox does at a publish (record.Store.MarkOwnerStepTold), and the root architect's
+// sign_off takes LEGION-208 to its retro; LEGION-210's implementer moves it back to implementing,
+// a new start that resets the told columns.
 //
 // The control: the same database booted with no told migration fails the mark, whose columns it
 // lacks.
@@ -592,7 +593,7 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.MarkOwnerStepTold(ctx, tx, "LEGION-208", record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1},
-			record.OwnerTold{Launch: 1, Session: "ses-owner"}, now)
+			record.OwnerTold{Launch: 1, Session: "ses-owner"})
 	}); err != nil {
 		t.Fatalf("mark the owner-step told on the migrated columns: %v", err)
 	}
