@@ -149,6 +149,40 @@ func TestAStopOfARootWhoseCloseWasRefusedWritesNothing(t *testing.T) {
 	}
 }
 
+// The remake runs before the request's own row, so it must apply that row's authority checks, the
+// row's own code and not a copy: a request its row refuses writes nothing here either. Two
+// requests that pass every check of the remake's own but one of their row's: a stop that names a
+// source askedBy refuses, and an operator's suspension carrying a pause's id, which suspendRequest
+// refuses on any source but the release's.
+func TestARequestItsOwnRowRefusesWritesNoRefusedEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		refused Event
+		ended   ClaimState
+		ask     Event
+	}{
+		{"a stop naming a source askedBy refuses", operatorStop, StateRetired,
+			RequestStop{Claim: testToken, By: SuspendedByDaemon, Asked: true}},
+		{"an operator's suspension carrying a pause's id", operatorSuspend, StateSuspended,
+			RequestSuspend{Claim: testToken, By: SuspendedByOperator, Pause: 7, Asked: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, counted := newCountedHarness(t)
+			h.reach(StateIdle)
+			refusedEnd(t, h, tc.refused, tc.ended)
+			h.takeWrites()
+			attempted := counted.mark()
+			if err := h.handle(tc.ask); err == nil {
+				t.Fatalf("%s answered no error; its own row refuses it", tc.name)
+			}
+			if asked := counted.writes()[attempted:]; len(asked) != 0 {
+				t.Fatalf("%s made the writes %v; a request its own row refuses must write nothing", tc.name, asked)
+			}
+			h.wantRow(StateIdle, tc.name)
+		})
+	}
+}
+
 // A claim write through a pause's stop transaction (Deps.PauseStopped) is a claim write like any
 // other. Here the pause's stop of the claim is owed (its write, and the repair at the head of the
 // next decision, fail for a connection), and the operator's suspension takes the claim over

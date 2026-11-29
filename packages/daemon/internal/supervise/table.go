@@ -3414,12 +3414,8 @@ func askedRetry(m *Machine, ctx context.Context, ev Event) error {
 // The controller's stop of an agent the operator's suspension holds is refused before any of that
 // (RequestStop.By, askedBy, Claim.HeldAgainst).
 func stop(m *Machine, ctx context.Context, ev Event) error {
-	by := ev.(RequestStop).By
-	if err := askedBy(m, "stop", by); err != nil {
+	if err := stopAuthority(m, ev.(RequestStop).By); err != nil {
 		return err
-	}
-	if err := m.current().HeldAgainst(by); err != nil {
-		return &RefusedError{State: m.claim.State, Request: "stop", Err: err}
 	}
 	if !m.claim.treeRoot() {
 		return m.end(ctx, endStopped)
@@ -3429,6 +3425,20 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 		return fmt.Errorf("stop %s: %w", m.claim.Token, err)
 	}
 	return &RefusedError{State: m.claim.State, Request: "stop", Err: rootStopRefusal(m.claim.State, closable)}
+}
+
+// stopAuthority is the authority a stop's row puts the stop to before it acts: a source that may
+// ask a stop (askedBy), and, for the controller's stop, no operator's suspension standing over the
+// agent (Claim.HeldAgainst). The remake of a refused end puts a stop asked again to it too, before
+// it writes (rowAuthority), from this one function rather than a copy of it.
+func stopAuthority(m *Machine, by SuspendSource) error {
+	if err := askedBy(m, "stop", by); err != nil {
+		return err
+	}
+	if err := m.current().HeldAgainst(by); err != nil {
+		return &RefusedError{State: m.claim.State, Request: "stop", Err: err}
+	}
+	return nil
 }
 
 // treeClose is the workflow's close of the tree, which ends the root claim too. It is the

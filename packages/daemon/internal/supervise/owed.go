@@ -260,9 +260,10 @@ const refusedEndWrittenLine = "supervise: a claim write the server refused was m
 // and the agent's never make it, so writeOwed's rule still holds for them: a judged write is not
 // made again on the daemon's own.
 //
-// A close is put to closeRefusal first, as its own row puts it (operatorCloseRetired): a close of a
-// claim that is not its tree's root, or of a tree a workflow issue backs, is refused and writes
-// nothing.
+// The request is put to its row's own authority checks first (rowAuthority), the row's functions
+// themselves and not copies of them, and one they refuse writes nothing and is answered with that
+// refusal: the remake runs before the request's own row, so without them it would write an end
+// the row would not let that requester make.
 //
 // repairRefused is the judged refusal this decision's repair met (repair), nil for none: that
 // repair wrote what memory holds already, so the request fails with its refusal rather than make
@@ -278,10 +279,8 @@ func (m *Machine) remakeEndAhead(ctx context.Context, ev Event, repairRefused er
 	if !asked || !m.endAhead() {
 		return nil
 	}
-	if _, closing := ev.(RequestOperatorClose); closing {
-		if err := m.closeRefusal(ctx); err != nil {
-			return err
-		}
+	if err := m.rowAuthority(ctx, ev); err != nil {
+		return err
 	}
 	if repairRefused != nil {
 		return fmt.Errorf("%s: the write of its %s, which the store refused, was refused again by this decision's repair: %w", m.claim.Token, m.claim.State, repairRefused)
@@ -292,6 +291,24 @@ func (m *Machine) remakeEndAhead(ctx context.Context, ev Event, repairRefused er
 		return fmt.Errorf("%s: the write of its %s, which the store refused, was refused again: %w", m.claim.Token, m.claim.State, err)
 	}
 	m.log.Info(refusedEndWrittenLine, "request", request, "state", m.claim.State)
+	return nil
+}
+
+// rowAuthority puts ev to the authority checks its own row applies before that row acts, by
+// calling the row's own functions: a stop's stopAuthority (askedBy, HeldAgainst), a close's
+// closeRefusal (a root of a tree no workflow issue backs), and a suspension's suspendRequest (a
+// named source, the pause's rules, HeldAgainst). A check added to one of them later is applied
+// here without knowing it is. A root is left out of the stop before this, in asksEndAgain.
+func (m *Machine) rowAuthority(ctx context.Context, ev Event) error {
+	switch r := ev.(type) {
+	case RequestStop:
+		return stopAuthority(m, r.By)
+	case RequestOperatorClose:
+		return m.closeRefusal(ctx)
+	case RequestSuspend:
+		_, err := suspendRequest(m, ev)
+		return err
+	}
 	return nil
 }
 
