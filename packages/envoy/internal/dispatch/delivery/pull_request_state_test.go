@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -353,6 +354,94 @@ func TestAGuessedStateLeavesTheRowUnreadForTheNextPass(t *testing.T) {
 	}
 	if reads := intake.reconcileAnswering(issue, "closed", "2026-11-23T21:12:00Z", time.Now()); reads != 0 {
 		t.Fatalf("the pass after that read #%d %d times, want none: the read stamped the row", number, reads)
+	}
+}
+
+// Two copies of one pull request in the same `updated_at` second, delivered in the other order,
+// leave the row at the older head, since the event-time guard applies a copy of the row's own
+// second (headWriteApplies). That copy cannot be ordered against the head the row held, so it
+// leaves the row unread, and the next pass reads the head GitHub holds once. A copy that repeats
+// the head the row holds is no such conflict and leaves the read time where it was.
+//
+// The negative control is the rule before this one, under which a copy no newer than the row kept
+// the row's read time whatever head it carried: the older head then stays stamped as read.
+func TestAnOlderHeadInTheRowsOwnSecondLeavesTheRowUnread(t *testing.T) {
+	fastPageRetries(t)
+	intake := newStateIntake(t)
+	const number = 6475
+	const at = "2026-11-23T21:10:00Z"
+	issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
+	newer := fmt.Sprintf("%040x", number)
+	intake.deliver(number, pullRequestStateEvent(issue, "synchronize", "open", number, at))
+	if read := readHead(t, intake.ctx, intake.pool, "acme/widgets", number); read.HeadSHA != newer || read.CheckedAt == nil {
+		t.Fatalf("after the newer copy #%d is at %s checked at %v, want %s and read", number, read.HeadSHA, read.CheckedAt, newer)
+	}
+	older := pullRequestStateEvent(issue, "synchronize", "open", number, at)
+	older["pull_request"].(map[string]any)["head"].(map[string]any)["sha"] = "9b406e9cfc000000000000000000000000000000"
+	intake.deliver(number, older)
+	if stale := readHead(t, intake.ctx, intake.pool, "acme/widgets", number); stale.CheckedAt != nil {
+		t.Fatalf("after the older copy of the same second #%d is at %s checked at %v, want it unread: its head cannot be ordered against the newer one",
+			number, stale.HeadSHA, stale.CheckedAt)
+	}
+	if reads := intake.reconcileAnswering(issue, "open", at, time.Now()); reads != 1 {
+		t.Fatalf("the pass after the older copy read #%d %d times, want once", number, reads)
+	}
+	if stored := readHead(t, intake.ctx, intake.pool, "acme/widgets", number); stored.HeadSHA != newer || stored.CheckedAt == nil {
+		t.Fatalf("after the pass #%d is at %s checked at %v, want GitHub's head %s, read", number, stored.HeadSHA, stored.CheckedAt, newer)
+	}
+	intake.deliver(number, pullRequestStateEvent(issue, "labeled", "open", number, at))
+	if again := readHead(t, intake.ctx, intake.pool, "acme/widgets", number); again.CheckedAt == nil {
+		t.Fatalf("a copy of the same second at the head #%d holds left it unread, want the read kept", number)
+	}
+}
+
+// A pull request whose close never reached Dispatch is stored open for good unless something reads
+// it: no pass reads an open row a read has stamped. The CI reconcile lists every open pull request
+// of a repository it covers, and an open row its whole listing does not name is left unread
+// (LeaveUnlistedOpenHeadsUnread), so the next pass reads it once and closes it. A row the listing
+// names, a row of another repository, and a closed row are left read. The repository is compared
+// without case, as GitHub spells it.
+//
+// The negative control is the CI reconcile handing nothing over
+// (cireconcile's TestARepositoryListedWholeHandsItsOpenPullRequestsOver fails without it): the row
+// then stays open, read, and in its issue's checks.
+func TestAnOpenHeadAWholeListingDoesNotNameIsClosedByTheNextPass(t *testing.T) {
+	fastPageRetries(t)
+	intake := newStateIntake(t)
+	const lost, kept, closed = 6480, 6481, 6482
+	issue := seedHeadIssue(t, intake.ctx, intake.pool, lost)
+	for _, number := range []int{lost, kept, closed} {
+		intake.deliver(number, pullRequestStateEvent(issue, "opened", "open", number, "2026-11-23T21:00:00Z"))
+	}
+	intake.deliver(closed, pullRequestStateEvent(issue, "closed", "closed", closed, "2026-11-23T21:05:00Z"))
+	read := time.Now().Add(-time.Hour)
+	if err := UpsertPullRequestHead(intake.ctx, intake.pool, nil, PullRequestHead{
+		Repo: "acme/gadgets", Number: lost, HeadSHA: fmt.Sprintf("%040x", lost), State: "open", CheckedAt: &read,
+	}); err != nil {
+		t.Fatalf("store another repository's open head: %v", err)
+	}
+
+	marked, err := LeaveUnlistedOpenHeadsUnread(intake.ctx, intake.pool, "Acme/Widgets", []int64{kept, 9999})
+	if err != nil || marked != 1 {
+		t.Fatalf("LeaveUnlistedOpenHeadsUnread = %d, %v; want #%d alone left unread", marked, err, lost)
+	}
+	for _, row := range []struct {
+		repo   string
+		number int
+		unread bool
+	}{{"acme/widgets", lost, true}, {"acme/widgets", kept, false}, {"acme/widgets", closed, false}, {"acme/gadgets", lost, false}} {
+		if head := readHead(t, intake.ctx, intake.pool, row.repo, row.number); (head.CheckedAt == nil) != row.unread {
+			t.Errorf("%s#%d's checked_at = %v, want unread %v", row.repo, row.number, head.CheckedAt, row.unread)
+		}
+	}
+	if reads := intake.reconcileAnswering(issue, "closed", "2026-11-23T21:30:00Z", time.Now()); reads != 1 {
+		t.Fatalf("the pass read %d pull requests, want #%d once", reads, lost)
+	}
+	if stored := readHead(t, intake.ctx, intake.pool, "acme/widgets", lost); stored.State != "closed" {
+		t.Fatalf("after the pass #%d is stored %q, want closed", lost, stored.State)
+	}
+	if subjects := intake.subjects(issue); slices.Contains(subjects, lost) {
+		t.Fatalf("%s's head set holds %v after the pass, want #%d gone", issue, subjects, lost)
 	}
 }
 

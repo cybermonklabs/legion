@@ -457,10 +457,15 @@ const headLaidColumns = `head_sha, base_ref, state, issue_key, event_at, checked
 // is made: the intakes alone store an event's copy, and they are idle without the GitHub App
 // client the reconcile reads with (startIntakes, Reconcile.HasApp). A copy that says merged is no
 // disagreement, since a merge is final and so newer than any copy that says otherwise. A copy no
-// newer than the row that agrees with it is no read either, so it leaves the row's read time and
-// the rule that judged it, and a row such a conflict left due stays due however often the copy is
-// delivered again. An event's copy that says a merged row is not merged changes nothing at all
-// (upsertHeadQuery), so these rules never meet a merged row with another state.
+// newer than the row that agrees with its state and its head is no read either, so it leaves the
+// row's read time and the rule that judged it, and a row such a conflict left due stays due
+// however often the copy is delivered again. One that names another head cannot be ordered
+// against the row's head either: two copies of one second delivered in the other order write the
+// older head over the newer one, since the event-time guard applies a copy of the row's own second
+// (headWriteApplies). So it leaves the row unread, and the next pass reads the head GitHub holds;
+// stamped, the older head would stand until the pull request's next event. An event's copy that
+// says a merged row is not merged changes nothing at all (upsertHeadQuery), so these rules never
+// meet a merged row with another state.
 func headLaidRules(complete, hasMerge, fromEvent string) []string {
 	state := "excluded.state"
 	checked := "excluded.checked_at"
@@ -469,7 +474,8 @@ func headLaidRules(complete, hasMerge, fromEvent string) []string {
 		noNewer := "(" + fromEvent + " and not coalesce(excluded.event_at > stored.event_at, false))"
 		unordered := "(" + noNewer + " and excluded.state <> stored.state and excluded.state <> 'merged')"
 		state = "case when " + unordered + " then 'open' else excluded.state end"
-		checked = "case when " + unordered + " then null when " + noNewer + " then stored.checked_at else " + checked + " end"
+		moved := "(" + noNewer + " and excluded.head_sha is distinct from stored.head_sha)"
+		checked = "case when " + unordered + " or " + moved + " then null when " + noNewer + " then stored.checked_at else " + checked + " end"
 		rule = "case when " + noNewer + " or excluded.checked_at is null then stored.attribution_rule else excluded.attribution_rule end"
 	}
 	return []string{
@@ -1250,13 +1256,23 @@ const PullRequestHeadBatch = 200
 // this one read every open row again at every pass as well, which cost a GitHub call per open
 // pull request every five minutes to learn what those events had already written. What reaches a
 // row through a read alone is what a write left unread: an envelope that saw less of the pull
-// request than a read does, or did not say its state (UpsertPullRequestHead), and a link an issue
-// write added or removed (Attributor.LeaveLinkedHeadsUnread). What no write reaches is a stated
-// limit, and reaches an open row at the pull request's next event or its merge: an issue's move to
-// another repository, a link to a GitHub issue the pull request's body cites, an issue created
-// after the pull request named its key, a delivery GitHub stopped keeping, and GitHub's own
-// retarget of a pull request whose base branch was deleted after its merge or renamed, which
-// GitHub's documentation does not say sends `edited`.
+// request than a read does, did not say its state, or carried an older head in the row's own
+// second (UpsertPullRequestHead); a link an issue write added or removed
+// (Attributor.LeaveLinkedHeadsUnread); and an open row the CI reconcile's whole listing of its
+// repository no longer names, which repairs a close or a merge whose delivery was lost
+// (LeaveUnlistedOpenHeadsUnread). Each is a stated limit beyond that, and reaches an open row at
+// the pull request's next event or its merge: an issue's move to another repository, a link to a
+// GitHub issue the pull request's body cites, an issue created after the pull request named its
+// key, a delivery GitHub stopped keeping or an envelope that aged out of the stream (72 hours)
+// before Dispatch consumed it, a refresh whose commit-list read failed (it stamps the row, so the
+// commit messages wait for the next event), a process that stops between an issue write's commit
+// and its link mark, a read whose attribution was made before a link committed and whose write
+// lands after the mark, and GitHub's own retarget of a pull request whose base branch was deleted
+// after its merge or renamed, which GitHub's documentation does not say sends `edited`. A lost
+// close or merge in a repository the CI reconcile does not cover (no project's default repository
+// and no issue's own) leaves the row open for good. A lost `synchronize` heals in part: a result
+// recorded at the new head reads GitHub through, since no stored row heads that commit
+// (HeadStoredAt).
 //
 // A merged row is revisited by nothing but this pass: a merged row is written once more at
 // most, by an envelope or a read-through, and a recorded result reads through only for a commit
@@ -1311,9 +1327,11 @@ const PullRequestHeadBatch = 200
 // about 12,000 GitHub reads and 2,400 an hour against an installation's 5,000 — half a
 // deployment's budget for five hours, for a backfill nothing live waits on. At 50 a pass, and at
 // most one pass in each 4.5-minute period of the reconcile's lease, it is about 600 to 670 an
-// hour and about a day, and a table of a few hundred merged rows is still a few passes. The two
-// reads are ordered the same way and the bound is applied to their sum, so a pass never reads
-// more rows than it did before. It offers every open row once as well, within the same bound.
+// hour and about a day, and a table of a few hundred merged rows is still a few passes. The bound
+// is applied to the sum of the two reads, so a pass never reads more rows than it did before. The
+// rule half offers every open row once as well, within the same bound and before any merged row:
+// an open row's head decides a live result and was stamped recently by its own events, so ordered
+// by its read time alone it would wait behind the whole merged backlog, about a day of passes.
 func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]PullRequestHead, error) {
 	heads, err := listStaleHeads(ctx, pool, `
 		select repo, number from pull_request_heads
@@ -1333,7 +1351,7 @@ func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int)
 		select repo, number from pull_request_heads
 		where (state = 'open' and attribution_rule < $1 and checked_at is not null)
 		   or (state = 'merged' and attribution_rule < $1 and checked_at is not null)
-		order by checked_at, repo, number
+		order by state <> 'open', checked_at, repo, number
 		limit $2
 	`, AttributionRuleVersion, rejudge)
 	if err != nil {
@@ -1440,6 +1458,35 @@ func (a *Attributor) LeaveLinkedHeadsUnread(ctx context.Context, pool *store.Poo
 	`, repos, numbers)
 	if err != nil {
 		return 0, fmt.Errorf("leave the heads of %d linked pull requests unread: %w", len(repos), err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// LeaveUnlistedOpenHeadsUnread leaves unread every stored open head of repository whose pull
+// request is not among listed, the numbers of every open pull request GitHub's listing of that
+// repository answered (the CI reconcile's whole listing of it, cireconcile.Reconciler.Listed),
+// and answers how many rows it left unread. A row stored open whose pull request GitHub no longer
+// lists as open is one whose close or merge never reached Dispatch: a `pull_request` delivery
+// lost for good. No pass reads an open row a read has stamped (ListStalePullRequestHeads), so
+// without this such a row would hold its issue's checks back for good; the next pass reads it
+// once and stores GitHub's state. The listing is a read the CI reconcile makes anyway, so this
+// costs no GitHub call.
+//
+// The repository is compared without case, as GitHub spells it and as every row is keyed
+// (refs.Renames.Canonical). A row already unread is left as it is. A pull request opened after
+// its page of the listing was read is not among listed either, and its row, which its own event
+// stamped, is read once more: one read, which this accepts.
+func LeaveUnlistedOpenHeadsUnread(ctx context.Context, pool *store.Pool, repository string, listed []int64) (int64, error) {
+	if listed == nil {
+		listed = []int64{}
+	}
+	tag, err := pool.Exec(ctx, `
+		update pull_request_heads set checked_at = null
+		where lower(repo) = lower($1) and state = 'open' and checked_at is not null
+			and not (number = any($2::bigint[]))
+	`, repository, listed)
+	if err != nil {
+		return 0, fmt.Errorf("leave the open heads of %s that its listing did not name unread: %w", repository, err)
 	}
 	return tag.RowsAffected(), nil
 }

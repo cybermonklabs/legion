@@ -198,6 +198,15 @@ type Reconciler struct {
 	// on, since both can be inside a lease at once. Nil answers with no lease, which is a test's
 	// Reconciler.
 	VerifyLeases duty.Leases
+	// Listed is handed each repository a pass lists from its first open pull request to its last
+	// within that one pass, under the name GitHub gave it, with the number of every open pull
+	// request the listing answered. It is the delivery reconcile's repair of a pull request whose
+	// close or merge never reached Dispatch: cmd/dispatch leaves unread every stored open head of
+	// the repository the listing did not name (delivery.LeaveUnlistedOpenHeadsUnread), so the
+	// delivery reconcile reads each such pull request once, with no GitHub call of this pass's own.
+	// A repository a pass took up from a cursor, or did not finish, is handed over by no pass of
+	// that cycle. A failure is logged and the pass goes on. Nil hands nothing over.
+	Listed func(ctx context.Context, repository string, numbers []int64) error
 	// now is the clock the answers held in absent are timed by, and time.Now when it is nil,
 	// which is every Reconciler but a test's: a test of how long an answer is held moves its
 	// own clock rather than waiting out AbsentAppRecheck.

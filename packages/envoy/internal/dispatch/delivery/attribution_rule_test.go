@@ -86,3 +86,46 @@ func TestARaisedRuleOffersAnOpenRowOnce(t *testing.T) {
 			numbers, want, current, AttributionRuleVersion)
 	}
 }
+
+// TestARaisedRuleOffersOpenRowsBeforeTheMergedBacklog holds that the rule half of a pass offers an
+// open row an older rule judged before any merged one. An open row's own events stamped it a
+// moment ago and a merged row was read long since, so ordered by read time alone the open row
+// would wait behind a backlog of RejudgedHeadsPerPass+10 merged rows and miss the first pass.
+//
+// The negative control is the order by read time alone: the batch is then 50 merged rows.
+func TestARaisedRuleOffersOpenRowsBeforeTheMergedBacklog(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 95)
+	longAgo, recently := time.Now().Add(-30*24*time.Hour), time.Now().Add(-time.Minute)
+	const firstMerged, open = 700, 800
+	for number := firstMerged; number < firstMerged+RejudgedHeadsPerPass+10; number++ {
+		head := attributedHeadRow(number, &issue, sourceTitleBody)
+		head.State, head.EventAt, head.CheckedAt = "merged", &longAgo, &longAgo
+		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+			t.Fatalf("store merged head #%d: %v", number, err)
+		}
+	}
+	head := attributedHeadRow(open, &issue, sourceTitleBody)
+	head.EventAt, head.CheckedAt = &recently, &recently
+	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+		t.Fatalf("store open head #%d: %v", open, err)
+	}
+	if _, err := pool.Exec(ctx, `
+		update pull_request_heads set attribution_rule = 6 where repo = 'acme/widgets' and number between $1 and $2
+	`, firstMerged, open); err != nil {
+		t.Fatalf("stamp the heads with rule 6: %v", err)
+	}
+
+	batch, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
+	if err != nil {
+		t.Fatalf("list the stale heads: %v", err)
+	}
+	if len(batch) != RejudgedHeadsPerPass || batch[0].Number != open {
+		numbers := make([]int, len(batch))
+		for index, head := range batch {
+			numbers[index] = head.Number
+		}
+		t.Fatalf("stale batch = %v, want %d rows with the open #%d first, before the merged backlog", numbers, RejudgedHeadsPerPass, open)
+	}
+}
