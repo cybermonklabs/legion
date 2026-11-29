@@ -1677,10 +1677,10 @@ The daemon runs `main`, and a replay runs the rule that you name through the sam
 
 | Rule | What it is | Commit |
 | --- | --- | --- |
-| `main` | The daemon's own rule, with no slot past the review, the slot given back on a link wait and a children wait, a started parent with an open child moved into `awaiting_children`, which keeps no slot (cybermonklabs/legion#4592), the line by priority first and returned issues first within one priority, a P0 issue started outside the cap under the P0 bound (cybermonklabs/legion#5488), and a conflicting head that keeps its phase. | `0d3786da` |
-| `legion-v20.42.5` | The rule of releases 20.25.1 and 20.42.5, with the slot choices of `main` but no open child that stops a started parent's phase or holds its acceptance, the line by no priority, no P0 issue started outside the cap, and a conflicting head that moves back to implementing. | `958173da` |
-| `legion-v19.57.3` | The rule of release 19.57.3, with a slot kept in every phase until the merger's ready mark in merging, no slot given back on a wait, no open child that stops a started parent's phase or holds its acceptance, the line by no priority, no P0 issue started outside the cap, and red checks that move back to implementing. | `9542c6fb` |
-| `legion-v22.14.1` | The rule of release 22.14.1, with the slot choices of `main` but no open child that stops a started parent's phase or holds its acceptance, the line by no priority, no P0 issue started outside the cap, and a conflicting head that keeps its phase in every phase, accepting, retro and merging too, while the implementer merges the base forward at once (cybermonklabs/legion#4464 without #4979). | `bafd3618` |
+| `main` | The daemon's own rule, with no slot past the review, the slot given back on a link wait and a children wait, a started parent with an open child moved into `awaiting_children`, which keeps no slot (cybermonklabs/legion#4592), the line by priority first and returned issues first within one priority, a P0 issue started outside the cap under the P0 bound (cybermonklabs/legion#5488), the retro of a started run that had none opened after its close (cybermonklabs/legion#5630), and a conflicting head that keeps its phase. | `0d3786da` |
+| `legion-v20.42.5` | The rule of releases 20.25.1 and 20.42.5, with the slot choices of `main` but no open child that stops a started parent's phase or holds its acceptance, the line by no priority, no P0 issue started outside the cap, no retro opened after a close, and a conflicting head that moves back to implementing. | `958173da` |
+| `legion-v19.57.3` | The rule of release 19.57.3, with a slot kept in every phase until the merger's ready mark in merging, no slot given back on a wait, no open child that stops a started parent's phase or holds its acceptance, the line by no priority, no P0 issue started outside the cap, no retro opened after a close, and red checks that move back to implementing. | `9542c6fb` |
+| `legion-v22.14.1` | The rule of release 22.14.1, with the slot choices of `main` but no open child that stops a started parent's phase or holds its acceptance, the line by no priority, no P0 issue started outside the cap, no retro opened after a close, and a conflicting head that keeps its phase in every phase, accepting, retro and merging too, while the implementer merges the base forward at once (cybermonklabs/legion#4464 without #4979). | `bafd3618` |
 | `keep-past-review` | `main` with the slot kept in accepting, retro and merging, so that a send-back past the review finds its issue with its slot; a parent with an open child still moves into `awaiting_children`, from accepting too, and gives its slot back, as under `main`. | `0d3786da` |
 | `blockers-first` | `main` with each issue that a started issue waits on placed first among the issues that have not started. | `0d3786da` |
 | `returned-by-rank` | `main` with a returned issue placed in the line by its board rank, not by the time at which it gave its slot back. | `0d3786da` |
@@ -1715,6 +1715,7 @@ main (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   a conflicting head: merge_forward
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
+  a close opens the retro of a started run that had none: true
   an idle wait on children or a person gives the slot back after: 0s
 
 legion-v20.42.5 (commit 958173da0ea4cd03290a1964edf9eb92e6685200)
@@ -1730,6 +1731,7 @@ legion-v20.42.5 (commit 958173da0ea4cd03290a1964edf9eb92e6685200)
   a conflicting head: moves_back_conflict
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: false
+  a close opens the retro of a started run that had none: false
   an idle wait on children or a person gives the slot back after: 0s
 
 legion-v19.57.3 (commit 9542c6fbbecd184ccee73523ab3defa39d6cf23a)
@@ -1745,6 +1747,7 @@ legion-v19.57.3 (commit 9542c6fbbecd184ccee73523ab3defa39d6cf23a)
   a conflicting head: moves_back_checks_red
   the slot goes back at the ready mark: true
   a P0 starts outside the cap: false
+  a close opens the retro of a started run that had none: false
   an idle wait on children or a person gives the slot back after: 0s
 
 legion-v22.14.1 (commit bafd3618eb58722419c77f34174c1b77525c891b)
@@ -1760,6 +1763,7 @@ legion-v22.14.1 (commit bafd3618eb58722419c77f34174c1b77525c891b)
   a conflicting head: implementer_merges_forward
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: false
+  a close opens the retro of a started run that had none: false
   an idle wait on children or a person gives the slot back after: 0s
 
 keep-past-review (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1775,6 +1779,7 @@ keep-past-review (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   a conflicting head: merge_forward
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
+  a close opens the retro of a started run that had none: true
   an idle wait on children or a person gives the slot back after: 0s
 
 blockers-first (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1790,6 +1795,7 @@ blockers-first (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   a conflicting head: merge_forward
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
+  a close opens the retro of a started run that had none: true
   an idle wait on children or a person gives the slot back after: 0s
 
 returned-by-rank (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1805,6 +1811,7 @@ returned-by-rank (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   a conflicting head: merge_forward
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
+  a close opens the retro of a started run that had none: true
   an idle wait on children or a person gives the slot back after: 0s
 
 cover (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1820,6 +1827,7 @@ cover (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   a conflicting head: merge_forward
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
+  a close opens the retro of a started run that had none: true
   an idle wait on children or a person gives the slot back after: 0s
 
 wait-grace (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1835,6 +1843,7 @@ wait-grace (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   a conflicting head: merge_forward
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
+  a close opens the retro of a started run that had none: true
   an idle wait on children or a person gives the slot back after: 0s
 
 wait-grace-1h (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1850,6 +1859,7 @@ wait-grace-1h (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   a conflicting head: merge_forward
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
+  a close opens the retro of a started run that had none: true
   an idle wait on children or a person gives the slot back after: 0s
 
 returned-by-first-slot (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1865,6 +1875,7 @@ returned-by-first-slot (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   a conflicting head: merge_forward
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
+  a close opens the retro of a started run that had none: true
   an idle wait on children or a person gives the slot back after: 0s
 
 rework-first (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1880,6 +1891,7 @@ rework-first (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   a conflicting head: merge_forward
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
+  a close opens the retro of a started run that had none: true
   an idle wait on children or a person gives the slot back after: 0s
 
 rework-first-keep (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1895,6 +1907,7 @@ rework-first-keep (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   a conflicting head: merge_forward
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
+  a close opens the retro of a started run that had none: true
   an idle wait on children or a person gives the slot back after: 0s
 
 arrival-order (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1910,6 +1923,7 @@ arrival-order (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   a conflicting head: merge_forward
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
+  a close opens the retro of a started run that had none: true
   an idle wait on children or a person gives the slot back after: 0s
 
 before-p0 (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1925,6 +1939,7 @@ before-p0 (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   a conflicting head: merge_forward
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: false
+  a close opens the retro of a started run that had none: true
   an idle wait on children or a person gives the slot back after: 0s
 
 idle-return-1h (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1940,6 +1955,7 @@ idle-return-1h (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   a conflicting head: merge_forward
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
+  a close opens the retro of a started run that had none: true
   an idle wait on children or a person gives the slot back after: 1h0m0s
 
 signals (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
@@ -1955,6 +1971,7 @@ signals (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   a conflicting head: merge_forward
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
+  a close opens the retro of a started run that had none: true
   an idle wait on children or a person gives the slot back after: 0s
   admits below P0 by signals: ceiling
 
@@ -1971,6 +1988,7 @@ signals-backoff (commit 0d3786da536722f2eb26a793ab1b9827b6e90f47)
   a conflicting head: merge_forward
   the slot goes back at the ready mark: false
   a P0 starts outside the cap: true
+  a close opens the retro of a started run that had none: true
   an idle wait on children or a person gives the slot back after: 0s
   admits below P0 by signals: backoff
 ```
@@ -2017,6 +2035,12 @@ Each line of a rule gives one choice:
 
 - `a P0 starts outside the cap`: whether an issue that Dispatch resolves to P0 starts outside the cap, whatever the number of slots in use, under the P0 bound, and whether the rule reads the priority Dispatch resolves for its line's order and its holder counts too ([The priority Dispatch resolves](#the-priority-dispatch-resolves)).
   `main` starts one there since cybermonklabs/legion#5488, and so does every rule built on it; the rules of the recorded windows and `before-p0` start none, and a P0 issue waits in the line under them as any issue does.
+
+- `a close opens the retro of a started run that had none`: whether the close of an issue whose run started and had no retro opens that retro after the close, and whether a close keeps a retro under way for its agent (cybermonklabs/legion#5630).
+  Where it does, the close keeps the retro's agent, queues the agent's start with no phase and the retro's bound 24 hours later, and the linger's end leaves that issue's claims and workspace to the retro's end.
+  The replay finishes that start without acting, since the issue is out of the workflow, and ends the retro at its bound, as the daemon does where nobody reports it.
+  `main` opens one, and so does every rule built on it, `before-p0` among them; the rules of the recorded windows do not, because their releases closed every claim of an issue at its close and at its tree's linger, so a replay under one of them closes those claims where its record did.
+  A replay opens such a retro only for a run that it saw start, and the retro moves no slot and no phase, so it changes nothing that the scorecard measures.
 
 - `an idle wait on children or a person gives the slot back after`: how long a holder that waits on its children or on a person goes with no turn of any of its roles before it gives its slot back.
   `0s` gives no slot back for that.

@@ -73,7 +73,7 @@ var OutboxHandling = map[RowKind]RowHandling{
 	{Kind: record.OutboxKindDispatchStatus}: {Way: OutboxExecuted, Facts: []string{"DispatchIssue", "Handover"},
 		Does: "behind the executor's fences, read against the replay's copy of Dispatch, writes the status there and applies the event that write makes; a hand-over applies the hand-over"},
 	{Kind: record.OutboxKindLingerClose}: {Way: OutboxExecuted, Facts: []string{"LingerExpired"},
-		Does: "applies the linger's expiry at the row's next_at"},
+		Does: "applies the linger's expiry at the row's next_at, under the linger's own event, or, for a row that names the end of the tree's last retro after a close (RetrosEnded), the hour after that end, under that end's own event (workflow.LingerAfterRetrosEventID)"},
 	{Kind: record.OutboxKindGateSeed}: {Way: OutboxExecuted, Facts: []string{"DispatchArtifact", "GateAboveDispatch"},
 		Does: "reads the registered document's approval from the replay's copy of Dispatch and applies what it finds, or the reset of a gate above Dispatch's version"},
 	{Kind: record.OutboxKindDesignChanges}: {Way: OutboxExecuted,
@@ -143,6 +143,13 @@ var OutboxHandling = map[RowKind]RowHandling{
 	{Kind: record.OutboxKindCheckWake}:  {Way: OutboxFinished, Assumption: assumeNoProductionCheck},
 	{Kind: record.OutboxKindCheckLook}:  {Way: OutboxFinished, Assumption: assumeNoProductionCheck},
 	{Kind: record.OutboxKindCheckBound}: {Way: OutboxFinished, Assumption: assumeNoProductionCheck},
+
+	// The bound of the retro Legion runs after an issue's close (cybermonklabs/legion#5630,
+	// record.RetroBound), due 24 hours after the retro's start: the stub ends that retro, where it
+	// is still open, as the daemon's executor does (internal/daemon's retroBound), so its agent's
+	// claim and its issue's pod stop as the daemon stops them.
+	{Kind: record.OutboxKindRetroBound}: {Way: OutboxExecuted, Facts: []string{"RetroBoundEnded"},
+		Does: "where the run's retro after the close is still open, applies its end at its bound (intake.RetroBoundEnded) at the row's next_at; a row of a run whose retro is not open finishes without acting"},
 }
 
 // outboxLease is how long the stub leases a row it takes, as the daemon's lanes lease one
@@ -332,6 +339,8 @@ func (d *driver) take(row record.OutboxRow) (bool, error) {
 		err = d.superviseRow(leased, value)
 	case record.DesignNewsReconcile:
 		err = d.designChangesRow(leased)
+	case record.RetroBound:
+		err = d.retroBoundRow(leased, value)
 	default:
 		err = d.finishUnder(leased, RowKind{Kind: leased.Kind})
 	}
@@ -383,12 +392,45 @@ func (d *driver) retry(row record.OutboxRow, why error) error {
 	return nil
 }
 
-// lingerRow runs a linger's close at its next_at: the linger's expiry (intake.LingerExpired), as
-// the daemon's executor applies it.
+// lingerRow runs a linger's close at its next_at as the daemon's executor does (internal/daemon's
+// linger): the linger's expiry (intake.LingerExpired) under the linger's own event
+// (workflow.LingerEventID), or, for a row that names the end of the tree's last retro after a
+// close (record.LingerClose.RetrosEnded), the hour after that end under that end's own event
+// (workflow.LingerAfterRetrosEventID), with RetrosEnded on the fact. So such a row stops or closes
+// what the tree kept for its retros and never applies as the linger's own end, which still
+// applies at the linger's deadline, and the end of the last retro of a tree past its linger reads
+// the linger's own event as the daemon's does.
 func (d *driver) lingerRow(row record.OutboxRow, payload record.LingerClose) error {
-	if _, err := d.apply("outbox", fmt.Sprintf("linger:%s:%d", row.Issue, payload.Generation),
-		intake.LingerExpired{Issue: row.Issue, Generation: payload.Generation}); err != nil {
+	id := workflow.LingerEventID(row.Issue, payload.Generation)
+	if payload.RetrosEnded != nil {
+		id = workflow.LingerAfterRetrosEventID(row.Issue, payload.Generation, *payload.RetrosEnded)
+	}
+	if _, err := d.apply("outbox", id, intake.LingerExpired{Issue: row.Issue, Generation: payload.Generation,
+		RetrosEnded: payload.RetrosEnded}); err != nil {
 		return err
+	}
+	return d.finish(row)
+}
+
+// retroBoundRow runs the bound of a retro after a close at its next_at as the daemon's executor
+// does (internal/daemon's retroBound): where the run the row names still holds an open retro after
+// its close (record.RunRetro.Open), that retro ends as one nobody reported
+// (intake.RetroBoundEnded), under the issue and the run as its event; a row of a run whose retro
+// is not open, which a todo ended, finishes without acting.
+func (d *driver) retroBoundRow(row record.OutboxRow, payload record.RetroBound) error {
+	var retro *record.RunRetro
+	if err := store.TransactWith(d.ctx, d.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		retro, err = d.records.RunRetro(ctx, tx, row.Issue, payload.Generation)
+		return err
+	}); err != nil {
+		return err
+	}
+	if retro != nil && retro.Open() {
+		if _, err := d.apply("outbox", fmt.Sprintf("retro-bound:%s:%d", row.Issue, payload.Generation),
+			intake.RetroBoundEnded{Issue: row.Issue, Generation: payload.Generation}); err != nil {
+			return err
+		}
 	}
 	return d.finish(row)
 }

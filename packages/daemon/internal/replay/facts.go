@@ -252,17 +252,20 @@ var FactSources = map[string]FactSource{
 		"(cybermonklabs/legion#4611), which arrived after every window this tool has recorded, so no record holds a line of it"},
 	"TaskStopped": {Way: FactUnrecorded, From: "the API act stop_task, an owner's stop of a task " +
 		"(cybermonklabs/legion#4611), which arrived after every window this tool has recorded, so no record holds a line of it"},
+	"RetroReport": {Way: FactUnrecorded, From: "the API act handoff_complete on a done issue, the report of the retro Legion runs after " +
+		"its close (cybermonklabs/legion#5630), which arrived after every window this tool has recorded, so no record holds a line of it"},
 
 	// The daemon's own producers, made by the replay as the daemon makes them.
 	"ControllerTick":           {Way: FactProduced, From: "the replay's ticks, a minute after each boot and every tick interval, observing from the shadow the keys blockers.WaitedOn selects"},
 	"DaemonBooted":             {Way: FactProduced, From: "the replay's boot at each recorded process start, after its reconcile of the shadow's listing"},
 	"DispatchConsumerPosition": {Way: FactProduced, From: "the release of a boot's hold on its listing at the recorded `admission: the Dispatch consumer has caught up; releasing held roots`"},
 	"CatchUpApplied":           {Way: FactProduced, From: "the end of a boot's catch-up of a root, where the record shows it applied"},
-	"LingerExpired":            {Way: FactProduced, From: "the stub's execution of a linger_close row at its next_at"},
+	"LingerExpired":            {Way: FactProduced, From: "the stub's execution of a linger_close row at its next_at: the linger's own end, or, for a row that names the end of the tree's last retro after a close, the hour after that end"},
 	"Handover":                 {Way: FactProduced, From: "the stub's execution of a hand-over status write whose issue the shadow shows handed over already"},
 	"GateAboveDispatch":        {Way: FactProduced, From: "the stub's execution of a gate_seed row that reads the document below the version it was queued at in the shadow"},
 	"PullRequestMergeability":  {Way: FactProduced, From: "a conflict a stretch draws (spec R2): the replay's own pull request record read as conflicting at its head, the conflict confirmed"},
 	"PullRequestSynchronized":  {Way: FactProduced, From: "the end of a drawn conflict's merge-forward segment: the head the merge forward left, on the replay's own pull request record"},
+	"RetroBoundEnded":          {Way: FactProduced, From: "the stub's execution of a retro_bound row at its next_at while the run's retro after its close is still open"},
 	"SignalDeadline": {Way: FactProduced, From: "the replay's own timer under a rule that admits by signals: at each deadline of its signals, the earliest " +
 		"moment a signal with a limit, or the back-off's allowance, would cross with no event, computed after every pass and at each change of a " +
 		"modelled signal's input; a deadline that falls while the daemon is down is dropped, and the boot's first pass computes it again"},

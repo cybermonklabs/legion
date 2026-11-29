@@ -158,6 +158,8 @@ func clockRows() []clockRow {
 			never: "the outbox's confirmation of a tree's released resources (store.Store.CleanupReservedTree); a replay releases no tree"},
 		{statement: nowStatement{"internal/store/pod_replacement.go", "(*Store).RecordPodReplacement"},
 			never: "the daemon's replacement of an issue's pod (internal/daemon's podreplace.go); a replay replaces no pod"},
+		{statement: nowStatement{"internal/store/idle.go", "a package-level declaration"},
+			never: "retroHoldsPod, the pod gate's read of a retro after a close at Postgres's clock (pods.RetroWakeHoldsSQL), which only the daemon's pod reads embed: its idle sweep (UnownedPods, LeftPods), its idle release (ReleaseIdleIssue's view), the outbox's issue_release (IssueRelease) and the cancel of a release (CancelIssueRelease, DeclineIssueRelease); a replay runs no idle sweep or release and finishes each issue_release row without acting"},
 	}
 }
 

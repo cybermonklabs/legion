@@ -115,6 +115,26 @@ func TestTheRecordedRulesHoldNoAcceptanceForAnOpenChild(t *testing.T) {
 	}
 }
 
+// The daemon opens the retro after the close of an issue whose newest run started and had no retro,
+// and keeps a retro under way at a close for its agent, since cybermonklabs/legion#5630 brought it:
+// the rule it is built with (MainRule), the zero rule that names none, and every rule the
+// repository keeps that is the daemon's own with another choice changed, before-p0 among them, do.
+// The rules the recorded windows' daemons ran, whose releases came before #5630 and closed every
+// claim of an issue at its close, do not (RetroAfterClose off), and workflow's
+// TestARecordedRuleOpensNoRetroAfterAClose holds a close under them to that.
+func TestTheRecordedRulesRunNoRetroAfterAClose(t *testing.T) {
+	t.Parallel()
+	if !MainRule.RetroAfterClose || !(SlotRule{}).OrMain().RetroAfterClose {
+		t.Errorf("the daemon's own rule opens no retro after a close, and it opens one since cybermonklabs/legion#5630")
+	}
+	off := map[string]bool{"legion-v19.57.3": true, "legion-v20.42.5": true, "legion-v22.14.1": true}
+	for _, rule := range SlotRules() {
+		if rule.RetroAfterClose == off[rule.Name] {
+			t.Errorf("the rule %q opens a retro after a close: %t, want %t", rule.Name, rule.RetroAfterClose, !off[rule.Name])
+		}
+	}
+}
+
 // mainOfTheClone is the name the repository's clone gives the main branch, origin/main where it
 // holds it and main otherwise, and skips t where the clone holds no history to read: git is not
 // there, the directory is in no git clone, the clone is shallow, or it holds no main.
