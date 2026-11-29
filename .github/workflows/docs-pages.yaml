@@ -76,7 +76,6 @@ on:
       - 'packages/daemon/internal/clock/*'
       - 'packages/daemon/internal/config/**'
       - 'packages/daemon/internal/controller/**'
-      - 'packages/daemon/internal/conversation/*'
       - 'packages/daemon/internal/credential/**'
       - 'packages/daemon/internal/dispatch/*'
       - 'packages/daemon/internal/experiment/**'
