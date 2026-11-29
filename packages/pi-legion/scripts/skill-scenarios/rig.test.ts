@@ -5510,9 +5510,10 @@ const madeHead = "a".repeat(40);
  * label-texts.sh of a made label. `daemon <request> <ready> <status> <record>` plays the plan in
  * <runDir>/stub-plan.json, its runDir read from the request: ready.json once `readyAfterMs` has
  * passed (never when it is null), with a transcript and a subagent's under its sessionDir; each
- * status of `statuses` at its `afterMs`; and at SIGTERM the plan's `record`, the PASS line and the
- * plan's `exit`. It records its arguments (stub-argv) and each event with its epoch milliseconds
- * (stub-events.jsonl). `build [--compile]` records its arguments
+ * status of `statuses` at its `afterMs`; with `assistantAfterMs`, an assistant message appended to
+ * the pane's transcript at that time (the pane's first model turn); and at SIGTERM the plan's
+ * `record`, the PASS line and the plan's `exit`. It records its arguments (stub-argv) and each
+ * event with its epoch milliseconds (stub-events.jsonl). `build [--compile]` records its arguments
  * in $RIG_TEXTS_BIN/build-calls.
  */
 const STUB_ENTRY = String.raw`#!/usr/bin/env bash
@@ -5533,7 +5534,8 @@ start=$(date +%s%3N)
 ready_at=$(jq 'if has("readyAfterMs") and .readyAfterMs == null then null else (.readyAfterMs // 300) end' "$plan")
 statuses=$(jq -c '.statuses // []' "$plan")
 count=$(jq length <<<"$statuses")
-next=0 wrote=0
+next=0 wrote=0 said=0
+assistant_at=$(jq '.assistantAfterMs // null' "$plan")
 sessions=$(jq -r .home "$request")/.omp/agent/sessions/rig
 event start
 while [ "$term" = 0 ]; do
@@ -5548,6 +5550,11 @@ while [ "$term" = 0 ]; do
     mv "$ready.tmp" "$ready"
     wrote=1
     event ready
+  fi
+  if [ "$said" = 0 ] && [ "$wrote" = 1 ] && [ "$assistant_at" != null ] && [ "$now" -ge "$assistant_at" ]; then
+    printf '%s\n' '{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"the first turn"}]}}' >>"$sessions/ses_pane.jsonl"
+    said=1
+    event assistant
   fi
   while [ "$next" -lt "$count" ] && [ "$now" -ge "$(jq ".[$next].afterMs" <<<"$statuses")" ]; do
     jq -c ".[$next].status" <<<"$statuses" >"$status.tmp"
@@ -5910,6 +5917,26 @@ describe("a world with daemon: label", () => {
     expect(held.read("held.txt")).toBe(
       "the run did not end within 2 seconds: background work running: task\n"
     );
+  });
+
+  // Catches: a run ended while its pane has had no model turn. An architect at a notice takes its
+  // Envoy role, and with it the daemon's notices, only at its first turn or at its claim bound
+  // (LEGION_CLAIM_FIRST_TURN_BOUND_MS, 30 s by default), so its pane is idle with no work before
+  // its first turn: every forward-owner launch at b53dd43e46ee was ended about 10 s after ready
+  // and discarded as "the agent got no model turn" (Jobs legion-forward-only-5mvqh and -l7ggs).
+  test("a run whose pane is idle before its first model turn is not ended until that turn has run", () => {
+    const statuses = [
+      { afterMs: 400, status: ended },
+      { afterMs: 1500, status: status("running", null) },
+      { afterMs: 2500, status: ended },
+    ];
+    const run = labelRun("label-no-turn-yet", { statuses, assistantAfterMs: 1500 });
+    expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
+    const at = (event: string) => run.events.find((each) => each.event === event)?.at ?? -1;
+    expect(at("assistant")).toBeGreaterThan(0);
+    expect(at("status 2")).toBeGreaterThan(0);
+    expect(at("term")).toBeGreaterThanOrEqual(at("status 2"));
+    expect(run.read("out.txt")).toBe("exit=0\n");
   });
 
   // Catches: a run whose daemon never writes its record (no SIGTERM), a record kept elsewhere, and
