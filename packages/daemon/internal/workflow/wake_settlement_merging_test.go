@@ -19,7 +19,7 @@ import (
 // The window's new check run settles the same head again. Its success wakes the
 // released merger through the existing settlement path, and its failure records
 // no backward move. Returning early from wakeOnSettlement for merging must fail
-// the success row: the merger would otherwise wait forever after a hold clears.
+// the success row.
 func TestWindowSuccessWakesTheMerger(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

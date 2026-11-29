@@ -17,15 +17,30 @@ You write the issue workspace for one thing only: a merge of the base forward an
    Otherwise, read the head's newest `merge-window` check run:
 
    ```bash
-   gh api --paginate --slurp 'repos/<o>/<r>/commits/<headRefOid>/check-runs?check_name=merge-window&per_page=100' --jq '[.[].check_runs[] | select(.name == "merge-window")] | max_by(.id) | {status, conclusion, title: .output.title}'
+   (
+     set -o pipefail
+     base=$(gh pr view <n> -R <o>/<r> --json baseRefName -q .baseRefName) &&
+       base_path=$(jq -rn --arg b "$base" '$b | split("/") | map(@uri) | join("/")') &&
+       apps=$(gh api --paginate --slurp "repos/<o>/<r>/rules/branches/$base_path" |
+         jq -ec '[.[][] | select(.type == "required_status_checks") | .parameters.required_status_checks[]? | select(.context == "merge-window") | .integration_id | values]') &&
+       gh api --paginate --slurp 'repos/<o>/<r>/commits/<headRefOid>/check-runs?check_name=merge-window&per_page=100' |
+         jq -e --argjson apps "$apps" '[.[].check_runs[] | select(.name == "merge-window") | select($apps == [] or (.app.id as $id | any($apps[]; . == $id)))] | max_by(.id) | {status, conclusion, title: .output.title}'
+   )
    ```
 
-   A `failure` whose title starts `Held by ` or `Not judged: ` is a wait.
-   Merge nothing, enqueue nothing, and make no `request_backward_move` for it.
-   End the turn with a line starting `WAITING` that names the holder or unread fact from the title.
-   For `Held by #123`, write `WAITING merge-window: Held by #123`.
-   Its success arrives through a CI settlement that wakes you: begin again at step 1.
-   A `mergeStateStatus` of `DIRTY` then takes a forward merge (*A head that conflicts with its base*, below).
+   The read counts only the runs of the App that the base's rules require for `merge-window`, the `integration_id` of its entry in a `required_status_checks` rule: GitHub accepts that App's run alone for it, so a run of that name from another App or a workflow job counts for nothing.
+   Where the rules name no App for `merge-window`, as before the window is a required check, the read counts the newest run of that name from any App.
+   Act on what it prints:
+
+   - A `success`, or no run at the head (`{"status":null,"conclusion":null,"title":null}`): go on with the merge.
+   - A `failure` whose title starts `Held by ` or `Not judged: ` is a wait.
+     Merge nothing, enqueue nothing, do not complete, and make no `request_backward_move` for it.
+     End the turn with a line starting `WAITING` that names the holder or unread fact from the title.
+     For `Held by #123`, write `WAITING merge-window: Held by #123`.
+     Its success arrives through a CI settlement that wakes you: begin again at step 1.
+     A `mergeStateStatus` of `DIRTY` then takes a forward merge (*A head that conflicts with its base*, below).
+   - A read that fails (the command exits other than 0), or any other run, decides nothing: merge nothing, enqueue nothing, and do not complete.
+     End the turn with a line starting `WAITING` that names the read and the error it printed, and read the window again at your next wake.
 
    Then read the project's merge holds: `dispatch doc-read --project <PROJECT> --artifact merge-holds-md`, where `<PROJECT>` is the project of your issue's key. A line under its `Holds` heading that names the pull request's repository (`<o>/<r>`), or `all`, and whose end is not past holds the merge. An end is past only when it is an RFC 3339 time before now. `until the controller lifts it` is never past, and neither is an end of any other form, so a line with a malformed end holds the merge, as it holds the architect's sign-off. A read that answers `document "merge-holds-md" not found by slug` means the project has no such document, and no hold. Any other failed read, such as Dispatch not answering or refusing your token, decides nothing: merge nothing, enqueue nothing and do not complete on it, and end the turn with a line that starts with WAITING and names the failed read. While a line holds the merge, merge nothing, enqueue nothing and do not complete. End the turn with a line that starts with WAITING and names the hold, and subscribe to nothing for it. At each change of the document the daemon sends a message to your role topic that starts with your issue key and says that the project's merge holds changed. It wakes you also when the daemon released your pod. On it, read the document again: while a line holds the merge, end the turn again the same way; once no line holds it, begin step 1 again, reading the head afresh. On any other wake, read the document again before you merge.
 
@@ -111,7 +126,7 @@ You may ask the implementer, the tester or the reviewer what they know, with `en
 
 ### A check that failed
 
-`merge-window` is not a failed code check: never re-run it or send the issue back for it.
+`merge-window` is the merge window's verdict on the head, not a code check that failed: read it again with step 1's window read, and act as step 1 says for what it prints.
 
 Read its log, and the same check on the base branch, and decide its cause. A check that passes when re-run at the same head says nothing about this change: re-run it. A failure the base's newer code causes, where the change no longer fits code that landed after it was reviewed, is part of the merge: fix it as above. Send the issue back with `request_backward_move` (`to: "implementing"`) when the fix is a change to the change's own logic that no merge of the base resolves, and say in its reason why no merge resolves it.
 
@@ -132,6 +147,6 @@ The opening can also come as a news task. Its first sentence is the gate's sente
 
 ## Completion
 
-Do not write a handoff: merger is not a file-backed phase. The commit the daemon records for your completion is the branch head. Your `summary` is the ordinary two sentences for the architect, and it names the merge: the pull request, the head you merged and the merge commit GitHub recorded, or, where you merged nothing, which step stopped you and whom you told.
+Do not write a handoff: merger is not a file-backed phase. The commit the daemon records for your completion is the branch head. Your `summary` is the ordinary two sentences for the architect, and it names the merge: the pull request, the head you merged and the merge commit GitHub recorded, or, where you merged nothing, which step stopped you and whom you told. A wait that a step above tells you not to complete for, such as step 1's window wait or its failed window read, gets no completion: end the turn with its `WAITING` line.
 
 Give a person no estimated date or duration: say what work is left and what decides when it ends.

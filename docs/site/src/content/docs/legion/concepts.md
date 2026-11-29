@@ -681,7 +681,12 @@ the architect: only a person can change that setting, to `PR_BODY` or `BLANK`.
 
 The merger never turns auto-merge on, and the daemon submits no merge and changes no merge setting
 of any pull request. The repository's own required reviews and checks decide when it lands; Legion
-reads none of them at the merge, bypasses none, and waits for a review only a person can give. On
+bypasses none of them and waits for a review only a person can give. The one check the merger reads
+before it merges or enqueues is Dispatch's merge window, `merge-window`: the newest run of the App
+the base's rules require for it, or of any App while the rules require none. While that run holds
+the head, its title starting `Held by` or `Not judged:`, or while the merger cannot read it, the
+merger merges nothing, sends nothing back and waits; the window's success reaches it as a CI
+settlement. A pull request already in the merge queue stays there. On
 an issue whose plan has no reviewer step and a base that requires an approving review, the merger
 also tells the architect which review is missing. Nothing holds the head that merges to the head a
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.
