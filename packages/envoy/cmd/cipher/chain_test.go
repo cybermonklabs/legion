@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -131,6 +132,8 @@ func storeSettings(store, google string) map[string]any {
 			"gcp_project": testGCPProject}
 	case "memory":
 		settings = map[string]any{"store": memory.Name, "secrets_prefix": policytest.Prefix, "memory_secrets_file": "/srv/agent-secrets/memory.json"}
+	case "onepassword":
+		settings = map[string]any{"store": onepassword.Name, "secrets_prefix": testOnePasswordPrefix, "onepassword_vault": testOnePasswordVault}
 	}
 	if google != "" {
 		settings["google_exchange_audience"] = google

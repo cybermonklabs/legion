@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
 // recordBrokerCalls puts a recorder in front of the broker AGENT_SECRETS_URL names for the rest
@@ -67,8 +68,16 @@ func TestNoSecretFormAsksTheBrokerForACredential(t *testing.T) {
 			t.Run(form.args[0], func(t *testing.T) {
 				before := len(calls())
 				useStdin(t, form.stdin)
-				if _, stderr, code := runSecretOn(t, store.stores(), form.args...); code != 0 {
-					t.Fatalf("exit %d, stderr %q; want 0", code, stderr)
+				// A store with no restore call refuses `restore` instead of running it, naming
+				// secretstore.ErrNoRestore; it still asks the broker what this test judges.
+				noRestore := form.args[0] == "restore" && !store.restores()
+				want := 0
+				if noRestore {
+					want = 1
+				}
+				if _, stderr, code := runSecretOn(t, store.stores(), form.args...); code != want ||
+					noRestore && !strings.Contains(stderr, secretstore.ErrNoRestore.Error()) {
+					t.Fatalf("exit %d, stderr %q; want %d", code, stderr, want)
 				}
 				made := calls()[before:]
 				if len(made) == 0 {

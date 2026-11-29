@@ -82,6 +82,10 @@ type typeStore interface {
 	// stores are the writer options the rig armed this store's fakes in, which a form run on it
 	// opens its store with (runSecretOn).
 	stores() *testStores
+	// restores is whether the store has a call that brings a deleted secret back: false for one
+	// whose service has none (1Password, whose archive a person empties in its app), where
+	// `secret restore` refuses with secretstore.ErrNoRestore rather than restoring.
+	restores() bool
 }
 
 // ownerTier is a secret's owner and tier tags, as policytest.Secret tags one; a test adds the
@@ -134,7 +138,16 @@ var storeRigs = map[string]func(t *testing.T) storeRig{
 		store := newMemoryTypeStore(t)
 		return storeRig{store: store, settings: memorySettings(store.rig.path), answer: memoryServedBy(store.rig.path)}
 	},
+	"onepassword": func(t *testing.T) storeRig {
+		store := newOnePasswordTypeStore(t)
+		return storeRig{store: store, settings: onePasswordSettings(), answer: store.servedBy(t)}
+	},
 }
+
+// restores: each of these stores has a call that brings a deleted secret back.
+func (s awsTypeStore) restores() bool    { return true }
+func (s gcpTypeStore) restores() bool    { return true }
+func (s memoryTypeStore) restores() bool { return true }
 
 // onEachStoreRig runs test on each store the registry holds (backends.All), named by its ID, with
 // that store's rig (storeRigs). A store the registry holds that has no rig fails t.

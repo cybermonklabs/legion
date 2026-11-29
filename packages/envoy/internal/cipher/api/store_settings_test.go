@@ -27,7 +27,16 @@ var storeEnvs = map[string]storeEnv{
 	"aws":    {policytest.Prefix, map[string]string{"BROKER_SECRETS_KMS_KEY_ARN": awsKeyARN}, "kms_key_arn", awsKeyARN},
 	"gcp":    {"projects/000000000000/secrets/agent-secrets-", map[string]string{"BROKER_SECRETS_KMS_KEY_NAME": gcpKeyName}, "kms_key_name", gcpKeyName},
 	"memory": {policytest.Prefix, map[string]string{"BROKER_MEMORY_SECRETS_FILE": "memory-secrets.json"}, "memory_secrets_file", "memory-secrets.json"},
+	"onepassword": {"cipher-", map[string]string{
+		"BROKER_ONEPASSWORD_VAULT":          onePasswordVault,
+		"BROKER_ONEPASSWORD_TOKEN_FILE":     "/run/agent-secrets/onepassword-token",
+		"BROKER_ONEPASSWORD_DAILY_REQUESTS": "900",
+	}, "onepassword_vault", onePasswordVault},
 }
+
+// onePasswordVault is the vault the settings tests name: an id of 1Password's form, no real
+// vault's.
+const onePasswordVault = "vault0000000000000000000aa"
 
 // storeDeps is the Deps fields of the store whose registry ID is id, configured as storeEnvs
 // holds it, as cipherd fills them: SecretsStore, SecretsPrefix and SettingsFields. A store the
