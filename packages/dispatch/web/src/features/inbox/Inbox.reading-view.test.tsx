@@ -2456,7 +2456,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
   // landing, made on the next row's own mark in its view.
   const remembered: readonly (readonly [string, ViewReader])[] = [
     [
-      "Space on the row's own mark in its view, a key with its own keyup, which unticks it",
+      "x on the view's scroller, which unticks the open row",
       async (user, held) => {
         act(() => held.mark.focus());
         await user.keyboard("x");
@@ -2469,14 +2469,6 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
         act(() => held.mark.focus());
         metaKeyDown(held.mark, "c", "KeyC");
         await act(afterTask);
-      },
-    ],
-    [
-      "a press held 100 ms on the row's own mark in its view, whose click unticks it",
-      async (user, held) => {
-        act(() => held.mark.focus());
-        await user.keyboard("x");
-        expect(within(shortRow("ask-b")).getByRole("checkbox", { hidden: true })).not.toBeChecked();
       },
     ],
     [

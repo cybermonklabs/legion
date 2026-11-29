@@ -13006,6 +13006,24 @@ test("at 390 with a row marked and another row's reading view open, Clear select
       `${Math.round(sight.bottom)} in ${sight.width}x${sight.height}, ` +
       `${sight.onTop ? "drawn over by nothing" : "under another element"}`
   ).toBe(true);
+  // The scroller's ring follows the browser's own `:focus-visible`, as every landing target's
+  // does (the architect's goal red team of 530b6eb4..b9c9b69a,
+  // dispatch://INFRA-3135/comment/1e143e25-65aa-40b4-a213-a1ded5602b85): the hand-off a key drove
+  // shows it, and a pointer's press on the scroller does not.
+  expect(
+    await scroller.evaluate((box) => box.matches(":focus-visible")),
+    "the view's scroller, landed on by the hand-off Enter drove, does not match :focus-visible"
+  ).toBe(true);
+  await scroller.evaluate((box) => box.blur());
+  await expect(scroller).not.toBeFocused();
+  // A press in the scroller's own inset left of the item, below the strip that lies over its top:
+  // the scroller is the nearest element there that takes the focus.
+  await scroller.click({ position: { x: 4, y: 60 } });
+  await expect(scroller).toBeFocused();
+  expect(
+    await scroller.evaluate((box) => box.matches(":focus-visible")),
+    "the view's scroller, focused by a pointer's press, matches :focus-visible"
+  ).toBe(false);
 });
 
 // INFRA-3135, round 29 (the tester's), by the agent-registry commit's own words (07c9100e,
