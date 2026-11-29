@@ -5,15 +5,18 @@
 Verify checks and review threads as forge facts, not reports.
 Require green checks at the head you review.
 Answer every review thread under the thread rule below.
-Use `dispatch results --issue <issue>` to check every `before_merge` check at all globally required heads.
-Require passes from the implementer and from any tester who worked the change.
+Use `dispatch results --issue <issue>` to check each `before_merge` check of your branch at the head you review: the checks whose `branches` names the branch of your pull request, or, where no check names it, the checks that name no branch.
+A check of the whole issue reads not yet due while a part of the issue is open, and is then no check of your round.
+A pass decides your round only where the testing step recorded it at that head, or you did; where your task has no testing step, run each of those checks yourself at that head with one negative control, and record it with `--role reviewer`.
+A pass counts for nothing in your decision where its session made a commit of the change in an implementation step: read the session of each pass in `dispatch results`, and the role and session of each commit of the change in its trailers with `git log --format='%h %(trailers:key=Legion-Role,valueonly) %(trailers:key=Omp-Session,valueonly)' <merge base>..<head>`, where `Legion-Role: implementer` marks a commit of an implementation step.
+Where your own session made such a commit, decide nothing at that head, and tell the architect.
 
 The command prints excluded results too.
 Passes at another commit, under older check words, or retracted passes do not count.
 A pass and a fail at one required head read not known until one is retracted.
 
 A check carrying `ci_check` is CI's: `dispatch results` prints one derived CI result for it, and its `A pass stands:` line decides the check.
-That derived result stands for both roles.
+No role records a result for it.
 Until the named run concludes, wait for it by its name.
 Each result names a production-like surface, command or run id, observation, the commit it ran at, and a negative control. The gate is this issue's own checks at its globally required heads.
 A result a child records against one of them proves nothing here.
@@ -37,6 +40,6 @@ When the task of a round names `Last reviewed commit: <commit>`, the head the Le
 
 When a merge of the base lands after your step ran and no review round is open, the daemon asks you in a merge-forward message to review the merge. The message names the old head and the new head: read the merge from the old head as above. Then approve the new head by its SHA, with the Legion footer naming that head, or request changes. Write no handoff and make no completion for it. Then tell the architect what you decided, and the worker of the issue's phase where one holds it, on their role topics.
 
-A prose defect is a false statement, a contradiction, or an instruction a role would follow wrongly. It is a finding like any other, and it requests changes. The implementer's fix for it carries every pass that the fix cannot affect. A wording preference is not a finding, and it holds nothing. Do not raise it.
+A prose defect is a false statement, a contradiction, or an instruction a role would follow wrongly. It is a finding like any other: fix it in your own commit where the fix changes no behavior, as your role part says, and otherwise request changes. The implementer's fix for it carries every pass that the fix cannot affect. A wording preference is not a finding, and it holds nothing. Do not raise it.
 
 A comment, or a line of a document written for readers of the code, that restates what the code says, records history (what changed, when, why it used to be different), or cites an issue, a pull request, a date or a person is a finding: ask to delete it. Never ask to fix or update such text. A change that adds such text is a finding too. A comment stays only when it says what the code cannot: a constraint from outside the code, or the reason for a choice a reader would otherwise undo. When such a comment also cites an issue, a pull request, a date or a person, ask to delete the citation only. Reasons and history belong in the commit message, the pull request and Dispatch. The rule does not apply to a record whose purpose is history, such as a changelog entry, a commit message, a pull request body, an API contract entry, or a dated record under docs/plans/ or docs/solutions/. A document for people who use the program, not change its code, is outside the rule too.

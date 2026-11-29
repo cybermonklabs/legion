@@ -590,7 +590,7 @@ reviewer_commented() {
   [ -n "$commented" ]
 }
 # reviewer_completed ISSUE: the daemon recorded the reviewer's completion of the issue's open round,
-# which names the reviewer's Dispatch handoff record (the reviewer pushes nothing).
+# which names the reviewer's Dispatch handoff record, not a commit.
 reviewer_completed() { daemon_state | jq -e --arg issue "$1" '(.issues[$issue].workers.reviewer.handoffRecord.id // "") != ""' >/dev/null; }
 # assert_review_round_handoff ISSUE ROUND checks the reviewer's handoff record of a changes-requested
 # round. The review ends the round whether or not the reviewer has completed
@@ -603,9 +603,9 @@ assert_review_round_handoff() {
   assert_handoff_record "$1" reviewer reviewing "$2"
 }
 # approve_as_reviewer asks the reviewer for the round's last review and waits for it to approve the
-# head on its own: the reviewer approves the code head and pushes nothing above it, its handoff
-# being a record on the Dispatch issue. Retro commits nothing, so the merge carries no retro
-# learning onto the smoke main, and clean_smoke_main removes any an earlier merge left there.
+# head on its own, its own cleanup commit included. Its handoff is a record on Dispatch.
+# Retro commits nothing. clean_smoke_main removes any retro learning an earlier merge left on
+# the smoke main.
 approve_as_reviewer() {
   local issue=$1 app
   app=$(role_app reviewer) || return 1
@@ -1223,9 +1223,9 @@ threads_all_resolved() {
 }
 # assert_review_of_head ISSUE ROUND STATE: the reviewer's newest STATE review (CHANGES_REQUESTED or
 # APPROVED) on the proof's pull request names the head the daemon records for the pull request at
-# the round's end: the reviewer pushes nothing (its handoff is a record on the Dispatch issue), so
-# the head it reviewed is the head its decision ends the round on. The check runs right after the
-# round's transition, before the implementer's next push can move the head.
+# the round's end. The reviewer submits its decision at the head it read, its own commit included.
+# The check runs right after the round's transition, before the implementer's next push can move
+# the head.
 assert_review_of_head() {
   local head reviewed app
   app=$(role_app reviewer) || return 1

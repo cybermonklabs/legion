@@ -161,18 +161,16 @@ func TestPodUpdateAsksEachRoleOnceOnItsOwnTopicOverTenSweeps(t *testing.T) {
 	}
 }
 
-// The reviewer creates no commit and pushes nothing (its role part), so the ask a pod round sends
-// it tells it to push nothing, and asks it to commit nothing a subagent made. A role that commits
-// is still told to push its commits and what its subagents made: the implementer, and the merger,
-// which makes and pushes the merge of the base forward in merging (roles/merger.md), whose
-// unpushed merge commit the pod's replacement would lose.
-func TestPodUpdateTellsOnlyARoleThatCommitsToCommitAndPush(t *testing.T) {
+func TestPodUpdateTellsEveryRoleToCommitAndPush(t *testing.T) {
 	t.Parallel()
-	roles := []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleMerger}
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleReviewer), readyWorker(claim.RoleMerger))
+	workers := make([]podUpdateRole, 0, len(claim.Roles))
+	for _, role := range claim.Roles {
+		workers = append(workers, readyWorker(role))
+	}
+	rig := newPodUpdateRig(t, workers...)
 	rig.drifts(podUpdateDrift)
 	rig.tick()
-	for _, role := range roles {
+	for _, role := range claim.Roles {
 		rig.awaitRound(role, podUpdateRound)
 	}
 	rig.clock.advance(time.Minute)
@@ -181,18 +179,22 @@ func TestPodUpdateTellsOnlyARoleThatCommitsToCommitAndPush(t *testing.T) {
 	for _, ask := range rig.asks() {
 		told[ask.Role] = ask.Text
 	}
-	for _, role := range roles {
-		text, commits := told[role], role != claim.RoleReviewer
+	for _, role := range claim.Roles {
+		text := told[role]
 		if text == "" {
 			t.Fatalf("the %s was asked nothing, want one ask", role)
 		}
-		for _, says := range []string{"1. Push every commit that you want to keep to this issue's branch.", "Then commit and push what it made."} {
-			if strings.Contains(text, says) != commits {
-				t.Errorf("the ask to the %s holds %q: %t, want %t", role, says, !commits, commits)
+		for _, says := range []string{
+			"1. Push every commit that you want to keep to this issue's branch.",
+			"Then commit and push what it made.",
+			"If a subagent or a background job finishes after you answer, commit and push what it made.",
+		} {
+			if !strings.Contains(text, says) {
+				t.Errorf("the ask to the %s does not hold %q", role, says)
 			}
 		}
-		if says := "1. You create no commit, so you push nothing."; strings.Contains(text, says) == commits {
-			t.Errorf("the ask to the %s holds %q: %t, want %t", role, says, commits, !commits)
+		if says := "1. You create no commit, so you push nothing."; strings.Contains(text, says) {
+			t.Errorf("the ask to the %s holds obsolete instruction %q", role, says)
 		}
 	}
 }
