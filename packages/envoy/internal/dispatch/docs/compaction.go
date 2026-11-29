@@ -253,7 +253,7 @@ func (p *PgVersioned) writeCompaction(ctx context.Context, pool *pgxpool.Pool, r
 			return fmt.Errorf("begin compact document: %w", err)
 		}
 		defer tx.Rollback(ctx)
-		if err := lockDocumentRoom(ctx, tx, room); err != nil {
+		if err := lockDocumentRoom(ctx, tx, roomID(room)); err != nil {
 			return err
 		}
 		// The rows of a room whose document moved into its issue's room stay as they stood
@@ -270,7 +270,7 @@ func (p *PgVersioned) writeCompaction(ctx context.Context, pool *pgxpool.Pool, r
 			result = compactResult{outcome: compactNothing}
 			return tx.Commit(ctx)
 		}
-		_, recovered, err := p.recoverPruneTx(ctx, tx, room)
+		_, recovered, err := p.recoverPruneTx(ctx, tx, roomID(room))
 		if err != nil {
 			return err
 		}

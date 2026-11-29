@@ -254,7 +254,7 @@ func (s *Service) historyReplacedUnderLock(ctx context.Context, room string, liv
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockDocumentRoom(ctx, tx, room); err != nil {
+	if err := lockDocumentRoom(ctx, tx, roomID(room)); err != nil {
 		return false, err
 	}
 	through := cursor.heldThrough()

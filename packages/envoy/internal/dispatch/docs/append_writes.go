@@ -29,11 +29,14 @@ func (p *PgVersioned) appendUpdateTxClass(ctx context.Context, tx pgx.Tx, artifa
 		if err != nil {
 			return 0, err
 		}
-		if err := refuseMovedRoom(artifactID, &room); err != nil {
+		moved := string(room)
+		if err := refuseMovedRoom(artifactID, &moved); err != nil {
 			return 0, err
 		}
 	}
-	version, _, err := p.appendUpdatesTx(ctx, tx, artifactID, []BrowserUpdate{{Update: update, ContentChanged: contentChanged}}, kind, nil)
+	// artifactID is its own room: the lock's answer says so, or the write of its history this
+	// transaction queued, whose gate refused a moved room.
+	version, _, err := p.appendUpdatesTx(ctx, tx, roomID(artifactID), []BrowserUpdate{{Update: update, ContentChanged: contentChanged}}, kind, nil)
 	return version, err
 }
 
@@ -62,7 +65,7 @@ func (p *PgVersioned) appendUpdateTxClass(ctx context.Context, tx pgx.Tx, artifa
 // unmarked, for its own call to meet the gate again, which refuses it and closes the room for its
 // issue.
 func (p *PgVersioned) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (persistence.Version, int, error) {
-	return p.appendUpdatesTx(ctx, tx, room, updates, appendBrowser, flush)
+	return p.appendUpdatesTx(ctx, tx, roomID(room), updates, appendBrowser, flush)
 }
 
 // appendUpdatesTx appends updates inside tx, which holds the room's advisory lock, under the gate,
@@ -71,7 +74,7 @@ func (p *PgVersioned) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room s
 // append's writes (appendWrites), put on the transaction's write phase as one step (write). It
 // answers the first version the run stored and how many of the run it stored, which the gate's
 // prefix rule can leave short of the run it was handed.
-func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room string, updates []BrowserUpdate, kind appendKind, flush *RoomFlush) (persistence.Version, int, error) {
+func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room roomID, updates []BrowserUpdate, kind appendKind, flush *RoomFlush) (persistence.Version, int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, 0, err
 	}
@@ -81,7 +84,7 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 	// read, and the prune recovery is the first write's alone. The caller holds the room's lock,
 	// taken once, before the cursor the gate reads and before the gate's own read
 	// (appendUpdateTxClass, a flush's writer).
-	pending := pendingRoomOf(ctx, tx, room)
+	pending := pendingRoomOf(ctx, tx, string(room))
 	// One read answers the gate's three questions and carries the prune checkpoint with it: a
 	// crashed prune's recovery (recoverPruneTx) runs only where a checkpoint stands, and the gate
 	// is read again under the ceiling that recovery leaves, since its deletes of the rows above
@@ -107,20 +110,20 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 		}
 		pending = recordPendingRoom(ctx, tx, room, read.latest, recovered)
 	}
-	if err := refuseMovedRoom(room, read.movedTo); err != nil {
+	if err := refuseMovedRoom(string(room), read.movedTo); err != nil {
 		return 0, 0, err
 	}
 	read = read.after(pending)
-	through, gated := appendingThrough(ctx, room, flush)
+	through, gated := appendingThrough(ctx, string(room), flush)
 	head, admitted := read.latest, len(updates)
 	if gated {
 		var replaced bool
-		head, admitted, replaced, err = gateAppend(ctx, tx, room, through, kind, updates, read, p.maxPendingItems, p.closeMargin)
+		head, admitted, replaced, err = gateAppend(ctx, tx, string(room), through, kind, updates, read, p.maxPendingItems, p.closeMargin)
 		if err != nil {
 			return 0, 0, err
 		}
 		if replaced {
-			p.markRunReplaced(room, roomCursorFrom(ctx), flush)
+			p.markRunReplaced(string(room), roomCursorFrom(ctx), flush)
 		}
 	}
 	// A closed issue admits only the updates the room took in time, a prefix of the run
@@ -128,7 +131,7 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 	// path leaves them (appendRoomTx). A flush left short this way is failed by its caller, which
 	// rolls this prefix back with it (Service.flushThrough).
 	updates = updates[:admitted]
-	plan, err := p.appendWrites(ctx, tx, room, head, updates, true)
+	plan, err := p.appendWrites(ctx, tx, string(room), head, updates, true)
 	if err != nil {
 		return 0, 0, err
 	}

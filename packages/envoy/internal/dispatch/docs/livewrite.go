@@ -307,8 +307,8 @@ func (s *Service) targetOf(ctx context.Context, artifactID string) (liveTarget, 
 	if err != nil {
 		return liveTarget{}, err
 	}
-	ledgerFrom(ctx).noteRoom(artifactID, room)
-	return liveTarget{document: artifactID, room: room, fragment: fragmentOf(room, artifactID)}, nil
+	ledgerFrom(ctx).noteRoom(artifactID, string(room))
+	return liveTarget{document: artifactID, room: string(room), fragment: fragmentOf(string(room), artifactID)}, nil
 }
 
 // ownRoom reports whether the target's document is its own room, which renders its own fragment
@@ -649,7 +649,7 @@ func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 	if err := s.allowInject(ctx, websocket.InjectInfo{Room: write.artifactID, Op: websocket.OpApply}); err != nil {
 		return nil, fmt.Errorf("%w: %w", websocket.ErrInjectRefused, err)
 	}
-	head, err := headUnderDocumentLock(ctx, tx, write.artifactID)
+	head, err := headUnderDocumentLock(ctx, tx, roomID(write.artifactID))
 	if err != nil {
 		return nil, err
 	}

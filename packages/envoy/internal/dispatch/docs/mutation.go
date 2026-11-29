@@ -1630,7 +1630,7 @@ func (s *Service) readDocument(ctx context.Context, artifactID string) (*documen
 func (s *Service) documentReadRoom(ctx context.Context, artifactID string) (room string, stamp *DocumentStamp, err error) {
 	if ledgerFrom(ctx).inTransaction() || s.roomFailed(artifactID) || s.srv.GetDoc(artifactID) != nil {
 		room, err := roomOf(ctx, s.queryFrom(ctx), artifactID)
-		return room, nil, err
+		return string(room), nil, err
 	}
 	room, read, err := s.persistence.DocumentStamp(ctx, artifactID)
 	if err != nil {
@@ -1743,7 +1743,7 @@ func (s *Service) documentTree(ctx context.Context, artifactID string) (*pmdoc.N
 	if err != nil {
 		return nil, err
 	}
-	tree, _, err := s.loadTree(ctx, room, []string{fragmentOf(room, artifactID)})
+	tree, _, err := s.loadTree(ctx, string(room), []string{fragmentOf(string(room), artifactID)})
 	return tree, err
 }
 
@@ -2365,7 +2365,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 	if _, err := s.joinLiveWrite(ctx, ledgerFrom(ctx), target); err != nil {
 		return EditOutcome{}, err
 	}
-	if err := lockDocumentRoom(ctx, tx, target.room); err != nil {
+	if err := lockDocumentRoom(ctx, tx, roomID(target.room)); err != nil {
 		return EditOutcome{}, err
 	}
 	if len(ops) == 0 {
@@ -2904,7 +2904,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, artifactID stri
 	// The head under the document's advisory lock, which this transaction holds from here to its
 	// end: every append, this process's own included, waits for it, so no room's cursor moves and
 	// the head stays where it is read until this transaction's own appends move it.
-	head, err := headUnderDocumentLock(ctx, tx, room)
+	head, err := headUnderDocumentLock(ctx, tx, roomID(room))
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}

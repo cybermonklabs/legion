@@ -376,7 +376,7 @@ func TestATransactionHoldingTheRoomLockFailsFastOnItsFailedRoom(t *testing.T) {
 			defer tx.Rollback(ctx)
 			joined, ledger := service.Join(ctx, tx)
 			defer ledger.Discard()
-			if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+			if err := lockDocumentRoom(ctx, tx, roomID(artifactID)); err != nil {
 				t.Fatalf("take the document's advisory lock: %v", err)
 			}
 			service.failRoom(artifactID, errors.New("injected room failure"))
@@ -417,7 +417,7 @@ func TestAWriteMeetingAFailedRoomFailsFastWhoeverHoldsItsLock(t *testing.T) {
 		t.Fatalf("begin lock holder: %v", err)
 	}
 	defer holder.Rollback(ctx)
-	if err := lockDocumentRoom(ctx, holder, artifactID); err != nil {
+	if err := lockDocumentRoom(ctx, holder, roomID(artifactID)); err != nil {
 		t.Fatalf("hold document lock: %v", err)
 	}
 	service.failRoom(artifactID, errors.New("injected room failure"))
@@ -485,7 +485,7 @@ func TestABlockPathReadThatCannotWaitFailsFastOnAFailedRoom(t *testing.T) {
 		t.Fatalf("begin lock holder: %v", err)
 	}
 	defer holder.Rollback(ctx)
-	if err := lockDocumentRoom(ctx, holder, artifactID); err != nil {
+	if err := lockDocumentRoom(ctx, holder, roomID(artifactID)); err != nil {
 		t.Fatalf("hold document lock: %v", err)
 	}
 	service.failRoom(artifactID, errors.New("injected room failure"))

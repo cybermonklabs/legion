@@ -89,7 +89,7 @@ func AppendRenderOnlySchemaViolationForTest(ctx context.Context, database *store
 		return err
 	}
 	doc := crdt.New()
-	fragment := doc.GetXmlFragment(fragmentOf(room, artifactID))
+	fragment := doc.GetXmlFragment(fragmentOf(string(room), artifactID))
 	tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{
 		Type: "bullet_list",
 		Children: []*pmdoc.Node{{
@@ -106,7 +106,7 @@ func AppendRenderOnlySchemaViolationForTest(ctx context.Context, database *store
 	}); err != nil {
 		return fmt.Errorf("write render-only violation: %w", err)
 	}
-	if _, err := NewPgVersioned(database).AppendUpdate(ctx, room, crdt.EncodeStateAsUpdateV1(doc, nil)); err != nil {
+	if _, err := NewPgVersioned(database).AppendUpdate(ctx, string(room), crdt.EncodeStateAsUpdateV1(doc, nil)); err != nil {
 		return fmt.Errorf("persist render-only violation: %w", err)
 	}
 	return nil
@@ -158,7 +158,7 @@ func AppendStoredChangeForTest(ctx context.Context, database *store.Store, artif
 		return err
 	}
 	versioned := NewPgVersioned(database)
-	loaded, err := versioned.Load(ctx, room)
+	loaded, err := versioned.Load(ctx, string(room))
 	if err != nil {
 		return fmt.Errorf("load document before crafted update: %w", err)
 	}
@@ -167,11 +167,11 @@ func AppendStoredChangeForTest(ctx context.Context, database *store.Store, artif
 		return fmt.Errorf("decode document before crafted update: %w", err)
 	}
 	before := doc.StateVector()
-	fragment := doc.GetXmlFragment(fragmentOf(room, artifactID))
+	fragment := doc.GetXmlFragment(fragmentOf(string(room), artifactID))
 	if err := doc.TransactE(func(transaction *crdt.Transaction) error { return change(transaction, fragment) }); err != nil {
 		return err
 	}
-	if _, err := versioned.AppendUpdate(ctx, room, crdt.EncodeStateAsUpdateV1(doc, before)); err != nil {
+	if _, err := versioned.AppendUpdate(ctx, string(room), crdt.EncodeStateAsUpdateV1(doc, before)); err != nil {
 		return fmt.Errorf("append crafted update: %w", err)
 	}
 	return nil
@@ -186,7 +186,7 @@ func StoredTreeForTest(ctx context.Context, database *store.Store, artifactID st
 	if err != nil {
 		return nil, err
 	}
-	loaded, err := NewPgVersioned(database).Load(ctx, room)
+	loaded, err := NewPgVersioned(database).Load(ctx, string(room))
 	if err != nil {
 		return nil, fmt.Errorf("load the stored document: %w", err)
 	}
@@ -194,7 +194,7 @@ func StoredTreeForTest(ctx context.Context, database *store.Store, artifactID st
 	if err := decodeStoredState(doc, loaded.Update); err != nil {
 		return nil, fmt.Errorf("decode the stored document: %w", err)
 	}
-	return pmdoc.Read(doc.GetXmlFragment(fragmentOf(room, artifactID)))
+	return pmdoc.Read(doc.GetXmlFragment(fragmentOf(string(room), artifactID)))
 }
 
 // appendTextMark persists attrs, one mark, over the whole of the document's first text, so that
@@ -235,11 +235,11 @@ func appendSchemaInvalidUpdate(ctx context.Context, database *store.Store, artif
 		return err
 	}
 	doc := crdt.New()
-	fragment := doc.GetXmlFragment(fragmentOf(room, artifactID))
+	fragment := doc.GetXmlFragment(fragmentOf(string(room), artifactID))
 	doc.Transact(func(transaction *crdt.Transaction) {
 		fragment.InsertElement(transaction, 0, crdt.NewYXmlElement("callout"))
 	})
-	if _, err := NewPgVersioned(database).AppendUpdate(ctx, room, crdt.EncodeStateAsUpdateV1(doc, nil)); err != nil {
+	if _, err := NewPgVersioned(database).AppendUpdate(ctx, string(room), crdt.EncodeStateAsUpdateV1(doc, nil)); err != nil {
 		return fmt.Errorf("append crafted document update: %w", err)
 	}
 	return nil
@@ -254,7 +254,7 @@ func appendTextEmbed(ctx context.Context, database *store.Store, artifactID stri
 		return err
 	}
 	versioned := NewPgVersioned(database)
-	loaded, err := versioned.Load(ctx, room)
+	loaded, err := versioned.Load(ctx, string(room))
 	if err != nil {
 		return fmt.Errorf("load document before crafted embed: %w", err)
 	}
@@ -264,7 +264,7 @@ func appendTextEmbed(ctx context.Context, database *store.Store, artifactID stri
 	}
 	before := doc.StateVector()
 	var text *crdt.YXmlText
-	for _, block := range doc.GetXmlFragment(fragmentOf(room, artifactID)).Children() {
+	for _, block := range doc.GetXmlFragment(fragmentOf(string(room), artifactID)).Children() {
 		if paragraph, ok := block.(*crdt.YXmlElement); ok && paragraph.NodeName == "paragraph" {
 			for _, child := range paragraph.Children() {
 				if found, ok := child.(*crdt.YXmlText); ok {
@@ -279,7 +279,7 @@ func appendTextEmbed(ctx context.Context, database *store.Store, artifactID stri
 	doc.Transact(func(transaction *crdt.Transaction) {
 		text.InsertEmbed(transaction, 0, map[string]any{"image": "crafted"}, nil)
 	})
-	if _, err := versioned.AppendUpdate(ctx, room, crdt.EncodeStateAsUpdateV1(doc, before)); err != nil {
+	if _, err := versioned.AppendUpdate(ctx, string(room), crdt.EncodeStateAsUpdateV1(doc, before)); err != nil {
 		return fmt.Errorf("append crafted embed: %w", err)
 	}
 	return nil
@@ -296,7 +296,7 @@ func AppendNestedLinkForTest(ctx context.Context, database *store.Store, artifac
 		return err
 	}
 	versioned := NewPgVersioned(database)
-	loaded, err := versioned.Load(ctx, room)
+	loaded, err := versioned.Load(ctx, string(room))
 	if err != nil {
 		return fmt.Errorf("load document before crafted link: %w", err)
 	}
@@ -304,11 +304,11 @@ func AppendNestedLinkForTest(ctx context.Context, database *store.Store, artifac
 	if err := decodeStoredState(doc, loaded.Update); err != nil {
 		return fmt.Errorf("decode document before crafted link: %w", err)
 	}
-	update, err := crafted.NestedLinkUpdate(doc, fragmentOf(room, artifactID), crafted.NestedValue(100))
+	update, err := crafted.NestedLinkUpdate(doc, fragmentOf(string(room), artifactID), crafted.NestedValue(100))
 	if err != nil {
 		return err
 	}
-	if _, err := versioned.AppendUpdate(ctx, room, update); err != nil {
+	if _, err := versioned.AppendUpdate(ctx, string(room), update); err != nil {
 		return fmt.Errorf("append crafted link: %w", err)
 	}
 	return nil

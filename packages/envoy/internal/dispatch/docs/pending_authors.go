@@ -861,7 +861,7 @@ func (s *Service) persistLastActor(ctx context.Context, room string, snapshot cl
 		return false, fmt.Errorf("begin the latest-edit-source transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := lockDocumentRoom(ctx, tx, room); err != nil {
+	if err := lockDocumentRoom(ctx, tx, roomID(room)); err != nil {
 		return false, err
 	}
 	if !s.recordClosedAt(room, snapshot.creditSeq) {

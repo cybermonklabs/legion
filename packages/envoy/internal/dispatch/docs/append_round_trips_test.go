@@ -398,7 +398,7 @@ func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T
 		t.Fatalf("begin the transaction that holds the room's lock: %v", err)
 	}
 	defer holder.Rollback(ctx)
-	if err := lockDocumentRoom(ctx, holder, artifactID); err != nil {
+	if err := lockDocumentRoom(ctx, holder, roomID(artifactID)); err != nil {
 		t.Fatalf("hold the room's lock: %v", err)
 	}
 

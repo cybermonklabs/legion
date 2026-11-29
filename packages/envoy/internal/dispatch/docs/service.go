@@ -156,7 +156,7 @@ type VersionedStore interface {
 	AppendUpdatesWithCredit(ctx context.Context, room string, updates []BrowserUpdate) (first persistence.Version, err error)
 	AppendParkedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error)
 	AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (first persistence.Version, stored int, err error)
-	AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error)
+	AppendUpdateTx(ctx context.Context, tx pgx.Tx, artifactID string, update []byte, contentChanged bool) (persistence.Version, error)
 	RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, seed []byte) (RebuildReport, error)
 	Head(ctx context.Context, room string) (persistence.Version, error)
 	DocumentStamp(ctx context.Context, artifactID string) (room string, stamp DocumentStamp, err error)
@@ -2528,7 +2528,7 @@ func transactionHead(ctx context.Context, tx pgx.Tx, artifactID string) (int64, 
 // (ShutdownDrainBudget).
 func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room string) error {
 	if !s.shuttingDown(room) {
-		return lockDocumentRoom(ctx, tx, room)
+		return lockDocumentRoom(ctx, tx, roomID(room))
 	}
 	var previous string
 	wait := &pgx.Batch{}
@@ -2713,7 +2713,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		return abandon(fmt.Errorf("begin document transaction: %w", err))
 	}
 	defer tx.Rollback(storeCtx)
-	if err := lockDocumentRoom(storeCtx, tx, artifactID); err != nil {
+	if err := lockDocumentRoom(storeCtx, tx, roomID(artifactID)); err != nil {
 		return abandon(fmt.Errorf("lock document room: %w", err))
 	}
 	if err := ledger.storeRepair(storeCtx, tx, artifactID, cursor, update); err != nil {
@@ -3841,26 +3841,26 @@ var DocumentRoomOfStatement = `
 // one no read before its write phase can see - else the room DocumentRoomOfStatement reads from q:
 // the issue room it was converted into, else the document itself. Every room entry point that
 // takes an artifact id resolves it here first.
-func roomOf(ctx context.Context, q Queryer, artifactID string) (string, error) {
+func roomOf(ctx context.Context, q Queryer, artifactID string) (roomID, error) {
 	if room, held := ledgerFrom(ctx).roomOf(artifactID); held {
-		return room, nil
+		return roomID(room), nil
 	}
 	var room string
 	if err := q.QueryRow(ctx, DocumentRoomOfStatement, artifactID).Scan(&room); err != nil {
 		return "", fmt.Errorf("read the document's room: %w", err)
 	}
-	return room, nil
+	return roomID(room), nil
 }
 
 // roomBound is what a statement that resolves artifactID's room in its own SQL
 // (refs.DocumentRoomSQL) binds for it: the room the ledger ctx carries holds for it (roomOf),
 // whose own room it is, else artifactID itself, whose document_rooms row the statement reads. A
 // document the transaction joins to a room before its row is written so resolves to that room.
-func roomBound(ctx context.Context, artifactID string) string {
+func roomBound(ctx context.Context, artifactID string) roomID {
 	if room, held := ledgerFrom(ctx).roomOf(artifactID); held {
-		return room
+		return roomID(room)
 	}
-	return artifactID
+	return roomID(artifactID)
 }
 
 // waitForPendingUpdates waits until the room has handed persistence every update its update

@@ -75,7 +75,7 @@ const resultRevisionExemption = "a result recorded or retracted moves the record
 // nodeMoveRevisionExemption is why specWriterRevisions leaves the versions the node PATCH's drain
 // appends unchecked.
 const nodeMoveRevisionExemption = "a node move checks its writer before it moves anything (refuseSpecWriterOfNode in " +
-	"moveNode, node_move.go): a requirement, criterion or check moves, and so has a relation out of it written, only for " +
+	"refuseMoveUnderLocks, node_move.go): a requirement, criterion or check moves, and so has a relation out of it written, only for " +
 	"a person or an architect of the issue's tree; the version DrainOwedQueries then appends re-renders each query " +
 	"document whose record the move changed from the store, and writes no node and no relation beyond the move the " +
 	"check admitted"

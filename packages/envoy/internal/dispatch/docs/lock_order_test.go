@@ -216,7 +216,7 @@ func TestDurableAppendIsNotBlockedByTheOwnerLock(t *testing.T) {
 		t.Fatalf("commit the append: %v", err)
 	}
 	// And the owner-locked transaction can still take the room lock behind it.
-	if err := lockDocumentRoom(ctx, settling, id); err != nil {
+	if err := lockDocumentRoom(ctx, settling, roomID(id)); err != nil {
 		t.Fatalf("take the room lock behind the append: %v", err)
 	}
 }
@@ -235,7 +235,7 @@ func TestSnapshotIsNotBlockedByTheOwnerLock(t *testing.T) {
 		_, err := service.persistence.(*PgVersioned).CaptureSnapshot(ctx, id, "live", []byte{0})
 		return err
 	})
-	if err := lockDocumentRoom(ctx, settling, id); err != nil {
+	if err := lockDocumentRoom(ctx, settling, roomID(id)); err != nil {
 		t.Fatalf("take the room lock behind the snapshot: %v", err)
 	}
 }
@@ -262,7 +262,7 @@ func TestLiveUpdateIsNotBlockedByTheOwnerLock(t *testing.T) {
 		)
 		return err
 	})
-	if err := lockDocumentRoom(ctx, settling, id); err != nil {
+	if err := lockDocumentRoom(ctx, settling, roomID(id)); err != nil {
 		t.Fatalf("take the room lock behind the live update: %v", err)
 	}
 }

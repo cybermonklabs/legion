@@ -380,7 +380,7 @@ func clocksOf(vector crdt.StateVector) uint64 {
 // the seed's other checks of the room read (refuseSeedBlockIDsOfAnotherDocument), nil for a room
 // no update is stored of yet.
 func refuseUndecodableSeed(ctx context.Context, tx pgx.Tx, room string, seed []byte) (*crdt.Doc, error) {
-	if err := lockDocumentRoom(ctx, tx, room); err != nil {
+	if err := lockDocumentRoom(ctx, tx, roomID(room)); err != nil {
 		return nil, err
 	}
 	head, err := roomHead(ctx, tx, room)

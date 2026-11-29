@@ -188,9 +188,9 @@ func refuseMovedRoom(room string, movedTo *string) error {
 // under the document's advisory lock that transaction's session holds. ceiling bounds the rows it
 // reads to those an interrupted prune's queued recovery leaves, nil for a read of every stored
 // row.
-func readAppendGate(ctx context.Context, q Queryer, room string, ceiling *int64) (appendGateRead, error) {
+func readAppendGate(ctx context.Context, q Queryer, room roomID, ceiling *int64) (appendGateRead, error) {
 	var read appendGateRead
-	if err := read.scan(q.QueryRow(ctx, appendGateStatement, room, ceiling)); err != nil {
+	if err := read.scan(q.QueryRow(ctx, appendGateStatement, string(room), ceiling)); err != nil {
 		return appendGateRead{}, err
 	}
 	return read, nil

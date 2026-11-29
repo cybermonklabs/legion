@@ -512,7 +512,7 @@ func (c *issueConversion) run(ctx context.Context, gate ConvertGate, result *Con
 	rooms := append([]string{c.tree}, c.ids()...)
 	slices.Sort(rooms)
 	for _, room := range rooms {
-		if err := lockDocumentRoom(ctx, c.tx, room); err != nil {
+		if err := lockDocumentRoom(ctx, c.tx, roomID(room)); err != nil {
 			return nil, err
 		}
 	}

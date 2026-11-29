@@ -243,7 +243,7 @@ func TestACompactionDropsItsFoldWhenARebuildRunsInsideIt(t *testing.T) {
 		// RebuildTx replaces the history only while the head still is the one its caller read,
 		// so the head is read under the document's lock the rebuild takes again; the compaction
 		// this runs inside holds no lock while it folds.
-		if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+		if err := lockDocumentRoom(ctx, tx, roomID(artifactID)); err != nil {
 			t.Fatalf("lock the document: %v", err)
 		}
 		head, err := roomHead(ctx, tx, artifactID)
