@@ -321,7 +321,7 @@ func (s *server) getLegionBoard(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	now := time.Now().UTC()
+	now := s.clock().Now().UTC()
 	population, err := s.readLegionBoard(r.Context(), project, now)
 	if err != nil {
 		if errors.Is(err, legion.ErrNoSettings) {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // infraSizeTrees is the population these measurements run over: the trees of the facts' own rig
@@ -54,8 +56,9 @@ func boardAtInfraSize(t *testing.T, options testServerOptions) (http.Handler, *s
 const boardFactsBuild = "legion-envoy-v0.0.0-board-test-build"
 
 // runLegionFactsConsumer runs the facts consumer (legionfacts.Run, the loop the server runs)
-// until the project holds want stored rows, then stops it and waits for it to return. Every
-// measurement after it reads rows that loop wrote and that no loop is rewriting.
+// until the project holds want stored rows, under the shared wait's bound (testwait.Until), then
+// stops it and waits for it to return. Every measurement after it reads rows that loop wrote and
+// that no loop is rewriting.
 func runLegionFactsConsumer(t *testing.T, database *store.Store, project string, want int) {
 	t.Helper()
 	leases := storetest.Leases(t, database.Pool)
@@ -75,20 +78,14 @@ func runLegionFactsConsumer(t *testing.T, database *store.Store, project string,
 		<-stopped
 	}()
 	started := time.Now()
-	for {
+	rows := testwait.Until(t, fmt.Sprintf("the facts consumer to write %d stored rows of %s", want, project), func() (int, bool) {
 		var rows int
 		if err := database.Pool.QueryRow(t.Context(), `select count(*) from issue_facts where project_key = $1`, project).Scan(&rows); err != nil {
 			t.Fatalf("count the stored facts of %s: %v", project, err)
 		}
-		if rows >= want {
-			t.Logf("the facts consumer wrote %d rows of %s in %s", rows, project, time.Since(started).Round(time.Millisecond))
-			return
-		}
-		if time.Since(started) > time.Minute {
-			t.Fatalf("the facts consumer wrote %d rows of %s in %s, want %d", rows, project, time.Since(started).Round(time.Millisecond), want)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return rows, rows >= want
+	})
+	t.Logf("the facts consumer wrote %d rows of %s in %s", rows, project, time.Since(started).Round(time.Millisecond))
 }
 
 // gzipped is how many bytes body takes under gzip at its default level, which is the level a
@@ -116,8 +113,7 @@ func gzipped(t *testing.T, body []byte) int {
 // the body: the Go server writes the bytes of the first number, and the second is what a proxy
 // that compresses makes of them.
 func TestTheBoardsBodyAtInfrasSizeFitsTheFirstPayloadBound(t *testing.T) {
-	// Not parallel: boardAtInfraSize waits for the facts consumer under runLegionFactsConsumer's
-	// one-minute bound, which the load of the parallel tests could make it miss.
+	t.Parallel()
 	handler, _, fixture := boardAtInfraSize(t, testServerOptions{})
 
 	response := dispatchRequest(t, handler, http.MethodGet,
@@ -176,8 +172,7 @@ const boardComputeRuns = 20
 // The consumer is stopped before the first run (boardAtInfraSize), so every run reads stored
 // rows that nothing is rewriting, and the runs measure the read and not a race with a writer.
 func TestWhatOneBoardComputeCostsAtInfrasSize(t *testing.T) {
-	// Not parallel: boardAtInfraSize waits for the facts consumer under runLegionFactsConsumer's
-	// one-minute bound, which the load of the parallel tests could make it miss.
+	t.Parallel()
 	handler, _, fixture := boardAtInfraSize(t, testServerOptions{})
 	target := "/api/v1/projects/" + fixture.Project + "/legion/board"
 

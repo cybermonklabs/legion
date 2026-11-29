@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -185,8 +186,7 @@ func boardFactsReads(ran []ranStatement) []ranStatement {
 // table every row of which is wanted is the right plan for that table, so the second is the one
 // held to reading by index.
 func TestTheBoardsFactsReadIsAnIndexReadOfIssueFacts(t *testing.T) {
-	// Not parallel: boardAtInfraSize waits for the facts consumer under runLegionFactsConsumer's
-	// one-minute bound, which the load of the parallel tests could make it miss.
+	t.Parallel()
 	log := &statementLog{}
 	handler, database, fixture := boardAtInfraSize(t, testServerOptions{store: storetest.TracedStore(t, storetest.Open(t), log)})
 	target := "/api/v1/projects/" + fixture.Project + "/legion/board"
@@ -359,9 +359,8 @@ func boardReadLiterals(t *testing.T, database *store.Store, args []any) []string
 // what is held and recorded with the plan, so the record of each run says whether the plan mode
 // moves the read's cost.
 func TestTheBoardsFactsReadUnderAGenericPlanStaysWithinItsBudget(t *testing.T) {
-	// Not parallel: it holds the read's median execution to boardReadGenericBudget's 20 ms, and
-	// boardAtInfraSize waits for the facts consumer under runLegionFactsConsumer's one-minute
-	// bound; the load of the parallel tests could make either miss.
+	// Not parallel: it holds the read's median execution to boardReadGenericBudget's 20 ms, which
+	// the load of the parallel tests could make it miss.
 	log := &statementLog{}
 	handler, database, fixture := boardAtInfraSize(t, testServerOptions{store: storetest.TracedStore(t, storetest.Open(t), log)})
 	ctx := t.Context()
@@ -444,8 +443,7 @@ var (
 // statement that read a fact out of the event log would be a fact computed on the request path,
 // and there is none.
 func TestTheBoardsFactsReadStandsApartFromItsCardReads(t *testing.T) {
-	// Not parallel: boardAtInfraSize waits for the facts consumer under runLegionFactsConsumer's
-	// one-minute bound, which the load of the parallel tests could make it miss.
+	t.Parallel()
 	log := &statementLog{}
 	handler, _, fixture := boardAtInfraSize(t, testServerOptions{store: storetest.TracedStore(t, storetest.Open(t), log)})
 
@@ -508,18 +506,19 @@ func seedOtherProjectsFacts(t *testing.T, database *store.Store, except string) 
 }
 
 // TestTwoLegionBoardReadsThirtySecondsApartGrowEachOpenIssueByTheClock: with the facts consumer
-// stopped, two board reads thirty seconds apart answer each open issue's work time grown by the
-// clock time between them at the rate its row stores, and each closed issue's unchanged, and no
-// row is written between them (k23).
+// stopped, two board reads thirty seconds apart on the server's clock answer each open issue's
+// work time grown by the clock time between them at the rate its row stores, and each closed
+// issue's unchanged, and no row is written between them (k23).
 //
 // That is the one computation the read makes: an open issue's row holds its facts closed at the
 // newest input they read and how fast each grows after it, and the read closes each at its own
-// clock (legionfacts.Row.At). The consumer is the one writer of the rows, and the rig stopped it,
-// so nothing moved the rows between the two reads, and the clock is all that moved the answers.
+// clock (legionfacts.Row.At), the server's (Deps.Clock), which the test moves thirty seconds
+// between the two reads. The consumer is the one writer of the rows, and the rig stopped it, so
+// nothing moved the rows between the two reads, and the clock is all that moved the answers.
 func TestTwoLegionBoardReadsThirtySecondsApartGrowEachOpenIssueByTheClock(t *testing.T) {
-	// Not parallel: boardAtInfraSize waits for the facts consumer under runLegionFactsConsumer's
-	// one-minute bound, which the load of the parallel tests could make it miss.
-	handler, database, fixture := boardAtInfraSize(t, testServerOptions{})
+	t.Parallel()
+	serverClock := clocktest.Held()
+	handler, database, fixture := boardAtInfraSize(t, testServerOptions{clock: serverClock})
 	rates := map[string]float64{}
 	rows, err := database.Pool.Query(t.Context(),
 		`select issue_key, coalesce((growth->>'work_hours')::double precision, 0) from issue_facts where project_key = $1`, fixture.Project)
@@ -546,9 +545,12 @@ func TestTwoLegionBoardReadsThirtySecondsApartGrowEachOpenIssueByTheClock(t *tes
 	countBefore, newestBefore := written()
 
 	first := legionBoardOf(t, handler, fixture.Project)
-	time.Sleep(30 * time.Second)
+	serverClock.Advance(30 * time.Second)
 	second := legionBoardOf(t, handler, fixture.Project)
 	apart := second.ComputedAt.Sub(first.ComputedAt)
+	if apart < 30*time.Second {
+		t.Fatalf("the two reads are %s apart, less than the 30 s the test moved the server's clock: the read took its moment from another clock", apart)
+	}
 
 	open, closed, wrong := 0, 0, 0
 	for _, key := range slices.Sorted(maps.Keys(first.Issues)) {
@@ -592,9 +594,7 @@ func TestTwoLegionBoardReadsThirtySecondsApartGrowEachOpenIssueByTheClock(t *tes
 // pool of its own and every cache of its own empty.
 func TestAFreshProcessFirstBoardReadIsAsFastAsAWarmOne(t *testing.T) {
 	// Not parallel: it holds a fresh process's first read to under ten times a warm read's
-	// wall-clock time, and boardAtInfraSize waits for the facts consumer under
-	// runLegionFactsConsumer's one-minute bound; the load of the parallel tests could make either
-	// miss.
+	// wall-clock time, which the load of the parallel tests could make it miss.
 	handler, database, fixture := boardAtInfraSize(t, testServerOptions{})
 	target := "/api/v1/projects/" + fixture.Project + "/legion/board"
 	read := func(served http.Handler) time.Duration {
