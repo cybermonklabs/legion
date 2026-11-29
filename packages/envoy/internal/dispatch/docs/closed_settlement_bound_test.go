@@ -32,15 +32,16 @@ import (
 // rows. The other documents must settle within the passes their count needs: their count over the
 // bound, rounded up, plus one. The failing counts are chosen for that bound: with N others, more
 // than 50 + (50 × ⌈N/50⌉ − N) failing documents would take enough of the passes that the others
-// miss it on a correct build. The tests run each pass at age 0 and wait until every settlement it
-// armed has ended before the next, so each pass meets every row free.
+// miss it on a correct build. The tests run each pass at age 0, and run every settlement it armed
+// and wait until each has ended before the next, so each pass meets every row free.
 //
 // Each document is on an issue of its own (seedOwedDocuments). A settlement holds its issue's
 // owner lock from its read to its commit (lockArtifactOwner), so the documents of one issue
 // settle one after another; on issues of their own a pass's settlements, and each failing one's
 // retries, run beside each other. Which documents a pass arms reads only the pending-settlement
-// rows, not their issues. And a pass's settlements, and their retries, are armed with no settle
-// delay (settleAtOnce), so they start as they are armed and the tests wait out no timer.
+// rows, not their issues. And the services' settle delay is an hour, so no settlement runs on its
+// timer: the test runs each settlement a pass armed, and each retry of a failed one, itself
+// (settleThePassNow), so they start as the test runs them and the tests wait out no timer.
 
 const (
 	// owedBeforeThePass is the paragraph each seeded document's live text holds, which its store
@@ -49,12 +50,6 @@ const (
 	// versionedBeforeThePass is each seeded document's version 1. It is not the live text, so each
 	// settlement writes a version, and the one the test fails fails at that write.
 	versionedBeforeThePass = "Versioned before the document was edited.\n"
-	// settleAtOnce is the settle delay a test gives a service once its passes may run: none, so
-	// each settlement a pass arms, and each retry of a failed one (retrySettleLocked), starts as
-	// it is armed, as SettleNow's does, and no test waits out a timer. It is set on the service
-	// (Service.settle), since New reads a Deps.Settle of zero as DefaultSettle. Until then the
-	// services' delay is an hour, so no settlement the seed armed runs.
-	settleAtOnce time.Duration = 0
 )
 
 // errEverySettlementFails is what afterSettleVersionWrite answers for a document whose every
@@ -100,7 +95,6 @@ func TestTheResumptionArmsNoMoreThanItsBoundInOnePass(t *testing.T) {
 		"on a closed issue": closed, "on an open issue": open,
 	})
 	service.afterSettleVersionWrite = failOnTheHook(hooked)
-	service.settle = settleAtOnce
 
 	for i, want := range [][]string{
 		failing[:50],
@@ -114,7 +108,7 @@ func TestTheResumptionArmsNoMoreThanItsBoundInOnePass(t *testing.T) {
 			t.Fatalf("%s armed %d documents (%s), above the bound of %d", pass, len(armed), describeDocuments(armed, kinds), settlementResumeBatch)
 		}
 		requireArmed(t, pass, armed, want, kinds)
-		waitForSettlementsToEnd(t, service, armed)
+		settleThePassNow(t, service, armed)
 	}
 	if left := unsettledDocuments(t, database, others); len(left) > 0 {
 		t.Fatalf("%d of the 120 other documents (%s) have not settled after 4 passes, the most their count allows", len(left), describeDocuments(left, kinds))
@@ -155,11 +149,10 @@ func TestFailingSettlementsWaitBehindOnWhicheverServiceRunsThePass(t *testing.T)
 	})
 	fail := failOnTheHook(hooked)
 	a.afterSettleVersionWrite, b.afterSettleVersionWrite = fail, fail
-	a.settle, b.settle = settleAtOnce, settleAtOnce
 
 	first := resumptionPass(t, a, order)
 	requireArmed(t, "pass 1, on task A", first, failing[:50], kinds)
-	waitForSettlementsToEnd(t, a, first)
+	settleThePassNow(t, a, first)
 	closeIdleConnections(pair.database)
 
 	armedOnA := resumptionCounts(t, a, order)
@@ -170,7 +163,7 @@ func TestFailingSettlementsWaitBehindOnWhicheverServiceRunsThePass(t *testing.T)
 	if after := resumptionCounts(t, a, order); !maps.Equal(after, armedOnA) {
 		t.Fatal("task A's record of its passes moved while pass 2 ran on task B: the pass did not run on task B alone")
 	}
-	waitForSettlementsToEnd(t, b, second)
+	settleThePassNow(t, b, second)
 	if left := unsettledDocuments(t, pair.database, others); len(left) > 0 {
 		t.Fatalf("%d of the 40 other documents have not settled after 2 passes, the most their count allows: pass 2 on task B armed %d documents (%s)",
 			len(left), len(second), describeDocuments(second, kinds))
@@ -383,21 +376,77 @@ func resumptionCounts(t *testing.T, service *Service, ids []string) map[string]i
 	return counts
 }
 
-// waitForSettlementsToEnd waits until no settlement of rooms is armed or running on service and
-// no room of them is failed and not yet evicted: each settlement a pass armed has ended, its
-// retries and its room's failure with it (retrySettleLocked, failRoomLocked), so the next pass
-// meets no row a settlement holds. Its failure prints how many were still underway.
-func waitForSettlementsToEnd(t *testing.T, service *Service, rooms []string) {
+// settleThePassNow runs the settlement the pass armed for each of rooms now (SettleNow), where its
+// timer would run it only once the services' hour of settle delay had passed, and runs each retry
+// of a failed one (retrySettleLocked), which the service arms that hour out, now too: it waits
+// until each settlement it ran has ended or has failed and armed its retry, runs those retries,
+// and returns once no settlement of rooms is armed or running on service and no room of them is
+// failed and not yet evicted (settlementUnderway). So each settlement a pass armed has ended, its
+// retries and its room's failure with it (failRoomLocked), and the next pass meets no row a
+// settlement holds. A retry is told from the settlement the test ran by the failure
+// retrySettleLocked counts as it arms it (settleFailures). Its failure prints how many were still
+// underway and the retries armed.
+func settleThePassNow(t *testing.T, service *Service, rooms []string) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("the %d settlements the pass armed to end (the count still underway)", len(rooms)), func() (int, bool) {
-		underway := 0
-		for _, room := range rooms {
-			if settlementUnderway(service, room) {
-				underway++
+	// failed is the count of failures each room's state holds once the settlement the test ran
+	// last has failed and armed its retry.
+	failed := make(map[string]int, len(rooms))
+	for _, room := range rooms {
+		failed[room] = settleFailuresOf(service, room) + 1
+		service.SettleNow(room)
+	}
+	for {
+		reading := testwait.Until(t, fmt.Sprintf("the %d settlements the pass armed to end or to arm a retry (the count still underway, and the retries armed)", len(rooms)), func() (passSettlements, bool) {
+			var now passSettlements
+			for _, room := range rooms {
+				switch {
+				case retryArmed(service, room, failed[room]):
+					now.Retries = append(now.Retries, room)
+				case settlementUnderway(service, room):
+					now.Underway++
+				}
 			}
+			return now, len(now.Retries) > 0 || now.Underway == 0
+		})
+		if len(reading.Retries) == 0 {
+			return
 		}
-		return underway, underway == 0
-	})
+		for _, room := range reading.Retries {
+			failed[room]++
+			service.SettleNow(room)
+		}
+	}
+}
+
+// passSettlements is what settleThePassNow reads of a pass's settlements: how many are underway,
+// and the rooms whose settlement failed and armed its retry.
+type passSettlements struct {
+	Underway int
+	Retries  []string
+}
+
+// settleFailuresOf is the count of room's settlement failures its state on service holds, none
+// where the service holds no state for room.
+func settleFailuresOf(service *Service, room string) int {
+	state := service.lockExistingState(room)
+	if state == nil {
+		return 0
+	}
+	defer service.unlockState(room, state)
+	return state.settleFailures
+}
+
+// retryArmed is whether room's state on service holds failed settlement failures, none of its
+// settlements running and its retry armed, with its room not failed: the retry retrySettleLocked
+// armed once the settlement the test ran last had failed.
+func retryArmed(service *Service, room string, failed int) bool {
+	state := service.lockExistingState(room)
+	if state == nil {
+		return false
+	}
+	defer service.unlockState(room, state)
+	return state.failed == nil && state.settling == 0 && state.settleFailures == failed &&
+		service.isSettleTimerArmed(state.settle)
 }
 
 // settlementUnderway is whether a settlement of room is armed or running on service, or its room

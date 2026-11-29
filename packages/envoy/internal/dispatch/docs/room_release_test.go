@@ -38,10 +38,13 @@ import (
 // open at once. The service's cap is releaseRoomCap, and every count is the cap's: a tenth of it
 // written and a tenth read through the API, the cap's worth opened in the editor in two batches of
 // half of it, and one document untouched. The written rooms and one batch, the most live at one
-// time, stay below the cap, so only a service that counts every document it touched fills it.
+// time, stay below the cap, so only a service that counts every document it touched fills it. The
+// service's settle delay is an hour, so the settlement each write owes runs when the test runs it,
+// once the write is in (SettleNow), and not on its timer.
 func TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched(t *testing.T) {
 	t.Parallel()
 	service, database := newRoomReleaseServiceWith(t, releaseRoomCap, time.Second)
+	service.settle = time.Hour
 	const written, read, opened, perBatch = releaseRoomCap / 10, releaseRoomCap / 10, releaseRoomCap, releaseRoomCap / 2
 	ids := createDocuments(t, database, written+read+opened+1)
 	writtenIDs, readIDs, openedIDs := ids[:written], ids[written:written+read], ids[written+read:len(ids)-1]
@@ -51,6 +54,7 @@ func TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched(t *testing.T) {
 
 	for _, id := range writtenIDs {
 		appendThroughAPI(t, service, id)
+		service.SettleNow(id)
 	}
 	for _, id := range readIDs {
 		if _, err := service.Text(context.Background(), id); err != nil {
@@ -73,10 +77,13 @@ func TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched(t *testing.T) {
 // Rooms the API opens - an agent's write, a read that warms the room - with no peer ever joining
 // are evicted on the idle schedule too, so touching more documents than the cap through the API
 // alone leaves a new document openable and the service's per-document maps empty once they idle.
-// The service's cap is releaseRoomCap; the API touches fifty documents more than it.
+// The service's cap is releaseRoomCap; the API touches fifty documents more than it. Its settle
+// delay is an hour, so the settlement each write owes runs when the test runs it, once the write is
+// in (SettleNow), and not on its timer.
 func TestRoomsTheAPIOpenedReleaseTheCapOnceIdle(t *testing.T) {
 	t.Parallel()
 	service, database := newRoomReleaseServiceWith(t, releaseRoomCap, time.Second)
+	service.settle = time.Hour
 	ids := createDocuments(t, database, releaseRoomCap+51)
 	touched, untouched := ids[:len(ids)-1], ids[len(ids)-1]
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -85,6 +92,7 @@ func TestRoomsTheAPIOpenedReleaseTheCapOnceIdle(t *testing.T) {
 	for index, id := range touched {
 		if index%2 == 0 {
 			appendThroughAPI(t, service, id)
+			service.SettleNow(id)
 			continue
 		}
 		if _, err := service.docTree(context.Background(), id); err != nil {

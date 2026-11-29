@@ -311,7 +311,7 @@ func coldFoldService(database *store.Store) *Service {
 		Store:   database,
 		Events:  events.NewBroker(),
 		Origins: testOrigins,
-		Settle:  20 * time.Millisecond,
+		Settle:  time.Hour,
 		Clock:   clocktest.Held(),
 	})
 }
