@@ -1,8 +1,8 @@
 // packages/envoy/cmd/cipher/secret_create_test.go
 //
 // The deadline on each store call `secret create` makes from CreateSecret until the value is stored
-// or the discard is done (secretstore.CallDeadline), on both stores: a call the store never answers ends
-// at the deadline, and the create then fails as it fails on any store error, never waiting on it.
+// or the discard is done (secretstore.WriterOptions.CallDeadline), on every store: a call the store
+// never answers ends at the deadline, and the create then fails as it fails on any store error, never waiting on it.
 package main
 
 import (
@@ -35,14 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// useStoreCallDeadline makes d the deadline on each store call of a create, for the rest of t.
-func useStoreCallDeadline(t *testing.T, d time.Duration) {
-	t.Helper()
-	restore := secretstore.CallDeadline
-	secretstore.CallDeadline = d
-	t.Cleanup(func() { secretstore.CallDeadline = restore })
-}
-
 // hungCreate is a Secrets Manager whose CreateSecret answers nothing until release is closed, and
 // then creates as local does, or until its context ends, when it answers the context's error, as
 // the AWS SDK does for a request whose context ended.
@@ -74,7 +66,6 @@ func TestSecretCreateEndsAStoreCallThatNeverAnswersAtItsDeadline(t *testing.T) {
 	for _, b := range backends.All() {
 		store := b.ID()
 		t.Run(store, func(t *testing.T) {
-			useStoreCallDeadline(t, 300*time.Millisecond)
 			release := make(chan struct{})
 			releaseOnce := sync.OnceFunc(func() { close(release) })
 			t.Cleanup(releaseOnce)
@@ -115,6 +106,7 @@ func TestSecretCreateEndsAStoreCallThatNeverAnswersAtItsDeadline(t *testing.T) {
 			default:
 				t.Fatalf("the registry holds the store %s, which this test has no hung call for", store)
 			}
+			stores.callDeadline = secretstore.CallDeadline(300 * time.Millisecond)
 			useStdin(t, "shh")
 
 			type result struct {

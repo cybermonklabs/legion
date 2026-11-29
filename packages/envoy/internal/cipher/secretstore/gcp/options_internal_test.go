@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 
 	secretmanager "cloud.google.com/go/secretmanager/apiv1"
 	"golang.org/x/oauth2/google"
@@ -13,7 +14,8 @@ import (
 // TestTheZeroOptionsReachGoogle: main passes no options, and its writer must reach Google through
 // Google's own collaborators: the credentials file loader, the metadata server, the userinfo
 // endpoint, the Secret Manager dial and the gcloud on PATH. So each of the zero Options' defaults
-// is that function itself. Control: options a test arms keep what it set, field by field.
+// is that function itself, and its gcloud settings read is bounded by
+// DefaultGcloudSettingsDeadline. Control: options a test arms keep what it set, field by field.
 func TestTheZeroOptionsReachGoogle(t *testing.T) {
 	t.Parallel()
 	zero := Options{}.WithDefaults()
@@ -32,6 +34,9 @@ func TestTheZeroOptionsReachGoogle(t *testing.T) {
 			t.Errorf("the zero Options' %s is not Google's own", c.name)
 		}
 	}
+	if zero.GcloudSettingsDeadline != DefaultGcloudSettingsDeadline {
+		t.Errorf("the zero Options' GcloudSettingsDeadline is %s, want %s", zero.GcloudSettingsDeadline, DefaultGcloudSettingsDeadline)
+	}
 	armed := Options{
 		CredentialsFile:   armedCredentialsFile,
 		MetadataToken:     armedMetadataToken,
@@ -39,6 +44,8 @@ func TestTheZeroOptionsReachGoogle(t *testing.T) {
 		Userinfo:          armedUserinfo,
 		ClientDial:        armedClientDial,
 		FindGcloud:        armedFindGcloud,
+		// GcloudSettingsDeadline stands for a test's own bound.
+		GcloudSettingsDeadline: time.Hour,
 	}.WithDefaults()
 	for _, c := range []struct {
 		name      string
@@ -54,6 +61,9 @@ func TestTheZeroOptionsReachGoogle(t *testing.T) {
 		if reflect.ValueOf(c.got).Pointer() != reflect.ValueOf(c.want).Pointer() {
 			t.Errorf("control: WithDefaults replaced the %s a test armed", c.name)
 		}
+	}
+	if armed.GcloudSettingsDeadline != time.Hour {
+		t.Errorf("control: WithDefaults replaced the GcloudSettingsDeadline a test set with %s", armed.GcloudSettingsDeadline)
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,7 +30,7 @@ import (
 const gcloudSignalAt = "AGENT_SECRETS_GCLOUD_SIGNAL_AT"
 
 // gcloudSignInDeadline is the variable that sets TestGcloudSignInSignalHelper's deadline on each
-// store call (secretstore.CallDeadline), 60s where it is unset.
+// store call (testStores.callDeadline), 60s where it is unset.
 const gcloudSignInDeadline = "AGENT_SECRETS_GCLOUD_DEADLINE"
 
 // gcloudExecs is the variable that makes TestGcloudSignInSignalHelper's stub gcloud, once it has
@@ -59,15 +60,15 @@ func TestGcloudSignInSignalHelper(t *testing.T) {
 	if pidFile == "" {
 		t.Skip("subprocess helper")
 	}
+	fake := gcptest.NewFakeSecretManager()
+	stores := newTestStores(t)
 	if d := os.Getenv(gcloudSignInDeadline); d != "" {
 		deadline, err := time.ParseDuration(d)
 		if err != nil {
 			t.Fatal(err)
 		}
-		useStoreCallDeadline(t, deadline)
+		stores.callDeadline = secretstore.CallDeadline(deadline)
 	}
-	fake := gcptest.NewFakeSecretManager()
-	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
 	gcptest.UseNoADC(t, &stores.gcp)
 	at := os.Getenv(gcloudSignalAt)

@@ -94,7 +94,7 @@ func (Backend) OpenWriter(ctx context.Context, s secretstore.Settings, opts secr
 	if err != nil {
 		return nil, err
 	}
-	return newWriter(settings, sm, st, sources), nil
+	return newWriter(settings, sm, st, sources, opts.CallDeadline), nil
 }
 
 // HelpRows are the AWS variables of the CLI's environment table.

@@ -87,7 +87,7 @@ func (Backend) OpenWriter(ctx context.Context, s secretstore.Settings, opts secr
 	if err := checkSettingsKMSKeyName(settings); err != nil {
 		return nil, err
 	}
-	w, err := newWriter(ctx, settings, opts.Run, own.WithDefaults())
+	w, err := newWriter(ctx, settings, opts.Run, opts.CallDeadline, own.WithDefaults())
 	if err != nil {
 		return nil, err
 	}

@@ -19,13 +19,14 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/shellword"
 )
 
-// gcloudHeldDeadline is what these tests make the deadline on each store call
-// (secretstore.CallDeadline) and gcp.GcloudSettingsDeadline: longer than any run, so no timer ends
+// gcloudHeldDeadline is what these tests make the deadline on each store call and on the gcloud
+// settings read (gcp.Options.GcloudSettingsDeadline): longer than any run, so no timer ends
 // a call. The test ends each call itself, once it has seen the stub gcloud's child running
 // (gcptest.GcloudChild.CallEnds), by firing the call's context as a deadline (firedDeadline), the
 // way a timer's expiry ends it. So the child is always seen before the kill, whatever the machine's
@@ -73,17 +74,16 @@ func (d *firedDeadline) Err() error {
 
 // TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild: a refresh of an expired gcloud token
 // (gcloudToken.Token, `gcloud auth print-access-token`) that gcloud never answers ends at the
-// deadline on each store call (secretstore.CallDeadline), naming the account and the deadline, and
+// deadline on each store call, naming the account and the deadline, and
 // the child that held gcloud's output is gone with it, not left running. The test fires the
 // deadline once it has seen the child running (CallEnds); the timer's own expiry and its error
 // alone, on every platform, are TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline's.
 func TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.GcloudStubIn's t.Setenv); it sets a package variable the package's other tests read (secretstore.CallDeadline, through useCallDeadline); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (gcptest.GcloudChild.CallEnds).
-	useCallDeadline(t, gcloudHeldDeadline)
+	// Not parallel: it sets environment variables of the whole process (gcptest.GcloudStubIn's t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (gcptest.GcloudChild.CallEnds).
 	gcloud, child := gcptest.UseGcloudWhoseChildHoldsItsOutput(t)
 	deadline := newFiredDeadline(t)
 	expired := &oauth2.Token{AccessToken: "old", TokenType: "Bearer", Expiry: time.Now().Add(-time.Minute)}
-	source := oauth2.ReuseTokenSource(expired, gcp.GcloudTokenForTest(deadline, gcloud, gcptest.Run, "ada@example.com"))
+	source := oauth2.ReuseTokenSource(expired, gcp.GcloudTokenForTest(deadline, gcloud, gcptest.Run, secretstore.CallDeadline(gcloudHeldDeadline), "ada@example.com"))
 	err := child.CallEnds(t, "the refresh of an expired token", 0, deadline.fire, func() error {
 		_, err := source.Token()
 		return err
@@ -95,16 +95,15 @@ func TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild(t *testing.T) {
 }
 
 // TestGcloudLoginListAtItsDeadlineKillsGcloudsChild: `gcloud auth list` (gcloudLogins) runs under
-// secretstore.CallDeadline as the token's refresh does, so a gcloud that never answers ends at that
+// the writer's call deadline as the token's refresh does, so a gcloud that never answers ends at that
 // deadline, naming it, and the child that held gcloud's output is gone with it, not left running.
 // The test fires the deadline once it has seen the child running (CallEnds).
 func TestGcloudLoginListAtItsDeadlineKillsGcloudsChild(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.GcloudStubIn's t.Setenv); it sets a package variable the package's other tests read (secretstore.CallDeadline, through useCallDeadline); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (gcptest.GcloudChild.CallEnds).
-	useCallDeadline(t, gcloudHeldDeadline)
+	// Not parallel: it sets environment variables of the whole process (gcptest.GcloudStubIn's t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (gcptest.GcloudChild.CallEnds).
 	gcloud, child := gcptest.UseGcloudWhoseChildHoldsItsOutput(t)
 	deadline := newFiredDeadline(t)
 	err := child.CallEnds(t, "`gcloud auth list`", 0, deadline.fire, func() error {
-		return gcp.GcloudLoginsForTest(deadline, gcloud, gcptest.Run)
+		return gcp.GcloudLoginsForTest(deadline, gcloud, gcptest.Run, secretstore.CallDeadline(gcloudHeldDeadline))
 	})
 	if err == nil || !strings.Contains(err.Error(), "`gcloud auth list` did not answer within 3600s") {
 		t.Fatalf("gcloudLogins() = %v; want a failure naming the deadline", err)
@@ -137,19 +136,16 @@ func TestGcloudThatExitsLeavingAChildTakesTheChildWithIt(t *testing.T) {
 }
 
 // TestGcloudSettingsReadAtItsDeadlineKillsGcloudsChild: `gcloud config list`
-// (readGcloudSettings) runs under gcp.GcloudSettingsDeadline, so a gcloud that never answers ends
+// (readGcloudSettings) runs under its own deadline (gcp.Options.GcloudSettingsDeadline), so a gcloud that never answers ends
 // at that deadline as a failed read, and the child that held gcloud's output is gone with it, not
 // left running. The test fires the deadline once it has seen the child running (CallEnds); the
 // timer's own expiry is the CLI's TestGCPSecretGcloudSettingsReadIsBestEffort's.
 func TestGcloudSettingsReadAtItsDeadlineKillsGcloudsChild(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.GcloudStubIn's t.Setenv); it sets a package variable the package's other tests read (gcp.GcloudSettingsDeadline); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (gcptest.GcloudChild.CallEnds).
-	restore := gcp.GcloudSettingsDeadline
-	gcp.GcloudSettingsDeadline = gcloudHeldDeadline
-	t.Cleanup(func() { gcp.GcloudSettingsDeadline = restore })
+	// Not parallel: it sets environment variables of the whole process (gcptest.GcloudStubIn's t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (gcptest.GcloudChild.CallEnds).
 	gcloud, child := gcptest.UseGcloudWhoseChildHoldsItsOutput(t)
 	deadline := newFiredDeadline(t)
 	err := child.CallEnds(t, "`gcloud config list`", 0, deadline.fire, func() error {
-		return gcp.GcloudSettingsForTest(deadline, gcloud, gcptest.Run)
+		return gcp.GcloudSettingsForTest(deadline, gcloud, gcptest.Run, gcloudHeldDeadline)
 	})
 	if err == nil || !strings.Contains(err.Error(), "`gcloud config list` failed") {
 		t.Fatalf("readGcloudSettings() = %v; want the read failed", err)

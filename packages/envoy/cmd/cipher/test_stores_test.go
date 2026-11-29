@@ -21,6 +21,9 @@ type testStores struct {
 	// memory is what the memory store's writers show a test; it reaches no network, so its zero
 	// value, none, is its default.
 	memory memory.Options
+	// callDeadline bounds each store call of a form run with these options; unset, the default
+	// (secretstore.DefaultCallDeadline).
+	callDeadline secretstore.CallDeadline
 }
 
 // newTestStores are testStores whose every collaborator fails t until the test arms it.
@@ -36,5 +39,5 @@ func unarmedStores() *testStores {
 
 // env is the secretEnv a form opens its store with: every store's options.
 func (s *testStores) env() secretEnv {
-	return secretEnv{writers: secretstore.WriterOptions{Stores: []secretstore.StoreOptions{s.aws, s.gcp, s.memory}}}
+	return secretEnv{writers: secretstore.WriterOptions{CallDeadline: s.callDeadline, Stores: []secretstore.StoreOptions{s.aws, s.gcp, s.memory}}}
 }

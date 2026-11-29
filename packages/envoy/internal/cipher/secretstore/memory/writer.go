@@ -49,6 +49,8 @@ type Writer struct {
 	hang map[string]bool
 	// applied is Options.Applied as the writer was opened with it.
 	applied func(call string)
+	// deadline bounds each store call it makes (secretstore.WriterOptions.CallDeadline).
+	deadline secretstore.CallDeadline
 }
 
 // Kind is the memory store as a line names its kind: its name, "memory", as the CLI's lines
@@ -95,7 +97,7 @@ func (Backend) OpenWriter(_ context.Context, s secretstore.Settings, opts secret
 	if err != nil {
 		return nil, err
 	}
-	w := &Writer{Store: store, prefix: s.Prefix, lose: map[string]*atomic.Bool{}, hang: map[string]bool{}, applied: own.Applied}
+	w := &Writer{Store: store, prefix: s.Prefix, lose: map[string]*atomic.Bool{}, hang: map[string]bool{}, applied: own.Applied, deadline: opts.CallDeadline}
 	if own.Opened != nil {
 		own.Opened(w)
 	}
@@ -377,19 +379,19 @@ func (c *create) Begin(context.Context) (secretstore.DiscardOutcome, error) {
 }
 
 // Store makes the secret with value, unless another writer made one of its name meanwhile, under
-// secretstore.CallDeadline as every store's create call is. A call that ran out of time while
+// the writer's call deadline as every store's create call is. A call that ran out of time while
 // another writer held the file's lock wrote nothing and says so; one whose answer is lost may or
 // may not have made the secret, which the error and Unsettled say, naming the command that tells
 // which.
 func (c *create) Store(ctx context.Context, value string) error {
 	c.state.Store(createOpen)
-	ctx, cancel := secretstore.WithCallDeadline(ctx)
+	ctx, cancel := c.w.deadline.Bound(ctx)
 	defer cancel()
 	lost, err := c.w.start(ctx, "create")
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return fmt.Errorf("%w; the memory store did not answer within %s, so the store may hold %s, made with its value, or no %s at all; %s says which",
-				err, secretstore.CallDeadlineText(), c.name(), c.name(), c.show())
+				err, c.w.deadline, c.name(), c.name(), c.show())
 		}
 		c.state.Store(createSettled)
 		return err
@@ -442,13 +444,13 @@ func (c *create) Unsettled() string {
 // MadeBeforeValue is false: the memory store makes a secret with its value.
 func (c *create) MadeBeforeValue() bool { return false }
 
-// write runs one write of kind call under secretstore.CallDeadline, as every store's write call
+// write runs one write of kind call under the writer's call deadline, as every store's write call
 // is: it counts the call and answers what a test set for it (start), changes the file under its
 // lock (edit), whose wait for another writer's lock ends with the deadline having written
 // nothing, runs Options.Applied once the file changed, and answers lostAnswer where a test lost
 // its answer.
 func (w *Writer) write(ctx context.Context, call string, change func(secrets []Secret) ([]Secret, error)) error {
-	ctx, cancel := secretstore.WithCallDeadline(ctx)
+	ctx, cancel := w.deadline.Bound(ctx)
 	defer cancel()
 	lost, err := w.start(ctx, call)
 	if err != nil {

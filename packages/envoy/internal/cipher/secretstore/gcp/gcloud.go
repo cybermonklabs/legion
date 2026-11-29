@@ -38,16 +38,21 @@ const gcloudTokenLife = 5 * time.Minute
 type gcloudCommand struct {
 	path string
 	run  secretstore.RunChild
+	// deadline bounds each gcloud call that decides the sign-in, and the token's refresh: the
+	// writer's call deadline (secretstore.WriterOptions.CallDeadline).
+	deadline secretstore.CallDeadline
+	// settingsDeadline bounds readGcloudSettings (Options.GcloudSettingsDeadline).
+	settingsDeadline time.Duration
 }
 
-// findGcloud is the gcloud find answers (Options.FindGcloud, the first on PATH by default), run
-// through run.
-func findGcloud(find func() (string, error), run secretstore.RunChild) (gcloudCommand, error) {
-	path, err := find()
+// findGcloud is the gcloud o finds (Options.FindGcloud, the first on PATH by default), run through
+// run, its calls bounded by deadline and o's GcloudSettingsDeadline.
+func findGcloud(o Options, run secretstore.RunChild, deadline secretstore.CallDeadline) (gcloudCommand, error) {
+	path, err := o.FindGcloud()
 	if err != nil {
 		return gcloudCommand{}, err
 	}
-	return gcloudCommand{path: path, run: run}, nil
+	return gcloudCommand{path: path, run: run, deadline: deadline, settingsDeadline: o.GcloudSettingsDeadline}, nil
 }
 
 // lookPathGcloud is the path of the first gcloud on PATH. It is Options.FindGcloud's production
@@ -62,15 +67,15 @@ func lookPathGcloud() (string, error) {
 
 // gcloudLogins is every login `gcloud auth list` names, and the one it marks active (its
 // core/account property, under gcloud's configuration): the first of a gcloud source's three
-// calls, which decides whether the source is present. It runs under secretstore.CallDeadline, as the
-// token's refresh does (gcloudToken.Token), so a gcloud that never answers stops the command at
+// calls, which decides whether the source is present. It runs under the writer's call deadline, as
+// the token's refresh does (gcloudToken.Token), so a gcloud that never answers stops the command at
 // that deadline rather than holding it. A list gcloud cannot make is an error.
 func gcloudLogins(ctx context.Context, gcloud gcloudCommand) (accounts []string, active string, err error) {
-	ctx, cancel := secretstore.WithCallDeadline(ctx)
+	ctx, cancel := gcloud.deadline.Bound(ctx)
 	defer cancel()
 	out, err := runGcloud(ctx, gcloud, "auth", "list", "--format=json")
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return nil, "", fmt.Errorf("`gcloud auth list` did not answer within %s", secretstore.CallDeadlineText())
+		return nil, "", fmt.Errorf("`gcloud auth list` did not answer within %s", gcloud.deadline)
 	}
 	if err != nil {
 		return nil, "", fmt.Errorf("`gcloud auth list` failed: %w", err)
@@ -106,18 +111,19 @@ type gcloudSettings struct {
 	} `json:"auth"`
 }
 
-// GcloudSettingsDeadline bounds readGcloudSettings. The read only names whom a login's token acts
-// as, which R2 makes best effort, so a gcloud that has not answered by then leaves the principal
+// DefaultGcloudSettingsDeadline bounds readGcloudSettings where the options set no
+// GcloudSettingsDeadline, as main's do not. The read only names whom a login's token acts as,
+// which R2 makes best effort, so a gcloud that has not answered by then leaves the principal
 // unknown (unreadPrincipal) and the command goes on; each gcloud run starts a Python interpreter,
-// which on a loaded machine takes seconds, so the bound leaves room for that. Tests lengthen it,
-// as they shorten secretstore.CallDeadline, and the CLI's own tests time against it.
-var GcloudSettingsDeadline = 5 * time.Second
+// which on a loaded machine takes seconds, so the bound leaves room for that. The CLI's own tests
+// time against it.
+const DefaultGcloudSettingsDeadline = 5 * time.Second
 
-// readGcloudSettings runs `gcloud config list` under GcloudSettingsDeadline. Its error is never
+// readGcloudSettings runs `gcloud config list` under gcloud's settingsDeadline. Its error is never
 // the command's (signInWithGcloud).
 func readGcloudSettings(ctx context.Context, gcloud gcloudCommand) (gcloudSettings, error) {
 	var settings gcloudSettings
-	ctx, cancel := context.WithTimeout(ctx, GcloudSettingsDeadline)
+	ctx, cancel := context.WithTimeout(ctx, gcloud.settingsDeadline)
 	defer cancel()
 	out, err := runGcloud(ctx, gcloud, "config", "list", "--format=json")
 	if err != nil {
@@ -207,17 +213,17 @@ func gcloudTokenArgs(account string) []string {
 	return []string{"auth", "print-access-token", "--format=value[private](token)", account}
 }
 
-// Token runs `gcloud auth print-access-token` for the account under a deadline of its own,
-// secretstore.CallDeadline: a refresh runs inside a store call, under that call's context only where
+// Token runs `gcloud auth print-access-token` for the account under a deadline of its own, the
+// writer's call deadline: a refresh runs inside a store call, under that call's context only where
 // oauth2 passes one, which it does not, so without its own bound a gcloud that never answered would
 // hold the call past its deadline.
 func (s gcloudToken) Token() (*oauth2.Token, error) {
 	started := time.Now()
-	ctx, cancel := secretstore.WithCallDeadline(s.ctx)
+	ctx, cancel := s.gcloud.deadline.Bound(s.ctx)
 	defer cancel()
 	out, err := runGcloud(ctx, s.gcloud, gcloudTokenArgs(s.account)...)
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return nil, fmt.Errorf("`gcloud auth print-access-token` did not answer within %s for %s", secretstore.CallDeadlineText(), s.account)
+		return nil, fmt.Errorf("`gcloud auth print-access-token` did not answer within %s for %s", s.gcloud.deadline, s.account)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("`gcloud auth print-access-token` failed for %s: %w", s.account, err)

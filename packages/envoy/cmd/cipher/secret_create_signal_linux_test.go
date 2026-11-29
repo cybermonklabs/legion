@@ -45,7 +45,7 @@ import (
 // (self-INT, self-HUP) sends this process that signal as the call begins and holds the call until
 // the signal is received and from then on, never answering it, so the call ends only at its own
 // deadline, which the signal is sure to come before. AGENT_SECRETS_CREATE_DEADLINE
-// is the deadline on each store call (secretstore.CallDeadline). It prints READING at its first read of
+// is the deadline on each store call (testStores.callDeadline). It prints READING at its first read of
 // the value, CALL <method> at each store call (on AWS, CreateSecret alone), CREATED once a held GCP
 // CreateSecret has made the secret, SIGNALLED <signal> each time it receives a signal it does not
 // ignore, REREAD <name> at each broker reread, and RETURNED <exit code> when the create returns.
@@ -54,15 +54,15 @@ func TestCreateSignalHelper(t *testing.T) {
 	if os.Getenv("AGENT_SECRETS_CREATE_HELPER") == "" {
 		t.Skip("subprocess helper")
 	}
+	stores := newTestStores(t)
 	if d := os.Getenv("AGENT_SECRETS_CREATE_DEADLINE"); d != "" {
 		deadline, err := time.ParseDuration(d)
 		if err != nil {
 			t.Fatal(err)
 		}
-		secretstore.CallDeadline = deadline
+		stores.callDeadline = secretstore.CallDeadline(deadline)
 	}
 	signalled := acknowledgeSignals()
-	stores := newTestStores(t)
 	held, holdFor, _ := strings.Cut(os.Getenv("AGENT_SECRETS_CREATE_HOLD"), ":")
 	var hold func()
 	switch name, self := strings.CutPrefix(holdFor, "self-"); {
@@ -487,7 +487,7 @@ func TestCreateFirstSignalDuringAnAWSCreateSaysWhatTheStoreMayHold(t *testing.T)
 
 // TestCreateSignalWaitsOnAnAddTheStoreNeverAnswersNoLongerThanItsDeadline: a signal that comes
 // while the store holds the add of the value without answering waits for that add no longer than
-// the deadline on each store call (secretstore.CallDeadline, here five seconds): the add then ends as one
+// the deadline on each store call (AGENT_SECRETS_CREATE_DEADLINE, here five seconds): the add then ends as one
 // that ran out of time, which may have stored the value or may still, so the create lists the
 // secret's versions, finds none, keeps the secret, says a late add may still land, asks the broker
 // to reread the name, and ends by the signal, though the store never answers the add. The helper

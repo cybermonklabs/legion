@@ -698,9 +698,9 @@ func useGcloudThatAnswers(t *testing.T, o *gcp.Options, account, authList, confi
 
 // TestGCPSecretGcloudSettingsReadIsBestEffort: the gcloud source reads gcloud's auth settings only
 // to name whom its token acts as (R2), so a `gcloud config list` that fails, or that does not
-// answer within gcp.GcloudSettingsDeadline, never stops the command: the form runs under the
+// answer within gcp.DefaultGcloudSettingsDeadline, never stops the command: the form runs under the
 // login's token, and the using line names the login with the principal unknown. The form is timed
-// against gcp.GcloudSettingsDeadline where the read hangs, and against no deadline where it fails,
+// against gcp.DefaultGcloudSettingsDeadline where the read hangs, and against no deadline where it fails,
 // less the time this process was held up (requireOnTime).
 func TestGCPSecretGcloudSettingsReadIsBestEffort(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.startSecretBrokerWith, t.Setenv at secret_test.go:311); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:64).
@@ -713,7 +713,7 @@ func TestGCPSecretGcloudSettingsReadIsBestEffort(t *testing.T) {
 			startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 			waits := time.Duration(0)
 			if mode == "hang" {
-				waits = gcp.GcloudSettingsDeadline
+				waits = gcp.DefaultGcloudSettingsDeadline
 			}
 			meter := testwait.StartStallMeter(t)
 			started := time.Now()
@@ -733,14 +733,14 @@ func TestGCPSecretGcloudSettingsReadIsBestEffort(t *testing.T) {
 }
 
 // TestGCPSecretGcloudLoginListThatNeverAnswersEndsAtTheStoreDeadline: `gcloud auth list`, which
-// decides whether the gcloud source is present, runs under secretstore.CallDeadline as the token's
+// decides whether the gcloud source is present, runs under the writer's call deadline as the token's
 // refresh does, so a gcloud that never answers stops the command at the deadline, naming it,
 // before any Secret Manager call, timed against that deadline (requireOnTime).
 func TestGCPSecretGcloudLoginListThatNeverAnswersEndsAtTheStoreDeadline(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.startSecretBrokerWith, t.Setenv at secret_test.go:311); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:64).
-	useStoreCallDeadline(t, 300*time.Millisecond)
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
+	stores.callDeadline = secretstore.CallDeadline(300 * time.Millisecond)
 	gcptest.UseFake(t, &stores.gcp, fake)
 	useGcloudThatAnswers(t, &stores.gcp, "ada@example.com", "hang", "")
 	startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))

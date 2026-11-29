@@ -52,7 +52,7 @@ func (b *writer) PrepareCreate(id string, tags map[string]string) secretstore.Cr
 // addPermission is the permission Store needs on the secret Begin makes.
 const addPermission = "secretmanager.versions.add"
 
-// Begin makes the secret, empty and labelled with this create's token, under secretstore.CallDeadline,
+// Begin makes the secret, empty and labelled with this create's token, under the writer's call deadline,
 // then asks IAM whether this sign-in may add its value (addPermission), so a sign-in that may
 // create but not add is told before it is asked for the value: Begin then discards the empty
 // secret through Discard and answers that refusal. Where IAM cannot be asked, Begin goes on, and
@@ -60,7 +60,7 @@ const addPermission = "secretmanager.versions.add"
 // secret is settled by settleLostCreate.
 func (n *newSecret) Begin(ctx context.Context) (secretstore.DiscardOutcome, error) {
 	b := n.b
-	callCtx, cancel := secretstore.WithCallDeadline(ctx)
+	callCtx, cancel := n.b.deadline.Bound(ctx)
 	_, err := b.client.CreateSecret(callCtx, &secretmanagerpb.CreateSecretRequest{
 		Parent:   b.parent(),
 		SecretId: n.secretID,
@@ -97,10 +97,10 @@ func (n *newSecret) Begin(ctx context.Context) (secretstore.DiscardOutcome, erro
 	return secretstore.MadeNothing, nil
 }
 
-// mayNotAdd reports whether IAM answers, under secretstore.CallDeadline, that this sign-in does not hold
+// mayNotAdd reports whether IAM answers, under the writer's call deadline, that this sign-in does not hold
 // addPermission on the secret named id. A failed ask answers false: the add is then the check.
 func (b *writer) mayNotAdd(ctx context.Context, id string) bool {
-	ctx, cancel := secretstore.WithCallDeadline(ctx)
+	ctx, cancel := b.deadline.Bound(ctx)
 	defer cancel()
 	held, err := b.client.TestIamPermissions(ctx, &iampb.TestIamPermissionsRequest{Resource: id, Permissions: []string{addPermission}})
 	return err == nil && !slices.Contains(held.GetPermissions(), addPermission)
@@ -112,10 +112,10 @@ func (b *writer) mayNotAdd(ctx context.Context, id string) bool {
 // this create's token is another write's - one that held the name before, or another create's -
 // and is left as it is; one carrying the token goes through discard, which deletes it only where it
 // holds no version. A read that fails names the token and the gcloud commands that show a secret's
-// labels and clear it. Each call runs under secretstore.CallDeadline.
+// labels and clear it. Each call runs under the writer's call deadline.
 func (n *newSecret) settleLostCreate(ctx context.Context) (secretstore.DiscardOutcome, string) {
 	lost := "the store's answer leaves open whether it made " + n.name
-	getCtx, cancel := secretstore.WithCallDeadline(ctx)
+	getCtx, cancel := n.b.deadline.Bound(ctx)
 	secret, err := n.b.client.GetSecret(getCtx, &secretmanagerpb.GetSecretRequest{Name: n.name})
 	cancel()
 	switch {
@@ -135,18 +135,18 @@ func (n *newSecret) settleLostCreate(ctx context.Context) (secretstore.DiscardOu
 	return outcome, lost + "; reading it back finds it, made by this create and empty, so it is deleted again and nothing stays"
 }
 
-// countVersions is how many versions the secret named id holds, listed under secretstore.CallDeadline.
+// countVersions is how many versions the secret named id holds, listed under the writer's call deadline.
 func (b *writer) countVersions(ctx context.Context, id string) (int, error) {
-	ctx, cancel := secretstore.WithCallDeadline(ctx)
+	ctx, cancel := b.deadline.Bound(ctx)
 	defer cancel()
 	versions, err := b.versionStates(ctx, id)
 	return len(versions), err
 }
 
-// deleteOutright deletes the observed secret outright, under secretstore.CallDeadline, conditional on
+// deleteOutright deletes the observed secret outright, under the writer's call deadline, conditional on
 // the etag read before listing its versions, so a replacement cannot be deleted by name alone.
 func (b *writer) deleteOutright(ctx context.Context, id, etag string) error {
-	ctx, cancel := secretstore.WithCallDeadline(ctx)
+	ctx, cancel := b.deadline.Bound(ctx)
 	defer cancel()
 	return b.client.DeleteSecret(ctx, &secretmanagerpb.DeleteSecretRequest{Name: id, Etag: etag})
 }
@@ -204,10 +204,10 @@ type newSecret struct {
 	mayHoldValue, deleted   atomic.Bool
 }
 
-// Store adds value as the secret's first version, under secretstore.CallDeadline.
+// Store adds value as the secret's first version, under the writer's call deadline.
 func (n *newSecret) Store(ctx context.Context, value string) error {
 	n.mayHoldValue.Store(true)
-	ctx, cancel := secretstore.WithCallDeadline(ctx)
+	ctx, cancel := n.b.deadline.Bound(ctx)
 	defer cancel()
 	err := n.b.addVersion(ctx, n.name, value)
 	if err != nil && gcpDefiniteRefusal(err) {
@@ -220,7 +220,7 @@ func (n *newSecret) Store(ctx context.Context, value string) error {
 // this create's, empty, unchanged, and no add of this create's may still land. A secret already gone
 // is deleted, for this create.
 func (n *newSecret) Discard(ctx context.Context) (secretstore.DiscardOutcome, error) {
-	getCtx, cancel := secretstore.WithCallDeadline(ctx)
+	getCtx, cancel := n.b.deadline.Bound(ctx)
 	secret, err := n.b.client.GetSecret(getCtx, &secretmanagerpb.GetSecretRequest{Name: n.name})
 	cancel()
 	switch {
@@ -237,7 +237,7 @@ func (n *newSecret) Discard(ctx context.Context) (secretstore.DiscardOutcome, er
 // no version, no add of this create's may still land (mayHoldValue), and its etag is unchanged at
 // the delete; otherwise it leaves it, saying why. Even when this form never added a value, another
 // writer may have filled or replaced the secret while its prompt was open. why, when set, opens
-// each refusal. Each call runs under secretstore.CallDeadline. The one case it cannot see: a version
+// each refusal. Each call runs under the writer's call deadline. The one case it cannot see: a version
 // another writer adds between the list and the delete, which the delete then takes with the secret.
 func (n *newSecret) discardRead(ctx context.Context, secret *secretmanagerpb.Secret, why string) (secretstore.DiscardOutcome, error) {
 	if why != "" {
@@ -275,7 +275,7 @@ func (n *newSecret) discardRead(ctx context.Context, secret *secretmanagerpb.Sec
 
 // settleLostDelete answers what a DeleteSecret whose answer, deleteErr, leaves open whether the
 // store acted (no gcpDefiniteRefusal: a lost answer, a deadline, an outage) left, by reading the
-// secret back under secretstore.CallDeadline: none found is the delete done; another writer's is left as
+// secret back under the writer's call deadline: none found is the delete done; another writer's is left as
 // it is; and a read that fails leaves it unknown, so the store may still hold it. This create's
 // secret still there has its versions listed again, since another writer may have added one
 // between the cleanup's list and the delete: with none it stays, empty, though a delete the store
@@ -284,7 +284,7 @@ func (n *newSecret) discardRead(ctx context.Context, secret *secretmanagerpb.Sec
 // only for a secret shown with no version. It says the secret stays only where the store showed it.
 func (n *newSecret) settleLostDelete(ctx context.Context, why string, deleteErr error) (secretstore.DiscardOutcome, error) {
 	lost := why + "the store's answer to the delete leaves open whether it deleted " + n.name
-	getCtx, cancel := secretstore.WithCallDeadline(ctx)
+	getCtx, cancel := n.b.deadline.Bound(ctx)
 	secret, err := n.b.client.GetSecret(getCtx, &secretmanagerpb.GetSecretRequest{Name: n.name})
 	cancel()
 	switch {

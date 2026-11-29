@@ -36,15 +36,15 @@ func CheckSettingsForTest(s secretstore.Settings) error {
 }
 
 // GcloudLoginsForTest is gcloudLogins (`gcloud auth list`) of the gcloud at path, run through run.
-func GcloudLoginsForTest(ctx context.Context, path string, run secretstore.RunChild) error {
-	_, _, err := gcloudLogins(ctx, gcloudCommand{path: path, run: run})
+func GcloudLoginsForTest(ctx context.Context, path string, run secretstore.RunChild, deadline secretstore.CallDeadline) error {
+	_, _, err := gcloudLogins(ctx, gcloudCommand{path: path, run: run, deadline: deadline})
 	return err
 }
 
 // GcloudSettingsForTest is readGcloudSettings (`gcloud config list`) of the gcloud at path, run
 // through run.
-func GcloudSettingsForTest(ctx context.Context, path string, run secretstore.RunChild) error {
-	_, err := readGcloudSettings(ctx, gcloudCommand{path: path, run: run})
+func GcloudSettingsForTest(ctx context.Context, path string, run secretstore.RunChild, deadline time.Duration) error {
+	_, err := readGcloudSettings(ctx, gcloudCommand{path: path, run: run, settingsDeadline: deadline})
 	return err
 }
 
@@ -56,8 +56,8 @@ func RunGcloudForTest(ctx context.Context, path string, run secretstore.RunChild
 
 // GcloudTokenForTest is the token source a gcloud source signs account in with (gcloudToken),
 // the gcloud at path run through run.
-func GcloudTokenForTest(ctx context.Context, path string, run secretstore.RunChild, account string) oauth2.TokenSource {
-	return gcloudToken{ctx: ctx, gcloud: gcloudCommand{path: path, run: run}, account: account}
+func GcloudTokenForTest(ctx context.Context, path string, run secretstore.RunChild, deadline secretstore.CallDeadline, account string) oauth2.TokenSource {
+	return gcloudToken{ctx: ctx, gcloud: gcloudCommand{path: path, run: run, deadline: deadline}, account: account}
 }
 
 // InterceptForTest is the interceptor a writer's Secret Manager client calls through

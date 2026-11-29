@@ -17,16 +17,11 @@ import (
 )
 
 // TestEveryMemoryWriteWaitingOnTheLockEndsWithTheCallDeadline: set, retag, delete and restore
-// each run under secretstore.CallDeadline although the CLI hands them a context with no deadline,
+// each run under the writer's call deadline although the CLI hands them a context with no deadline,
 // so while another process holds the memory file's lock each stops waiting when the deadline
 // passes, answers before the lock is released that nothing was written, and the file is the same
 // after the release. Control: with the lock free, each write changes the file.
-//
-// Not parallel: it shortens secretstore.CallDeadline, a package variable every write reads.
 func TestEveryMemoryWriteWaitingOnTheLockEndsWithTheCallDeadline(t *testing.T) {
-	saved := secretstore.CallDeadline
-	secretstore.CallDeadline = 50 * time.Millisecond
-	t.Cleanup(func() { secretstore.CallDeadline = saved })
 	const id = "test/held"
 	rows := []struct {
 		name    string
@@ -59,7 +54,7 @@ func TestEveryMemoryWriteWaitingOnTheLockEndsWithTheCallDeadline(t *testing.T) {
 		}
 		w, err := memory.Backend{}.OpenWriter(context.Background(), secretstore.Settings{
 			Store: memory.Name, Prefix: "test/", Fields: map[string]string{"memory_secrets_file": path},
-		}, secretstore.WriterOptions{})
+		}, secretstore.WriterOptions{CallDeadline: secretstore.CallDeadline(50 * time.Millisecond)})
 		if err != nil {
 			t.Fatal(err)
 		}

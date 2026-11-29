@@ -296,8 +296,8 @@ func personAccount(email string) bool {
 // of gcloud's auth settings that fails or is slow names the principal less exactly and never
 // stops the command. Its list, describe and value reads are the broker's own Store's over the same
 // client, whose failures storeInterceptor words (secretstore.ClientWords).
-func newWriter(ctx context.Context, settings writerSettings, run secretstore.RunChild, opts Options) (*writer, error) {
-	b := &writer{settings: settings, run: run, opts: opts}
+func newWriter(ctx context.Context, settings writerSettings, run secretstore.RunChild, deadline secretstore.CallDeadline, opts Options) (*writer, error) {
+	b := &writer{settings: settings, run: run, deadline: deadline, opts: opts}
 	if err := b.signIn(ctx); err != nil {
 		return nil, err
 	}
@@ -388,7 +388,7 @@ func (b *writer) signIn(ctx context.Context) error {
 		if account != "" {
 			phrase = "the gcloud account (CLOUDSDK_CORE_ACCOUNT)"
 		}
-		gcloud, err := findGcloud(b.opts.FindGcloud, b.run)
+		gcloud, err := findGcloud(b.opts, b.run, b.deadline)
 		if err != nil {
 			return fmt.Errorf("%s: %w", phrase, err)
 		}
@@ -409,7 +409,7 @@ func (b *writer) signIn(ctx context.Context) error {
 		return nil
 	}
 
-	if gcloud, err := findGcloud(b.opts.FindGcloud, b.run); err != nil {
+	if gcloud, err := findGcloud(b.opts, b.run, b.deadline); err != nil {
 		skip(sourceActiveGcloud, "no gcloud on PATH")
 	} else {
 		accounts, active, err := gcloudLogins(ctx, gcloud)
@@ -532,6 +532,9 @@ type writer struct {
 	settings writerSettings
 	// run is the CLI's tracker of the children its forms start, which runs every gcloud.
 	run secretstore.RunChild
+	// deadline bounds each store call it makes, and each gcloud call that decides its sign-in
+	// (secretstore.WriterOptions.CallDeadline).
+	deadline secretstore.CallDeadline
 	// opts are the collaborators it reaches Google through, each set (Options.WithDefaults).
 	opts   Options
 	client *secretmanager.Client

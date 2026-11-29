@@ -111,16 +111,18 @@ type writer struct {
 	source awsSource
 	// arn is the sign-in RequireAccount read, which every form reads first.
 	arn string
+	// deadline bounds each store call it makes (secretstore.WriterOptions.CallDeadline).
+	deadline secretstore.CallDeadline
 }
 
 // newWriter is the writer over sm and st, which Options.Clients loaded from sources, its reads the
 // broker's own Store's over the same Secrets Manager client wrapped so its failures read as the
 // CLI words them (awsStore). It reads no KMS alias: the forms never ask a listing's OnKey.
-func newWriter(settings writerSettings, sm WriterAPI, st STSAPI, sources []aws.CredentialSource) *writer {
+func newWriter(settings writerSettings, sm WriterAPI, st STSAPI, sources []aws.CredentialSource, deadline secretstore.CallDeadline) *writer {
 	worded := awsStore{sm}
 	return &writer{
 		Store:    Store{Client: worded, KeyARN: settings.KMSKeyARN, Words: secretstore.ClientWords{}},
-		settings: settings, sm: worded, st: st, source: awsSourceOf(sources),
+		settings: settings, sm: worded, st: st, source: awsSourceOf(sources), deadline: deadline,
 	}
 }
 
@@ -154,14 +156,14 @@ func (*newSecret) Begin(context.Context) (secretstore.DiscardOutcome, error) {
 	return secretstore.MadeNothing, nil
 }
 
-// Store makes the secret with its tags and value, under secretstore.CallDeadline. Its error says whether
+// Store makes the secret with its tags and value, under the writer's call deadline. Its error says whether
 // the store may hold the secret: a create whose every attempt the SDK made ended in an answer
 // Secrets Manager gives before it acts (attempts.definiteRefusal) says nothing was stored; any
 // other, a deadline among them, says the store may hold the secret with its value, or nothing,
 // naming the command that tells which.
 func (n *newSecret) Store(ctx context.Context, value string) error {
 	n.begun.Store(true)
-	ctx, cancel := secretstore.WithCallDeadline(ctx)
+	ctx, cancel := n.b.deadline.Bound(ctx)
 	defer cancel()
 	var attempts awsAttempts
 	_, err := n.b.sm.CreateSecret(ctx, &secretsmanager.CreateSecretInput{
@@ -174,7 +176,7 @@ func (n *newSecret) Store(ctx context.Context, value string) error {
 	case err == nil:
 		return nil
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return fmt.Errorf("%w; Secrets Manager did not answer within %s, so %s", err, secretstore.CallDeadlineText(), n.Unsettled())
+		return fmt.Errorf("%w; Secrets Manager did not answer within %s, so %s", err, n.b.deadline, n.Unsettled())
 	case attempts.definiteRefusal(err):
 		return fmt.Errorf("%w; Secrets Manager refused the create before acting on it, so nothing was stored", err)
 	}

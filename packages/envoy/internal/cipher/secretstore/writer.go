@@ -191,11 +191,14 @@ func (s Settings) Print(text string) string {
 }
 
 // WriterOptions are what the CLI hands every writer it opens: how a writer runs a child process,
-// and each store's own collaborators (StoreOptions, by the store's ID), whose zero values are that
-// store's production defaults. The CLI's main passes none; a test passes the fakes it arms.
+// the bound on each store call it makes, and each store's own collaborators (StoreOptions, by the
+// store's ID), whose zero values are that store's production defaults. The CLI's main passes none;
+// a test passes the fakes it arms, and a shorter deadline where it times a call that never answers.
 type WriterOptions struct {
-	Run    RunChild
-	Stores []StoreOptions
+	Run RunChild
+	// CallDeadline bounds each store call the writer makes; unset, DefaultCallDeadline.
+	CallDeadline CallDeadline
+	Stores       []StoreOptions
 }
 
 // ProfileHint is a store's clause of the --profile refusal.

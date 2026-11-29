@@ -2,6 +2,7 @@ package gcp
 
 import (
 	"context"
+	"time"
 
 	secretmanager "cloud.google.com/go/secretmanager/apiv1"
 	"golang.org/x/oauth2/google"
@@ -24,6 +25,9 @@ type Options struct {
 	ClientDial func(ctx context.Context, creds *google.Credentials, interceptor grpc.UnaryClientInterceptor) (*secretmanager.Client, error)
 	// FindGcloud is the path of the gcloud a gcloud source runs; unset, lookPathGcloud.
 	FindGcloud func() (string, error)
+	// GcloudSettingsDeadline bounds the read of gcloud's auth settings (readGcloudSettings); unset,
+	// DefaultGcloudSettingsDeadline.
+	GcloudSettingsDeadline time.Duration
 }
 
 // StoreID is the GCP store's ID, Backend.ID.
@@ -49,6 +53,9 @@ func (o Options) WithDefaults() Options {
 	}
 	if o.FindGcloud == nil {
 		o.FindGcloud = lookPathGcloud
+	}
+	if o.GcloudSettingsDeadline <= 0 {
+		o.GcloudSettingsDeadline = DefaultGcloudSettingsDeadline
 	}
 	return o
 }
