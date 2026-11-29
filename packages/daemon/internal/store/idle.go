@@ -830,8 +830,9 @@ func deleteIssueRelease(ctx context.Context, tx pgx.Tx, project, issue string) e
 // issueStepRoleColumn is the role of the step the task of issue i's generation stands at, "" where
 // its plan rows hold none or the task stands at no step: the subquery record.issueColumns ends
 // with, written here a second time over the alias i, since store and record import neither each
-// other. The idle view and an update round's keep (PodKeepOf) read it, so each names the worker of
-// a step's open phase as the issue's own record does (record.Issue.StepRole).
+// other. The idle view, a release's cancel (readIssueStanding) and an update round's keep
+// (PodKeepOf) read it, so each names the worker of a step's open phase as the issue's own record
+// does (record.Issue.StepRole).
 // No statement here judges a queued start by it: whether a start is the work of the step the task
 // stands at is record.Issue.HoldsQueued's one statement to say, which the workflow asks of the
 // starts PodRecords.SlotWaitingStarts reads.

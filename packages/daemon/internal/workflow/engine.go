@@ -2051,9 +2051,10 @@ func missingList(list []record.VolumeMissing) string {
 // The sentence of a keyed agent's claim, on any step of that agent, the first among them included,
 // whose role its name is, names the agent and the step's role, and says that each later step of
 // that agent runs in the fresh session, which is the key's (dispatch://INFRA-4112 R4). Whether the
-// agent is keyed is read off the plan the issue runs (Walk.keyedAgent), not off the agent's name.
-// A claim of no key keeps the sentence it always had: the agent of one step with no key, and the
-// claim of every step of an issue with no plan rows, which its role names.
+// agent is keyed is read off the plan the issue runs alone (Walk.keyedAgent), never off the agent's
+// name. A claim of no key keeps the sentence it always had: the agent of one step with no key, and
+// the claim of every step of an issue with no plan rows, which its role names, since the only key
+// of today's steps is the owner's.
 func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.SessionLost) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -2069,7 +2070,7 @@ func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.Session
 	// for a keyed agent's claim, that agent on its step, whose later steps run in the fresh session
 	// too (later).
 	subject, runner, later := fmt.Sprintf("The %s of %s", fact.Role, issue.Key), "The "+string(fact.Role), ""
-	if _, agent, ok := fact.Claim.Cut(); ok && w.keyedAgent(agent, fact.Role) {
+	if _, agent, ok := fact.Claim.Cut(); ok && w.keyedAgent(agent) {
 		subject = fmt.Sprintf("The agent %s of %s, on its %s step,", agent, issue.Key, fact.Role)
 		runner, later = "The agent "+string(agent), " Each later step of that agent runs in the fresh session."
 	}
