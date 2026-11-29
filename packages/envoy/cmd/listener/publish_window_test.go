@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -370,8 +371,9 @@ func TestALateForwardPastTheSendsWindowOnTheListenersClockIsStillWithdrawn(t *te
 		t.Fatalf("the held publish answered %d %s, want the 504 delivery_failed naming %s and %q", first.Code, first.Body.String(), a, roles.ErrForwardStoredTooLate)
 	}
 	marks := 0
+	readCtx := testnats.Context(t)
 	for next := uint64(1); ; {
-		stored, err := rig.harness.client.NextStoredMessage(t.Context(), bus.KeptRoleSubject(role), next)
+		stored, err := rig.harness.client.NextStoredMessage(readCtx, bus.KeptRoleSubject(role), next)
 		if err != nil {
 			break
 		}
