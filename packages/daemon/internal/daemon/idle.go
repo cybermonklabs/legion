@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -29,8 +28,8 @@ import (
 const idleTickInterval = time.Minute
 
 // issuePods is what the daemon asks a runtime that runs a pod per issue about an issue's pod,
-// which is everything about it the daemon's own Postgres does not hold: whether the pod runs the
-// image the configuration names (sandbox.Runtime.IssuePodRunsConfiguredImage), whether the runtime
+// which is everything about it the daemon's own Postgres does not hold: which image the pod runs,
+// or that the runtime could not read it (sandbox.Runtime.IssuePodImage), whether the runtime
 // still holds the issue's Sandbox and under what name (sandbox.Runtime.IssueSandbox), which pod
 // that Sandbox holds, or that the runtime cannot say (runtime.IssuePodReader), and whether the
 // runtime keeps the issue's volume for its next pod (runtime.IssueVolumeReader). It is the one
@@ -40,7 +39,7 @@ const idleTickInterval = time.Minute
 // The Kubernetes runtime implements it; a runtime that runs no pods implements none of it, and the
 // daemon then releases nothing, which is also what `runtime: tmux` wants.
 type issuePods interface {
-	IssuePodRunsConfiguredImage(issue string) bool
+	IssuePodImage(issue string) runtime.PodImage
 	IssueSandbox(issue string) (name string, present bool)
 	runtime.IssuePodReader
 	runtime.IssueVolumeReader
@@ -127,7 +126,7 @@ func (s *supervision) podRepositoryDrifted(ctx context.Context, issue string) bo
 		}
 		return false
 	}
-	_, reason := s.repositoryDrift(ctx, issue, pod)
+	_, reason, _ := s.repositoryDrift(ctx, issue, pod)
 	return reason != ""
 }
 
@@ -191,11 +190,12 @@ func (w *workflowRuntime) releaseIdlePods(ctx context.Context) {
 // rows and its mark in one transaction with the view they rest on (store.ReleaseIdleIssue). The
 // pod's image and the repository it was built from are read before that transaction, from the
 // runtime's own store of pods, because they are the inputs the daemon's Postgres does not hold.
-// The repository, and the record it is read against, are read only for a pod on the configured
-// image: the rule holds any other pod for its image, or for an earlier reason, before it reads
-// the repository (workflow.IdleRelease), so a read there would decide nothing. A deployment that
-// wired no repository reader — a test that builds the runtime by hand — reads no drift, as a pod
-// whose repository cannot be read does.
+// The repository, and the record it is read against, are read only for a pod whose image the
+// runtime read: the rule holds a pod whose image it could not read before it reads the repository
+// (workflow.IdleRelease), so a read there would decide nothing. A pod on another image is read
+// like a pod on the configured one, since its image holds nothing. A deployment that wired no
+// repository reader — a test that builds the runtime by hand — reads no drift, as a pod whose
+// repository cannot be read does.
 //
 // A pod the rule kept that was quiet for the whole idle period is recorded as a hold
 // (recordIdleHold): that is a pod release would have taken and something else stopped, which is
@@ -208,8 +208,8 @@ func (w *workflowRuntime) releaseIdlePods(ctx context.Context) {
 // closedLeftPod).
 func (w *workflowRuntime) releaseIdlePod(ctx context.Context, issue string) {
 	now := w.clockNow().UTC()
-	onConfiguredImage := w.idleRuntime.IssuePodRunsConfiguredImage(issue)
-	repositoryDrifted := onConfiguredImage && w.idleRepositoryDrifted != nil && w.idleRepositoryDrifted(ctx, issue)
+	image := w.idleRuntime.IssuePodImage(issue)
+	repositoryDrifted := image != runtime.PodImageUnread && w.idleRepositoryDrifted != nil && w.idleRepositoryDrifted(ctx, issue)
 	var decision workflow.IdleDecision
 	var quiet, holding bool
 	podUID := w.runningPod(issue)
@@ -222,7 +222,7 @@ func (w *workflowRuntime) releaseIdlePod(ctx context.Context, issue string) {
 		var err error
 		marked, err = w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
 			view.PodUID = podUID
-			decision = workflow.IdleRelease(view, now, w.idlePeriod, onConfiguredImage, repositoryDrifted, api.DaemonAPIVersion())
+			decision = workflow.IdleRelease(view, now, w.idlePeriod, image, repositoryDrifted)
 			since, found := view.QuietSince()
 			quiet = found && now.Sub(since) >= w.idlePeriod
 			holding = view.Holding
@@ -572,9 +572,9 @@ func (w *workflowRuntime) runningPod(issue string) string {
 // Every other value is a reason worth a row, the ones that are working as designed
 // (background_work, in_turn, delivery_waiting, reminder_due, awaiting_person, repository, which
 // is a pod the update round is about to replace) as much as the ones that are not (image,
-// plugin_contract, unreported, unpushed_work, workspace_unread, overtaken, unauthorized): a
-// deployment reads release's health from which of them it sees, so leaving the healthy ones out
-// would leave it unable to tell a pod kept for good reason from one never decided at all.
+// unreported, unpushed_work, workspace_unread, overtaken, unauthorized): a deployment reads
+// release's health from which of them it sees, so leaving the healthy ones out would leave it
+// unable to tell a pod kept for good reason from one never decided at all.
 // IdleHoldTreeNotLive is recorded too: it holds a pod of an issue the workflow has taken out only
 // while a close of that pod is still to come or still running (workflow.LeftPodClose) — a tree
 // that lingers, a root out of the workflow, an open look of the issue's production check, a role
