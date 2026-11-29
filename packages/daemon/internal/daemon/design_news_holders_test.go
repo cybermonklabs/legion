@@ -31,7 +31,9 @@ func (noPhaseRows) Phases(context.Context, pgx.Tx, string) ([]record.PhaseRow, e
 // member there has not started its work and its first phase's start carries its news; accepting,
 // which the owning architect holds, is named through newsClaims.holderOf and not here; a phase no
 // role works names none. A member in reviewing names its reviewer's claim, the worker of its role
-// where the issue's phases rows name no step's agent.
+// where the issue's phases rows name no step's agent. Each member is read as the store reads an
+// issue whose run has no plan rows, with the one running step of the task default at its phase
+// (record.RunningOf), which is how every member reaches phaseHolder (newsClaims.member).
 func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -44,7 +46,9 @@ func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 		{phase.Reviewing, claim.RoleReviewer},
 		{phase.Merging, claim.RoleMerger},
 	} {
-		holder, held, err := phaseHolder(context.Background(), nil, noPhaseRows{}, "legion", record.Issue{Key: "LEGION-801", Phase: tc.phase})
+		member := record.Issue{Key: "LEGION-801", Phase: tc.phase}
+		member.Running = record.RunningOf(member, false, nil)
+		holder, held, err := phaseHolder(context.Background(), nil, noPhaseRows{}, "legion", member)
 		if err != nil {
 			t.Fatalf("the holder of a member in %s: %v", tc.phase, err)
 		}

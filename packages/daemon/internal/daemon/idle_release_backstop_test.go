@@ -183,7 +183,12 @@ func TestIdleOfAClaimThatOwesNothingStillGetsABackstopOnItsReleaseForAnUndeliver
 
 			runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion", backstop: time.Hour,
 				now: time.Now, log: quietLogger()}
-			if err := runner.armBackstops(r.ctx, record.Issue{Key: pauseIssue, Tree: pauseIssue, Phase: c.at, Generation: 1}); err != nil {
+			// The issue as the release's teardown reads it, in c.at at run 1 with its running step.
+			issue, err := runner.issue(r.ctx, pauseIssue)
+			if err != nil {
+				t.Fatalf("read %s as the teardown does: %v", pauseIssue, err)
+			}
+			if err := runner.armBackstops(r.ctx, issue); err != nil {
 				t.Fatalf("arm the backstops of %s's release: %v", pauseIssue, err)
 			}
 

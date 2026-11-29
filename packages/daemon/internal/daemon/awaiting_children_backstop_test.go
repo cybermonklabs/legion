@@ -67,7 +67,13 @@ func TestTheReleaseOfAWaitingParentsPodArmsNoBackstop(t *testing.T) {
 			runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", trees: st,
 				log: quietLogger(), backstop: time.Hour, now: time.Now}
 
-			if err := runner.armBackstops(ctx, issue); err != nil {
+			// The issue as the release's teardown reads it, with its running steps: the
+			// implementer's in implementing, none in awaiting_children.
+			released, err := runner.issue(ctx, issue.Key)
+			if err != nil {
+				t.Fatalf("read %s as the teardown does: %v", issue.Key, err)
+			}
+			if err := runner.armBackstops(ctx, released); err != nil {
 				t.Fatalf("arm the release's backstops: %v", err)
 			}
 
