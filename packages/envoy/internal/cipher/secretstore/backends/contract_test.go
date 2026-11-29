@@ -164,5 +164,5 @@ func onePasswordRig(*testing.T) secretstoretest.StoreRig {
 	at := clocktest.New(time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC))
 	fake := &onepasswordtest.Fake{Now: at.Now}
 	return onepasswordtest.StoreRig(fake, onePasswordVault, "cipher-", at.Now,
-		func(_ *testing.T, d time.Duration) { at.Advance(d) }, func(string) {})
+		func(_ *testing.T, d time.Duration) { at.Advance(d) })
 }

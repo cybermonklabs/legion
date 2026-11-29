@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
 )
@@ -18,9 +19,20 @@ func TestALossReachesTheClientAndThrowsItsAnswerAway(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	faults := onepasswordtest.NewFaults(fake)
 
+	// A Put the vault fails: an item read, then removed before the write, so the call reaches the
+	// vault, which answers that it holds no such item.
+	gone := fake.Hold(onepassword.Item{Title: "cipher-gone", Credential: "v"})
+	read, err := faults.Get(ctx, gone.ID)
+	if err != nil || len(read) != 1 {
+		t.Fatalf("Get(%s) = %v, %v", gone.ID, read, err)
+	}
+	fake.Remove(gone.ID)
 	fired := faults.LoseNextAnswer(onepasswordtest.CallPut)
-	if _, err := faults.Put(ctx, onepassword.Item{ID: "no-such-item", Title: "cipher-missing"}); errors.Is(err, onepasswordtest.ErrAnswerLost) || err == nil {
-		t.Fatalf("a Put the vault fails = %v; want the vault's own error, not the lost answer", err)
+	if _, err := faults.Put(ctx, read[0]); !errors.Is(err, secretstore.ErrNotFound) {
+		t.Fatalf("a Put the vault fails = %v; want the vault's own not-found, not the lost answer", err)
+	}
+	if calls := fake.Calls()[onepasswordtest.CallPut]; calls != 1 {
+		t.Fatalf("the failed Put reached the vault %d times; want once, so the vault itself failed it", calls)
 	}
 	if fired() {
 		t.Fatal("the loss fired on a call the vault failed; it must wait for a call the vault carries out")
@@ -105,5 +117,36 @@ func TestTheWriterRigArmsTheCallEachContractCallMakes(t *testing.T) {
 	}
 	if restore() {
 		t.Error("restore's loss fired, but restore makes no call on 1Password")
+	}
+}
+
+// TestTheFakeRefusesAPutOfAnItemNoGetAnswered: the fake refuses, before the call, a Put of an item
+// no Get or Create answered, as both real clients do (onepassword.ErrUnreadPut), and counts no
+// Put. It is what keeps a rig that writes a fresh item over a held one from passing against the
+// fake and failing against a real vault; the item the vault holds is left as it was.
+func TestTheFakeRefusesAPutOfAnItemNoGetAnswered(t *testing.T) {
+	ctx := context.Background()
+	fake := &onepasswordtest.Fake{}
+	held := fake.Hold(onepassword.Item{Title: "cipher-held", Credential: "v"})
+
+	_, err := fake.Put(ctx, onepassword.Item{ID: held.ID, Title: "cipher-held", Credential: "w"})
+	if !errors.Is(err, onepassword.ErrUnreadPut) {
+		t.Fatalf("a Put of an item no Get answered = %v; want onepassword.ErrUnreadPut", err)
+	}
+	if calls := fake.Calls()[onepasswordtest.CallPut]; calls != 0 {
+		t.Errorf("the refused Put counted %d Puts; it is refused before the call", calls)
+	}
+	if got, _ := fake.Item(held.ID); got.Credential != "v" {
+		t.Errorf("the vault holds %q after a refused Put; want the value it held, v", got.Credential)
+	}
+
+	// The same write onto the item as Get answered it is carried out.
+	read, err := fake.Get(ctx, held.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read[0].Credential = "w"
+	if _, err := fake.Put(ctx, read[0]); err != nil {
+		t.Fatalf("a Put of the item Get answered = %v; want it carried out", err)
 	}
 }

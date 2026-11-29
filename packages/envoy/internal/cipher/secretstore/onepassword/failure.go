@@ -51,7 +51,7 @@ func failureWords(err error, deadline secretstore.CallDeadline) string {
 	case errors.Is(err, secretstore.ErrNotFound):
 		return "1Password holds no such item"
 	case errors.Is(err, ErrUnreadPut):
-		return "the write was refused before any call to 1Password: it writes onto an item as its client read it, and this one was not read"
+		return "the write was refused before any call: " + ErrUnreadPut.Error()
 	case errors.Is(err, context.DeadlineExceeded):
 		if deadline <= 0 {
 			return "1Password did not answer before the call's deadline"
@@ -76,7 +76,8 @@ func definiteRefusal(err error) bool {
 // AccessDenied reports whether err is 1Password refusing this sign-in the call.
 func (w *Writer) AccessDenied(err error) bool { return errors.Is(err, ErrDenied) }
 
-// DefiniteRefusal reports whether 1Password answered err before it acted (definiteRefusal).
+// DefiniteRefusal reports whether err is a refusal made before anything was written: 1Password's
+// denial or its request-limit refusal, or a Put a client refused before any call (definiteRefusal).
 func (w *Writer) DefiniteRefusal(err error) bool { return definiteRefusal(err) }
 
 // MissingPermission is none: 1Password's refusal names no permission this program could print.

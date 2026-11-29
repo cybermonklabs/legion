@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -90,24 +89,16 @@ func livePrefix(t *testing.T) string {
 	return "cipher-live-" + hex.EncodeToString(nonce[:]) + "-"
 }
 
-// liveClient is the SDK client signed in with the service account token, and the items it made,
-// which are archived when t ends.
-func liveClient(t *testing.T, vault string) (onepassword.Client, func(id string)) {
+// liveClient is the SDK client signed in with the service account token. When t ends it archives
+// every active item the run made, which are the items titled with prefix (archiveUnder).
+func liveClient(t *testing.T, vault, prefix string) onepassword.Client {
 	t.Helper()
-	ctx := testwait.Context(t)
-	client, err := onepassword.NewSDKClient(ctx, os.Getenv("OP_SERVICE_ACCOUNT_TOKEN"), vault)
+	client, err := onepassword.NewSDKClient(testwait.Context(t), os.Getenv("OP_SERVICE_ACCOUNT_TOKEN"), vault)
 	if err != nil {
 		t.Fatal(err)
 	}
-	made := map[string]bool{}
-	t.Cleanup(func() {
-		for id := range made {
-			if err := client.Archive(context.Background(), id); err != nil && !errors.Is(err, secretstore.ErrNotFound) {
-				t.Errorf("archive %s: %v (archive it by hand in the 1Password app)", id, err)
-			}
-		}
-	})
-	return client, func(id string) { made[id] = true }
+	t.Cleanup(func() { archiveUnder(t, client, prefix) })
+	return client
 }
 
 // TestOnePasswordLiveRunsTheStoreContract runs the store contract against the vault, on the rig
@@ -115,17 +106,15 @@ func liveClient(t *testing.T, vault string) (onepassword.Client, func(id string)
 // the read lag the store documents, which the fake's clock skips.
 func TestOnePasswordLiveRunsTheStoreContract(t *testing.T) {
 	secretstoretest.StoreContract(t, "onepassword", func(t *testing.T) secretstoretest.StoreRig {
-		vault := liveVault(t)
-		client, keep := liveClient(t, vault)
-		return onepasswordtest.StoreRig(client, vault, livePrefix(t), time.Now,
-			func(t *testing.T, d time.Duration) { t.Helper(); time.Sleep(d) }, keep)
+		vault, prefix := liveVault(t), livePrefix(t)
+		return onepasswordtest.StoreRig(liveClient(t, vault, prefix), vault, prefix, time.Now,
+			func(t *testing.T, d time.Duration) { t.Helper(); time.Sleep(d) })
 	})
 }
 
 // TestOnePasswordLiveRunsTheWriterContract runs the writer contract against the vault, the writer
 // signed in as the service account token says, as `agent-secrets secret` signs in there, on the
 // rig the registry runs over the fake (onepasswordtest.Faults), so every case runs and none skips.
-// Every item the run made under its prefix is archived when the test ends.
 func TestOnePasswordLiveRunsTheWriterContract(t *testing.T) {
 	secretstoretest.WriterContract(t, "onepassword", func(t *testing.T) secretstoretest.WriterRig {
 		vault := liveVault(t)
@@ -151,14 +140,13 @@ func TestOnePasswordLiveRunsTheWriterContract(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = w.Close() })
-		other, _ := liveClient(t, vault)
-		t.Cleanup(func() { archiveUnder(t, other, prefix) })
-		return faults.WriterRig(w, prefix, other)
+		return faults.WriterRig(w, prefix, liveClient(t, vault, prefix))
 	})
 }
 
-// archiveUnder archives every active item of the vault titled under prefix, as client lists them:
-// the writer contract makes its items itself, so the run's own sweep is what leaves none active.
+// archiveUnder archives every active item of the vault whose title holds prefix, a prefix of this
+// run's own (livePrefix): the store rig's fixtures, an outside one ("x" before the prefix) among
+// them, and every item the writer under test made, which the run cannot know by id.
 func archiveUnder(t *testing.T, client onepassword.Client, prefix string) {
 	t.Helper()
 	overviews, err := client.List(context.Background())
@@ -167,7 +155,7 @@ func archiveUnder(t *testing.T, client onepassword.Client, prefix string) {
 		return
 	}
 	for _, o := range overviews {
-		if o.State == onepassword.StateActive && strings.HasPrefix(o.Title, prefix) {
+		if o.State == onepassword.StateActive && strings.Contains(o.Title, prefix) {
 			if err := client.Archive(context.Background(), o.ID); err != nil {
 				t.Errorf("archive %s: %v (archive it by hand in the 1Password app)", o.Title, err)
 			}
