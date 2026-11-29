@@ -18,9 +18,9 @@ type projectAccessAnswerParams struct {
 	Person string `query:"person"`
 }
 
-// accessAnswerQuery admits only configured service accounts before reading the query or database.
+// accessAnswerQuery admits only configured service accounts before using the query or database.
 // A broker token can name a service but also proves a session. It is not a service-account token.
-func (s *server) accessAnswerQuery(w http.ResponseWriter, r *http.Request, personRequired bool) (*store.Pool, string, bool) {
+func (s *server) accessAnswerQuery(w http.ResponseWriter, r *http.Request, person string, personRequired bool) (*store.Pool, string, bool) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
@@ -33,7 +33,7 @@ func (s *server) accessAnswerQuery(w http.ResponseWriter, r *http.Request, perso
 			"this route requires a verified service account listed in DISPATCH_ACCESS_ACCOUNTS")
 		return nil, "", false
 	}
-	person := strings.TrimSpace(r.URL.Query().Get("person"))
+	person = strings.TrimSpace(person)
 	if personRequired && person == "" {
 		writeError(w, r, apicode.InvalidQuery, "person is required")
 		return nil, "", false
@@ -47,7 +47,15 @@ func (s *server) accessAnswerQuery(w http.ResponseWriter, r *http.Request, perso
 
 // getProjectAccessAnswer reads a project's visibility to the named person, or to no person.
 func (s *server) getProjectAccessAnswer(w http.ResponseWriter, r *http.Request) {
-	pool, person, ok := s.accessAnswerQuery(w, r, false)
+	s.getProjectAccessAnswerFrom(w, r, r.URL.Query().Get("person"))
+}
+
+func (s *server) getProjectAccessAnswerV2(w http.ResponseWriter, r *http.Request) {
+	s.getProjectAccessAnswerFrom(w, r, v2Query[projectAccessAnswerParams](r).Person)
+}
+
+func (s *server) getProjectAccessAnswerFrom(w http.ResponseWriter, r *http.Request, requested string) {
+	pool, person, ok := s.accessAnswerQuery(w, r, requested, false)
 	if !ok {
 		return
 	}
@@ -61,7 +69,7 @@ func (s *server) getProjectAccessAnswer(w http.ResponseWriter, r *http.Request) 
 
 // getPersonAccessAnswer reads the person's member kind and the database time of that read.
 func (s *server) getPersonAccessAnswer(w http.ResponseWriter, r *http.Request) {
-	pool, person, ok := s.accessAnswerQuery(w, r, true)
+	pool, person, ok := s.accessAnswerQuery(w, r, v2Query[personAccessAnswerParams](r).Person, true)
 	if !ok {
 		return
 	}

@@ -12,6 +12,7 @@ var _ = declareRoute(routeDecl{
 	Auth:        authBearer,
 	Description: "Read whether the person named by ?person= can see the project. With no person, visible is true only for a public project. Only a verified service account listed in DISPATCH_ACCESS_ACCOUNTS can read this answer. Other authenticated callers receive 403 ACCESS_ACCOUNT_REQUIRED. An unknown project is 404 PROJECT_NOT_FOUND.",
 	Handler:     (*server).getProjectAccessAnswer,
+	Successor:   successorIs(http.MethodGet, "/access-answers/{key}"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	Shape:       routeShape{Status: http.StatusOK, Response: model.AccessAnswer{}, Params: projectAccessAnswerParams{}},
 })

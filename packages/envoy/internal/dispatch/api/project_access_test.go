@@ -194,22 +194,27 @@ func TestProjectAccessOwnerAndGroups(t *testing.T) {
 			t.Fatalf("created group = %+v", got)
 		}
 		writeGroup(t, "beta", owner, []string{}, "")
-		first := decodeBody[model.AccessGroupPage](t, call(t, http.MethodGet, groups+"?limit=1", nil, owner, http.StatusOK, ""))
-		if len(first.Groups) != 1 || first.Groups[0].Name != "alpha" || first.Next != "alpha" {
+		first := decodeBody[page[model.AccessGroup]](t, call(t, http.MethodGet, groups+"?limit=1", nil, owner, http.StatusOK, ""))
+		if len(first.Items) != 1 || first.Items[0].Name != "alpha" || first.Total != 2 || first.Limit != 1 || first.Offset != 0 {
 			t.Fatalf("first group page = %+v", first)
 		}
-		second := decodeBody[model.AccessGroupPage](t, call(t, http.MethodGet, groups+"?limit=1&after="+first.Next, nil, owner, http.StatusOK, ""))
-		if len(second.Groups) != 1 || second.Groups[0].Name != "beta" || second.Next != "" {
+		second := decodeBody[page[model.AccessGroup]](t, call(t, http.MethodGet, groups+"?limit=1&offset=1", nil, owner, http.StatusOK, ""))
+		if len(second.Items) != 1 || second.Items[0].Name != "beta" || second.Total != 2 || second.Limit != 1 || second.Offset != 1 {
 			t.Fatalf("second group page = %+v", second)
 		}
-		for _, query := range []string{"?limit=0", "?limit=101", "?after=!"} {
-			call(t, http.MethodGet, groups+query, nil, owner, http.StatusBadRequest, "INVALID_QUERY")
+		for _, query := range []string{"?limit=0", "?limit=101"} {
+			call(t, http.MethodGet, groups+query, nil, owner, http.StatusBadRequest, "INVALID_LIMIT")
+		}
+		call(t, http.MethodGet, groups+"?after=!", nil, owner, http.StatusBadRequest, "QUERY_KEY_UNKNOWN")
+		empty := decodeBody[page[model.AccessGroup]](t, call(t, http.MethodGet, groups+"?limit=1&offset=2", nil, owner, http.StatusOK, ""))
+		if empty.Items == nil || len(empty.Items) != 0 || empty.Total != 2 || empty.Offset != 2 {
+			t.Fatalf("empty group page = %+v", empty)
 		}
 		call(t, http.MethodGet, groups, nil, limited, http.StatusForbidden, "FULL_MEMBER_REQUIRED")
 		alpha := groups + "/alpha"
 		call(t, http.MethodPut, alpha, map[string]any{"members": []string{other}}, other, http.StatusForbidden, "GROUP_OWNER_REQUIRED")
 		call(t, http.MethodDelete, alpha, nil, other, http.StatusForbidden, "GROUP_OWNER_REQUIRED")
-		unchanged := decodeBody[model.AccessGroupPage](t, call(t, http.MethodGet, groups+"?limit=1", nil, owner, http.StatusOK, ""))
+		unchanged := decodeBody[page[model.AccessGroup]](t, call(t, http.MethodGet, groups+"?limit=1", nil, owner, http.StatusOK, ""))
 		if !reflect.DeepEqual(unchanged, first) {
 			t.Fatalf("refused edits changed the first page from %+v to %+v", first, unchanged)
 		}
@@ -220,7 +225,7 @@ func TestProjectAccessOwnerAndGroups(t *testing.T) {
 		call(t, http.MethodDelete, alpha, nil, other, http.StatusNoContent, "")
 		call(t, http.MethodDelete, groups+"/beta", nil, owner, http.StatusNoContent, "")
 		call(t, http.MethodDelete, alpha, nil, other, http.StatusNotFound, "GROUP_NOT_FOUND")
-		if gone := decodeBody[model.AccessGroupPage](t, call(t, http.MethodGet, groups, nil, owner, http.StatusOK, "")); len(gone.Groups) != 0 {
+		if gone := decodeBody[page[model.AccessGroup]](t, call(t, http.MethodGet, groups, nil, owner, http.StatusOK, "")); len(gone.Items) != 0 || gone.Total != 0 {
 			t.Fatalf("group list after deletes = %+v", gone)
 		}
 	})

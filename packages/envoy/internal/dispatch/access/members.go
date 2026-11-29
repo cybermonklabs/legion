@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -34,29 +32,35 @@ func MemberKindLabel(kind model.MemberKind) string {
 	return "full"
 }
 
-// ListMembers reads one page by email, including people who have not signed in yet.
-func ListMembers(ctx context.Context, q Querier, after string, limit int) (model.MemberPage, error) {
+// ListMembers reads one page by email and counts all members in the same snapshot.
+func ListMembers(ctx context.Context, q Querier, limit, offset int) ([]model.Member, int, error) {
 	rows, err := q.Query(ctx, `
-		select email, member_kind, signed_in_at is not null from people
-		where email > $1 order by email limit $2
-	`, after, limit+1)
+		select listed.email, coalesce(listed.member_kind, ''), listed.signed_in_at is not null, tally.total
+		from (select count(*) as total from people) tally
+		left join (
+			select email, member_kind, signed_in_at from people order by email limit $1 offset $2
+		) listed on true
+		order by listed.email
+	`, limit, offset)
 	if err != nil {
-		return model.MemberPage{}, fmt.Errorf("list members: %w", err)
+		return nil, 0, fmt.Errorf("list members: %w", err)
 	}
-	members, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Member, error) {
-		var member model.Member
+	defer rows.Close()
+	var members []model.Member
+	var total int
+	for rows.Next() {
+		var email *string
 		var kind model.MemberKind
-		err := row.Scan(&member.Email, &kind, &member.SignedIn)
-		member.MemberKind = MemberKindLabel(kind)
-		return member, err
-	})
-	if err != nil {
-		return model.MemberPage{}, fmt.Errorf("list members: %w", err)
+		var signedIn bool
+		if err := rows.Scan(&email, &kind, &signedIn, &total); err != nil {
+			return nil, 0, fmt.Errorf("scan member page: %w", err)
+		}
+		if email != nil {
+			members = append(members, model.Member{Email: *email, MemberKind: MemberKindLabel(kind), SignedIn: signedIn})
+		}
 	}
-	page := model.MemberPage{Members: members}
-	if len(members) > limit {
-		page.Members = members[:limit]
-		page.Next = members[limit-1].Email
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("list members: %w", err)
 	}
-	return page, nil
+	return members, total, nil
 }

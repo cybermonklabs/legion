@@ -6075,17 +6075,20 @@ Each item below names a path with its method and identity, then its purpose.
   It also rejects a key that is not a project key, an empty name, a name holding a control character or a bidi embedding, override or isolate (U+202A-U+202E, U+2066-U+2069), and a name with no visible character (a letter, number, punctuation or symbol other than the blank fillers U+115F, U+1160, U+3164, U+FFA0 and U+2800, or a code point Go's Unicode tables leave unassigned, such as an emoji newer than them, other than a noncharacter (U+FDD0-U+FDEF and each code point ending in FFFE or FFFF) or a reserved default-ignorable (U+2065, U+FFF0-U+FFF8, U+E0000-U+E0FFF);
   combining marks, format characters, private-use characters and whitespace don't count) with `400 INVALID_PROJECT`, a name over 80 characters (`contracts.ProjectNameMax`, UTF-16 units after the trim) with `400 CAP_EXCEEDED`, and a duplicate key with `409 PROJECT_EXISTS`.
 
-- `/api/v1/projects/{key}/access` (GET, PATCH; cookie, trusted header, or bearer; GET needs `person`, PATCH `person` and `approve`)
+- `/api/v1/projects/{key}/access` (GET, PATCH) and `/api/v2/projects/{key}/access` (GET, PUT)
 
+  Both versions accept a cookie, trusted header or bearer.
+  GET needs `person`, and PATCH and PUT need `person` and `approve`.
   GET returns the owner, visibility, listed people and groups, the project's Slack channel list and its last change time, and which listed people have not signed in.
-  PATCH as the owner accepts `{owner?, visibility?}` and returns the updated access record.
+  PATCH in v1 and PUT in v2 accept `{owner?, visibility?}` from the owner and return the updated record.
   Both changes in one request commit together.
   The new owner must be a full member who has signed in (`400 OWNER_NOT_ALLOWED`).
   No change named or an invalid visibility is `400 PROJECT_ACCESS_INPUT`.
   `visibility: "private"` is `409 PRIVATE_PROJECTS_OFF` until the private-project switch ships.
-  A project the caller cannot see or that does not exist is `404 PROJECT_NOT_FOUND` in the handler, and a visible project the caller does not own is `403 PROJECT_OWNER_REQUIRED` on PATCH.
+  A hidden or missing project is `404 PROJECT_NOT_FOUND` in the handler.
+  A visible project the caller does not own is `403 PROJECT_OWNER_REQUIRED` on PATCH and PUT.
 
-- `/api/v1/projects/{key}/access/people/{email}` (PUT, DELETE; cookie, trusted header, or bearer; needs `person` and `approve`)
+- `/api/v1/projects/{key}/access/people/{email}` and `/api/v2/projects/{key}/access/persons/{email}` (PUT, DELETE; cookie, trusted header, or bearer; needs `person` and `approve`)
 
   As the project owner, add or remove an email and return the updated access record.
   The person need not have signed in before the owner adds them.
@@ -6093,35 +6096,38 @@ Each item below names a path with its method and identity, then its purpose.
   A direct removal that needs to record machine-login revocation can be refused with `409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT`.
   A hidden or missing project is `404 PROJECT_NOT_FOUND` in the handler, and a visible project the caller does not own is `403 PROJECT_OWNER_REQUIRED`.
 
-- `/api/v1/projects/{key}/access/groups/{name}` (PUT, DELETE; cookie, trusted header, or bearer; needs `person` and `approve`)
+- `/api/v1/projects/{key}/access/groups/{name}` and `/api/v2/projects/{key}/access/groups/{name}` (PUT, DELETE; cookie, trusted header, or bearer; needs `person` and `approve`)
 
   As the project owner, add an existing group or remove a group from the list, and return the updated access record.
   A member of a listed group can see the project, including a limited member.
   An invalid name is `400 PROJECT_ACCESS_INPUT`, a group that does not exist on PUT is `404 GROUP_NOT_FOUND`, and adding a new entry past 500 people and groups combined is `409 ACCESS_LIST_FULL`.
   A hidden or missing project is `404 PROJECT_NOT_FOUND` in the handler, and a visible project the caller does not own is `403 PROJECT_OWNER_REQUIRED`.
 
-- `/api/v1/projects/{key}/access/tokens` (GET; cookie, trusted header, or bearer; needs `person`)
+- `/api/v1/projects/{key}/access/tokens` and `/api/v2/projects/{key}/access/tokens` (GET; cookie, trusted header, or bearer; needs `person`)
 
   As the project owner, list live personal tokens that explicitly list the project, newest first, including read-only tokens.
+  Both versions return `{items, total, limit, offset}`.
+  `limit` is 1–100 (default 100), and `offset` starts at 0.
   Each row gives the person, name, prefix, scopes, visible project keys and timestamps, never the plaintext token.
   A hidden or missing project is `404 PROJECT_NOT_FOUND`, and a visible project the caller does not own is `403 PROJECT_OWNER_REQUIRED`.
 
-- `/api/v1/projects/{key}/access/tokens/{id}` (DELETE; cookie, trusted header, or bearer; needs `person` and `approve`)
+- `/api/v1/projects/{key}/access/tokens/{id}` and `/api/v2/projects/{key}/access/tokens/{id}` (DELETE; cookie, trusted header, or bearer; needs `person` and `approve`)
 
   As the project owner, revoke the entire live personal token, not just its access to this project, and return `204`.
   A hidden or missing project is `404 PROJECT_NOT_FOUND` in the handler, and a visible project the caller does not own is `403 PROJECT_OWNER_REQUIRED`.
   An invalid token id is `400 TOKEN_ID_INPUT`.
-  A token that is missing, already revoked, or does not list this project is `404 NOT_FOUND`.
+  A token that is missing, already revoked, or does not list this project is `404 NOT_FOUND` in v1 and `404 PROJECT_TOKEN_NOT_FOUND` in v2.
 
-- `/api/v1/access-groups` (GET; cookie, trusted header, or bearer; needs `person`)
+- `/api/v1/access-groups` and `/api/v2/access-groups` (GET; cookie, trusted header, or bearer; needs `person`)
 
   List access groups in name order, with their owners, member emails and which members have not signed in.
-  The response is `{groups, next?}`.
-  `limit` is 1–100 (default 100) and `after` takes the previous page's `next` group name.
-  An invalid or repeated `limit` or `after` is `400 INVALID_QUERY`.
+  Both versions return `{items, total, limit, offset}`.
+  `limit` is 1–100 (default 100), and `offset` starts at 0.
+  An invalid or repeated `limit` or `offset` is `400 INVALID_LIMIT` or `400 INVALID_OFFSET`, respectively.
+  The former `after` cursor now gets `400 QUERY_KEY_UNKNOWN`.
   A limited member receives `403 FULL_MEMBER_REQUIRED`.
 
-- `/api/v1/access-groups/{name}` (PUT, DELETE; cookie, trusted header, or bearer; needs `person` and `approve`)
+- `/api/v1/access-groups/{name}` and `/api/v2/access-groups/{name}` (PUT, DELETE; cookie, trusted header, or bearer; needs `person` and `approve`)
 
   PUT creates a group the caller owns or replaces all members of a group they own, returning the group.
   Send `{members, owner?}` and use `[]` for an empty group.
@@ -6132,7 +6138,7 @@ Each item below names a path with its method and identity, then its purpose.
   An ineligible owner is `400 OWNER_NOT_ALLOWED`, more than 1,000 distinct member emails is `409 GROUP_FULL`, and more than 100 groups for one owner is `400 CAP_EXCEEDED`.
   A group owned by someone else is `403 GROUP_OWNER_REQUIRED`, and DELETE of a missing group is `404 GROUP_NOT_FOUND`.
 
-- `/api/v1/access/projects/{key}` (GET; verified bearer service account listed in `DISPATCH_ACCESS_ACCOUNTS`; no OAuth scopes)
+- `/api/v1/access/projects/{key}` and its successor `/api/v2/access-answers/{key}` (GET; verified bearer service account listed in `DISPATCH_ACCESS_ACCOUNTS`; no OAuth scopes)
 
   Answer whether the person named by `?person=` can see this project, plus its owner, visibility and Slack channels.
   The response gives `member_kind` as `full`, `restricted` or `none`.
@@ -6142,7 +6148,7 @@ Each item below names a path with its method and identity, then its purpose.
   A missing project is `404 PROJECT_NOT_FOUND`.
   An authenticated caller that is not an allowed service account is refused with `403 ACCESS_ACCOUNT_REQUIRED`.
 
-- `/api/v1/access/person` (GET; verified bearer service account listed in `DISPATCH_ACCESS_ACCOUNTS`; no OAuth scopes)
+- `/api/v1/access/person` and `/api/v2/access/person` (GET; verified bearer service account listed in `DISPATCH_ACCESS_ACCOUNTS`; no OAuth scopes)
 
   Answer `{person, member_kind, as_of, held}` for the login named by `?person=`.
   The query must name a nonblank person (`400 INVALID_QUERY`).
@@ -6307,20 +6313,21 @@ Each item below names a path with its method and identity, then its purpose.
   An invalid token id is `400 TOKEN_ID_INPUT`.
   Another person's token, or one that does not exist, is `404 NOT_FOUND`.
 
-- `/api/v1/members` (GET; cookie, trusted header, or bearer; needs `person` and `approve`)
+- `/api/v1/members` and `/api/v2/members` (GET; cookie, trusted header, or bearer; needs `person` and `approve`)
 
-  As an administrator, list members in email order as `{members: [{email, member_kind, signed_in}], next?}`.
+  As an administrator, list `{email, member_kind, signed_in}` rows in email order.
   The list includes pre-registered people.
-  `limit` is 1–100 (default 100), and `after` takes the previous page's `next` value.
-  The cursor can also be an email or an existing legacy login.
-  Invalid or repeated pagination parameters are `400 INVALID_QUERY`.
+  Both versions return `{items, total, limit, offset}`.
+  `limit` is 1–100 (default 100), and `offset` starts at 0.
+  An invalid or repeated `limit` or `offset` is `400 INVALID_LIMIT` or `400 INVALID_OFFSET`, respectively.
+  The former `after` cursor now gets `400 QUERY_KEY_UNKNOWN`.
   A caller whose person is not listed in `DISPATCH_ADMINS` receives `403 ADMIN_REQUIRED`.
 
-- `/api/v1/members/{email}` (PUT; cookie, trusted header, or bearer; needs `person` and `approve`)
+- `/api/v1/members/{email}` and `/api/v2/members/{email}` (PUT; cookie, trusted header, or bearer; needs `person` and `approve`)
 
   As an administrator, set `{member_kind: "full"}` or `{member_kind: "limited"}` and return the member record.
   Dispatch registers an unknown email without signing that person in.
-  An invalid email, kind or malformed JSON body is `400 MEMBER_INPUT`.
+  An invalid email or kind is `400 MEMBER_INPUT`, and malformed JSON is `400 INVALID_JSON`.
   A request to make a project or group owner limited is `409 MEMBER_OWNS`.
   The refusal names visible projects and counts projects the caller cannot see.
   It names groups for callers who can list them and counts the groups for other callers.
@@ -6334,19 +6341,17 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/whoami` (GET; cookie, trusted header, bearer, or a broker-issued DPoP token)
 
-  For a person at a browser, the answer is `{kind: "user", login, scopes, admin, member_kind}`.
-  `login` is the person's lowercase email, `admin` reports whether the person is in `DISPATCH_ADMINS`, and `member_kind` is `full` or `limited`.
-  For every other credential, the answer is `{kind: "agent", owner, service, session, project, project_scope, scopes, cut, sign_in_required}`.
+  A browser gets `{kind: "user", login, scopes, admin, member_kind}`: lowercase email, scopes, `DISPATCH_ADMINS` membership, and `full` or `limited`.
+  Other credentials get `{kind: "agent", owner, service, session, project, project_scope, scopes, cut, sign_in_required}`.
 
-  - `owner` is the personal token's owner or the broker-issued token's person, by lowercase email.
-    It is null for the shared token and for a broker-issued token that names a service.
+  - `owner` is the personal token's owner or the broker token's person (lowercase email), or null for shared tokens and broker service tokens.
 
   - `service` is the Kubernetes subject of a verified service-account token, or the service named by a broker-issued token that acts for no person.
     The broker can name a fleet for a machine nobody has signed in on, the service from a read entry, or the Kubernetes account from an exchange entry.
     A job entry can name a pod's `system:serviceaccount:<namespace>:<name>`, a workflow's `<repository>/<workflow path>@<ref>`, or a Google account's address.
     For every other credential, `service` is null.
 
-  - `session` is the session the credential itself proved, which only a broker-issued token does, and is null otherwise.
+  - `session` is the session a broker token proves, or null for every other credential.
 
   - `project` is the project key the credential's token names, and is null when it names none.
     A job's token whose entry names one project answers that project, while an entry that names `public` answers null.
@@ -6372,9 +6377,9 @@ Each item below names a path with its method and identity, then its purpose.
     With `DISPATCH_LEGION_STATUS_SCOPE` on, that scope or `person` permits the three Legion issue writes on `/api/v1/issues/{key}` (PATCH) and `/api/v1/issues/{key}/status-change` (POST).
     The owning architect's status write does not require those scopes (see `/api/v1/issues/{key}` (PATCH), below).
 
-  Either shape carries `origins` too, the list `GET /auth/whoami` names (`hostOrigins`), absent where the server has neither list.
-  The `dispatch` command reads it: a link at any of those addresses is the reference its path names, whatever address the command is configured with.
-  A failed call, or an answer with no `origins`, leaves the command reading its own configured address alone.
+  Both shapes include the `origins` from `GET /auth/whoami` (`hostOrigins`), unless neither list is configured.
+  The `dispatch` command recognizes references at those origins regardless of its configured address.
+  On a failed call or absent `origins`, it recognizes only its configured address.
 
 - `/api/v1/dashboard/builds` (GET; cookie, trusted header, or bearer)
 

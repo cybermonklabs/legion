@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -17,33 +18,49 @@ func (s *server) listProjectAgentTokens(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
+	query := v2Query[pageQuery](r)
 	// Both token tables are row-security class N. Check the project owner in the same
 	// snapshot as the tokens in case ownership transferred after the first check.
 	rows, err := s.deps.Store.Pool.Query(ctx, `
-		with owned as (select key from projects where key = $1 and owner = $2)
-		select `+agentTokenMetadata+`, owner
-		from agent_tokens
-		where revoked_at is null and (select key from owned) = any(projects)
-		union all
-		select `+agentTokenMetadata+`, owner
-		from agent_read_tokens
-		where revoked_at is null and (select key from owned) = any(projects)
-		order by created_at desc, id
-	`, key, by.ID)
+		with owned as (select key from projects where key = $1 and owner = $2),
+		live as (
+			select `+agentTokenMetadata+`, owner
+			from agent_tokens
+			where revoked_at is null and (select key from owned) = any(projects)
+			union all
+			select `+agentTokenMetadata+`, owner
+			from agent_read_tokens
+			where revoked_at is null and (select key from owned) = any(projects)
+		)
+		select listed.id, coalesce(listed.name, ''), coalesce(listed.prefix, ''), listed.scopes,
+		       listed.projects, listed.created_at, listed.last_used_at, coalesce(listed.owner, ''), tally.total
+		from (select count(*) as total from live) tally
+		left join (
+			select * from live order by created_at desc, id limit $3 offset $4
+		) listed on true
+		order by listed.created_at desc, listed.id
+	`, key, by.ID, query.Limit, query.Offset)
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("list project agent tokens: %w", err))
 		return
 	}
 	defer rows.Close()
 	viewer, _ := store.ViewerFrom(ctx)
-	tokens := []model.ProjectAgentToken{}
+	var tokens []model.ProjectAgentToken
+	var total int
 	for rows.Next() {
 		var token model.ProjectAgentToken
-		if err := rows.Scan(&token.ID, &token.Name, &token.Prefix, &token.Scopes, &token.Projects,
-			&token.CreatedAt, &token.LastUsedAt, &token.Person); err != nil {
+		var id *string
+		var created *time.Time
+		if err := rows.Scan(&id, &token.Name, &token.Prefix, &token.Scopes, &token.Projects,
+			&created, &token.LastUsedAt, &token.Person, &total); err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("scan project agent token: %w", err))
 			return
 		}
+		if id == nil {
+			continue
+		}
+		token.ID, token.CreatedAt = *id, *created
 		token.Projects, _ = visibleTokenProjects(viewer, token.Projects)
 		tokens = append(tokens, token)
 	}
@@ -51,7 +68,7 @@ func (s *server) listProjectAgentTokens(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, fmt.Errorf("iterate project agent tokens: %w", err))
 		return
 	}
-	WriteJSON(w, http.StatusOK, tokens)
+	WriteJSON(w, http.StatusOK, newPage(tokens, total, query))
 }
 
 // revokeProjectAgentToken revokes a live personal token only if it still lists the owner's project.
@@ -91,7 +108,7 @@ func (s *server) revokeProjectAgentToken(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if revoked == 0 {
-		writeError(w, r, apicode.NotFound, "not found")
+		writeError(w, r, apicode.ProjectTokenNotFound, "not found")
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {

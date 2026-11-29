@@ -574,6 +574,9 @@ var (
 	// (dispatch://INFRA-4071/spec R7).
 	DeployRunNotFound = renamed("NOT_FOUND", http.StatusNotFound, "DEPLOY_RUN_NOT_FOUND")
 
+	// ProjectTokenNotFound is a project token revoke whose id names no live token listing the project.
+	ProjectTokenNotFound = renamed("NOT_FOUND", http.StatusNotFound, "PROJECT_TOKEN_NOT_FOUND")
+
 	// AskClosed is a first answer to an ask somebody has already answered (transitionAskTx),
 	// which /api/v1 answered under a code of its own. /api/v2 answers it as it answers another
 	// transition of an answered ask (AskAnswered), so one condition takes one code there (R7).

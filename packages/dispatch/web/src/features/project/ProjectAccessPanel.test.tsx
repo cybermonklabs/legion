@@ -2,8 +2,10 @@ import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 
+import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { AccessGroup, ProjectAccess, ProjectAgentToken } from "../../api/types";
@@ -37,11 +39,32 @@ const token: ProjectAgentToken = {
   projects: [project],
   scopes: ["person"],
 };
+const earlierToken = {
+  ...token,
+  name: "earlier token",
+  id: "22222222-2222-2222-2222-222222222222",
+};
 
 /** Mounts the panel with the shell already signed in. Each spy is restored after the render. */
-function renderPanel(login = owner, memberKind: "full" | "limited" = "full") {
+function renderPanel(
+  login = owner,
+  memberKind: "full" | "limited" = "full",
+  twoTokenPages = false
+) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login });
+  answerRequests(
+    http.get("/api/v1/projects/:key/access/tokens", ({ request }) => {
+      if (!twoTokenPages) return Response.json({ items: [token], total: 1, limit: 100, offset: 0 });
+      const offset = new URL(request.url).searchParams.get("offset") === "1" ? 1 : 0;
+      return Response.json({
+        items: [offset === 0 ? token : earlierToken],
+        total: 2,
+        limit: 1,
+        offset,
+      });
+    })
+  );
   const spies = {
     addGroup: spyOn(api, "addProjectAccessGroup").mockResolvedValue({
       ...access,
@@ -52,7 +75,7 @@ function renderPanel(login = owner, memberKind: "full" | "limited" = "full") {
       people: [person, newPerson],
     }),
     listGroups: spyOn(api, "listAccessGroups").mockResolvedValue([{ ...ops, name: "crew" }, ops]),
-    listTokens: spyOn(api, "listProjectAccessTokens").mockResolvedValue([token]),
+    listTokens: spyOn(api, "listProjectAccessTokens"),
     read: spyOn(api, "getProjectAccess").mockResolvedValue(access),
     removeGroup: spyOn(api, "removeProjectAccessGroup").mockResolvedValue({
       ...access,
@@ -191,6 +214,17 @@ test("the owner confirms token revocation and transfer before either write is se
     expect(panel.transfer).toHaveBeenCalledWith(project, { owner: newOwner }, bounds);
     expect(screen.queryByRole("region", { name: "Personal tokens" })).not.toBeInTheDocument();
     expect(panel.listTokens).toHaveBeenCalledTimes(1);
+  } finally {
+    panel.dispose();
+  }
+});
+
+test("the access tab shows project tokens from both pages", async () => {
+  const panel = renderPanel(owner, "full", true);
+  try {
+    const tokens = within(await screen.findByRole("region", { name: "Personal tokens" }));
+    expect(await tokens.findByText(token.name)).toBeInTheDocument();
+    expect(tokens.getByText(earlierToken.name)).toBeInTheDocument();
   } finally {
     panel.dispose();
   }

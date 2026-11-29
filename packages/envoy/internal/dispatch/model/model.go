@@ -293,12 +293,6 @@ type Member struct {
 	SignedIn   bool   `json:"signed_in"`
 }
 
-// MemberPage is one page of members. Next is the last email in a page that has another page.
-type MemberPage struct {
-	Members []Member `json:"members"`
-	Next    string   `json:"next,omitempty"`
-}
-
 // Viewer is what one caller may see, resolved once a request (access.Resolve). Sees is every
 // project it sees, sorted. Open is a viewer that is not a restricted member: it reads every row
 // that belongs to no project, as every caller did before projects could be private, whatever its
@@ -621,13 +615,6 @@ type AccessGroup struct {
 // MaxGroupsPerOwner is how many groups one owner holds at most: a write that would make, or give
 // them, one more is refused (access.PutGroup).
 const MaxGroupsPerOwner = 100
-
-// AccessGroupPage is one page of the groups in name order (access.ListGroups).
-// Next is the last name on the page and is absent when there is no next page.
-type AccessGroupPage struct {
-	Groups []AccessGroup `json:"groups"`
-	Next   string        `json:"next,omitempty"`
-}
 
 // AccessAnswer is the membership answer the secrets broker reads (access.Answer): one project's
 // owner and visibility, the person's member kind (MemberAnswerFull, MemberAnswerRestricted or

@@ -151,7 +151,11 @@ func TestMultiProjectAgentTokens(t *testing.T) {
 		t.Helper()
 		res := send(t, http.MethodGet, projectList, nil)
 		requireAccessTokenStatus(t, res, http.StatusOK, "")
-		return decodeBody[[]model.ProjectAgentToken](t, res)
+		page := decodeBody[page[model.ProjectAgentToken]](t, res)
+		if page.Items == nil || page.Total != len(page.Items) || page.Limit != 100 || page.Offset != 0 {
+			t.Fatalf("project token envelope: %+v", page)
+		}
+		return page.Items
 	}
 	rows := ownerList(alice)
 	wantIDs := []string{other.ID, read.ID, both.ID, one.ID}
@@ -166,6 +170,12 @@ func TestMultiProjectAgentTokens(t *testing.T) {
 		if row.ID != wantIDs[i] || row.Person != person || row.Prefix == "" || row.CreatedAt.IsZero() || row.Name == "" {
 			t.Fatalf("project token %d = %+v, want id=%s person=%s and metadata", i, row, wantIDs[i], person)
 		}
+	}
+	second := alice(t, http.MethodGet, projectList+"?limit=1&offset=1", nil)
+	requireAccessTokenStatus(t, second, http.StatusOK, "")
+	if got := decodeBody[page[model.ProjectAgentToken]](t, second); got.Total != 4 || got.Limit != 1 ||
+		got.Offset != 1 || len(got.Items) != 1 || got.Items[0].ID != read.ID {
+		t.Fatalf("second page of project tokens = %+v", got)
 	}
 	for _, row := range ownerList(oneCaller) {
 		checkProjects("project list through HUSH token", row.Projects, []string{rlsHush})

@@ -678,9 +678,13 @@ test("API client sends project default repository requests to their route", asyn
 });
 
 test("project access writes use encoded paths and only PATCH sends the key", async () => {
-  const stub = stubFetch(({ path }) =>
-    path.endsWith("/token-id") ? new Response(null, { status: 204 }) : Response.json({})
-  );
+  const stub = stubFetch(({ path }) => {
+    if (path.endsWith("/token-id")) return new Response(null, { status: 204 });
+    if (path.endsWith("/tokens")) {
+      return Response.json({ items: [], total: 0, limit: 100, offset: 0 });
+    }
+    return Response.json({});
+  });
   const api = createApiClient(stub.fetch);
   const bounds = keyed("access-press");
   const access = "/api/v1/projects/CORE/access";
@@ -715,15 +719,15 @@ test("project access writes use encoded paths and only PATCH sends the key", asy
   expect(stub.requests.slice(2).every(({ body }) => body === undefined)).toBe(true);
 });
 
-test("the access group list follows each next cursor in order", async () => {
+test("the access group list follows each offset in order", async () => {
   const stub = stubFetch(({ path }) => {
     switch (path) {
       case "/api/v1/access-groups":
-        return Response.json({ groups: [{ name: "first" }], next: "first" });
-      case "/api/v1/access-groups?after=first":
-        return Response.json({ groups: [{ name: "second" }], next: "second" });
-      case "/api/v1/access-groups?after=second":
-        return Response.json({ groups: [{ name: "third" }] });
+        return Response.json({ items: [{ name: "first" }], total: 3, limit: 1, offset: 0 });
+      case "/api/v1/access-groups?offset=1":
+        return Response.json({ items: [{ name: "second" }], total: 3, limit: 1, offset: 1 });
+      case "/api/v1/access-groups?offset=2":
+        return Response.json({ items: [{ name: "third" }], total: 3, limit: 1, offset: 2 });
       default:
         throw new Error(`Unexpected request: ${path}`);
     }
@@ -735,6 +739,22 @@ test("the access group list follows each next cursor in order", async () => {
     "third",
   ]);
   expect(stub.requests).toHaveLength(3);
+});
+
+test("the Access tab's token list reads more than one page", async () => {
+  const stub = stubFetch(({ path }) => {
+    const offset = path.endsWith("?offset=1") ? 1 : 0;
+    return Response.json({ items: [{ id: `token-${offset}` }], total: 2, limit: 1, offset });
+  });
+  const api = createApiClient(stub.fetch);
+  expect((await api.listProjectAccessTokens("CORE")).map(({ id }) => id)).toEqual([
+    "token-0",
+    "token-1",
+  ]);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v1/projects/CORE/access/tokens",
+    "/api/v1/projects/CORE/access/tokens?offset=1",
+  ]);
 });
 
 test("API client sends architecture source requests to their routes", async () => {

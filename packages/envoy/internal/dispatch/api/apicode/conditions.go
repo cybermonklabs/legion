@@ -206,6 +206,8 @@ var (
 	// TokenScopesInvalid is a personal token's scopes left out of a change of them, or naming a
 	// scope the deployment does not know or the caller does not hold.
 	TokenScopesInvalid = Condition{"token scopes invalid"}
+	// TokenProjectsInvalid is a token's list that exceeds its bound or names an unseen project.
+	TokenProjectsInvalid = Condition{"token projects invalid"}
 	// MarkKindUnknown is a mark's kind that is none a mark has.
 	MarkKindUnknown = Condition{"mark kind unknown"}
 	// MarkStateInvalid is a mark's set or a document mark's read_version the write refuses.
@@ -391,6 +393,7 @@ var (
 	AdvancesInvalid          = Condition{"advances invalid"}
 	AdvancesRevisionMoved    = Condition{"advances revision moved"}
 	AssigneeNotSignedIn      = Condition{"assignee nobody signed in as"}
+	DefaultAssigneeNotFull   = Condition{"default assignee is not a full member"}
 	BlockedByInvalid         = Condition{"blocked_by invalid"}
 	ComponentsInvalid        = Condition{"components invalid"}
 	IssueInputInvalid        = Condition{"issue input invalid"}
@@ -706,4 +709,26 @@ var (
 	// DeliveryUnconfigured is a request to a route that reads the deployment's delivery settings,
 	// on a Dispatch that holds none (no delivery_settings row).
 	DeliveryUnconfigured = Condition{"delivery settings unconfigured"}
+)
+
+// The conditions of deployment membership and project access.
+var (
+	AccessAccountMissing   = Condition{"caller is not a configured access service account"}
+	AccessListAtCapacity   = Condition{"project access list is full"}
+	AccessInputInvalid     = Condition{"project access or access group input is invalid"}
+	AccessPersonMissing    = Condition{"the access answer names no person"}
+	AccessGroupAtCapacity  = Condition{"access group membership is full"}
+	AccessGroupMissing     = Condition{"access group missing"}
+	AccessGroupNotOwned    = Condition{"caller does not own the access group"}
+	AdminMissing           = Condition{"caller is not a Dispatch administrator"}
+	DatabaseMissing        = Condition{"database unavailable"}
+	FullMemberMissing      = Condition{"caller is not a full member"}
+	MemberInputInvalid     = Condition{"member email or kind is invalid"}
+	MemberStillOwns        = Condition{"member still owns a project or access group"}
+	AccessOwnerNotAllowed  = Condition{"new access owner is not a signed-in full member"}
+	PrivateVisibilityOff   = Condition{"private project visibility is not enabled"}
+	ProjectAccessNotOwned  = Condition{"caller does not own the project"}
+	ProjectTokenMissing    = Condition{"no live token names the project"}
+	TokenIDMalformed       = Condition{"token ID is not a UUID"}
+	MachineApprovalPending = Condition{"machine login approval is in flight during access removal"}
 )
