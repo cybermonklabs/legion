@@ -23,6 +23,7 @@ func TestKubernetesRunsTheIdentityContract(t *testing.T) {
 			}
 			return p
 		},
+		Kind:     kubernetes.Kind,
 		Audience: "https://broker.example",
 		Subject:  contractAccount,
 		Claims:   map[string]any{"kubernetes.io": map[string]any{"pod": map[string]any{"uid": "pod-uid-1"}}},

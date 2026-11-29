@@ -2029,7 +2029,7 @@ func (s *Service) verifyPodToken(ctx context.Context, raw string) (identity.PodC
 //
 // A person's sign-in session is held the same way, to its sign-in's credential, with
 // ErrSignInCredentialEnded: not revoked, not past its expiry, and its machine's account still
-// listed for its service, the account the sign-in's subject carries (exchange.PersonSubject), so
+// listed for its service, the account the sign-in's subject carries (google.PersonSubject), so
 // dropping a fleet from BROKER_VM_SERVICES ends its sign-ins' sessions with its machines' own, at
 // their next renewal. The credential's expiry is the person's last traded Google identity
 // token's, so a machine whose person can no longer be traded (an account suspended or deleted, a

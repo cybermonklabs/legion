@@ -3,12 +3,9 @@
 package github
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"time"
-
-	"github.com/go-jose/go-jose/v4/jwt"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -40,55 +37,46 @@ type Config struct {
 	// Keys is the issuer's published key set, which the identity registry reads at boot
 	// (identity/boot's Open).
 	Keys *oidc.Keys
-	// BROKER_EXCHANGE_WORKFLOWS, BROKER_EXCHANGE_JOB_WORKFLOWS: the GitHub workflows whose runs
-	// exchange their token, BROKER_EXCHANGE_JOB_WORKFLOWS' entries after
-	// BROKER_EXCHANGE_WORKFLOWS' own. BROKER_EXCHANGE_WORKFLOWS lists them as
-	// whitespace-separated <repository>=<workflow path>=<ref>=<project>=<person>[=<session>]
-	// entries, such as
+	// BROKER_EXCHANGE_WORKFLOWS: the GitHub workflows whose runs exchange their token,
+	// whitespace-separated <repository>=<workflow path>=<ref>=<project>=<person>[=<session>] entries,
+	// such as
 	// example-org/example-repo=.github/workflows/release.yaml=refs/heads/main=EXAMPLE=ada@example.com.
-	// Each field is compared exactly and nothing is wildcarded: a run of another workflow, or of
-	// this one on another ref, is not this entry. The session is everything after the fifth "=",
-	// so it alone may carry one, and a workflow listed twice is refused. Needs
-	// BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs
-	// present. Unset, no workflow exchanges.
-	//
-	// BROKER_EXCHANGE_JOB_WORKFLOWS: the GitHub workflows whose runs are a job that writes for no
-	// person, whitespace-separated <repository>=<workflow path>=<ref>=<projects>[=<session>]
-	// entries, such as example-org/example-repo=.github/workflows/sweep.yaml=refs/heads/main=public.
-	// The repository, the workflow and the ref are compared exactly, as BROKER_EXCHANGE_WORKFLOWS
-	// compares them, and the projects are spelled as BROKER_EXCHANGE_JOB_ACCOUNTS spells them. The
-	// token minted for a run names the workflow, <repository>/<workflow path>@<ref>, as its service
-	// and no person, holds no OAuth scope, and carries the entry's projects whatever the request
-	// names, as a job account's token does. It writes under the session the entry fixes; an entry
-	// that fixes none requires the run to name its own session. The session is everything after the
-	// fourth "=", so it alone may carry one. Refused at start, naming the setting and the entry: an
-	// entry not of that form or with a blank repository, workflow or ref; a workflow listed twice;
-	// projects of any other spelling; and a workflow BROKER_EXCHANGE_WORKFLOWS lists too, since one
-	// workflow run has one answer. Needs BROKER_EXCHANGE_GITHUB_ISSUER and
-	// BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present. A broker of a build older than
-	// this setting does not read it, so it mints those runs no token at all. Unset, no workflow
-	// exchanges for a job's token.
+	// Each field is compared exactly and nothing is wildcarded: a run of another workflow, or of this
+	// one on another ref, is not this entry. The session is everything after the fifth "=", so it
+	// alone may carry one, and a workflow listed twice is refused. Needs BROKER_EXCHANGE_GITHUB_ISSUER
+	// and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present. Unset, no workflow
+	// exchanges.
 	Workflows []WorkflowEntry
-	// BROKER_EXCHANGE_RESULT_WORKFLOWS: the GitHub workflows whose runs write the results of
-	// their project's spec checks and nothing else, whitespace-separated
-	// <repository>=<workflow path>=<ref pattern>=<project>=<person> entries, such as
+	// BROKER_EXCHANGE_RESULT_WORKFLOWS: the GitHub workflows whose runs exchange their token for a
+	// proxy placeholder through which they write only the results of their project's spec checks,
+	// whitespace-separated <repository>=<workflow path>=<ref pattern>=<project>=<person> entries, such
+	// as
 	// example-org/example-repo=.github/workflows/ci-results.yaml=refs/heads/*=EXAMPLE=ada@example.com.
-	// The repository and the workflow are compared exactly, as BROKER_EXCHANGE_WORKFLOWS compares
-	// them, and the ref pattern takes every ref it matches (CheckRefPattern), so one entry serves
-	// every branch a project's work runs on. The token minted for a run holds the OAuth scope
-	// oauthwire.ScopeResults and the project scope exchange.ProjectScopeResults, acts for the
-	// person, writes under the workflow's own session (ResultSession) and carries the run itself,
-	// which Dispatch reads to hold the write to that run's commit and job. Every field is
-	// required and none may carry "=", since a result entry fixes no session of its own. Refused
-	// at start, naming the setting and the entry: an entry not of that form or with a blank
-	// field; a ref pattern CheckRefPattern refuses; a repository, workflow and ref pattern listed
-	// twice; and a workflow BROKER_EXCHANGE_WORKFLOWS lists too, since one workflow run has one
-	// answer. Needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose
-	// tokens its runs present, and BROKER_PROFILES_FILE, whose results profile makes the
-	// placeholder a run is granted worth anything. A broker of a build older than this setting
-	// does not read it, so it mints those runs no token at all. Unset, no workflow writes
-	// results.
+	// The repository and the path are compared exactly, and the ref pattern is matched as path.Match
+	// reads one, a "*" standing for one segment of the ref and never a "/", so refs/heads/* takes
+	// every branch with no "/" in its name and refs/heads/*/* every branch with one. Its first two
+	// segments are literal: refs/ and a kind of ref, such as refs/heads/. Such a run asks for
+	// requested_token_type urn:envoy:params:oauth:token-type:proxy-placeholder and is granted a
+	// placeholder and a result grant, never an access token: the grant holds only the OAuth scope
+	// results and the project scope results, acts for that person, writes under the session
+	// ci-results:<repository>/<workflow path>, and carries the run its GitHub token names: its commit,
+	// its event, its run and attempt, its runner, and the check run of its job, which every such grant
+	// must carry. The airlock proxy puts a results token the broker mints from the grant, and a DPoP
+	// proof of the broker's own key, into each write the proxy block of the profile
+	// DISPATCH_RESULTS_TOKEN allows, so no process of the job holds a Dispatch credential. Dispatch
+	// serves that token on the routes its results list names, and every other service that reads the
+	// broker's tokens, the Envoy listener among them, refuses it. One workflow may be listed under
+	// several patterns, and a run whose ref two of them match is refused; a workflow listed twice
+	// under one pattern, and one BROKER_EXCHANGE_WORKFLOWS lists too, are refused. Needs
+	// BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs
+	// present, and BROKER_PROFILES_FILE, whose profile DISPATCH_RESULTS_TOKEN the start needs
+	// (ResultsEntryRules) and holds as it holds every dpop block (ProxyMintedRules): one exact host, a
+	// BROKER_PROXY_PRIVATE_UPSTREAM entry's. That its proxy block is of kind dpop is the profiles
+	// parser's rule (policy.ParseProfiles). Unset, no run is granted a placeholder.
 	Results []ResultEntry
+	// ProfilesFile is BROKER_PROFILES_FILE, which the broker's own settings name and Check
+	// reads (WithShared).
+	ProfilesFile string
 }
 
 // Provider is the GitHub identity provider of one configuration.
@@ -236,51 +224,7 @@ func (p *Provider) ReadSubject(string) (identity.Subject, bool) { return identit
 // Principal is the principal of a workflow named by its address, <repository>/<path>@<ref>.
 func (p *Provider) Principal(address string) string { return "workflow:" + address }
 
-// CallerVerifier verifies a workflow run's token of any audience audiences lists; nil on a
-// provider that trusts no issuer and for an empty list, each of which would verify nothing. No setting wires a GitHub caller of the API or the NATS auth service; the identity
-// contract holds it all the same.
-func (p *Provider) CallerVerifier(audiences []string) identity.CallerVerifier {
-	if p.config.Issuer == "" || len(audiences) == 0 {
-		return nil
-	}
-	// NewWithKeysFor refuses only an empty list, which is checked above.
-	verifier, _ := oidc.NewWithKeysFor(p.config.Issuer, audiences, p.config.Keys)
-	return callerVerifier{issuer: p.config.Issuer, verifier: verifier}
-}
-
-type callerVerifier struct {
-	issuer   string
-	verifier *oidc.Verifier
-}
-
-func (v callerVerifier) Kind() identity.Kind { return Kind }
-func (v callerVerifier) Issuer() string      { return v.issuer }
-
-// VerifyCaller answers the run's workflow, <repository>/<path>@<ref>, as its account. A token
-// whose workflow_ref is not under its repository is sound and names no workflow.
-func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.Caller, error) {
-	var run struct {
-		Repository  string `json:"repository"`
-		WorkflowRef string `json:"workflow_ref"`
-		Ref         string `json:"ref"`
-	}
-	// The registered claims beside the run's: a caller carries its issue time where its token has
-	// one, which a consumer holds a token's whole life to (identity.Caller.IssuedAt).
-	var registered jwt.Claims
-	claims, err := v.verifier.VerifyClaims(ctx, raw, &run, &registered)
-	if err != nil {
-		return identity.Caller{}, err
-	}
-	var issued time.Time
-	if registered.IssuedAt != nil {
-		issued = registered.IssuedAt.Time()
-	}
-	path, ok := oauthwire.WorkflowPath(run.WorkflowRef, run.Repository, run.Ref)
-	if !ok {
-		return identity.Caller{}, &identity.NoAccountError{Reason: "the GitHub token's workflow_ref names no workflow of its repository", Brief: "the GitHub token names no workflow"}
-	}
-	return identity.Caller{
-		Account: identity.Account{Kind: Kind, Address: run.Repository + "/" + path + "@" + run.Ref},
-		Subject: claims.Subject, IssuedAt: issued, Expiry: claims.Expiry,
-	}, nil
-}
+// This provider verifies no caller of the broker's own (identity.CallerProvider): no setting
+// names a GitHub account as an API caller or a service of the NATS auth service. A workflow run's
+// token reaches the broker at the token exchange, which verifies it against the issuer and
+// audience its token type names.

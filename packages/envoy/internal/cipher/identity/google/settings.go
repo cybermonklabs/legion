@@ -2,6 +2,7 @@ package google
 
 import (
 	"fmt"
+	"log/slog"
 	"maps"
 	"path"
 	"regexp"
@@ -13,7 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // AccountTag opens the account of a setting's entry whose caller presents a Google identity
@@ -50,17 +53,34 @@ var serviceAccountPattern = regexp.MustCompile(`^` + googleIDPart + `@` + google
 // token from one proves nothing about which VMs are a service's.
 var defaultServiceAccountPattern = regexp.MustCompile(`^([0-9]+-compute@developer|` + googleIDPart + `@appspot)\.gserviceaccount\.com$`)
 
-// serviceAgentPattern is a Google-managed service agent: an account named service-<number>,
-// service-org-<number> or service-folder-<number>, or any account of a gcp-sa- domain. Google's
-// own services run as these accounts, never a VM.
-var serviceAgentPattern = regexp.MustCompile(`^service-(org-|folder-)?[0-9]+@|@gcp-sa-`)
-
 // instancePatternChars are the characters an instance-name glob may hold: an instance name's own
 // (lowercase letters, digits and hyphens) and path.Match's *, ?, [, ] and ^ (validInstancePattern
 // takes ^ only where it negates a class). Any other character could never match an instance name,
 // and a ! would read as negation to someone who knows shell globs, where path.Match takes it
 // literally.
 var instancePatternChars = regexp.MustCompile(`^[a-z0-9*?\[\]^-]+$`)
+
+// The two settings this provider reads that no field of Config holds, documented here because
+// broker-refgen takes a setting's description from the comment that opens with its name, in the
+// package that reads it: each pins the machines of an account BROKER_VM_SERVICES lists, and the
+// entry it pins is the only thing that reads it.
+
+// BROKER_VM_PROJECTS: the Google Cloud project each pinned account's machines run in,
+// whitespace-separated <service account email>=<project id> entries, at most one per account
+// BROKER_VM_SERVICES lists and none for any other account. An account named here is named in
+// BROKER_VM_INSTANCES too, or the boot is refused: half a pin says nothing clear about which
+// machines an entry means. Keyed by account. Needs BROKER_GOOGLE_OIDC_AUDIENCE. Unset, it is
+// empty, so every listed account takes a machine wherever it runs — including one whose token
+// carries no Compute Engine claims at all, which is what a token minted through a workload
+// identity pool and a token from a Kubernetes pod's metadata server both carry.
+
+// BROKER_VM_INSTANCES: the names each pinned account's machines may have,
+// whitespace-separated <service account email>=<instance-name glob> entries, at most one per
+// account BROKER_VM_SERVICES lists and none for any other account. The glob is Go's path.Match
+// syntax (*, ?, and [...] classes, negated with ^) over the characters of an instance name, such
+// as example-vm-*. An account named here is named in BROKER_VM_PROJECTS too, or the boot is
+// refused. Keyed by account. Needs BROKER_GOOGLE_OIDC_AUDIENCE. Unset, it is empty, so no
+// account is pinned.
 
 // LoadConfig reads this provider's own variables from getenv, in the order config.Load read them:
 // BROKER_GOOGLE_OIDC_ISSUER and BROKER_GOOGLE_OIDC_AUDIENCE, then, each refused without that
@@ -196,9 +216,10 @@ func (c Config) Serves(use identity.Use, site identity.Site) error {
 
 // Check is this provider's rule against what the broker's own settings name: an audience with no
 // Google caller of any kind would read Google's keys at boot and then accept no token at all.
-// callers is whether BROKER_API_ACCOUNTS or BROKER_NATS_SERVICES names a Google account.
-func (c Config) Check(callers bool) error {
-	if c.Audience != "" && !callers && len(c.ServicesByAccount) == 0 {
+// NamedAsCaller, which WithShared fills, is whether BROKER_API_ACCOUNTS or BROKER_NATS_SERVICES
+// names a Google account.
+func (c Config) Check() error {
+	if c.Audience != "" && !c.NamedAsCaller && len(c.ServicesByAccount) == 0 {
 		return fmt.Errorf("BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller: a google: entry in BROKER_API_ACCOUNTS, a VM service in BROKER_VM_SERVICES or a google: edge-listener entry in BROKER_NATS_SERVICES; with none, no Google identity token for that audience could ever be accepted")
 	}
 	return nil
@@ -385,4 +406,75 @@ func orDefault(v, d string) string {
 		return d
 	}
 	return v
+}
+
+// Open builds the Google provider from this configuration: the issuer BROKER_GOOGLE_OIDC_ISSUER
+// names, its key set read only where BROKER_GOOGLE_OIDC_AUDIENCE or BROKER_NATS_GOOGLE_AUDIENCE
+// gives it an audience, the machine and person audiences, the sign-in domain the broker's own
+// settings name, the exchange's Google entries, and the API's and the NATS auth service's callers
+// at their audiences.
+func (c Config) Open(keys identity.Keys) (identity.Opened, error) {
+	if c.Audience != "" || c.NATSAudience != "" {
+		var err error
+		if c.Keys, err = keys(c.Issuer); err != nil {
+			return identity.Opened{}, err
+		}
+	}
+	p, err := New(c)
+	if err != nil {
+		return identity.Opened{}, err
+	}
+	// The provider's own field of GET /v1/settings, google_exchange_audience, documented on its
+	// SettingsFields struct, which cipher-refgen reads.
+	built := identity.Opened{Provider: p, Callers: map[identity.Use]identity.CallerVerifier{}, Settings: settingsfields.Of(p.Settings())}
+	if c.Audience != "" {
+		built.Callers[identity.UseAPI] = p.CallerVerifier([]string{c.Audience})
+	}
+	if c.NATSAudience != "" {
+		built.Callers[identity.UseNATS] = p.CallerVerifier([]string{c.NATSAudience})
+	}
+	return built, nil
+}
+
+// WithShared is this configuration carrying what the broker's own settings know: the Workspace
+// domain a person signs in from, and whether any setting names a Google account as a caller,
+// which Check reads.
+func (c Config) WithShared(shared identity.Shared) identity.ProviderConfig {
+	c.SignInDomain = shared.SignInDomain
+	c.NamedAsCaller = shared.Callers[Kind]
+	return c
+}
+
+// Exchanges reports whether a machine exchanges its identity token: BROKER_GOOGLE_OIDC_AUDIENCE
+// is the audience such a token carries, and no machine trades without it.
+func (c Config) Exchanges() bool { return c.Audience != "" }
+
+// ExchangeFields is what the boot's token-exchange line says of this provider. Every machine
+// counts, a job's among them, and the job ones again on their own, as the line always counted
+// BROKER_VM_EXCHANGE_JOB_ACCOUNTS.
+func (c Config) ExchangeFields() []any {
+	jobs := 0
+	for _, entry := range c.Machines {
+		if entry.Job.Listed() {
+			jobs++
+		}
+	}
+	return []any{"machines", len(c.Machines), "job_machines", jobs}
+}
+
+// NATSAudienceSet reports whether BROKER_NATS_GOOGLE_AUDIENCE carries a value, which the broker
+// asks where it decides whether a BROKER_NATS_* setting is set at all.
+func (c Config) NATSAudienceSet() bool { return c.NATSAudience != "" }
+
+// LogSettings says what this provider's settings turn on, as the boot said before the variables
+// moved: one line for the machine identity where an audience is set, and one for a person's
+// sign-in where the device audience is.
+func (c Config) LogSettings() {
+	if c.Audience != "" {
+		slog.Info("google machine identity", "issuer", redact.URL(c.Issuer), "audience", c.Audience,
+			"services", strings.Join(c.Services(), ","), "fleets", len(c.Machines))
+	}
+	if c.PersonAudience != "" {
+		slog.Info("google person sign-in", "issuer", redact.URL(c.Issuer), "audience", c.PersonAudience, "domain", c.SignInDomain)
+	}
 }

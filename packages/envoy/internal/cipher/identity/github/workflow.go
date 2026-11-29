@@ -113,7 +113,7 @@ func (p *Provider) workflow(token map[string]any, session string, projects []str
 
 // resultRun answers the claims for a run of a workflow the result entries list under key, on ref:
 // the entry whose pattern matches ref gives the project and the person, the session is the
-// workflow's own (exchange.ResultSession), which a request may name or leave out, the principal is
+// workflow's own (ResultSession), which a request may name or leave out, the principal is
 // the workflow whatever its ref, and the token carries the run (readCIRun). A ref no pattern
 // matches is no entry's run, and one two patterns match is refused naming both, since the run
 // would have two answers. The request may name the entry's project or nothing, as for every

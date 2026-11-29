@@ -28,8 +28,15 @@ type TradeFixture struct {
 // for audience: every token type it configures names that issuer and that audience. A valid token
 // is the issuer's standard claims for Subject and Audience with Claims merged over them, and it
 // verifies to the account Want. Trades are the exchanges it decides, at least one.
+//
+// Want is the account of a provider that verifies the broker's own callers
+// (identity.CallerProvider) and the zero account of one that verifies none, whose Subject and
+// Claims the contract does not read: the contract refuses a fixture that says one and a provider
+// that is the other.
 type Fixture struct {
-	New      func(t *testing.T, issuer string, keys *oidc.Keys, audience string) identity.Provider
+	New func(t *testing.T, issuer string, keys *oidc.Keys, audience string) identity.Provider
+	// Kind is the kind the provider answers.
+	Kind     identity.Kind
 	Audience string
 	Subject  string
 	Claims   map[string]any
@@ -63,15 +70,29 @@ func Contract(t *testing.T, f Fixture) {
 		maps.Copy(merged, f.Claims)
 		return issuer.Mint(t, key, merged)
 	}
+	callers, verifiesCallers := p.(identity.CallerProvider)
+	if wanted := f.Want != (identity.Account{}); verifiesCallers != wanted {
+		t.Fatalf("identitytest: the provider is an identity.CallerProvider = %v and the fixture names an account to verify to = %v; a provider that verifies the broker's own callers names one, and a provider that verifies none names none", verifiesCallers, wanted)
+	}
 	verify := func(raw string) (identity.Caller, error) {
-		return p.CallerVerifier([]string{f.Audience}).VerifyCaller(ctx, raw)
+		return callers.CallerVerifier([]string{f.Audience}).VerifyCaller(ctx, raw)
 	}
 
 	t.Run("its kind", func(t *testing.T) {
-		if p.Kind() != f.Want.Kind {
-			t.Errorf("Kind() = %q, want %q", p.Kind(), f.Want.Kind)
+		if p.Kind() != f.Kind {
+			t.Errorf("Kind() = %q, want %q", p.Kind(), f.Kind)
+		}
+		if verifiesCallers && f.Want.Kind != f.Kind {
+			t.Errorf("the fixture verifies to an account of kind %q, want its own kind %q", f.Want.Kind, f.Kind)
 		}
 	})
+	if !verifiesCallers {
+		// The cases below present a token to a caller verifier, and this provider has none: its
+		// tokens reach the broker at the token exchange, which verifies them against the issuer
+		// and audience the type names, held below.
+		contractTypesAndTrades(t, p, f, issuer.URL())
+		return
+	}
 	t.Run("a valid token verifies to its account and subject", func(t *testing.T) {
 		caller, err := verify(token(issuer.Claims(f.Subject, f.Audience)))
 		if err != nil {
@@ -103,6 +124,14 @@ func Contract(t *testing.T, f Fixture) {
 			t.Errorf("VerifyCaller(an expired token) = %v, want oidc.ErrExpired", err)
 		}
 	})
+	contractTypesAndTrades(t, p, f, issuer.URL())
+}
+
+// contractTypesAndTrades holds what every provider answers, whether or not it verifies a caller:
+// each configured subject type names the issuer and audience it was built for, and each trade
+// decides its principal.
+func contractTypesAndTrades(t *testing.T, p identity.Provider, f Fixture, issuer string) {
+	t.Helper()
 	t.Run("each subject type names the configured issuer and audience", func(t *testing.T) {
 		var subjects int
 		for _, tt := range p.TokenTypes() {
@@ -110,8 +139,8 @@ func Contract(t *testing.T, f Fixture) {
 				continue
 			}
 			subjects++
-			if tt.Issuer != issuer.URL() || tt.Audience != f.Audience {
-				t.Errorf("token type %s names issuer %q and audience %q, want %q and %q", tt.Name, tt.Issuer, tt.Audience, issuer.URL(), f.Audience)
+			if tt.Issuer != issuer || tt.Audience != f.Audience {
+				t.Errorf("token type %s names issuer %q and audience %q, want %q and %q", tt.Name, tt.Issuer, tt.Audience, issuer, f.Audience)
 			}
 		}
 		if subjects == 0 {

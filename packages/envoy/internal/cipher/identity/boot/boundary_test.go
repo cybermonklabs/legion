@@ -12,11 +12,8 @@ import (
 
 const module = "github.com/sjawhar/envoy"
 
-// registryPackages may import a provider package: the two registries of the kinds of a build.
-var registryPackages = []string{
-	module + "/internal/cipher/identity/boot",
-	module + "/internal/cipher/identity/providers",
-}
+// registryPackages may import a provider package: the registry of the kinds of a build.
+var registryPackages = []string{module + "/internal/cipher/identity/boot"}
 
 // forbiddenToProviders are the broker's consumers of identity, which a provider must never import:
 // a provider is a leaf that the consumers reach through the registry, never the other way round.
@@ -82,7 +79,7 @@ func TestEachProviderStaysInItsPackage(t *testing.T) {
 		}
 		for _, imported := range imports {
 			if providers[imported] {
-				t.Errorf("%s imports the provider package %s; only the provider's own package and the registries (identity/boot, identity/providers) name a provider", pkg, imported)
+				t.Errorf("%s imports the provider package %s; only the provider's own package and the registry (identity/boot) name a provider", pkg, imported)
 			}
 		}
 	}

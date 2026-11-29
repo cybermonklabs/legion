@@ -56,6 +56,31 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if len(c.Reads) > 0 && c.ExchangeAudience == "" {
 		return Config{}, fmt.Errorf("BROKER_EXCHANGE_READ_ACCOUNTS needs BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present")
 	}
+	// BROKER_EXCHANGE_JOB_ACCOUNTS: the Kubernetes service accounts whose pods run a job that writes
+	// for no person, whitespace-separated <service account>=<projects>[=<session>] entries, such as
+	// system:serviceaccount:example-ns:example-job=EXAMPLE or
+	// system:serviceaccount:example-ns:example-sweeper=public,PRIVA,PRIVB=example-sweeper. The
+	// projects are one project key, or public followed by ,<key> for each of at most 16 private
+	// projects, the keys in any order, public counting toward none (exchange.ParseJobProjects). The
+	// token minted for a pod of the account names the account as its service and no person, holds no
+	// OAuth scope, so a route that needs one refuses it before Dispatch's project check runs, and
+	// carries the entry's projects whatever the exchange request names: the project scope named and
+	// its one project, for which that check judges the token as it judges a person's named token for
+	// that project, or the project scope public and the private projects, beside which it reaches
+	// every public project. At this release Dispatch does not read a public token's list, so such a
+	// token writes wherever a token that names no project may. A request may name no project or only
+	// projects of the entry, and one naming any other is refused. It writes under the session the
+	// entry fixes; an entry that fixes none requires the pod to name its own session, which a
+	// registration (BROKER_POD_REGISTRARS) may choose for it. The session is everything after the
+	// second "=", so it alone may carry one. Refused at start, naming the setting and the entry: an
+	// entry not of that form or with a blank account; an account that is not
+	// system:serviceaccount:<namespace>:<name>, or is a namespace's default account; an account listed
+	// twice; projects of any other spelling; an account BROKER_EXCHANGE_ACCOUNTS or
+	// BROKER_EXCHANGE_READ_ACCOUNTS lists too, since one account has one answer; and an account
+	// BROKER_POD_OPERATORS maps to a person. Needs BROKER_K8S_OIDC_ISSUER and
+	// BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present. A broker of a build older than this
+	// setting does not read it, so it mints those accounts no token at all. Unset, no account
+	// exchanges for a job's token.
 	jobs, err := parseJobAccounts("BROKER_EXCHANGE_JOB_ACCOUNTS", getenv("BROKER_EXCHANGE_JOB_ACCOUNTS"))
 	if err != nil {
 		return Config{}, err
@@ -161,13 +186,12 @@ func (c Config) Mentions(account identity.Account) []identity.Mention {
 	return mentions
 }
 
-// Services is the services this provider's entries register as owners of secrets, and there are
-// none: an account entry names a person or acts as the account itself, a job entry names the
-// account, and a read entry's service is what its minted token calls itself, not an owner a
-// secret may name (cmd/cipherd's serviceNames, which registers what this answers, and
-// config's mappedAccountRefusal, which holds a person's login service apart from it). Only
-// BROKER_SERVICES and the google provider's fleets register owners.
-func (c Config) Services() []string { return nil }
+// This provider's entries register no owner of a secret, so it answers no Services: an account
+// entry names a person or acts as the account itself, a job entry names the account, and a read
+// entry's service is what its minted token calls itself, not an owner a secret may name
+// (cmd/cipherd's serviceNames, which registers what the providers answer, and config's
+// mappedAccountRefusal, which holds a person's login service apart from it). Only BROKER_SERVICES
+// and the google provider's fleets register owners.
 
 // ParseAccount reads account as a Kubernetes service account's subject, answering false for text
 // of another form, which another provider may claim. It refuses, naming setting and the entry
@@ -375,3 +399,54 @@ func parseAudienceList(setting, value string) ([]string, error) {
 	}
 	return audiences, nil
 }
+
+// Open builds the Kubernetes provider from this configuration: the cluster BROKER_K8S_OIDC_ISSUER
+// names, the exchange's account and read entries, the pod verifiers at BROKER_K8S_OIDC_AUDIENCE
+// and BROKER_POD_REGISTRATION_AUDIENCE, and the API's and the NATS auth service's callers at
+// their audiences. A broker told about no cluster reads no key set and verifies no pod.
+func (c Config) Open(keys identity.Keys) (identity.Opened, error) {
+	if c.Issuer != "" {
+		var err error
+		if c.Keys, err = keys(c.Issuer); err != nil {
+			return identity.Opened{}, err
+		}
+	}
+	p, err := New(c)
+	if err != nil {
+		return identity.Opened{}, err
+	}
+	built := identity.Opened{Provider: p, Callers: map[identity.Use]identity.CallerVerifier{}}
+	if c.Issuer == "" {
+		return built, nil
+	}
+	built.Pods = p.PodVerifier(c.Audiences)
+	if c.PodRegistrationAudience != "" {
+		built.PodRegistration = p.PodVerifier([]string{c.PodRegistrationAudience})
+	}
+	built.Callers[identity.UseAPI] = p.CallerVerifier(c.Audiences)
+	if c.NATSAudience != "" {
+		built.Callers[identity.UseNATS] = p.CallerVerifier([]string{c.NATSAudience})
+	}
+	return built, nil
+}
+
+// Exchanges reports whether a pod exchanges its token: BROKER_EXCHANGE_K8S_AUDIENCE is the
+// audience such a token carries, and no pod trades without it.
+func (c Config) Exchanges() bool { return c.ExchangeAudience != "" }
+
+// ExchangeFields is what the boot's token-exchange line says of this provider. The job entries
+// LoadConfig appends to Accounts are counted apart, as the line always counted
+// BROKER_EXCHANGE_JOB_ACCOUNTS.
+func (c Config) ExchangeFields() []any {
+	jobs := 0
+	for _, entry := range c.Accounts {
+		if entry.Job.Listed() {
+			jobs++
+		}
+	}
+	return []any{"kubernetes", c.ExchangeAudience != "", "accounts", len(c.Accounts) - jobs, "read_accounts", len(c.Reads), "job_accounts", jobs}
+}
+
+// NATSAudienceSet reports whether BROKER_NATS_K8S_AUDIENCE carries a value, which the broker asks
+// where it decides whether a BROKER_NATS_* setting is set at all.
+func (c Config) NATSAudienceSet() bool { return c.NATSAudience != "" }

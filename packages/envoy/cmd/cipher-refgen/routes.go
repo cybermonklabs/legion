@@ -23,6 +23,12 @@ const approvalDir = envoyDir + "/internal/cipher/approval"
 // varies stands in for a message refgen cannot spell out, such as a wrapped error's own text.
 const varies = "(varies)"
 
+// noAccountField is the field of *identity.NoAccountError that carries the refusal an API route
+// answers a sound token naming no account with: each caller identity provider writes its own
+// sentence into it, so a refusal whose message is that field reads as every registered
+// provider's words (providerReasons) rather than as a message refgen cannot spell out.
+const noAccountField = "Reason"
+
 // refusalWriters is each API function that answers a refusal, called (w, status, code, message,
 // …), with the type of the body it answers when that body carries more than code and error. The
 // NATS writer hold's routes answer every refusal through writeHoldRefusal, whose body names its
@@ -692,6 +698,13 @@ func (g *graph) resolve(info funcInfo, params map[string][]string, visiting map[
 			}
 			messages := g.eval(s.call.Args[3], env, s.sentinels)
 			if len(messages) == 0 {
+				reasons, err := g.providerReasons(s.call.Args[3])
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", s.at, err)
+				}
+				messages = reasons
+			}
+			if len(messages) == 0 {
 				messages = []string{varies}
 			}
 			for _, status := range statuses {
@@ -870,6 +883,60 @@ func (g *graph) eval(e ast.Expr, env map[string][]string, sentinels []string) []
 		}
 	}
 	return nil
+}
+
+// providerReasons is every sentence the registered caller identity providers give a token that
+// verifies and names no account: the NoAccountError values their packages build, in registry file
+// order and then source order. A refusal whose message is such an error's own field (e.Reason)
+// says one of them, and which one is the caller's kind, so the page lists them all. It answers
+// nil for any other expression, which leaves the message as varies.
+func (g *graph) providerReasons(e ast.Expr) ([]string, error) {
+	sel, ok := e.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != noAccountField {
+		return nil, nil
+	}
+	kinds, err := registryIDs(g.src.root, identityRegistryDir, "boot.go")
+	if err != nil {
+		return nil, err
+	}
+	var reasons []string
+	for _, kind := range kinds {
+		provider, err := g.pkg(identityDir + kind)
+		if err != nil {
+			return nil, err
+		}
+		for _, file := range provider.files {
+			ast.Inspect(file, func(n ast.Node) bool {
+				lit, ok := n.(*ast.CompositeLit)
+				if !ok {
+					return true
+				}
+				name, ok := lit.Type.(*ast.SelectorExpr)
+				if !ok || name.Sel.Name != "NoAccountError" {
+					return true
+				}
+				for _, elt := range lit.Elts {
+					kv, ok := elt.(*ast.KeyValueExpr)
+					key, isIdent := kv.Key.(*ast.Ident)
+					if !ok || !isIdent || key.Name != noAccountField {
+						continue
+					}
+					reason, ok := strLit(kv.Value)
+					if !ok {
+						if id, isIdent := kv.Value.(*ast.Ident); isIdent {
+							reason, ok = provider.stringConst(id.Name)
+						}
+					}
+					if !ok {
+						continue
+					}
+					reasons = append(reasons, reason)
+				}
+				return true
+			})
+		}
+	}
+	return reasons, nil
 }
 
 // handlerOutcomes is everything a route's handler can answer, with its authentication's

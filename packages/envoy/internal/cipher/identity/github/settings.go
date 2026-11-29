@@ -30,6 +30,21 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if len(c.Workflows) > 0 && c.Issuer == "" {
 		return Config{}, fmt.Errorf("BROKER_EXCHANGE_WORKFLOWS needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present")
 	}
+	// BROKER_EXCHANGE_JOB_WORKFLOWS: the GitHub workflows whose runs are a job that writes for no
+	// person, whitespace-separated <repository>=<workflow path>=<ref>=<projects>[=<session>] entries,
+	// such as example-org/example-repo=.github/workflows/sweep.yaml=refs/heads/main=public. The
+	// repository, the workflow and the ref are compared exactly, as BROKER_EXCHANGE_WORKFLOWS compares
+	// them, and the projects are spelled as BROKER_EXCHANGE_JOB_ACCOUNTS spells them. The token minted
+	// for a run names the workflow, <repository>/<workflow path>@<ref>, as its service and no person,
+	// holds no OAuth scope, and carries the entry's projects whatever the request names, as a job
+	// account's token does. It writes under the session the entry fixes; an entry that fixes none
+	// requires the run to name its own session. The session is everything after the fourth "=", so it
+	// alone may carry one. Refused at start, naming the setting and the entry: an entry not of that
+	// form or with a blank repository, workflow or ref; a workflow listed twice; projects of any other
+	// spelling; and a workflow BROKER_EXCHANGE_WORKFLOWS lists too, since one workflow run has one
+	// answer. Needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens
+	// its runs present. A broker of a build older than this setting does not read it, so it mints
+	// those runs no token at all. Unset, no workflow exchanges for a job's token.
 	jobs, err := parseJobWorkflows("BROKER_EXCHANGE_JOB_WORKFLOWS", getenv("BROKER_EXCHANGE_JOB_WORKFLOWS"))
 	if err != nil {
 		return Config{}, err
@@ -64,24 +79,16 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 // placeholders no proxy honours. The profile itself is checked where the file is read, since
 // nothing here reads a file: its shape by the profiles parser (policy.ParseProfiles), and that
 // result entries have it by the broker's ResultsEntryRules.
-func (c Config) Check(profilesFile string) error {
-	if len(c.Results) > 0 && profilesFile == "" {
+func (c Config) Check() error {
+	if len(c.Results) > 0 && c.ProfilesFile == "" {
 		return fmt.Errorf("BROKER_EXCHANGE_RESULT_WORKFLOWS needs BROKER_PROFILES_FILE: a result entry's run is granted a proxy placeholder, which the proxy block of the profile %s, of kind %s, makes a write to Dispatch", oauthwire.AirlockResultsName, policy.ProxyBlockKindDPoP)
 	}
 	return nil
 }
 
-// Serves answers nil for every use: no setting names a GitHub account as an API or NATS caller,
-// so no site of one reaches this provider.
-func (c Config) Serves(identity.Use, identity.Site) error { return nil }
-
-// Mentions is empty: this provider's settings name workflows, never an account another setting
-// could name.
-func (c Config) Mentions(identity.Account) []identity.Mention { return nil }
-
-// Services is empty: a workflow entry names a person, and a job workflow's token names the
-// workflow itself, never a service another setting could name.
-func (c Config) Services() []string { return nil }
+// This provider answers no question about an account: its settings name workflows, so it has no
+// site to serve, no mention to make and no owner service to register, and the broker asks each
+// of those only of the configurations that answer it (identity.ProviderConfig).
 
 // workflowName is a workflow as a refusal names it and as both workflow settings key it:
 // <repository>=<workflow path>=<ref>.
@@ -200,3 +207,50 @@ func CheckRefPattern(pattern string) error {
 func ResultSession(repository, workflow string) string {
 	return "ci-results:" + repository + "/" + workflow
 }
+
+// Open builds the GitHub provider from this configuration: the issuer
+// BROKER_EXCHANGE_GITHUB_ISSUER names, read only where it is set, its audience, and the exchange's
+// workflow entries.
+func (c Config) Open(keys identity.Keys) (identity.Opened, error) {
+	if c.Issuer != "" {
+		var err error
+		if c.Keys, err = keys(c.Issuer); err != nil {
+			return identity.Opened{}, err
+		}
+	}
+	p, err := New(c)
+	if err != nil {
+		return identity.Opened{}, err
+	}
+	return identity.Opened{Provider: p}, nil
+}
+
+// WithShared is this configuration carrying the airlock's profiles file, which Check reads: a
+// result entry's run is granted a placeholder that only a profile's proxy block makes a write.
+func (c Config) WithShared(shared identity.Shared) identity.ProviderConfig {
+	c.ProfilesFile = shared.ProfilesFile
+	return c
+}
+
+// Exchanges reports whether a workflow run exchanges its token: BROKER_EXCHANGE_GITHUB_ISSUER is
+// the issuer such a token carries, and no run trades without it.
+func (c Config) Exchanges() bool { return c.Issuer != "" }
+
+// ExchangeFields is what the boot's token-exchange line says of this provider. The job entries
+// LoadConfig appends to Workflows are counted apart, as the line always counted
+// BROKER_EXCHANGE_JOB_WORKFLOWS.
+func (c Config) ExchangeFields() []any {
+	jobs := 0
+	for _, entry := range c.Workflows {
+		if entry.Job.Listed() {
+			jobs++
+		}
+	}
+	return []any{"github", c.Issuer != "", "workflows", len(c.Workflows) - jobs, "job_workflows", jobs,
+		"result_workflows", len(c.Results)}
+}
+
+// ResultWorkflows reports whether any entry lists a run that writes only the results of its
+// project's spec checks (BROKER_EXCHANGE_RESULT_WORKFLOWS), which the broker asks where it holds
+// the airlock's profiles to what those runs need.
+func (c Config) ResultWorkflows() bool { return len(c.Results) > 0 }

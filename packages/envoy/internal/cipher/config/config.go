@@ -143,47 +143,42 @@ type Config struct {
 	// BROKER_MACHINE_LOGIN_URL. Set with BROKER_EDGE_LISTEN_ADDR. cmd/cipherd refuses an http one
 	// unless the store is a development store, as it does BROKER_EDGE_URL.
 	EdgeMachineLoginURL string
-	// BROKER_API_ACCOUNTS: the accounts that call the broker's named-caller routes — the
-	// approval routes Dispatch's server calls on a person's behalf, the introspection route
-	// a resource server reads one of the broker's access tokens back through, and the grant-log
-	// route a quarterly access review reads the broker's audit trail through —
-	// whitespace-separated <caller>=<account> entries. An account is a Kubernetes service
-	// account, written as the subject a projected token carries
-	// (dispatch=system:serviceaccount:example-ns:example-dispatch), or a Google service
-	// account, written as google: and the account's address
-	// (listener=google:example-listener@example-project.iam.gserviceaccount.com). The two kinds
-	// are told apart by the entry's own text and never by guessing at its shape: a Kubernetes
-	// subject names its kind already, and the google: tag names the other, so a mistyped
-	// address is refused as the kind it was written as rather than read as the other.
-	//
-	// A Kubernetes caller presents its own projected token, of an audience BROKER_K8S_OIDC_AUDIENCE
-	// lists, verified against BROKER_K8S_OIDC_ISSUER as every other ServiceAccount token the
-	// broker takes is, and is looked up by the token's sub; so a Kubernetes entry needs that
-	// pair. A Google caller presents its machine's own Google identity token, for
-	// BROKER_GOOGLE_OIDC_AUDIENCE — the audience every machine of the deployment already holds
-	// one for — verified against BROKER_GOOGLE_OIDC_ISSUER, and is looked up by the token's
-	// email; so a Google entry needs BROKER_GOOGLE_OIDC_AUDIENCE. Either token is refused if it
-	// lives longer than an hour from its issue, as a service's login token is. A project's
-	// default Google accounts and Google-managed service agents are refused here as they are in
-	// BROKER_VM_SERVICES, since a token from one proves nothing about which machine is asking.
-	//
-	// The caller's name decides what the account may do, and the broker
-	// knows three: dispatch reaches every one of those routes, the ten Dispatch's server relays
-	// a person's decisions and reads through as well as introspection; listener reaches
-	// introspection alone, since the Envoy listener reads a token back and relays no decision;
-	// and access-review reaches GET /v1/grant-log alone, which answers every audit row of a
-	// closed period, so whoever runs the quarterly review reads the whole trail and can decide
-	// nothing, release no secret value and write no row. Dispatch's server is deliberately not
-	// given that last one: it already holds approval authority over every person's secrets, and
-	// the review is a reader, so the two stay separate names and separate accounts. A
-	// name the broker does not know refuses the boot naming it and the names it knows, so a typo
-	// never quietly produces a caller that reaches nothing, and a new caller is a deliberate
-	// edit to the broker's own table (api.AccountFor). A listed caller reaching a route its name
-	// does not carry is 403 ACCOUNT_LACKS_POWER, which is a different fact from an account that
-	// is not listed at all (403 ACCOUNT_NOT_LISTED). A namespace's default account is refused, as
-	// is an account given twice, since each account names one caller. APIAccounts is keyed by
-	// account, a ServiceAccount subject or a Google account address with its kind, each answering
-	// its caller and that caller's powers. Unset, no caller reaches those routes.
+	// BROKER_API_ACCOUNTS: the accounts that call the broker's named-caller routes — the approval
+	// routes Dispatch's server calls on a person's behalf, the introspection route a resource server
+	// reads one of the broker's access tokens back through, and the grant-log route a quarterly access
+	// review reads the broker's audit trail through — whitespace-separated <caller>=<account> entries.
+	// An account is a Kubernetes service account, written as the subject a projected token carries
+	// (dispatch=system:serviceaccount:example-ns:example-dispatch), or a Google service account,
+	// written as google: and the account's address
+	// (listener=google:example-listener@example-project.iam.gserviceaccount.com). The two kinds are
+	// told apart by the entry's own text and never by guessing at its shape: a Kubernetes subject
+	// names its kind already, and the google: tag names the other, so a mistyped address is refused as
+	// the kind it was written as rather than read as the other. A Kubernetes caller presents its own
+	// projected token, of an audience BROKER_K8S_OIDC_AUDIENCE lists, verified against
+	// BROKER_K8S_OIDC_ISSUER as every other ServiceAccount token the broker takes is, and is looked up
+	// by the token's sub; so a Kubernetes entry needs that pair. A Google caller presents its
+	// machine's own Google identity token, for BROKER_GOOGLE_OIDC_AUDIENCE — the audience every
+	// machine of the deployment already holds one for — verified against BROKER_GOOGLE_OIDC_ISSUER,
+	// and is looked up by the token's email; so a Google entry needs BROKER_GOOGLE_OIDC_AUDIENCE.
+	// Either token is refused if it lives longer than an hour from its issue, as a service's login
+	// token is. A project's default Google accounts and Google-managed service agents are refused here
+	// as they are in BROKER_VM_SERVICES, since a token from one proves nothing about which machine is
+	// asking. The caller's name decides what the account may do, and the broker knows three: dispatch
+	// reaches every one of those routes, the ten Dispatch's server relays a person's decisions and
+	// reads through as well as introspection; listener reaches introspection alone, since the Envoy
+	// listener reads a token back and relays no decision; and access-review reaches GET /v1/grant-log
+	// alone, which answers every audit row of a closed period, so whoever runs the quarterly review
+	// reads the whole trail and can decide nothing, release no secret value and write no row.
+	// Dispatch's server is deliberately not given that last one: it already holds approval authority
+	// over every person's secrets, and the review is a reader, so the two stay separate names and
+	// separate accounts. A name the broker does not know refuses the boot naming it and the names it
+	// knows, so a typo never quietly produces a caller that reaches nothing, and a new caller is a
+	// deliberate edit to the broker's own table (api.AccountFor). A listed caller reaching a route its
+	// name does not carry is 403 ACCOUNT_LACKS_POWER, which is a different fact from an account that
+	// is not listed at all (403 ACCOUNT_NOT_LISTED). A namespace's default account is refused, as is
+	// an account given twice, since each account names one caller. APIAccounts is keyed by
+	// ServiceAccount subject and GoogleAPIAccounts by Google account address, each answering its
+	// caller and that caller's powers. Unset, no caller reaches those routes.
 	APIAccounts map[identity.Account]api.Account
 	// BROKER_SIGNIN_ISSUER, BROKER_SIGNIN_CLIENT_ID, BROKER_SIGNIN_CLIENT_SECRET_FILE,
 	// BROKER_SIGNIN_DOMAIN, BROKER_SIGNIN_SESSION_SECONDS: the broker's own OpenID Connect client,
@@ -2758,18 +2753,22 @@ func Load(getenv func(string) string) (Config, error) {
 	// Every listed service is a caller of the auth service too, whose own kind of NATS audience
 	// it needs. That is Open's to refuse, where the verifiers are built (boot.Open), so this
 	// function hands it the entries and holds nothing to an audience itself.
-	var natsServices []boot.NATSService
+	var natsServices []identity.NATSService
 	if cfg.NATS.Enabled() {
 		for _, entry := range cfg.NATS.Services {
 			callerKinds[entry.Account.Kind] = true
-			natsServices = append(natsServices, boot.NATSService{Kind: entry.Account.Kind, Name: entry.Name()})
+			natsServices = append(natsServices, identity.NATSService{Kind: entry.Account.Kind, Name: entry.Name()})
 		}
 	}
-	shared := boot.Shared{Callers: callerKinds, NATSServices: natsServices, ProfilesFile: cfg.ProfilesFile}
+	// What the broker's own settings know reaches a provider one way: its configuration carries
+	// it. The sign-in domain is read further down, with the rest of the sign-in client, and the
+	// settings carry the whole of it again there.
+	shared := identity.Shared{Callers: callerKinds, NATSServices: natsServices, ProfilesFile: cfg.ProfilesFile}
+	cfg.Identity = cfg.Identity.WithShared(shared)
 	// The checks that span a provider's settings and the broker's own: the google provider's,
 	// that its audience needs a Google caller of some kind, and the github provider's, that its
 	// result entries need the profiles file whose profile makes their placeholder a write.
-	if err := cfg.Identity.Check(shared); err != nil {
+	if err := cfg.Identity.Check(); err != nil {
 		return Config{}, err
 	}
 	// The sign-in domain is read below, with the rest of the sign-in client, and handed over

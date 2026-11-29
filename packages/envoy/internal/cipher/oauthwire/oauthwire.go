@@ -121,7 +121,7 @@ const (
 	//
 	// A caller that wants a Dispatch access token and nothing else sends "false": each trade
 	// that asks writes a launcher_credentials row keyed by the machine and the key it proved
-	// (the google identity provider's MachineSubject) and a token_login audit row, and a key is one process's, so a
+	// (google.MachineSubject) and a token_login audit row, and a key is one process's, so a
 	// fleet of short-lived callers that never read a secret would fill an operator's
 	// machine-logins list with rows nothing ever removes. Every TypeScript client's machine trade
 	// declines (packages/cipher-client/src/environment.ts, brokerTokenClient): none of them reads
@@ -396,7 +396,7 @@ func BaseProjectScope(word string) string {
 
 // AccountSubjectPrefix opens a Kubernetes service account's subject,
 // system:serviceaccount:<namespace>:<name>. It tells a Kubernetes subject from a Google account
-// address where a reader holds one string that may be either (exchange.Set.ProjectsForAccount);
+// address where a reader holds one string that may be either (identity.Registry.ProjectsForAccount);
 // whether a string is a whole subject is AccountSubject's to answer.
 const AccountSubjectPrefix = "system:serviceaccount:"
 
@@ -406,7 +406,7 @@ const AccountSubjectPrefix = "system:serviceaccount:"
 // account its settings name to it (config), and the exchange every account entry and read entry
 // (exchange.NewSet), so it is also the service a ProjectScopeNamed token that names no person
 // and no project carries: the one entry that mints that shape is an account entry naming no
-// person, whose token acts as the account (exchange.Set.Pod). A resource server reads a named
+// person, whose token acts as the account (the kubernetes provider's entry). A resource server reads a named
 // token that names no person and no project and a service this does not match whole as no token
 // the broker mints (ciphertoken). A job's named token names no person and one project, and its
 // service is any identity a job entry lists, an account, a workflow or a Google account.

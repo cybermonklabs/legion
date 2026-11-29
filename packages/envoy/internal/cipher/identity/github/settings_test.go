@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 )
 
@@ -202,17 +203,18 @@ func TestAResultEntryNeedsTheProfilesFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Check(""); err == nil || !strings.Contains(err.Error(), "BROKER_EXCHANGE_RESULT_WORKFLOWS") || !strings.Contains(err.Error(), "BROKER_PROFILES_FILE") {
+	if err := c.Check(); err == nil || !strings.Contains(err.Error(), "BROKER_EXCHANGE_RESULT_WORKFLOWS") || !strings.Contains(err.Error(), "BROKER_PROFILES_FILE") {
 		t.Errorf("Check(no profiles file) = %v, want a refusal naming both settings", err)
 	}
-	if err := c.Check("/etc/broker/profiles.json"); err != nil {
+	withFile := c.WithShared(identity.Shared{ProfilesFile: "/etc/broker/profiles.json"}).(github.Config)
+	if err := withFile.Check(); err != nil {
 		t.Errorf("Check(a profiles file) = %v, want none", err)
 	}
 	none, err := github.LoadConfig(getenv(withGitHub()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := none.Check(""); err != nil {
+	if err := none.Check(); err != nil {
 		t.Errorf("Check(no result entry and no profiles file) = %v, want none", err)
 	}
 }

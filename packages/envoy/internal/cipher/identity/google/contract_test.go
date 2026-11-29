@@ -32,6 +32,7 @@ func TestGoogleRunsTheIdentityContract(t *testing.T) {
 			}
 			return p
 		},
+		Kind:     google.Kind,
 		Audience: "https://broker.example",
 		Subject:  "1234567890",
 		Claims:   machine,

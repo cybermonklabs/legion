@@ -92,6 +92,9 @@ type Config struct {
 	// which config hands this provider with its own settings. An empty one admits nobody
 	// (oidc.WorkspaceLogin).
 	SignInDomain string
+	// NamedAsCaller is whether BROKER_API_ACCOUNTS or BROKER_NATS_SERVICES names a Google
+	// account, which the broker's own settings know and this provider's do not (WithShared).
+	NamedAsCaller bool
 	// BROKER_VM_EXCHANGE_ACCOUNTS, BROKER_VM_EXCHANGE_JOB_ACCOUNTS: what the token a machine of each
 	// fleet is minted writes for. BROKER_VM_EXCHANGE_ACCOUNTS names the person and the Dispatch
 	// project each fleet writes for, whitespace-separated

@@ -29,10 +29,8 @@ func TestGitHubRunsTheIdentityContract(t *testing.T) {
 			}
 			return p
 		},
+		Kind:     github.Kind,
 		Audience: "https://broker.example",
-		Subject:  "repo:example-org/example-repo:ref:refs/heads/main",
-		Claims:   claims,
-		Want:     identity.Account{Kind: github.Kind, Address: contractRun},
 		Trades:   []identitytest.TradeFixture{{TokenType: github.SubjectTokenType, Claims: claims, WantPrincipal: "workflow:" + contractRun}},
 	})
 }

@@ -44,88 +44,53 @@ type Boot struct {
 // broker's environment: one value per kind, in rank order. config holds it whole and reads no
 // variable of a provider's.
 type Settings struct {
-	// configs is each kind's Config, as its LoadConfig answered (ConfigOf reads one).
-	configs map[identity.Kind]any
-	// shared is what a provider needs from the broker's own settings rather than from its own
-	// variables; today the Workspace domain BROKER_SIGNIN_DOMAIN names, which the google
-	// provider holds a signing-in person to.
-	shared Shared
-}
-
-// Shared is what config knows and the providers do not: the kinds of account the settings config
-// owns name as callers, and the sign-in domain the broker holds a person to.
-type Shared struct {
-	// Callers is the kinds BROKER_API_ACCOUNTS and BROKER_NATS_SERVICES name.
-	Callers map[identity.Kind]bool
-	// SignInDomain is BROKER_SIGNIN_DOMAIN.
-	SignInDomain string
-	// NATSServices are the services BROKER_NATS_SERVICES lists, each with its kind, on a broker
-	// that runs the NATS auth service; none on one that does not, which verifies no NATS token.
-	NATSServices []NATSService
-	// ProfilesFile is BROKER_PROFILES_FILE, the airlock's profiles, which the github provider's
-	// result entries need: their runs are granted a placeholder that only a profile's proxy block
-	// makes a write.
-	ProfilesFile string
-}
-
-// NATSService is one listed service of the NATS auth service: the kind of account its token
-// names, and the entry's name in a refusal.
-type NATSService struct {
-	Kind identity.Kind
-	Name string
-}
-
-// opened is what one provider's registry file built from its settings: the provider, its caller
-// verifier for each use its settings give it an audience for, and the fields it adds to GET
-// /v1/settings (settingsfields.Of of its own SettingsFields struct; nil for none).
-type opened struct {
-	provider identity.Provider
-	callers  map[identity.Use]identity.CallerVerifier
-	settings map[string]string
+	// configs is each kind's own ProviderConfig, as its LoadConfig answered (ConfigOf reads
+	// one).
+	configs map[identity.Kind]identity.ProviderConfig
+	// shared is what the broker's own settings know and a provider's variables do not, which
+	// each configuration that reads any of it carries once (identity.Shared, configOf).
+	shared identity.Shared
 }
 
 // entry is one provider's registration: its kind, its rank (the order the registry asks the
-// providers in), how its variables are read (load), how it is built (open), and the questions
-// config asks it about an account or a setting of its own (serves, podsServed, mentions,
-// services, check). keys reads an issuer's key set once per Open, however many providers or
-// verifiers read that issuer. parseAccount reads an account of this kind wherever the broker's
-// settings name one, and accountForm is how such an account is written; parsePodAccount is the
-// pod provider's own reading, for the settings outside its package that name a pod's account.
-// exchanges says whether this provider accepts a subject token at all, and exchangeFields what
-// the one boot line says of it, so the "token exchange" record reads as it always has.
+// providers in), its own configuration as the broker reads one it was told nothing about (zero)
+// and as its package reads the environment (load). parseAccount reads an account of this kind
+// wherever the broker's settings name one, and accountForm is how such an account is written;
+// parseServiceAccount and parsePodAccount are the pod provider's own readings, for the settings
+// outside its package that name the account a service runs as or a pod's own. Every other
+// question the broker asks a provider is a method of its configuration (identity.ProviderConfig),
+// so no question here names a provider's type.
 type entry struct {
-	kind identity.Kind
-	rank int
-	// zero is this provider's Config as the broker reads one it was told nothing about, which
-	// every question of the provider's is answered from when the settings were never loaded.
-	zero func() any
-	// withShared is this provider's config carrying the fields config hands every provider
-	// (Shared), so one read answers every question of it: the opener, the checks and the boot
-	// lines all see the same configuration.
-	withShared      func(cfg any, shared Shared) any
-	load            func(getenv func(string) string) (any, error)
-	open            func(cfg any, shared Shared, keys func(issuer string) (*oidc.Keys, error), b *Boot) (opened, error)
-	parseAccount    func(setting, text, account string) (identity.Account, bool, error)
-	parsePodAccount func(setting, text, account string) (string, error)
-	// parseServiceAccount reads the account a service runs as, for the settings whose
-	// default-account refusal is the service one (ParseServiceAccount).
+	kind                identity.Kind
+	rank                int
+	zero                func() identity.ProviderConfig
+	load                func(getenv func(string) string) (identity.ProviderConfig, error)
+	parseAccount        func(setting, text, account string) (identity.Account, bool, error)
+	parsePodAccount     func(setting, text, account string) (string, error)
 	parseServiceAccount func(setting, text, account string) (string, error)
 	accountForm         string
-	serves              func(cfg any, use identity.Use, site identity.Site) error
-	podsServed          func(cfg any, setting string) error
-	check               func(cfg any, shared Shared) error
-	mentions            func(cfg any, account identity.Account) []identity.Mention
-	services            func(cfg any) []string
-	logSettings         func(cfg any)
-	exchanges           func(cfg any) bool
-	// natsAudience says whether this provider's own NATS audience setting carries a value
-	// (NATSAudience).
-	natsAudience func(cfg any) bool
-	// resultWorkflows says whether this provider lists callers whose tokens write only the
-	// results of their project's spec checks (ResultWorkflows).
-	resultWorkflows func(cfg any) bool
-	exchangeFields  func(cfg any) []any
 }
+
+// The questions only some providers answer: the broker asks each of a configuration that
+// implements it and passes over one that does not, so a provider declares no answer it does not
+// have. identity.ProviderConfig lists them with what each means.
+type (
+	sharing interface {
+		WithShared(identity.Shared) identity.ProviderConfig
+	}
+	serving interface {
+		Serves(identity.Use, identity.Site) error
+	}
+	podsServing interface{ PodsServed(setting string) error }
+	checking    interface{ Check() error }
+	mentioning  interface {
+		Mentions(identity.Account) []identity.Mention
+	}
+	registering   interface{ Services() []string }
+	natsAudienced interface{ NATSAudienceSet() bool }
+	resultListing interface{ ResultWorkflows() bool }
+	logging       interface{ LogSettings() }
+)
 
 // entries are the providers of this build, in rank order.
 var entries []entry
@@ -150,7 +115,7 @@ func Kinds() []identity.Kind {
 // variables moved; the first provider that refuses stops the load, so a configuration with
 // faults of two kinds is refused for the kubernetes one, then the google one, then github's.
 func Load(getenv func(string) string) (Settings, error) {
-	s := Settings{configs: make(map[identity.Kind]any, len(entries))}
+	s := Settings{configs: make(map[identity.Kind]identity.ProviderConfig, len(entries))}
 	for _, e := range entries {
 		cfg, err := e.load(getenv)
 		if err != nil {
@@ -161,9 +126,10 @@ func Load(getenv func(string) string) (Settings, error) {
 	return s, nil
 }
 
-// WithShared is s carrying what config knows: the kinds its own settings name as callers and the
-// sign-in domain. config sets it once, after it has read those settings.
-func (s Settings) WithShared(shared Shared) Settings {
+// WithShared is s carrying what config knows: the kinds its own settings name as callers, the
+// sign-in domain, the NATS services and the profiles file. config sets it once, after it has read
+// those settings, and every question asked afterwards reads a configuration carrying them.
+func (s Settings) WithShared(shared identity.Shared) Settings {
 	s.shared = shared
 	return s
 }
@@ -184,7 +150,7 @@ func ConfigOf[T any](s Settings, kind identity.Kind) (T, bool) {
 // (WithShared), and the provider's own zero value for a Settings that was never loaded: a zero
 // Settings is a broker told nothing, which every provider reads as trusting no issuer and
 // listing nothing, rather than a nil no question of a provider's could be asked of.
-func (s Settings) configOf(kind identity.Kind) any {
+func (s Settings) configOf(kind identity.Kind) identity.ProviderConfig {
 	for _, e := range entries {
 		if e.kind != kind {
 			continue
@@ -193,8 +159,8 @@ func (s Settings) configOf(kind identity.Kind) any {
 		if !held {
 			cfg = e.zero()
 		}
-		if e.withShared != nil {
-			cfg = e.withShared(cfg, s.shared)
+		if shares, ok := cfg.(sharing); ok {
+			cfg = shares.WithShared(s.shared)
 		}
 		return cfg
 	}
@@ -208,22 +174,17 @@ func (s Settings) configOf(kind identity.Kind) any {
 // build that left the provider out with -tags cipher_no_<kind>).
 func (s Settings) Serves(kind identity.Kind, use identity.Use, site identity.Site) error {
 	for _, e := range entries {
-		if e.kind == kind {
-			return e.serves(s.configOf(kind), use, site)
+		if e.kind != kind {
+			continue
 		}
+		if serves, ok := s.configOf(kind).(serving); ok {
+			return serves.Serves(use, site)
+		}
+		// A provider whose settings name no account of its own serves no caller: nothing can
+		// name such an account, so this refusal says what a site that somehow did would mean.
+		return fmt.Errorf("%s names a %s account, and the %s identity provider verifies no caller of the broker's own", site.Setting, kind, kind)
 	}
 	return fmt.Errorf("%s names a %s account, and this build of cipherd holds no %s identity provider", site.Setting, kind, kind)
-}
-
-// ServesAny reports whether any provider verifies a caller of use: the NATS auth service runs
-// only for a broker that can verify at least one kind of service token.
-func (s Settings) ServesAny(use identity.Use) bool {
-	for _, e := range entries {
-		if e.serves(s.configOf(e.kind), use, identity.Site{}) == nil {
-			return true
-		}
-	}
-	return false
 }
 
 // PodsServed answers nil when the pod provider trusts a cluster, and its sentence, naming setting
@@ -231,20 +192,22 @@ func (s Settings) ServesAny(use identity.Use) bool {
 // every setting about pods.
 func (s Settings) PodsServed(setting string) error {
 	for _, e := range entries {
-		if e.podsServed != nil {
-			return e.podsServed(s.configOf(e.kind), setting)
+		if pods, ok := s.configOf(e.kind).(podsServing); ok {
+			return pods.PodsServed(setting)
 		}
 	}
 	return fmt.Errorf("%s names a pod's account, and this build of cipherd holds no identity provider that verifies a pod's token", setting)
 }
 
-// Check is each provider's own rule against what config owns, in rank order.
-func (s Settings) Check(shared Shared) error {
+// Check is each provider's own rule against what config owns, in rank order. A provider reads
+// what config owns from its own configuration (WithShared), so this passes nothing.
+func (s Settings) Check() error {
 	for _, e := range entries {
-		if e.check == nil {
+		checks, ok := s.configOf(e.kind).(checking)
+		if !ok {
 			continue
 		}
-		if err := e.check(s.configOf(e.kind), shared); err != nil {
+		if err := checks.Check(); err != nil {
 			return err
 		}
 	}
@@ -257,7 +220,7 @@ func (s Settings) Check(shared Shared) error {
 // variables has one owner: the provider whose tokens it names.
 func (s Settings) NATSAudience() bool {
 	for _, e := range entries {
-		if e.natsAudience != nil && e.natsAudience(s.configOf(e.kind)) {
+		if nats, ok := s.configOf(e.kind).(natsAudienced); ok && nats.NATSAudienceSet() {
 			return true
 		}
 	}
@@ -271,7 +234,7 @@ func (s Settings) NATSAudience() bool {
 // answers false.
 func (s Settings) ResultWorkflows() bool {
 	for _, e := range entries {
-		if e.resultWorkflows != nil && e.resultWorkflows(s.configOf(e.kind)) {
+		if results, ok := s.configOf(e.kind).(resultListing); ok && results.ResultWorkflows() {
 			return true
 		}
 	}
@@ -282,7 +245,9 @@ func (s Settings) ResultWorkflows() bool {
 func (s Settings) Mentions(account identity.Account) []identity.Mention {
 	var mentions []identity.Mention
 	for _, e := range entries {
-		mentions = append(mentions, e.mentions(s.configOf(e.kind), account)...)
+		if mentions_, ok := s.configOf(e.kind).(mentioning); ok {
+			mentions = append(mentions, mentions_.Mentions(account)...)
+		}
 	}
 	return mentions
 }
@@ -292,7 +257,9 @@ func (s Settings) Mentions(account identity.Account) []identity.Mention {
 func (s Settings) Services() []string {
 	var services []string
 	for _, e := range entries {
-		services = append(services, e.services(s.configOf(e.kind))...)
+		if registers, ok := s.configOf(e.kind).(registering); ok {
+			services = append(services, registers.Services()...)
+		}
 	}
 	slices.Sort(services)
 	return slices.Compact(services)
@@ -416,17 +383,23 @@ func Open(ctx context.Context, s Settings, keysFor KeysFunc) (Boot, error) {
 	callers := map[identity.Use][]identity.CallerVerifier{}
 	settings := map[string]string{}
 	for _, e := range entries {
-		built, err := e.open(s.configOf(e.kind), s.shared, keys, &b)
+		built, err := s.configOf(e.kind).Open(keys)
 		if err != nil {
 			return Boot{}, err
 		}
-		providers = append(providers, built.provider)
+		providers = append(providers, built.Provider)
 		for _, use := range []identity.Use{identity.UseAPI, identity.UseNATS} {
-			if verifier, ok := built.callers[use]; ok {
+			if verifier, ok := built.Callers[use]; ok {
 				callers[use] = append(callers[use], verifier)
 			}
 		}
-		if err := settingsfields.Merge(settings, built.settings); err != nil {
+		if built.Pods != nil {
+			b.Pods = built.Pods
+		}
+		if built.PodRegistration != nil {
+			b.PodRegistration = built.PodRegistration
+		}
+		if err := settingsfields.Merge(settings, built.Settings); err != nil {
 			return Boot{}, fmt.Errorf("identity: the %s provider's settings fields: %w", e.kind, err)
 		}
 	}
@@ -458,13 +431,12 @@ func Open(ctx context.Context, s Settings, keysFor KeysFunc) (Boot, error) {
 func (s Settings) logExchange() {
 	var logged bool
 	for _, e := range entries {
-		if e.logSettings == nil {
-			continue
+		if logs, ok := s.configOf(e.kind).(logging); ok {
+			logs.LogSettings()
 		}
-		e.logSettings(s.configOf(e.kind))
 	}
 	for _, e := range entries {
-		if e.exchanges != nil && e.exchanges(s.configOf(e.kind)) {
+		if s.configOf(e.kind).Exchanges() {
 			logged = true
 		}
 	}
@@ -474,9 +446,7 @@ func (s Settings) logExchange() {
 	}
 	fields := []any{"state", "on"}
 	for _, e := range entries {
-		if e.exchangeFields != nil {
-			fields = append(fields, e.exchangeFields(s.configOf(e.kind))...)
-		}
+		fields = append(fields, s.configOf(e.kind).ExchangeFields()...)
 	}
 	slog.Info("token exchange", fields...)
 }

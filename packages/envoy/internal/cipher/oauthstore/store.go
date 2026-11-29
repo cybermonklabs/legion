@@ -988,7 +988,7 @@ var ErrNoCredentialHeld = errors.New("oauthstore: the subject holds no launcher 
 // expired, or was revoked after it was found.
 //
 // It is how a person's read trade names the credential the sign-in already holds, keyed by
-// exchange.PersonSubject, without minting, moving or extending it. A sign-in's credential is the
+// google.PersonSubject, without minting, moving or extending it. A sign-in's credential is the
 // one unrevoked row of its subject that names no pod (IssueTokenLoginTx's conflict target for a
 // login bound to no pod), so the lookup finds at most one row.
 func LockHeldCredential(ctx context.Context, subject string) (string, error) {
