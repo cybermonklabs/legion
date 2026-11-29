@@ -46,8 +46,11 @@ const crashTakeoverLane = "notifications.envoy.takeover."
 // uses such a previous holder, so the copy it sees is the pass's and not the session relay's.
 type crashRig struct {
 	t *testing.T
-	// ctx is the context of every bus call the rig and its rows make, and of the sweeps they run:
-	// the test binary's deadline less the shared wait's margin (testwait.Context), ended with the row.
+	// ctx is the context of every bus call the rig makes, its relays' stop at the row's end among
+	// them, of every bus call its rows make themselves, and of the sweeps they run: the test
+	// binary's deadline less the shared wait's margin (testwait.Context), ended with the row. A
+	// helper a row calls that takes t and no context (waitForKeptRoleMessage, awaitAcked) makes
+	// its calls under a testwait.Context of its own, which ends at the same moment.
 	ctx       context.Context
 	url       string
 	clock     *stateClock
@@ -82,7 +85,8 @@ func crashKeptScanMax(n int) crashRigOption {
 
 // crashRouteClock puts the listener's /v1 routes on c (listenerDeps.clock): the budget a claim
 // gives its store work (sendRequestBudget) and the reads under it, which a row then ends by
-// moving c.
+// moving c. A rig given none holds its routes' bounds on a clock nothing moves
+// (holdRouteBounds), so no row is answered by a budget a loaded machine outlasted.
 func crashRouteClock(c clock.Clock) crashRigOption {
 	return func(s *crashRigSettings) { s.routeClock = c }
 }
@@ -141,6 +145,13 @@ func newCrashRigOn(t *testing.T, url string, options ...crashRigOption) *crashRi
 		confirmed: newConfirmedRecord(t),
 		clock:     settings.routeClock,
 	}
+	if settings.routeClock == nil {
+		holdRouteBounds(rig.deps)
+	} else {
+		// The row moves its own route clock past the claim's budget; a registration's consumer
+		// calls, which no such row times, still hold their bound on a clock nothing moves.
+		delivery.clock = clocktest.Held()
+	}
 	rig.mux = http.NewServeMux()
 	registerV1Routes(rig.mux, rig.deps, cfg.machineID, cfg.logger)
 	rig.away = http.NewServeMux()
@@ -149,7 +160,7 @@ func newCrashRigOn(t *testing.T, url string, options ...crashRigOption) *crashRi
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
-	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
+	t.Cleanup(func() { relays.stop(rig.ctx) })
 	relays.setOwned(true)
 	roleLane, _, err := bus.ConnectRoleLane([]string{url}, cfg.machineID, coreNATSDeliveryHandler(*cfg))
 	if err != nil {

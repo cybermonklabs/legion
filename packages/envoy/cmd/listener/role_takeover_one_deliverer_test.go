@@ -66,6 +66,8 @@ func newDelivererRig(t *testing.T) *delivererRig {
 	t.Cleanup(client.Close)
 	clock := &stateClock{}
 	consumers := newSessionConsumerRigOn(t, client, url, session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(clock.Now))
+	// The routes' bounds hold on a clock nothing moves (holdRouteBounds), set before any request.
+	holdRouteBounds(consumers.deps)
 	relays, err := startSessionRelays(consumers.deps.consumers, consumers.harness.config)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)

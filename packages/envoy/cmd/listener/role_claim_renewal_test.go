@@ -95,7 +95,7 @@ func roleClaimRenewalRigOver(t *testing.T, client *bus.Client, registry *store.R
 	// session the kept lane of each role whose claim record it read for it (runKeptRoleDrain),
 	// and the first registration of every holder here is one: the rig's session cache has never
 	// seen it.
-	deps := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)})
+	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}))
 	return &roleClaimRenewalRig{
 		t:         t,
 		deps:      deps,

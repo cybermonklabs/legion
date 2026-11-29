@@ -115,8 +115,7 @@ func TestAPassCannotWriteOverARecordAnotherPassMoved(t *testing.T) {
 	_ = next
 	rig.claim(rig.mux, b, role)
 	rig.idle(rig.cfg(), role)
-	ctx := testwait.Context(t)
-	records, err := rig.harness.client.TakeoverRecords(ctx, role)
+	records, err := rig.harness.client.TakeoverRecords(rig.ctx, role)
 	if err != nil || len(records) != 1 {
 		t.Fatalf("the takeover records of %s: %d, %v; want one", role, len(records), err)
 	}
@@ -126,27 +125,27 @@ func TestAPassCannotWriteOverARecordAnotherPassMoved(t *testing.T) {
 	// lands.
 	moved := stale.Record
 	moved.Next = stale.Record.Next + 1
-	at, err := rig.harness.client.WriteTakeoverRecordAt(ctx, stale, moved)
+	at, err := rig.harness.client.WriteTakeoverRecordAt(rig.ctx, stale, moved)
 	if err != nil {
 		t.Fatalf("control: a write at the subject's newest message: %v", err)
 	}
 	// The pass held since its read cannot write its older state over that.
-	if _, err := rig.harness.client.WriteTakeoverRecordAt(ctx, stale, stale.Record); !errors.Is(err, bus.ErrTakeoverRecordMoved) {
+	if _, err := rig.harness.client.WriteTakeoverRecordAt(rig.ctx, stale, stale.Record); !errors.Is(err, bus.ErrTakeoverRecordMoved) {
 		t.Fatalf("the held pass's write answered %v; want bus.ErrTakeoverRecordMoved", err)
 	}
 	// The pass that read the moved record finishes it, and no write lands over the finish.
 	current := bus.StoredTakeoverRecord{Subject: stale.Subject, Sequence: at, Record: moved}
 	finished := moved
 	finished.Finished = true
-	end, err := rig.harness.client.WriteTakeoverRecordAt(ctx, current, finished)
+	end, err := rig.harness.client.WriteTakeoverRecordAt(rig.ctx, current, finished)
 	if err != nil {
 		t.Fatalf("the pass that finishes the record: %v", err)
 	}
-	if _, err := rig.harness.client.WriteTakeoverRecordAt(ctx, current, moved); !errors.Is(err, bus.ErrTakeoverRecordMoved) {
+	if _, err := rig.harness.client.WriteTakeoverRecordAt(rig.ctx, current, moved); !errors.Is(err, bus.ErrTakeoverRecordMoved) {
 		t.Fatalf("a write over the finish by a pass that read the record before it answered %v; want bus.ErrTakeoverRecordMoved", err)
 	}
 	ended := bus.StoredTakeoverRecord{Subject: stale.Subject, Sequence: end, Record: finished}
-	if _, err := rig.harness.client.WriteTakeoverRecordAt(ctx, ended, moved); !errors.Is(err, bus.ErrTakeoverRecordFinished) {
+	if _, err := rig.harness.client.WriteTakeoverRecordAt(rig.ctx, ended, moved); !errors.Is(err, bus.ErrTakeoverRecordFinished) {
 		t.Fatalf("a write over a record read finished answered %v; want bus.ErrTakeoverRecordFinished", err)
 	}
 	if read := rig.onlyRecord(role, a); !read.Finished {

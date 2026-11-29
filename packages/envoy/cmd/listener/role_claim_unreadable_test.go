@@ -37,7 +37,7 @@ func openUnreadableRoleClaim(t *testing.T, role, record string) (*listenerDeps, 
 	if _, err := registryRoleKV(t, registry).Put(role, []byte(record)); err != nil {
 		t.Fatalf("store the claim record %q: %v", record, err)
 	}
-	return withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}), registry
+	return holdRouteBounds(withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions})), registry
 }
 
 // assertUnreadableRoleClaimAnswer holds the answer both role routes give a claim record no read can
@@ -159,7 +159,7 @@ func TestARoleLookupReadsAClaimRecordThatNamesNoProcessAndNoRenewal(t *testing.T
 	t.Parallel()
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions})
 	// The lookup weighs no moment the claim carries (it reads the holder's state from the holder's
 	// session entry, roles.ResolveHolder), so claimed_at is a wall-clock stamp, as an earlier build
 	// wrote it, and no verdict below reads it.
@@ -176,7 +176,10 @@ func TestARoleLookupReadsAClaimRecordThatNamesNoProcessAndNoRenewal(t *testing.T
 			record: "ses_older_legacy",
 		},
 	} {
+		// The rows share the rig and run at once: each stores its own role's record and registers
+		// its own holder, and reads nothing the other writes.
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if err := sessions.Put(older.holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 				t.Fatalf("register %s: %v", older.holder, err)
 			}

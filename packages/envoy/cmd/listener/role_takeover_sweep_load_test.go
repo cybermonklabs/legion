@@ -224,6 +224,7 @@ func TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife(t *testing.T) {
 	t.Parallel()
 	const records, roles = 600, 60
 	t.Run("600 records past their copy window: once a pass ended them, the passes read no previous holder", func(t *testing.T) {
+		t.Parallel()
 		rig := newCrashRig(t)
 		rig.burstRecords("burst", records, roles, 2*time.Hour, false)
 		wire := watchTakeoverWire(t, rig.url)
@@ -246,6 +247,7 @@ func TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife(t *testing.T) {
 		}
 	})
 	t.Run("control: 600 records inside their copy window, each with a role message past Next: the pass reads every previous holder and copies each message", func(t *testing.T) {
+		t.Parallel()
 		rig := newCrashRig(t)
 		names := rig.burstRecords("young", records, roles, 10*time.Minute, true)
 		wire := watchTakeoverWire(t, rig.url)

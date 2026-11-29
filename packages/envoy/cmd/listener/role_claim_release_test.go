@@ -55,7 +55,7 @@ func newRoleClaimReleaseRig(t *testing.T, sessionID, role, instance string) *rol
 		session:  sessionID,
 		role:     role,
 	}
-	registerV1Routes(rig.routes, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions}, "test-machine", logging.New("test"))
+	registerV1Routes(rig.routes, holdRouteBounds(&listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions}), "test-machine", logging.New("test"))
 	rig.assertHolder(t, sessionID)
 	rig.assertTopics(t, releaseKeptTopic, contracts.RoleTopicPrefix+role)
 	return rig

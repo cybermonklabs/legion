@@ -30,14 +30,21 @@ import (
 const recipientSender = "ses_sender"
 
 // recipientRig is the publish route over one NATS server, with the known-session store the counts
-// read on a clock of its own (knownSessionRig), as main wires the route with every store open.
+// read on a clock of its own (knownSessionRig), as main wires the route with every store open, and
+// the routes' bounds held on a clock nothing moves (holdRouteBounds).
 type recipientRig struct {
 	*knownSessionRig
 }
 
 func newRecipientRig(t *testing.T) *recipientRig {
 	t.Helper()
-	return &recipientRig{knownSessionRig: newKnownSessionRig(t)}
+	return recipientRigOver(newKnownSessionRig(t))
+}
+
+// recipientRigOver is the recipient rig over rig, its routes' bounds held (holdRouteBounds).
+func recipientRigOver(rig *knownSessionRig) *recipientRig {
+	holdRouteBounds(rig.deps)
+	return &recipientRig{knownSessionRig: rig}
 }
 
 // register runs one registration of sessionID on topics through the real route, as a plugin in
@@ -398,7 +405,7 @@ func TestAPublishCountsOnlyFromCopiesThatCanBeServed(t *testing.T) {
 // publish path's, however long the publishes take.
 func TestAHundredPublishesSendNoJetStreamAPIRequest(t *testing.T) {
 	t.Parallel()
-	rig := &recipientRig{knownSessionRig: newQuietKnownSessionRig(t)}
+	rig := recipientRigOver(newQuietKnownSessionRig(t))
 	const topic = "notifications.team.recipient-count-api-free"
 	rig.register(t, recipientSender, []string{topic})
 	// One session the known-session records alone name, stopped so that it is counted and not

@@ -38,6 +38,9 @@ func TestATakeoverRecordWriteTheBusDidNotAnswerIsAnsweredAsTheBusUnanswered(t *t
 	}
 	t.Cleanup(client.Close)
 	rig := newSessionConsumerRigOn(t, client, url)
+	// The routes' bounds hold on a clock nothing moves (holdRouteBounds): what answers the claim
+	// is the record's write window, on the listener's clock below.
+	holdRouteBounds(rig.deps)
 	const role, previous, claimant = "unanswered-record", "ses_unanswered_previous", "ses_unanswered_claimant"
 	rig.subscribe(t, consumerRegistration(previous, "epoch-1"))
 	rig.subscribe(t, consumerRegistration(claimant, "epoch-1"))

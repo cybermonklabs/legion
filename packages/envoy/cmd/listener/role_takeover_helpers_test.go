@@ -1,7 +1,8 @@
 package main
 
 // The test helpers the takeover copy's rows share: a role claim and a role's release through the
-// listener's own routes, and what the stream holds on a subject, each message with its envelope.
+// listener's own routes, what the stream holds on a subject, each message with its envelope, and
+// the clock a rig's routes hold their bounds on.
 
 import (
 	"bytes"
@@ -21,6 +22,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/store"
@@ -625,4 +627,22 @@ func keptMarks(t testing.TB, client *bus.Client, role, mark string) (int, int) {
 		}
 	}
 	return marked, len(messages)
+}
+
+// holdRouteBounds puts d's /v1 routes on a clocktest.Held fake that nothing moves
+// (listenerDeps.clock), and a registration's consumer calls with them (sessionDelivery.clock), as
+// knownSessionRig.stillClock does, so no budget or read bound those routes arm on it ends by
+// itself: a row's request is answered by the bus and the code under test, never by a bound a
+// loaded machine outlasted (INFRA-3149 R4 and R5). None of the routes waits on that clock for
+// anything but a bound - no pause, retry or liveness reads it - and Held reads the wall clock, so
+// the moments the routes stamp from it (a warning's minute) are the machine's, as on the real
+// clock. A row that asserts one of the bounds puts a fake of its own there and moves it. It is
+// called before the rig's first request, and returns d.
+func holdRouteBounds(d *listenerDeps) *listenerDeps {
+	held := clocktest.Held()
+	d.clock = held
+	if d.consumers != nil {
+		d.consumers.clock = held
+	}
+	return d
 }

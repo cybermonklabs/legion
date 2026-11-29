@@ -26,14 +26,16 @@ const (
 )
 
 // newLostLaneRig is newRelayRig with the known-session store the publish route counts its
-// recipients from, as main wires the route with every store open. It returns once the registry's
-// caches are ready (store.Registry.WaitForCacheReady), the gate the listener's own start runs,
-// with the test binary's deadline as that wait's only bound (testwait.Context).
+// recipients from, as main wires the route with every store open, and its routes' bounds held on a
+// clock nothing moves (holdRouteBounds). It returns once the registry's caches are ready
+// (store.Registry.WaitForCacheReady), the gate the listener's own start runs, with the test
+// binary's deadline as that wait's only bound (testwait.Context).
 func newLostLaneRig(t *testing.T) *relayRig {
 	t.Helper()
 	rig := newRelayRig(t)
 	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
 	rig.deps.confirmed = newConfirmedRecord(t)
+	holdRouteBounds(rig.deps)
 	if err := rig.harness.registry.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the registry's caches: %v", err)
 	}
@@ -357,6 +359,9 @@ func TestATakeoverThatLeavesTheFormerHoldersFilterSaysSo(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			rig := newLostLaneRig(t)
+			// The claim's budget on the real clock is this row's verdict (dispatch://INFRA-985's
+			// to move), so its routes keep the real clock.
+			rig.deps.clock, rig.deps.consumers.clock = nil, nil
 			const former, next = "ses_takeover_said_former", "ses_takeover_said_next"
 			rig.subscribe(t, consumerRegistration(former, "epoch-1"))
 			claimThroughRoute(t, rig, former, lostLaneRole)

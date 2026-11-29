@@ -44,7 +44,7 @@ type roleClaimProcessRig struct {
 func newRoleClaimProcessRig(t *testing.T, sessionID string) *roleClaimProcessRig {
 	t.Helper()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	deps := withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions})
+	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions}))
 	registerInstance(t, sessions, sessionID, holdingProcess)
 	logs := &bytes.Buffer{}
 	return &roleClaimProcessRig{
@@ -430,6 +430,7 @@ func TestTheRoleLookupOfALapsedClaimThatNamesNoProcessLeavesTheFieldOut(t *testi
 			t.Parallel()
 			ctx := testwait.Context(t)
 			d, now := stalledSessionsRig(t)
+			holdRouteBounds(d)
 			register(t, d, sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, ClientInstanceID: holdingProcess})
 			claimRoles(t, d.registry, sessionID, role)
 			if claim, err := d.registry.RoleClaim(ctx, role); err != nil || claim.ClientInstanceID != "" {

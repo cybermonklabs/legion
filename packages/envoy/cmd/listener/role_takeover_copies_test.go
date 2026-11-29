@@ -116,11 +116,13 @@ func newCopiesRig(t *testing.T) *copiesRig {
 	sessionClock := &stateClock{}
 	consumers := newSessionConsumerRigOn(t, client, url, session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(sessionClock.Now))
 	listenerClock := &copiesClock{}
-	// The routes read the deps they were built over at each request, so the clock and the
-	// publish route's confirmation record set here are the ones they use.
+	// The routes read the deps they were built over at each request, so the clocks and the
+	// publish route's confirmation record set here are the ones they use. Their bounds hold on a
+	// clock nothing moves (holdRouteBounds).
 	consumers.deps.delivery.now = listenerClock.Now
 	consumers.harness.config.now = listenerClock.Now
 	consumers.deps.confirmed = newConfirmedRecord(t)
+	holdRouteBounds(consumers.deps)
 	// The known-session store is open, as main always opens one: a claim naming the session it
 	// replaces hands that session's messages over only on its record (handoverRefusal), and each
 	// pass of the handover record holds the two sessions to it again (handoverStands).

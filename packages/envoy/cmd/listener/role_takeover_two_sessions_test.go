@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The rows of TestATakeoverCopyThatStopsOrRunsAgainLosesNothing in which one role message reaches
@@ -107,15 +106,14 @@ func crashRelayOfTheReleaseBefore(t *testing.T) {
 		t.Parallel()
 		rig, event, toB := twoSessionStart(t, "15")
 		const a, b, role = "ses_cr15_a", "ses_cr15_b", "cr15"
-		ctx := testwait.Context(t)
-		pull, err := rig.consumers.Pull(ctx, a)
+		pull, err := rig.consumers.Pull(rig.ctx, a)
 		if err != nil {
 			t.Fatalf("pull %s's session consumer as the release before's relay does: %v", a, err)
 		}
 		defer pull.Stop()
 		got := 0
 		for got == 0 {
-			message, err := pull.Next(ctx)
+			message, err := pull.Next(rig.ctx)
 			if err != nil {
 				t.Fatalf("%s's consumer handed no frame of %s to the release before's relay: %v", a, event, err)
 			}
