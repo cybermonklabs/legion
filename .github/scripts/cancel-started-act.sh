@@ -22,8 +22,10 @@
 # call.
 #
 # The removal act reads GH_TOKEN and REMOVED_REF, the deleted branch with no refs/heads/, and
-# DRY_RUN. It lists that branch's merge-group runs; with none unfinished it says so and makes no
-# other call. Otherwise it reads the branch and its base (`git ls-remote` of
+# DRY_RUN. It first asks merge-group-cancels.sh for REMOVED_REF's base branch, which refuses a name
+# that is no queue branch before the act makes any call. It lists that branch's merge-group runs;
+# with none unfinished it says so and makes no other call. Otherwise it reads the branch and its
+# base (`git ls-remote` of
 # $GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git) twice, 10 seconds apart, counts an unfinished run
 # merged when the base's tip at the second read contains its head (the compare API answers
 # `identical` or `ahead`), and hands the list, both reads and the merged heads to
@@ -104,17 +106,12 @@ read_refused() {
   exit 1
 }
 
-# base_tip <read> <base>: the commit a `git ls-remote` read names for refs/heads/<base>, or nothing.
-base_tip() {
-  local sha ref
-  while IFS=$'\t' read -r sha ref; do
-    [ "$ref" != "refs/heads/$2" ] || echo "$sha"
-  done <<<"$1"
-}
-
 removal_act() {
   local runs heads remote base first second tip head answer acts act id words status=0 refused failed=''
   local -a merged=()
+  # merge-group-cancels.sh parses the branch name and the ref lines for the act and the decision
+  # alike, and refuses a name that is no queue branch before any call.
+  base=$(.github/scripts/merge-group-cancels.sh base)
   # The `--limit` is 20: one branch names one group, and the queue builds a group again under the
   # same name only after it removed the last one.
   runs=$(gh_read gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml --event merge_group \
@@ -126,8 +123,6 @@ removal_act() {
     return
   fi
   remote=${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY.git
-  base=${REMOVED_REF#gh-readonly-queue/}
-  base=${base%/pr-*}
   # `timeout --verbose` writes a line naming the timeout when a read hangs past 30 s, which is the
   # cause the report prints for a slow cancel; a plain `timeout` ends the read with no word at all.
   first=$(gh_read timeout --verbose 30 git ls-remote "$remote" "refs/heads/$REMOVED_REF" "refs/heads/$base") ||
@@ -136,7 +131,7 @@ removal_act() {
   sleep 10
   second=$(gh_read timeout --verbose 30 git ls-remote "$remote" "refs/heads/$REMOVED_REF" "refs/heads/$base") ||
     read_refused "the second read of refs/heads/$REMOVED_REF and refs/heads/$base from $remote"
-  tip=$(base_tip "$second" "$base")
+  tip=$(READ_SECOND=$second .github/scripts/merge-group-cancels.sh tip)
   # With no base tip there is nothing to compare with: merge-group-cancels.sh says UNKNOWN for it.
   if [ -n "$tip" ]; then
     for head in $heads; do
@@ -276,9 +271,29 @@ report_log() {
   report_keep "$report_dir/log" "$log_file"
 }
 
-# first_line <pattern> <log>: the log's first line holding that fixed text, its timestamp off.
+# report_runs <read> <what it lists> <file> <gh run list argument>...: one run list of this
+# repository in the report's windows, each refused as UNKNOWN when it returns GitHub's cap of 1,000
+# results for a filtered list, the runs counted once by databaseId (a range includes both its
+# ends), into the file.
+report_runs() {
+  local read=$1 what=$2 file=$3 window n=0
+  shift 3
+  echo '[]' > "$file.0"
+  for window in "${windows[@]}"; do
+    n=$((n + 1))
+    report_read "$read ($what created $window)" "$file.$n" \
+      gh run list --repo "$GITHUB_REPOSITORY" "$@" --created "$window" --limit 1000
+    [ "$(jq length "$file.$n")" -lt 1000 ] ||
+      report_unknown "$read returned 1,000 runs for $window, the most GitHub returns for a filtered run list, so it may hold only part of that window"
+  done
+  jq -n '[inputs[]] | unique_by(.databaseId)' "$file".* > "$file"
+}
+
+# first_line <pattern> <log>: the log's first line holding that fixed text, its timestamp and its
+# terminal escape sequences off (gh hands the log over with them allowed).
 first_line() {
-  grep -m 1 -F -- "$1" "$2" | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z //' || true
+  grep -m 1 -F -- "$1" "$2" |
+    sed -E -e 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z //' -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' || true
 }
 
 # median: the median of the numbers on stdin, one a line.
@@ -319,7 +334,7 @@ def acted: any(.runs[]; .conclusion == "success");
 JQ
 
 report() {
-  local since=${1:-} now start end window n=0 remote summary judged lines line branch runs ids id \
+  local since=${1:-} now start end remote summary judged lines line branch runs ids id \
     created started run_id updated row cause acquisition processing read3 no_cause='' exit=0
   local -a windows=() latencies=() processings=()
   if ! [[ $since =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
@@ -343,16 +358,8 @@ report() {
     start=$end
   done
 
-  echo '[]' > "$report_dir/ci.0"
-  for window in "${windows[@]}"; do
-    n=$((n + 1))
-    report_read "read 2 (the ci.yaml merge-group runs created $window)" "$report_dir/ci.$n" \
-      gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml --event merge_group --created "$window" \
-      --limit 1000 --json databaseId,headBranch,status,conclusion,createdAt,updatedAt
-    [ "$(jq length "$report_dir/ci.$n")" -lt 1000 ] ||
-      report_unknown "read 2 returned 1,000 runs for $window, the most GitHub returns for a filtered run list, so it may hold only part of that window"
-  done
-  jq -n '[inputs[]] | unique_by(.databaseId)' "$report_dir"/ci.* > "$report_dir/ci.json"
+  report_runs "read 2" "the ci.yaml merge-group runs" "$report_dir/ci.json" \
+    --workflow ci.yaml --event merge_group --json databaseId,headBranch,status,conclusion,createdAt,updatedAt
   [ "$(jq length "$report_dir/ci.json")" -gt 0 ] ||
     report_unknown "read 2 holds no ci.yaml merge-group run created since $since, so it names no branch to count"
 
@@ -366,17 +373,8 @@ report() {
   # has its canceller run inside it.
   read3=$(date -u +%s)
   windows[${#windows[@]} - 1]=${windows[-1]%..*}..$(utc "$read3")
-  n=0
-  echo '[]' > "$report_dir/cancellers.0"
-  for window in "${windows[@]}"; do
-    n=$((n + 1))
-    report_read "read 3 (the $report_canceller runs created $window)" "$report_dir/cancellers.$n" \
-      gh run list --repo "$GITHUB_REPOSITORY" --workflow "$report_canceller" --created "$window" \
-      --limit 1000 --json databaseId,displayTitle,conclusion,createdAt
-    [ "$(jq length "$report_dir/cancellers.$n")" -lt 1000 ] ||
-      report_unknown "read 3 returned 1,000 runs for $window, the most GitHub returns for a filtered run list, so it may hold only part of that window"
-  done
-  jq -n '[inputs[]] | unique_by(.databaseId)' "$report_dir"/cancellers.* > "$report_dir/cancellers.json"
+  report_runs "read 3" "the $report_canceller runs" "$report_dir/cancellers.json" \
+    --workflow "$report_canceller" --json databaseId,displayTitle,conclusion,createdAt
 
   summary=$(jq -n --slurpfile ci "$report_dir/ci.json" --slurpfile cancellers "$report_dir/cancellers.json" \
     --rawfile listed "$report_dir/listed" --argjson read3 "$read3" "$report_program")

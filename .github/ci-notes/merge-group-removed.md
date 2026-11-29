@@ -106,7 +106,8 @@ and each cancel's latency:
 GITHUB_REPOSITORY=cybermonklabs/legion .github/scripts/cancel-started-act.sh report <since>
 ```
 
-Its header says what each line means and what each exit means: 0 is a pass; 3 is UNKNOWN, a
+Its header says what each line means and what each exit means: 0 is a pass, though an exit 0 with
+`cancels 0` proves only that the trigger fires, not that the job can cancel; 3 is UNKNOWN, a
 refused read or a window with no deletion old enough to judge, so run it again later with the
 same `<since>`; 1 says the `delete` trigger starts no run; 2 names each judged branch whose
 canceller did not act, each branch with no canceller run, each non-queue deletion whose run was

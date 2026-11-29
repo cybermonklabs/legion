@@ -75,6 +75,12 @@
 # Run from anywhere:
 #   RUN_ID=... HEAD_BRANCH=... RUNS=... .github/scripts/merge-group-cancels.sh
 #   REMOVED_REF=... RUNS=... READ_FIRST=... READ_SECOND=... [MERGED=...] .github/scripts/merge-group-cancels.sh
+#   REMOVED_REF=... .github/scripts/merge-group-cancels.sh base
+#   REMOVED_REF=... READ_SECOND=... .github/scripts/merge-group-cancels.sh tip
+# `base` prints REMOVED_REF's base branch and refuses a name that is no queue branch; `tip` prints
+# the commit READ_SECOND names for that base branch, or nothing. The removal act needs both before
+# its decision, and takes them from here, so the act and the decision read a branch name and a ref
+# line one way.
 # Its tests are in merge-group-cancels.test.sh, which ci.yaml's test job runs.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -85,6 +91,33 @@ fail() {
 }
 
 queue_branch='^gh-readonly-queue/(.+)/pr-[0-9]+-[0-9a-f]{7,40}$'
+
+# ref_tip <read> <ref>: the commit a `git ls-remote` read names for that ref, or nothing.
+ref_tip() {
+  local sha ref
+  while IFS=$'\t' read -r sha ref; do
+    if [ "$ref" = "$2" ]; then
+      echo "$sha"
+      return
+    fi
+  done <<<"$1"
+}
+
+case ${1:-} in
+  base | tip)
+    [[ ${REMOVED_REF:-} =~ $queue_branch ]] ||
+      fail "REMOVED_REF is not a gh-readonly-queue/<base>/pr-<n>-<parent sha> branch: ${REMOVED_REF:-}"
+    if [ "$1" = base ]; then
+      echo "${BASH_REMATCH[1]}"
+    else
+      ref_tip "${READ_SECOND:-}" "refs/heads/${BASH_REMATCH[1]}"
+    fi
+    exit 0
+    ;;
+  '') ;;
+  *) fail "merge-group-cancels.sh takes no argument but base or tip: $1" ;;
+esac
+
 if [ -n "${REMOVED_REF:-}" ]; then
   mode=removal
   for input in RUN_ID HEAD_BRANCH; do
@@ -188,17 +221,6 @@ def at($tip): if $tip == "" then "gone" else "at \($tip)" end;
   end
 | @tsv
 JQ
-
-# ref_tip <read> <ref>: the commit a `git ls-remote` read names for that ref, or nothing.
-ref_tip() {
-  local sha ref
-  while IFS=$'\t' read -r sha ref; do
-    if [ "$ref" = "$2" ]; then
-      echo "$sha"
-      return
-    fi
-  done <<<"$1"
-}
 
 if [ "$mode" = started ]; then
   rows=$(jq -r --argjson run_id "$RUN_ID" --arg head_branch "$HEAD_BRANCH" "$program" <<<"$RUNS")

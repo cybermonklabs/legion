@@ -328,6 +328,13 @@ check "it says UNKNOWN: read refused, naming the list and the branch" \
   "$(contains "$out" "^::error::UNKNOWN: read refused: the list of ci.yaml merge-group runs of $removed_ref")"
 check "it reads no refs and cancels nothing" "$(is "$(calls 'git ls-remote')/$(calls force-cancel)" 0/0)"
 
+echo "case: removed: REMOVED_REF not a queue branch"
+fresh
+run_removed REMOVED_REF=feature/not-a-queue-branch
+check "the act fails" "$(is "$(test "$status" -ne 0 && echo failed || echo "$status")" failed)"
+check "it names the branch" "$(contains "$out" '^::error::REMOVED_REF is not a gh-readonly-queue/<base>/pr-<n>-<parent sha> branch: feature/not-a-queue-branch$')"
+check "it refuses before any call to GitHub or git" "$(is "$(cat "$work/calls" 2> /dev/null | wc -l | tr -d ' ')" 0)"
+
 echo "case: removed: cancel 409"
 fresh
 set_refs main "$main_first"
@@ -686,5 +693,16 @@ run_report "$since"
 refs_line=$(grep -n -m 1 'git ls-remote' "$work/calls" | cut -d: -f1)
 cancellers_line=$(grep -n -m 1 'workflow merge-group-removed.yaml' "$work/calls" | cut -d: -f1)
 check "it reads the refs before the canceller's runs" "$(is "$([ "${refs_line:-0}" -gt 0 ] && [ "${refs_line:-0}" -lt "${cancellers_line:-0}" ] && echo yes)" yes)"
+
+echo "case: report: a canceller's error line in colour"
+# The report prints lines of a log gh hands over with its escape sequences allowed.
+one_cancel
+answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" failure "$(iso "$canceller_created")")")"
+printf '::error::UNKNOWN: read refused: \e[31mthe list\e[0m of runs\n' > "$work/act.coloured"
+job_log "$work/act.coloured" > "$work/logs.body"
+run_report "$since"
+check "it prints the line without its escape sequences" \
+  "$(contains "$out" '^  run 46000000100 failure: ##\[error\]UNKNOWN: read refused: the list of runs$')"
+check "and no escape character at all" "$(is "$(grep -c $'\e' <<<"$out" || true)" 0)"
 
 summary "cancel-started-act.sh: the started act's read of the run list, the removal act and the report"

@@ -210,4 +210,36 @@ run_removed "$removed_ref" "$(runs "$(mg_run 41880000100 2702 "$main_older" in_p
 check "it refuses" "$(is "$status" 1)"
 check "it names the field" "$(contains "$err" '^::error::RUNS is not a JSON array of runs with databaseId, headBranch, headSha')"
 
+# The two facts the removal act needs before its decision, parsed here alone so the act and the
+# decision cannot read a branch name or a ref line two ways: `base` and `tip`.
+
+# run_query <base|tip> [<NAME=value>...]: sets out, err and status.
+run_query() {
+  local query=$1
+  shift
+  set +e
+  out=$(env "$@" timeout 60 "$script_dir/merge-group-cancels.sh" "$query" 2>"$work/err")
+  status=$?
+  set -e
+  err=$(cat "$work/err")
+}
+
+echo "case: base: the removed branch's base"
+run_query base REMOVED_REF="$removed_ref"
+check "it prints main" "$(is "$status/$out" 0/main)"
+
+echo "case: base: a name that is no queue branch"
+run_query base REMOVED_REF=feature/not-a-queue-branch
+check "it refuses" "$(is "$status" 1)"
+check "it names it" "$(contains "$err" '^::error::REMOVED_REF is not a gh-readonly-queue/<base>/pr-<n>-<parent sha> branch: feature/not-a-queue-branch$')"
+check "it prints no base" "$(is "$out" "")"
+
+echo "case: tip: the base tip of the second read"
+run_query tip REMOVED_REF="$removed_ref" READ_SECOND="$(ls_remote main "$main_tip" "$removed_ref" "$group_head")"
+check "it prints main's tip" "$(is "$status/$out" "0/$main_tip")"
+
+echo "case: tip: a second read that lists no base"
+run_query tip REMOVED_REF="$removed_ref" READ_SECOND="$(ls_remote "$removed_ref" "$group_head")"
+check "it prints nothing and does not fail" "$(is "$status/$out" 0/)"
+
 summary "the merge-group cancel decision"
