@@ -211,6 +211,9 @@ fail() {
 run_harness() {
   local log=$1 name=TestStage4aSandboxRuntimeLive harness_ok='' harness_pid tail_pid missing
   shift
+  # LOG exists, and is empty, before the tail opens it: the harness's own redirect below runs in
+  # the background child, which can open LOG after the tail does, and LOG may hold an earlier
+  # run's lines.
   : >"$log"
   "$@" -test.run "^$name\$" >"$log" 2>&1 &
   # Backgrounded and waited on, not run in the foreground: a foreign command's shell blocks

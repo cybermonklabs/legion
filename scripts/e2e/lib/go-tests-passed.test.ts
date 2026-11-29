@@ -6,9 +6,9 @@ import { expectNoMissingHelpers, nameMissingHelpers, scriptFunctions } from "./s
 
 // lib/go-tests-passed.sh's go_tests_passed, and three of the live proofs that read a Go test's
 // result with it. `go test`, and a test binary `go test -c` built, exits 0 when its -run pattern
-// matches no test and when the test it runs skips, so a proof that read the exit status alone
-// passed having proved nothing. Each proof now passes only when the run printed each test's own
-// `--- PASS: <name> (` line, and a non-zero exit still fails it first. The rows drive the real
+// matches no test and when the test it runs skips, so a proof that reads the exit status alone
+// passes having proved nothing. Each proof passes only when the run printed each test's own
+// `--- PASS: <name> (` line, and a non-zero exit fails it first. The rows drive the real
 // function; controller-sweep-kind.sh's drive and stage4a-sandbox-runtime.sh's run_harness, each
 // taken from its script by name with the script's own fail; and the whole of dispatch-broker.sh.
 // Stand-ins of docker, go, psql, python3 and the Go test binary print what each row names, so no
