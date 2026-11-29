@@ -216,8 +216,15 @@ type Deps struct {
 	// limit, liveSocketCloseWait too, which takes the pong deadline's place (endReads). Nil is
 	// clock.Real(), as a deployment leaves it; only a test sets another, a clocktest fake on which
 	// no page's reads end until the test moves it there. It is not Clock, so a test that moves the
-	// server's clock through its heartbeats ends no read with it.
+	// server's clock through its heartbeats or to a socket's age ends no read with it.
 	LiveSocketClock clock.Clock
+	// LiveSocketPingClock is what a GET /ws/live socket's heartbeat runs on: the ping, and the
+	// heartbeat frame beside it, its writer sends every StreamHeartbeat, arming each next one once
+	// the one before it is written (clock.Ticker). Nil is clock.Real(), as a deployment leaves it;
+	// only a test sets another, a clocktest fake it moves a heartbeat at a time. It is neither Clock
+	// nor LiveSocketClock, so a test that holds a socket's reads or moves the server's clock still
+	// has its sockets pinged on the wall clock.
+	LiveSocketPingClock clock.Clock
 	// ListenerRosterUncached is for end-to-end test processes only: every read of the listener's
 	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks
 	// the listener rather than reading the stored answer every process shares (the route_roster

@@ -186,9 +186,10 @@ type eventStreamRelay struct {
 	// gapFallback is the first delay of a held gap's fallback re-read (eventGapReread.first);
 	// zero is eventRelayGapMin.
 	coalesce, gapFallback time.Duration
-	// clock is what the coalescing window, the retry's wait and the gap's fallback re-read run on;
-	// nil is the real clock. A test sets a fake it moves, so a row reads what the relay has armed
-	// rather than waiting a span of the relay's out on the wall clock.
+	// clock is what the coalescing window, the retry's wait, the gap's fallback re-read and the
+	// listener's redial backoff (pglisten.Listener.RedialClock) run on; nil is the real clock. A
+	// test sets a fake it moves, so a row reads what the relay has armed rather than waiting a
+	// span of the relay's out on the wall clock.
 	clock clock.Clock
 	// aroundPage runs before each page a read takes of the event log (page), and the function it
 	// answers runs once that page's read has returned; nil in production. The read itself is
@@ -387,6 +388,8 @@ func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayG
 	if dial == nil {
 		dial = r.server.deps.Store.Pool.Listener
 	}
+	// The listener's redial backoff runs on the relay's clock, as run's timers do, so a test on a
+	// fake moves the relay through a redial as it moves it through a coalescing window.
 	listener := &pglisten.Listener{
 		Owner:       "dispatch",
 		Dial:        dial,
@@ -394,6 +397,7 @@ func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayG
 		ListenIdle:  r.listenIdle,
 		PingTimeout: r.pingTimeout,
 		Backoff:     r.backoff,
+		RedialClock: cmp.Or[clock.Clock](r.clock, clock.Real()),
 		OnConnected: g.onConnected,
 		OnNotify:    g.onNotify,
 	}

@@ -99,11 +99,20 @@ func (reads *relayReads) release() {
 	}
 }
 
-// liveHorizonHeartbeat is the short heartbeat of tests that verify a socket stays open and
-// heartbeats while waiting on the horizon (awaitHeartbeat). Their sockets' read deadlines run on a
-// held fake clock (liveSocketClock: clocktest.Held()), so no pong a loaded machine holds back ends
-// the socket; the heartbeat paces only the heartbeat frames the test reads.
-const liveHorizonHeartbeat = 25 * time.Millisecond
+// beatPings moves pings, the fake the rig's sockets ping on (liveSocketPingClock), one heartbeat
+// on once sockets of them have armed that heartbeat, so the heartbeat a test then waits for
+// (awaitHeartbeat) is one the test moved the clock to. A socket's writer arms its first heartbeat
+// one heartbeat past the moment pings stood at as it opened, and each next one once it has written
+// the one before (clock.Ticker), so every socket a test opens while pings stands on a heartbeat
+// arms the next one with the rest. The heartbeat is production's, the server's StreamHeartbeat:
+// the sockets' read deadlines run on a held fake (liveSocketClock: clocktest.Held()), so no pong a
+// loaded machine holds back ends a socket, and no test shortens the heartbeat to see one.
+func beatPings(t *testing.T, rig *liveSocketRig, pings *clocktest.Fake, sockets int, what string) {
+	t.Helper()
+	next := pings.Now().Add(rig.served.deps.StreamHeartbeat)
+	pings.AwaitArmedCountAt(t, what, next, sockets)
+	pings.Set(next)
+}
 
 // awaitHeartbeat waits for client's next frame, which must be a heartbeat: the socket is open and
 // alive, and nothing of the subscription has arrived, since one still waiting for its relay
@@ -264,16 +273,19 @@ func TestAColdSubscriptionIsSentAnIdStillOpenWhenItSubscribed(t *testing.T) {
 // it stands, and the event committed during the hold.
 func TestAnEventsSubscriptionStaysAliveWhileTheHorizonIsHeld(t *testing.T) {
 	t.Parallel()
-	rig := newLiveSocketRig(t, testServerOptions{streamHeartbeat: liveHorizonHeartbeat, liveSocketClock: clocktest.Held()}, nil)
+	pings := clocktest.New(time.Now())
+	rig := newLiveSocketRig(t, testServerOptions{liveSocketPingClock: pings, liveSocketClock: clocktest.Held()}, nil)
 	issue := createPlainIssue(t, rig.handler, "TEST")
 	since := eventHead(t, rig.database)
 
 	release := holdEventWrite(t, rig.database)
 	first := rig.dial(t, withBearer("agent-token"))
 	sendEventsSubscribe(t, first, "events", &since)
+	beatPings(t, rig, pings, 1, "the first socket's heartbeat")
 	awaitHeartbeat(t, first, "while the horizon is held")
 	second := rig.dial(t, withBearer("agent-token"))
 	sendEventsSubscribe(t, second, "events", &since)
+	beatPings(t, rig, pings, 2, "the next heartbeat of both sockets")
 	awaitHeartbeat(t, second, "while the first subscription waits on the held horizon")
 
 	renameIssue(t, rig.handler, issue, "Renamed while the horizon is held")
@@ -348,7 +360,8 @@ func TestAnEventsSubscriptionOnARelayStillOnAReplacedLogWaitsForItsReset(t *test
 
 func replacedLogConnection(t *testing.T, since *int64, climbPast bool) {
 	t.Helper()
-	rig := newLiveSocketRig(t, testServerOptions{streamHeartbeat: liveHorizonHeartbeat, liveSocketClock: clocktest.Held()}, nil)
+	pings := clocktest.New(time.Now())
+	rig := newLiveSocketRig(t, testServerOptions{liveSocketPingClock: pings, liveSocketClock: clocktest.Held()}, nil)
 	reads := holdRelayReads(t, rig.served.eventRelay)
 	issue := createPlainIssue(t, rig.handler, "TEST")
 
@@ -394,6 +407,7 @@ func replacedLogConnection(t *testing.T, since *int64, climbPast bool) {
 		subscribers := relaySubscribers(rig.served.eventRelay)
 		return subscribers, subscribers == 2
 	})
+	beatPings(t, rig, pings, 2, "the heartbeat of the first socket and of the subscription's")
 	awaitHeartbeat(t, second, "while the relay still stood on the replaced log")
 	reads.release()
 	release()
@@ -712,13 +726,15 @@ func TestTheFirstColdSubscriptionSkipsAnIdThatRolledBack(t *testing.T) {
 // write of this database, ends then too, instead of holding the shutdown until that write ends.
 func TestShutdownEndsAnEventsSubscriptionWaitingOnTheHorizon(t *testing.T) {
 	t.Parallel()
-	rig := newLiveSocketRig(t, testServerOptions{streamHeartbeat: liveHorizonHeartbeat, liveSocketClock: clocktest.Held()}, nil)
+	pings := clocktest.New(time.Now())
+	rig := newLiveSocketRig(t, testServerOptions{liveSocketPingClock: pings, liveSocketClock: clocktest.Held()}, nil)
 	createPlainIssue(t, rig.handler, "TEST")
 	since := eventHead(t, rig.database)
 
 	holdEventWrite(t, rig.database)
 	client := rig.dial(t, withBearer("agent-token"))
 	sendEventsSubscribe(t, client, "events", &since)
+	beatPings(t, rig, pings, 1, "the socket's heartbeat")
 	awaitHeartbeat(t, client, "while the horizon is held")
 
 	rig.stop()

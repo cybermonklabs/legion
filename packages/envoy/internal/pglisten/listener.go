@@ -14,6 +14,7 @@
 package pglisten
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -23,6 +24,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 const (
@@ -77,6 +80,11 @@ type Listener struct {
 	OnNotify func(channel, payload string)
 	// Backoff is the wait before the attempt-th redial in a row; nil is RedialBackoff.
 	Backoff func(attempt int) time.Duration
+	// RedialClock is what the wait between two redials runs on (Run's backoff), and that wait
+	// alone; nil is clock.Real(), which every caller in production leaves it. The listen, its ping
+	// and its idle wait stay on the real clock, so a test that moves a clocktest fake through the
+	// timers armed on it never ends a LISTEN or a ping mid-way: only a redial waits for the test.
+	RedialClock clock.Clock
 }
 
 // Run blocks until ctx ends, then closes its connection and returns. Each time a connection
@@ -99,12 +107,12 @@ func (l *Listener) Run(ctx context.Context) {
 		wait := l.backoffFor(failures)
 		slog.Warn(l.owner()+": a Postgres listener has no connection; redialing",
 			"channels", strings.Join(l.Channels, ","), "error", err, "attempt", failures, "wait_ms", wait.Milliseconds())
-		timer := time.NewTimer(wait)
+		timer := cmp.Or[clock.Clock](l.RedialClock, clock.Real()).NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
-		case <-timer.C:
+		case <-timer.C():
 		}
 	}
 }

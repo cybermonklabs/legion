@@ -55,8 +55,17 @@ const (
 
 // liveNamedToken is the broker's answer for a live token bound to jkt and scoped to one
 // project: one the RFC 8693 exchange issued for acting as a session, which is what every token
-// Dispatch acts on is.
+// Dispatch acts on is. It expires an hour from the wall clock's now, for a verifier on the real
+// clock.
 func liveNamedToken(jkt string) ciphertoken.Introspection {
+	return liveNamedTokenAt(jkt, time.Now())
+}
+
+// liveNamedTokenAt is liveNamedToken as the broker dates it at now: it expires an hour after now. A
+// test whose verifier reads a fake clock (ciphertoken.Options.Now) passes that fake's moment, so
+// the expiry the verifier's cache weighs (answerCache.remember) stands on the clock it weighs it
+// by, never on the wall clock.
+func liveNamedTokenAt(jkt string, now time.Time) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,
 		Session:      brokerTestSession,
@@ -64,7 +73,7 @@ func liveNamedToken(jkt string) ciphertoken.Introspection {
 		ProjectScope: ciphertoken.ProjectScopeNamed,
 		Projects:     []string{brokerTestProject},
 		Scope:        "dispatch.write",
-		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+		ExpiresAt:    now.Add(time.Hour).Unix(),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -1043,7 +1052,9 @@ func TestABrokerTokensReresolutionIsNotProofCheckedAgain(t *testing.T) {
 	rig := newBrokerTokenRig(t, func(options *ciphertoken.Options) { options.Now = cacheClock.Now })
 	caller := newBrokerCaller(t)
 	const token = "a-token-holding-a-socket-open"
-	rig.broker.Says(token, liveNamedToken(caller.jkt))
+	// The broker dates its answer on the verifier's clock, an hour past the moment the cache
+	// remembers it, so the cache keeps it for AffirmativeCacheTTL and its expiry never lapses it.
+	rig.broker.Says(token, liveNamedTokenAt(caller.jkt, cacheClock.Now()))
 	served := directServer(rig.deps)
 
 	remembered := cacheClock.Now()
