@@ -387,17 +387,18 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 }
 
 // readDefaultSteps is a project's `default_steps`: a list of steps, each entry one step in the
-// plan's grammar (plan.ParseSteps), a role or role:key. An entry is split at white space as
-// plan.ParseSteps splits a plan's steps (strings.Fields), so white space around a step is no part
-// of it (`"implementer "` is the step implementer). It refuses an empty list, and by its place
-// alone (roleEntryAt) an entry that holds no step or more than one, or whose role or key is no
-// word of the role grammar (roleWordShape): a token pasted where a step goes is no word of the
-// grammar, and plan.ParseSteps' own refusal quotes the word, so the entry is never handed to it.
-// A step whose role and key fit the grammar fits the plan's word for each (plan's nameWord), so
-// the entry is the one step it names. The loader holds the list to the checks a plan of the one
-// task `default` with those steps passes against Legion's own roles (plan.Refusals), so the steps
-// a task with none runs are steps this release carries out. A refusal names the key, then gives
-// every reason of both checks.
+// plan's grammar, a role or role:key. An entry is split at white space as plan.ParseSteps splits a
+// plan's steps (strings.Fields), so white space around a step is no part of it (`"implementer "`
+// is the step implementer). The entry is read here and never handed to plan.ParseSteps, whose own
+// refusal quotes the word: a token pasted where a step goes is no word of the grammar. A step
+// whose role and key fit the role grammar (roleWordShape) fits the plan's word for each (plan's
+// nameWord), so the entry is the one step it names. The loader then holds the list to the checks
+// a plan of the one task `default` with those steps passes against Legion's own roles
+// (plan.Refusals), so the steps a task with none runs are steps this release carries out. A list
+// that is no list of strings, or that names no step, is refused naming the key; an entry that
+// holds no step or more than one, or whose role or key is no word of the role grammar, is refused
+// by its place alone, with the grammar (roleEntryAt); and a list plan.Refusals refuses is refused
+// naming the key, then every reason plan.Refusals gives, joined.
 func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 	words, err := readStrings(value, key)
 	if err != nil {
@@ -702,10 +703,11 @@ func resolveGitHubApp(app GitHubApp, field string) (GitHubApp, error) {
 // executePrivateKeyCommand runs command and returns its trimmed stdout. Its stderr goes to the
 // daemon's own stderr a line at a time as it is written, so an operator sees what `agent-secrets`
 // prints while it waits for a person's grant (the request's id), and is kept for the failure's
-// message. Both print it by providerkeys.go's rule (keyCommandShown): a word of the command that
-// can be a secret's name, or the secret pasted in its place, stands as keyCommandWordShown, and a
-// line, or the whole stderr in the refusal, that still holds part of one, or a PEM block's first
-// line, is not printed, its length printed instead.
+// message. Both print it by keyCommandShown: a word of the command that can be a secret's name, or
+// the secret pasted in its place, stands as keyCommandWordShown; a line, or the whole stderr in the
+// refusal, that still holds part of one, or a PEM block's first line, is not printed, its length
+// printed instead; and every token's run left in what is printed, wherever it stands and in any
+// case, stands as keyCommandRunShown.
 func executePrivateKeyCommand(command, field string) (string, error) {
 	keyCommand := exec.Command("sh", "-c", command)
 	keyCommand.Env = runtime.WithoutNATSSeeds(os.Environ())
@@ -732,33 +734,65 @@ func executePrivateKeyCommand(command, field string) (string, error) {
 // keyCommandWordShown stands for a word of private_key_command in what its stderr prints.
 const keyCommandWordShown = "[a word of the command]"
 
-// keyCommandWords are the words of command, the first included, with any quote around them taken
-// off, each shown as keyCommandWordShown: every word of redact.HeldRun characters or more, and
-// every shorter word that holds a token's run in any case (tokenShapedInAnyCase, since a command
-// takes capitals), such as 8 hex digits, which a run of redact.HeldRun characters never finds.
-// Those are where an operator names the secret the command reads (a secretsd key, a variable),
-// where the key itself lands when it is pasted into the command in its name's place, and the
-// whole command when the key is pasted in the command's place (`sh: 1: <key>: not found`). A
-// shorter word is replaced wherever a copy of it stands but withholds no text (redact.Withheld).
+// keyCommandRunShown stands for a token's run in what private_key_command's stderr prints.
+const keyCommandRunShown = "[a token's run]"
+
+// keyCommandWords are the words of command of redact.HeldRun characters or more, the first
+// included, with any quote around them taken off, each shown as keyCommandWordShown: where an
+// operator names the secret the command reads (a secretsd key, a variable), where the key itself
+// lands when it is pasted into the command in its name's place, and the whole command when the key
+// is pasted in the command's place (`sh: 1: <key>: not found`). Such a word is replaced whether or
+// not it holds a token's run, and a text that holds part of one in another form (folded, wrapped,
+// cut short) is not printed at all (redact.Withheld). A shorter word is no word of these: one that
+// holds a token's run holds a run of 8 hex digits, which keyCommandRunsScrubbed replaces wherever
+// it stands.
 func keyCommandWords(command string) []redact.Word {
 	var words []redact.Word
 	for _, field := range strings.Fields(command) {
-		if word := strings.Trim(field, `'"`); len(word) >= redact.HeldRun || tokenShapedInAnyCase(word) {
+		if word := strings.Trim(field, `'"`); len(word) >= redact.HeldRun {
 			words = append(words, redact.Word{Text: word, Shown: keyCommandWordShown})
 		}
 	}
 	return words
 }
 
+// keyCommandHexRun and keyCommandAlphanumericRun are the two runs tokenShaped reads (keyHexRun,
+// keyAlphanumericRun), matched in any case: a command and the program it runs take capitals.
+var (
+	keyCommandHexRun          = regexp.MustCompile(`(?i)` + keyHexRun.String())
+	keyCommandAlphanumericRun = regexp.MustCompile(`(?i)` + keyAlphanumericRun.String())
+)
+
+// keyCommandRunsScrubbed is text with every token's run tokenShapedInAnyCase finds replaced by
+// keyCommandRunShown, wherever it stands: a run of 10 or more letters and digits that holds a digit,
+// and a run of 8 or more hex digits, each in any case. The text is read whole, never split into
+// words first, so a run inside a longer word (`app/<run>`, `--name=<run>`) is found as one written
+// alone is; a run the program printed of its own, the key's value or a part of it among them, is
+// found as one the command wrote is.
+func keyCommandRunsScrubbed(text string) string {
+	text = keyCommandAlphanumericRun.ReplaceAllStringFunc(text, func(run string) string {
+		if strings.ContainsAny(run, "0123456789") {
+			return keyCommandRunShown
+		}
+		return run
+	})
+	return keyCommandHexRun.ReplaceAllString(text, keyCommandRunShown)
+}
+
 // keyCommandShown is text, private_key_command's stderr or a line of it, as the daemon prints it:
 // redact.Withheld's rule over words, the rule stderrShown prints a `secrets` command's stderr by,
-// and ok false, nothing of it to be printed, when what is left still holds a run of a word or a PEM
-// block's first line, which is the private key itself.
+// then every token's run left scrubbed (keyCommandRunsScrubbed); and ok false, nothing of it to be
+// printed, when what Withheld leaves still holds a run of a word or the text holds a PEM block's
+// first line, which is the private key itself. Withheld reads the text first, before the scrub can
+// cut a run out of a copy of a word, so a word is still replaced whole where it stands whole.
 func keyCommandShown(text string, words []redact.Word) (shown string, ok bool) {
 	if strings.Contains(text, "-----BEGIN") {
 		return "", false
 	}
-	return redact.Withheld(text, words)
+	if shown, ok = redact.Withheld(text, words); !ok {
+		return "", false
+	}
+	return keyCommandRunsScrubbed(shown), true
 }
 
 // keyCommandStderr is private_key_command's whole stderr as its refusal quotes it

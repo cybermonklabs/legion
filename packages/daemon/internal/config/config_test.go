@@ -1157,9 +1157,9 @@ func TestLoadRefusesAPrivateKeyCommandASignalEndedNamingTheSignal(t *testing.T) 
 
 // A private_key_command's stderr is quoted by providerkeys.go's rule: a word of the command of 10
 // characters or more (here a made-up secretsd key name, which can be the key itself pasted in its
-// place), and a shorter word that holds a token's run in any case (8 hex digits, of either case),
-// stands as `[a word of the command]`, and a stderr that still holds part of a word of 10 or more,
-// or a PEM block's first line, is not quoted at all; the live lines it writes to the daemon's
+// place) stands as `[a word of the command]`, and a stderr that still holds part of one, or a PEM
+// block's first line, is not quoted at all; then every token's run left in the text, wherever it
+// stands and in any case, stands as `[a token's run]`. The live lines it writes to the daemon's
 // stderr keep the same rule a line at a time.
 func TestAPrivateKeyCommandsStderrQuotesNoWordOfItOrAPrivateKey(t *testing.T) {
 	const name = "madeUp_App_Key_Name_0123456789"
@@ -1210,21 +1210,43 @@ func TestAPrivateKeyCommandsStderrQuotesNoWordOfItOrAPrivateKey(t *testing.T) {
 	if want := "sh: 1: [a word of the command]: not found\n"; live.String() != want {
 		t.Fatalf("the live line = %q, want %q", live.String(), want)
 	}
-	// A key of fewer than 10 characters pasted in the command's place holds no run of 10 for the
-	// rule above to find, but a token's run all the same, in either case: the refusal and the live
-	// line show it as a word of the command too.
-	for _, short := range []string{"dead" + "beef", "Dead" + "Beef1"} {
-		body := strings.Replace(minimalFile, "private_key: implement-test-key", "private_key_command: "+short, 1)
-		_, err := Load(writeConfigFile(t, body), noEnv)
-		if err == nil || !strings.Contains(err.Error(), "[a word of the command]: not found") || strings.Contains(err.Error(), short) {
-			t.Fatalf("Load error = %v, want the shell's refusal with %s as a word of the command", err, short)
-		}
-		live.Reset()
-		shortLines := &keyCommandLines{out: &live, field: "github_apps.implement.private_key_command", words: keyCommandWords(short)}
-		_, _ = shortLines.Write([]byte("sh: 1: " + short + ": not found\n"))
-		if want := "sh: 1: [a word of the command]: not found\n"; live.String() != want {
-			t.Fatalf("the live line of %s = %q, want %q", short, live.String(), want)
-		}
+	// A token's run is found in the text, never in the command's words: one the command wrote
+	// inside a longer word (`app/<run>`, `--name=<run>`) and the program printed alone, one in mixed
+	// case that the command never wrote whole, and a key of fewer than 10 characters pasted in the
+	// command's place, which holds no run of 10 for the rule above to find, are each in neither the
+	// refusal nor the live line, in any case.
+	hex, alphanumeric := "dead"+"beef", "Kq7Zm2"+"Xw9R"
+	for _, tc := range []struct{ name, command, stderr, want, run string }{
+		{name: "a run inside app/<run>, printed alone", command: `x=app/` + strings.ToUpper(hex) + `; echo "error: key ${x#app/} not found" >&2; exit 3`,
+			stderr: "error: key " + strings.ToUpper(hex) + " not found", want: "error: key [a token's run] not found", run: hex},
+		{name: "a run inside --name=<run>, printed alone", command: `x=--name=` + hex + `; echo "no secret ${x#--name=}" >&2; exit 3`,
+			stderr: "no secret " + hex, want: "no secret [a token's run]", run: hex},
+		{name: "a run in mixed case the command never wrote whole", command: `echo "token $(printf %s Kq7Zm2 Xw9R) refused" >&2; exit 3`,
+			stderr: "token " + alphanumeric + " refused", want: "token [a token's run] refused", run: alphanumeric},
+		{name: "a short key pasted in the command's place", command: hex,
+			stderr: "sh: 1: " + hex + ": not found", want: "sh: 1: [a token's run]: not found", run: hex},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(minimalFile, "private_key: implement-test-key", fmt.Sprintf("private_key_command: %q", tc.command), 1)
+			_, err := Load(writeConfigFile(t, body), noEnv)
+			if err == nil {
+				t.Fatalf("Load took a command that failed, want it refused")
+			}
+			if !strings.HasSuffix(err.Error(), "): "+tc.want) {
+				t.Errorf("Load error = %v, want the refusal to end %q", err, "): "+tc.want)
+			}
+			var live bytes.Buffer
+			lines := &keyCommandLines{out: &live, field: "github_apps.implement.private_key_command", words: keyCommandWords(tc.command)}
+			_, _ = lines.Write([]byte(tc.stderr + "\n"))
+			if live.String() != tc.want+"\n" {
+				t.Errorf("the live line = %q, want %q", live.String(), tc.want+"\n")
+			}
+			for _, text := range []string{err.Error(), live.String()} {
+				if strings.Contains(strings.ToLower(text), strings.ToLower(tc.run)) {
+					t.Errorf("%q holds the token's run %q", text, tc.run)
+				}
+			}
+		})
 	}
 }
 
