@@ -33,16 +33,31 @@ module merge_window_deep {
       W::state' = W::ejection(W::touched(W::state, event), Set(W::state.queue.nth(index)), event, delivered),
     }
   }
-  action queueResult = any {
-    { nondet count = 1.to(W::MERGE_LIMIT).oneOf() land(count) },
-    { nondet index = W::state.queue.indices().oneOf() nondet result = Set("failed", "timed-out").oneOf() eject(index, result) },
-  }
+  action landAny = { nondet count = 1.to(W::MERGE_LIMIT).oneOf() land(count) }
+  action ejectAny = { nondet index = W::state.queue.indices().oneOf() nondet result = Set("failed", "timed-out").oneOf() eject(index, result) }
+  action queueResult = any { landAny, ejectAny }
 
   action init = all { W::init, transitions' = 0 }
   action step = all {
     any { W::environment, W::evaluate, W::reconcile, W::enterAny, queueResult, W::stutter },
     transitions' = if (transitions < 3) transitions + 1 else 3,
   }
+  // The environment events a behavior has had: each action of R5, a group's failure or time-out among them, and
+  // not the loss, which is a property of an event. `step` has at most 13; `stepWithin(k)` at most k, for the
+  // temporal check of a smaller environment (README, "TLC, the temporal properties").
+  pure def envEvents(s: W::State): int = W::EVENTS.exclude(Set("lost")).fold(0, (sum, e) => sum + s.counts.get(e))
+  action stepWithin(limit: int): bool = all {
+    any {
+      all { envEvents(W::state) < limit, W::environment },
+      W::evaluate, W::reconcile, W::enterAny, landAny,
+      all { envEvents(W::state) < limit, ejectAny },
+      W::stutter,
+    },
+    transitions' = if (transitions < 3) transitions + 1 else 3,
+  }
+  action stepWithin1 = stepWithin(1)
+  action stepWithin2 = stepWithin(2)
+  action stepWithin3 = stepWithin(3)
 
   val entryRespectsCurrent = W::entryRespectsCurrent
   val holdersReady = W::holdersReady
@@ -71,4 +86,132 @@ module merge_window_deep {
   temporal holderWithoutEvaluator = and { W::fairReconcile, W::fairMerger, fairQueue } implies W::holderReleased
   temporal topReachesQueue = fair implies W::topEnters
   temporal topWithoutMerger = and { W::fairEvaluate, W::fairReconcile, fairQueue } implies W::topEnters
+
+  // The inductive invariant of the six safety properties, for Apalache: it holds initially, every step keeps it,
+  // and it implies each property, in every state of these types, whatever its distance from init.
+  pure val STATUSES = Set("open", "closed", "landed")
+  pure val RANK_UNREAD = Set("", "rank", "issue")
+  pure val ISSUE_KEYS = Set("", "A", "B", "ACME-1", "ACME-2", "ACME-3", "EXAMPLE-1")
+  pure val PROJECTS = Set("", "A", "B")
+  pure val PRIORITIES = Set(0, 1, 5)
+  pure val UNREAD = Set("reviews", "checks")
+  pure val CAUSES = Set("none", "head-pushed", "closed", "landed", "group-failed", "group-timed-out", "person", "window")
+  pure val ACTORS = Set("none", "github", "person", "window")
+  pure val PAIRS = tuples(W::HEADS, W::HEADS)
+  // Every field of a request ranges over the values the model writes; the ones no action writes keep their start.
+  pure def prTyped(n: int, p: W::PullRequest): bool = and {
+    p.number == n, W::HEADS.contains(p.head), W::HEADS.contains(p.factsHead),
+    p.headRef == W::initialPR(n).headRef, p.baseRef == "main", not(p.draft), p.stack == 0, p.stackKnown,
+    STATUSES.contains(p.status), p.approvals.subseteq(W::HEADS), p.carriedFrom.subseteq(W::HEADS),
+    p.failedChecks.subseteq(W::REQUIRED), W::HEADS.contains(p.checksHead) or p.checksHead == 0,
+    RANK_UNREAD.contains(p.rank.unread), ISSUE_KEYS.contains(p.rank.issueKey), PROJECTS.contains(p.rank.project),
+    PRIORITIES.contains(p.rank.priority), W::BOARD.keys().contains(p.rank.boardRank), p.unread.subseteq(UNREAD),
+  }
+  pure def factsTyped(f: W::Facts): bool = and {
+    f.prs.keys() == W::PRS, W::PRS.forall(n => prTyped(n, f.prs.get(n))),
+    f.conflicts.subseteq(PAIRS), f.unreadConflicts.subseteq(PAIRS),
+  }
+  pure def absentPost(h: int): W::Posted = { present: false, head: h, facts: W::initialFacts, verdict: W::absentVerdict }
+  // Lemma: the posts are those of one evaluator pass, each the verdict that the definitions give for the facts of
+  // that pass. So a current post shows the verdict of the current facts.
+  pure def postsOfOnePass(posted: int -> W::Posted): bool = and {
+    posted.keys() == W::HEADS,
+    W::HEADS.forall(h => posted.get(h).present implies and {
+      factsTyped(posted.get(h).facts),
+      W::HEADS.forall(g => posted.get(g) == W::postAt(posted.get(h).facts, g, W::evaluateHead(posted.get(h).facts, g))),
+    }),
+    W::HEADS.exists(h => posted.get(h).present) or W::HEADS.forall(h => posted.get(h) == absentPost(h)),
+  }
+  // Lemma: the queue holds distinct requests, exactly those GitHub marks queued, and the deep module builds no group.
+  pure def queueConsistent(s: W::State): bool = and {
+    s.queue.indices().forall(i => W::PRS.contains(s.queue.nth(i))),
+    s.queue.indices().forall(i => s.queue.indices().forall(j => i != j implies s.queue.nth(i) != s.queue.nth(j))),
+    W::PRS.forall(n => s.facts.prs.get(n).queued iff s.queue.indices().exists(i => s.queue.nth(i) == n)),
+    s.groups == List(),
+  }
+  pure def bookkeepingTyped(s: W::State, t: int): bool = and {
+    s.counts.keys() == W::EVENTS, W::EVENTS.forall(e => s.counts.get(e) == 0 or s.counts.get(e) == 1),
+    s.pending == W::PRS or s.pending == Set(), s.ownPush.subseteq(W::PRS), s.wasHeld.subseteq(W::PRS),
+    s.landed.subseteq(W::PRS), s.lastExit.members.subseteq(W::PRS), CAUSES.contains(s.lastExit.cause),
+    ACTORS.contains(s.lastExit.actor), 0 <= t, t <= 3,
+  }
+  pure def strengthened(s: W::State, t: int): bool = and {
+    factsTyped(s.facts), factsTyped(s.recorded), postsOfOnePass(s.posted), queueConsistent(s), bookkeepingTyped(s, t),
+    not(s.badEntry), not(s.badWindowExit),
+  }
+  val inductiveInvariant = strengthened(W::state, transitions)
+
+  // Apalache's start for the step check: any state of these types that satisfies the inductive invariant. Each
+  // field is chosen from a set that Apalache picks from without listing it (maps, subsets, integers), keyed by
+  // the copy of the facts (0 GitHub's, 1 Dispatch's, 2 the posts') and the request.
+  pure val COPIES = Set(0, 1, 2)
+  pure val KEYS = tuples(COPIES, W::PRS)
+  pure def mkFacts(k: int, heads: (int, int) -> int, factsHead: (int, int) -> int, queued: (int, int) -> bool,
+      status: (int, int) -> str, approvals: (int, int) -> Set[int], carried: (int, int) -> Set[int],
+      failed: (int, int) -> Set[str], checksHead: (int, int) -> int, known: (int, int) -> bool,
+      rankUnread: (int, int) -> str, hasIssue: (int, int) -> bool, issueKey: (int, int) -> str,
+      project: (int, int) -> str, priority: (int, int) -> int, board: (int, int) -> str,
+      unread: (int, int) -> Set[str], conflicts: int -> Set[(int, int)], unreadConflicts: int -> Set[(int, int)],
+      base: int -> int): W::Facts = {
+    prs: W::PRS.mapBy(n => { ...W::initialPR(n),
+      head: heads.get((k, n)), factsHead: factsHead.get((k, n)), queued: queued.get((k, n)), status: status.get((k, n)),
+      approvals: approvals.get((k, n)), carriedFrom: carried.get((k, n)), failedChecks: failed.get((k, n)),
+      checksHead: checksHead.get((k, n)),
+      rank: { known: known.get((k, n)), unread: rankUnread.get((k, n)), hasIssue: hasIssue.get((k, n)),
+        issueKey: issueKey.get((k, n)), project: project.get((k, n)), priority: priority.get((k, n)),
+        boardRank: board.get((k, n)) },
+      unread: unread.get((k, n)),
+    }),
+    conflicts: conflicts.get(k), unreadConflicts: unreadConflicts.get(k), base: base.get(k),
+  }
+  pure val QUEUES = Set(List()).union(W::PRS.map(a => List(a)))
+    .union(tuples(W::PRS, W::PRS).filter(t => t._1 != t._2).map(t => List(t._1, t._2)))
+    .union(tuples(W::PRS, W::PRS, W::PRS).filter(t => t._1 != t._2 and t._1 != t._3 and t._2 != t._3).map(t => List(t._1, t._2, t._3)))
+  action inductiveInit = {
+    nondet heads = KEYS.setOfMaps(W::HEADS).oneOf()
+    nondet factsHead = KEYS.setOfMaps(W::HEADS).oneOf()
+    nondet queued = KEYS.setOfMaps(Set(true, false)).oneOf()
+    nondet status = KEYS.setOfMaps(STATUSES).oneOf()
+    nondet approvals = KEYS.setOfMaps(W::HEADS.powerset()).oneOf()
+    nondet carried = KEYS.setOfMaps(W::HEADS.powerset()).oneOf()
+    nondet failed = KEYS.setOfMaps(W::REQUIRED.powerset()).oneOf()
+    nondet checksHead = KEYS.setOfMaps(W::HEADS.union(Set(0))).oneOf()
+    nondet known = KEYS.setOfMaps(Set(true, false)).oneOf()
+    nondet rankUnread = KEYS.setOfMaps(RANK_UNREAD).oneOf()
+    nondet hasIssue = KEYS.setOfMaps(Set(true, false)).oneOf()
+    nondet issueKey = KEYS.setOfMaps(ISSUE_KEYS).oneOf()
+    nondet project = KEYS.setOfMaps(PROJECTS).oneOf()
+    nondet priority = KEYS.setOfMaps(PRIORITIES).oneOf()
+    nondet board = KEYS.setOfMaps(W::BOARD.keys()).oneOf()
+    nondet unread = KEYS.setOfMaps(UNREAD.powerset()).oneOf()
+    nondet conflicts = COPIES.setOfMaps(PAIRS.powerset()).oneOf()
+    nondet unreadConflicts = COPIES.setOfMaps(PAIRS.powerset()).oneOf()
+    nondet base = COPIES.setOfMaps(Int).oneOf()
+    nondet queue = QUEUES.oneOf()
+    nondet counts = W::EVENTS.setOfMaps(Set(0, 1)).oneOf()
+    nondet pending = Set(W::PRS, Set()).oneOf()
+    nondet ownPush = W::PRS.powerset().oneOf()
+    nondet wasHeld = W::PRS.powerset().oneOf()
+    nondet landed = W::PRS.powerset().oneOf()
+    nondet exitMembers = W::PRS.powerset().oneOf()
+    nondet cause = CAUSES.oneOf()
+    nondet actor = ACTORS.oneOf()
+    nondet flags = Set(true, false).setOfMaps(Set(true, false)).oneOf()
+    nondet raceEntry = Set(true, false).oneOf()
+    nondet t = 0.to(3).oneOf()
+    val f0 = mkFacts(0, heads, factsHead, queued, status, approvals, carried, failed, checksHead, known,
+      rankUnread, hasIssue, issueKey, project, priority, board, unread, conflicts, unreadConflicts, base)
+    val f1 = mkFacts(1, heads, factsHead, queued, status, approvals, carried, failed, checksHead, known,
+      rankUnread, hasIssue, issueKey, project, priority, board, unread, conflicts, unreadConflicts, base)
+    val f2 = mkFacts(2, heads, factsHead, queued, status, approvals, carried, failed, checksHead, known,
+      rankUnread, hasIssue, issueKey, project, priority, board, unread, conflicts, unreadConflicts, base)
+    val s: W::State = {
+      facts: f0, recorded: f1, posted: W::postAll(f2), queue: queue, groups: List(),
+      pending: pending, ownPush: ownPush, counts: counts,
+      entered: flags.get(true), wasHeld: wasHeld, freed: flags.get(false), landed: landed,
+      badEntry: false, raceEntry: raceEntry, badWindowExit: false,
+      lastExit: { members: exitMembers, cause: cause, actor: actor },
+    }
+    all { strengthened(s, t), W::state' = s, transitions' = t }
+  }
 }
