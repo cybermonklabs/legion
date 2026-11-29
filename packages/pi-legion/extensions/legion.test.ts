@@ -101,7 +101,7 @@ import {
   CAPABILITY_RETRY_TICKS,
 } from "../src/capability-schedule";
 import { classifySession } from "../src/classify";
-import { CYBER_POLICY_CONTINUE } from "../src/cyber-policy-ladder";
+import { CYBER_POLICY_CONTINUE, CYBER_POLICY_RETRY_ENTRY } from "../src/cyber-policy-ladder";
 import { STALL_RESTART_MESSAGE } from "../src/stall-abort";
 import {
   STALL_WATCH_ENTRY,
@@ -2308,6 +2308,51 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           activity: { phase: { nextReminderAt: expect.any(String) } },
         });
       }
+    });
+
+    // The host sets a taken rung's hidden turn up with `before_agent_start`, whose prompt is the
+    // rung's text, and runs that turn's pre-prompt compaction before its first request
+    // (`session/agent-session.ts:11623-11625, 11657-11666` at the pinned tag). The summary of
+    // that compaction would carry the refused turn to OpenAI again, so the hold stands until the
+    // turn's first request (dispatch://INFRA-6514/comment/4d9c6fcc-b6da-4d6f-a674-b28601e84598).
+    test("a ladder rung the host takes ends the hold at its first request, not as its turn starts", async () => {
+      process.env.LEGION_CYBER_POLICY_RETRY_WAIT_MS = "0";
+      const worker = await bootStalling({});
+      await worker.arrives(assignment);
+      await worker.starts();
+      const holdEnds = () =>
+        worker.sentMessages.filter(
+          (message) => "customType" in message && message.customType === CYBER_POLICY_RETRY_ENTRY
+        );
+
+      const stop = refusedBy(CYBER_POLICY_REFUSAL);
+      expect(await hook(worker.handlers, "session_stop")(stop, worker.context)).toEqual({
+        continue: true,
+        additionalContext: CYBER_POLICY_CONTINUE,
+      });
+      await worker.ends({ messages: [stop.last_assistant_message], willContinue: true });
+      await hook(worker.handlers, "before_agent_start")(
+        { prompt: CYBER_POLICY_CONTINUE },
+        worker.context
+      );
+      expect(holdEnds()).toHaveLength(0);
+
+      const continuation = {
+        role: "custom",
+        customType: "session-stop-continuation",
+        content: CYBER_POLICY_CONTINUE,
+        display: false,
+      };
+      await hook(worker.handlers, "context")(
+        { messages: [stop.last_assistant_message, continuation] },
+        worker.context
+      );
+      expect(holdEnds()).toHaveLength(1);
+      expect(worker.sentMessageOptions.at(-1)).toMatchObject({
+        deliverAs: "nextTurn",
+        triggerTurn: false,
+        origin: "outside",
+      });
     });
 
     // A session that holds no claim is no claim's pod: it has nothing to report and no secret to

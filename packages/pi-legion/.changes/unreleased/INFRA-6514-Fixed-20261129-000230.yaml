@@ -14,8 +14,8 @@ body: |-
     the `session_stop` pass that build runs once a background wait ends with no wake, after it
     published the run's end, refusal and all, to the daemon. Where the ladder climbs a rung and the
     host takes no continuation for it, the turn still ends with its activity report and its
-    reminder, and Oh My Pi's cyber_policy hold stays on: the ladder ends the hold only for a rung
-    the host took, as that rung's turn starts, before its pre-prompt compaction.
+    reminder, and Oh My Pi's cyber_policy hold stays on: the ladder ends the hold only from the first
+    request of a rung the host took, so the host still holds that rung's pre-prompt compaction.
 time: 2026-11-29T00:02:30Z
 custom:
     Issue: INFRA-6514

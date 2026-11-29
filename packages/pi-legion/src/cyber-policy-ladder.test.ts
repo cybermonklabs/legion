@@ -319,42 +319,8 @@ describe("one pass of the ladder", () => {
     const reply = refused();
     expect(await pane.stop(reply)).toMatchObject({ continue: true });
     expect(pane.ladder.runEnded({ messages: [reply] })).toBe(reply);
-    pane.ladder.turnStarting(CYBER_POLICY_CONTINUE);
     await pane.continues();
     expect(pane.calls).toEqual([]);
-  });
-
-  // The host sets a taken rung's hidden turn up with `before_agent_start`, whose prompt is the
-  // rung's text, and runs its pre-prompt compaction after that and before the turn's first request
-  // (`session/agent-session.ts:11623-11625, 11657-11659` at the pinned tag). A compaction's summary
-  // is a model call the hold holds, so the turn's start ends the hold.
-  test("the rung's own turn ends the hold as it starts, before its first request", async () => {
-    const pane = rig();
-    await pane.stop(refused());
-    pane.ladder.turnStarting("Reply with OK");
-    expect(pane.calls).toEqual([]);
-    pane.ladder.turnStarting(CYBER_POLICY_CONTINUE);
-    expect(pane.calls).toEqual(["outside false"]);
-    await pane.continues();
-    expect(pane.calls).toEqual(["outside false"]);
-  });
-
-  test("the compacted rung's turn ends the hold as it starts, and its first request starts the compaction", async () => {
-    const pane = rig();
-    await pane.stop(refused());
-    await pane.continues();
-    await pane.stop(refused());
-    await pane.continues(DEFAULT_CYBER_POLICY_MESSAGE);
-    await pane.stop(refused());
-    pane.ladder.turnStarting(CYBER_POLICY_CONTINUE);
-    expect(pane.calls).toEqual(["outside false", "outside false", "outside false"]);
-    await pane.continues();
-    expect(pane.calls).toEqual([
-      "outside false",
-      "outside false",
-      "outside false",
-      "compact outside soft",
-    ]);
   });
 
   test("only the request of the rung's continuation ends the hold and starts the compaction", async () => {

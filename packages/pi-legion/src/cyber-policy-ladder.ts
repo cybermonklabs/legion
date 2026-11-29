@@ -61,31 +61,27 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
  * Why each rung's request reaches OpenAI. After a `cyber_policy` refusal Oh My Pi holds every call
  * to an OpenAI route, and every route whose family it cannot tell, until input from outside the
  * session (`session/cyber-policy-closure.ts:9-11, 81-96, 131`); a continuation is inside input, and
- * a call it makes is held with no request sent. The hold is read at each model call: in the
- * provider stream (`guardModelCall`, `ai/src/stream.ts:978, 1336`), which a compaction's text
- * summary reaches through `completeSimple` (`:1729-1741`), and in a remote compaction's request
- * (`agent/src/compaction/openai.ts:897`), through the guard `installCyberPolicyGuard` adds
- * (`cyber-policy-closure.ts:126-131`). So the rung's own hidden turn sends one hidden message
- * marked `origin: "outside"`, and the host ends the hold on that message before any wait
- * (`session/agent-session.ts:12924`, reached at once from `pi.sendMessage`,
- * `modes/runtime-init.ts:377-378`). The ladder sends it at the turn's `before_agent_start`
- * (`turnStarting`), which the host emits while it sets the turn up
- * (`session/agent-session.ts:11623-11625, 11385`), before its pre-prompt compaction
- * (`:11657-11659`) and before the turn's first request. The
- * compaction check before that hook (`:11557`) runs no compaction for a `cyber_policy` refusal,
- * which is no overflow, payload rejection or `length` stop
- * (`session/session-maintenance.ts:3336-3664`). A memory backend's recall for the turn's system
- * prompt also comes before the hook (`session/session-tools.ts:6220-6224`), so a recall that calls
- * a held model is held for that turn. The first request of the continuation, which `request`
- * knows by the host's hidden continuation with the rung's text and which the host builds with the
- * `context` hook before the stream reads the hold (`agent/src/agent-loop.ts:2085-2093`,
- * `sdk.ts:5180-5182`), sends the message if the turn's start did not. The compaction is asked for
- * with the same origin (`session/agent-session.ts:9653-9657`). A rung the host does not take
- * starts no such turn, so the hold stays on, as at the old pin. Deciding to retry is this
- * plugin's, on the operator's behalf, with the settings below. That message waits for the turn
- * after the continuation, and it and the continuation's own text are taken out of every request
- * again (`CyberPolicyLadder.request`), and so is each refused reply, so the plain retry sends what
- * the refused request sent.
+ * a call it makes is held with no request sent. The hold is read in the provider stream
+ * (`guardModelCall`, `ai/src/stream.ts:978, 1336`), through the guard `installCyberPolicyGuard`
+ * adds (`cyber-policy-closure.ts:126-131`), after the `context` hook has built that request
+ * (`prepareProviderCall` runs it as `transformContext`, `agent/src/agent-loop.ts:2085-2093` and
+ * `sdk.ts:5180-5182`, before the `beforeModelCall` gates at `agent-loop.ts:1505-1508` and the
+ * stream). So the rung's own first request, which `request` knows by the host's hidden
+ * continuation with the rung's text, sends one hidden message marked `origin: "outside"`: the
+ * host ends the hold on that message before any wait (`session/agent-session.ts:12924`, reached
+ * at once from `pi.sendMessage`, `modes/runtime-init.ts:377-378`), before the request's own call
+ * reads it. The compaction is asked for with the same origin
+ * (`session/agent-session.ts:9653-9657`). A rung the host does not take sends no such request, so
+ * the hold stays on, as at the old pin. The rung's hidden turn runs the host's pre-prompt
+ * compaction before that request (`session/agent-session.ts:11657-11666`), under the hold: the
+ * host holds that compaction's summary request, which would carry the refused turn to OpenAI
+ * again; a compaction that fails ends with its error and the turn goes on
+ * (`session/session-maintenance.ts:6395-6411`), so the turn runs without that compaction and its
+ * own request ends the hold. Each rung thus sends one copy of the refused request. Deciding to
+ * retry is this plugin's, on the operator's behalf, with the settings below. That message waits
+ * for the turn after the continuation, and it and the continuation's own text are taken out of
+ * every request again (`CyberPolicyLadder.request`), and so is each refused reply, so the plain
+ * retry sends what the refused request sent.
  *
  * A refused reply that carries a tool call gets no rung: it ends on the host's
  * `trailing-tool-call` route, where the host runs every `session_stop` handler and takes no
@@ -109,7 +105,7 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
  * ladder that its rung was not taken: the pass ends, and the extension sends the turn's activity
  * report there (`runEnded`). The rung acted before the host decided in one way only: a
  * weaker-model step on such a route stays until the model fallback returns the session to its
- * model. Its hold is never ended, because no hidden turn or request of it comes (above).
+ * model. Its hold is never ended, because no continuation request of it comes (above).
  */
 
 /** The four rungs, in the order the ladder climbs them. */
@@ -251,14 +247,10 @@ export interface CyberPolicyLadder<Context extends CyberPolicyLadderContext> {
     event: SessionStopEvent,
     ctx: Context
   ) => Promise<SessionStopEventResult | undefined>;
-  /** `before_agent_start`: the host sets up a run for `prompt`. The hidden turn of a rung the host
-   * took, whose prompt is the rung's text, ends the host's hold here, before the host's pre-prompt
-   * compaction and before the turn's first request. */
-  readonly turnStarting: (prompt: string) => void;
   /** `context`: one provider request is about to be built. The first request of a rung's
-   * continuation ends the host's hold if the turn's start did not, and, for the compacted rung,
-   * starts its compaction; every request is answered without the ladder's own messages and
-   * without the refused replies, or undefined when it carries none of them. */
+   * continuation, the one the host took, ends the host's hold and, for the compacted rung, starts
+   * its compaction; every request is answered without the ladder's own messages and without the
+   * refused replies, or undefined when it carries none of them. */
   readonly request: (
     messages: readonly unknown[],
     ctx: Context
@@ -330,12 +322,8 @@ export function createCyberPolicyLadder<Context extends CyberPolicyLadderContext
    * from another run cannot decide whether this rung was taken. */
   let rungReply: unknown;
   /** The text of the continuation the ladder answered with a rung, while the host has not sent
-   * that continuation's first request: the rung's hidden turn and that request carry this text
-   * (`turnStarting`, `request`). */
+   * that continuation's first request: that request ends the host's hold (`request`). */
   let pendingContinuation: string | undefined;
-  /** The host's hold is still to be ended for the rung the ladder answered: the rung's hidden turn
-   * or its first request ends it, whichever the plugin hears first. */
-  let holdEndDue = false;
   /** The compacted rung's continuation is due: that continuation's first request starts the
    * compaction. */
   let compactDue = false;
@@ -370,7 +358,6 @@ export function createCyberPolicyLadder<Context extends CyberPolicyLadderContext
     compactDue = false;
     rungReply = undefined;
     pendingContinuation = undefined;
-    holdEndDue = false;
     pass += 1;
   };
 
@@ -389,17 +376,14 @@ export function createCyberPolicyLadder<Context extends CyberPolicyLadderContext
   };
 
   /** Input from outside the session: it ends the host's hold (`session/agent-session.ts:12924`).
-   * It is sent once per rung the host took, from the rung's hidden turn or its first request, and
-   * it waits for the turn after that continuation, out of every request as before (`request`). */
-  const endDueHold = (): void => {
-    if (!holdEndDue) return;
-    holdEndDue = false;
+   * It is sent from the rung's own continuation request, once the host took the rung, and it waits
+   * for the turn after that continuation, out of every request as before (`request`). */
+  const endHold = (): void =>
     deps.sendMessage(CYBER_POLICY_RETRY_MESSAGE, {
       deliverAs: "nextTurn",
       triggerTurn: false,
       origin: "outside",
     });
-  };
 
   /** A turn from inside the session, started after a failed compaction: the turn that compaction
    * aborted is not resumed, and the prompt waits on a run nothing else starts. A refused summary
@@ -543,24 +527,15 @@ export function createCyberPolicyLadder<Context extends CyberPolicyLadderContext
       rungReply = last;
       const additionalContext = rung === "message" ? deps.settings.message : CYBER_POLICY_CONTINUE;
       pendingContinuation = additionalContext;
-      holdEndDue = true;
       return { continue: true, additionalContext };
     },
-    turnStarting: (prompt) => {
-      // The host runs a taken rung's continuation as a hidden turn whose prompt is the rung's text
-      // (`session/agent-session.ts:12692-12697`), and its setup emits `before_agent_start`
-      // (`:11623-11625`, `:11385`) before the pre-prompt compaction (`:11657-11659`) and before
-      // the turn's first request. A rung the host does not take starts no such turn.
-      if (pendingContinuation !== undefined && prompt === pendingContinuation) endDueHold();
-    },
     request: async (messages, ctx) => {
-      // The rung's own request ends the hold if its turn's start did not, and the compacted rung's
-      // starts its compaction: the host's hidden continuation carries the rung's text as its newest
-      // input (above). No other request does either, so a rung the host does not take leaves the
-      // hold on.
+      // The rung's own request ends the hold, and the compacted rung's starts its compaction: the
+      // host's hidden continuation carries the rung's text as its newest input (above). No other
+      // request does either, so a rung the host does not take leaves the hold on.
       if (pendingContinuation !== undefined && carriesContinuation(messages, pendingContinuation)) {
         pendingContinuation = undefined;
-        endDueHold();
+        endHold();
         if (compactDue) {
           compactDue = false;
           startCompaction(ctx);
