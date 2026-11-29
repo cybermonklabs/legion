@@ -595,10 +595,10 @@ func retagFlagsRequired() error {
 }
 
 // createCommand is the `secret create` command line a create prints for piping its value in
-// (pipeCommand): the name, the owner and tier as the command named them, and each flag of
-// tagFlagTable it named, with its value, in the table's order. A flag left out of it would be
-// left out of the secret the printed command creates, and a dropped --proxy releases that secret
-// as its value.
+// (readSecretValue's pipeTo, quoted by shellword.Command): the name, the owner and tier as the
+// command named them, and each flag of tagFlagTable it named, with its value, in the table's order.
+// A flag left out of it would be left out of the secret the printed command creates, and a dropped
+// --proxy releases that secret as its value.
 func createCommand(name, owner, tier string, f tagFlags) []string {
 	command := []string{"secret", "create", name, "--owner", owner, "--tier", tier}
 	for _, t := range tagFlagTable {

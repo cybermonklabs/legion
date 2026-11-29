@@ -1304,8 +1304,8 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 	}
 	release := hold(ctx)
 	beforeCommit, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
-	if release != nil || beforeCommit != nil {
-		tx = &trackedTx{Tx: tx, release: release, beforeCommit: beforeCommit}
+	if release != nil || beforeCommit != nil || settings != nil {
+		tx = &trackedTx{Tx: tx, release: release, beforeCommit: beforeCommit, settings: settings}
 	}
 	if atCut {
 		tx = &cutTx{Tx: tx, cut: cut}
@@ -1346,6 +1346,15 @@ type trackedTx struct {
 	pgx.Tx
 	release      func()
 	beforeCommit BeforeCommit
+	// settings is the settings statement this transaction began with, nil on a pool that sends
+	// none: AsOwner reads from it what the transaction's own settings say (viewerSettings.runsAsRequestRole,
+	// viewerSettings.readsEveryRow), so it decides on the strings the database was given, and
+	// sends no statement to ask.
+	settings *viewerSettings
+	// inOwner is true while AsOwner runs a rule as the owner on this transaction, so a rule that
+	// reads through AsOwner again keeps the owner role the outer call set instead of switching
+	// twice.
+	inOwner bool
 }
 
 func (t *trackedTx) Commit(ctx context.Context) error {
