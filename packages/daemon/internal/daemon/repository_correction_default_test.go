@@ -15,7 +15,6 @@ package daemon
 
 import (
 	"context"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -268,9 +267,11 @@ func TestRepositoryCorrectionOpensAnOrdinaryRoundForEachIssueADefaultChangeMoved
 			if first.UpdateRound == other.UpdateRound {
 				t.Fatalf("both issues are in the round %q, want a round of each issue's own pod", first.UpdateRound)
 			}
-			// Each round asks its own issue's role over Envoy, naming its own round and pod and both
-			// repositories, and no ask of one issue names the other's pod. The lane has run and deleted
-			// each row by now (awaitAsked), so they are read from the rig's record of every row it saw.
+			// Each round asks its own issue's role over Envoy, naming its own round and pod, and no
+			// ask of one issue names the other's pod. The ask's text is written from the reasons its
+			// round records (askRound), which each claim holds as both repositories (above), so no
+			// word of the text is read here (dispatch://INFRA-5720). The lane has run and deleted each
+			// row by now (awaitAskedOf), so they are read from the rig's record of every row it saw.
 			rounds := map[string]string{podUpdateIssue: podUpdateRound, defaultChangeSecondIssue: defaultChangeSecondRound}
 			pods := map[string]string{podUpdateIssue: podUpdatePod, defaultChangeSecondIssue: defaultChangeSecondPod}
 			for issue := range rounds {
@@ -280,10 +281,7 @@ func TestRepositoryCorrectionOpensAnOrdinaryRoundForEachIssueADefaultChangeMoved
 				}
 				for _, ask := range asks {
 					if ask.Round != rounds[issue] || ask.Pod != pods[issue] {
-						t.Errorf("the ask on %s = %+v, want round %s of pod %s", issue, ask, rounds[issue], pods[issue])
-					}
-					if !strings.Contains(ask.Text, podUpdateRepo) || !strings.Contains(ask.Text, podUpdateCorrectedRepo) {
-						t.Errorf("the ask on %s says %q, want it to name both %s and %s", issue, ask.Text, podUpdateRepo, podUpdateCorrectedRepo)
+						t.Errorf("the ask on %s is of round %s of pod %s, want round %s of pod %s", issue, ask.Round, ask.Pod, rounds[issue], pods[issue])
 					}
 				}
 			}
@@ -361,35 +359,4 @@ func (r *podUpdateRig) secondIssue(issue, pod string) claim.Token {
 func (r *podUpdateRig) correctsIssue(issue, repo, branch string) {
 	r.t.Helper()
 	correctRecord(r.t, r.pool, r.records, issue, repo, branch, r.clock.Now())
-}
-
-// awaitAskedOf sweeps until one claim named by its token records round and the sweep's publish
-// mark of its ask (supervise.Claim.UpdateTaskedAt), which is how a test reads an issue the rig's
-// role map does not name (awaitAsked).
-func (r *podUpdateRig) awaitAskedOf(token claim.Token, round string) supervise.Claim {
-	r.t.Helper()
-	claimOf := func() supervise.Claim {
-		m, ok := r.sup.Machine(token)
-		if !ok {
-			r.t.Fatalf("%s is not supervised", token)
-		}
-		return m.Claim()
-	}
-	asked := func() bool {
-		c := claimOf()
-		return c.UpdateRound == round && c.UpdateTaskedAt != nil
-	}
-	landing := true
-	testwait.Eventually(r.t, string(token)+": the ask of the update round "+round, func() bool {
-		if asked() {
-			return true
-		}
-		if landing {
-			landing = false
-			return false
-		}
-		r.tick()
-		return asked()
-	})
-	return claimOf()
 }
