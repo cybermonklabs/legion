@@ -205,10 +205,10 @@ func closeWaitRequestsOn(t *testing.T, h *harness, issue string) []string {
 	return record.CloseWaitOf(record.CloseFacts{Defects: open}).Requests
 }
 
-// report_defect answers each case of the shared contract (dispatch://INFRA-5580/artifact/plan-md,
-// "Shared contract with the texts piece"): before the last step of the task it is refused, and
-// after it the call records the defect and moves no phase. Two reports of one text are one defect,
-// and a report naming a check that is already a reason joins it. Every refusal records nothing.
+// report_defect answers each case of the shared contract (the plan's "Shared contract with the
+// texts piece"): before the last step of the task it is refused, and after it the call records the
+// defect and moves no phase. Two reports of one text are one defect, and a report naming a check
+// that is already a reason joins it. Every refusal records nothing.
 func TestReportDefectAnswersEachCase(t *testing.T) {
 	t.Parallel()
 

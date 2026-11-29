@@ -217,17 +217,16 @@ this head; none may stay unmet, since a requirement is in the approved spec or i
 write the request into this child's spec, and have the architect above you review that version as
 `skill://legion-architect/references/decomposition.md` says. Checks you write close the
 `criteria` step where it is gated.
-Retro (`skill://legion-retro`) is mandatory and runs before the merger's merge: the daemon starts
-the implementer on it once the task's last step passes, your sign-off where your acceptance is that
-step (on a parent, once nothing holds it, `retro-held`), or at a close before that. Every started
-role keeps its session until its issue closes, or later for its retro, so an `envoy_publish` to a
-role that finished its phase still reaches that session, and wakes the role when the daemon
-released its idle pod. The merge puts the child in `verifying`. Its first fresh read opens the
-production check in the tester's own session and on the pull request, where the project opens one.
-That check asks nothing of you. The child waits in `verifying` and closes only after its
-Verification checks pass, and after that production check passes where there is one. A
-tester completion that rejects the implementer's results goes back to the implementer, or to the
-earlier step its completion names;
+Retro (`skill://legion-retro`) is mandatory: the daemon starts the implementer on it once the
+task's last step passes, your sign-off where your acceptance is that step (on a parent, once
+nothing holds it, `retro-held`), or at a close before that. Every started role keeps its session
+until its issue closes, or later for its retro, so an `envoy_publish` still reaches a role that
+finished its phase, and wakes it when the daemon released its pod. The merge puts the child in
+`verifying`. Its first fresh read opens the production check in the tester's own session and on
+the pull request, where the project opens one. That check asks nothing of you. The child waits in
+`verifying` and closes only after its Verification checks pass, and after that production check
+passes where there is one. A tester completion that rejects the implementer's results goes back to
+the implementer, or to the earlier step its completion names;
 a worker that reports
 no surface reaches the changed path gets the surface built in this tree
 (`skill://legion-architect`, wake routing,
@@ -247,8 +246,9 @@ Where this child's task holds your step `acceptance:owner`, you accept it with `
 none of the steps after your acceptance in its task, its retro or its merge, and a later step that
 sends the work back to a step before your acceptance brings the child to your acceptance again. On
 a task without that step you sign off nothing,
-and the pass of its last step starts its retro, as the acceptance paragraph above says. The merge
-closes it, and its `done` reaches the architect above you as a `child-closed` notice. Like the
+and the pass of its last step starts its retro, as the acceptance paragraph above says. After its
+merge it closes on its checks, and its `done` reaches the architect above you as a `child-closed`
+notice. Like the
 root architect, you run no file-backed phase: write no
 handoff and report no phase completion, since the daemon accepts a completion only from the role
 that works the issue's current phase.

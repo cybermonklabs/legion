@@ -25,13 +25,13 @@ func withStoredWait(t *testing.T, issue record.Issue, wait record.StoredWait) re
 	return issue
 }
 
-// The state names what each issue's close waits for (D11 of dispatch://INFRA-5580/artifact/plan-md):
-// an issue in verifying carries `closeWait` with each item of its stored wait and since when it
-// stands, since when the issue waits and how many next changes it started, and its `why` reads
-// `waiting`, naming the first thing the close waits for. An issue in retro or merging that holds a
-// reported defect carries `closeWait` with its defects alone, whatever else an earlier wait left
-// in its record, since nothing else of the close is read before the merge. An issue in retro with
-// no stored wait, and one in merging whose wait holds no defect, carry none.
+// The state names what each issue's close waits for (D11): an issue in verifying carries
+// `closeWait` with each item of its stored wait and since when it stands, since when the issue
+// waits and how many next changes it started, and its `why` reads `waiting`, naming the first thing
+// the close waits for. An issue in retro or merging that holds a reported defect carries
+// `closeWait` with its defects alone, whatever else an earlier wait left in its record, since
+// nothing else of the close is read before the merge. An issue in retro with no stored wait, and
+// one in merging whose wait holds no defect, carry none.
 func TestTheStateNamesWhatTheCloseWaitsFor(t *testing.T) {
 	merged := projectedAt.Add(-3 * time.Hour)
 	entered := merged.Add(time.Minute)

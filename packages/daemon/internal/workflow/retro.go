@@ -511,7 +511,7 @@ func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root
 	if checking {
 		return nil
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.Generation})
+	return e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun()})
 }
 
 // stopTreeAfterRetro stops what root's tree kept for its retros after a close, once one of them
@@ -582,7 +582,7 @@ func (e *Engine) suspendRootPod(ctx context.Context, tx pgx.Tx, root record.Issu
 	if check != nil && check.Open() {
 		return nil
 	}
-	return e.enqueue(ctx, tx, root.Key, record.IssueSuspend{Tree: root.Tree, Generation: root.Generation, TreeGeneration: root.Generation})
+	return e.enqueue(ctx, tx, root.Key, record.IssueSuspend{Tree: root.Tree, Generation: root.Generation, TreeGeneration: root.TreeRun()})
 }
 
 // suspendArchitectAfterRetros leaves the stop of root's architect, in a tree inside its linger, to

@@ -28,15 +28,12 @@ import (
 // no merged pull request (close_root, a human's done) is finished, so each of its claims is
 // closed (issue_close: retired, its session kept for a later todo). Its pod goes either way, and
 // the disk it ran on with it, so its Sandbox is deleted either way (record.IssueSuspend), while
-// its parent keeps running in a pod of its own. A child closed as done at its merge still owes its
-// production check, where the project opens one (Engine.checkRole): five of its claims are
-// closed, the checking role's is not, no IssueSuspend is written, and the check opens in that
-// role's live session; the check's close writes the suspension (closeCheck). Where the child's
-// check of its generation and that merge has closed already, as one that closed while the child
-// waited in verifying, no check runs on: that close closed the checking role's claim and deleted
-// nothing of the pod, so the leave writes the one IssueSuspend. A project whose
-// `production_check` is off checks nothing in production, so its merged child close is like any
-// other done: every claim is closed and the Sandbox deleted with the pod and the disk it ran on.
+// its parent keeps running in a pod of its own. A merged child closes on its checks once its
+// production check closed in verifying; a person's done after its merge can close it with that
+// check still to open or open, which the close spares the checking role for (podFree, below). A
+// project whose `production_check` is off checks nothing in production, so its merged child
+// close is like any other done: every claim is closed and the Sandbox deleted with the pod and the
+// disk it ran on.
 // A done child set back to todo opens a new run, and each of its claims comes back on the session
 // it kept when a start of its role reaches it: the architect's and the planner's at its next first
 // phase start. Every claim above is one of Legion's own; the issue's Dispatch claim is the
@@ -44,13 +41,16 @@ import (
 // the row that releases it (record.ClaimRelease).
 //
 // A done is also where the retro of the issue's run is owed (retroAtClose): a run that started and
-// had no retro row gets its retro after the close, as a merged issue gets its check. The close
-// spares the retro's agent beside any checking role, so no IssueSuspend is written while either is
-// spared, and opens the retro once its stops are queued (openRetroAfterClose); the retro's end
-// stops that agent and writes the suspension (finishRetroAfterClose). A retro running at the close
-// keeps its turn, and the agent of a retro after an earlier close that is still open is spared by
-// any later move of the issue too. A root whose park lingered its tree leaves no second time, but
-// its later done is the close that owes its retro.
+// had no retro row gets its retro after the close. The close spares the retro's agent, which holds
+// the pod, so no IssueSuspend is written while it is spared, and it spares the checking role of a
+// merged child, which holds the pod while that child's check of its generation and merge is still
+// to open or open; a check that closed already, as one that closed while the child waited in
+// verifying, leaves the pod to the close, which writes the one IssueSuspend where nothing else is
+// spared (podFree). It opens the retro once its stops are queued (openRetroAfterClose); the
+// retro's end stops that agent and writes the suspension (finishRetroAfterClose). A retro running
+// at the close keeps its turn, and the agent of a retro after an earlier close that is still open
+// is spared by any later move of the issue too. A root whose park lingered its tree leaves no
+// second time, but its later done is the close that owes its retro.
 //
 // A member's leave may be the last one a merged issue above it waited for: an issue whose pull
 // request merged stands in verifying while any issue beneath it is in the workflow (its close's

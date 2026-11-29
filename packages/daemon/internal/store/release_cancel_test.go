@@ -657,7 +657,8 @@ func TestACancelFindsTheQueuedStartOfARootsArchitectAtTheTreesRun(t *testing.T) 
 // wake for the architect, beside the start's kind, its detail and its task. In the second row a
 // todo took the root into its next run, which ended the retro a minute ago: the pod is live by the
 // ordinary rule, though the tree still takes a retro's wake for the hour after that end, and the
-// builder is told no mark of a retro at all, at the new run's generation.
+// builder is told no mark of a retro at all, at the run each role's start serves there
+// (IssueRun.StartOf), the new run's.
 func TestACancelCarriesARetrosMarksOnlyWhereTheRetroAloneHoldsThePod(t *testing.T) {
 	t.Parallel()
 	const architectToken = claim.Token("legion-legion-legion-208-architect")
@@ -703,15 +704,17 @@ func TestACancelCarriesARetrosMarksOnlyWhereTheRetroAloneHoldsThePod(t *testing.
 			queueSupervise(t, st, record.SuperviseRequest{Op: "start", Tree: rootIssue, Role: claim.RoleArchitect, Generation: 1,
 				Task: woke.Task, WakeKind: woke.Kind, WakeDetail: woke.Detail, RetroWake: true})
 			if tc.readmitted {
+				// A re-admission raises the tree's run with the root's generation (admit's readmit);
+				// generation alone would be the root's next change.
 				exec("re-admit the root into its next run", `update issues set phase = 'implementing', status = 'in_progress',
-					generation = 2, linger_until = null where key = $1`, rootIssue)
+					generation = 2, tree_generation = 2, linger_until = null where key = $1`, rootIssue)
 				exec("end the retro by the todo", `update run_retros set ended_at = now() - interval '1 minute', outcome = 'stopped',
 					ended_by = 'todo' where issue = $1`, rootIssue)
 			}
 			told := map[claim.Role]DroppedWake{}
 			at := map[claim.Role]uint64{}
 			woken := func(role claim.Role, run IssueRun, wake DroppedWake) (IdleReleaseRow, error) {
-				told[role], at[role] = wake, run.Generation
+				told[role], at[role] = wake, run.StartOf(rootIssue, role)
 				return resumeRow(role, run, wake)
 			}
 

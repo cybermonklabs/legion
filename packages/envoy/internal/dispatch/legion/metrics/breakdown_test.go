@@ -53,12 +53,12 @@ func TestTheFactsShareOutEachIssuesBarHours(t *testing.T) {
 	}
 }
 
-// TestAMergedIssuesWaitForItsChecksIsAPartOfItsOwn: the parts an issue's hours are shared out
-// over are the board's columns (partsOf over legion.Columns), so the hours a merged issue waits
-// in `verifying` while its close waits for the checks of its Verification document
-// (cybermonklabs/legion#5558) stand under that column's own part. With no column for the phase
-// they fell to `other`, the part that holds the hours no other part took, where no reader could
-// tell a wait for checks from any other hour the parts do not name.
+// TestAMergedIssuesWaitForItsChecksIsAPartOfItsOwn: the parts an issue's hours are shared out over
+// are the board's columns (partsOf over legion.Columns), so the hours a merged issue waits in
+// `verifying` while its close waits for the checks of its Verification document stand under that
+// column's own part. With no column for the phase they fell to `other`, the part that holds the
+// hours no other part took, where no reader could tell a wait for checks from any other hour the
+// parts do not name.
 func TestAMergedIssuesWaitForItsChecksIsAPartOfItsOwn(t *testing.T) {
 	issue := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(6)).
 		observeString(legion.FieldPhase, hour(0), "implementing").

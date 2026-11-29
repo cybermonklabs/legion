@@ -660,20 +660,20 @@ func (h lineHolds) waitsByDesign(issue record.Issue) bool {
 }
 
 // waitsForItsChecks says whether issue is a merged issue whose close waits for the checks of its
-// goal: an issue in `verifying`, which the merge put there and which no role works. It is a wait
-// by design that holds its tree back whether or not the project's line can move, as
+// goal: an issue in `verifying`, which the merge put there and which no role works. It is a wait by
+// design that holds its tree back whether or not the project's line can move, as
 // waitsOnWorkOutsideItsTree is: nothing the line does moves it, and only a check's result or the
 // next change it starts ends it. One case is not: a close that waits on an open Dispatch child the
 // daemon has not released (record.StoredWait.OpenChildren, a child the workflow does not run).
-// Releasing that child is the tree's own work, which nothing but its architect does, exactly as
-// for a children-first wait on such a child (waitsOnWorkOutsideItsTree, the architect's ruling on
+// Releasing that child is the tree's own work, which nothing but its architect does, exactly as for
+// a children-first wait on such a child (waitsOnWorkOutsideItsTree, the architect's ruling on
 // cybermonklabs/legion#3715), so that issue is answered false and its tree is told. A stored wait
-// this release cannot read is answered false too: the controller is told rather than nothing
-// said. everyIssueWaitsByDesign is its one reader, and it asks it of every member before it asks
-// the ladder at all (dispatch://INFRA-2560 R5, cybermonklabs/legion#5558): the ladder is read only
-// while the project's line can move, and the first fix for a root waiting in verifying, read
-// inside the ladder, reached only that case. An issue beneath a merged root that has stopped is a
-// member of the same tree and names that tree on its own terms.
+// this release cannot read is answered false too: the controller is told rather than nothing said.
+// everyIssueWaitsByDesign is its one reader, and it asks it of every member before it asks the
+// ladder at all (dispatch://INFRA-2560 R5): the ladder is read only while the project's line can
+// move, and the first fix for a root waiting in verifying, read inside the ladder, reached only
+// that case. An issue beneath a merged root that has stopped is a member of the same tree and names
+// that tree on its own terms.
 func (h lineHolds) waitsForItsChecks(issue record.Issue) bool {
 	if issue.Phase != phase.Verifying {
 		return false
