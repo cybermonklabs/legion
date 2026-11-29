@@ -2452,11 +2452,17 @@ test("Show more whose page lands after a live update took away the control the r
     );
     const showMore = historyNextPage(page);
     await showMore.focus();
+    // Show more's name changes once its press is out, so the control is held by its element.
+    const pressed = await showMore.elementHandle();
+    if (pressed === null) throw new Error("the history draws no Show more that reads a page");
     await page.keyboard.press("Enter");
     await expect
       .poll(() => pageReads, { message: "Show more read no next page" })
       .toBeGreaterThan(0);
-    await expect(showMore, "Show more lost the focus while its page was read").toBeFocused();
+    expect(
+      await pressed.evaluate((control) => control === document.activeElement),
+      "Show more lost the focus while its page was read"
+    ).toBe(true);
 
     // While the page is read the reader moves to the parent's link, and the parent is cleared.
     const parentLink = detailsRow(page, PROPERTY_LABELS.parent).getByRole("link", {
@@ -2465,32 +2471,28 @@ test("Show more whose page lands after a live update took away the control the r
     });
     await parentLink.evaluate((link) => (link as HTMLElement).focus({ preventScroll: true }));
     await expect(parentLink).toBeFocused();
-    // The history reads its log again for the write, which draws its line above the entries.
-    const logRead = page.waitForResponse((response) => {
-      const url = new URL(response.url());
-      return (
-        url.pathname === `/api/v1/issues/${issue.key}/events` &&
-        url.searchParams.has("exclude_types") &&
-        !url.searchParams.has("before")
-      );
-    });
     await patchIssue(issue.key, { parent: null });
     await expect(parentLink).toHaveCount(0);
     await expect
       .poll(() => onBody(page), "the parent's link went and the focus did not fall to the body")
       .toBe(true);
-    await logRead;
     await detailsStandStill(page, "the live update");
-    const drawn = await historyEntries(page).count();
     const offsets = await scrollOffsets(page);
     const before = await offsets();
 
+    // Show more's page draws entries older than any drawn before it, and the live update draws
+    // only a newer one, so an entry older than the oldest drawn now says the page has landed.
+    const drawnSeqs = () =>
+      historyEntries(page).evaluateAll((items) =>
+        items.map((item) => Number(item.getAttribute("data-event-seq"))).filter((seq) => seq > 0)
+      );
+    const oldestDrawn = Math.min(...(await drawnSeqs()));
     pageGoes.resolve();
     await expect
-      .poll(() => historyEntries(page).count(), {
-        message: `${CONTROL_LABELS.show_more} drew no entry once its page landed`,
+      .poll(async () => Math.min(...(await drawnSeqs())), {
+        message: `${CONTROL_LABELS.show_more} drew no older entry once its page landed`,
       })
-      .toBeGreaterThan(drawn);
+      .toBeLessThan(oldestDrawn);
     await expect
       .poll(() => onBody(page), "the focus stayed on the page's body as Show more's page landed")
       .toBe(true);
