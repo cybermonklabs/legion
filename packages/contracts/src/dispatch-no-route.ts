@@ -2,8 +2,8 @@
  * How a client retries a request that a Dispatch process answered with no route, as happens while
  * a release rolls out.
  *
- * This module imports nothing, so it builds no schema and loads none: `dispatch-constants.ts`
- * re-exports it, and the Dispatch dashboard loads that module without zod.
+ * Nothing here may import a value from a module that builds a schema: `dispatch-constants.ts`
+ * re-exports this module, and the Dispatch dashboard loads that module without zod.
  */
 
 /** How the message of a Dispatch process's `404 NOT_FOUND` starts when the process has no route for
