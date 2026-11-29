@@ -389,10 +389,12 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 // readDefaultSteps is a project's `default_steps`: a list of steps, each entry one step in the
 // plan's grammar (plan.ParseSteps), a role or role:key. An entry is split at white space as
 // plan.ParseSteps splits a plan's steps (strings.Fields), so white space around a step is no part
-// of it (`"implementer "` is the step implementer). It refuses an empty list, and by its place
-// alone (roleEntryAt) an entry that holds no step or more than one, or whose role or key is no
-// word of the role grammar (roleWordShape): a token pasted where a step goes is no word of the
-// grammar, and plan.ParseSteps' own refusal quotes the word, so the entry is never handed to it.
+// of it (`"implementer "` is the step implementer). A list that is no list of non-empty strings, or
+// that names no step, is refused naming the key (readStrings, then the empty list); an entry of
+// white space alone, one of more than one step, or one whose role or key is no word of the role
+// grammar (roleWordShape), is refused by its place alone (roleEntryAt): a token pasted where a step
+// goes is no word of the grammar, and plan.ParseSteps' own refusal quotes the word, so the entry
+// is never handed to it.
 // A step whose role and key fit the grammar fits the plan's word for each (plan's nameWord), so
 // the entry is the one step it names. It judges nothing else of the steps: the roles and types
 // they may name are the deployment's (`roles`, `role_types`), read in any order beside this key,
@@ -691,9 +693,12 @@ func resolveGitHubApp(app GitHubApp, field string) (GitHubApp, error) {
 
 // executePrivateKeyCommand runs command and returns its trimmed stdout. Its stderr goes to the
 // daemon's own stderr a line at a time as it is written, so an operator sees what `agent-secrets`
-// prints while it waits for a person's grant (the request's id), and is kept for the failure's
-// message. Both print it by keyCommandShown: a word of the command that can be a secret's name, or
-// the secret pasted in its place, stands as keyCommandWordShown; a line, or the whole stderr in the
+// prints while it waits for a person's grant (that a request waits, and whose grant it waits for;
+// of the request's id, a UUID, the 8-digit and 12-digit groups print as keyCommandRunShown and the
+// three 4-digit groups as written), and is kept for the failure's message. Both print it by
+// keyCommandShown: a URL with userinfo or a query stands as the URL rule's mark, a word of the
+// command in it included; elsewhere a word of the command that can be a secret's name, or the
+// secret pasted in its place, stands as keyCommandWordShown; a line, or the whole stderr in the
 // refusal, that still holds part of one, or a PEM block's first line, is not printed, its length
 // printed instead; and every token's run left in what is printed, wherever it stands and in any
 // case, stands as keyCommandRunShown.
@@ -769,16 +774,22 @@ func keyCommandRunsScrubbed(text string) string {
 }
 
 // keyCommandShown is text, private_key_command's stderr or a line of it, as the daemon prints it:
-// redact.Withheld's rule over words, the rule stderrShown prints a `secrets` command's stderr by,
-// then every token's run left scrubbed (keyCommandRunsScrubbed); and ok false, nothing of it to be
-// printed, when what Withheld leaves still holds a run of a word or the text holds a PEM block's
-// first line, which is the private key itself. Withheld reads the text first, before the scrub can
-// cut a run out of a copy of a word, so a word is still replaced whole where it stands whole.
+// the URL rule first (redact.URLCredentials), then redact.Withheld's rule over words, the rule
+// stderrShown prints a `secrets` command's stderr by, then every token's run left scrubbed
+// (keyCommandRunsScrubbed); and ok false, nothing of it to be printed, when what Withheld leaves
+// still holds a run of a word or the text holds a PEM block's first line, which is the private key
+// itself. The URL rule reads the text first because the two later rules write words that hold a
+// space (`[a word of the command]`, `[a token's run]`), and a space ends a URL for that rule: a
+// password after such a word in a URL's userinfo would no longer read as one, in this text or in
+// the URL rule the refusal is printed through again. So a word of the command in a URL with
+// userinfo or a query is cut by the URL rule before Withheld reads it, and goes with that URL's
+// mark. Elsewhere Withheld reads the text before the scrub can cut a run out of a copy of a word,
+// so a word is replaced whole where it stands whole.
 func keyCommandShown(text string, words []redact.Word) (shown string, ok bool) {
 	if strings.Contains(text, "-----BEGIN") {
 		return "", false
 	}
-	if shown, ok = redact.Withheld(text, words); !ok {
+	if shown, ok = redact.Withheld(redact.URLCredentials(text), words); !ok {
 		return "", false
 	}
 	return keyCommandRunsScrubbed(shown), true
