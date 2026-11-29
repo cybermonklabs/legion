@@ -1151,21 +1151,71 @@ const EVAL_EXIT =
   /^-?\d+ (?=(?:Applied|Uploaded|Created) |Usage: dispatch [a-z]|dispatch(?::| [a-z][a-z-]* was not called:))/gm;
 /** Where an eval cell's code runs a command in the session's own shell: Oh My Pi's `sh(…)` and
  * `sh\`…\`` (its eval/shell-bridge.ts) and `tool.bash(…)` (the bash tool). That shell has the
- * session's id, so the CLI logs what it runs. The capture is the quote that opens the command's
- * text, when the command is a literal. Everything else an eval cell runs, the kernel runs (a
- * `subprocess` or `os` call, an IPython `!` line, which Oh My Pi runs through `subprocess`, Bun's
- * `$` or `Bun.spawn`), and the kernel has no session, so the CLI logs none of it. */
+ * session's id, so the CLI logs what it runs. When the command is a literal, the captures are the
+ * backquote of a tagged template (1), or a string's prefix (2) and its opening quote (3).
+ * Everything else an eval cell runs, the kernel runs (a `subprocess` or `os` call, an IPython `!`
+ * line, which Oh My Pi runs through `subprocess`, Bun's `$` or `Bun.spawn`), and the kernel has no
+ * session, so the CLI logs none of it. */
 const HOST_SHELL =
-  /\b(?:sh|tool\.bash)\s*(?:(`)|\(\s*(?:\{\s*["']?command["']?\s*:\s*)?(?:[rRuUfFbB]{1,2}(?=["']))?("""|'''|"|'|`)?)/g;
-/** The places of an eval cell's code that are the literal text of a command HOST_SHELL runs. */
-function hostShellText(code: string): { start: number; end: number }[] {
-  return [...code.matchAll(HOST_SHELL)].flatMap((hit) => {
-    const quote = hit[1] ?? hit[2];
+  /\b(?:sh|tool\.bash)\s*(?:(`)|\(\s*(?:\{\s*["']?command["']?\s*:\s*)?(?:([rRuUfFbB]{1,2})(?=["']))?("""|'''|"|'|`)?)/g;
+/** A command HOST_SHELL runs as a literal: the literal's extent in the code (`start` to `end`, its
+ * quotes left out), its text as the shell receives it, and the place in the code of each character
+ * of that text, with one more for its end. A tagged template and a raw string keep their escapes,
+ * as the shell gets them (the JavaScript `sh` reads a template's raw text); any other string's
+ * escapes are decoded. An interpolation (`${…}`, an f-string's `{…}`) is the word `__EXPR__`, as
+ * withPythonDispatch writes one. */
+interface HostLiteral {
+  start: number;
+  end: number;
+  text: string;
+  place: number[];
+}
+const ESCAPES: Readonly<Record<string, string>> = { n: "\n", t: "\t", r: "\r", "\n": "" };
+function hostShellLiterals(code: string): HostLiteral[] {
+  return [...code.matchAll(HOST_SHELL)].flatMap((hit): HostLiteral[] => {
+    const quote = hit[1] ?? hit[3];
     if (quote === undefined) return [];
+    const prefix = (hit[2] ?? "").toLowerCase();
+    const cooked = hit[1] === undefined && !prefix.includes("r");
+    const opens = quote === "`" ? "${" : prefix.includes("f") ? "{" : undefined;
     const start = (hit.index ?? 0) + hit[0].length;
-    let end = start;
-    while (end < code.length && !code.startsWith(quote, end)) end += code[end] === "\\" ? 2 : 1;
-    return [{ start, end }];
+    let text = "";
+    const place: number[] = [];
+    const put = (chars: string, from: number) => {
+      for (const char of chars) {
+        text += char;
+        place.push(from);
+      }
+    };
+    let at = start;
+    while (at < code.length && !code.startsWith(quote, at)) {
+      if (opens === "{" && (code.startsWith("{{", at) || code.startsWith("}}", at))) {
+        put(code[at] ?? "", at);
+        at += 2;
+      } else if (opens !== undefined && code.startsWith(opens, at)) {
+        let depth = 0;
+        let close = at + opens.length;
+        while (close < code.length && (code[close] !== "}" || depth > 0)) {
+          if (code[close] === "{") depth++;
+          else if (code[close] === "}") depth--;
+          close++;
+        }
+        put("__EXPR__", at);
+        at = close + 1;
+      } else if (code[at] === "\\") {
+        const next = code[at + 1] ?? "";
+        put(
+          !cooked ? `\\${next}` : (ESCAPES[next] ?? (/["'`\\$]/.test(next) ? next : `\\${next}`)),
+          at
+        );
+        at += 2;
+      } else {
+        put(code[at] ?? "", at);
+        at += 1;
+      }
+    }
+    place.push(at);
+    return [{ start, end: at, text, place }];
   });
 }
 
@@ -1372,48 +1422,60 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
   const raw = (step.tool === "bash" ? strings(step.args.command) : strings(step.args)).join("\n");
   const source = step.tool === "eval" ? withPythonDispatch(raw) : raw;
   const { code, bodies } = withoutBodies(source);
-  const host = step.tool === "eval" ? hostShellText(code) : [];
-  // A command at the start of a literal HOST_SHELL runs (`sh("dispatch read …")`) is at no command's
-  // place in the code around it, so DISPATCH_COMMAND also reads each such literal alone, at its
-  // place in the code. A command both readings find is one command.
-  const found = [
-    { text: code, offset: 0 },
-    ...host.map(({ start, end }) => ({ text: code.slice(start, end), offset: start })),
-  ].flatMap(({ text, offset }) =>
-    [...text.matchAll(DISPATCH_COMMAND)].map((hit) => {
-      const at = offset + (hit.index ?? 0);
-      const end = at + hit[0].length;
-      const rest = hit[1] ?? "";
-      return { at, end, command: hit[2] ?? "", text: rest.trim(), word: end - rest.length };
-    })
-  );
-  const spans = found
-    .filter((span, index) => found.findIndex((other) => other.word === span.word) === index)
+  // An eval cell's code is read in parts: each literal HOST_SHELL runs, as the shell receives it,
+  // and the code outside those literals, which its kernel runs (`kernel`). A part's places are
+  // mapped back to the code's, so each command keeps its place among the cell's operations.
+  const literals = step.tool === "eval" ? hostShellLiterals(code) : [];
+  let outside = code;
+  for (const { start, end } of literals)
+    outside = `${outside.slice(0, start)}${code.slice(start, end).replace(/[^\n]/g, " ")}${outside.slice(end)}`;
+  const parts = [
+    { text: outside, place: (at: number) => at, kernel: step.tool === "eval" },
+    ...literals.map((literal) => ({
+      text: literal.text,
+      place: (at: number) => literal.place[at] ?? literal.end,
+      kernel: false,
+    })),
+  ];
+  const spans = parts
+    .flatMap((part) =>
+      [...part.text.matchAll(DISPATCH_COMMAND)].map((hit) => {
+        const index = hit.index ?? 0;
+        return {
+          at: part.place(index),
+          end: part.place(index + hit[0].length),
+          sep: separator(part.text, index),
+          call: shellCall((hit[1] ?? "").trim(), hit[2] ?? ""),
+          kernel: part.kernel,
+        };
+      })
+    )
     .sort((a, b) => a.at - b.at);
   const inside = (at: number) => spans.some((span) => at >= span.at && at < span.end);
-  const commands: ShellCommand[] = spans.map((span) => {
-    const sep = separator(code, span.at);
-    const call = shellCall(span.text, span.command);
-    const quiet = sep === "$(" || sep === "`" || TO_FILE.test(span.text);
-    const kernel =
-      step.tool === "eval" && !host.some(({ start, end }) => span.word >= start && span.word < end);
-    return { kind: "dispatch", at: span.at, sep, call, quiet, kernel };
-  });
-  for (const hit of code.matchAll(SHELL_COMMAND)) {
-    const at = hit.index ?? 0;
-    const end = at + hit[0].length;
-    const word = hit[1] ?? "";
-    // The `1` of a `2>&1`, a comment, or a command that overlaps a `dispatch` one.
-    if (/^\d+$/.test(word) || word.startsWith("#")) continue;
-    if (spans.some((span) => at < span.end && end > span.at)) continue;
-    const sep = separator(code, at);
-    const args = hit[2] ?? "";
-    const line = word === "echo" && !TO_FILE.test(args) ? echoed(args) : undefined;
-    if (line !== undefined) commands.push({ kind: "label", at, sep, line });
-    else if (CLOSERS.has(word)) commands.push({ kind: "closer", at, sep });
-    else if (SILENT.has(word) || TO_FILE.test(args)) commands.push({ kind: "silent", at, sep });
-    else commands.push({ kind: "other", at, sep });
-  }
+  const commands: ShellCommand[] = spans.map(({ at, sep, call, kernel }) => ({
+    kind: "dispatch",
+    at,
+    sep,
+    call,
+    quiet: sep === "$(" || sep === "`" || TO_FILE.test(call.text),
+    kernel,
+  }));
+  for (const part of parts)
+    for (const hit of part.text.matchAll(SHELL_COMMAND)) {
+      const at = part.place(hit.index ?? 0);
+      const end = part.place((hit.index ?? 0) + hit[0].length);
+      const word = hit[1] ?? "";
+      // The `1` of a `2>&1`, a comment, or a command that overlaps a `dispatch` one.
+      if (/^\d+$/.test(word) || word.startsWith("#")) continue;
+      if (spans.some((span) => at < span.end && end > span.at)) continue;
+      const sep = separator(part.text, hit.index ?? 0);
+      const args = hit[2] ?? "";
+      const line = word === "echo" && !TO_FILE.test(args) ? echoed(args) : undefined;
+      if (line !== undefined) commands.push({ kind: "label", at, sep, line });
+      else if (CLOSERS.has(word)) commands.push({ kind: "closer", at, sep });
+      else if (SILENT.has(word) || TO_FILE.test(args)) commands.push({ kind: "silent", at, sep });
+      else commands.push({ kind: "other", at, sep });
+    }
   commands.sort((a, b) => a.at - b.at);
 
   const operations: { at: number; operation: Operation }[] = [];
@@ -1687,13 +1749,12 @@ function refusalBlocks(
   };
   // An `eval` cell runs `dispatch` in one of two ways. Its kernel runs a command with an environment
   // of allowlisted names alone, with no session id in it, so the CLI knows no session and logs
-  // nothing of it. A command it runs in the session's shell (HOST_SHELL) is logged, unless it is a
-  // `--help` that printed help or a dry run the CLI did not refuse. A command a ledger line belongs
-  // to is judged by the ledger, as a bash call's is. Every other `dispatch` command of the cell (one
-  // per command its code holds, as operationsOf counts them, so a command in a loop is one) is
-  // judged by its output, by one rule: only a CLI line that names the command, in a cell with one
-  // call of that command, read with its left margin, is that call's evidence. Every other call is
-  // unknown, a bare exit code included.
+  // nothing of it. The CLI logs a command the cell runs in the session's shell (HOST_SHELL) as it
+  // logs a bash call's. A command a ledger line belongs to is judged by the ledger, as a bash call's
+  // is. Every other `dispatch` command of the cell (one per command its code holds, as operationsOf
+  // counts them, so a command in a loop is one) is judged by its output, by one rule: only a CLI
+  // line that names the command, in a cell with one call of that command, read with its left
+  // margin, is that call's evidence. Every other call is unknown, a bare exit code included.
   // - A CLI line that names a command is `dispatch <command> was not called: …`, which refuses it,
   //   or `Usage: dispatch <command>` or the command's ANSWER, which say it ran. The scorer credits a
   //   `Usage:` line only to a call with `--help`: the CLI prints a spec command's help for `--help`

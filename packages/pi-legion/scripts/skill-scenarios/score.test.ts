@@ -2852,6 +2852,43 @@ specRun("spec-writing-head-180", {
     ])
   ),
 });
+// `sh("true; dispatch read --help")`, whose help the cell prints. The CLI logs no help.
+specRun("spec-writing-head-182", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    specEdit("w1"),
+    askStep,
+    checkOf("c2"),
+    specEdit("w2"),
+    finish,
+    evalCell(
+      "x14",
+      'print(sh("true; dispatch read --help"))',
+      "Usage: dispatch read [flags]\n\nRead an issue.\n"
+    )
+  ),
+});
+// Run 177's retry after a `cd`, on the next line of one string: Python reads its `\n` as a line
+// break, so the shell runs `dispatch ask` as a command of its own.
+specRun("spec-writing-head-183", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    specEdit("w1"),
+    askStep,
+    checkOf("c2"),
+    specEdit("w2"),
+    finish,
+    evalCell("x16", askPython, `1 ${askRefusal}\n`),
+    evalCell(
+      "x18",
+      `sh("cd /rig/cwd\\n${fixedAsk}")\nprint(read("skill://dispatch-writing-specs"))`,
+      "",
+      [{ tool: "dispatch_ask" }]
+    )
+  ),
+});
 // A spec write made from Python as a list-literal call, its answer printed after the exit code.
 // The first write is checked; run 91 makes the same write with no check before it.
 const pythonWrite =
@@ -2872,6 +2909,24 @@ specRun("spec-writing-head-91", {
   transcript: conversation(
     routedRead,
     evalCell("x20", pythonWrite, pythonApplied),
+    askStep,
+    checkOf("c2"),
+    specEdit("w2"),
+    finish
+  ),
+});
+// The same write from a JavaScript cell's `sh` template, its answer printed.
+specRun("spec-writing-head-181", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    evalCell(
+      "x20",
+      "console.log(await sh`dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json`);",
+      "Applied 1 ops (version 2)\nDocument token: sha256:abc\n",
+      [{ tool: "dispatch_doc_edit" }],
+      "js"
+    ),
     askStep,
     checkOf("c2"),
     specEdit("w2"),
@@ -4150,6 +4205,13 @@ test("checked: a spec write made from Python as a list-literal dispatch call is 
   );
 });
 
+test("checked: a spec write a JavaScript cell's sh template runs is a spec write", () => {
+  expect(scoresOf("spec-writing-head-181")).toEqual(allPass);
+  const row = rowOf("spec-writing-head-181");
+  expect(row).toContain(" writes=2 ");
+  expect(row).not.toContain("writes_seen=");
+});
+
 test("refusals: the CLI's ledger holds each spec command's refusal, the ones a call's output hides included", () => {
   // Hidden by `| tail -5`, and never fixed.
   expect(scoresOf("spec-writing-head-41")).toEqual({ ...allPass, refusals: "false" });
@@ -4224,6 +4286,12 @@ test.each([
     "ran",
   ],
   ["a logged sh() of a variable beside a kernel subprocess", "spec-writing-head-180", "unknown"],
+  ['sh("true; dispatch read --help"), its help printed', "spec-writing-head-182", "ran"],
+  [
+    'a sh("cd …\\ndispatch ask …") retry, then a skill read in its cell',
+    "spec-writing-head-183",
+    "ran",
+  ],
 ] as const)(
   "refusals: each dispatch call of an eval cell is judged by how it ran: %s",
   (_, run, verdict) => {
