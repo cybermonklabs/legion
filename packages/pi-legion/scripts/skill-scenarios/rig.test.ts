@@ -5683,6 +5683,7 @@ function labelRun(
       "forward_ready",
       "forward_script",
       "forward_turned",
+      "forward_current",
       "forward_status",
       "forward_held",
       "forward_wait",

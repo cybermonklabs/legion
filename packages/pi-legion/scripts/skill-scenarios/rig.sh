@@ -2495,21 +2495,41 @@ forward_turned() {
   [ -n "$sessions" ] && grep -qs '"role":"assistant"' "$sessions"/*.jsonl
 }
 
+# forward_current STATUS is whether the status file STATUS was written after the last change of
+# each transcript of ready.json's sessionDir: a status that the label's test wrote before the
+# pane's turn wrote its transcript says nothing of that turn. The test writes a status every 10
+# seconds, so one after the turn comes.
+forward_current() {
+  local status=$1 sessions file
+  sessions=$(jq -r '.sessionDir // empty' "$R/ready.json" 2>/dev/null) || return 1
+  for file in "$sessions"/*.jsonl; do
+    [ ! -e "$file" ] || [ "$status" -nt "$file" ] || return 1
+  done
+}
+
 # forward_status prints what $R/status.json says of the run: none (no status yet), gone (the real
 # pane is dead), ended (the pane has had its first model turn, its turn is idle, and the newest
-# claims/activity after that turn reports no background work and no reminder), or running. A pane
-# idle before its first turn is running: an architect at a notice takes its Envoy role, and with it
-# the daemon's notices, only at that turn or at its claim bound (LEGION_CLAIM_FIRST_TURN_BOUND_MS),
-# so until then it is idle with no work and has done nothing.
+# claims/activity after that turn reports no background work and no reminder, in a status written
+# after the transcript last changed), or running. A pane idle before its first turn is running: an
+# architect at a notice takes its Envoy role, and with it the daemon's notices, only at that turn
+# or at its claim bound (LEGION_CLAIM_FIRST_TURN_BOUND_MS), so until then it is idle with no work
+# and has done nothing. It reads one copy of the file (`cp -p` keeps its time), so the words and
+# the time it judges are of one status, never an older status's words and a newer one's time.
 forward_status() {
   [ -s "$R/status.json" ] || { echo none && return 0; }
-  local state
-  state=$(jq -r 'if .paneAlive == false then "gone"
-    elif .turn == "idle" and (.activity | type) == "object"
-      and .activity.backgroundWork.running == false
-      and (.activity.phase | type) == "object" and .activity.phase.nextReminderAt == null then "ended"
-    else "running" end' "$R/status.json" 2>/dev/null) || state=running
-  [ "$state" != ended ] || forward_turned || state=running
+  local state snap
+  snap=$(mktemp "${TMPDIR:-/tmp}/forward-status.XXXXXX") || { echo running && return 0; }
+  if cp -p "$R/status.json" "$snap" 2>/dev/null; then
+    state=$(jq -r 'if .paneAlive == false then "gone"
+      elif .turn == "idle" and (.activity | type) == "object"
+        and .activity.backgroundWork.running == false
+        and (.activity.phase | type) == "object" and .activity.phase.nextReminderAt == null then "ended"
+      else "running" end' "$snap" 2>/dev/null) || state=running
+    [ "$state" != ended ] || { forward_turned && forward_current "$snap"; } || state=running
+  else
+    state=running
+  fi
+  rm -f -- "$snap"
   echo "$state"
 }
 
@@ -2523,7 +2543,13 @@ forward_held() {
     elif .activity.phase.nextReminderAt != null then "a reminder armed for \(.activity.phase.nextReminderAt)"
     else "idle" end' "$R/status.json" 2>/dev/null) ||
     reason="no status file"
-  [ "$reason" != idle ] || forward_turned || reason="the pane had no model turn"
+  if [ "$reason" = idle ]; then
+    if ! forward_turned; then
+      reason="the pane had no model turn"
+    elif ! forward_current "$R/status.json"; then
+      reason="no status written after the transcript last changed"
+    fi
+  fi
   printf 'the run did not end within %s seconds: %s\n' "$1" "$reason" >"$R/held.txt"
 }
 
