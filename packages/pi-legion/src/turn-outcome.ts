@@ -19,10 +19,8 @@ import { createRunEnds, turnGoesOn } from "./turn-end";
  * The republished end takes a sequence number and sends a report only if the first end sent none:
  * a refusal the host went on from.
  *
- * When `session_stop` says the run produced no assistant reply, its own end reports as clean.
- * The transcript on `agent_end` can still contain an earlier refusal (`createRunEnds`), which
- * must not give this run a refusal code or status. An end with no such stop pass keeps the
- * message-based reading.
+ * A run with no assistant reply of its own (`createRunEnds`) reports as clean. Its transcript can
+ * still contain an earlier refusal, which must not give this run a refusal code or status.
  *
  * A refused turn's report carries the HTTP status the provider answered, where the host recorded
  * one (`errorStatus` on the assistant message that ended the turn, the field the host's own
@@ -100,6 +98,8 @@ export interface TurnOutcomeReporter {
   readonly inputArrived: (sessionID: string, event: InputEvent) => void;
   /** A run started in the session (`agent_start`). */
   readonly runStarted: (sessionID: string) => void;
+  /** An assistant reply arrived in the session (`message_end`). */
+  readonly replyArrived: (sessionID: string, message: object) => void;
   /** The host's `session_stop` pass tells whether the run produced a reply of its own. */
   readonly stopPassed: (sessionID: string, lastAssistantMessage: unknown) => void;
   /**
@@ -153,6 +153,10 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
         prompted = true;
         promptOwed = false;
       }
+    },
+    replyArrived: (sessionID, message) => {
+      if (deps.claim(sessionID) === undefined) return;
+      runEnds.replied(message);
     },
     stopPassed: (sessionID, lastAssistantMessage) => {
       if (deps.claim(sessionID) === undefined) return;

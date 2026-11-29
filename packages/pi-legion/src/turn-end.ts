@@ -32,23 +32,30 @@ export type RunEnd = "republished" | "own" | "no-reply";
  * the end before it set `willContinue` and both carry the same last message object, unless a run
  * started between them: the host drops its saved end when a run starts (`:5756-5761`).
  *
- * A run that ends before it appends any message carries the last message object of the end
- * before it, because the host publishes the whole context (`:6178, 6190, 7218`): a
- * `beforeModelCall` stop such as the cost cap (`:4031, 4719-4724`), or an expired deadline
- * (`agent/src/agent-loop.ts:1340-1344, 1526-1561`). Its last assistant message is the run before
- * it's, too. The host tells such a run apart: it takes the route `no-assistant-message`
- * (`:6199-6207`) and runs its `session_stop` pass with no `last_assistant_message` (`:6186,
- * 7367`) before it publishes its end (`:7258-7268`), so the pane hears that pass first
- * (`stopPassed`). That end is the run's own, with no reply of its own (`"no-reply"`), also when a
- * retry's start reached the pane before the end it retries (`:6420-6422`), where no start comes
- * between the two ends. An end with no pass before it is read by the host's copy rule instead: a
- * run's end carries the same message objects as the context it ran on (`:7218, 7282, 7321`), so
- * where its last assistant message is the same object as the end before it's, and a run started
- * between the two ends, that run appended no reply of its own. That is the first end of a run
- * with no reply that the host deferred while it waited on a background job (`:7241-7257`): it
- * publishes that end with `awaitingAsyncWork` before any pass. Its deferred pass, which has no
- * reply either, comes before the same end published again (`:7296-7324`), which stays a
- * republication: a run with no reply goes on from its end in no other way.
+ * A run that appends no reply ends on whatever the context last held (`:6178, 7218`), an earlier
+ * run's reply, which a reader must not take for its own (`"no-reply"`). The cost cap stops such a
+ * run before its model call (`:4031, 4719-4724`), and so does an expired deadline
+ * (`agent/src/agent-loop.ts:1340-1344, 1526-1561`). The host takes the route
+ * `no-assistant-message` for it (`:6186, 6199-6207`) and runs its `session_stop` pass with no
+ * `last_assistant_message` (`:7367`) before its end (`:7258-7268`), so the pass tells such an
+ * end apart (`stopPassed`), also where the retry's start reached the pane before the end it
+ * retries (`:6420-6422`).
+ *
+ * The host publishes an end it defers on a background job before that run's pass (`:7241-7257`).
+ * Such an end, like any end with no pass before it that the host does not go on from, is read by
+ * the run's own replies: `message_end` delivers each reply a run appends before that run's end
+ * (`replied`), and a reply is a new message object. So where the end's last assistant message is
+ * one the pane saw before (in an earlier end, or at a `message_end` before the latest start) and
+ * no `message_end` delivered it since that start, the run appended no reply. The replies of every
+ * end count as seen, because the host can take a failed reply out of the context before its retry
+ * (`session/turn-recovery.ts:4494-4496` and `agent/src/agent.ts:1641-1646`), and the retry's end
+ * then ends on an older reply than the end before it. An end the host goes on from without a
+ * background job always has a reply of its own, and its retry's start can reach the pane before
+ * it, so it is read as its own.
+ *
+ * The deferred pass of a run with no reply comes before the same end published again
+ * (`:7296-7324`); that end stays a republication, since a run with no reply goes on from its end
+ * in no other way.
  *
  * It counts no starts against ends, because the two need not pair: a manual compaction of a
  * running run takes the session off the agent's events before it aborts that run, so that run's
@@ -59,42 +66,55 @@ export function createRunEnds() {
   let continuingLast: AgentEndMessage | undefined;
   /** Whether that end was one the host published while it waits on a background job. */
   let continuingAwaitsJob = false;
-  /** The last assistant message of the newest end, and whether a run started since that end. */
-  let previousReply: AgentEndMessage | undefined;
-  let startedSinceEnd = false;
+  /** Every assistant message this pane has seen, in an end or at a `message_end`. */
+  const knownReplies = new WeakSet<object>();
+  /** The replies `message_end` delivered since the latest `agent_start`: the running run's own. */
+  let runReplies = new WeakSet<object>();
   /** A `session_stop` pass came since the last end, and whether it carried no reply of its run's
    * own. */
   let passSeen = false;
   let passHadNoReply = false;
 
   return {
-    /** `agent_start`: no end after it republishes one before it, and a pass that no end followed
-     * (a deferred pass the host published no end for) belongs to no run after it. */
+    /** `agent_start`: a new run, with no replies of its own yet. The saved end is dropped as the
+     * host drops its own (no order of the host's needs that alone, now that the pass and the
+     * replies decide), and so is a pass that no end followed: the host publishes no end after a
+     * deferred pass during which a wake came (`:7316-7322`), and that pass is no later run's. */
     started(): void {
       continuingLast = undefined;
-      startedSinceEnd = true;
+      runReplies = new WeakSet<object>();
       passSeen = false;
       passHadNoReply = false;
+    },
+    /** `message_end` of an assistant message of this pane's own session: a reply of the running
+     * run. */
+    replied(message: object): void {
+      knownReplies.add(message);
+      runReplies.add(message);
     },
     /** `session_stop`: whether the run whose end comes next appended a reply of its own. */
     stopPassed(lastAssistantMessage: unknown): void {
       passSeen = true;
       passHadNoReply = lastAssistantMessage === undefined;
     },
-    /** `agent_end`: what this end is, which the pass before it decides where it had no reply. */
+    /** `agent_end`: what this end is, read before its messages count as seen. */
     ended(event: AgentEndEvent): RunEnd {
       const last = event.messages?.at(-1);
       const reply = event.messages?.findLast((message) => message.role === "assistant");
       const repeats = last !== undefined && last === continuingLast;
       const noReply = passSeen
         ? passHadNoReply
-        : startedSinceEnd && reply !== undefined && reply === previousReply;
+        : !turnGoesOn(event) &&
+          reply !== undefined &&
+          knownReplies.has(reply) &&
+          !runReplies.has(reply);
       passSeen = false;
       passHadNoReply = false;
-      startedSinceEnd = false;
-      previousReply = reply;
       const end: RunEnd =
         repeats && (!noReply || continuingAwaitsJob) ? "republished" : noReply ? "no-reply" : "own";
+      for (const message of event.messages ?? []) {
+        if (message.role === "assistant") knownReplies.add(message);
+      }
       continuingLast = event.willContinue === true ? last : undefined;
       continuingAwaitsJob = event.willContinue === true && event.awaitingAsyncWork === true;
       return end;
