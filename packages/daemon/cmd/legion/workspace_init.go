@@ -129,7 +129,16 @@ func issuePodInitExit(cmd *cobra.Command, err error, stderr io.Writer) int {
 // from GitHub, at the base --github-url names, under its narrow refspecs. What it reads of its
 // process — each variable, the PATH, TMPDIR, the clock and the bound of its fill, and the runner —
 // it reads from ws.
+//
+// It logs each step of the run as the step ends, `workspace-init: step <name> took <seconds>s`, on
+// one step clock (workspace.Steps) that opens as it starts, so the first step, inputs, counts
+// provisionInputs: a refusal there ends no step and leaves stdout empty. A later failure logs
+// `workspace-init: step <name> failed after <seconds>s` for the step it ended, ahead of the error
+// its caller writes last; a run that succeeds logs `workspace-init: steps took <seconds>s` and then
+// its last line, `workspace-init: <dir> on <bookmark> from <default branch>`.
 func workspaceInit(ctx context.Context, ws workspaceProcess, flags provisionFlags, stdout io.Writer) error {
+	log := func(line string) { fmt.Fprintln(stdout, "workspace-init: "+line) }
+	steps := workspace.NewSteps(ws.clock, log)
 	inputs, err := provisionInputs(ws, flags)
 	if err != nil {
 		// Every check before the first write to the volume is provisionInputs', so this one mark
@@ -137,8 +146,9 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, flags provisionFlag
 		return workspace.OutsideVolume(err)
 	}
 
-	log := func(line string) { fmt.Fprintln(stdout, "workspace-init: "+line) }
+	steps.Begin("stale-locks")
 	if err := workspace.RemoveStaleGitLocks(inputs.located, time.Now(), log); err != nil {
+		steps.Fail()
 		return err
 	}
 	// commandBudget is the slow-command budget of every command carrying no bound of its own, the
@@ -149,10 +159,13 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, flags provisionFlag
 		StateDir: flags.root, Repo: inputs.repository, Issue: flags.issue, DefaultBranch: flags.defaultBranch,
 		CredentialHelper: flags.credentialHelper, GitHubURL: inputs.githubURL,
 		Source: workspace.ForIssuePod(inputs.token, ws.tempDir(), inputs.cacheURL, inputs.cacheToken, ws.clock, ws.fetchBound, log), Log: log,
+		Steps: steps,
 	})
 	if err != nil {
+		steps.Fail()
 		return err
 	}
+	steps.End()
 	fmt.Fprintf(stdout, "workspace-init: %s on %s from %s\n", provisioned.Dir, provisioned.Bookmark, provisioned.DefaultBranch)
 	return nil
 }

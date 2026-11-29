@@ -98,15 +98,13 @@ import (
 )
 
 // liveNATSURLEnv names the running nats-server a script under scripts/e2e hands a proof that is
-// still built with `-tags e2e` and reads its broker itself: this one, and
-// left_session_claims_live_test.go. Unset, such a proof skips rather than starting a broker of its
-// own.
+// still built with `-tags e2e` and reads its broker itself, as this one does. Unset, such a proof
+// skips rather than starting a broker of its own.
 const liveNATSURLEnv = "LEGION_E2E_NATS_URL"
 
 // liveDaemonLogEnv names the file of the run's evidence that a script under scripts/e2e has a
 // proof still built with `-tags e2e` put its other logs beside: Dispatch's log and the sessions'
-// transcripts here, the panes' logs in localruntime_live_test.go, and the logs of
-// left_session_claims_live_test.go's rig.
+// transcripts here, and the panes' logs in localruntime_live_test.go.
 const liveDaemonLogEnv = "LEGION_E2E_DAEMON_LOG"
 
 // The steps of part one, in the order they run: A2's approval of a new version is the run's first

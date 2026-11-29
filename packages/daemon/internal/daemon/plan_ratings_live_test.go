@@ -75,6 +75,8 @@ type planRatingsLive struct {
 // its retro, whose completion is refused until it rates the plan. The fourth goes no further than
 // merging, so the read by project lists the three alone.
 func TestPlanRatingsLive(t *testing.T) {
+	// Not parallel: a live proof of the whole daemon, whose steps hold wall-clock bounds (liveSettle's
+	// quiet watch and each wait's own) that the parallel tests' load could make it miss.
 	l := &planRatingsLive{newStepRecordsLive(t, 4, "plans-reader")}
 	keys := make([]string, 0, len(l.issues))
 	for _, issue := range l.issues {

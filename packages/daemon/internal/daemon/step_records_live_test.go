@@ -64,6 +64,8 @@ type stepRecordsLive struct {
 // once the issue is in reviewing for the second time: the second review, the acceptance, the retro
 // and the merge then walk it to done with Dispatch stopped.
 func TestStepRecordsLive(t *testing.T) {
+	// Not parallel: a live proof of the whole daemon, whose steps hold wall-clock bounds (liveSettle's
+	// quiet watch and each wait's own) that the parallel tests' load could make it miss.
 	l := newStepRecordsLive(t, 1, "steps-reader")
 	l.note("Dispatch %s (database of its own, NATS off), project %s with default repository %s, issue %s on pull request %d; daemon at dispatch_url %s; the reader is the person's personal token",
 		l.dispatch.base, l.cfg.Project, liveRepo, l.key, l.number, l.cfg.DispatchURL)

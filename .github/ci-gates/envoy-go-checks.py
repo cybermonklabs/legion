@@ -22,6 +22,12 @@ GATE = gate("envoy_go_checks", "envoy-go-checks", reads=reads(
     (".github/ci-tools.yaml", "`.github/actions/install-helm/action.yml#ci_tools_fetch` installs the tarball of the helm row"),
     (".github/scripts/ci-tools.sh", "`.github/actions/install-helm/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` sources it, and ci_tools_fetch "
                                     "reads that row's two sources"),
+    # backend-count.test.sh runs scripts/backend-count.sh, whose go test (the test's stub go) runs
+    # under go-test.sh and gotestsum, and which reads that run's jsonfile with go-test.jq.
+    (".github/scripts/go-test.sh", f"{at('envoy-go-checks', 'Count test for backend-count.sh (a stub go; no Go test runs)')}: "
+                                   "packages/envoy/scripts/backend-count.sh runs its go test under it"),
+    (".github/scripts/go-test.jq", "`packages/envoy/scripts/backend-count.sh#last_attempt_results` and "
+                                   "`.github/scripts/go-test.sh#no_test_failures` read the jsonfile with it"),
     # The scan tests of approve-check's session spawn `bun scripts/approve/scan.ts`, which loads
     # node's builtins, scripts/approve/dispatch-env.ts beside it (read by the {ENVOY}/** row above)
     # and cipher-client's DPoP key, and nothing else from outside packages/envoy.
@@ -35,5 +41,5 @@ GATE = gate("envoy_go_checks", "envoy-go-checks", reads=reads(
     (".github/scripts/harness_line_times.py",
      f"{at('envoy-go-checks', HARNESS_POOL_WAIT_STEP)}: .github/scripts/harness-pool.sh starts it beside each harness it runs, on that harness's log"),
     (".github/actions/harness-times-upload/**", at("envoy-go-checks", "Upload the harness case times")),
-) + setup_go("envoy-go-checks", f"{ENVOY}/go.mod") + bun_job("envoy-go-checks")
+) + setup_go("envoy-go-checks", f"{ENVOY}/go.mod") + install_gotestsum("envoy-go-checks") + bun_job("envoy-go-checks")
   + bun_test_run("envoy-go-checks", SCAN_TESTS_STEP))

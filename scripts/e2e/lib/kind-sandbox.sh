@@ -1,10 +1,11 @@
 # shellcheck shell=bash
 # A throwaway kind cluster running Agent Sandbox's controller under gVisor, for a test of Legion's
 # Sandbox runtime on an amd64 Linux host: the rig of the kind job of ci.yaml, which
-# packages/daemon/internal/kindtest drives from a Go test. Sourced by the caller, never run. The
-# caller defines `note MESSAGE` (one indented observation line) and `fail MESSAGE` (ends the run,
-# naming its check) before it calls a function here, and calls kind_sandbox_teardown when it ends,
-# so the cluster goes on any exit.
+# packages/daemon/internal/kindtest drives from a Go test, and the cluster of each arm of
+# scripts/e2e/issue-pod-start-kind.sh, a tool a person runs by hand. Sourced by the caller, never
+# run. The caller defines `note MESSAGE` (one indented observation line) and `fail MESSAGE` (ends
+# the run, naming its check) before it calls a function here, and calls kind_sandbox_teardown when
+# it ends, so the cluster goes on any exit.
 #
 # Every pin of the rig is here: kind's release, which kind_sandbox_install_kind downloads, held to
 # its sha256, and kind_sandbox_create holds the binary to; the node image, busybox and PostgreSQL
@@ -17,16 +18,19 @@
 # leaves the process that runs the rest nothing to fetch: the kind job runs it, and brings the
 # cluster up, before its rule (.github/actions/kind/cluster.sh), and runs its tests in a cgroup
 # whose outbound connections reach loopback and the kind network's bridge alone
-# (.github/scripts/test-fence.sh). The worker image under test is imported onto the
-# node from the kind job's archive (kind_sandbox_import_image), never pulled; the cluster pulls
-# from ghcr.io alone (kind_sandbox_create), and its pods resolve no name outside cluster.local and
-# the rig's stand-ins (kind_sandbox_route_stand_ins, kind_sandbox_check_public_dns).
+# (.github/scripts/test-fence.sh). The worker image under test is imported onto the node from an
+# archive (kind_sandbox_import_image), never pulled: the kind job's archive, or the one
+# kind_sandbox_save_worker_image writes of a published worker image for the issue-pod start tool.
+# The cluster pulls from ghcr.io alone (kind_sandbox_create), and once kind_sandbox_route_stand_ins
+# has run its pods resolve no name outside cluster.local and the rig's stand-ins
+# (kind_sandbox_check_public_dns). The issue-pod start tool routes no stand-ins, since its pods
+# clone from GitHub itself, so its CoreDNS keeps kind's forward to the node's resolver.
 #
 # kind_retry COMMAND... runs COMMAND, a read of the network, up to kind_retry_tries times,
 # kind_retry_pause seconds apart: it prints each try that failed, with its status, on standard
-# error, and returns the last try's status when every try failed. Each fetch below goes through
-# it, and so do the kind job's `go mod download` (.github/actions/kind/build) and its runtime
-# legs' `bun install` (.github/actions/kind).
+# error, and returns the last try's status when every try failed. Each fetch of kind_sandbox_fetch
+# and kind_sandbox_save_worker_image goes through it, and so do the kind job's `go mod download`
+# (.github/actions/kind/build) and its runtime legs' `bun install` (.github/actions/kind).
 # kind_sandbox_install_kind DIR downloads the pinned kind into DIR, held to its sha256, and makes
 # it kind_bin.
 # kind_sandbox_fetch DIR fetches what the rig runs: the pinned kind into DIR/kind
@@ -36,27 +40,51 @@
 # kind_sandbox_use NAME WORK names the cluster NAME and its files in WORK for the functions below,
 # with no cluster made: a caller that runs each function in a shell of its own (internal/kindtest)
 # calls it first in each.
-# kind_sandbox_create NAME WORK [API_PORT] makes the cluster NAME, on the pinned node image, with
-# its kubeconfig in a file of WORK (kind_kubeconfig) and the context kind-NAME (kind_context). Its
-# one node (kind_node) carries no label or taint of Legion's, since Legion's pods share a cluster's
-# general nodes, and the cluster has the legion namespace and kind's standard storage class. With
-# API_PORT, the API server listens on 127.0.0.1:API_PORT, and its service-account issuer is
-# https://127.0.0.1:API_PORT, whose discovery document and keys anyone may read, so a process of
-# the host verifies a pod's service-account token as a broker does. Its node's containerd pulls
-# from ghcr.io and from no other registry (/etc/containerd/certs.d/_default points every other
-# one at kind_no_registry, an address of the node's own where nothing listens). kind_k runs
-# kubectl against that file and context alone, so the caller's kubeconfig and its current context
-# are never read. This host routes the node's pod subnet through the node's address on the kind
+# kind_sandbox_create NAME WORK [API_PORT [VOLUMES]] makes the cluster NAME, on the pinned node
+# image, with its kubeconfig in a file of WORK (kind_kubeconfig) and the context kind-NAME
+# (kind_context). Its one node (kind_node) carries no label or taint of Legion's, since Legion's
+# pods share a cluster's general nodes, and the cluster has the legion namespace and kind's
+# standard storage class. With API_PORT, the API server listens on 127.0.0.1:API_PORT, and its
+# service-account issuer is https://127.0.0.1:API_PORT, whose discovery document and keys anyone
+# may read, so a process of the host verifies a pod's service-account token as a broker does; an
+# empty API_PORT leaves kind's own. VOLUMES, where given, is a host directory that holds the
+# node's local-path volumes, the ones that class makes: a kind extraMounts entry puts it at
+# /var/local-path-provisioner, where kind's provisioner writes each volume, so a run whose volumes
+# outgrow the disk of docker's own storage puts them on a disk with room. kind delete cluster
+# leaves the volumes' files there, for the caller to remove. Its node's containerd pulls from
+# ghcr.io and from no other registry (/etc/containerd/certs.d/_default points every other one at
+# kind_no_registry, an address of the node's own where nothing listens). kind_k runs kubectl
+# against that file and context alone, so the caller's kubeconfig and its current context are
+# never read. This host routes the node's pod subnet through the node's address on the kind
 # network (kind_route_pods).
 # kind_sandbox_install_agent_sandbox applies Agent Sandbox's CRD and manifest and waits for its
 # controller.
 # kind_sandbox_install_gvisor FETCHED WORK installs gVisor's release, which kind_sandbox_fetch
 # left in FETCHED, unpacked in WORK, into the node's containerd as the runsc handler with a gvisor
 # RuntimeClass, and holds a runtimeClassName: gvisor pod to gVisor's kernel.
-# kind_sandbox_import_image ARCHIVE DIGEST REPOSITORY imports ARCHIVE, the docker archive of the
-# worker image under test (an OCI layout tar with zstd layers), into the node's containerd as
-# REPOSITORY@DIGEST, DIGEST being the manifest digest the layout's index.json names. It fails,
-# naming what the node holds, where the node then holds no REPOSITORY@DIGEST.
+# kind_sandbox_import_image ARCHIVE DIGEST REPOSITORY imports ARCHIVE, an OCI layout tar of the
+# worker image under test (the kind job's docker archive, with zstd layers, or the archive
+# kind_sandbox_save_worker_image writes), into the node's containerd as REPOSITORY@DIGEST, DIGEST
+# being the manifest digest the layout's index.json names. It fails, naming what the node holds,
+# where the node then holds no REPOSITORY@DIGEST.
+# kind_sandbox_worker_image COMMIT prints the worker image of COMMIT by digest: the digest the
+# registry gives ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of COMMIT>, which
+# .github/workflows/worker-image.yaml publishes, read with an anonymous pull token. It fails where
+# ghcr.io gives no token, and returns 1, printing nothing, where the registry has no such tag, so
+# the caller fails naming the tag and what publishes it.
+# kind_sandbox_save_worker_image IMAGE ARCHIVE writes ARCHIVE, an OCI layout tar of IMAGE, a
+# worker image kind_sandbox_worker_image named by digest: its manifest, its config and each of its
+# layers, read from ghcr.io with a fresh anonymous pull token for each read (kind_pull_header) and
+# each held to its digest, with an index.json naming that manifest by IMAGE's digest, so
+# kind_sandbox_import_image puts IMAGE on the node under the very reference its pods name. It
+# fails where IMAGE's digest names no single image manifest.
+# kind_sandbox_internal_kubeconfig FILE writes the kubeconfig a container on the kind network reads,
+# whose server is the node's address on that network.
+# kind_sandbox_on_kind NAME WORK OPTION… -- COMMAND… runs COMMAND, a static binary of WORK, in a
+# busybox container (kind_busybox_image) named <the cluster>-NAME on the kind network beside the
+# node, with WORK mounted at its own path, as the caller's user, and each docker run OPTION: the
+# pods reach the kind network's containers, while a host firewall can drop what they send the host
+# at the network's gateway. The caller's EXIT trap removes the container by that name.
 # kind_sandbox_route_stand_ins ADDRESS GITHUB_PORT GITHUB_PLAIN_PORT SITES_PORT SITE... sends the
 # cluster's pods to ADDRESS:GITHUB_PORT for github.com and api.github.com on 443 and to
 # ADDRESS:GITHUB_PLAIN_PORT on 80, the fake GitHub's plain-HTTP listener, and to ADDRESS:SITES_PORT
@@ -110,8 +138,8 @@ kind_version=v0.33.0
 kind_release_url=https://github.com/kubernetes-sigs/kind/releases/download/$kind_version/kind-linux-amd64
 kind_release_sha256=aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
 kind_node_image=ghcr.io/cybermonklabs/legion/ci@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
-# The busybox of the gVisor check pod and the public-name check pod (1.37), and PostgreSQL with
-# pgvector.
+# The busybox of the gVisor check pod, the public-name check pod and kind_sandbox_on_kind's
+# containers (1.37), and PostgreSQL with pgvector.
 kind_busybox_image=ghcr.io/cybermonklabs/legion/ci@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
 kind_postgres_image=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
 
@@ -185,7 +213,7 @@ kind_sandbox_use() {
 
 kind_sandbox_create() {
   kind_sandbox_use "$1" "$2"
-  local port=${3:-} config=$2/kind-config.yaml version
+  local port=${3:-} volumes=${4:-} config=$2/kind-config.yaml version
   version=$("$kind_bin" version 2>&1) || fail "no kind runs as $kind_bin: $version; fetch the pinned one with kind_sandbox_install_kind"
   [[ $version == "kind $kind_version "* ]] ||
     fail "the rig is pinned to kind $kind_version, and $kind_bin is $version; fetch the pinned one with kind_sandbox_install_kind"
@@ -193,6 +221,7 @@ kind_sandbox_create() {
     printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\n'
     [ -z "$port" ] || printf 'networking:\n  apiServerAddress: 127.0.0.1\n  apiServerPort: %s\n' "$port"
     printf 'nodes:\n- role: control-plane\n  image: %s\n' "$kind_node_image"
+    [ -z "$volumes" ] || printf '  extraMounts:\n  - hostPath: %s\n    containerPath: /var/local-path-provisioner\n' "$volumes"
     # Kubernetes 1.37 takes kubeadm's v1beta4 configuration alone, whose extraArgs is a list of
     # name and value; a patch naming that apiVersion is applied as written, and kubeadm lets an
     # extra argument override its own default (https://kubernetes.default.svc.cluster.local).
@@ -224,7 +253,7 @@ EOF
       --clusterrole=system:service-account-issuer-discovery --group=system:unauthenticated
     note "the API server's service-account issuer is https://127.0.0.1:$port; anyone may read its discovery document and keys"
   fi
-  note "$("$kind_bin" version), node $(kind_k get node "$kind_node" -o jsonpath='{.status.nodeInfo.kubeletVersion}, allocatable {.status.allocatable.cpu} cpu, {.status.allocatable.memory} memory, {.status.allocatable.ephemeral-storage} ephemeral storage')"
+  note "$("$kind_bin" version), node $(kind_k get node "$kind_node" -o jsonpath='{.status.nodeInfo.kubeletVersion}, allocatable {.status.allocatable.cpu} cpu, {.status.allocatable.memory} memory, {.status.allocatable.ephemeral-storage} ephemeral storage')${volumes:+, local-path volumes in $volumes}"
   kind_route_pods
 }
 
@@ -313,6 +342,77 @@ kind_sandbox_import_image() {
   grep -qxF -- "$repository@$digest" <<<"$held" ||
     fail "the node's containerd holds no $repository@$digest after importing $archive; it holds: $(tr '\n' ' ' <<<"$held")"
   note "the node's containerd holds $repository@$digest: $(docker exec "$kind_node" crictl inspecti -o go-template --template '{{.status.size}}' "$repository@$digest") bytes"
+}
+
+kind_sandbox_worker_image() {
+  local token digest
+  token=$(curl -fsS "https://ghcr.io/token?scope=repository:cybermonklabs/legion-worker:pull" | jq -er .token) ||
+    fail "no anonymous pull token for ghcr.io/cybermonklabs/legion-worker"
+  # The pull token goes to curl on standard input, never as an argument every process can read.
+  digest=$(printf 'Authorization: Bearer %s\n' "$token" | curl -fsSI -H @- \
+    -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+    "https://ghcr.io/v2/cybermonklabs/legion-worker/manifests/sha-${1:0:12}" | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" {print $2}') || true
+  [[ $digest == sha256:* ]] || return 1
+  echo "ghcr.io/cybermonklabs/legion-worker@$digest"
+}
+
+# kind_pull_header FILE writes to FILE the Authorization header of a fresh anonymous pull token of
+# ghcr.io/cybermonklabs/legion-worker, so the token reaches curl in a file and never as an argument
+# every process can read. kind_sandbox_save_worker_image writes one before each of its reads, so
+# no read of a large image outlives its token.
+kind_pull_header() {
+  local token
+  token=$(kind_retry curl -fsS "https://ghcr.io/token?scope=repository:cybermonklabs/legion-worker:pull" | jq -er .token) ||
+    fail "no anonymous pull token for ghcr.io/cybermonklabs/legion-worker"
+  (umask 077 && printf 'Authorization: Bearer %s\n' "$token" >"$1")
+}
+
+kind_sandbox_save_worker_image() {
+  local image=$1 archive=$2 digest=${1##*@} scratch manifest media blob
+  [[ ${image%@*} == ghcr.io/cybermonklabs/legion-worker && $digest =~ ^sha256:[0-9a-f]{64}$ ]] ||
+    fail "kind_sandbox_save_worker_image saves ghcr.io/cybermonklabs/legion-worker by digest (@sha256:<64 hex>), got $image"
+  scratch=$(mktemp -d "$archive.XXXXXXXX")
+  mkdir -p "$scratch/layout/blobs/sha256"
+  manifest=$scratch/layout/blobs/sha256/${digest#sha256:}
+  kind_pull_header "$scratch/header"
+  kind_retry curl -fsS -H @"$scratch/header" \
+    -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+    -o "$manifest" "https://ghcr.io/v2/cybermonklabs/legion-worker/manifests/$digest"
+  echo "${digest#sha256:}  $manifest" | sha256sum -c --quiet - || fail "the manifest ghcr.io gave for $image is not that digest's"
+  media=$(jq -er '.mediaType | select(. == "application/vnd.oci.image.manifest.v1+json" or . == "application/vnd.docker.distribution.manifest.v2+json")' "$manifest") ||
+    fail "$image names no single image manifest, which is what the node imports: $(jq -c '{mediaType}' "$manifest")"
+  # The blob requests are redirected to GitHub's package storage, to which curl sends no
+  # Authorization header, since it names another host.
+  for blob in $(jq -r '.config.digest, .layers[].digest' "$manifest"); do
+    [[ $blob =~ ^sha256:[0-9a-f]{64}$ ]] || fail "the manifest of $image names the blob $blob, which is no sha256 digest"
+    kind_pull_header "$scratch/header"
+    kind_retry curl -fsSL -H @"$scratch/header" -o "$scratch/layout/blobs/sha256/${blob#sha256:}" \
+      "https://ghcr.io/v2/cybermonklabs/legion-worker/blobs/$blob"
+    echo "${blob#sha256:}  $scratch/layout/blobs/sha256/${blob#sha256:}" | sha256sum -c --quiet - ||
+      fail "the blob ghcr.io gave for $blob of $image is not that digest's"
+  done
+  printf '{"imageLayoutVersion":"1.0.0"}\n' >"$scratch/layout/oci-layout"
+  jq -n --arg media "$media" --arg digest "$digest" --argjson size "$(stat -c %s "$manifest")" \
+    '{schemaVersion: 2, manifests: [{mediaType: $media, digest: $digest, size: $size}]}' >"$scratch/layout/index.json"
+  tar -cf "$archive" -C "$scratch/layout" oci-layout index.json blobs
+  note "saved $image to $archive: its manifest, its config and $(jq '.layers | length' "$manifest") layers, $(stat -c %s "$archive") bytes"
+  rm -rf "$scratch"
+}
+
+kind_sandbox_internal_kubeconfig() {
+  "$kind_bin" get kubeconfig --internal --name "$kind_cluster" >"$1"
+}
+
+kind_sandbox_on_kind() {
+  local name=$1 work=$2 options=()
+  shift 2
+  while [ "$1" != -- ]; do
+    options+=("$1")
+    shift
+  done
+  shift
+  docker run --rm --name "$kind_cluster-$name" --cpus 2 --memory 2g --network kind --user "$(id -u):$(id -g)" \
+    -v "$work:$work" -e HOME=/tmp "${options[@]}" "$kind_busybox_image" "$@"
 }
 
 # kind_wait_coredns waits until every CoreDNS pod serves the Corefile kind_sandbox_route_stand_ins

@@ -524,7 +524,6 @@
   - TestTheBrokerSettingRefusesABootWithoutThePodIdentity  # 0.3 s
   - TestTheByIssueReplacementWaitsForAMachineInADecision  # 0.2 s
   - TestTheCloseEventTakesTheIssueOutAfterItsWriteWasRefused  # 0.1 s
-  - TestTheControllerSweepKindProofBuildsItsRuntimeFromItsConfiguration  # 0.1 s
   - TestTheControllersAddressingGainsTheReachItsAppGives  # 0.6 s
   - TestTheControllersLaunchNamesTheProjectsWatchedWorkflows  # 0.4 s
   - TestTheControllersTerminalStatesNeverReachTheWorkflow  # 0.1 s
@@ -712,6 +711,8 @@
   - TestAHostLaunchProvisionsItsWorkspaceFirst  # 0.0 s
   - TestAKeptAndARelayedChangesRequestStandAlikeOnceTheGateLeavesTheirDocument  # 0.4 s
   - TestAKeptApprovalAndANewsItemAgreeOnThePersonsWord  # 0.7 s
+  - TestAKeptDecisionIsToldOnceWhenACatchUpOutlivesItsLease  # 2.1 s
+  - TestAKeptDecisionIsToldOnceWhenAReHeldCatchUpOutlivesItsLease  # 1.7 s
   - TestAKeptPodGetsARoundOverADriftThatBreaksIt  # 0.3 s
   - TestAKeptPodsMomentFallsBeforeATurnThatStartedAsItsRoundRead  # 0.3 s
   - TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt  # 0.6 s
@@ -956,6 +957,7 @@
   - TestClearedGenerationPublishesTheEmptySetPerIssue  # 1.4 s
   - TestEachInstallationReadIsBoundedOnItsOwn  # 0.7 s
   - TestEachIssuesActionsActOnTheRepositoryItsRecordNames  # 0.1 s
+  - TestEachKeptFaultSeedReachesTheStateOfItsFault  # 7.4 s
   - TestEachRefresherJobRunsOnItsOwnCause  # 3.9 s
   - TestEveryClaimShapeOfARoleThePauseOwesALaunchIsReadByOneRule  # 10.2 s
   - TestEveryComeBackToReadyGivesAPhaseHolderItsTaskWithinTwoMinutes  # 1.0 s
@@ -1040,7 +1042,7 @@
   - TestPollHoldReleaseReleasesASecondHoldTheSamePositionReaches  # 0.3 s
   - TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp  # 0.5 s
   - TestPollHoldReleaseRetriesAFailedApplyOfAnUnchangedPosition  # 0.2 s
-  - TestPrepareArtifactReadsTheIssueOnlyForAPersonsOwnApproval  # 1.1 s
+  - TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval  # 1.1 s
   - TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck  # 0.0 s
   - TestRateReadingBoundsEachListAndEachInstallationOnItsOwn  # 0.1 s
   - TestRateReadingFollowsAListThatChangesBetweenPasses  # 0.1 s
@@ -1123,7 +1125,6 @@
   - TestTheBootsStatusWriteLandsOnScratchDispatchAfterAnEventOvertakesItsRead  # 7.1 s
   - TestTheBranchOfATreeRecordedBeforeItsTransferIsCreatedOnTheRepositoryGitHubServes  # 0.3 s
   - TestTheBrokerEnrollerSendsTheClaim  # 0.1 s
-  - TestTheBurstableKindProofBuildsItsRuntimesFromItsConfigurations  # 0.4 s
   - TestTheCatchUpReadsNoRootWhoseArchitectDoesNotHoldTheWork  # 0.1 s
   - TestTheCheckOfAHandOverWaitsOnTheFactLockOnlyToDropACancelledFence  # 0.2 s
   - TestTheCheckOfTheRepositoriesTheLiveRecordsAddIsBoundedPerCheck  # 0.2 s
@@ -1146,6 +1147,7 @@
   - TestTheInstallationsQueriesArePaced  # 0.4 s
   - TestTheKeeperDoesNotRetryAControllerHeldForCyberPolicy  # 0.2 s
   - TestTheKeeperRetriesAControllerWhoseLaunchesRanOut  # 1.6 s
+  - TestTheKeptModelRunsOnlyRowsALaneWouldClaim  # 6.0 s
   - TestTheKeptRunsGuardRefusesASecondConnectionOfItsOwnContext  # 0.3 s
   - TestTheLastWordRefusesAReplacementWhileAPauseHoldsThePod  # 0.7 s
   - TestTheLeakCheckIsReadWithAReadLeaseOnItsOwner  # 0.5 s
@@ -1198,8 +1200,6 @@
   - TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt  # 0.7 s
   - TestTheSecondGroupTakesAChangeOfTheTextOfDefault  # 14.8 s
   - TestTheSessionStorageProbeClassifiesWhatOhMyPiSaid  # 2.3 s
-  - TestTheShareKindProofBuildsItsRuntimesFromItsConfigurations  # 0.8 s
-  - TestTheSharedCloneKindProofBuildsItsRuntimeFromItsConfiguration  # 0.1 s
   - TestTheStalePluginLaneRelaunchesAClaimInAPodOnAnOlderImage  # 0.2 s
   - TestTheStallBackstopJudgesAClaimWithNoCallFromItsTurnsStart  # 0.0 s
   - TestTheStallBackstopKeepsTheNewerNoticeOwedWhileTheSweepRetriedTheOlder  # 0.2 s

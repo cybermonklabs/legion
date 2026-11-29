@@ -353,6 +353,7 @@ REACH = (
     "packages/pi-legion/scripts/skill-scenarios/rig.sh",
     "scripts/e2e/stage1-skeleton.sh",
     "packages/envoy/deploy/scripts/compose-2.12.2_test.sh",
+    "scripts/e2e/issue-pod-start-kind.sh",
     "scripts/e2e/lib/kind-sandbox.sh",
     "packages/daemon/internal/runtime/sandbox/testdata/agent-sandbox-v1.0.3.yaml",
 )
@@ -373,6 +374,11 @@ IMAGE_FROM = {
         "scripts/e2e/lib/nats-image.sh sets it to testnats.HubImage, the Go string constant "
         "packages/envoy/internal/testnats/nats.go declares, which is in the reach above and whose "
         "reference this check reads (scripts/e2e/lib/nats-image.test.ts holds the helper to it)"
+    ),
+    ("scripts/e2e/issue-pod-start-kind.sh", "kind_busybox_image"): (
+        "scripts/e2e/lib/kind-sandbox.sh, which the script sources, assigns it the busybox copy of "
+        ".github/ci-images.yaml by digest; that file is in the reach above, and this check reads "
+        "the reference in it"
     ),
     (".github/workflows/ci-job-envoy-smoke.yaml", "ENVOY_SMOKE_IMAGE"): (
         "the local tag the envoy-smoke job's own build loaded (the job sets it to "

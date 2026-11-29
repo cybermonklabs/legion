@@ -236,6 +236,7 @@ packages/envoy:
       - internal/cipherclient/repeatprobe
       - internal/cipher/judge                   # 50 s
       - internal/cipher/approval                # 41 s
+      - internal/cipher/secretstore/gcp         # 35 s (locally, with a database)
       - internal/cipher/proxy                   # 32 s
       - internal/cipher/machine                 # 20 s
       - internal/cipher/oauthstore              # 16 s
@@ -244,22 +245,23 @@ packages/envoy:
       - internal/cipher/projectaccess           # 7 s
       - cmd/cipher-helper                       # 5 s
       - internal/cipher/secrets                 # 4 s
-      - internal/cipher/awssdk
-      - internal/cipher/secretstore
-      - internal/cipher/secretstore/aws
-      - internal/cipher/secretstore/aws/awstest
-      - internal/cipher/secretstore/backends
-      - internal/cipher/secretstore/gcp
-      - internal/cipher/secretstore/gcp/gcptest
-      - internal/cipher/secretstore/memory
-      - internal/cipher/secretstore/secretstoretest
-      - internal/cipher/settingsfields
+      - internal/cipher/secretstore/backends    # 3 s (locally)
       - internal/cipher/e2e                     # 3 s
       - internal/cipher/ciphertest              # 2 s
       - internal/cipher/projectrepos            # 2 s
       - internal/cipher/policy                  # 2 s
       - internal/cipher/proxyrules/proxyrulestest  # 2 s
       - internal/cipher/natshold                # 1 s
+      - internal/cipher/secretstore/memory      # 1 s (locally)
+      - internal/cipher/secretstore/secretstoretest  # 1 s (locally)
+      - internal/cipher/secretstore/aws         # 1 s (locally)
+      - internal/cipher/secretstore
+      - internal/cipher/secretstore/aws/awstest
+      - internal/cipher/secretstore/gcp/gcptest
+      - internal/cipher/awssdk
+      - internal/cipher/settingsfields
+      - internal/procgroup
+      - internal/shellword
       - cmd/cipher-devrelay
       - cmd/cipher-refgen
       - internal/cipher/leasetime
@@ -390,6 +392,7 @@ packages/envoy:
       - internal/dispatch/testlimits
       - internal/dispatch/model
       - internal/dispatch/accesslog
+      - internal/dispatch/accesslog/accesslogtest
       - internal/dispatch/horizontest
       - internal/dispatch/pmdoc/heavybodies
       - internal/dispatch/benchtime

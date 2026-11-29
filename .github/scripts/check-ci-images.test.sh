@@ -261,13 +261,13 @@ YAML
 compose_2_12_image=$REGISTRY@$NATS
 container=\$(docker create "\$compose_2_12_image")
 YAML
-  # The kind rig's library, which names its images by assignment and starts its registry with a
-  # docker run of one of them, and the Agent Sandbox manifest it applies, a Kubernetes manifest
-  # whose controller's image is read from the parsed YAML.
+  # The kind rig's library, which names its images by assignment and runs a driver container on one
+  # of them (the real lib's kind_sandbox_on_kind), and the Agent Sandbox manifest it applies, a
+  # Kubernetes manifest whose controller's image is read from the parsed YAML.
   cat > "$root/scripts/e2e/lib/kind-sandbox.sh" <<YAML
 # shellcheck shell=bash
-kind_registry_image=$REGISTRY@$NATS
-docker run -d --name kind-registry --network kind "\$kind_registry_image" >/dev/null
+kind_busybox_image=$REGISTRY@$NATS
+docker run --rm --network kind "\$kind_busybox_image" true
 YAML
   cat > "$root/packages/daemon/internal/runtime/sandbox/testdata/agent-sandbox-v1.0.3.yaml" <<YAML
 ---
@@ -286,6 +286,12 @@ spec:
       containers:
       - name: agent-sandbox-controller
         image: $REGISTRY@$NATS
+YAML
+  # The shape IMAGE_FROM covers in the real issue-pod-start-kind.sh: its volume removal's image,
+  # which scripts/e2e/lib/kind-sandbox.sh sets.
+  cat > "$root/scripts/e2e/issue-pod-start-kind.sh" <<YAML
+#!/usr/bin/env bash
+docker run --rm --cpus 1 --memory 256m "\$kind_busybox_image" true
 YAML
   echo "$root"
 }
