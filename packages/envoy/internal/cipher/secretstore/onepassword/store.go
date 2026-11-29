@@ -43,11 +43,13 @@ const maxNameLength = 255
 //     as on a store that reads each value: revocation is bounded by one reload.
 //   - While the budget holds (Budget, at four fifths for lists and rereads), the reload's list is
 //     held and answers the store's last one, so the archived secret keeps being listed and its
-//     grant keeps being released. That lasts until enough of the window's requests age out to
-//     bring the count under four fifths, which is not the next hour but can be up to a day and an
-//     hour (Budget's window). Its value stops flowing within this lag all the same: a value read
-//     is never held, so within it the read answers what the store kept, and after it the read asks
-//     the vault and answers ErrNotFound. So a hold delays the grant, not the secret.
+//     grant keeps being released. Its old value stops after this lag all the same: a value read is
+//     never held, so within the lag it answers what the store kept, and after it the read asks the
+//     vault and answers ErrNotFound. That read also lists the vault afresh, and the store's held
+//     reloads answer what it last listed, so the refreshed listing, without the archive, can show
+//     before the hold ends. The hold itself ends only once enough of the window's requests age out
+//     to bring the count under four fifths, which is not the next hour but can be up to a day and
+//     an hour (Budget's window). So a hold delays the grant, not the secret.
 //
 // An operator revoking a leaked credential under a hold reads what to do in operate.md: the value
 // stops within this lag whatever they do, and the grant ends at once only by raising

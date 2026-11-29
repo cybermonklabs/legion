@@ -315,16 +315,13 @@ func liveLoseNextAnswer(arms *liveArms) func(call string) func() bool {
 // (onepasswordtest.Fake.DenyNext). A real vault cannot be asked to refuse one call of a token that
 // may write, so the refusal is made at the client's edge rather than skipped: the contract's
 // denial case judges what the writer does with a denial, and the writer cannot tell this one from
-// the service's. Every live run must run every case, none skipped (R3 of this store's approved
+// the service's. Every live run must run every case, none skipped (R4 of this store's approved
 // requirements), and the read-only token's real denial is its own live case besides.
 func liveDenyNext(arms *liveArms) func(call, message string) {
 	return func(call, message string) {
 		arms.set(liveCalls[call], liveArm{deny: message})
 	}
 }
-
-// sprintf is fmt.Sprintf, named here so the adapter test can record a skip's words.
-func sprintf(format string, args ...any) string { return fmt.Sprintf(format, args...) }
 
 // liveRetag is another writer's tag write against the vault: it reads the active item of that
 // title through client, merges tags into its cipher section and writes it back, keeping the

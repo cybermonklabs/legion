@@ -21,7 +21,7 @@ import (
 // no-op hook does.
 //
 // Every case must run and pass, and none may skip: a live run counts only when each contract case
-// passes and none is skipped (R3 of this store's approved requirements). The denial case runs too,
+// passes and none is skipped (R4 of this store's approved requirements). The denial case runs too,
 // its refusal made at the client's edge as the fake makes one.
 func TestTheLiveWriterRigsHooksWorkBeforeAVaultExists(t *testing.T) {
 	secretstoretest.WriterContract(t, "onepassword-live-adapter", func(t *testing.T) secretstoretest.WriterRig {

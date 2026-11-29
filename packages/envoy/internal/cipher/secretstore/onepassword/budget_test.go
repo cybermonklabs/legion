@@ -259,11 +259,13 @@ func TestTheOldestPartlyOverlappingHourStaysInTheWindow(t *testing.T) {
 }
 
 // TestAnArchiveUnderAHeldBudgetIsStillServed pins what revocation costs on this store, which
-// store.go's ReadLag and operate.md's revocation text both now say: an archived item stops being
-// served at the first reload outside a hold, and keeps being served while the budget holds,
-// because the held reload answers the replica's last list and a value read answers its last
-// value. An operator revoking a leaked secret reads that text, so the behaviour it describes is
-// tested rather than assumed.
+// store.go's ReadLag and operate.md's revocation text both say. Outside a hold, an archived item
+// stops being served at the first reload. Under a hold, the held reload answers the replica's last
+// list, so the archive keeps being listed; but its old value stops after ReadLag, since a value
+// read is never held, and that read lists the vault afresh, so the refreshed listing, with the
+// archive gone, can show before the hold ends. Only once the window has aged out does a reload
+// call 1Password again. An operator revoking a leaked secret reads that text, so the behaviour it
+// describes is tested rather than assumed.
 func TestAnArchiveUnderAHeldBudgetIsStillServed(t *testing.T) {
 	r := newBudgetRig(t, 900)
 	store := r.replica()
