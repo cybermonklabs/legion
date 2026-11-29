@@ -187,8 +187,6 @@ log_path="${base}jobs/([0-9]+)/logs\$"
 if [[ $endpoint =~ $run_path ]]; then
   file="$GH_FIXTURE/run-${BASH_REMATCH[1]}.json"
 elif [[ $endpoint =~ $jobs_path ]]; then
-  # Page n of 30, as the reader asks, of the jobs captured 100 to a page: the jobs of the run's
-  # files in page order, n × 30 − 29 to n × 30, with their total_count.
   run=${BASH_REMATCH[1]} page=${BASH_REMATCH[2]} captured=()
   while [[ -f $GH_FIXTURE/jobs-$run-p$((${#captured[@]} + 1)).json ]]; do
     captured+=("$GH_FIXTURE/jobs-$run-p$((${#captured[@]} + 1)).json")

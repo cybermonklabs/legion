@@ -4412,8 +4412,8 @@ replace "$root/.github/ci-gates/app.py" "$(script_run build.sh 'at("app", "Build
 run_check "$root"
 check "passes once the Run cites that step" "$(is "$status" 0)"
 
-# A link that loops in a uses: path fails the check on every python3: the walk resolves the path
-# strictly, and main() fails closed on the error that raises, naming the path.
+# A link that loops in a uses: path fails the check on every python3, reported as unreadable
+# repository input that names the path.
 echo "case: a step uses a composite action through a link that loops"
 root=$(fixture script-step-action-link-loop)
 script_job "$root" build.sh "Build the app"
@@ -4422,9 +4422,7 @@ ln -s hop "$root/.github/actions/hop"
 replace "$root/.github/workflows/ci.yaml" "$report_step" \
   "$build_step"$'      - name: Build through the looping link\n        uses: ./.github/actions/hop\n'"$report_step"
 run_check "$root"
-check "fails (exit $status, expected 1)" "$(is "$status" 1)"
-check "names the looping path" \
-  "$(contains "$out" "^OSError: \[Errno [0-9]*\] Too many levels of symbolic links: '.*/script-step-action-link-loop/\.github/actions/hop'\$")"
+check_input_parse_error .github/actions/hop
 
 # A uses: path that names no folder adds no text to its step, and fails nothing.
 echo "case: a step uses a composite action that is not there"

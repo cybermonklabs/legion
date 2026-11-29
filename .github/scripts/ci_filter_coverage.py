@@ -1805,7 +1805,7 @@ def step_texts(step: dict):
                 folder = Path(os.path.realpath(normal, strict=True))
             except OSError as exc:
                 if exc.errno == errno.ELOOP:
-                    raise
+                    raise RepositoryInputError(repository_path(Path(normal)), exc) from exc
                 folder = Path(os.path.realpath(normal))
             if not folder.is_relative_to(REPO) or folder in seen:
                 continue
