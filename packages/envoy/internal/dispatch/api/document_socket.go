@@ -181,12 +181,13 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 // thing only, whether it presents the first:
 //
 //   - A DPoP presentation (ciphertoken.Presented) is decided by decideBrokerToken, outside this.
-//     The limited-token gate runs on this branch alone, with the declaration that names GET
-//     /ws/doc/{room} (refuseLimitedToken), so each limited broker token is answered as on GET
-//     /ws/live: 403 AS_OF_TOKEN_NOT_SERVED for a read-only token that carries a cut, 403
-//     READ_ONLY_TOKEN for every other read-only token, 403 RESULTS_ONLY_TOKEN for a results token
-//     and 403 APPROVE_ONLY_TOKEN for an approve-only token, each refusal naming this route.
-//     Mounted on every request, the gate would look a personal bearer up
+//     The limited-token gate runs on this branch alone, with this route's name
+//     (documentSocketRoute) and the empty declaration, which classes nothing as a read and states
+//     neither ResultsScope nor ApproveOnly (refuseLimitedToken), so each limited broker token is
+//     answered as on GET /ws/live: 403 AS_OF_TOKEN_NOT_SERVED, naming this route and the cut, for
+//     a read-only token that carries a cut, 403 READ_ONLY_TOKEN for every other read-only token,
+//     403 RESULTS_ONLY_TOKEN for a results token and 403 APPROVE_ONLY_TOKEN for an approve-only
+//     token. Mounted on every request, the gate would look a personal bearer up
 //     (resolvePersonalToken), which the socket never does. The decided caller is then read
 //     through optionalActor, and a refusal is written as the API writes it
 //     (writeAuthenticationError), each code, status and Retry-After its own. A cookie beside the
@@ -206,7 +207,7 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 // wherever the document service's own conditions let the socket write. A token's caller is handed
 // on by decideDocumentSocketWrite, which reads the room.
 func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.HandlerFunc {
-	token := s.refuseLimitedToken(routeDecl{Method: http.MethodGet, Pattern: documentSocketPattern}, func(w http.ResponseWriter, r *http.Request) {
+	token := s.refuseLimitedToken(documentSocketRoute, routeDecl{}, func(w http.ResponseWriter, r *http.Request) {
 		if s.requireAuthenticated(w, r) {
 			next(w, r)
 		}

@@ -1102,7 +1102,7 @@ func (s *server) routeHandler(route apiRoute, keyed keyedRoute) http.HandlerFunc
 	// an id prefix's lookup, the project and session checks and the Idempotency-Key, none of which
 	// it reaches, so it claims no key. It is inside the drain, as the scope gate is, so a client
 	// that asked to be told to continue is handled as for every other early answer.
-	handler = s.refuseLimitedToken(route.routeDecl, handler)
+	handler = s.refuseLimitedToken(route.Method+" "+route.Pattern, route.routeDecl, handler)
 	// One place for the whole table: every answer says its body depends on Dispatch-Trees
 	// (varyOnDisplayTrees), so no cache between a browser and Dispatch hands a reader with
 	// trees an answer written for a reader without them. It is outside the scope gate and the
@@ -1164,8 +1164,8 @@ const liveSocketPattern = "/ws/live"
 //
 // The limited-token gate sits just inside decideBrokerToken, whose decision it reads, and ahead
 // of the upgrade. The socket is no row of the table and no read, since a socket delivers whatever
-// its views carry, so it passes the gate the zero declaration, which the gate names GET /ws/live
-// (liveSocketRoute): it classes nothing as a read and states neither ResultsScope nor ApproveOnly.
+// its views carry, so it passes the gate its own name (liveSocketRoute) and the empty
+// declaration, which classes nothing as a read and states neither ResultsScope nor ApproveOnly.
 // A read-only token of every kind is answered 403 before a socket is ever opened for it:
 // AS_OF_TOKEN_NOT_SERVED for a token that carries a cut, since the socket holds no past answer,
 // and READ_ONLY_TOKEN for every other. A results token is answered 403 RESULTS_ONLY_TOKEN and an
@@ -1174,7 +1174,7 @@ const liveSocketPattern = "/ws/live"
 // its heartbeat resolves that same credential again (callerStillResolves).
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
-		s.refuseLimitedToken(routeDecl{},
+		s.refuseLimitedToken(liveSocketRoute, routeDecl{},
 			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))), s.clock())
 }
 
@@ -1816,14 +1816,15 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // refuseLimitedToken is the one place a limited credential is held to what it may call: a
 // read-only credential (model.Credential.ReadOnly) to the read class, a results-only one
 // (model.Credential.ResultsOnly) to the routes that state ResultsScope, and an approve-only one
-// (model.Credential.ApproveOnly) to the routes that state ApproveOnly. register wraps every route
-// of the table in it, with the route's own declaration, which states all three (routeDecl.Read,
-// routeDecl.ResultsScope, routeDecl.ApproveOnly), and GET /ws/live with the zero declaration,
-// which the gate names GET /ws/live (liveSocketRoute) and which classes nothing as a read and
-// states neither. GET /ws/doc/{room} runs it with a declaration that names that route and states
-// nothing else (documentSocketRoute), but only on a request that presents a broker-issued token
-// (refuseDocumentSocketCredential), so there it resolves no personal token. It reads every
-// credential that can be limited:
+// (model.Credential.ApproveOnly) to the routes that state ApproveOnly. name is the route as the
+// gate names it, in the refusal of a cut and in whether it refuses a cut at all. register wraps
+// every route of the table in it, with the route's "<method> <pattern>" and its own declaration,
+// which states all three (routeDecl.Read, routeDecl.ResultsScope, routeDecl.ApproveOnly), and GET
+// /ws/live with its own name (liveSocketRoute) and the empty declaration, which classes nothing
+// as a read and states neither ResultsScope nor ApproveOnly. GET /ws/doc/{room} runs it with its
+// own name (documentSocketRoute) and the empty declaration too, but only on a request that
+// presents a broker-issued token (refuseDocumentSocketCredential), so there it resolves no
+// personal token. It reads every credential that can be limited:
 //
 //   - A broker-issued token is already decided by decideBrokerToken, which runs outside it and
 //     carries its decision on the context (resolvedCallerKey); verifying it again would present
@@ -1861,16 +1862,11 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // and no scope makes such a route the token's to call. Their codes are the contract a client
 // reads, and the results and approve refusals' messages are the routes that state each in words
 // (resultsOnlyRefusal, approveOnlyRefusal).
-func (s *server) refuseLimitedToken(route routeDecl, next http.HandlerFunc) http.HandlerFunc {
+func (s *server) refuseLimitedToken(name string, route routeDecl, next http.HandlerFunc) http.HandlerFunc {
 	read := route.Read.Writes == readWritesNothing
-	// The live socket passes the zero declaration (liveSocketHandler); every row, and the document
-	// socket (refuseDocumentSocketCredential), states a pattern.
-	name := liveSocketRoute
-	if route.Pattern != "" {
-		name = route.Method + " " + route.Pattern
-	}
-	// A cut holds no answer on either socket, nor on a read that holds no history (asOfNoHistory).
-	// whoami (asOfCaller) names the cut, and a row of kind answers answers at it.
+	// A cut holds no answer on either socket, which the gate knows by its name since each passes
+	// the empty declaration, nor on a read that holds no history (asOfNoHistory). whoami
+	// (asOfCaller) names the cut, and a row of kind answers answers at it.
 	refusesACut := name == liveSocketRoute || name == documentSocketRoute || (read && route.Read.AsOf == asOfNoHistory)
 	noPastAnswer := "; " + name + " holds no past answer"
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -1963,8 +1959,9 @@ const readOnlyRefusal = "this request's credential is a read-only token, which m
 // liveSocketRoute is GET /ws/live as the limited-token gate names it.
 const liveSocketRoute = http.MethodGet + " " + liveSocketPattern
 
-// documentSocketRoute is GET /ws/doc/{room} as the limited-token gate names it: the gate refuses
-// a cut there as it does on the live socket.
+// documentSocketRoute is GET /ws/doc/{room} as the limited-token gate names it, the name
+// refuseDocumentSocketCredential passes the gate: the gate refuses a cut there as it does on the
+// live socket.
 const documentSocketRoute = http.MethodGet + " " + documentSocketPattern
 
 // cutText is a cut (model.Credential.Cut) as Dispatch writes it, in whoami's answer and in the
