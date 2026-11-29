@@ -9,7 +9,8 @@ package docs
 // room's observers share. What crosses between two processes when nothing races is in
 // awareness_relay_test.go, whose readers and conditions the tests here are built from; the
 // process pair they run on is in process_pair_test.go. Each pair runs on a clocktest fake that
-// nothing moves, for the reasons the top comment of awareness_relay_test.go gives.
+// nothing moves, and its rooms keep an awareness client for stagedAhead, for the reasons the top
+// comment of awareness_relay_test.go gives.
 
 import (
 	"context"
@@ -35,10 +36,14 @@ import (
 // then, the removal would name the client at a clock of 0, which task B drops as older than the
 // state it holds, and alice's cursor would sit in bob's reader until it expired (awarenessExpiry,
 // 30 s). Here the purge is put ahead of the relay's own observer, so it lands in that window
-// every time.
+// every time. Task A's rooms stay resident for the test's run (holdRoomsResident), held before the
+// pair loads any: ygo's idle sweep retires alice's room once she leaves, and a retirement before
+// the relay has sent her removal can send it at a clock of 0.
 func TestAReaderLeavingIsRelayedAtItsClientsClockThoughAPurgeRacesTheEncode(t *testing.T) {
 	t.Parallel()
 	pair := newSeededProcessPairOnClock(t, "First.\n\nSecond.\n", nil, clocktest.Held())
+	pair.taskA.srv.AwarenessExpiry, pair.taskB.srv.AwarenessExpiry = stagedAhead, stagedAhead
+	holdRoomsResident(t, pair.taskA)
 	keepRelayedClientsOnTaskB(t, pair)
 	var purged atomic.Int64
 	pair.taskA.beforeAwarenessWatch = func(room string, aw *awareness.Awareness) {
@@ -50,8 +55,8 @@ func TestAReaderLeavingIsRelayedAtItsClientsClockThoughAPurgeRacesTheEncode(t *t
 			reclaimAwarenessSlots(nil, room, aw)
 		})
 	}
-	runAwareness(t, pair.taskA)
-	handledB := runAwareness(t, pair.taskB)
+	runAwarenessOnClock(t, pair.taskA, clocktest.Held())
+	handledB := runAwarenessOnClock(t, pair.taskB, clocktest.Held())
 	alice := pair.openReader(t, pair.serverA, "alice")
 	bob := pair.openReader(t, pair.serverB, "bob")
 	setAwareness(t, alice, aliceClient, cursorOf("alice", 1))
@@ -110,6 +115,7 @@ type returnRace struct {
 func aReturnRacingARemoval(t *testing.T, race returnRace) {
 	t.Helper()
 	pair := newSeededProcessPairOnClock(t, "First.\n\nSecond.\n", nil, clocktest.Held())
+	pair.taskA.srv.AwarenessExpiry, pair.taskB.srv.AwarenessExpiry = stagedAhead, stagedAhead
 	returned := cursorOf("alice", 2)
 	state, err := json.Marshal(returned)
 	if err != nil {
@@ -130,8 +136,8 @@ func aReturnRacingARemoval(t *testing.T, race returnRace) {
 			t.Errorf("announce alice again at clock %d: %v", meta.Clock+1, err)
 		}
 	})
-	runAwareness(t, pair.taskA)
-	runAwareness(t, pair.taskB)
+	runAwarenessOnClock(t, pair.taskA, clocktest.Held())
+	runAwarenessOnClock(t, pair.taskB, clocktest.Held())
 	alice := pair.openReader(t, pair.serverA, "alice")
 	bob := pair.openReader(t, pair.serverB, "bob")
 	setAwareness(t, alice, aliceClient, cursorOf("alice", 1))
@@ -307,6 +313,7 @@ func TestAReaderBackWhileAnOlderStateOfHersIsAnsweredToAQueryKeepsItsState(t *te
 func anAnswerRecordedOverARemoval(t *testing.T, flushed bool) {
 	t.Helper()
 	pair := newSeededProcessPairOnClock(t, "First.\n\nSecond.\n", nil, clocktest.Held())
+	pair.taskA.srv.AwarenessExpiry, pair.taskB.srv.AwarenessExpiry = stagedAhead, stagedAhead
 	keepRelayedClientsOnTaskB(t, pair)
 	cursor := cursorOf("alice", 1)
 	waits := testwait.Context(t)
@@ -325,8 +332,8 @@ func anAnswerRecordedOverARemoval(t *testing.T, flushed bool) {
 			t.Error("alice's removal was never recorded while the answer's read was held")
 		}
 	}
-	runAwareness(t, pair.taskA)
-	runAwareness(t, pair.taskB)
+	runAwarenessOnClock(t, pair.taskA, clocktest.Held())
+	runAwarenessOnClock(t, pair.taskB, clocktest.Held())
 	alice := pair.openReader(t, pair.serverA, "alice")
 	bob := pair.openReader(t, pair.serverB, "bob")
 	setAwareness(t, alice, aliceClient, cursor)
@@ -421,6 +428,7 @@ func TestAReaderLeavingBeforeAnOlderStateOfHersIsAnsweredToAQueryIsNotRelisted(t
 func aHeartbeatRacingARemoval(t *testing.T, removalLast bool) {
 	t.Helper()
 	pair := newSeededProcessPairOnClock(t, "First.\n\nSecond.\n", nil, clocktest.Held())
+	pair.taskA.srv.AwarenessExpiry, pair.taskB.srv.AwarenessExpiry = stagedAhead, stagedAhead
 	keepRelayedClientsOnTaskB(t, pair)
 	cursor := cursorOf("alice", 1)
 	state, err := json.Marshal(cursor)
@@ -470,8 +478,8 @@ func aHeartbeatRacingARemoval(t *testing.T, removalLast bool) {
 			}
 		}
 	}
-	runAwareness(t, pair.taskA)
-	runAwareness(t, pair.taskB)
+	runAwarenessOnClock(t, pair.taskA, clocktest.Held())
+	runAwarenessOnClock(t, pair.taskB, clocktest.Held())
 	alice := pair.openReader(t, pair.serverA, "alice")
 	bob := pair.openReader(t, pair.serverB, "bob")
 	setAwareness(t, alice, aliceClient, cursor)
@@ -569,6 +577,7 @@ func TestAReadersHeartbeatRecordedOverItsOwnRemovalStillLeavesTheOtherProcess(t 
 func TestAReaderLeavingAfterAFlushSentALaterClockStillLeavesTheOtherProcess(t *testing.T) {
 	t.Parallel()
 	pair := newSeededProcessPairOnClock(t, "First.\n\nSecond.\n", nil, clocktest.Held())
+	pair.taskA.srv.AwarenessExpiry, pair.taskB.srv.AwarenessExpiry = stagedAhead, stagedAhead
 	keepRelayedClientsOnTaskB(t, pair)
 	cursor := cursorOf("alice", 1)
 	state, err := json.Marshal(cursor)
@@ -611,8 +620,8 @@ func TestAReaderLeavingAfterAFlushSentALaterClockStillLeavesTheOtherProcess(t *t
 			}
 		}
 	}
-	runAwareness(t, pair.taskA)
-	handledB := runAwareness(t, pair.taskB)
+	runAwarenessOnClock(t, pair.taskA, clocktest.Held())
+	handledB := runAwarenessOnClock(t, pair.taskB, clocktest.Held())
 	alice := pair.openReader(t, pair.serverA, "alice")
 	bob := pair.openReader(t, pair.serverB, "bob")
 	setAwareness(t, alice, aliceClient, cursor)
