@@ -28,8 +28,8 @@ type fakeToken struct {
 // token, an `sk-ant-api03-` token and a `glpat-` token of 20 characters, each of mixed case. The
 // `glpat-` token, 26 characters of [A-Za-z0-9-], is the one of mixed case an owner takes
 // (repositoryShape, 39 characters at most), and its run of letters and digits shows only in lower
-// case (tokenShapedInAnyCase). Each prefix is joined at run time, as cmd/legion's ghFakeToken is,
-// so the source holds no literal of a credential's shape for a leak check to stop.
+// case, which tokenShaped reads too. Each prefix is joined at run time, as cmd/legion's
+// ghFakeToken is, so the source holds no literal of a credential's shape for a leak check to stop.
 func fakeTokens() []fakeToken {
 	return []fakeToken{
 		{shape: "32-hex", text: "deadbeefcafe0123456789abcdef0123"},
@@ -45,8 +45,8 @@ func fakeTokens() []fakeToken {
 // fakeHexRun and fakeAlphanumericRun are a token's two runs as the tests check their own fake
 // tokens: a run of 8 or more hex digits, and a run of 10 or more letters and digits that holds a
 // digit. They are written here, not read from the code under test, so a check of a fake token's
-// shape holds whatever tokenShaped and tokenShapedInAnyCase answer, and a test whose guard stops
-// finding a run fails on its rows, never on its fixture.
+// shape holds whatever tokenShaped answers, and a test whose guard stops finding a run fails on
+// its rows, never on its fixture.
 var (
 	fakeHexRun          = regexp.MustCompile(`[0-9a-f]{8,}`)
 	fakeAlphanumericRun = regexp.MustCompile(`[a-z0-9]{10,}`)
@@ -179,8 +179,8 @@ func TestATokenThatFitsTheRoleGrammarIsNeverPrinted(t *testing.T) {
 // since any other is refused as no such value first, as the rows of parseRepository, of a watched
 // workflow's form and of a metadata workload pool show. A repository's name, an owner and a
 // workflow's file each take a token of mixed case whose token's run shows only in lower case (for
-// an owner, the `glpat-` token alone), so each such row tries the case tokenShapedInAnyCase
-// guards; the test fails where none does.
+// an owner, the `glpat-` token alone), so each such row tries the case tokenShaped reads in lower
+// case; the test fails where none does.
 //
 // It reads the refusal's text for each 8-character piece of the token, as its sibling does.
 func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
@@ -198,9 +198,9 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 	asFile := func(token string) bool { return workflowFilePattern.MatchString(token + ".yaml") }
 	asPool := func(token string) bool { return workloadPool.MatchString(token + ".svc.id.goog") }
 	// Some token of mixed case whose token's run shows only in lower case fits each place below,
-	// so its rows try what tokenShapedInAnyCase guards. The check reads the token's runs with the
-	// test's own patterns (holdsFakeRun), so a tokenShapedInAnyCase that stopped reading the lower
-	// case, or a tokenShaped that found no run, fails those rows, not this check.
+	// so its rows try what tokenShaped reads in any case. The check reads the token's runs with the
+	// test's own patterns (holdsFakeRun), so a tokenShaped that stopped reading the lower case, or
+	// that found no run, fails those rows, not this check.
 	for place, takes := range map[string]func(string) bool{"a repository's name": asName, "an owner": asOwner, "a workflow's file": asFile} {
 		if !slices.ContainsFunc(fakeTokens(), func(token fakeToken) bool {
 			return token.mixed && takes(token.text) && !holdsFakeRun(token.text) && holdsFakeRun(strings.ToLower(token.text))
@@ -544,6 +544,48 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 				t.Fatalf("the refusal %q does not name %q", err, reader.place)
 			}
 			holdsNoPiece(t, err, reader.value)
+		})
+	}
+}
+
+// An access key id pasted where a provider_keys variable goes is named by the entry's place in
+// every refusal of the loader, one whose base32 part holds no digit included: such an id holds no
+// run of 8 hex digits and no run of 10 letters and digits that holds a digit, only a run of 20
+// letters, and providerVarName takes it, since a variable holds capitals. The id is made up, and
+// joined so that no scanner of this file reads one in it.
+func TestADigitFreeAccessKeyIdWhereAProviderVariableGoesIsNeverPrinted(t *testing.T) {
+	const pasted = "AKIA" + "QWERTYUIOPASDFGH"
+	for name, reader := range map[string]struct {
+		body, place string
+		kubernetes  bool
+	}{
+		"an AGENT_SECRETS_ provider variable": {body: minimalFile + "provider_keys: {AGENT_SECRETS_" + pasted + ": A_KEY}\n",
+			place: "provider_keys names the variable of entry 1: an AGENT_SECRETS_* variable"},
+		"a provider variable twice": {body: minimalFile + "provider_keys: {" + pasted + ": A_KEY, " + pasted + ": B_KEY}\n",
+			place: "provider_keys entry 2 names the variable entry 1 names"},
+		"a provider variable whose value is no string": {body: minimalFile + "provider_keys: {" + pasted + ": [a]}\n",
+			place: "provider_keys value for the variable of entry 1 (the key that holds it) must be a string"},
+		"a provider variable whose file is not absolute": {body: minimalFile + "provider_keys: {" + pasted + ": 'file:relative'}\n",
+			place: "provider_keys value for the variable of entry 1 names a file by a path that is not absolute"},
+		"a provider variable whose key is no name": {body: minimalFile + "provider_keys: {" + pasted + ": 'a b'}\n",
+			place: "provider_keys value for the variable of entry 1 (the key that holds it) must be "},
+		"a provider variable's file under kubernetes": {body: kubernetesFile + "provider_keys: {" + pasted + ": 'file:/etc/key'}\n",
+			place: "provider_keys entry 1 names a file, which only runtime tmux reads", kubernetes: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			load := Load
+			if reader.kubernetes {
+				load = LoadForValidation
+			}
+			_, err := load(writeConfigFile(t, reader.body), noEnv)
+			if err == nil {
+				t.Fatalf("the load took the file, want it refused")
+			}
+			if !strings.Contains(err.Error(), reader.place) {
+				t.Fatalf("the refusal %q does not name %q", err, reader.place)
+			}
+			holdsNoPiece(t, err, pasted)
+			holdsNoPiece(t, err, strings.ToLower(pasted))
 		})
 	}
 }
