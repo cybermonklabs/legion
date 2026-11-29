@@ -26,10 +26,10 @@ import (
 type ConnectOption interface{ apply(*connectOpts) }
 
 // DialOption is a ConnectOption Dial honours too: WithConnectInBackground, WithSilentCutDetection,
-// WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithReconnectErrClock, WithClock,
-// WithReconnectWait and WithRequestWait (which changes nothing on Dial's connection, since it has
-// no JetStream context). Dial's name and environment are its parameters, so WithName and
-// WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
+// WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger, WithReconnectErrClock,
+// WithClock, WithReconnectWait and WithRequestWait (which changes nothing on Dial's connection,
+// since it has no JetStream context). Dial's name and environment are its parameters, so WithName
+// and WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
 // (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
@@ -780,7 +780,9 @@ type Client struct {
 //
 // It takes the DialOptions: WithConnectInBackground, which returns the connection before it has
 // connected (a core subscription made on it before then is sent once it connects),
-// WithSilentCutDetection, WithPromptReconnect and WithReconnectErrClock.
+// WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
+// WithReconnectErrClock, and, for a test, WithClock and WithReconnectWait. WithRequestWait changes
+// nothing on it, since it opens no JetStream context.
 //
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
 // this codebase owns, ConnectOwningStream.
