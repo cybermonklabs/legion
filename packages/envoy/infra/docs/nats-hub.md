@@ -473,6 +473,27 @@ secret and writes the seed with `envoy-infra seed generate`, whose printed key i
 `NATS_NKEY_SEED` through `docker run --env-file`, which Docker reads as root, since the listener's
 image runs as an unprivileged user.
 
+The listener's user holds a grant on the `envoy_listener` bucket (`ListenerPermissions`),
+which is for a machine's delivery lease, the hand-back marks of its stopping pods
+and its delivery ledger.
+No listener opens the bucket yet:
+the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will.
+Each user may write only its own machine's keys there:
+`lease.listener-<machine id>` (the lease),
+`handback.listener-<machine id>.*` (the lease's hand-back marks)
+and `delivery.listener-<machine id>.*.*` (the delivery ledger)
+(`natsgrant.ListenerState`).
+A hub's users gain this grant only when envoy-infra renders them again,
+and a change to the hub's users rewrites its user data, which replaces the VM.
+
+The listener's user also holds a grant on the `envoy_last_seen` bucket,
+which is for every session's last-seen record, `seen.*`.
+No listener opens this bucket yet either; the same later listener will.
+Each user may write and read every session's record there (`natsgrant.LastSeen`),
+because a role claim names its holder session and no machine,
+so that listener will read a record across machines.
+A hub's users gain this bucket only when envoy-infra renders them again.
+
 ### The listener's broker check
 
 `listener.agentSecretsUrl`, `listener.agentSecretsAudience` and `listener.publicUrl` are what
