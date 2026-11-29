@@ -53,11 +53,11 @@ type KeyValue struct {
 	// watch is the same bucket as a jetstream handle, the one every watch, history and stream read
 	// goes through.
 	watch jetstream.KeyValue
-	// streams is the same connection's jetstream context, which the reads of the bucket's stream
-	// itself go through (ReadStreamState, tooLarge's read of the bucket's largest value, and
-	// internal/kvchunk's through Streams), each fetching the stream afresh, and whose connection
-	// the reads of one key's messages take (leaderMessage, and newestMessage for GetLatest's marker
-	// read).
+	// streams is the same connection's jetstream context. ReadStreamState, tooLarge's read of the
+	// bucket's largest value and internal/kvchunk's reads through Streams read the bucket's stream
+	// through it, each fetching the stream afresh; Status reads it through the legacy handle
+	// instead. leaderMessage, and newestMessage for GetLatest's marker read, take its connection
+	// for their reads of one key's messages.
 	streams jetstream.JetStream
 	// owner is the client that owns the connection streams is on, found once when the handle is
 	// built (clientOwning), whose record of the server's refusals the handle's calls read
