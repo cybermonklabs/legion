@@ -78,8 +78,10 @@ func (r *podUpdateRig) startWaitsAs(role claim.Role, token claim.Token, lastErro
 // start of the checker that waits on it: with no start of it, with a start that waits on something
 // else, with a start whose pod the runtime says is another than the one the claims record, with a
 // start of a role the pod was built with, and with a start whose row names a claim whose slot the
-// pod holds, re-roled onto a role the pod holds, that waits for the credential wait of the slot's
-// launcher. Each such pod keeps working until its release.
+// pod holds, re-roled onto a role the pod holds, that waited for the credential wait of the slot's
+// launcher where the runtime now says that launcher waits. Each such pod keeps working until its
+// release. A launcher that still makes no credential wait opens the round for that last start
+// (TestAReroleThatWaitsForTheCredentialOpensTheRoundThatLetsItRun).
 func TestARoleTheIssueRunsNoStartOfOpensNoRound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

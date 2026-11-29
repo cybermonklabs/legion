@@ -292,9 +292,12 @@ func (r *outbox) retroStands(ctx context.Context, row record.OutboxRow, payload 
 // so the child would act as the App its gh files held, the earlier role's, until the next refresh
 // and the kubelet's sync. It answers a wait, whose text begins with pods.StartWaitsForPodPrefix and
 // which is runtime.ErrAwaitsPodUpdate too, as roleWaitsForItsPod's is, and the row tries again on
-// its own backoff; the pod's update round or its release replaces the pod with launchers that
-// wait. Where nothing ends the wait, the deployment's idle release off and no process recorded in
-// the pod, the controller is told once, as roleWaitsForItsPod tells it (podWaitPrefix). A runtime
+// its own backoff. The wait is what opens the pod's update round: the image of that launcher
+// drains, so the pod is no drift that opens a round until such a start waits here, and the sweep
+// then opens the round over the pod at once (waitingStartDrift, runtime.DriftCredentialWait), whose
+// replacement, or the pod's release, brings launchers that wait. Where nothing ends the wait, the
+// deployment's idle release off and no process recorded in the pod, so the sweep reads no drift of
+// it, the controller is told once, as roleWaitsForItsPod tells it (podWaitPrefix). A runtime
 // with no pods answers nothing, and a start that re-roles nothing never asks. A slot with no
 // launcher connected answers that it waits, which is what a daemon that has just restarted reads of
 // every slot: the launch then judges the launcher it reaches, and refuses a start of another App

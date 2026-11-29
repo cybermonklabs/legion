@@ -386,10 +386,11 @@ func entryRows(issue string, role claim.Role, entries map[PhaseRole]PhaseEntry) 
 // supervise row of every op, and its workerToken, for the rows of the other kinds and the
 // supervise rows its other paths run), a pause lists each row it holds under it (pauseHeldClaim),
 // the run of a role counts a queued supervise row under it (RoleRuns and ClaimQueued, through
-// reachedClaim), admission weighs an owed start against it (admit's finishFencedStarts), and the
-// served state and the idle release's notice name a start that waits for its pod by it
-// (StartClaims). Its error is WorkerClaim's, for a role or an issue no token spells, and each
-// caller says what such a row is to it.
+// reachedClaim), admission weighs an owed start against it (admit's finishFencedStarts), the
+// served state and the idle release's notice name a start that waits for its pod by it, and the
+// pod update sweep reads such a start in the slot of the claim it starts (StartClaims;
+// internal/daemon's reachedClaims). Its error is WorkerClaim's, for a role or an issue no token
+// spells, and each caller says what such a row is to it.
 func QueuedClaim(project, issue string, role claim.Role, named claim.Token, rows []PhaseRow) (claim.Token, error) {
 	if named != "" {
 		return named, nil

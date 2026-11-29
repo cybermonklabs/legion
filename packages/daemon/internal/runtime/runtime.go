@@ -127,8 +127,10 @@ type Runtime interface {
 	// one: it answers nothing for a claim with no process, which records no place at all, and
 	// nothing for the project controller's own pod, which has no issue workspace and nothing to
 	// push. The daemon opens an update round only where a reason is of a kind that breaks
-	// (DriftReasons.Breaks), or of the kind a start waits on, a slot or role the place was built
-	// without whose start or claim needs it (DriftKind.StartWaits, DriftReasons.OpensRound): the
+	// (DriftReasons.Breaks), or of a kind a start waits on (DriftKind.StartWaits,
+	// DriftReasons.OpensRound): a slot or role the place was built without whose start or claim
+	// needs it, or a slot whose launcher was built before the credential wait where a start that
+	// gives its claim another role waits (IssuePodRoles): the
 	// round asks each role of that place to do the steps of its update message
 	// (supervise.UpdateTask) and answer (api's claims/ready-for-update), and replaces the
 	// place (ReplacePod) once every asked role has answered, no turn runs and no claim's activity
@@ -261,10 +263,12 @@ var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a s
 // the enrollment, the session store, the two gh layouts from before contract 152, a recorded shape
 // that cannot be read, a pod below the floor, and a pod built from a repository the issue's record
 // has left (DriftRepository, which the daemon decides itself: internal/daemon's repositoryDrift,
-// R3 of #3712). The daemon opens an update round over a pod at once for such a kind, and for the
-// one kind a start waits on, a slot or role the pod was built without whose start or claim waits
-// for the pod (DriftRoles, DriftKind.StartWaits; internal/daemon's waitingStartDrift): that kind
-// drains, so its reason carries no mark. A round records its reasons as one string at its open
+// R3 of #3712). The daemon opens an update round over a pod at once for such a kind, and for each
+// kind a start waits on (DriftKind.StartWaits; internal/daemon's waitingStartDrift): a slot or role
+// the pod was built without whose start or claim waits for the pod (DriftRoles), and a slot whose
+// launcher was built before the credential wait where a start that gives that slot's claim another
+// role waits for the pod (DriftCredentialWait). Those kinds drain, so their reasons carry no mark.
+// A round records its reasons as one string at its open
 // (DriftReasons.String, RoundReasons, supervise.Claim.UpdateReasons), with every marked reason
 // first, so the string opens on the mark exactly where one of its reasons does (Breaks). A round
 // whose reasons open on the mark replaces its pod whatever the read of its workspace finds, and
@@ -483,9 +487,10 @@ func (e AwaitsPodUpdate) Unwrap() error { return ErrAwaitsPodUpdate }
 // role; and whether the launcher of slot in the issue's live pod starts a child only once the
 // slot's gh files hold the start's credential (SlotWaitsForCredential), with the pod's uid where
 // it does not: a launcher of an image before that wait, which a re-role into its slot waits out
-// until the pod's update round or its release. SlotWaitsForCredential refuses a slot no claim
-// token of the issue carries, which no launcher of it can serve. A runtime with no pods (tmux)
-// does not implement it.
+// until the pod's update round, which that waiting start opens (DriftCredentialWait,
+// internal/daemon's waitingStartDrift), or its release. SlotWaitsForCredential refuses a slot no
+// claim token of the issue carries, which no launcher of it can serve. A runtime with no pods
+// (tmux) does not implement it.
 type IssuePodRoles interface {
 	PodLacksRole(issue string, role claim.Role) (pod string, lacks bool)
 	SlotWaitsForCredential(issue string, slot claim.Agent) (pod string, waits bool, err error)

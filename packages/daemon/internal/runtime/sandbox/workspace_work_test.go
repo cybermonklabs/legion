@@ -15,7 +15,8 @@ import (
 // connection, and only where the claim's recorded process runs in the issue's own running pod: a
 // claim with no process, one whose recorded pod is not the running one, and one with no
 // connection are each a refusal naming why, never an answer of no work, and no shim is asked. The
-// answer the shim gives is the runtime's, asked with the read's own budget.
+// answer the shim gives is the runtime's, asked within the runtime's slow-command budget
+// (Options.SlowCommandTimeout).
 func TestWorkspaceWorkAsksTheClaimOfTheRunningPod(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -68,7 +69,7 @@ func TestWorkspaceWorkAsksTheClaimOfTheRunningPod(t *testing.T) {
 		t.Fatalf("WorkspaceWork = %+v, want the shim's reading %+v", got, want)
 	}
 	reads := conn.WorkspaceWorkReads()
-	if len(reads) != 1 || reads[0].Issue != testTree || reads[0].Timeout != runtime.WorkspaceWorkTimeout {
-		t.Fatalf("the shim was asked %+v, want one read of %s within %v", reads, testTree, runtime.WorkspaceWorkTimeout)
+	if len(reads) != 1 || reads[0].Issue != testTree || reads[0].Timeout != testSlowCommandTimeout {
+		t.Fatalf("the shim was asked %+v, want one read of %s within %v, the runtime's SlowCommandTimeout", reads, testTree, testSlowCommandTimeout)
 	}
 }
