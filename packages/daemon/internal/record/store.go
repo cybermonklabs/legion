@@ -2014,9 +2014,13 @@ const (
 // decision is asked of the gates of the issue it was made on, and a queued changes request of its
 // row's issue's, which for the root's copy of a basis-changes-requested notice is the root and not
 // the ancestor whose document the person reviewed, so that copy stands (workflow.RefSuperseded).
-// Every other issue keeps its gates. The set carries no kept approval: the forget deletes none
-// (workflow.ForgetSuperseded). A nil forget is refused before anything is read or written, so a
-// clear handed no forget clears nothing.
+// Every other issue keeps its gates. The set carries decisions alone: it is read from the
+// decisions kept (ParkedDecisions), and the approval a re-admission keeps for its root
+// (KeepReadmittedApproval) is a row of another table, which this read leaves out, so this forget
+// deletes no kept approval. That approval is owed to the root's next architect start, which asks
+// it of the gates as they stand then, and with no gate row it stands (workflow.KeptDecisionsTask).
+// A nil forget is refused before anything is read or written, so a clear handed no forget clears
+// nothing.
 func (s *Postgres) forgetKept(ctx context.Context, tx pgx.Tx, tree, issue string, forget KeptForget, describe string) error {
 	if forget == nil {
 		return fmt.Errorf("%s: no forget to run over the decisions kept on it, which the clear must run before it deletes the gates the forget's rule reads", describe)
