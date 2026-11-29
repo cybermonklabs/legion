@@ -1,4 +1,5 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useLocation, useNavigate } from "react-router-dom";
 import { SearchBox } from "../../components/SearchBox";
 import {
@@ -29,6 +30,7 @@ import {
   type Preset,
 } from "./page-words";
 import { type Filter, isFilter, type PresetSignal } from "./presets";
+import { IN_MORE, ROW_CONTROL_ATTRIBUTE, ROW_MORE_ATTRIBUTE, useRowFit } from "./row-fit";
 import { useShortcutHelpOpener } from "./shortcut-help-opener";
 
 /**
@@ -47,8 +49,9 @@ import { useShortcutHelpOpener } from "./shortcut-help-opener";
  * `aria-pressed`: pressing a view turns it on and any other off, pressing the view that is on
  * turns it off, and pressing Conversation turns every view off. Each control's state is an
  * address of its own (`issue-address.ts`'s `presetPath`), so pressing one is navigation and a
- * view survives a reload and a link. The toolbar is one tab stop, the control that is pressed;
- * the arrow keys, Home and End move between the eight, and Enter and Space press.
+ * view survives a reload and a link. The toolbar is one tab stop, the control that is pressed,
+ * or the row's first where that one is in More; the arrow keys, Home and End move between those
+ * drawn on the row, and Enter and Space press.
  *
  * A toggle is the prototype's `.tab`: its name, which is the button, named by that word alone -
  * the word a voice user says. A control's signal is beside the button in the same box, as a
@@ -58,17 +61,25 @@ import { useShortcutHelpOpener } from "./shortcut-help-opener";
  * counts are read (`Signal`), so no control moves when they arrive. Threads holds no room: it
  * draws its signal only where it has one.
  *
- * The row has two shapes and no third. From 1280 px it is the row of eight (`PRESET_ORDER`),
- * which is where R2 says the views are one row; below it - R2's 1024 px and every width between,
- * where the row of five, before Dashboard and Documents, and the small controls measured up to
- * 47 px wider than the row at 1025 px with a view on - it is one control naming the one on, with
- * its signal if drawn, which opens a menu of the eight, each a `menuitemradio` that says whether
- * it is the one on; below 1024 px the Outline control stands beside it (R2, R14). One query and
- * its negation decide the two (`ONE_CONTROL_QUERY`), so no width answers both shapes or neither,
- * and the row is one line at every width. The one control is a WAI-ARIA menu button: Enter,
- * Space, Down and Up open its menu with the focus on the view that is on; Up and Down move in it,
- * wrapping, and Home and End go to its ends; Escape closes it and gives the focus back to the
- * control, and Tab closes it.
+ * From 1280 px, which is where R2 says the views are one row, the row takes root R2's rule: its
+ * controls, in their fixed order, are the eight (`PRESET_ORDER`), then the version control,
+ * Filter and Keys at its end, and each control that fits is drawn whole, with its count and its
+ * words. The controls that do not fit move, from the row's end, into one More at its very end,
+ * outside the toolbar, whose menu draws each of them with its count and its words and opens each
+ * as the row does; More is drawn as the active control is where that control is in it, and where
+ * every control fits no More is drawn. The open words box, and the version control while its
+ * panel is open, stay on the row, at its end before More, and the controls before them that then
+ * do not fit move into More. Which controls move is `row-fit.ts`'s, from the widths they measure,
+ * so the row never wraps, never runs past its end, and no control is drawn over another. Below
+ * 1280 px - R2's 1024 px and every width between, where the row of five, before Dashboard and
+ * Documents, and the small controls measured up to 47 px wider than the row at 1025 px with a
+ * view on - and at any width where not even the row's first control fits beside More, it is one
+ * control naming the one on, with its signal if drawn, which opens a menu of the eight, each a
+ * `menuitemradio` that says whether it is the one on; below 1024 px the Outline control stands
+ * beside it (R2, R14). The one control and More are WAI-ARIA menu buttons: Enter, Space, Down and
+ * Up open the menu, the one control's with the focus on the view that is on and More's on its
+ * first item; Up and Down move in it, wrapping, and Home and End go to its ends; Escape closes it
+ * and gives the focus back to its control, and Tab closes it.
  */
 export function IssuePresets({
   active,
@@ -153,6 +164,20 @@ export function IssuePresets({
   // The last press React carried up through the version panel (`onPointerDown` below): a press
   // in the panel, or in a list the panel opened.
   const versionPress = useRef<Event | null>(null);
+  // From 1280 px the controls that do not fit move into More, from the row's end, while the words
+  // box, open (`WordsFilter`'s `onCaret`, or words in it), and the version control, its panel
+  // open, stay on the row; where not even the row's first control fits beside More, the row is
+  // the one control (`row-fit.ts`).
+  const [wordsCaret, setWordsCaret] = useState(false);
+  const fit = useRowFit(wrapper, [
+    ...(versionOpen ? ["version"] : []),
+    ...(wordsCaret || (filter ?? "") !== "" ? ["filter"] : []),
+  ]);
+  const drawsRow = row && !fit.one;
+  const inMore = (name: RowName) => drawsRow && fit.moved.includes(name);
+  // More, the row's menu button at its very end, which takes the focus back as the one control
+  // does.
+  const more = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (open !== undefined) setVersionOpen(false);
   }, [open]);
@@ -198,13 +223,16 @@ export function IssuePresets({
   }, [versionOpen, versionPanelId]);
 
   useEffect(() => {
-    const opened = wasOpen.current === undefined && open === "presets";
-    const closed = wasOpen.current === "presets" && open === undefined;
+    // The menu that opened or closed: the one control's or More's.
+    const menu = open ?? wasOpen.current;
+    const opened = wasOpen.current === undefined && open !== undefined;
+    const closed = wasOpen.current !== undefined && open === undefined;
     wasOpen.current = open;
     if (opened) {
-      wrapper.current
-        ?.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]')
-        ?.focus();
+      // The one control's menu opens on the view that is on, and More's on its first item.
+      const item =
+        menu === "more" ? '[role^="menuitem"]' : '[role="menuitemradio"][aria-checked="true"]';
+      wrapper.current?.querySelector<HTMLElement>(item)?.focus();
       return;
     }
     if (!closed) return;
@@ -214,7 +242,7 @@ export function IssuePresets({
     }
     const focus = document.activeElement;
     if (focus === null || focus === document.body || wrapper.current?.contains(focus) === true) {
-      chooser.current?.focus();
+      (menu === "more" ? more : chooser).current?.focus();
     }
   }, [open]);
 
@@ -288,9 +316,11 @@ export function IssuePresets({
     );
   };
   const walk = (event: KeyboardEvent<HTMLElement>, from: Preset) => {
-    const at = PRESET_ORDER.indexOf(from);
-    const to = step(event.key, at, PRESET_ORDER.length, "ArrowLeft", "ArrowRight");
-    const next = to === undefined ? undefined : PRESET_ORDER[to];
+    // The arrow keys walk the toggles drawn on the row alone: a toggle in More takes no focus.
+    const drawn = PRESET_ORDER.filter((preset) => !inMore(preset));
+    const at = drawn.indexOf(from);
+    const to = step(event.key, at, drawn.length, "ArrowLeft", "ArrowRight");
+    const next = to === undefined ? undefined : drawn[to];
     if (next === undefined) return;
     event.preventDefault();
     toggles.current[next]?.focus();
@@ -301,11 +331,11 @@ export function IssuePresets({
   const walkMenu = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key === "Tab") {
       leftByTab.current = true;
-      chooser.current?.focus();
+      (open === "more" ? more : chooser).current?.focus();
       setOpen(undefined);
       return;
     }
-    const items = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitemradio"]')];
+    const items = [...event.currentTarget.querySelectorAll<HTMLElement>('[role^="menuitem"]')];
     const at = event.target instanceof HTMLElement ? items.indexOf(event.target) : -1;
     const to = at < 0 ? undefined : step(event.key, at, items.length, "ArrowUp", "ArrowDown");
     if (to === undefined) return;
@@ -315,6 +345,8 @@ export function IssuePresets({
   // The control the toolbar's one tab stop rests on, which the arrow keys move from.
   const [stop, setStop] = useState<Preset>(active);
   useEffect(() => setStop(active), [active]);
+  // The row's first toggle is the tab stop where the one it rests on is in More.
+  const tabStop = inMore(stop) ? PRESET_ORDER[0] : stop;
   // Keys lists the keys as they stand where the reader reads: the outline's own keys are offered
   // while the focus is in the outline, so the focus goes to the outline's tab stop before the
   // list is taken, rather than the list greying every outline key as the button's.
@@ -326,23 +358,53 @@ export function IssuePresets({
       ?.focus({ preventScroll: true });
     openKeys?.();
   };
+  // An item of More's menu shuts the menu, the focus going back to More, and then does what its
+  // control does on the row: a view's press; the version control's panel, the control pinned to
+  // the row with the focus on it; the words box, pinned with the caret in it, opened from its
+  // control as `t f` opens it (`useIssueKeymap.ts`); and Keys' list.
+  const fromMore = (act: () => void) => () => {
+    flushSync(() => setOpen(undefined));
+    act();
+  };
+  const toolActs: Readonly<Record<"filter" | "keys" | "version", () => void>> = {
+    filter: () => wrapper.current?.querySelector<HTMLElement>(WORDS_CONTROL)?.click(),
+    keys: showKeys,
+    version: () => {
+      flushSync(() => setVersionOpen(true));
+      versionToggle.current?.focus({ preventScroll: true });
+    },
+  };
+  // From 1280 px the small controls stand on the row's line, 7 px above its rule as the toggles'
+  // names do, and each carries its name, by which the fit measures it.
+  const onRowLine = drawsRow ? "mb-[7px]" : "";
 
   const keys =
     openKeys === undefined ? null : (
-      <button className={pageHeaderControl} onClick={showKeys} type="button" {...pageChrome}>
+      <button
+        className={`${pageHeaderControl} ${inMore("keys") ? IN_MORE : onRowLine}`}
+        onClick={showKeys}
+        type="button"
+        {...{ [ROW_CONTROL_ATTRIBUTE]: "keys" }}
+        {...pageChrome}
+      >
         {CONTROL_LABELS.keys}
       </button>
     );
   // The small controls, at the row's right end from 761 px up.
-  const atTheEnd = <div className="flex shrink-0 items-center gap-2">{keys}</div>;
+  const atTheEnd = (
+    <div className={drawsRow ? "contents" : "flex shrink-0 items-center gap-2"}>{keys}</div>
+  );
   // Part N's two small controls (R4): the version control, while a view is on or a document is
   // open, and the filter by words. They stand at the row's right end before Keys, and below
   // 1024 px in the Outline sheet (`sheet`); where no sheet is drawn - on Documents, and on a
   // document drawn as the stage - at the row's end.
   const tools = (
-    <div className="flex shrink-0 items-center gap-2">
+    <div className={drawsRow ? "contents" : "flex shrink-0 items-center gap-2"}>
       {toolbar === undefined ? null : (
-        <div className="relative flex shrink-0">
+        <div
+          className={`flex shrink-0 ${inMore("version") ? IN_MORE : `relative ${onRowLine}`}`}
+          {...{ [ROW_CONTROL_ATTRIBUTE]: "version" }}
+        >
           <button
             aria-controls={versionPanelId}
             aria-expanded={versionOpen}
@@ -373,7 +435,14 @@ export function IssuePresets({
         </div>
       )}
       {filter === undefined || onFilterChange === undefined ? null : (
-        <WordsFilter filter={filter} onFilterChange={onFilterChange} />
+        <span
+          className={
+            drawsRow ? `flex shrink-0 ${inMore("filter") ? IN_MORE : onRowLine}` : "contents"
+          }
+          {...{ [ROW_CONTROL_ATTRIBUTE]: "filter" }}
+        >
+          <WordsFilter filter={filter} onCaret={setWordsCaret} onFilterChange={onFilterChange} />
+        </span>
       )}
     </div>
   );
@@ -389,7 +458,7 @@ export function IssuePresets({
   );
   const filterRow = { [FILTER_ROW_ATTRIBUTE]: "" };
 
-  if (!row) {
+  if (!drawsRow) {
     return (
       // The prototype's `#viewbar`: the one control and Outline on one line, 8 px above and
       // below, and from 761 px the small controls at its right end.
@@ -483,10 +552,10 @@ export function IssuePresets({
   }
 
   return (
-    <div className="flex min-w-0 items-end gap-x-2" ref={wrapper} {...filterRow}>
+    <div className="relative flex min-w-0 items-end gap-x-2" ref={wrapper} {...filterRow}>
       <div
         aria-label={CONTROL_LABELS.presets}
-        className="flex min-w-0 items-end gap-0.5"
+        className="flex min-w-0 flex-1 items-end gap-0.5"
         data-testid="issue-presets"
         role="toolbar"
       >
@@ -498,12 +567,13 @@ export function IssuePresets({
             // The prototype's `.tab`: the name and any signal on one baseline, the rule under
             // both, ink and semibold for the one on.
             <span
-              className={`-mb-px inline-flex shrink-0 items-baseline whitespace-nowrap border-b-2 text-sm leading-5 ${
+              className={`-mb-px inline-flex shrink-0 items-baseline whitespace-nowrap border-b-2 text-sm leading-5 ${inMore(preset) ? IN_MORE : ""} ${
                 on
                   ? `font-semibold ${pageInkText} ${pageInkBorder}`
                   : `${borderTransparent} font-medium ${pageMutedText}`
               }`}
               key={preset}
+              {...{ [ROW_CONTROL_ATTRIBUTE]: preset }}
             >
               <button
                 aria-describedby={signal === undefined ? undefined : signalId(preset)}
@@ -522,7 +592,7 @@ export function IssuePresets({
                 ref={(node) => {
                   toggles.current[preset] = node;
                 }}
-                tabIndex={preset === stop ? 0 : -1}
+                tabIndex={preset === tabStop ? 0 : -1}
                 type="button"
               >
                 <span data-preset-name="" id={nameId(preset)} {...pageChrome}>
@@ -553,9 +623,91 @@ export function IssuePresets({
           );
         })}
       </div>
-      <span className="flex-1" />
-      <div className="mb-[7px]">{tools}</div>
-      <div className="mb-[7px]">{atTheEnd}</div>
+      {tools}
+      {atTheEnd}
+      {/* More (root R2's rule): the controls that do not fit, from the row's end, in one menu
+          button at its very end, outside the toolbar, whose menu draws each with its count and
+          its words; drawn as the active control is, as `on` draws a toggle, where that control
+          is in it. Mounted where nothing is in it too, `IN_MORE`, so its width is known. */}
+      <div
+        className={fit.moved.length === 0 ? IN_MORE : "relative -mb-px flex shrink-0"}
+        {...{ [ROW_MORE_ATTRIBUTE]: "" }}
+      >
+        <button
+          aria-expanded={open === "more"}
+          aria-haspopup="menu"
+          className={`inline-flex items-center gap-1 whitespace-nowrap border-b-2 pt-[7px] pr-2 pb-1.5 pl-3 text-sm leading-5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-page-ink ${
+            inMore(active)
+              ? `font-semibold ${pageInkText} ${pageInkBorder}`
+              : `${borderTransparent} font-medium ${pageMutedText}`
+          }`}
+          onClick={() => setOpen((shown) => (shown === "more" ? undefined : "more"))}
+          // Down and Up open the menu as Enter and Space do.
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+            event.preventDefault();
+            setOpen("more");
+          }}
+          // As the one control's press does, the press leaves the focus where it is; the menu
+          // takes it once it opens.
+          onMouseDown={(event) => event.preventDefault()}
+          ref={more}
+          type="button"
+        >
+          <span {...pageChrome}>{CONTROL_LABELS.more}</span>
+          <MenuMark />
+        </button>
+        {open === "more" ? (
+          <div className={`${pageMenu} right-0`} onKeyDown={walkMenu} role="menu">
+            {ROW_ORDER.filter(inMore).map((name) => {
+              if (name === "filter" || name === "keys" || name === "version") {
+                return (
+                  <button
+                    className={`${pageMenuItem} flex items-baseline gap-1.5`}
+                    key={name}
+                    onClick={fromMore(toolActs[name])}
+                    role="menuitem"
+                    tabIndex={-1}
+                    type="button"
+                  >
+                    <span aria-hidden="true" className="w-3 shrink-0" />
+                    <span {...pageChrome}>{CONTROL_LABELS[name]}</span>
+                  </button>
+                );
+              }
+              // A view, as the one control's menu draws it: named by its name and any signal it
+              // draws, and checked where it is the one on; pressed as its toggle is.
+              const drawn = drawnSignal(name);
+              const itemName = `${ids}-more-name-${name}`;
+              const itemSignal = `${ids}-more-signal-${name}`;
+              return (
+                <button
+                  aria-checked={name === active}
+                  aria-labelledby={
+                    drawn?.signal === undefined ? itemName : `${itemName} ${itemSignal}`
+                  }
+                  className={`${pageMenuItem} flex items-baseline gap-1.5`}
+                  key={name}
+                  onClick={fromMore(() => press(name))}
+                  role="menuitemradio"
+                  tabIndex={-1}
+                  type="button"
+                >
+                  <span aria-hidden="true" className={`w-3 shrink-0 ${pageInkText}`}>
+                    {name === active ? "●" : ""}
+                  </span>
+                  <span id={itemName} {...pageChrome}>
+                    {PRESET_NAMES[name]}
+                  </span>
+                  {drawn === undefined ? null : (
+                    <Signal id={itemSignal} preset={drawn.preset} signal={drawn.signal} />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -578,8 +730,16 @@ export function MenuMark(): ReactNode {
   );
 }
 
-/** Which of the row's menus is open; the page opens at most one at a time. */
-type OpenMenu = "presets" | undefined;
+/** Which of the row's menus is open: the one control's or More's; the page opens at most one at
+ *  a time. */
+type OpenMenu = "presets" | "more" | undefined;
+
+/** A control of the row from 1280 px, by the name it carries (`ROW_CONTROL_ATTRIBUTE`). */
+type RowName = Preset | "filter" | "keys" | "version";
+
+/** The row's controls from 1280 px in their fixed order (root R2), which More's menu keeps: the
+ *  eight, then the version control, Filter and Keys at its end. */
+const ROW_ORDER: readonly RowName[] = [...PRESET_ORDER, "version", "filter", "keys"];
 
 /** The widths the row is one control at: below 1280 px, from which R2 has the views one row.
  *  1279 px, not `80rem`: the row's widths are the reader's pixels, as the header's are. */
@@ -706,14 +866,23 @@ function Signal({
 function WordsFilter({
   filter,
   inSheet = false,
+  onCaret,
   onFilterChange,
 }: {
   filter: string;
   inSheet?: boolean;
+  /** Hears whether the box holds the caret at each change, in the press that changes it, and
+   *  false as the box goes: the row keeps the open box on its line by it (`row-fit.ts`). */
+  onCaret?: (caret: boolean) => void;
   onFilterChange: (next: string) => void;
 }): ReactNode {
   // Whether the box holds the caret, or was opened to take it.
-  const [caret, setCaret] = useState(false);
+  const [caret, setOwnCaret] = useState(false);
+  const setCaret = (next: boolean) => {
+    setOwnCaret(next);
+    onCaret?.(next);
+  };
+  useEffect(() => () => onCaret?.(false), [onCaret]);
   const box = useRef<HTMLInputElement>(null);
   // The control's press opens the box with the caret in it, once the box is drawn.
   useEffect(() => {

@@ -28,6 +28,7 @@ import { DESKTOP_WIDTH } from "../margin/margin-fixture";
 import { buildIssuePath, parseIssuePath } from "../refs/routes";
 import { DOCUMENT_OPEN_ATTRIBUTE, DOCUMENTS_LIST_ATTRIBUTE } from "./DocumentsList";
 import { artifact, issueDetails, SPEC_SLUG, specRef } from "./decisions-filter/decisions-fixtures";
+import { FILTER_ROW_ATTRIBUTE } from "./identity-block";
 import { presetPath } from "./issue-address";
 import {
   DETAILS_ATTRIBUTE,
@@ -37,6 +38,7 @@ import {
 } from "./margin-slot";
 import { TWO_THREADS } from "./outline-fixtures";
 import { CONTROL_LABELS } from "./page-words";
+import { ROW_CONTROL_ATTRIBUTE, ROW_MORE_ATTRIBUTE } from "./row-fit";
 import { useFollowing } from "./slots/following";
 import { ProvidersSlot } from "./slots/providers";
 import { StageSlot } from "./slots/stage";
@@ -673,6 +675,52 @@ test("the focus in the words box: one Escape leaves the box for the row it was o
   }
 });
 
+/** Lays the view row out where happy-dom lays nothing out (`row-fit.ts`): the row `room` px
+ *  across, each of its controls 100 px, the words box among them, and More 60 px. Every other box
+ *  is empty. */
+function layOutViewRow(room: number): { mockRestore(): void } {
+  return spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this.matches(`[${FILTER_ROW_ATTRIBUTE}]`)) return new DOMRect(0, 0, room, 35);
+    if (this.matches(`[${ROW_MORE_ATTRIBUTE}]`)) return new DOMRect(0, 0, 60, 35);
+    return this.matches(`[${ROW_CONTROL_ATTRIBUTE}]`) ? new DOMRect(0, 0, 100, 35) : new DOMRect();
+  });
+}
+
+// Part N's R4 under root R2's rule, and step 4: where Filter does not fit on the row it is in
+// More, whose menu opens the box at the row's end. Escape in the box, empty, shuts it, and its
+// Filter control goes back into More, where it takes no focus: More takes the focus, never the
+// page's body. At 900 px the eight toggles fit beside More, and the version control and Filter
+// do not.
+test("the focus in the empty words box opened from More: one Escape shuts the box, and More takes the focus", async () => {
+  const user = userEvent.setup();
+  const boxes = layOutViewRow(900);
+  const view = drawPage(`/issues/${KEY}/spec`);
+  try {
+    // Filter goes into More once the version control has joined the row.
+    await waitFor(() =>
+      expect(view.container.querySelector(`[${ROW_CONTROL_ATTRIBUTE}="filter"]`)).toHaveClass(
+        "invisible"
+      )
+    );
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.more }));
+    await user.click(screen.getByRole("menuitem", { name: CONTROL_LABELS.filter }));
+    await waitFor(() => expect(box()).toHaveFocus());
+    await user.keyboard("{Escape}");
+    expect(
+      screen.queryByRole("searchbox", { name: "Filter" }),
+      "Escape left the empty box open"
+    ).toBeNull();
+    expect(document.activeElement, "Escape left the focus off More").toBe(
+      screen.getByRole("button", { name: CONTROL_LABELS.more })
+    );
+  } finally {
+    view.unmount();
+    boxes.mockRestore();
+  }
+});
+
 test("words in ?q=, the focus outside the box: one Escape clears the words by the box's own replace and shuts the box, and the view and its following stay", async () => {
   const user = userEvent.setup();
   const view = drawPage(`/issues/${KEY}/spec?q=${WORDS}`, {
@@ -926,10 +974,10 @@ function outlineRows(): HTMLElement[] {
  *  one every 200 px from 100 px down, read at the place the page stands at. Every other box is
  *  empty. */
 function layOutRows(): { mockRestore(): void } {
-  return spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  return spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
-    const index = outlineRows().indexOf(this);
+    const index = this instanceof HTMLElement ? outlineRows().indexOf(this) : -1;
     return index === -1
       ? new DOMRect()
       : new DOMRect(0, 100 + 200 * index - window.scrollY, 600, 80);

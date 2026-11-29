@@ -13,7 +13,7 @@
  * `e2e/issue-page-n-documents.ts`'s.
  */
 
-import type { Artifact } from "../web/src/api/types";
+import type { Artifact, ArtifactBlock, MyRepliesResponse } from "../web/src/api/types";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { shortDay } from "../web/src/features/issue-page/node-time";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
@@ -29,11 +29,13 @@ import {
   NODE_TYPE_NAMES,
   PRESET_NAMES,
   PRESET_ORDER,
+  type Preset,
   STATE_LINES,
   UNASKED_SOURCES,
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
 import { isFilter } from "../web/src/features/issue-page/presets";
+import { ROW_CONTROL_ATTRIBUTE } from "../web/src/features/issue-page/row-fit";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import {
@@ -555,6 +557,69 @@ async function seedLongCounts(): Promise<WholeIssueSeed> {
   return seeded;
 }
 
+/** How many entries `fourDigitCounts` adds to each read a count of the view row comes from:
+ *  with the seed's own, under a hundred of each, every count is then four digits. */
+const ADDED_ENTRIES = 1000;
+
+/** The block types whose nodes the four filters count (`presets.ts`'s `COUNTED_KINDS`): Spec's
+ *  requirements, Verification's checks, Plan's plan tasks, and the decisions of Decisions. */
+const COUNTED_BLOCK_TYPES = ["requirement", "check", "plan_task", "decision"] as const;
+
+/**
+ * Makes every count the view row draws on `page` four digits, as a large issue's are. Seeding
+ * thousands of nodes through the API takes far too long, so each read the counts come from is
+ * answered with `ADDED_ENTRIES` generated entries added to the server's own answer. The four
+ * filters count the tree's nodes of their kinds (`presets.ts`'s `filterSignals`), whose blocks
+ * come from each document's blocks read (`useIssueTree.ts`): each blocks read that holds a block
+ * of a counted type gains copies of its first, each with an id of its own and no pointers, so
+ * each copy is a node of its own under the issue, in the document that plays the part, and no
+ * answered question holds it as its answer restated. Threads counts the rows of the reader's
+ * unread threads of the issue (`threads/ThreadList.tsx`'s `useWaitingCount`), so that read gains
+ * copies of its first row, each a thread of its own. No copy has words the names read finds,
+ * which no count reads.
+ */
+async function fourDigitCounts(page: Page, key: string): Promise<void> {
+  await page.route("**/api/v1/artifacts/*/blocks", async (route) => {
+    const answer = await route.fetch();
+    if (!answer.ok()) return route.fulfill({ response: answer });
+    const blocks = ((await answer.json()) as ArtifactBlock[] | null) ?? [];
+    const copies = COUNTED_BLOCK_TYPES.flatMap((type) => {
+      const first = blocks.find((block) => block.type === type);
+      return first === undefined
+        ? []
+        : Array.from({ length: ADDED_ENTRIES }, (_, index) => ({
+            ...first,
+            attributes: [],
+            id: `${first.id}-copy-${index}`,
+            token: `${first.token}-copy-${index}`,
+          }));
+    });
+    await route.fulfill({ json: [...blocks, ...copies], response: answer });
+  });
+  const unreadThreads = (url: URL): boolean =>
+    url.pathname === "/api/v1/me/replies" &&
+    url.searchParams.get("issue") === key &&
+    url.searchParams.get("state") === "unread";
+  await page.route(unreadThreads, async (route) => {
+    const answer = await route.fetch();
+    if (!answer.ok()) return route.fulfill({ response: answer });
+    const replies = (await answer.json()) as MyRepliesResponse;
+    const rows = replies.rows ?? [];
+    const first = rows[0];
+    const copies =
+      first === undefined
+        ? []
+        : Array.from({ length: ADDED_ENTRIES }, (_, index) => ({
+            ...first,
+            thread_id: `${first.thread_id}-copy-${index}`,
+          }));
+    await route.fulfill({
+      json: { ...replies, rows: [...rows, ...copies], total: rows.length + copies.length },
+      response: answer,
+    });
+  });
+}
+
 /** A box as Playwright's `boundingBox` reads one, in CSS pixels of the window. */
 interface DrawnBox {
   readonly height: number;
@@ -610,22 +675,32 @@ function rowTool(page: Page, name: string): Locator {
   return filterRow(page).getByRole("button", { exact: true, name });
 }
 
-/** Each control of the view row from 1280 px up, left to right - each of `PRESET_ORDER`'s
- *  controls, its toggle with the label that holds its signal, then each small control the row
- *  draws at its end - with its box and the points of it another element covers. */
+/** More, the view row's menu button at its very end from 1280 px up, which holds the controls
+ *  that do not fit on the row (part N's R4 under root R2's rule); not drawn where every control
+ *  fits. */
+function moreControl(page: Page): Locator {
+  return filterRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS.more });
+}
+
+/** Each control the view row draws on its line from 1280 px up, in the row's order - each of
+ *  `PRESET_ORDER`'s controls, its toggle with the label that holds its signal, then each small
+ *  control at its end, Filter as its open words box where it is open, and More - with its box
+ *  and the points of it another element covers. A control in More is not drawn on the row. */
 async function drawnRowControls(page: Page): Promise<DrawnControl[]> {
   const controls: (readonly [string, Locator])[] = [
     ...PRESET_ORDER.map(
       (preset) => [PRESET_NAMES[preset], presetToggle(page, preset).locator("xpath=..")] as const
     ),
-    ...[CONTROL_LABELS.version, CONTROL_LABELS.filter, CONTROL_LABELS.keys].map(
-      (name) => [name, rowTool(page, name)] as const
-    ),
+    [CONTROL_LABELS.version, rowTool(page, CONTROL_LABELS.version)],
+    [CONTROL_LABELS.filter, rowTool(page, CONTROL_LABELS.filter).or(filterBox(page))],
+    [CONTROL_LABELS.keys, rowTool(page, CONTROL_LABELS.keys)],
+    [CONTROL_LABELS.more, moreControl(page)],
   ];
   const drawn: DrawnControl[] = [];
   for (const [name, control] of controls) {
     // One instant's answer is the reading: the caller waits for the counts and the face first,
-    // and a tool the row does not draw in this state (Version, Filter) is no control of it.
+    // and a tool the row does not draw in this state (Version, Filter), a control in More and
+    // More where nothing is in it are no control of the row's line.
     if (!(await control.isVisible())) continue;
     // The row stands still once the caller's waits have answered, so this box is its settled box.
     const box = await control.boundingBox();
@@ -665,55 +740,103 @@ function notWhole(controls: readonly DrawnControl[], row: DrawnBox, toolbar: Dra
   return faults;
 }
 
-// Part N's R4 (`#b-r-view-row`): Documents is a control of the view row, drawn and pressed as
-// part D's controls are, and the row is one line from 320 to 1920 px. "The filter row is one line
-// at every width" reads the row on R7's seed, whose Threads control draws no count, and reads its
-// controls' lines and the row's own edge, which a control the toolbar no longer holds stays inside
-// while the small controls at the row's end are drawn over it. Here every control holds a long
-// signal, as a large issue's does: the Threads control its "<N> with new replies to you"
-// (`seedLongCounts`). At 1440 x 900 and at 1280 px, the narrowest width the row draws its
-// controls side by side at, with the Spec view on, then with a document opened from Documents'
-// list, then with no view on, each control of the row - Dashboard to Documents - and each small
-// control at its end - Version, Filter and Keys, those drawn - is whole: inside the row's box, a
-// control of the row inside the toolbar's, overlapping no other control, and the topmost element
-// at its left edge, its centre and its right edge is its own (`notWhole`). Each reading is soft,
-// and each logs every control's box.
-// SLOW(>=2s): R7's seed with fifteen answered remarks, and at each of two widths a load of the
-// Spec view, Documents' list and a document opened from it, and a load with no view on.
+/** Where the row's drawn controls are not on one line: the lowest top of a control is not above
+ *  the highest bottom of another. */
+function notOneLine(controls: readonly DrawnControl[]): string[] {
+  const lowestTop = Math.max(...controls.map(({ box }) => box.y));
+  const highestBottom = Math.min(...controls.map(({ box }) => box.y + box.height));
+  return lowestTop < highestBottom
+    ? []
+    : [
+        `a control starts at y ${lowestTop.toFixed(1)}, where another has ended (y ${highestBottom.toFixed(1)})`,
+      ];
+}
+
+/** One item of More's open menu as drawn: the control it stands for, by its name's first word
+ *  (each view's name and each small control's is one word), the name it is read by - the words of
+ *  the elements its `aria-labelledby` names, or its own words where it names none - and whether
+ *  it is checked. */
+interface MoreItem {
+  readonly checked: boolean;
+  readonly control: string;
+  readonly name: string;
+}
+
+/** Each item of More's open menu, in its order. */
+function moreMenuItems(page: Page): Promise<MoreItem[]> {
+  return openMenu(page)
+    .locator('[role^="menuitem"]')
+    .evaluateAll((items) =>
+      items.map((item) => {
+        const labels = item.getAttribute("aria-labelledby");
+        const words =
+          labels === null
+            ? (item.textContent ?? "")
+            : labels
+                .split(" ")
+                .map((id) => document.getElementById(id)?.textContent ?? "")
+                .join(" ");
+        const name = words.replace(/\s+/gu, " ").trim();
+        return {
+          checked: item.getAttribute("aria-checked") === "true",
+          control: name.split(" ")[0] ?? "",
+          name,
+        };
+      })
+    );
+}
+
+/** The name More's menu draws the control named `control` with: a view's name with the count
+ *  and the words its toggle draws, which a toggle in More keeps (`[data-preset-signal]`), and a
+ *  small control's own name. */
+async function drawnAs(page: Page, control: string): Promise<string> {
+  const preset = PRESET_ORDER.find((one) => PRESET_NAMES[one] === control);
+  if (preset === undefined) return control;
+  const [signal = ""] = await presetRow(page)
+    .locator(`[data-preset-signal="${preset}"]`)
+    .allTextContents();
+  const words = signal.replace(/\s+/gu, " ").trim();
+  return words === "" ? control : `${control} ${words}`;
+}
+
+/** The view row's small controls at its end, in the row's order, by the names they carry for its
+ *  fit (`ROW_CONTROL_ATTRIBUTE`), each drawn with its `CONTROL_LABELS` word. */
+type RowTool = "version" | "filter" | "keys";
+
+// Part N's R4 under root R2's rule (`#b-r-view-row`, root spec version 185, c-row-fit): from
+// 1280 px the view row draws each control that fits whole, with its count and its words, and the
+// controls that do not fit move, from the row's end, into More at its end, whose menu draws each
+// with its count and its words and opens each as the row does. Here every control holds a long
+// signal, as a large issue's does: every count is four digits (`fourDigitCounts`) on the tester's
+// long-count seed (`seedLongCounts`). At 1440 x 900 and at 1280 px, each with Details shut and
+// open, with the Spec view on, then with a document opened from Documents' list, then with no
+// view on, each control drawn on the row is whole - inside the row's box, a control of the
+// toolbar inside the toolbar's, overlapping no other control, and the topmost element at its left
+// edge, its centre and its right edge is its own, so a press there lands on it (`notWhole`) - and
+// the row is one line; the controls on the row, from its start, and then those in More's menu
+// are the row's controls in their fixed order, the version control, Filter and Keys at its end,
+// each in More's menu with its count and its words; and the control that is on is pressed on the
+// row, or checked in More's menu where it is in More. With the Spec view on, Filter in More's
+// menu opens the words box with the caret in it, at the row's end before More; and at 1280 px
+// with Details open More is walked by keyboard alone (root R11). Each reading of a drawn row is
+// soft, and each logs every control's box.
+// SLOW(>=2s): R7's seed with fifteen answered remarks and every count at four digits, and at each
+// of two widths, Details shut and open, a load of the Spec view, Documents' list and a document
+// opened from it, and a load with no view on, and once more the Spec view for the keyboard walk.
 test("the view row draws every control whole with a view on and long counts", async ({
   browser,
 }) => {
-  test.setTimeout(150_000);
+  test.setTimeout(600_000);
   await phase(browser, seedLongCounts, async (page, seeded) => {
+    await fourDigitCounts(page, seeded.key);
     const notes = ((await getIssue(seeded.key)).artifacts ?? []).find(
       (one) => one.slug === seeded.documents.cited
     );
     if (notes === undefined) throw new Error(`${seeded.key} holds no ${seeded.documents.cited}`);
-    /** Reads the row as drawn `where`, once Threads draws its long count, every filter its own,
-     *  the page's typeface has loaded and each of `tools` stands at the row's end. */
-    const readRow = async (where: string, tools: readonly Locator[]): Promise<void> => {
-      await expect(
-        presetCount(page, "threads"),
-        `${where}: Threads draws no count of two digits, so the seed is not the long one`
-      ).toHaveText(/^\d{2,}$/u);
-      for (const preset of PRESET_ORDER.filter(isFilter)) {
-        await expect(
-          presetCount(page, preset),
-          `${where}: ${PRESET_NAMES[preset]} draws no count`
-        ).toHaveText(/^\d+$/u);
-      }
-      for (const tool of tools) {
-        await expect(tool, `${where}: a small control is not drawn`).toBeVisible();
-      }
-      await expect
-        .poll(() => typefaceStatuses(page), {
-          message: `${where}: the ${TYPEFACE} face did not load`,
-        })
-        .toEqual(["loaded"]);
-      await nextFrames(page);
-      // The counts, the tools and the face have all answered above, so the row's box is settled.
+    /** Reads the box of the row and of its toolbar, and each control the row draws, logging every
+     *  control's box, and reads that each is whole and the row one line. Answers the controls. */
+    const readDrawn = async (where: string): Promise<DrawnControl[]> => {
       const row = await filterRow(page).boundingBox();
-      // The toolbar is settled for the same reason: nothing it holds waits for a read any more.
       const toolbar = await presetToolbar(page).boundingBox();
       if (row === null || toolbar === null) throw new Error(`${where}: the view row draws no box`);
       const controls = await drawnRowControls(page);
@@ -724,41 +847,265 @@ test("the view row draws every control whole with a view on and long counts", as
       expect
         .soft(notWhole(controls, row, toolbar), `${where}: a control of the view row is not whole`)
         .toEqual([]);
+      expect.soft(notOneLine(controls), `${where}: the view row is not one line`).toEqual([]);
+      return controls;
     };
-    const version = rowTool(page, CONTROL_LABELS.version);
-    const filter = rowTool(page, CONTROL_LABELS.filter);
-    const keys = rowTool(page, CONTROL_LABELS.keys);
+    /** Reads the row as drawn `where`, with `active` on and `tools` at its end, once every count
+     *  is four digits, the page's typeface has loaded and each of `tools` is drawn, on the row or
+     *  in More. Answers the controls in More, by name. */
+    const readRow = async (
+      where: string,
+      active: Preset,
+      tools: readonly RowTool[]
+    ): Promise<string[]> => {
+      for (const preset of PRESET_ORDER.filter((one) => one === "threads" || isFilter(one))) {
+        await expect(
+          presetCount(page, preset),
+          `${where}: ${PRESET_NAMES[preset]} draws no count of four digits`
+        ).toHaveText(/^\d{4}$/u);
+      }
+      for (const tool of tools) {
+        await expect(
+          filterRow(page).locator(`[${ROW_CONTROL_ATTRIBUTE}="${tool}"]`),
+          `${where}: the view row draws no ${CONTROL_LABELS[tool]}`
+        ).toBeAttached();
+      }
+      await expect
+        .poll(() => typefaceStatuses(page), {
+          message: `${where}: the ${TYPEFACE} face did not load`,
+        })
+        .toEqual(["loaded"]);
+      await nextFrames(page);
+      // The counts, the tools and the face have all answered above, so the row is settled.
+      const controls = await readDrawn(where);
+      const order = [
+        ...PRESET_ORDER.map((preset) => PRESET_NAMES[preset]),
+        ...tools.map((tool) => CONTROL_LABELS[tool]),
+      ];
+      const onRow = [...controls]
+        .sort((one, other) => one.box.x - other.box.x)
+        .map(({ name }) => name)
+        .filter((name) => name !== CONTROL_LABELS.more);
+      expect
+        .soft(onRow, `${where}: the order of the controls left on the row is not the row's own`)
+        .toEqual(order.slice(0, onRow.length));
+      let inMore: MoreItem[] = [];
+      if (await moreControl(page).isVisible()) {
+        await moreControl(page).click();
+        await expect(openMenu(page), `${where}: More opens no menu`).toBeVisible();
+        inMore = await moreMenuItems(page);
+        await page.keyboard.press("Escape");
+        await expect(openMenu(page), `${where}: Escape leaves More's menu open`).toBeHidden();
+      }
+      expect
+        .soft(
+          [...onRow, ...inMore.map(({ control }) => control)],
+          `${where}: the controls on the row and then in More's menu are not the row's controls in their fixed order`
+        )
+        .toEqual(order);
+      for (const item of inMore) {
+        expect
+          .soft(
+            item.name,
+            `${where}: More's menu does not draw ${item.control} with its count and its words`
+          )
+          .toBe(await drawnAs(page, item.control));
+      }
+      const name = PRESET_NAMES[active];
+      if (onRow.includes(name)) {
+        await expect
+          .soft(presetToggle(page, active), `${where}: ${name} is not pressed on the row`)
+          .toHaveAttribute("aria-pressed", "true");
+      } else {
+        expect
+          .soft(
+            inMore.find(({ control }) => control === name)?.checked,
+            `${where}: ${name}, in More, is not checked in its menu`
+          )
+          .toBe(true);
+      }
+      return inMore.map(({ control }) => control);
+    };
+    /** Presses Filter in More's menu `where` it is in it, and reads that the words box opens with
+     *  the caret in it, at the row's end before More, every control of the row whole. */
+    const pressFilterInMore = async (where: string): Promise<void> => {
+      await moreControl(page).click();
+      await openMenu(page)
+        .getByRole("menuitem", { exact: true, name: CONTROL_LABELS.filter })
+        .click();
+      await expect(
+        filterBox(page),
+        `${where}: Filter in More's menu does not open the words box with the caret in it`
+      ).toBeFocused();
+      await nextFrames(page);
+      const controls = await readDrawn(`${where}, the words box open`);
+      expect
+        .soft(
+          [...controls]
+            .sort((one, other) => one.box.x - other.box.x)
+            .map(({ name }) => name)
+            .slice(-2),
+          `${where}: the open words box does not stand at the row's end before More`
+        )
+        .toEqual([CONTROL_LABELS.filter, CONTROL_LABELS.more]);
+    };
+    /** Walks More `where` by keyboard alone (root R11): Tab reaches it from the toolbar's one tab
+     *  stop; Enter, and then, the menu shut again, Space each open its menu with the focus on its
+     *  first item; Down moves the focus through its items in their order, and from the last to
+     *  the first; Enter on Filter opens the words box with the caret in it; and, the menu opened
+     *  again from More, which Tab reaches from the box, Escape shuts it and gives More the focus. */
+    const walkMore = async (where: string): Promise<void> => {
+      const walk = `${where}, the keyboard walk of More`;
+      const more = moreControl(page);
+      const items = openMenu(page).locator('[role^="menuitem"]');
+      const holdsFocus = (control: Locator) =>
+        control.evaluate((element) => element === document.activeElement);
+      await presetToolbar(page).locator('button[tabindex="0"]').focus();
+      // Through the small controls drawn on the row after the toolbar, at most three, to More.
+      for (let presses = 0; presses < 4 && !(await holdsFocus(more)); presses += 1) {
+        await page.keyboard.press("Tab");
+      }
+      await expect(more, `${walk}: Tab does not reach More`).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(
+        items.first(),
+        `${walk}: Enter on More does not open its menu with the focus on its first item`
+      ).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(openMenu(page), `${walk}: Escape leaves More's menu open`).toBeHidden();
+      await expect(more, `${walk}: Escape leaves the focus off More`).toBeFocused();
+      await page.keyboard.press("Space");
+      await expect(
+        items.first(),
+        `${walk}: Space on More does not open its menu with the focus on its first item`
+      ).toBeFocused();
+      const names = (await moreMenuItems(page)).map(({ control }) => control);
+      for (const [at, name] of names.entries()) {
+        if (at > 0) await page.keyboard.press("ArrowDown");
+        await expect(
+          items.nth(at),
+          `${walk}: the arrow keys do not move the focus to ${name}, item ${at + 1} of More's menu`
+        ).toBeFocused();
+      }
+      await page.keyboard.press("ArrowDown");
+      await expect(
+        items.first(),
+        `${walk}: Down on More's last item does not move the focus to its first`
+      ).toBeFocused();
+      const filterAt = names.indexOf(CONTROL_LABELS.filter);
+      expect(filterAt, `${walk}: Filter is not in More's menu`).toBeGreaterThanOrEqual(0);
+      for (let at = 0; at < filterAt; at += 1) await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Enter");
+      await expect(
+        filterBox(page),
+        `${walk}: Enter on Filter does not open the words box with the caret in it`
+      ).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(more, `${walk}: Tab from the words box does not reach More`).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(openMenu(page), `${walk}: Enter on More does not open its menu`).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(openMenu(page), `${walk}: Escape does not shut More's menu`).toBeHidden();
+      await expect(more, `${walk}: Escape does not return the focus to More`).toBeFocused();
+    };
     for (const width of [DESKTOP.width, 1280]) {
       await page.setViewportSize(viewportAt(width));
+      for (const details of ["shut", "open"] as const) {
+        const at = `at ${width} px with Details ${details}`;
+        // Every load draws Details shut.
+        const load = async (path: string): Promise<void> => {
+          await gotoIssue(page, path);
+          if (details === "open") await openDetails(page);
+        };
 
-      // The Spec view on: its version control and the filter by words stand at the row's end.
-      await gotoIssue(page, presetPath(seeded.key, "spec"));
-      await expectActiveControl(page, "spec");
-      await readRow(`at ${width} px with the Spec view on`, [version, filter, keys]);
+        // The Spec view on: its version control, Filter and Keys are the row's last controls.
+        await load(presetPath(seeded.key, "spec"));
+        const specMore = await readRow(`${at} with the Spec view on`, "spec", [
+          "version",
+          "filter",
+          "keys",
+        ]);
+        if (specMore.includes(CONTROL_LABELS.filter)) {
+          await pressFilterInMore(`${at} with the Spec view on`);
+        }
+        if (width === 1280 && details === "open") {
+          await load(presetPath(seeded.key, "spec"));
+          await readRow(`${at} with the Spec view on, for the keyboard walk`, "spec", [
+            "version",
+            "filter",
+            "keys",
+          ]);
+          await walkMore(`${at} with the Spec view on`);
+        }
 
-      // A document opened from Documents' list: Documents is on, and the document's version
-      // control stands at the row's end. The list is loaded at its address, not pressed open:
-      // where the row does not fit, a press on Documents lands on the control drawn over it.
-      await gotoIssue(page, presetPath(seeded.key, "documents"));
-      await documentLink(page, notes.name).click();
-      await expect(
-        openedArtifact(page).getByRole("heading", { exact: true, level: 2, name: notes.name }),
-        `Documents' list does not open ${notes.name} at ${width} px`
-      ).toBeVisible();
-      await expect(openedEditor(page)).toContainText(
-        "The measurements behind the first requirement."
-      );
-      await expectActiveControl(page, "documents");
-      await readRow(`at ${width} px with ${notes.name} opened from Documents' list`, [
-        version,
-        keys,
-      ]);
+        // A document opened from Documents' list: Documents is on, and the document's version
+        // control is among the row's controls. The list is loaded at its address, not pressed
+        // open: Documents may stand in More.
+        await gotoIssue(page, presetPath(seeded.key, "documents"));
+        await documentLink(page, notes.name).click();
+        await expect(
+          openedArtifact(page).getByRole("heading", { exact: true, level: 2, name: notes.name }),
+          `Documents' list does not open ${notes.name} ${at}`
+        ).toBeVisible();
+        await expect(openedEditor(page)).toContainText(
+          "The measurements behind the first requirement."
+        );
+        if (details === "open") await openDetails(page);
+        await readRow(`${at} with ${notes.name} opened from Documents' list`, "documents", [
+          "version",
+          "keys",
+        ]);
 
-      // No view on: the filter by words alone stands at the row's end.
-      await gotoIssue(page, presetPath(seeded.key, "conversation"));
-      await expectActiveControl(page, "conversation");
-      await readRow(`at ${width} px with no view on`, [filter, keys]);
+        // No view on: the filter by words is among the row's controls, and no version control.
+        await load(presetPath(seeded.key, "conversation"));
+        await readRow(`${at} with no view on`, "conversation", ["filter", "keys"]);
+      }
     }
+  });
+});
+
+// Part N's R4 under root R2's rule (c-row-fit): where every control fits, nothing moves into
+// More and no More is drawn. On R7's seed at 1920 px with the Spec view on, More is not drawn,
+// and every control of the row - Dashboard to Documents, then Version, Filter and Keys - is drawn
+// on it, whole.
+// SLOW(>=2s): R7's seed and one load of the Spec view at 1920 px.
+test("the view row draws no More where every control fits", async ({ browser }) => {
+  await phase(browser, seedWholeIssue, async (page, seeded) => {
+    await page.setViewportSize(viewportAt(1920));
+    await gotoIssue(page, presetPath(seeded.key, "spec"));
+    await expectActiveControl(page, "spec");
+    for (const preset of PRESET_ORDER.filter(isFilter)) {
+      await expect(presetCount(page, preset), `${PRESET_NAMES[preset]} draws no count`).toHaveText(
+        /^\d+$/u
+      );
+    }
+    for (const tool of ["version", "filter", "keys"] as const) {
+      await expect(
+        filterRow(page).locator(`[${ROW_CONTROL_ATTRIBUTE}="${tool}"]`),
+        `the view row draws no ${CONTROL_LABELS[tool]}`
+      ).toBeAttached();
+    }
+    await expect
+      .poll(() => typefaceStatuses(page), { message: `the ${TYPEFACE} face did not load` })
+      .toEqual(["loaded"]);
+    await nextFrames(page);
+    await expect(moreControl(page), "More is drawn where every control fits").toBeHidden();
+    const row = await filterRow(page).boundingBox();
+    const toolbar = await presetToolbar(page).boundingBox();
+    if (row === null || toolbar === null) throw new Error("the view row draws no box");
+    const controls = await drawnRowControls(page);
+    expect(
+      controls.map(({ name }) => name),
+      "a control of the view row is not drawn on it at 1920 px"
+    ).toEqual([
+      ...PRESET_ORDER.map((preset) => PRESET_NAMES[preset]),
+      CONTROL_LABELS.version,
+      CONTROL_LABELS.filter,
+      CONTROL_LABELS.keys,
+    ]);
+    expect
+      .soft(notWhole(controls, row, toolbar), "at 1920 px a control of the view row is not whole")
+      .toEqual([]);
   });
 });
 

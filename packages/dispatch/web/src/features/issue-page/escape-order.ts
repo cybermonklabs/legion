@@ -11,6 +11,7 @@ import { escapeWayBack, useFollowWayBack, useOutlineAddress } from "./document-a
 import { WORDS_BOX, WORDS_CONTROL, WORDS_FILTER_ATTRIBUTE } from "./IssuePresets";
 import { presetPath } from "./issue-address";
 import { CONTROL_LABELS } from "./page-words";
+import { focusOnRow } from "./row-fit";
 import { nodeRowSelectorOf } from "./tree-focus";
 import { useWriteWords } from "./view-row-tools";
 
@@ -58,7 +59,8 @@ const TYPING = "input, textarea, select";
  *    the load;
  * 4. the focus in the words box leaves it (`words-leave`): for the row it was on before it went
  *    to the box, else - where it was on no row, or that row is no longer drawn - for the box's
- *    Filter control where the box holds no words, which then shuts into it, and for the stage's
+ *    Filter control where the box holds no words, which then shuts into it, or for More where
+ *    that control has gone back into More (`row-fit.ts`'s `focusOnRow`), and for the stage's
  *    own tab stop where it holds words, which stay; never for the page's body;
  * 5. words in `?q=`, with the focus outside the box, are cleared (`words-clear`), which shuts the
  *    box: the box's own write, a replace marked with the following it was typed in, so the view
@@ -162,9 +164,9 @@ export function useEscapeOrder({
         }
         if (filter === "") {
           // The box shuts as it is left empty, in this press, so its control is there to take
-          // the focus.
+          // the focus, or More where that control no longer fits on the row and is in More.
           flushSync(() => box.blur());
-          document.querySelector<HTMLElement>(WORDS_CONTROL)?.focus();
+          focusOnRow(document.querySelector<HTMLElement>(WORDS_CONTROL));
           return;
         }
         // A box that holds words stays open, and the reader goes back to where the stage's keys

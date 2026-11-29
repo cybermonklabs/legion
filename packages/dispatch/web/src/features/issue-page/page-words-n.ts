@@ -121,6 +121,9 @@ export default {
       /** The text box of the version control's picker beside the views, which narrows its
        *  versions by number, name or day (part N's R3): its name, and the words it shows empty. */
       search_versions: "Search versions",
+      /** The view row's control at its end from 1280 px that holds the controls that do not fit,
+       *  which its menu draws each with its count and its words (part N's R4, root R2's rule). */
+      more: "More",
     },
     FILE_WORDS: {
       /** What the head of a document or file opened in place of the outline says of the version it

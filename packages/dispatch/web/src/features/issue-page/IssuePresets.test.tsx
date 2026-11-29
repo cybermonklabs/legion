@@ -6,6 +6,7 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import type { IssueDetails, Version } from "../../api/types";
+import { pageInkBorder, pageInkText } from "../../theme/classes";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/routes";
@@ -13,10 +14,13 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymap } from "../shell/keymap";
 import { useDialog } from "../shell/useDialog";
 import { artifact, issueDetails } from "./decisions-filter/decisions-fixtures";
-import { IssuePresets, WORDS_FILTER_ATTRIBUTE } from "./IssuePresets";
+import { IssuePresets, WORDS_BOX, WORDS_FILTER_ATTRIBUTE } from "./IssuePresets";
+import { FILTER_ROW_ATTRIBUTE } from "./identity-block";
 import { presetPath } from "./issue-address";
 import { CONTROL_LABELS, PRESET_NAMES, PRESET_ORDER, type Preset } from "./page-words";
 import { type Filter, isFilter, type PresetSignal } from "./presets";
+import { IN_MORE, ROW_CONTROL_ATTRIBUTE, ROW_MORE_ATTRIBUTE } from "./row-fit";
+import { ShortcutHelpOpener } from "./shortcut-help-opener";
 import { ProvidersSlot } from "./slots/providers";
 import { AppProviders, stubReads } from "./slots/stage-fixtures";
 import { ViewRowSlot } from "./slots/view-row";
@@ -551,19 +555,33 @@ function PageRow({ issue }: { issue: IssueDetails }): ReactNode {
   );
 }
 
+/** The page's list of keys as the shell opens it for the row's Keys (`ShortcutHelpOpener`): a
+ *  dialog named Keys, drawn once it is opened. */
+function KeysList({ children }: { children: ReactNode }): ReactNode {
+  const [shown, setShown] = useState(false);
+  return (
+    <ShortcutHelpOpener.Provider value={() => setShown(true)}>
+      {children}
+      {shown ? <div aria-label={CONTROL_LABELS.keys} role="dialog" /> : null}
+    </ShortcutHelpOpener.Provider>
+  );
+}
+
 /** The page's view row at `address`, with `state` in its location where one is given, at
  *  `width` px, 1440 unless given, for `issue`, `ROW_ISSUE` unless given, its reads answered;
  *  `done` takes it down and puts the width and the reads back. `address` is the first location
  *  of the page's history, as a cold load draws it, unless `before` names one the router held
- *  before it, which makes it a later location, as a follow inside the page does. */
+ *  before it, which makes it a later location, as a follow inside the page does. With `keys` the
+ *  row draws Keys, which opens `KeysList`. */
 function drawPageRow(
   address: string,
   {
     before,
     issue = ROW_ISSUE,
+    keys = false,
     state,
     width = DESKTOP_WIDTH,
-  }: { before?: string; issue?: IssueDetails; state?: unknown; width?: number } = {}
+  }: { before?: string; issue?: IssueDetails; keys?: boolean; state?: unknown; width?: number } = {}
 ): { container: HTMLElement; done: () => void } {
   const restoreMatchMedia = stubViewport(width);
   const reads = stubReads();
@@ -575,7 +593,13 @@ function drawPageRow(
       initialIndex={before === undefined ? 0 : 1}
     >
       <AppProviders client={client}>
-        <PageRow issue={issue} />
+        {keys ? (
+          <KeysList>
+            <PageRow issue={issue} />
+          </KeysList>
+        ) : (
+          <PageRow issue={issue} />
+        )}
       </AppProviders>
     </MemoryRouter>
   );
@@ -1109,6 +1133,332 @@ test("Escape in the version panel puts the focus back on its control", async () 
     await user.keyboard("{Escape}");
     expectVersionPanel(false, "after Escape");
     expect(versionControl()).toHaveFocus();
+  } finally {
+    row.done();
+  }
+});
+
+/** The widths a browser draws the view row's controls at from 1280 px, by the name each carries
+ *  for the fit (`ROW_CONTROL_ATTRIBUTE`): each toggle 100 px, the version control 80, Filter 60
+ *  and its box 160 while it is open, Keys 50, and More 60. The unit DOM answers no gap, so the
+ *  fit reads none between them. */
+const ROW_WIDTHS: Readonly<Record<string, number>> = { filter: 60, keys: 50, version: 80 };
+const TOGGLE_WIDTH = 100;
+const BOX_WIDTH = 160;
+const MORE_WIDTH = 60;
+
+/** Has `getBoundingClientRect` answer the view row `room` px across, its controls and More at
+ *  `ROW_WIDTHS`' widths, each read at its call, and every other element with the empty box the
+ *  DOM gives it, as `IssueHeader.test.tsx`'s `layOutLabels` lays out the header's labels, which
+ *  the unit DOM does not. Stubbed on Element, the prototype that owns the method. Answers the
+ *  restore. */
+function layOutRow(room: number): () => void {
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this.matches(`[${FILTER_ROW_ATTRIBUTE}]`)) return new DOMRect(0, 0, room, 35);
+    if (this.matches(`[${ROW_MORE_ATTRIBUTE}]`)) return new DOMRect(0, 0, MORE_WIDTH, 35);
+    const name = this.getAttribute(ROW_CONTROL_ATTRIBUTE);
+    if (name === null) return new DOMRect();
+    const open = name === "filter" && this.querySelector("input") !== null;
+    return new DOMRect(0, 0, open ? BOX_WIDTH : (ROW_WIDTHS[name] ?? TOGGLE_WIDTH), 35);
+  });
+  return () => boxes.mockRestore();
+}
+
+/** Where the view row draws its controls from 1280 px, by the name each carries for the fit: the
+ *  controls on the row and those in More, each in the row's order, and More itself. The unit DOM
+ *  applies no class, so a control in More, which `IN_MORE`'s classes hide in a browser, and More
+ *  where nothing is in it, are read by those classes. */
+function rowPlaces(container: HTMLElement): {
+  readonly inMore: readonly string[];
+  readonly more: "drawn" | "mounted, not drawn" | "missing";
+  readonly onRow: readonly string[];
+} {
+  const hidden = (element: Element) =>
+    IN_MORE.split(" ").every((name) => element.classList.contains(name));
+  const named = (element: Element) => element.getAttribute(ROW_CONTROL_ATTRIBUTE) ?? "";
+  const controls = [...container.querySelectorAll(`[${ROW_CONTROL_ATTRIBUTE}]`)];
+  const more = container.querySelector(`[${ROW_MORE_ATTRIBUTE}]`);
+  return {
+    inMore: controls.filter(hidden).map(named),
+    more: more === null ? "missing" : hidden(more) ? "mounted, not drawn" : "drawn",
+    onRow: controls.filter((control) => !hidden(control)).map(named),
+  };
+}
+
+/** More, the view row's menu button at its end from 1280 px. */
+function moreControl(): HTMLElement {
+  return screen.getByRole("button", { name: CONTROL_LABELS.more });
+}
+
+// Part N's R4 under root R2's rule: from 1280 px the controls that do not fit move into More, and
+// each opens from More's menu as it does from the row - the version control its picker. Its item
+// keeps the control on the row while its panel is open, so the panel opens from a drawn control,
+// with the focus on it; when the panel shuts with the focus in it and the control goes back into
+// More, the focus goes to More, since a control in More takes none. The row is laid out 900 px
+// across (`layOutRow`), where the eight toggles fit beside More and the version control does not.
+test("the version control in More's menu opens its picker", async () => {
+  const user = userEvent.setup();
+  const restoreLayout = layOutRow(900);
+  const row = drawPageRow(SPEC, { issue: VERSIONED_ISSUE });
+  try {
+    await screen.findByRole("button", { name: CONTROL_LABELS.version });
+    expect(rowPlaces(row.container)).toEqual({
+      inMore: ["version", "filter"],
+      more: "drawn",
+      onRow: [...PRESET_ORDER],
+    });
+    await user.click(moreControl());
+    await user.click(screen.getByRole("menuitem", { name: CONTROL_LABELS.version }));
+    expect(screen.queryByRole("menu"), "Version left More's menu open").toBeNull();
+    expect(
+      rowPlaces(row.container).onRow,
+      "the version control is not on the row while its panel is open"
+    ).toContain("version");
+    expectVersionPanel(true, "after Version in More's menu");
+    expect(versionControl(), "Version left the focus off the version control").toHaveFocus();
+    await user.click(versionPicker());
+    expect(await screen.findByRole("listbox", { name: VERSION_LIST })).toBeInTheDocument();
+
+    // The first Escape shuts the picker's list, the second the panel, with the focus in it.
+    await user.keyboard("{Escape}");
+    await user.keyboard("{Escape}");
+    expectVersionPanel(false, "after the second Escape");
+    expect(rowPlaces(row.container).inMore).toEqual(["version", "filter"]);
+    expect(moreControl(), "the shut panel's control went into More with the focus").toHaveFocus();
+  } finally {
+    row.done();
+    restoreLayout();
+  }
+});
+
+// Part N's R4: "Filter" in More's menu opens the words box with the caret in it, and the open box
+// stands at the row's end before More: at 160 px it takes the room of Threads and Documents too,
+// which go into More with the version control.
+test("Filter in More's menu opens the words box with the caret in it, at the row's end before More", async () => {
+  const user = userEvent.setup();
+  const restoreLayout = layOutRow(900);
+  const row = drawPageRow(SPEC, { issue: VERSIONED_ISSUE });
+  try {
+    await screen.findByRole("button", { name: CONTROL_LABELS.version });
+    expect(rowPlaces(row.container).inMore).toEqual(["version", "filter"]);
+    await user.click(moreControl());
+    await user.click(screen.getByRole("menuitem", { name: CONTROL_LABELS.filter }));
+    const box = row.container.querySelector(WORDS_BOX);
+    expect(box, "Filter in More's menu drew no words box").not.toBeNull();
+    expect(document.activeElement, "the words box does not hold the caret").toBe(box);
+    expect(rowPlaces(row.container)).toEqual({
+      inMore: ["threads", "documents", "version"],
+      more: "drawn",
+      onRow: [...PRESET_ORDER.slice(0, -2), "filter"],
+    });
+  } finally {
+    row.done();
+    restoreLayout();
+  }
+});
+
+// `t f` (`useIssueKeymap.ts`) finds the words control by its mark and presses it, and a control in
+// More stays mounted, so the chord opens the box from there too: pinned at the row's end before
+// More, with the caret in it.
+test("t f opens the words box from More, at the row's end before More, with the caret in it", async () => {
+  const user = userEvent.setup();
+  const restoreLayout = layOutRow(900);
+  const row = drawPageRow(SPEC, { issue: VERSIONED_ISSUE });
+  try {
+    await screen.findByRole("button", { name: CONTROL_LABELS.version });
+    expect(rowPlaces(row.container).inMore).toEqual(["version", "filter"]);
+    await user.keyboard("tf");
+    await waitFor(() =>
+      expect(document.activeElement, "t f left the caret out of the words box").toBe(
+        row.container.querySelector(WORDS_BOX)
+      )
+    );
+    expect(rowPlaces(row.container)).toEqual({
+      inMore: ["threads", "documents", "version"],
+      more: "drawn",
+      onRow: [...PRESET_ORDER.slice(0, -2), "filter"],
+    });
+  } finally {
+    row.done();
+    restoreLayout();
+  }
+});
+
+// Part N's R4: Keys in More's menu opens the list of keys, as Keys does on the row, and a view's
+// control there turns its view on at its address, as its toggle does: Documents, with the address
+// it was pressed at for its list's way back (the location's `outline`). At 700 px six toggles fit
+// beside More.
+test("Keys and a view's control in More's menu open as they do from the row", async () => {
+  const user = userEvent.setup();
+  const restoreLayout = layOutRow(700);
+  const row = drawPageRow(SPEC, { issue: VERSIONED_ISSUE, keys: true });
+  try {
+    await screen.findByRole("button", { name: CONTROL_LABELS.version });
+    expect(rowPlaces(row.container).inMore).toEqual([
+      "threads",
+      "documents",
+      "version",
+      "filter",
+      "keys",
+    ]);
+    await user.click(moreControl());
+    await user.click(screen.getByRole("menuitem", { name: CONTROL_LABELS.keys }));
+    expect(
+      screen.queryByRole("dialog", { name: CONTROL_LABELS.keys }),
+      "Keys in More's menu opened no list of keys"
+    ).not.toBeNull();
+
+    await user.click(moreControl());
+    await user.click(screen.getByRole("menuitemradio", { name: PRESET_NAMES.documents }));
+    await waitFor(() => expect(where().textContent).toBe(DOCUMENTS));
+    expect(JSON.parse(where().dataset.state ?? "null")).toEqual({ outline: SPEC });
+    expect(toggle("documents"), "Documents in More's menu left Documents off").toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+  } finally {
+    row.done();
+    restoreLayout();
+  }
+});
+
+// More is a WAI-ARIA menu button, as the one control is, with its own keys (root R11): Enter,
+// Space, Down and Up open its menu with the focus on its first item, and Escape shuts it and
+// gives the focus back to More. At 700 px Threads and Documents are in More.
+test("More's Enter, Space, Down and Up open its menu on its first item, and Escape shuts it and gives the focus back to More", async () => {
+  const user = userEvent.setup();
+  const restoreLayout = layOutRow(700);
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const view = render(
+    <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
+      <IssuePresets active="spec" issueKey="CORE-1" signals={SIGNALS} />
+    </MemoryRouter>
+  );
+  try {
+    const more = moreControl();
+    for (const key of ["{Enter}", " ", "{ArrowDown}", "{ArrowUp}"]) {
+      more.focus();
+      await user.keyboard(key);
+      expect(screen.queryByRole("menu"), `${key} did not open More's menu`).not.toBeNull();
+      expect(document.activeElement, `${key} left the focus off More's first item`).toBe(
+        menuItem("threads")
+      );
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("menu"), "Escape did not shut More's menu").toBeNull();
+      expect(document.activeElement, "Escape left the focus off More").toBe(more);
+    }
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+    restoreLayout();
+  }
+});
+
+// More's menu holds its controls in the row's order, and its keys walk them as the one control's
+// menu's do: Up and Down one at a time, wrapping, and Home and End to its ends. At 600 px
+// Decisions, Threads and Documents are in More.
+test("the arrow keys, Home and End walk More's menu in the row's order, wrapping", async () => {
+  const user = userEvent.setup();
+  const restoreLayout = layOutRow(600);
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const view = render(
+    <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
+      <IssuePresets active="spec" issueKey="CORE-1" signals={SIGNALS} />
+    </MemoryRouter>
+  );
+  try {
+    moreControl().focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getAllByRole("menuitemradio"), "More's menu is not in the row's order").toEqual([
+      menuItem("decisions"),
+      menuItem("threads"),
+      menuItem("documents"),
+    ]);
+    for (const [key, to] of [
+      ["{ArrowDown}", "threads"],
+      ["{ArrowDown}", "documents"],
+      ["{ArrowDown}", "decisions"],
+      ["{ArrowUp}", "documents"],
+      ["{Home}", "decisions"],
+      ["{End}", "documents"],
+      ["{ArrowUp}", "threads"],
+    ] as const) {
+      await user.keyboard(key);
+      expect(document.activeElement, `${key} did not move to ${PRESET_NAMES[to]}`).toBe(
+        menuItem(to)
+      );
+    }
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+    restoreLayout();
+  }
+});
+
+// The active control can be in More: then More is drawn as the active control is - ink, semibold
+// and the rule under it - and its item is checked. The toolbar's one tab stop is then the row's
+// first toggle, and its arrow keys walk only the toggles drawn on the row. At 700 px Threads and
+// Documents are in More, and Documents is on.
+test("the active view in More draws More as the active control and its item checked, and the toolbar walks the toggles drawn", async () => {
+  const user = userEvent.setup();
+  const restoreLayout = layOutRow(700);
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const view = render(
+    <MemoryRouter initialEntries={[DOCUMENTS]}>
+      <IssuePresets active="documents" issueKey="CORE-1" signals={SIGNALS} />
+    </MemoryRouter>
+  );
+  try {
+    expect(moreControl(), "More is not drawn as the active control").toHaveClass(
+      `font-semibold ${pageInkText} ${pageInkBorder}`
+    );
+    await user.click(moreControl());
+    expect(
+      screen.getByRole("menuitemradio", { checked: true, name: PRESET_NAMES.documents }),
+      "More's menu does not check the view that is on"
+    ).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    expect(
+      within(screen.getByRole("toolbar"))
+        .getAllByRole("button")
+        .filter((button) => button.tabIndex === 0),
+      "the toolbar's tab stop is not its first toggle"
+    ).toEqual([toggle("dashboard")]);
+    // Escape left the focus on More, and Shift+Tab goes back from it to the toolbar's tab stop.
+    await user.tab({ shift: true });
+    expect(document.activeElement, "Shift+Tab from More did not reach the first toggle").toBe(
+      toggle("dashboard")
+    );
+    for (const [key, to] of [
+      ["{End}", "decisions"],
+      ["{ArrowRight}", "dashboard"],
+      ["{ArrowLeft}", "decisions"],
+    ] as const) {
+      await user.keyboard(key);
+      expect(document.activeElement, `${key} did not move to ${PRESET_NAMES[to]}`).toBe(toggle(to));
+    }
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+    restoreLayout();
+  }
+});
+
+// Where nothing is laid out (the unit DOM, with no `ResizeObserver` notification and every width
+// 0), every control fits: each is drawn on the row and no More is drawn. More stays mounted where
+// nothing is in it, drawn to take no room, so its width is known before a control moves into it.
+test("with nothing laid out every control is drawn on the row and no More is drawn", async () => {
+  const row = drawPageRow(SPEC, { issue: VERSIONED_ISSUE, keys: true });
+  try {
+    await screen.findByRole("button", { name: CONTROL_LABELS.version });
+    expect(rowPlaces(row.container)).toEqual({
+      inMore: [],
+      more: "mounted, not drawn",
+      onRow: [...PRESET_ORDER, "version", "filter", "keys"],
+    });
   } finally {
     row.done();
   }
