@@ -95,6 +95,7 @@ func TestAPauseHeldRowDoesNotOverrideIdleDeliveryExclusions(t *testing.T) {
 }
 
 func TestAReplacementEndsOnlyThePauseHoldItRecordedDespiteClockSkew(t *testing.T) {
+	t.Parallel()
 	for _, later := range []bool{false, true} {
 		t.Run(map[bool]string{false: "the original hold has a later daemon clock", true: "a new hold has an earlier daemon clock"}[later], func(t *testing.T) {
 			t.Parallel()
@@ -128,6 +129,7 @@ func TestAReplacementEndsOnlyThePauseHoldItRecordedDespiteClockSkew(t *testing.T
 }
 
 func TestACombinedOrYieldedReplacementKeepsThePauseHoldOfItsPodAct(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"finish the launch", "yield without a new record", "yield with a new record"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()

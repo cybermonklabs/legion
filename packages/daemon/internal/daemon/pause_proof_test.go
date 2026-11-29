@@ -68,6 +68,7 @@ func TestBothReplacementLastWordsRequireTheCurrentPauseDiskProof(t *testing.T) {
 }
 
 func TestAPostPauseDeclineNamesThePodActuallyReadWithoutWakingIt(t *testing.T) {
+	t.Parallel()
 	for _, pod := range []string{"", "read-pod"} {
 		payload := record.IssueWorkspaceCheck{Launcher: true, AllHeads: true, PodUID: "queued-pod"}
 		work := runtime.WorkspaceWork{PodUID: pod, Count: 1}

@@ -9,6 +9,7 @@ import (
 )
 
 func TestPauseHoldTextsDescribeTheUnusedDiskException(t *testing.T) {
+	t.Parallel()
 	stale := regexp.MustCompile(`(?is)until a role of (it|that pod|the pod|each) is (ready|running)|none of whose roles (runs|is live) yet|until a role of (the|that) pod (runs|is live) again[.;]`)
 	for _, path := range []string{
 		"packages/contracts/src/legion-api.ts",

@@ -293,6 +293,7 @@ func TestPodUpdateRoundWaitsOverAPodAPauseHoldsAndItsBoundMovesByTheHeldTime(t *
 }
 
 func TestAPostPauseUpdateRoundReadsAnArchitectOnlyPodBeforeItReplacesIt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		dirty  bool
