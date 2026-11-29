@@ -61,16 +61,33 @@ const ASK_BLOCK_LINE = containerWidth("ask-block-line");
  *  it, under them (`@container/ask-body` and `@max-[32rem]/ask-body` in
  *  `web/src/features/ask-body/AskHeader.tsx`, dispatch://INFRA-5702 R15). */
 export const ASK_BODY_BESIDE = 32 * DEFAULT_FONT;
+/** Under this width of the ask body, where something leads the end of its first line (the kind),
+ *  who asked and when stand on a line of their own under it, the asker's name whole on up to two
+ *  lines, and the kind's line keeps the label and the copy control (`@max-[20rem]/ask-body` in
+ *  `CardAskHeader`, whose comment says why the width is there). */
+export const ASK_BODY_STACKED = 20 * DEFAULT_FONT;
 
-/** The end of the ask body's first line (`CardAskHeader`): from `ASK_BODY_BESIDE` beside the
- *  words, one line where it fits and two where it does not, the label with the copy control
- *  under who asked and when; below it under the words, where each of its parts - the kind, who
- *  asked and when, and the label with the copy control - moves to a line of its own before it
- *  gives up width, and the time moves under the asker's name where even that line cannot hold
- *  both. */
+/** The end of the ask body's first line (`CardAskHeader`) where a kind leads it, whose label and
+ *  copy control hold the end of its first line at every width, so neither takes a line under who
+ *  asked and when: the reader holds the copy control to the line of the end's first part.
+ *
+ *  Under `ASK_BODY_STACKED` it is two lines at every width, neither more nor fewer: the kind's,
+ *  with the label and the copy control, and who asked and when's, the name whole on it.
+ *
+ *  From `ASK_BODY_STACKED` it is one line where its parts fit, the asker's name cut first, and
+ *  two where even the name's floor leaves the time no room beside it, which moves under the name.
+ *  The desktop's boxes do that only with the wider "Answered" label, up to about 344 px of body;
+ *  a phone's 44 px touch boxes up to about 364 px (392 with "Answered"), and beside the words,
+ *  where the time says its long form, from `ASK_BODY_BESIDE` to about 532 px (568).
+ *
+ *  That is what every sweep of a card measured, on `chromium` and `iphone` and at the 16 px and
+ *  20 px default fonts. The counts are the reader's (`readHeader`): a part opens a line only
+ *  below the foot of every part on the line above, the 44 px copy control's included. A card
+ *  whose end nothing leads - a decision block's, whose frame draws the kind - is held to its own
+ *  lines (`ask-header-sweep.e2e.ts`'s `BLOCK_CARD`). */
 const CARD_LINES: Lines = [
-  [ASK_BODY_BESIDE, 1, 2],
-  [0, 1, 4],
+  [ASK_BODY_STACKED, 1, 2],
+  [0, 2, 2],
 ];
 
 /** A read-only decision block's header (`BlockAskHeader`): from `ASK_BLOCK_LINE` one line, with

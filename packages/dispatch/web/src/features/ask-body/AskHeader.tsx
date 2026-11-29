@@ -440,22 +440,27 @@ function BlockAskHeader({ ask, asker, facts, leading, tooltips, trailing }: Plac
  * state label and the copy control. In a document's ask block the block's frame draws the
  * question and the kind, so the line holds the rest alone.
  *
- * Outside `NoTooltips` the end is one line, and the asker's name is what gives up width, cut
- * with its tooltip; inside it no title gives back what an ellipsis cut, and a name and an
- * instant are values, which wrap. In a body narrower than 32rem - the comments margin at its
- * default 384 px, the Inbox's drawer, a phone - the end stands under the words, in the same order
- * from the left, and each of its parts moves to a line of its own before it gives up width. The
- * rule reads the body's own box (`@container/ask-body` on the ask body's root), never the
- * window's: at 1440 px the margin's body is about 320 px wide, and beside the words there the end
- * left them some 90 px, which broke a word such as "troubleshooting" over two lines, and the
- * asker's name a few letters. Beside the words the end takes up to three quarters of the row,
- * so a body of 32rem still leaves the words a column of some 270 px. Who asked and when are one
- * part, narrow and wide (`data-ask-card-asked`): the time never opens a line of its own. Outside
- * `NoTooltips` the time is held whole and the asker's name gives up the width the time needs;
- * inside, the time is a value that breaks anywhere as the name does, and the part's one flex line
- * keeps the two together. Each word of the body's on it, and each dot between two parts, carries
- * the mark of the body's words on its own element (`AskHeaderProps.marks`); the line itself
- * carries none.
+ * Outside `NoTooltips` the asker's name is what gives up width first, cut with its tooltip;
+ * inside it no title gives back what an ellipsis cut, and a name and an instant are values,
+ * which wrap. In a body narrower than 32rem - the comments margin at its default 384 px, the
+ * Inbox's drawer, a phone - the end stands under the words, in the same order from the left, and
+ * outside `NoTooltips` the time says its short form ("45m ago", `Timestamp`'s `shortUnder`) with
+ * the whole instant in its tooltip, as the long form does: the margin card's 297 px holds the
+ * kind, who asked, the label and the copy control on one line with "23h ago", and not with "23
+ * hours ago". Inside it, where no tooltip gives the instant back, the time keeps its long form,
+ * a value that wraps. The label and the copy control hold the end of the end's first line at
+ * every width, and what does not fit beside them wraps inside the part before them, as the end's
+ * own comment below says. The rule reads the body's own box (`@container/ask-body` on the ask
+ * body's root), never the window's: at 1440 px the margin's body is about 320 px wide, and beside
+ * the words there the end left them some 90 px, which broke a word such as "troubleshooting"
+ * over two lines, and the asker's name a few letters. Beside the words the end takes up to three
+ * quarters of the row, so a body of 32rem still leaves the words a column of some 270 px. Who
+ * asked and when are one part, narrow and wide (`data-ask-card-asked`): the time never stands
+ * apart from who asked. Outside `NoTooltips` the time is held whole and the asker's name gives up
+ * the width the time needs, down to its floor, before the time moves under it; inside, the time
+ * is a value that breaks anywhere as the name does, and the part's one flex line keeps the two
+ * together. Each word of the body's on it, and each dot between two parts, carries the mark of
+ * the body's words on its own element (`AskHeaderProps.marks`); the line itself carries none.
  */
 function CardAskHeader({
   agentNames = "live",
@@ -472,14 +477,20 @@ function CardAskHeader({
   const author = ask?.author;
   const session = author?.kind === "session" ? author : undefined;
   const dot = ownPart(marks, <Dot />);
-  // The asker's name, cut with its tooltip where one is drawn, and never cut to nothing: beside
-  // the words the end leaves it little room. It is one line clamped at its end (`line-clamp-1`)
-  // rather than a line that never breaks, so it asks for no more than its floor (`min-w-8`) of a
-  // line it shares: the end and the asker's part then wrap what does not fit, rather than
-  // squeezing the name's control over the live link beside it. In a narrow body, where the end
-  // stands under the words, it wraps onto a second line before it is cut, so a name two lines
-  // hold stays whole. Inside `NoTooltips`, where no tooltip gives back what an ellipsis cut, it is
-  // a value that breaks anywhere instead.
+  // Whether something leads the end: the kind, where a document's ask block does not draw it.
+  // Only then do who asked and when take a line of their own under 20rem of body (the end's own
+  // comment below says why there), since where nothing leads, who asked is the end's first part
+  // and holds the copy control's line.
+  const leads = leading !== null && leading !== undefined;
+  // The asker's name, cut with its tooltip where one is drawn, and never cut to nothing. It is
+  // one line clamped at its end (`line-clamp-1`) rather than a line that never breaks, so beside
+  // the kind it asks for no more than its floor (`min-w-4`, a letter or two and the ellipsis) of
+  // the line it shares: it is the first part of the end to give up width, and the end and the
+  // asker's part wrap only what does not fit beside that floor, rather than squeezing the name's
+  // control over the live link beside it. Where who asked and when stand on a line of their own
+  // under the kind, it wraps onto a second line before it is cut (`line-clamp-2`), so a name two
+  // lines hold stays whole. Inside `NoTooltips`, where no tooltip gives back what an ellipsis
+  // cut, it is a value that breaks anywhere instead.
   // The asker's part takes no more of a narrow line than its least, and grows to what it holds
   // (`basis-[min-content]`, `max-w-max`), so the time moves under it only where even that least
   // and the time do not fit.
@@ -491,7 +502,7 @@ function CardAskHeader({
       // asks the line for the whole name. The clamp draws the same ellipsis as the flex item of
       // the control it stands in.
       <span
-        className={`min-w-8 line-clamp-1 whitespace-normal [overflow-wrap:anywhere] @max-[32rem]/ask-body:line-clamp-2 ${part}`}
+        className={`min-w-4 line-clamp-1 whitespace-normal [overflow-wrap:anywhere] ${leads ? "@max-[20rem]/ask-body:line-clamp-2" : ""} ${part}`}
         data-ask-asker-name=""
         title={asker?.title ?? ASK_LINE_WORDS.asked}
       >
@@ -540,49 +551,77 @@ function CardAskHeader({
       {...facts.attributes}
     >
       {children}
-      {/* Outside `NoTooltips` the end is one line where it fits, and wraps where it does not:
-          beside the words, the label with the copy control moves to a line of its own under who
-          asked and when, which keep the words' first line; under them, the time moves under the
-          asker's name rather than give up the room the name, its control and its live link
-          need. Each part is laid out from the least it takes (`basis-[min-content]`) and grows to
-          what it holds (`max-w-max`), so a part wraps only where that least does not fit. The
-          asker's part has no `min-w-0`: it never shrinks below what its name's floor, its control
-          and its live link take, so none of them is drawn over another. */}
+      {/* The end is two parts side by side: what leads and who asked and when, which wraps
+          inside its own part, and the label with the copy control, which holds the end of the
+          first line at every width. So the copy control is on the line of the kind and who
+          asked wherever the header is drawn, and the label never pushes it down. Its gaps are
+          4 px and the label's padding 4 px, so a margin card's 297 px holds the whole line with
+          any time its short form says in its first year ("45m ago", "23h ago", "1d ago", "1mo
+          ago").
+
+          From 20rem of body who asked and when stand beside the kind, laid out from the least
+          they take (`basis-[min-content]`) and grown to what they hold (`max-w-max`): the
+          asker's name gives up width first, down to its floor, and only then does the time move
+          under the name. The asker's part has no `min-w-0`: it never shrinks below what its
+          name's floor, its control and its live link take, so none of them is drawn over
+          another. Under 20rem who asked and when stand on a line of their own under the kind
+          (`order-last`, `basis-full`), the name whole on up to two lines, and what leads takes
+          the rest of the kind's line from a zero basis beside the label and the copy control.
+
+          20rem is the one width for both, and each side of it is a measure. Under it a phone's
+          44 px touch boxes leave a short name no room beside the kind, the label and the copy
+          control: on that side of a line an iPhone 13's Inbox card, 310 px of body, cut
+          "Planner" to 29 of its 45 px. The margin card's body, 323 px at every window from
+          1280 px, stands above it, where the desktop's boxes hold the whole line. From 20rem a
+          phone's boxes still need about 23rem of body for the time beside the name, so between
+          the two the phone's time moves under the asker's name, as the desktop's does beside the
+          wider "Answered" label up to about 344 px: no width of the body alone tells the phone's
+          boxes from the desktop's. Where nothing leads (a decision block's card, whose frame
+          draws the kind) who asked holds the copy control's line, beside it at every width. The
+          order a screen reader reads is the page's: the kind, who asked, when, the label, the
+          copy control. */}
       <div
-        className={`flex min-w-0 max-w-[75%] items-center justify-end gap-x-1.5 text-xs leading-6 @max-[32rem]/ask-body:max-w-full @max-[32rem]/ask-body:basis-full @max-[32rem]/ask-body:flex-wrap @max-[32rem]/ask-body:justify-start ${tooltips ? `shrink-0 flex-wrap whitespace-nowrap ${textMutedOnSurface}` : `flex-wrap ${ON_PAGE.quiet}`}`}
+        className={`flex min-w-0 max-w-[75%] items-start justify-end gap-x-1 text-xs leading-6 @max-[32rem]/ask-body:max-w-full @max-[32rem]/ask-body:basis-full @max-[32rem]/ask-body:justify-between ${leads ? "@max-[20rem]/ask-body:flex-wrap" : ""} ${tooltips ? `shrink-0 whitespace-nowrap ${textMutedOnSurface}` : ON_PAGE.quiet}`}
         data-ask-card-end=""
       >
-        {leading}
-        {!facts.provenance || ask === undefined ? null : (
-          <span
-            className={`flex min-w-0 items-center gap-x-1.5 ${tooltips ? "max-w-max grow basis-[min-content] @max-[32rem]/ask-body:grow-0 @max-[32rem]/ask-body:basis-auto @max-[32rem]/ask-body:flex-wrap" : ""}`}
-            data-ask-card-asked=""
-          >
-            {named}
-            {tooltips ? (
-              // The time and the mark before it go together: where the time moves under the
-              // asker's name, no line ends on a bare mark.
-              <span className="flex shrink-0 items-center gap-x-1.5">
-                {dot}
-                <Timestamp at={ask.created_at} className="shrink-0" />
-              </span>
-            ) : (
-              <>
-                {dot}
-                <Timestamp at={ask.created_at} />
-              </>
-            )}
-          </span>
-        )}
-        {/* The label and the copy control are one group that never breaks, so the control
-            stays on the label's line however the end wraps. */}
+        <span
+          className={`flex min-w-0 flex-wrap items-center gap-x-1 ${leads ? "@max-[20rem]/ask-body:contents" : ""}`}
+        >
+          {leads ? (
+            <span className="flex min-w-0 flex-wrap items-center gap-x-1 @max-[20rem]/ask-body:flex-1">
+              {leading}
+            </span>
+          ) : null}
+          {!facts.provenance || ask === undefined ? null : (
+            <span
+              className={`flex min-w-0 items-center gap-x-1 ${tooltips ? "max-w-max grow basis-[min-content] @max-[32rem]/ask-body:flex-wrap" : ""} ${leads ? "@max-[20rem]/ask-body:order-last @max-[20rem]/ask-body:max-w-none @max-[20rem]/ask-body:basis-full" : ""}`}
+              data-ask-card-asked=""
+            >
+              {named}
+              {tooltips ? (
+                // The time and the mark before it go together: where the time moves under the
+                // asker's name, no line ends on a bare mark. Under 32rem of body it says its
+                // short form, with the whole instant in its tooltip as in its long form.
+                <span className="flex shrink-0 items-center gap-x-1">
+                  {dot}
+                  <Timestamp at={ask.created_at} className="shrink-0" shortUnder="ask-body" />
+                </span>
+              ) : (
+                <>
+                  {dot}
+                  <Timestamp at={ask.created_at} />
+                </>
+              )}
+            </span>
+          )}
+        </span>
         {label === null && !facts.provenance ? null : (
-          <span className="flex shrink-0 items-center gap-x-1.5">
+          <span className="flex shrink-0 items-center gap-x-1">
             {label === null ? null : (
               <>
                 {dot}
                 <span
-                  className={`inline-block shrink-0 rounded-full px-2 text-xs leading-5 font-medium ${tooltips ? `${badgeLow.bg} ${badgeLow.text}` : ON_PAGE.state}`}
+                  className={`inline-block shrink-0 rounded-full px-1 text-xs leading-5 font-medium ${tooltips ? `${badgeLow.bg} ${badgeLow.text}` : ON_PAGE.state}`}
                   {...label.attributes}
                 >
                   {label.words}

@@ -4,6 +4,7 @@
  *  block's headers are drawn inside the live document, whose Yjs socket no recording replays. */
 import { type Browser, expect, type Locator, type Page, test } from "@playwright/test";
 
+import { relativeTimeLabel } from "../web/src/features/refs/Timestamp";
 import {
   answerAsk,
   createAsk,
@@ -16,10 +17,11 @@ import {
   resolveAsk,
 } from "./api";
 import { expectHosted } from "./ask-blocks-rows";
-import { type Drawn, holds, holdsAt } from "./ask-header-reader";
+import { type Drawn, holds, holdsAt, hostWidth } from "./ask-header-reader";
 import {
   ANSWERED_BLOCK,
   ASK_BODY_BESIDE,
+  ASK_BODY_STACKED,
   asker,
   CARD_HEADER,
   containerWidth,
@@ -31,6 +33,7 @@ import { expectRootFont, LARGE_FONT, setDefaultFont, XL } from "./default-font";
 import { documentEditor, indexedBlockAsk, marginCard, setSheet } from "./editor";
 import { askCard, inboxPane, inboxRow, readingView } from "./inbox-pane";
 import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
+import { sql } from "./psql";
 import { asUser } from "./users";
 
 /**
@@ -49,21 +52,28 @@ import { asUser } from "./users";
  * - every field the header draws there is drawn and visible, a name that truncates keeping at
  *   least 12 px of itself;
  * - the row draws the lines its place's layout draws at that width (`Lines`), so a header
- *   stacked into rows where its place draws one line fails, as a header that never wraps does.
+ *   stacked into rows where its place draws one line fails, as a header that never wraps does;
+ *   where it draws one line, every part of the row stands on it, each starting above the foot
+ *   of every other.
  *
  * Each project sweeps at its own size of control: the desktop's 32 px boxes, and the phone's
  * 44 px touch boxes, which every button is below `xl` (`web/src/styles.css`), 1280 px at the
  * browser's own 16 px default font, a tablet's width included. That is why the phone sweeps past
  * its own width, to 960 px: a header at a tablet's width has the phone's boxes.
  *
+ * One row holds the margin card at the widths the margin column draws it at alone, from its own
+ * width at a 1280 px window up, to one line with the label and the copy control on it, for an
+ * agent asker with its role control and the widest times a card says in its short form.
+ *
  * The sweeps read at that 16 px default. Two rows read again at a reader's own 20 px one, set
  * through Chromium's `Page.setFontSizes` and so run under `chromium` alone, where every `rem` is
- * 20 px and both widths a header's layout switches at move with it: the ask body's 32rem
- * (`ASK_BODY_BESIDE`) and the one container size `styles.css`'s `@theme` names
- * (`--container-ask-block-line`), both read from `e2e/ask-header-rows.ts`. They read each header
- * just under and at each of those widths alone rather than every width, on both sides of the
- * touch floor, which is written in px and does not move with the font - one pixel under the
- * shell's compact width, and at `xl` (`XL_SIDES`) - and hold the same five assertions there.
+ * 20 px and every width a header's layout switches at moves with it: the ask body's 20rem
+ * (`ASK_BODY_STACKED`) and 32rem (`ASK_BODY_BESIDE`), and the one container size `styles.css`'s
+ * `@theme` names (`--container-ask-block-line`), all read from `e2e/ask-header-rows.ts`. They
+ * read each header just under and at each of those widths alone rather than every width, on both
+ * sides of the touch floor, which is written in px and does not move with the font - one pixel
+ * under the shell's compact width, and at `xl` (`XL_SIDES`) - and hold the same five assertions
+ * there.
  *
  * The rows that read headers at the one width a reader meets each at are
  * `e2e/ask-header-at-width.e2e.ts`'s, and hold the same five assertions there. What the rows of
@@ -81,12 +91,15 @@ import { asUser } from "./users";
 test.beforeEach(resetToPlanner);
 
 /** The widths a layout switches at, at a root whose `rem` is `rem` px, just under each and at
- *  it: the ask body's width from which its first line's end stands beside the words
+ *  it: the ask body's widths under which who asked and when stand on a line of their own under
+ *  the kind (`ASK_BODY_STACKED`) and from which its first line's end stands beside the words
  *  (`ASK_BODY_BESIDE`), and the decision block header's container size. */
 function switchWidths(rem: number): number[] {
-  return [(ASK_BODY_BESIDE / DEFAULT_FONT) * rem, containerWidth("ask-block-line", rem)].flatMap(
-    (width) => [width - 1, width]
-  );
+  return [
+    (ASK_BODY_STACKED / DEFAULT_FONT) * rem,
+    (ASK_BODY_BESIDE / DEFAULT_FONT) * rem,
+    containerWidth("ask-block-line", rem),
+  ].flatMap((width) => [width - 1, width]);
 }
 
 /** What `drawn` draws at a root whose `rem` is `rem` px rather than the browser's own: each band
@@ -289,6 +302,103 @@ test("the margin card's header holds its layout from 216 px to its widest, whoev
   }
 });
 
+/** A card's header held to one line at every width it is read at: the kind, who asked and when,
+ *  the label and the copy control all on the line of the first. */
+const ONE_LINE_CARD: Drawn = { ...CARD_HEADER, lines: [[0, 1, 1]] };
+
+/** The ages the margin's long-time row seeds its asks at, each anchored in its own words: just
+ *  now, and backdated to two-digit minutes and hours, one day and the month before, the widest a
+ *  time says in its first hour, its first day, its first month and its first year. A margin
+ *  card's body is under 32rem, where the time says its short form - "just now", "45m ago", "23h
+ *  ago", "1d ago" and "1mo ago" - and at 32rem and wider the long form says "just now", "45
+ *  minutes ago", "23 hours ago", "yesterday" and "last month". */
+const AGES = [
+  { age: "just now", interval: null, quote: "cold start" },
+  { age: "45 minutes ago", interval: "45 minutes", quote: "replays the ledger" },
+  { age: "23 hours ago", interval: "23 hours", quote: "the budget holds" },
+  { age: "25 hours ago", interval: "25 hours", quote: "the window closes" },
+  { age: "40 days ago", interval: "40 days", quote: "The owner signs" },
+] as const;
+
+// SLOW(>=2s): five asks seeded and four backdated, the issue page loaded once at 1280 px, and five
+// headers swept from the margin's own width.
+test("the margin card's header is one line with its label and copy control from its width at a 1280 px window up, for an agent asker with its role control asked just now, 45 minutes, 23 hours, 25 hours and 40 days ago", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "## Specification\n\nThe mirror replays the ledger on a cold start, and the budget holds until the window closes. The owner signs the release.\n",
+    title: "Margin header",
+  });
+  const asks = [];
+  for (const { age, interval, quote } of AGES) {
+    const { id } = await createAsk(
+      issue.key,
+      { anchor: { artifact: "spec", quote }, question: `Who decides ${quote}?` },
+      asker
+    );
+    if (interval !== null) {
+      await sql(`update asks set created_at = now() - interval '${interval}' where id = '${id}'`);
+    }
+    const { ask } = await getAsk(id);
+    asks.push({ age, ask });
+  }
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    // The page's clock is held where the backdating left it, so each time says its age exactly.
+    const now = Date.now();
+    await page.clock.setFixedTime(now);
+    await page.setViewportSize({ height: 900, width: 1280 });
+    await page.goto(`/issues/${issue.key}`);
+    await page.getByRole("tab", { name: "Spec" }).click();
+    await expectRootFont(page, DEFAULT_FONT);
+    for (const { age, ask } of asks) {
+      const header = marginCard(page, ask.id).locator("[data-ask-header]").first();
+      // The asker is the session, drawn as the card's role control (˅) beside its live link.
+      await expect(header.locator("[data-ask-card-asked] button[aria-expanded]")).toBeVisible();
+      await expect(
+        header.locator('[data-ask-card-asked] a[aria-label^="Open live conversation"]')
+      ).toBeVisible();
+      // Under 32rem of body the time says its short form; its instant is the ask's. Each is a
+      // check of its own, so a layout that says the long form still reports its sweep.
+      const time = header.locator("[data-ask-card-asked] time");
+      await expect.soft(time).toHaveAttribute("datetime", ask.created_at);
+      await expect
+        .soft(time)
+        .toHaveText(relativeTimeLabel(new Date(ask.created_at), now, "short") ?? "", {
+          useInnerText: true,
+        });
+      // The margin's body stands between the width under which who asked and when take a line
+      // of their own (`ASK_BODY_STACKED`) and the width from which the end stands beside the
+      // words (`ASK_BODY_BESIDE`): the one-line side of the first, under the words.
+      const own = await hostWidth(header, CARD_HEADER);
+      expect(own, `asked ${age}: the margin card's body is under 32rem`).toBeLessThan(
+        ASK_BODY_BESIDE
+      );
+      expect(own, `asked ${age}: the margin card's body is 20rem or wider`).toBeGreaterThanOrEqual(
+        ASK_BODY_STACKED
+      );
+      await holds(
+        header,
+        ONE_LINE_CARD,
+        `the margin card asked ${age}, from its ${Math.floor(own)} px`,
+        Math.floor(own)
+      );
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+/** The card a decision block hosts under its own header, whose end nothing leads: the block's
+ *  frame draws the kind, so who asked is the end's first part, beside the label and the copy
+ *  control at every width, and never takes a line of its own (`CardAskHeader`). Its time moves
+ *  under the asker's name where the name's floor leaves it no room: under about 224 px of body
+ *  with the desktop's boxes and 244 px with a phone's, as its sweeps measured. */
+const BLOCK_CARD: Drawn = { ...CARD_HEADER, lines: [[0, 1, 2]] };
+
 /** A decision block's own header where a card under it draws the provenance: the urgency and
  *  `Decision`, on one line at every width. */
 const CARDED_BLOCK: Drawn = {
@@ -345,7 +455,7 @@ test("a decision block's headers hold their layout from 216 px to their widest, 
       );
       await holds(
         block.locator("article [data-ask-header]").first(),
-        hosted === "card" ? CARD_HEADER : recordHeader({ anchored: false, notched: false }),
+        hosted === "card" ? BLOCK_CARD : recordHeader({ anchored: false, notched: false }),
         `the block's ${hosted}, ${state}`
       );
     }
@@ -440,7 +550,7 @@ async function cardInReadingView(page: Page, askId: string): Promise<Locator> {
 }
 
 // SLOW(>=2s): six asks seeded, then on each side of `xl` the Inbox, the Conversation and the
-// issue page each loaded once, and eleven headers read at six widths each.
+// issue page each loaded once, and eleven headers read at eight widths each.
 test("at a 20 px default font the cards' and records' headers hold their layout just under and at each width it switches at, on both sides of xl", async ({
   browser,
 }) => {
@@ -527,7 +637,7 @@ test("at a 20 px default font the cards' and records' headers hold their layout 
 });
 
 // SLOW(>=2s): one decision block seeded, answered and its issue closed, then on each side of `xl`
-// the issue page loaded once and its block's header read at six widths.
+// the issue page loaded once and its block's header read at eight widths.
 test("at a 20 px default font a closed issue's answered block's header holds its layout just under and at each width it switches at, on both sides of xl", async ({
   browser,
 }) => {

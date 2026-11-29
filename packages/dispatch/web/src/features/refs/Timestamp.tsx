@@ -3,6 +3,13 @@ import { type ReactNode, useEffect, useState } from "react";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 
 const relativeFormatter = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+/** The short form's formatter: the reader's locale's own narrow words, a number and a unit for
+ *  every unit alike ("45m ago", "1d ago", "1w ago", "1mo ago") - `numeric: "always"`, so no unit
+ *  turns into a word of its own ("yesterday", "last month") that is wider than its number. */
+const shortRelativeFormatter = new Intl.RelativeTimeFormat(undefined, {
+  numeric: "always",
+  style: "narrow",
+});
 
 const RELATIVE_UNITS: Array<{ ms: number; unit: Intl.RelativeTimeFormatUnit }> = [
   { ms: 365 * 24 * 60 * 60 * 1000, unit: "year" },
@@ -53,16 +60,26 @@ export function resetTimestampTick(): void {
   pendingTick = undefined;
 }
 
+/** Which words a relative time is said in: the long form's whole words ("45 minutes ago"), or
+ *  the short form's narrow ones ("45m ago") for a line too narrow for them. */
+export type RelativeTimeForm = "long" | "short";
+
 /** "4 minutes ago", "just now": the relative form every `<Timestamp>` shows, for a caller that
- *  needs it as text (an attribute). */
-export function relativeTimeLabel(at: Date, now: number): string | undefined {
+ *  needs it as text (an attribute). `short` says it in the locale's narrow words with a number
+ *  for every unit ("4m ago", "1d ago"), and under a minute both forms say "just now". */
+export function relativeTimeLabel(
+  at: Date,
+  now: number,
+  form: RelativeTimeForm = "long"
+): string | undefined {
   const deltaMs = at.getTime() - now;
   if (Math.abs(deltaMs) < 60_000) {
     return "just now";
   }
+  const formatter = form === "short" ? shortRelativeFormatter : relativeFormatter;
   for (const { ms, unit } of RELATIVE_UNITS) {
     if (Math.abs(deltaMs) >= ms) {
-      return relativeFormatter.format(Math.round(deltaMs / ms), unit);
+      return formatter.format(Math.round(deltaMs / ms), unit);
     }
   }
 }
@@ -73,6 +90,18 @@ export function exactTimeLabel(at: Date): string {
   return at.toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
 }
 
+/** The containers a `<Timestamp>` can draw its short form under (`TimestampProps.shortUnder`),
+ *  each with the classes that show one form and take the other out of the page - `hidden` is
+ *  `display: none`, so a screen reader reads the drawn form alone. Written whole, since Tailwind
+ *  generates only the class strings it finds in the source. */
+const SHORT_FORM_UNDER = {
+  /** An ask body under 32rem (`@container/ask-body`, `AskHeader.tsx`'s `CardAskHeader`). */
+  "ask-body": {
+    long: "@max-[32rem]/ask-body:hidden",
+    short: "hidden @max-[32rem]/ask-body:inline",
+  },
+} as const;
+
 export interface TimestampProps {
   at: string;
   className?: string;
@@ -81,13 +110,18 @@ export interface TimestampProps {
    *  tooltip carries the instant it is not drawn as well: the two say the same thing, and the
    *  drawn one would widen a chip a narrow host - a Board card, a List row - has no room for. */
   exact?: boolean;
+  /** Draws the relative age in its short form (`relativeTimeLabel`'s `short`) where the named
+   *  container is narrow, and in its long form elsewhere: both forms are in the one `<time>`,
+   *  and the container query shows one of them, so the shared tick keeps both current. Under a
+   *  minute, where both forms say "just now", it is drawn once. */
+  shortUnder?: keyof typeof SHORT_FORM_UNDER;
 }
 
 /** Renders a relative time ("4 minutes ago") that keeps itself current, with the absolute
  * value available on hover (`title`) and to assistive tech (`datetime`). Inside `NoTooltips`
  * (`components/tooltips.tsx`, the new issue page) it carries no `title`, and with `exact` it
  * says the instant in words instead. */
-export function Timestamp({ at, className, exact = false }: TimestampProps): ReactNode {
+export function Timestamp({ at, className, exact = false, shortUnder }: TimestampProps): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
   const [, forceUpdate] = useState(0);
@@ -107,6 +141,9 @@ export function Timestamp({ at, className, exact = false }: TimestampProps): Rea
       </time>
     );
   }
+  const now = Date.now();
+  const long = relativeTimeLabel(date, now);
+  const short = shortUnder === undefined ? long : relativeTimeLabel(date, now, "short");
   return (
     <time
       className={shownClassName}
@@ -114,7 +151,18 @@ export function Timestamp({ at, className, exact = false }: TimestampProps): Rea
       title={tooltips ? date.toLocaleString() : undefined}
       {...page?.authorText}
     >
-      {relativeTimeLabel(date, Date.now())}
+      {shortUnder === undefined || short === long ? (
+        long
+      ) : (
+        <>
+          <span className={SHORT_FORM_UNDER[shortUnder].long} data-time-form="long">
+            {long}
+          </span>
+          <span className={SHORT_FORM_UNDER[shortUnder].short} data-time-form="short">
+            {short}
+          </span>
+        </>
+      )}
       {exact && !tooltips ? ` (${exactTimeLabel(date)})` : null}
     </time>
   );

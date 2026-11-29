@@ -3187,7 +3187,10 @@ test("the default shapes keep their recorded class strings", async () => {
     classAt("AskCard bullet", article.querySelector("[data-ask-bullet] > i"));
     const kind = card.getByText("question", { exact: true });
     classAt("AskCard kind", kind);
-    const end = parentOf(kind);
+    // The line's end holds what leads it and who asked in a part of their own, beside the label
+    // and the copy control (`CardAskHeader`), so it is found by its own mark.
+    const end = kind.closest<HTMLElement>("[data-ask-card-end]");
+    if (end === null) throw new Error("the kind stands in no line");
     expect(parentOf(end)).toBe(parentOf(words));
     expect(classOf(end)).toEqual(
       expect.arrayContaining(["text-xs", "leading-6", "text-slate-500", "dark:text-slate-400"])

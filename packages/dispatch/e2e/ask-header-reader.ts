@@ -1,9 +1,10 @@
 // The one reader of an ask header's geometry, which every row of `ask-header-sweep.e2e.ts` and
 // `ask-header-at-width.e2e.ts` reads its headers through (dispatch://INFRA-341, R1).
 // `readHeader` reads, in the page, what a header draws at the width it has; a sweep is that
-// reading at every width from `NARROWEST` up, `STEP` px at a time, the way a host of that width
-// would draw it; a switch-width row is that reading at the widths a layout switches at alone; and
-// a host-width row is one reading at the width its host draws the header at. Each reading fails
+// reading at every width from `NARROWEST` up - or from the width its host draws it, where a row
+// holds that host's widths alone - `STEP` px at a time, the way a host of that width would draw
+// it; a switch-width row is that reading at the widths a layout switches at alone; and a
+// host-width row is one reading at the width its host draws the header at. Each reading fails
 // on the five checks `ask-header-sweep.e2e.ts`'s head names. What each place draws (`Drawn`) and
 // what each row holds it to stay beside the rows, in those two files and in
 // `ask-header-rows.ts`, which holds what both share: this module is what they read with, and
@@ -19,9 +20,6 @@ const NARROWEST = 216;
  *  header its host draws wider is swept to its own width. */
 const WIDEST = 960;
 const STEP = 4;
-/** The fewest widths a sweep reads a header at: every `STEP` from `NARROWEST` while under
- *  `WIDEST`, and `WIDEST` itself. A header its host draws wider is read at more. */
-const SWEPT_WIDTHS = Math.ceil((WIDEST - NARROWEST) / STEP) + 1;
 
 /** How many lines a row draws, by the header's width: each band is `[from, least, most]`, read
  *  from the widest down, and the first whose `from` the width reaches decides. */
@@ -320,14 +318,13 @@ function readHeader(
           part.element.closest("[data-copy-ref]") === null &&
           part.rects.length > 0
       );
+      // The copy control holds the row's first line, the line of its first part: the kind and who
+      // asked. A label on a line under them takes the control there, and that fails.
       const first = inRow[0];
-      // The copy control holds the line of the place's state label, where it draws one, and of
-      // the row's first part where it draws none.
-      const lead = inRow.find((part) => part.element.matches("[data-ask-state-label]")) ?? first;
       const copyPart = all.find((part) => part.element === copy);
-      if (copy !== null && lead !== undefined && copyPart !== undefined) {
-        if (!sameLine(spanOf(copyPart.rects), spanOf(lead.rects))) {
-          fail(`the copy control is not on the line of ${lead.name}`);
+      if (copy !== null && first !== undefined && copyPart !== undefined) {
+        if (!sameLine(spanOf(copyPart.rects), spanOf(first.rects))) {
+          fail(`the copy control is not on the line of ${first.name}`);
         }
       }
       for (const span of inRow.map((part) => spanOf(part.rects)).sort((a, b) => a.top - b.top)) {
@@ -346,6 +343,19 @@ function readHeader(
         fail(
           `the row draws ${lines.length} line${lines.length === 1 ? "" : "s"}, where its place draws ${band[1] === band[2] ? band[1] : `${band[1]} to ${band[2]}`}`
         );
+      }
+      // A place that draws one line holds every part of the row to it, the copy control's
+      // included: each part starts above the foot of every other. The lines counted above take
+      // a part centred beside two lines into both - the kind beside an asker's name whose time
+      // moved under it - and count them as one.
+      if (band?.[2] === 1 && lines.length === 1) {
+        const spans = [...inRow, ...(copyPart === undefined ? [] : [copyPart])]
+          .filter((part) => part.rects.length > 0)
+          .map((part) => spanOf(part.rects));
+        const top = Math.max(...spans.map((span) => span.top));
+        if (top >= Math.min(...spans.map((span) => span.bottom)) - SLACK) {
+          fail("the row's parts stand on more than one line, where its place draws 1");
+        }
       }
     }
 
@@ -469,15 +479,33 @@ function readAtEach(readings: readonly Reading[], least: number, what: string): 
     .toBeGreaterThanOrEqual(least);
 }
 
-/** Sweeps one header and holds it to its place, as one reported check of the row. */
-export async function holds(header: Locator, drawn: Drawn, what: string): Promise<void> {
+/** Sweeps one header from `from` - the narrowest a host draws any header, unless the row names
+ *  its own host's width - and holds it to its place, as one reported check of the row. */
+export async function holds(
+  header: Locator,
+  drawn: Drawn,
+  what: string,
+  from = NARROWEST
+): Promise<void> {
   await expect(header).toBeVisible();
   const readings = await header.evaluate(readHeader, {
     drawn,
-    widths: { from: NARROWEST, step: STEP, widest: WIDEST },
+    widths: { from, step: STEP, widest: WIDEST },
   });
-  readAtEach(readings, SWEPT_WIDTHS, what);
+  // The fewest widths that is: every `STEP` from `from` while under `WIDEST`, and `WIDEST`
+  // itself. A header its host draws wider is read at more.
+  readAtEach(readings, Math.max(Math.ceil((WIDEST - from) / STEP), 0) + 1, what);
   expect.soft(byWidth(failuresOf(readings)), what).toEqual([]);
+}
+
+/** The width of the box a sweep sizes for `header` (`Drawn.sized`, else the header's own), as
+ *  its host draws it: where a row sweeps from its host's width rather than from the narrowest. */
+export async function hostWidth(header: Locator, drawn: Drawn): Promise<number> {
+  return header.evaluate(
+    (node, sized) =>
+      ((sized === null ? null : node.closest(sized)) ?? node).getBoundingClientRect().width,
+    drawn.sized ?? null
+  );
 }
 
 /** Reads `header` at each of `widths` alone, as a sweep reads it at each of its own, and holds it

@@ -9,6 +9,7 @@ import { api } from "../../api/client";
 import type { Ask } from "../../api/types";
 import { AskBlockCard } from "../doc/AskBlockCard";
 import type { AskBlockHost } from "../doc/typed-block-drawing";
+import { relativeTimeLabel } from "../refs/Timestamp";
 import { AskCompletionCard } from "./AskCompletionCard";
 import { AskHeader, askStateLabel } from "./AskHeader";
 
@@ -121,6 +122,39 @@ test("the Inbox card draws an open ask's state label as text", () => {
     expect(labels(head)).toEqual(["Open"]);
   } finally {
     view.unmount();
+  }
+});
+
+test("the card says when it was asked in one time, short under 32rem of body and long wider, and a record says it long", () => {
+  const at = new Date(ask.created_at);
+  const now = at.getTime() + 23 * 60 * 60_000;
+  const nowSpy = spyOn(Date, "now").mockReturnValue(now);
+  const card = renderCard(<AskHeader ask={ask} place="card" />);
+  const record = renderCard(
+    <AskCompletionCard artifactSlug={undefined} ask={answeredAsk} edits={[]} />
+  );
+  try {
+    const times = header(card.container).querySelectorAll("time");
+    expect(times).toHaveLength(1);
+    const time = times[0];
+    // The instant is the ask's in either form, and its tooltip says it whole.
+    expect(time?.dateTime).toBe(ask.created_at);
+    expect(time?.title).toBe(at.toLocaleString());
+    const long = time?.querySelector('[data-time-form="long"]');
+    const short = time?.querySelector('[data-time-form="short"]');
+    expect(long?.textContent).toBe(relativeTimeLabel(at, now, "long"));
+    expect(short?.textContent).toBe(relativeTimeLabel(at, now, "short"));
+    // The container query of the ask body's own width shows one and takes the other out.
+    expect(long?.className).toBe("@max-[32rem]/ask-body:hidden");
+    expect(short?.className).toBe("hidden @max-[32rem]/ask-body:inline");
+    // A record's line wraps as text does and says the long form alone.
+    const recordTime = header(record.container).querySelector("time");
+    expect(recordTime?.textContent).toBe(relativeTimeLabel(at, now, "long"));
+    expect(recordTime?.querySelector("[data-time-form]")).toBeNull();
+  } finally {
+    card.unmount();
+    record.unmount();
+    nowSpy.mockRestore();
   }
 });
 

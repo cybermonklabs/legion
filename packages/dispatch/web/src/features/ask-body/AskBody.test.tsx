@@ -388,7 +388,9 @@ test("the first line draws question, the author and the time at its right end", 
     const body = bodyOf(card.container);
     const words = await within(body).findByText("Approve spec.md (version 12)?");
     const kind = within(body).getByText("question", { exact: true });
-    const end = kind.parentElement;
+    // The line's end holds what leads it and who asked in a part of their own, beside the label
+    // and the copy control (`CardAskHeader`), so it is found by its own mark.
+    const end = kind.closest<HTMLElement>("[data-ask-card-end]");
     if (end === null) throw new Error("the kind stands in no line");
     // The words and the line's end share one row, the words first.
     expect(end.parentElement?.contains(words)).toBe(true);
