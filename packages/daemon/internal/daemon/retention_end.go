@@ -32,7 +32,10 @@ import (
 // ended its last look (its bound and a look's, workflow.CheckLookBound), and runs once then; the
 // check's close makes it due sooner (workflow's rearmRetentionEnd). The wait is a checkOwed, whose
 // retry is written under a lock on the check (the outbox's retryAfterCheck), so a close between
-// this read and that write is not lost.
+// this read and that write is not lost. It waits as well while a retro after a close holds the
+// issue (retroHold): its own retro after its close, whose agent's claim and pod are the issue's
+// own, and the wake of a retro's finding the issue takes as a gate root, whose architect's claim a
+// retirement here would end before that wake could bring it back.
 func (r *outbox) retentionEnd(ctx context.Context, row record.OutboxRow, payload record.RetentionEnd) error {
 	if r.supervisor == nil {
 		return errors.New("retention end executor has no claim supervisor")
@@ -59,18 +62,15 @@ func (r *outbox) retentionEnd(ctx context.Context, row record.OutboxRow, payload
 			"the retention of %s ends after the production check it owes, bound to end its last look by %s",
 			issue.Key, bound.UTC().Format(time.RFC3339)))}
 	}
-	for _, role := range claim.Roles {
-		token, err := claim.NewToken(r.project, row.Issue, role)
+	if until, held, err := r.retroHold(ctx, row.Issue); err != nil || held {
 		if err != nil {
-			return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
+			return err
 		}
-		machine, found := r.supervisor.Machine(token)
-		if !found || machine.Claim().State != supervise.StateSuspended && machine.Claim().State != supervise.StateFailed {
-			continue
-		}
-		if err := machine.Handle(ctx, supervise.RequestIssueClose{Claim: token}); err != nil {
-			return fmt.Errorf("retire claim %s at the end of its issue's retention: %w", token, err)
-		}
+		return wait.Until(until, fmt.Sprintf("the retention of %s ends after the retro after a close that holds it, by %s",
+			issue.Key, until.UTC().Format(time.RFC3339)))
+	}
+	if err := r.retireStoppedClaims(ctx, row.Issue, "the end of its issue's retention"); err != nil {
+		return err
 	}
 	r.forgetIdleRelease(ctx, row.Issue)
 	if err := r.removeRetainedWorkspace(ctx, *issue); err != nil {

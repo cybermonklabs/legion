@@ -5,6 +5,7 @@
 package pods
 
 import (
+	"strconv"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -32,6 +33,41 @@ const (
 	WakeBackstop     = "backstop"
 	WakePause        = "pause"
 )
+
+// RetroWakeWindow is how long after a retro Legion ran after a close ended the architect of the
+// issue's gate root still takes the wake of a retro's finding (record.SuperviseRequest.
+// RetroWake): the hour the Envoy listener keeps a role message that no live session holds, which is
+// roleKeepWindow in packages/envoy/cmd/listener/role_keep.go. That is the listener's main package,
+// which nothing imports, so the value is written again here, and it moves with that one. A retro's
+// agent publishes its finding to the gate root architect's role topic and reports a moment later,
+// and its report can end the retro before the listener's report of the message has woken anyone;
+// the message waits for its reader that long, and so does the wake that brings the architect back
+// to read it.
+const RetroWakeWindow = time.Hour
+
+// retroWakeInterval is RetroWakeWindow as a PostgreSQL interval.
+var retroWakeInterval = "interval '" + strconv.FormatInt(int64(RetroWakeWindow/time.Second), 10) + " seconds'"
+
+// RetroWakeSQL selects, over now, an SQL expression of the moment it is read at, every retro after
+// a close that holds the architect of its issue's gate root to the wake of a retro's finding: one
+// open (run_retros: opened, not ended), or one that ended no earlier than RetroWakeWindow before
+// now. Each row is the retro's issue (issue) and the moment that hold ends (wake_until):
+// RetroWakeWindow after the retro's end, or after its bound while it is open, the latest it can
+// end.
+//
+// Which gate root an issue answers to is read on the Dispatch chain (record.Chains.StateTree), and
+// no select reads the chain, so this names the issues and each reader asks the chain of them: the
+// record's read (record.Postgres.RetroWakes), which the workflow's TakesRetroWake reads for the
+// wake of a gate root's architect, the outbox's fence of that wake's start, the send of its task
+// and the issue's own cleanup, and the store's pod gate, which holds the gate root's pod for the
+// architect so woken (store's retroWakeRoots). It is the one statement of which retros hold that
+// wake, and every reader embeds this text. The store reads now as its own clock (now()); the
+// record's read is given the caller's.
+func RetroWakeSQL(now string) string {
+	return `select rw.issue, coalesce(rw.ended_at, rw.bound_at) + ` + retroWakeInterval + ` as wake_until
+		from run_retros rw where rw.opened_at is not null
+		and (rw.ended_at is null or rw.ended_at >= ` + now + ` - ` + retroWakeInterval + `)`
+}
 
 // IdleClaim is one claim of an issue's pod as the idle rule reads it. Every field comes from the
 // store and none from a live machine: the claims table, but for the four of its role's record
@@ -200,10 +236,11 @@ type IdleView struct {
 	// IssueSuspendQueued is whether the issue's issue_suspend row does, the act of a close that
 	// deletes its Sandbox, its pod and its disk. CheckLookOpen is whether a look of the issue's
 	// production check is open: its bound row (record.CheckLook) still waits, and the look's end
-	// stops the checking role and deletes the Sandbox. Only the rule for the pod of an issue the
+	// stops the checking role and deletes the Sandbox. The rule for the pod of an issue the
 	// workflow has taken out reads the three (workflow.LeftPodClose): each says a close of that
 	// pod is still under way or still to come, so the rule leaves the pod to it rather than
-	// stopping it a second time.
+	// stopping it a second time. The idle rule reads CheckLookOpen too, and hands that rule a pod
+	// that only RetroHolds keeps the workflow's while the look is open (workflow.IdleRelease).
 	RoleStopQueued     bool
 	IssueSuspendQueued bool
 	CheckLookOpen      bool
@@ -259,34 +296,53 @@ type IdleView struct {
 	// never reads it: it is here because the daemon's pass needs it to know whether it has a
 	// streak to end, and the view is the one read of the pod that pass already makes.
 	Holding bool
+	// RetroHolds is whether a retro Legion runs after a close holds the issue's pod: a retro after
+	// the issue's own close is open, whose agent works in the pod, or the issue is the gate root,
+	// on the Dispatch chain, of an issue whose retro after a close is open or ended within
+	// RetroWakeWindow (RetroWakeSQL), whose finding wakes the issue's architect in the pod. The pod
+	// gate treats the issue as the workflow's to run while it stands (Standing.Live), and the idle
+	// release, not a close, stops such a role once its turn ends. The store's idle view fills it.
+	RetroHolds bool
 }
 
-// Standing is where one issue stands in the two plain fields the pod gate reads: its phase and
-// its Dispatch status.
+// Standing is where one issue stands in the plain fields the pod gate reads: its phase, its
+// Dispatch status, and whether a retro after a close holds its pod.
 type Standing struct {
 	Phase  phase.Phase
 	Status string
+	// RetroHolds is whether a retro Legion runs after a close holds the issue's pod
+	// (IdleView.RetroHolds): it leaves InWorkflow as it is, and Live reads it to say the pod is
+	// still the workflow's.
+	RetroHolds bool
 }
 
 // Standing is the issue's own standing.
 func (v IdleView) Standing() Standing {
-	return Standing{Phase: v.Phase, Status: v.Status}
+	return Standing{Phase: v.Phase, Status: v.Status, RetroHolds: v.RetroHolds}
 }
 
 // InWorkflow is whether one issue's status and phase alone are still the workflow's: it carries
 // no status that takes an issue out of the workflow (outOfWorkflow, which is
 // record.OutOfWorkflow — this package sits below record, so the rule is passed in rather than
 // restated) and its phase is short of done. For every status Dispatch has, it answers as
-// record.InLegionsWork answers of a record, which states the rule by the statuses in work.
-//
-// It is the one gate every path that acts on an idle or released pod reads — the idle rule, a
-// wake applied inside a fact, a wake the outbox takes for a delivery it holds, and the store's own
-// authorization of a release's teardown — because a pod whose work has stopped being the
-// workflow's is a stop's to end, never a release's to take or a wake's to bring back. Each reads
-// the issue's own standing and nothing above it (R20 of dispatch://INFRA-3320), and a new
-// terminal phase added here moves all of them together.
+// record.InLegionsWork answers of a record, which states the rule by the statuses in work. It reads
+// the issue's own standing and nothing above it (R20 of dispatch://INFRA-3320), and a new terminal
+// phase added here moves every reader together.
 func (s Standing) InWorkflow(outOfWorkflow func(status string) bool) bool {
 	return !outOfWorkflow(s.Status) && s.Phase != phase.Done
+}
+
+// Live is whether the issue's pod is still the workflow's to run: the issue is in the workflow by
+// its own standing (InWorkflow), or a retro after a close holds its pod (Standing.RetroHolds),
+// which runs after the close, whatever the issue stands at.
+//
+// It is the one gate every path that acts on an idle or released pod reads — the idle rule and the
+// store's own authorization of a release's teardown and of a cancel's resumes — because a pod
+// whose work has stopped being the workflow's is a stop's to end, never a release's to take. A wake
+// reads InWorkflow, and the retro's hold of the one claim it wakes (the workflow's RetroWakeOf),
+// since the retro holds the pod for its agent and its gate root's architect alone.
+func (s Standing) Live(outOfWorkflow func(status string) bool) bool {
+	return s.RetroHolds || s.InWorkflow(outOfWorkflow)
 }
 
 // QuietSince is when anything of the pod was last recorded — the newest claim write of any of its

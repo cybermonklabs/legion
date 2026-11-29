@@ -31,6 +31,15 @@ import (
 // with the disk it ran on, by the issue's own identity (record.IssueSuspend), unless the check
 // keeps it. Every claim above is one of Legion's own.
 //
+// A done is also where the retro of the issue's run is owed (retroAtClose): a run that started
+// and had no retro row gets its retro after the close, as a merged issue gets its check. The close
+// spares the retro's agent beside any checking role, so no suspension of the pod is written while
+// either is spared, and opens the retro once its stops are queued (openRetroAfterClose); the
+// retro's end stops that agent and writes the suspension (finishRetroAfterClose). A retro running
+// at the close keeps its turn, and the agent of a retro after an earlier close that is still open
+// is spared by any later move of the issue too. The claims and the pod a retro keeps are its own
+// issue's (R17): no other issue waits for it.
+//
 // What stays is the issue's run: its phase, its hold, its wait on a person, the start it holds in
 // awaiting_children (record.Issue.ChildrenWait, R13), its generation, its sessions, its branch and
 // its pull request. Its task stays standing at the step it ran, stopped as stop_task stops it
@@ -75,6 +84,20 @@ import (
 // conflict afresh. This is the one place an issue leaves Legion's work, so it is the one clear of
 // a departure.
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
+	// The issue's retro is decided as it stands, before the leave stops its task and its claims.
+	plan, err := e.retroAtClose(ctx, tx, issue, status)
+	if err != nil {
+		return err
+	}
+	return e.leaveWith(ctx, tx, issue, status, plan)
+}
+
+// leaveWith is leave with plan, what the close owes the retro of the issue's run (retroAtClose),
+// decided by its caller on the issue as it stood before anything of the departure was written: a
+// person's move leaves the issue's phase as it was (leave), and a close the daemon queued writes
+// the phase done before it leaves (closeLanded), so that close decides the plan first, and a retro
+// running when it lands keeps its turn as at a person's done.
+func (e *Engine) leaveWith(ctx context.Context, tx pgx.Tx, issue record.Issue, status string, plan retroClosePlan) error {
 	e.logOnCommit(ctx, "workflow: issue left Legion's work", "issue", issue.Key, "status", status, "phase", issue.Phase)
 	if err := e.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
 		return fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
@@ -109,20 +132,32 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		return err
 	}
 	merged := status == "done" && pr != nil && pr.State == record.PullRequestMerged
-	op, except := record.SuperviseOp("suspend"), claim.Role("")
+	op := record.SuperviseOp("suspend")
 	if status == "done" {
 		op = "issue_close"
 	}
-	if merged {
-		except = e.checkRole()
+	// The close spares the roles that still work the issue after it: the checking role of a merged
+	// issue, the agent of the retro the close starts or keeps, and the agent of a retro after an
+	// earlier close that is still open.
+	var spared []claim.Role
+	if merged && e.checkRole() != "" {
+		spared = append(spared, e.checkRole())
 	}
-	if err := e.everyClaim(ctx, tx, issue, op, fmt.Sprintf("%s is %s", issue.Key, status), except); err != nil {
+	if plan.kind != retroCloseNone {
+		spared = spareRole(spared, plan.agent)
+	}
+	if spared, err = e.spareRetroAgent(ctx, tx, issue, spared); err != nil {
+		return err
+	}
+	if err := e.everyClaim(ctx, tx, issue, op, fmt.Sprintf("%s is %s", issue.Key, status), spared...); err != nil {
 		return err
 	}
 	if err := e.releaseParkedClaim(ctx, tx, issue, status); err != nil {
 		return err
 	}
-	if except == "" {
+	// A spared claim holds the pod, so the Sandbox stays while any claim is spared: the close of
+	// the check, or the end of the retro, writes the suspension (closeCheck, finishRetroAfterClose).
+	if len(spared) == 0 {
 		if err := e.suspendPod(ctx, tx, issue); err != nil {
 			return err
 		}
@@ -147,6 +182,10 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		if err := e.closeAwaitingMerge(ctx, tx, *current); err != nil {
 			return err
 		}
+	}
+	// The retro opens after the close, as the check does, so its start follows the stops above.
+	if err := e.openRetroAfterClose(ctx, tx, issue, plan, pr, chains); err != nil {
+		return err
 	}
 	if !merged {
 		return nil

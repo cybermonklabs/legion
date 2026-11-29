@@ -82,11 +82,18 @@ func (e *Engine) writeClose(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // merge's close, where its last step passed, and left at close_root, where it never did. An issue
 // held from merging, a stopped task's hold among them, closes at its merge with its task kept at
 // the merge. The issue leaves as every done does (leave): its claims retire, after the production
-// check a merged issue opens now, and its pod goes.
+// check a merged issue opens now, and its pod goes. What the close owes the retro of its run is
+// decided first, on the issue as it stands in its phase (retroAtClose), since the phase-done write
+// below would read a retro running when the close lands as one the run had and keeps no turn of:
+// a retro running then keeps its turn and its agent, as at a person's done (leaveWith).
 func (e *Engine) closeLanded(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	kind := issue.PendingClose.Kind
 	from := issue.Phase
 	trigger := kind
+	plan, err := e.retroAtClose(ctx, tx, issue, "done")
+	if err != nil {
+		return err
+	}
 	w, err := e.walk(ctx, tx, issue)
 	if err != nil {
 		return err
@@ -106,7 +113,7 @@ func (e *Engine) closeLanded(ctx context.Context, tx pgx.Tx, issue record.Issue)
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: phase changed", "issue", issue.Key, "tree", issue.Tree, "from", from, "to", phase.Done, "trigger", trigger, "status", "done")
-	return e.leave(ctx, tx, issue, "done")
+	return e.leaveWith(ctx, tx, issue, "done", plan)
 }
 
 // closeRefused is Dispatch's refusal of the close the daemon queued for an issue

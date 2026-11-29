@@ -106,7 +106,7 @@ func TestReconcileAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineWhenTheCo
 
 // Routing a snapshot's status change through the engine only for
 // record.OutOfWorkflow statuses pre-filtered a decision Engine.dispatchIssue already makes on its
-// own sequence fence, which also re-enters a child set back to todo (ReenterChild). A parked
+// own sequence fence, which also opens a new run of a child set back to todo (NewRun). A parked
 // child — recorded todo at phase done under a live tree because its own live todo event never
 // arrived (the recreated-consumer case) — was left stranded: recordObservation wrote its status to
 // todo with no generation bump and no re-entry. The condition is now sequence-based

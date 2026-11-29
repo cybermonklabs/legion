@@ -129,7 +129,14 @@ func (e *Engine) opensNewRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // plan for a stopped task (record.HoldTaskStopped), and the last issue beneath a parent held
 // before its retro leaving the workflow (record.HoldForChildren). The architect above the issue is
 // told the issue is back in work (tellAbove).
+//
+// The return ends the issue's open retro after its close as stopped, with no rating (EndOpenRetro):
+// the issue is in work again, which the retro's task says it is not, and the claims and the pod the
+// retro kept are the returned work's.
 func (e *Engine) ReturnToWork(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+	if err := e.EndOpenRetro(ctx, tx, issue); err != nil {
+		return err
+	}
 	back, err := e.takeBack(ctx, tx, issue, fact, PhaseStatus(issue.Phase),
 		fmt.Sprintf("%s is %s again; it resumes %s at a new phase entry", issue.Key, fact.Status, issue.Phase))
 	if err != nil {
@@ -491,7 +498,9 @@ func (e *Engine) tellAbove(ctx context.Context, tx pgx.Tx, chains *record.Chains
 // issue's document has since moved past is kept first (keepStaleApproval, R3), so the new run's
 // architect is told to request approval of the latest version. An open production check closes as
 // not run (markCheckClosed): the new run's generation fences a completion left by an interrupted
-// phase, and the closed check refuses an old look's report, so every claim stays live. The claims
+// phase, and the closed check refuses an old look's report, so every claim stays live. Its open
+// retro after a close ends as stopped by the todo, with no rating (EndOpenRetro), and refuses that
+// retro's report too. The claims
 // come back on their sessions when the new run's starts reach them. These starts ask for no new
 // session themselves, and decide nothing but the promotion's start of the architect of an issue
 // that starts as a root (StartPromotedArchitect): none of the others launches again the agent of a
@@ -517,6 +526,9 @@ func (e *Engine) NewRun(ctx context.Context, tx pgx.Tx, issue record.Issue, fact
 		if err := e.markCheckClosed(ctx, tx, check, record.CheckNotRun); err != nil {
 			return err
 		}
+	}
+	if err := e.EndOpenRetro(ctx, tx, issue); err != nil {
+		return err
 	}
 	if err := e.keepStaleApproval(ctx, tx, issue.Key); err != nil {
 		return err

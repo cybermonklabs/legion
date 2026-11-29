@@ -1,17 +1,23 @@
 -- 20261128030241_outbox_kinds_after_the_state_events.up.sql — the outbox's kind check once more,
--- above dispatch://INFRA-3931's state events (20261126163320) and dispatch://INFRA-3144's claim
--- left (20261127193428, #5908), with the kinds of every list below it: the merge's union of main's
--- state events and dispatch://INFRA-4730's retention end.
+-- above dispatch://INFRA-3931's state events (20261126163320), dispatch://INFRA-5602's run retros
+-- (20261126164240, #5630) and dispatch://INFRA-3144's claim left (20261127193428, #5908), with the
+-- kinds of every list below it: the merge's union of main's state events and retro bound and
+-- dispatch://INFRA-4730's retention end.
 --
--- The check is one list, so the migration that sets it names every kind: 20261126163320's
--- thirty-seven, its three state kinds (state_change, state_admission, state_boot), merge_holds_changed
--- and dispatch://INFRA-4730's retention_end among them. 20261122154645_issue_facts and
--- 20261126163320 name these same kinds (each file says why), so on every database the check
--- stands as this list whichever of them was applied last, and a row of any of them pending at the
--- upgrade is kept through it: the constraint validates every row the table holds, and a kind left
--- out would fail the upgrade over its pending row. 20261127193428_claim_left writes no kind (it
--- adds issues.claim_left alone), so this list is the same above it as it was above
--- 20261126163320.
+-- The check is one list, so the migration that sets it names every kind: thirty-eight, the
+-- thirty-seven of main's 20261126164240_run_retros, its three state kinds (state_change,
+-- state_admission, state_boot), merge_holds_changed and retro_bound among them, with
+-- dispatch://INFRA-4730's retention_end added. Two lists below it name these same kinds, kind by
+-- kind: 20261122154645_issue_facts, and 20261126164240_run_retros, to which the merge of main
+-- 5e2a1c56 added retention_end (each header says why); 20261126163320 names all but retro_bound.
+-- So on every database the check stands as this list once the last of the three is
+-- applied: on a fresh database and on one main migrated, that is this file; on one a build of this
+-- branch migrated before that merge, which records this version already, it is
+-- 20261126164240_run_retros, applied after it, whose list is this one. A row of any of those kinds
+-- pending at the upgrade is kept through each of them: the constraint validates every row the
+-- table holds, and a kind left out would fail the upgrade over its pending row.
+-- 20261127193428_claim_left writes no kind (it adds issues.claim_left alone), so this list is the
+-- same above it as it was above 20261126164240.
 --
 -- Its version is what the merge needs beside the list. Migrate applies every migration a database
 -- has not recorded, below its newest version as above it (store.Migrate), and the store reports
@@ -39,4 +45,5 @@ alter table outbox add constraint outbox_kind_check check (kind in (
   'gated_steps_publish', 'claim_release', 'hook_prompt', 'design_gates_publish', 'update_ask',
   'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record',
   'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed',
-  'merge_holds_changed', 'retention_end', 'state_change', 'state_admission', 'state_boot'));
+  'merge_holds_changed', 'retention_end', 'state_change', 'state_admission', 'state_boot',
+  'retro_bound'));

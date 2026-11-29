@@ -2785,6 +2785,37 @@ type Store interface {
 	PutProductionCheck(ctx context.Context, tx pgx.Tx, check ProductionCheck) error
 	// OpenProductionChecks is every open check, oldest opened first, then by issue.
 	OpenProductionChecks(ctx context.Context, tx pgx.Tx) ([]ProductionCheck, error)
+	// MarkRunStarted records that the run (issue, generation) started at at, keeping the earliest
+	// start the row holds: the one write of RunRetro.StartedAt, made where an issue's first phase
+	// starts and for each issue above it on its Dispatch chain. MarkRetroStarted records the start
+	// of a retro step of the run in the transaction that writes the step's start, keeping the first
+	// (RunRetro.RetroStartedAt). Both are what the close reads to decide whether a retro is owed.
+	// tree is the tree the issue's record stores (Issue.Tree), written for the release before.
+	MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time) error
+	MarkRetroStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time) error
+	// OpenRetroAfterClose opens the retro Legion runs after the issue's close on the run's row
+	// (openedAt, the bound it ends at, its agent's claim token, and the entry of a retro already
+	// running at the close), and refuses a run with no row or one whose retro after a close was
+	// opened already; tree is written for the release before, as MarkRunStarted writes it.
+	// EndRetroAfterClose ends it with an outcome and its cause, and answers the row and true, or the
+	// zero row and false where the retro is not open.
+	OpenRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string,
+		openedAt, boundAt time.Time, agent claim.Token, entry int64) error
+	EndRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64,
+		endedAt time.Time, outcome RetroOutcome, cause RetroEndCause) (RunRetro, bool, error)
+	// RunRetro is the row of the issue's run generation, NewestRunRetro the row of its newest run,
+	// and NewestRetroAfterClose the row of its newest run that holds a retro after a close; each
+	// nil for none.
+	RunRetro(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*RunRetro, error)
+	NewestRunRetro(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
+	NewestRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
+	// OpenRetroOfIssue is the issue's open retro after a close, nil for none.
+	OpenRetroOfIssue(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
+	// RetroWakes is every retro after a close of an issue of project, the Dispatch project key,
+	// that holds the architect of its issue's gate root to the wake of a retro's finding at now:
+	// open, or ended within pods.RetroWakeWindow of now, by issue. The caller reads each issue's
+	// gate root on the Dispatch chain (the workflow's TakesRetroWake).
+	RetroWakes(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]RetroWake, error)
 	// SessionClaimsOf says whether the agent session holds a claim of one of issues: the issues
 	// whose gate root is one issue's, which the caller reads from its Chains, never the tree a
 	// claim stores (R18 of dispatch://INFRA-3320). No issues reads false.
@@ -3654,7 +3685,8 @@ type RoleClaim struct {
 	// What they are for: a worker that waits on its own async job or subagent, and one whose own
 	// phase reminder is still ahead of it, take no step and are no workers nothing will prompt
 	// (workflow.SilentPhaseWorker). The idle release holds a pod on these same two readings
-	// (workflow's IdleRelease, IdleHoldBackgroundWork and IdleHoldReminder).
+	// (workflow's IdleRelease, IdleHoldBackgroundWork and IdleHoldReminder), the reminder only of
+	// the worker of the open phase that owes it, so not of the agent of a retro after a close.
 	ActivityAt             time.Time
 	ActivityBackground     bool
 	ActivityNextReminderAt time.Time

@@ -63,20 +63,24 @@
 -- retained_until, what the linger's expiry did for a tree (record.RetentionEnd). The check is one
 -- list, so this migration names every kind, as 20261122154643 did: its thirty-two kinds, the design
 -- news's design_changes and the basis seeds' pending_basis_seed and reparent_seed among them, with
--- retention_end added, main's merge_holds_changed (20261126110259) and main's three state kinds,
--- state_change, state_admission and state_boot (20261126163320), thirty-seven in all.
+-- retention_end added, main's merge_holds_changed (20261126110259), main's three state kinds,
+-- state_change, state_admission and state_boot (20261126163320), and main's retro_bound
+-- (20261126164240), thirty-eight in all.
 -- Migrate applies every unrecorded migration in version order, so of the lists a database has not
 -- recorded, the one with the higher version is applied last. 20261122154643 says its list is the
--- last word because of its version; this file stands above it. Main's 20261126110259 and
--- 20261126163320 stand above this file and name retention_end too, and the merge's 20261128030241
--- stands above every other version with the same kinds as this list, so its list is applied last
--- on every database: a fresh one, one an earlier build of this branch migrated, and one main
--- migrated. On a database main migrated, which recorded 20261126110259 and can hold a
--- merge_holds_changed row, and which, where it recorded 20261126163320 too, can hold a state row,
--- this file is applied after them, so it names merge_holds_changed and the three state kinds: a
--- list without one of them would fail the upgrade over a pending row of it before 20261128030241
--- ran. A list here that left out design_changes, pending_basis_seed or reparent_seed would fail
--- the upgrade of a database that holds one pending in the same way.
+-- last word because of its version; this file stands above it. Main's 20261126110259,
+-- 20261126163320 and 20261126164240 stand above this file and name retention_end too (each
+-- header says why), and the merge's 20261128030241 stands above every other version with the
+-- same kinds as this list, so its list is applied last on a fresh database and on one main
+-- migrated; on one an earlier build of this branch migrated, which records 20261128030241 already,
+-- 20261126164240 is applied last, with the same kinds again. On a database main migrated, which
+-- recorded 20261126110259 and can hold a merge_holds_changed row, which, where it recorded
+-- 20261126163320 too, can hold a state row, and which, where it recorded 20261126164240 too, can
+-- hold a retro_bound row, this file is applied after them, so it names merge_holds_changed, the
+-- three state kinds and retro_bound: a list without one of them would fail the upgrade over a
+-- pending row of it before 20261128030241 ran. A list here that left out design_changes,
+-- pending_basis_seed or reparent_seed would fail the upgrade of a database that holds one pending
+-- in the same way.
 --
 -- The design news's reads over the Dispatch chain. 20261119203047_design_news reads what each
 -- audience of a tree took (design_news_told_in) and whether a delivery's news still counts
@@ -296,7 +300,8 @@ alter table outbox add constraint outbox_kind_check check (kind in (
   'gated_steps_publish', 'claim_release', 'hook_prompt', 'design_gates_publish', 'update_ask',
   'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record',
   'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed',
-  'retention_end', 'merge_holds_changed', 'state_change', 'state_admission', 'state_boot'));
+  'retention_end', 'merge_holds_changed', 'state_change', 'state_admission', 'state_boot',
+  'retro_bound'));
 
 -- design_news_counts is the one rule of which news of a delivery's copy still counts: an item or
 -- an opening rendered for told_issue at told_generation, under the gate root told_root standing at

@@ -16,9 +16,10 @@
 -- the plan record's, and 20261117000528, the step record's, so this list is applied after each of
 -- those on any database: Migrate applies every unrecorded migration in version order, and at a
 -- lower version any of those lists, none of which names merge_holds_changed, could be applied
--- after this one and refuse the kind. The state events' 20261126163320 and then the merge's
--- 20261128030241 write the list again above this one, each with merge_holds_changed, and
--- 20261128030241's list is the one applied last on every database.
+-- after this one and refuse the kind. The state events' 20261126163320, the run retros'
+-- 20261126164240 and then the merge's 20261128030241 write the list again above this one, each
+-- with merge_holds_changed, and the last two name the same kinds, so the list applied last on
+-- every database is that one (20261128030241 says why).
 --
 -- This list must name step_record, plan_record, conflict_confirm, merge_forward, design_changes,
 -- phase_ended, pending_basis_seed and reparent_seed, because a database main's release migrated

@@ -23,17 +23,21 @@ import (
 //     can still land (mergeCanLand): a stop keeps the issue's phase (R20 of
 //     dispatch://INFRA-3320), so the stop, not a move of the phase, is what ends the run.
 //
+// The first and the last do not end the retro of a run whose retro after the close is open
+// (record.RunRetro.Open): it runs after its issue left its phases, and its record ends first.
+//
 // The point is SettleFact, which intake.ApplyFact runs after a fact's last handler, in the fact's
 // own transaction and before its commit, and which the boot reconcile's transaction runs the same
 // way (intake.OpenSettlers), for the admission pass it applies. It reads the runs of the issues the
 // fact touched — those whose record or pull request it wrote, which the store keeps
-// (record.WithIssueWrites) — and of no other issue, so what a fact reads grows with what it
-// changed, never with the store. A start ends the over runs of its own issue first (startStep), so
-// the end of the run an issue leaves reaches Dispatch before the start of the run it moves into.
+// (record.WithIssueWrites), and those whose run it named an end for (nameEnd) — and of no other
+// issue, so what a fact reads grows with what it changed, never with the store. A start ends the
+// over runs of its own issue first (startStep), so the end of the run an issue leaves reaches
+// Dispatch before the start of the run it moves into.
 //
 // What the record does not hold, a fact names: the result of a move of the table and the step its
-// work returns to (nameMoveEnd). Every other end is stopped, so a way out added later that names
-// nothing still ends its run.
+// work returns to (nameMoveEnd), and the end of a retro after a close (nameRetroEnd). Every other
+// end is stopped, so a way out added later that names nothing still ends its run.
 
 // runAt is one run of a step: its issue, the issue's generation, and the place of its step.
 type runAt struct {
@@ -92,11 +96,13 @@ func (e *Engine) OpenFact(ctx context.Context) context.Context {
 // issue the fact wrote or of an ancestor a root stopped resting on in the fact (restEnded), has its
 // retro started where nothing holds it any longer (releaseHeldParents). Then each run the fact
 // left over ends (runOver): the runs of each issue the fact touched, the released parents among
-// them. Last, every row the fact queued takes the fence its issue stands at now
-// (record.Store.RefenceFactRows): a fact's own moves raise an issue's phase entry after rows of it
-// are queued — a transition's status before its start, a return's notice before its worker's new
-// entry — and each such row is the entry's the fact leaves the issue at, so none is a late effect
-// of the entry it was queued beside. A second settle of one fact settles nothing.
+// them, and of each issue whose run it named an end for (nameEnd) though it wrote no record of that
+// issue, as the end of a retro after a close names one (retroReported). Last, every row the fact
+// queued takes the fence its issue stands at now (record.Store.RefenceFactRows): a fact's own
+// moves raise an issue's phase entry after rows of it are queued — a transition's status before
+// its start, a return's notice before its worker's new entry — and each such row is the entry's
+// the fact leaves the issue at, so none is a late effect of the entry it was queued beside. A
+// second settle of one fact settles nothing.
 func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
 	if !ok || runs.settled {
@@ -106,10 +112,20 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	if err := e.releaseHeldParents(ctx, tx, slices.Concat(record.IssuesWritten(ctx), runs.unrested)); err != nil {
 		return err
 	}
-	if err := e.settleRuns(ctx, tx, runs, record.IssuesWritten(ctx), nil); err != nil {
+	if err := e.settleRuns(ctx, tx, runs, append(record.IssuesWritten(ctx), runs.named()...), nil); err != nil {
 		return err
 	}
 	return e.store.RefenceFactRows(ctx, tx)
+}
+
+// named is the key of each issue the fact named the end of a run of (nameEnd), in key order.
+func (runs *factRuns) named() []string {
+	keys := make([]string, 0, len(runs.ends))
+	for run := range runs.ends {
+		keys = append(keys, run.issue)
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys)
 }
 
 // nameMoveEnd names the end of the run issue stands in on w, the walk of its run, that a move on
@@ -262,28 +278,47 @@ func (e *Engine) endOffWalk(ctx context.Context, tx pgx.Tx, row record.IssueStep
 // its issue has no record, or stands at another place on the walk of its run or in another
 // generation (standingStep, which an issue its plan holds stands in no step of); when a start of
 // its place begins; or when its issue is out of Legion's work, unless it is a merge that can still
-// land (mergeCanLand).
+// land (mergeCanLand). One run is none of these whatever the issue's standing: the retro of a run
+// whose retro after the close is open (record.RunRetro.Open), which runs after the issue left its
+// phases and Legion's work, at the run it is of, and ends by its report, its bound or a todo, each
+// of which ends the record first. The record is read only where the rule of the standing answers
+// over.
 func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, run runAt, now *record.Issue, restarted bool) (bool, error) {
 	if restarted || now == nil {
 		return true, nil
 	}
-	if now.Generation != run.generation {
-		return true, nil
+	over, err := e.runOverByStanding(ctx, tx, run, *now)
+	if err != nil || !over || run.place.Kind != record.PlaceRetro {
+		return over, err
 	}
-	w, err := e.walk(ctx, tx, *now)
+	retro, err := e.store.RunRetro(ctx, tx, run.issue, run.generation)
 	if err != nil {
 		return false, err
 	}
-	if step, ok := standingStep(w, *now); !ok || step.place != run.place {
+	return retro == nil || !retro.Open(), nil
+}
+
+// runOverByStanding is runOver's rule of now, run's issue as it stands: it stands in another
+// generation, or at another place on the walk of its run, or it is out of Legion's work and run is
+// no merge that can still land.
+func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, run runAt, now record.Issue) (bool, error) {
+	if now.Generation != run.generation {
 		return true, nil
 	}
-	if record.InLegionsWork(*now) {
+	w, err := e.walk(ctx, tx, now)
+	if err != nil {
+		return false, err
+	}
+	if step, ok := standingStep(w, now); !ok || step.place != run.place {
+		return true, nil
+	}
+	if record.InLegionsWork(now) {
 		return false, nil
 	}
-	if !awaitsMerge(*now) {
+	if !awaitsMerge(now) {
 		return true, nil
 	}
-	canLand, err := e.mergeCanLand(ctx, tx, *now)
+	canLand, err := e.mergeCanLand(ctx, tx, now)
 	return !canLand, err
 }
 

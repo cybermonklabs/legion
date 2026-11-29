@@ -724,7 +724,8 @@ work after the close, where your project asks for it: `projects.<KEY>.production
 `legion.yaml` takes `off` or `tester` and is `tester` by default, so the tester is handed a
 production check as the issue closes, in its own session or, where the issue's plan had no tester
 step, a fresh one, and a project that sets `off` opens no
-check at all — a close then retires every claim of the issue and releases its pod. The loader
+check at all — a close then retires every claim of the issue and releases its pod, but for the
+agent of a [retro after the close](#the-retro-after-a-close). The loader
 refuses any other value, naming the key and the value it read. The check's record carries the
 role, written when the check opened, so changing the setting leaves an open check with the role
 it started under, and only that role may report on it. Each look of the check reaches the deploy
@@ -773,7 +774,8 @@ days, by default): the look at that bound is the last, and a `pending` there clo
 as not run, which the agent writes on the pull request. `legion state` prints how many checks
 are open and the oldest of them, with when its next look is due.
 
-A close deletes the issue's pod, and the disk goes with it, and frees its admission slot. A stop
+A close deletes the issue's pod, or the end of its retro after the close does, and the disk goes
+with it, and the close frees its admission slot. A stop
 does the same for an issue Dispatch shows in `triage`, `icebox` or `backlog`, or `done` by your own
 move: the daemon suspends its claims, or at a close retires them after any production check the
 issue owes, and keeps its phase, its sessions, its branch and its pull request. Each issue stops
@@ -787,6 +789,43 @@ work that came back and resumes the phase it stood in at a new phase entry. Thre
 new run from the issue's first phase instead: a `todo` on an issue the daemon closed, a reopen of
 an issue its merge closed, and the architect's `rerun_child` on a child Dispatch shows in
 `backlog` or `icebox`.
+
+## The retro after a close
+
+An issue can close before its retro. An architect can end a child with `done`, and you can close
+an issue, also one that waited in `backlog`, `icebox` or `triage`. When an issue that Legion
+started closes and its last run had no retro, Legion runs that retro after the close. Legion runs
+the production check after a merge in the same way. An issue counts as started when its own first
+phase, or the first phase of an issue beneath it, started. An issue whose last run had its retro
+gets no other, and an issue that Legion never started gets none. A move to `backlog`, `icebox` or
+`triage` starts no retro: the close after it does.
+
+Legion gives the retro to the agent that does the issue's retro, as the `retro` row of the table in
+[Phase workers](#phase-workers) names it. That agent works in the session that Legion kept for it.
+Where that agent never started, Legion starts it for the retro. A retro that runs when the issue
+closes keeps its turn and counts as the run's retro. The close keeps the agent and its pod while
+the retro runs. An issue that waited in `backlog`, `icebox` or `triage` has no pod at its close, so
+its retro resumes the kept session in a new pod.
+
+The retro's task says that the issue is closed. The retro moves the closed issue nowhere. The steps
+of the retro skill that move work back do not apply to it, and the daemon refuses a backward move
+of a closed issue. A requirement that the retro finds unmet goes to the architect of the gate root
+the issue stands under on the Dispatch chain (the nearest issue above it that holds its own design
+gate, or the issue itself where it holds one), which puts it to you as one decision. A requirement
+that another open child of the same parent carries is pending and goes to no one. The retro of an
+open issue whose pull request merged sends its findings in the same way.
+
+The retro ends with its report, which rates the plan as every retro does, or 24 hours after it
+starts, with no rating. A `todo` that runs the issue again also ends it. The issue's status stays
+as the close left it. `dispatch steps --issue <KEY>` shows the retro as a run of the issue's retro
+step.
+
+The retro holds no other issue, and no other issue waits for it. Only the retro's agent and the
+issue's pod stay while it runs: the issue's other claims retire at the close, after any production
+check, as they do with no retro. A message to the architect of that gate root wakes it, even when
+its own issue is out of Legion's work, while a retro after the close of an issue under it is open,
+and for one hour after the last such retro ends, so that a finding the retro sent at its end still
+wakes it.
 
 ## Supervision
 

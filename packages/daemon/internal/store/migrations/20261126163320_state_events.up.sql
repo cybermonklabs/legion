@@ -20,9 +20,10 @@
 -- version order, so of the lists a database has not recorded, the one with the higher version is
 -- applied last. A version below 20261126110259 would let that migration run after this one on a
 -- fresh database and write its list without the three state kinds, and the check would refuse
--- every state row until a later list named them. The merge's 20261128030241 writes this list's
--- kinds once more, above every other version, so its list is the one applied last on every
--- database (that file says why). A list that left out one of 20261126110259's kinds would fail the
+-- every state row until a later list named them. The run retros' 20261126164240 and the merge's
+-- 20261128030241 write this list's kinds once more, with retro_bound added, and name the same
+-- kinds, so the list applied last on every database is that one (20261128030241 says why). A
+-- list that left out one of 20261126110259's kinds would fail the
 -- upgrade of a database that holds a row of it pending, such as a merge_holds_changed row on a
 -- database main migrated.
 --

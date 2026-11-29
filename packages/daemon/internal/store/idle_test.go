@@ -273,7 +273,7 @@ func idleViewOf(t *testing.T, st *Store, issue string) pods.IdleView {
 	var view pods.IdleView
 	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		view, err = readIdleView(ctx, tx, "legion", issue, st.idleRecordsOf())
+		view, err = readIdleView(ctx, tx, "legion", issue, st.idleRecordsOf(), st.gateRootsOf())
 		return err
 	}); err != nil {
 		t.Fatalf("read the idle view of %s: %v", issue, err)
@@ -540,7 +540,13 @@ func TestIdlePodsListsOnlyIssuesWithALiveClaim(t *testing.T) {
 // (R20 of dispatch://INFRA-3320): the issue whose own phase is done and the one closed long ago
 // hold claims that have stopped and are no candidates, the member of a lingering tree is one by its
 // own standing whatever its stored tree's root says, and the pod with a live claim is the idle
-// rule's.
+// rule's. The one exception to the filter is a pod a retro after a close holds: a closed child
+// whose retro after its close is open, and the closed parent that is its gate root on the
+// Dispatch chain, whose architect that retro's finding wakes, are candidates; so is a closed issue
+// whose own retro after its close ended a minute ago, since the wake of a finding that retro
+// published stands for the hour Envoy keeps the message (pods.RetroWakeWindow); and a closed issue
+// whose retro after its close ended over that hour ago is not. The gate root is the chain's: the
+// child's stored tree and its run's tree column name the child itself.
 func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 	t.Parallel()
 	const (
@@ -550,8 +556,13 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 		phaseDone     = "LEGION-303"
 		closedLongAgo = "LEGION-304"
 		stillLive     = "LEGION-305"
+		retroRoot     = "LEGION-306"
+		retroOpen     = "LEGION-307"
+		retroEnded    = "LEGION-308"
+		retroJustDone = "LEGION-309"
 	)
 	st := migratedStore(t)
+	st.ReadGateRootsWith(chainGateRoots)
 	ctx := context.Background()
 	if _, err := st.Pool().Exec(ctx, `insert into issues
 		(key, tree, project, title, phase, generation, status, rank, linger_until, last_dispatch_seq) values
@@ -560,9 +571,32 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 		($3, $1, 'LEGION', 'a member of the lingering tree', 'implementing', 1, 'in_progress', 'C', null, 1),
 		($4, $4, 'LEGION', 'an issue whose own phase is done', 'done', 1, 'in_progress', 'D', null, 1),
 		($5, $5, 'LEGION', 'an issue closed long ago', 'done', 1, 'done', 'E', null, 1),
-		($6, $6, 'LEGION', 'a pod a live claim still holds', 'implementing', 1, 'in_progress', 'F', null, 1)`,
-		lingeringRoot, unowned, underLinger, phaseDone, closedLongAgo, stillLive); err != nil {
+		($6, $6, 'LEGION', 'a pod a live claim still holds', 'implementing', 1, 'in_progress', 'F', null, 1),
+		($7, $7, 'LEGION', 'a closed parent whose child''s retro after its close is open', 'done', 1, 'done', 'G', null, 1),
+		($8, $8, 'LEGION', 'a closed child whose retro after its close is open', 'done', 1, 'done', 'H', null, 1),
+		($9, $9, 'LEGION', 'an issue whose retro after its close ended over an hour ago', 'done', 1, 'done', 'I', null, 1),
+		($10, $10, 'LEGION', 'a closed issue whose own retro after its close ended a minute ago', 'done', 1, 'done', 'J', null, 1)`,
+		lingeringRoot, unowned, underLinger, phaseDone, closedLongAgo, stillLive, retroRoot, retroOpen, retroEnded, retroJustDone); err != nil {
 		t.Fatalf("seed the project's issues: %v", err)
+	}
+	// The copy of Dispatch's issues: the closed child stands under the closed parent, which stands
+	// under nothing, and so do the two other issues with a retro.
+	if _, err := st.Pool().Exec(ctx, `insert into dispatch_issues (key, project, status, blockers, dispatch_seq, parent) values
+		($1, 'LEGION', 'done', '{}', 1, null), ($2, 'LEGION', 'done', '{}', 1, $1),
+		($3, 'LEGION', 'done', '{}', 1, null), ($4, 'LEGION', 'done', '{}', 1, null)`,
+		retroRoot, retroOpen, retroEnded, retroJustDone); err != nil {
+		t.Fatalf("seed the copy of Dispatch's issues: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into run_retros
+		(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, ended_at, outcome, ended_by) values
+		($1, 1, $1, now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
+			'legion-legion-legion-307-implementer', null, '', ''),
+		($2, 1, $2, now() - interval '4 hours', now() - interval '3 hours', now() - interval '3 hours', now() + interval '21 hours',
+			'legion-legion-legion-308-implementer', now() - interval '2 hours', 'passed', 'report'),
+		($3, 1, $3, now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
+			'legion-legion-legion-309-implementer', now() - interval '1 minute', 'passed', 'report')`,
+		retroOpen, retroEnded, retroJustDone); err != nil {
+		t.Fatalf("seed the retros after a close: %v", err)
 	}
 	for _, c := range []supervise.Claim{
 		{Token: claim.Token("legion-legion-legion-301-implementer"), Issue: unowned, Tree: unowned, Role: claim.RoleImplementer, State: supervise.StateFailed},
@@ -571,6 +605,10 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 		{Token: claim.Token("legion-legion-legion-303-implementer"), Issue: phaseDone, Tree: phaseDone, Role: claim.RoleImplementer, State: supervise.StateRetired},
 		{Token: claim.Token("legion-legion-legion-304-implementer"), Issue: closedLongAgo, Tree: closedLongAgo, Role: claim.RoleImplementer, State: supervise.StateSuspended},
 		{Token: claim.Token("legion-legion-legion-305-implementer"), Issue: stillLive, Tree: stillLive, Role: claim.RoleImplementer, State: supervise.StateIdle},
+		{Token: claim.Token("legion-legion-legion-306-architect"), Issue: retroRoot, Tree: retroRoot, Role: claim.RoleArchitect, State: supervise.StateSuspended},
+		{Token: claim.Token("legion-legion-legion-307-implementer"), Issue: retroOpen, Tree: retroOpen, Role: claim.RoleImplementer, State: supervise.StateSuspended},
+		{Token: claim.Token("legion-legion-legion-308-implementer"), Issue: retroEnded, Tree: retroEnded, Role: claim.RoleImplementer, State: supervise.StateRetired},
+		{Token: claim.Token("legion-legion-legion-309-architect"), Issue: retroJustDone, Tree: retroJustDone, Role: claim.RoleArchitect, State: supervise.StateSuspended},
 	} {
 		c.Project, c.TreeEpoch, c.Generation = "legion", 1, 1
 		if err := st.PutClaim(ctx, c); err != nil {
@@ -581,8 +619,8 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(candidates) != 2 || candidates[0] != unowned || candidates[1] != underLinger {
-		t.Fatalf("the candidates = %v, want %s and %s: the pods no claim owns of issues in the workflow by their own standing", candidates, unowned, underLinger)
+	if want := []string{unowned, underLinger, retroRoot, retroOpen, retroJustDone}; !slices.Equal(candidates, want) {
+		t.Fatalf("the candidates = %v, want %v: the pods no claim owns of issues in the workflow by their own standing, the two pods an open retro after a close holds (its issue's and its gate root's on the chain), and the issue whose own retro ended within the hour", candidates, want)
 	}
 }
 
@@ -593,7 +631,11 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 // still in the workflow is the second release rule's, one with a live claim the idle rule's, and
 // one with no claim has no pod. One whose own lifecycle the operator holds is the operator's to
 // close, and one whose cleanup has started is that cleanup's, and the idle view reads those two
-// facts for the same issues (pods.IdleView.OperatorHolds, CleanupStarted).
+// facts for the same issues (pods.IdleView.OperatorHolds, CleanupStarted). A pod a retro after a
+// close holds is the idle release's and no left pod (retroHoldsPod): a closed issue whose own retro
+// after its close is open, and the closed parent that is its gate root on the Dispatch chain,
+// whose architect a finding of that retro wakes; the idle view reads that hold too
+// (pods.IdleView.RetroHolds).
 func TestTheLeftPodCandidatesAreTheIssuesOutOfTheWorkflowByTheirOwnStanding(t *testing.T) {
 	t.Parallel()
 	const (
@@ -607,8 +649,11 @@ func TestTheLeftPodCandidatesAreTheIssuesOutOfTheWorkflowByTheirOwnStanding(t *t
 		noClaim   = "LEGION-407"
 		operators = "LEGION-408"
 		cleanedUp = "LEGION-409"
+		retroHeld = "LEGION-410"
+		retroRoot = "LEGION-411"
 	)
 	st := migratedStore(t)
+	st.ReadGateRootsWith(chainGateRoots)
 	ctx := context.Background()
 	if _, err := st.Pool().Exec(ctx, `insert into issues
 		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
@@ -621,9 +666,21 @@ func TestTheLeftPodCandidatesAreTheIssuesOutOfTheWorkflowByTheirOwnStanding(t *t
 		($7, $7, 'LEGION', 'a parked issue a live claim still holds', 'implementing', 1, 'backlog', 'G', 1),
 		($8, $8, 'LEGION', 'a parked issue with no claim', 'implementing', 1, 'backlog', 'H', 1),
 		($9, $9, 'LEGION', 'a parked issue the operator holds', 'implementing', 1, 'backlog', 'I', 1),
-		($10, $10, 'LEGION', 'a closed issue whose cleanup ran', 'done', 1, 'done', 'J', 1)`,
-		parent, parked, leftRoot, phaseDone, underLeft, inWork, live, noClaim, operators, cleanedUp); err != nil {
+		($10, $10, 'LEGION', 'a closed issue whose cleanup ran', 'done', 1, 'done', 'J', 1),
+		($11, $11, 'LEGION', 'a closed issue whose retro after its close is open', 'done', 1, 'done', 'K', 1),
+		($12, $12, 'LEGION', 'a closed parent whose child''s retro after its close is open', 'done', 1, 'done', 'L', 1)`,
+		parent, parked, leftRoot, phaseDone, underLeft, inWork, live, noClaim, operators, cleanedUp, retroHeld, retroRoot); err != nil {
 		t.Fatalf("seed the project's issues: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into dispatch_issues (key, project, status, blockers, dispatch_seq, parent) values
+		($1, 'LEGION', 'done', '{}', 1, null), ($2, 'LEGION', 'done', '{}', 1, $1)`, retroRoot, retroHeld); err != nil {
+		t.Fatalf("seed the copy of Dispatch's issues: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into run_retros
+		(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent) values
+		($1, 1, $1, now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
+			'legion-legion-legion-410-implementer')`, retroHeld); err != nil {
+		t.Fatalf("seed the retro after the close: %v", err)
 	}
 	for _, c := range []supervise.Claim{
 		{Token: claim.Token("legion-legion-legion-401-implementer"), Issue: parked, Tree: parent, Role: claim.RoleImplementer, State: supervise.StateSuspended},
@@ -634,6 +691,8 @@ func TestTheLeftPodCandidatesAreTheIssuesOutOfTheWorkflowByTheirOwnStanding(t *t
 		{Token: claim.Token("legion-legion-legion-406-implementer"), Issue: live, Tree: live, Role: claim.RoleImplementer, State: supervise.StateIdle},
 		{Token: claim.Token("legion-legion-legion-408-implementer"), Issue: operators, Tree: operators, Role: claim.RoleImplementer, State: supervise.StateSuspended},
 		{Token: claim.Token("legion-legion-legion-409-implementer"), Issue: cleanedUp, Tree: cleanedUp, Role: claim.RoleImplementer, State: supervise.StateRetired},
+		{Token: claim.Token("legion-legion-legion-410-implementer"), Issue: retroHeld, Tree: retroHeld, Role: claim.RoleImplementer, State: supervise.StateSuspended},
+		{Token: claim.Token("legion-legion-legion-411-architect"), Issue: retroRoot, Tree: retroRoot, Role: claim.RoleArchitect, State: supervise.StateSuspended},
 	} {
 		c.Project, c.TreeEpoch, c.Generation = "legion", 1, 1
 		if err := st.PutClaim(ctx, c); err != nil {
@@ -652,20 +711,22 @@ func TestTheLeftPodCandidatesAreTheIssuesOutOfTheWorkflowByTheirOwnStanding(t *t
 		t.Fatal(err)
 	}
 	if want := []string{parked, leftRoot, phaseDone, underLeft}; !slices.Equal(candidates, want) {
-		t.Fatalf("the candidates = %v, want %v: the pods with no live claim of the issues out of the workflow by their own standing, but the operator's and a cleaned-up one", candidates, want)
+		t.Fatalf("the candidates = %v, want %v: the pods with no live claim of the issues out of the workflow by their own standing, but the operator's, a cleaned-up one and the two a retro after a close holds", candidates, want)
 	}
 	for _, tc := range []struct {
-		issue                   string
-		operatorHolds, cleaning bool
+		issue                               string
+		operatorHolds, cleaning, retroHolds bool
 	}{
 		{issue: parked},
 		{issue: noClaim},
 		{issue: operators, operatorHolds: true},
 		{issue: cleanedUp, cleaning: true},
+		{issue: retroHeld, retroHolds: true},
+		{issue: retroRoot, retroHolds: true},
 	} {
-		if view := idleViewOf(t, st, tc.issue); view.OperatorHolds != tc.operatorHolds || view.CleanupStarted != tc.cleaning {
-			t.Errorf("the idle view of %s reads the operator holding it %t and its cleanup started %t, want %t and %t",
-				tc.issue, view.OperatorHolds, view.CleanupStarted, tc.operatorHolds, tc.cleaning)
+		if view := idleViewOf(t, st, tc.issue); view.OperatorHolds != tc.operatorHolds || view.CleanupStarted != tc.cleaning || view.RetroHolds != tc.retroHolds {
+			t.Errorf("the idle view of %s reads the operator holding it %t, its cleanup started %t and a retro after a close holding it %t, want %t, %t and %t",
+				tc.issue, view.OperatorHolds, view.CleanupStarted, view.RetroHolds, tc.operatorHolds, tc.cleaning, tc.retroHolds)
 		}
 	}
 }

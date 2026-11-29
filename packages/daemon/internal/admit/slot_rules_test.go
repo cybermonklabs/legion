@@ -272,9 +272,9 @@ func TestSlotPerPhase(t *testing.T) {
 	putIssue(t, pool, record.Issue{Key: "LEGION-31", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: "LEGION-31", Tree: "LEGION-30", Parent: &unstarted, Phase: phase.Admitted, Generation: 1,
 		Status: "todo", DispatchStatus: "todo", Rank: "D1", LastDispatchSeq: 2})
-	// A child of the same tree the daemon did start, which a person's todo re-entered: a
-	// re-entry writes the phase back to admitted, bumps the generation and leaves the Dispatch
-	// status at todo (workflow.ReenterChild), and none of the three deletions reads any of that,
+	// A child of the same tree the daemon did start, which a person's todo took into a new run:
+	// the new run writes the phase back to admitted, bumps the generation and leaves the Dispatch
+	// status at todo (workflow.NewRun), and none of the three deletions reads any of that,
 	// so the row its first run took stands (record.KeepsSlot), as it waits on no other issue
 	// (blockers.waitsOf). The unstarted child above is
 	// read beside it in the same assertion, still holding none: the two stand in the same

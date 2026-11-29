@@ -407,7 +407,9 @@ func checkRoleFailedReason(fact intake.ClaimFailed, check record.ProductionCheck
 // The claim of the check's role is then suspended, its session kept, and the issue's Sandbox is
 // deleted with the pod it ran in (record.IssueSuspend): both rows follow the look's start row, so
 // the suspension's fences find no later start and wait for the suspend (store.IssueSuspension),
-// and the pod goes until the next wake, whose launch makes the Sandbox again.
+// and the pod goes until the next wake, whose launch makes the Sandbox again. Where the check's
+// role is also the agent of the issue's open retro after its close (retroHoldsRole), its claim is
+// the retro's and is not suspended; the suspension waits while that claim holds the pod.
 func (e *Engine) endLookPending(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, reason string) error {
 	if check.Last {
 		return e.closeCheck(ctx, tx, check, record.CheckNotRun)
@@ -424,8 +426,14 @@ func (e *Engine) endLookPending(ctx context.Context, tx pgx.Tx, check *record.Pr
 			"look", check.Looks, "phase", issue.Phase)
 		return nil
 	}
-	if err := e.suspend(ctx, tx, issue, check.Role, fmt.Sprintf("%s's production check waits for its next look", issue.Key)); err != nil {
+	retro, err := e.retroHoldsRole(ctx, tx, issue, check.Role)
+	if err != nil {
 		return err
+	}
+	if !retro {
+		if err := e.suspend(ctx, tx, issue, check.Role, fmt.Sprintf("%s's production check waits for its next look", issue.Key)); err != nil {
+			return err
+		}
 	}
 	if err := e.suspendPod(ctx, tx, issue); err != nil {
 		return err
@@ -479,8 +487,11 @@ func (e *Engine) nameWake(ctx context.Context, tx pgx.Tx, check *record.Producti
 // closeCheck closes the check with outcome (markCheckClosed) and ends the checking role's part in it:
 // its claim is closed (issue_close: retired, its session kept), and the issue's Sandbox is
 // suspended and deleted with the pod it ran in. An issue back in the workflow — one a new run
-// opened — retires nobody and suspends nothing: the claims and the pod are the new run's. The end
-// of the issue's retention that waited for this check is due now (rearmRetentionEnd).
+// opened — retires nobody and suspends nothing: the claims and the pod are the new run's. A
+// checking role that is also the agent of the issue's open retro after its close (retroHoldsRole)
+// is not closed: the retro's end closes it (finishRetroAfterClose), and the suspension waits while
+// it holds the pod. The end of the issue's retention that waited for this check is due now
+// (rearmRetentionEnd).
 func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome) error {
 	if err := e.markCheckClosed(ctx, tx, check, outcome); err != nil {
 		return err
@@ -494,9 +505,15 @@ func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.Produc
 			"mergeCommit", check.MergeSHA, "phase", issue.Phase)
 		return nil
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: check.Role,
-		Generation: issue.Generation, Reason: fmt.Sprintf("%s's production check closed as %s", issue.Key, outcome)}); err != nil {
+	retro, err := e.retroHoldsRole(ctx, tx, issue, check.Role)
+	if err != nil {
 		return err
+	}
+	if !retro {
+		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: check.Role,
+			Generation: issue.Generation, Reason: fmt.Sprintf("%s's production check closed as %s", issue.Key, outcome)}); err != nil {
+			return err
+		}
 	}
 	if err := e.suspendPod(ctx, tx, issue); err != nil {
 		return err

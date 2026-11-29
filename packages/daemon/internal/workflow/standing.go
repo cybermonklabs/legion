@@ -31,6 +31,11 @@ import (
 // from WorkingCopy alone.
 type Standing struct {
 	workingCopy, lines, owners string
+	// findingsTopic is the role topic of the architect of the issue's gate root on its Dispatch
+	// chain (gateRootTopic), which a retro's task names as where a requirement it finds unmet goes
+	// once the issue's pull request merged (task, findingsClause); standingPart reads it for a
+	// start in retro alone, and "" is a standing that names none.
+	findingsTopic string
 }
 
 // String is the standing as one text, its working copy line, its lines, then its owners part: a
@@ -347,6 +352,10 @@ func ownersPart(task string) (before, text, round string, ok bool) {
 // of its task (moveTask). A run with plan rows whose line holds no place in that phase is
 // refused: no start of such a run names one, and a task that named none would read as an issue
 // with no plan rows.
+//
+// A start in retro also reads the role topic of the architect of the issue's gate root on its
+// Dispatch chain (gateRootTopic), which its task names where the issue's pull request has merged
+// (task). A record key that makes no claim token, which only a test writes, names none.
 func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (Standing, error) {
 	var rows []record.PhaseRow
 	var err error
@@ -355,7 +364,18 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, issue record.Issue
 			return Standing{}, err
 		}
 	}
-	return standingText(issue, e.cfg.WorkspaceDir, w, rows)
+	at, err := standingText(issue, e.cfg.WorkspaceDir, w, rows)
+	if err != nil || issue.Phase != phase.Retro {
+		return at, err
+	}
+	chains, err := record.ReadChainsOf(ctx, tx, e.store, issue.Project, []string{issue.Key})
+	if err != nil {
+		return Standing{}, err
+	}
+	if topic, err := gateRootTopic(issue, chains); err == nil {
+		at.findingsTopic = topic
+	}
+	return at, nil
 }
 
 // standingText is standingPart's text for the worker of issue's phase, from the walk w of its

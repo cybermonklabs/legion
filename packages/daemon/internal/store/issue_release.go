@@ -490,9 +490,10 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 // waits while the release's own workspace check or one of its role stops is unfinished, or a
 // stored claim of the issue may still hold a process. outOfWorkflow is the workflow's rule for a
 // status that takes an issue out of it (record.OutOfWorkflow), which the store does not restate;
-// the gate itself is the issue's own standing (pods.Standing.InWorkflow): nothing of the tree its
-// record stores, or of any issue above it, decides a release of its pod (R17 of
-// dispatch://INFRA-3320).
+// the gate itself is the issue's own standing (pods.Standing.Live): nothing of the tree its record
+// stores, or of any issue above it, decides a release of its pod (R17 of dispatch://INFRA-3320),
+// and a pod a retro after a close holds (retroHoldsPod) is released as an issue's in the workflow
+// is.
 //
 // The decision carries the cause of a cancel, because a pod taken up again reads the same here
 // as it does at a role stop and a deployment's records must say so once, and the roles whose
@@ -555,17 +556,23 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 			return nil
 		}
 		decision.Act, decision.Cause = ReleaseCancel, ReleaseCauseUnauthorized
+		roots, err := retroWakeRoots(ctx, tx, s.gateRootsOf(), project)
+		if err != nil {
+			return err
+		}
 		var generation int64
 		var issuePhase, status string
-		err = tx.QueryRow(ctx, `select generation, phase, status from issues where key = $1 and lower(project) = $2`,
-			release.Issue, project).Scan(&generation, &issuePhase, &status)
+		var retroHolds bool
+		err = tx.QueryRow(ctx, `select i.generation, i.phase, i.status, `+retroHoldsPod("$3")+`
+			from issues i where i.key = $1 and lower(i.project) = $2`,
+			release.Issue, project, roots).Scan(&generation, &issuePhase, &status, &retroHolds)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		live := pods.Standing{Phase: phase.Phase(issuePhase), Status: status}.InWorkflow(outOfWorkflow)
+		live := pods.Standing{Phase: phase.Phase(issuePhase), Status: status, RetroHolds: retroHolds}.Live(outOfWorkflow)
 		if uint64(generation) != release.Generation || !live {
 			return nil
 		}
@@ -584,10 +591,12 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		// hold cancels the teardown: each wakes the claim this release suspended when it runs, as
 		// any start wakes one, and the role comes back with its news or its task in the pod that
 		// replaces this one. The release reads every other queued start row where IssueSuspension
-		// reads only a production check's look, and needs no other narrowing: the read above has
-		// already returned a cancel for an issue out of the workflow, so this predicate runs only
-		// for an issue still in it, where the outbox's start fence declines nothing and a queued
-		// start row really is a start. The cause is the one a role stop reads for it.
+		// reads only a production check's look and the retro after a close's starts, and needs no
+		// other narrowing: the read above has already returned a cancel for an issue out of the
+		// workflow, so this predicate runs only for an issue still in it, where the outbox's start
+		// fence declines nothing and a queued start row really is a start, or for a pod a retro
+		// after a close holds, where the starts queued are the retro's own and its wakes, which the
+		// outbox runs. The cause is the one a role stop reads for it.
 		//
 		// The one start passed over is a wake's own: a start that names no phase, waits for no
 		// slot and carries the wake's kind (wakeStartRow), of a role in the mark's suspended set
