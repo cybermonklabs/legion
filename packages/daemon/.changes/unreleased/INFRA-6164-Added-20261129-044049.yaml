@@ -2,6 +2,9 @@ kind: Added
 body: |-
   The daemon has the first parts of the answer loop, which is to answer a question to one of its stopped agents from that agent's own conversation.
   The config loader reads and checks an `answers` block: the model providers and their keys, the model prices, the conversation store, the bounds and `web_search`.
+  `answers.routes_file` names the Oh My Pi model-routes file (`models.yml`) the agents read, and the loader reads that file too, `legion config check` included.
+  Each key of `answers.providers` is the name that file gives a provider, whatever API the provider uses, and `answers.prices` prices a model as `<provider>/<model>` for a provider `answers.providers` names.
+  The loader refuses a routes file it cannot read or parse, a block that names providers and no `routes_file`, and a provider key the routes file does not name.
   It warns, and leaves the loop off, when the block names no provider, names no conversation store under `runtime: kubernetes`, or stands beside `dispatch_token_broker: true`.
   The loader also reads and checks `runtime.tmux.session_store` (`files` or `postgres`) and `runtime.tmux.session_dsn_file`.
   Migrations 20261129042000 to 20261129042008 add the tables `answer_tool_calls`, `agent_conversations`, `answer_questions` and `answer_spend`, and 20261129042008 adds the kind `agent_message` to the outbox's kind check.
