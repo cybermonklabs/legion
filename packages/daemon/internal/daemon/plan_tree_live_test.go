@@ -172,28 +172,6 @@ func TestPlanTreeReadLive(t *testing.T) {
 		}
 		l.note("%s v%d keeps task a at the top with parent_ref %s", treeRef, version, task.ParentRef)
 	})
-	l.check("tree-parent-other-issue", func() {
-		specRef := dispatch.DocumentRef(second, true, "")
-		spec := l.live(l.specs[second])
-		at := slices.IndexFunc(spec.Blocks, func(block liveBlock) bool {
-			return block.ID != ""
-		})
-		if at == -1 {
-			t.Fatalf("live read of %s = %+v, want a block with an id", specRef, spec)
-		}
-		const version = 7
-		blockID := spec.Blocks[at].ID
-		parent := specRef + "#b-" + url.PathEscape(blockID)
-		l.note("live spec %s has block id %q; plan.md v%d names it as the parent", specRef, blockID, version)
-		l.writePlanTreeFixture(treeName, treeSlug, planTreeTaskA(parent), version, l.live(treeID).Token)
-		generation := l.takePlanTreeFixture(treeRef, treeID, version, "tree", "a")
-		task := l.checkPlanTreeRows(generation, treeID, version, "a", treeText)
-		if task.PartOf != "" || task.ParentRef != parent {
-			t.Fatalf("%s v%d task a has part_of %q and parent_ref %q, want a top-level task with parent_ref %q", treeRef, version, task.PartOf, task.ParentRef, parent)
-		}
-		l.note("%s v%d keeps task a at the top with parent_ref %s", treeRef, version, task.ParentRef)
-	})
-
 	documentRef := dispatch.DocumentRef(second, false, documentSlug)
 	var documentID string
 	l.check("document-read", func() {

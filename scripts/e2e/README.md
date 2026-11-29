@@ -626,13 +626,12 @@ Each item below names a script, then what it proves.
   8. `tree-parent-spec-heading`: `register_plan` takes the first issue's `plan.md` v6 from the tree.
      The store holds only top-level task `a` and its written parent reference to a heading in that issue's live spec.
 
-  9. `tree-parent-other-issue`: `register_plan` takes the first issue's `plan.md` v7 from the tree.
-     The store holds only top-level task `a` and its written parent reference to a block in the second issue's live spec.
+  9. `document-read`: `legion-plan.md` v1 produces only task `a`, with the same steps and stored text as `plan.md` v1.
 
-  10. `document-read`: `legion-plan.md` v1 produces only task `a`, with the same steps and stored text as `plan.md` v1.
-
-  11. `document-needs-refused`: `legion-plan.md` v2 has the task text of `plan.md` v3.
+  10. `document-needs-refused`: `legion-plan.md` v2 has the task text of `plan.md` v3.
       Its `409 PLAN_REFUSED` gives the same reasons in the same order.
+
+  Dispatch refuses a `parent` that names a block of an issue that is neither this issue nor one above it, so the driver gives no such version.
 
   The driver uses `dispatch artifact` to create and replace documents.
   Each replacement uses the live document token.
