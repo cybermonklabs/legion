@@ -1249,10 +1249,10 @@ test("wake_at is a check report's: a phase completion carrying one is refused, s
 // The daemon refuses a phase completion that gives a look id (CHECK_LOOK_ID_UNEXPECTED), so the
 // tool refuses it first, as it refuses a wake there: the agent that meant a report is told so,
 // and no record is read and no grant minted for a call the daemon would refuse. The daemon answers
-// the look id before anything else a phase completion carries, a pending verdict
-// (TESTER_VERDICT_REQUIRED) and a wake (CHECK_WAKE_UNEXPECTED) among them (answerCompletion in
+// the look id before it refuses a pending verdict (TESTER_VERDICT_REQUIRED), a return_to without
+// the verdict fail (RETURN_TO_NEEDS_FAIL) or a wake (CHECK_WAKE_UNEXPECTED) (answerCompletion in
 // the daemon's internal/api/handoff.go), and so does the tool: a call that gives a look id beside
-// a pending verdict or a wake is refused for its look id.
+// any of them is refused for its look id.
 test("look_id is a check report's: a completion giving one without check_opened_at is refused before any request", async () => {
   for (const verdict of [
     { verdict: "pass" },
@@ -1260,6 +1260,7 @@ test("look_id is a check report's: a completion giving one without check_opened_
     {},
     { verdict: "pending" },
     { wake_at: NEXT_LOOK },
+    { verdict: "pending", return_to: 1 },
   ]) {
     const { ops, routes, lookups } = runtime({ ...implementer, role: "tester" });
     await expect(
