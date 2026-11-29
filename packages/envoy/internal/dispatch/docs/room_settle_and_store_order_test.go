@@ -39,6 +39,8 @@ import (
 func TestARemoteChangeRearmsOnlyAnArmedSettlement(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
+	drainsToTheGiveUp(t, pair.taskA)
+	drainsToTheGiveUp(t, pair.taskB)
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 		t.Fatalf("load task A's room: %v", err)
@@ -98,6 +100,8 @@ func TestARemoteChangeRearmsOnlyAnArmedSettlement(t *testing.T) {
 func TestASettlementOnTheOtherProcessNamesTheTypistWhoseAppendLandedLast(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
+	drainsToTheGiveUp(t, pair.taskA)
+	drainsToTheGiveUp(t, pair.taskB)
 	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {

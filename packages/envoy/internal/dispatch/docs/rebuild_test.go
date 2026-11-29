@@ -331,6 +331,7 @@ func TestTheRebuildAStoredHistoryYgoRefusesIsOfferedRestoresTheDocument(t *testi
 func TestRebuildDocumentRefusesALiveRoom(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	drainsToTheGiveUp(t, service)
 	seedServiceText(t, service, artifactID, "before\n")
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load live room: %v", err)
@@ -747,6 +748,8 @@ func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 	artifactID := createDocument(t, database, "# First")
 	taskA, _ := newTestServiceInstance(t, database)
 	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
+	drainsToTheGiveUp(t, taskA)
+	drainsToTheGiveUp(t, taskB)
 	// Task A's holds query waits for task B's answer until the test would give up on it
 	// (testwait.GiveUpAt), read at each ask, not production's roomQueryWait: the refusal is what
 	// this test reads, and an answer a loaded machine is slow to carry across Postgres must still
@@ -780,9 +783,11 @@ func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 
 // drainsToTheGiveUp ends service's Shutdown drain where the test gives up
 // (Deps.ShutdownDrainDeadline, testwait.GiveUpAt), not at production's ShutdownDrainBudget, a span
-// on the wall clock that a loaded machine can outlast, and returns service. A test whose cleanup
-// fails on Shutdown's error builds its service through newSchemaRepairService
-// (schema_repair_test.go), which takes no t, so the deadline is set here, before any room loads.
+// on the wall clock that a loaded machine can outlast, and returns service. The tests that call it
+// get their service from a helper other files share (newTestService, newPeeredService,
+// newTestServiceInstance, newProcessPair, newSchemaRepairService), and the helper's cleanup, or the
+// test's own, fails the test on Shutdown's error. The deadline is set at each test's own call
+// because settlement_repair_test.go depends on those shared helpers keeping production's budget.
 func drainsToTheGiveUp(t *testing.T, service *Service) *Service {
 	t.Helper()
 	service.shutdownDrain = clock.DeadlineAt(testwait.GiveUpAt(t))
@@ -811,6 +816,8 @@ func TestTwoRebuildsOnTwoProcessesAtOnceReplaceTheHistoryOnce(t *testing.T) {
 	artifactID := createDocument(t, database, "# First")
 	taskA, _ := newTestServiceInstance(t, database)
 	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
+	drainsToTheGiveUp(t, taskA)
+	drainsToTheGiveUp(t, taskB)
 	seedServiceText(t, taskA, artifactID, "before\n")
 	corruptStoredHistory(t, database, artifactID)
 	head := storedHead(t, database, artifactID)

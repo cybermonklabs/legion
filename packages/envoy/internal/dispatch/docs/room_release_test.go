@@ -159,6 +159,7 @@ func TestClosingAnIssueReleasesItsUnsettledDocuments(t *testing.T) {
 func TestAStateReleasedAsALookupFindsItTakesNoWrite(t *testing.T) {
 	t.Parallel()
 	service, id := newTestService(t)
+	drainsToTheGiveUp(t, service)
 	actor := model.Actor{Kind: "session", ID: "seeding-session"}
 	released := false
 	service.afterStateLookup = func(room string) {

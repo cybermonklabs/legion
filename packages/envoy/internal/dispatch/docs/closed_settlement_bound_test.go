@@ -136,6 +136,8 @@ func TestFailingSettlementsWaitBehindOnWhicheverServiceRunsThePass(t *testing.T)
 		t.Fatalf("settlementResumeBatch is %d, want 50: this test's counts are chosen for it", settlementResumeBatch)
 	}
 	pair := newProcessPair(t)
+	drainsToTheGiveUp(t, pair.taskA)
+	drainsToTheGiveUp(t, pair.taskB)
 	a, b := pair.taskA, pair.taskB
 	// Each pass a service runs is counted on its own hooks (countSettlementResumption).
 	a.hooks, b.hooks = newTestHooks(), newTestHooks()

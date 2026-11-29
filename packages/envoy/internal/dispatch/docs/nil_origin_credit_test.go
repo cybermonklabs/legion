@@ -84,6 +84,7 @@ func nilOriginDocument() string {
 func newNilOriginService(t *testing.T) (*Service, string, *renderShadow) {
 	t.Helper()
 	service, artifactID := newTestService(t)
+	drainsToTheGiveUp(t, service)
 	service.settle = time.Hour
 	holdRoomsResident(t, service)
 	sh := watchRenders(t, service, artifactID)
