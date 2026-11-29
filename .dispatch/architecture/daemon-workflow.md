@@ -54,7 +54,8 @@ After that, only three things wake the check: the `wake_at` that its own agent g
 The check's own agent is the role that the check records (`record.ProductionCheck.Role`).
 A check that this release opens takes that role from the project's `production_check` (`openCheck`).
 So `projects.<KEY>.deploys` is read for nothing and only warned about.
-These reads look up one pull request by its repository in the `pull_requests` table and ask under each name that `ghrepo.Under` gives: the engine's `pullRequest`, `pullRequestByBranch`, `pullRequestRow` and `pullRequestRowByBranch`, `internal/daemon`'s `reviewedRepository`, and intake's `recordedPullRequest`.
+
+Six reads look up one pull request by its repository in the `pull_requests` table and ask under each name that `ghrepo.Under` gives: the engine's `pullRequest`, `pullRequestByBranch`, `pullRequestRow` and `pullRequestRowByBranch`, `internal/daemon`'s `reviewedRepository`, and intake's `recordedPullRequest`.
 The fact's own name is first, and the pair's other name is read only when the first finds nothing.
 This lets a pull request already open at the transfer go on taking its CI, its review and its merge.
 The rename pass reads that table without `ghrepo.Under`: it reads an issue's own row under the pair's `from`, and another issue's row that holds the same branch under the pair's `to` alone (`record.RenameIssueRepository`).
@@ -76,6 +77,9 @@ A name of a pair that GitHub has not answered for counts as served where it is t
 So while GitHub has answered for neither name, the rename rule (`ghrepo.Renames.Serving`) addresses a recorded `from` as the `to`.
 Once GitHub has answered for both names, the rule addresses a recorded `from` as the `to` only while the `to` is served and the `from` is not, so a pair may be configured before the transfer.
 What moves a record onto another repository is Dispatch's own resolution of the issue, which `ApplyRepositoryChange` applies, and nothing else moves it.
+
+The Go Dispatch client (`internal/dispatch`, `New` with its `Release` option) takes the daemon's release from the workflow runtime (`openWorkflow`) and names it in every request's `User-Agent`, `legion-daemon/<release>`, or `legion-daemon/(devel)` when none is named.
+It still calls `/api/v1`, which Dispatch deprecates from the first `legion-envoy` release that carries pull request #4274 and serves until a deployment ends it.
 
 News that a holder is owed of an approved new version (`record.OwedNews`) reaches that holder from the record at send.
 The opened role message is composed when the gate opens, and only a holder that is owed no news gets it (`openingDelivery`).
