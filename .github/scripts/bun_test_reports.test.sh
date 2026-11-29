@@ -1094,10 +1094,10 @@ job() { # job <id> <name> <started> <with upload: yes|no>
   printf '{"id": %s, "name": "%s", "conclusion": "success", "started_at": "%s", "completed_at": "%s", "steps": %s}' "$1" "$2" "$3" "$3" "$steps"
 }
 answer "actions/runs/7" '{"id": 7, "run_attempt": 2}'
-answer "actions/runs/7/attempts/1/jobs?per_page=50" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes), $(job 102 'go / go' 2026-11-27T10:00:00Z no)]}"
+answer "actions/runs/7/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes), $(job 102 'go / go' 2026-11-27T10:00:00Z no)]}"
 # The second attempt re-ran go / go (a new id, a new time) and lists pkg / pkg again, a copy under
 # a new id with its first run's start and end, whose artifact is 101's.
-answer "actions/runs/7/attempts/2/jobs?per_page=50" "{\"jobs\": [$(job 201 'pkg / pkg' 2026-11-27T10:00:00Z yes), $(job 202 'go / go' 2026-11-27T11:00:00Z no)]}"
+answer "actions/runs/7/attempts/2/jobs?per_page=30" "{\"jobs\": [$(job 201 'pkg / pkg' 2026-11-27T10:00:00Z yes), $(job 202 'go / go' 2026-11-27T11:00:00Z no)]}"
 answer "actions/runs/7/artifacts?per_page=100" '{"artifacts": [{"id": 9, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
 read_run() { # read_run <store dir>: the reader online against the stand-in; sets out and status
   set +e
@@ -1127,7 +1127,7 @@ with zipfile.ZipFile(sys.argv[2], "w") as z:
             z.write(p, p.relative_to(sys.argv[1]).as_posix())
 EOF
 }
-answer "actions/runs/7/attempts/2/jobs?per_page=50" "{\"jobs\": [$(job 201 'pkg / pkg' 2026-11-27T11:00:00Z yes), $(job 202 'go / go' 2026-11-27T11:00:00Z no)]}"
+answer "actions/runs/7/attempts/2/jobs?per_page=30" "{\"jobs\": [$(job 201 'pkg / pkg' 2026-11-27T11:00:00Z yes), $(job 202 'go / go' 2026-11-27T11:00:00Z no)]}"
 answer "actions/runs/7/artifacts?per_page=100" '{"artifacts": [{"id": 9, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}, {"id": 10, "name": "bun-test-reports-201", "expired": false, "size_in_bytes": 4096}]}'
 zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/9/zip)"
 zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/10/zip)"
@@ -1153,7 +1153,7 @@ check "names job 101's artifact that does not unpack" \
 check "no traceback" "$(is "$(contains "$out" Traceback)" false)"
 
 echo "case: an artifact larger than the bound is refused by name, never downloaded or unpacked in part"
-answer "actions/runs/7/attempts/2/jobs?per_page=50" "{\"jobs\": [$(job 201 'pkg / pkg' 2026-11-27T11:00:00Z yes), $(job 202 'go / go' 2026-11-27T11:00:00Z no)]}"
+answer "actions/runs/7/attempts/2/jobs?per_page=30" "{\"jobs\": [$(job 201 'pkg / pkg' 2026-11-27T11:00:00Z yes), $(job 202 'go / go' 2026-11-27T11:00:00Z no)]}"
 answer "actions/runs/7/artifacts?per_page=100" '{"artifacts": [{"id": 9, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 67108865}, {"id": 10, "name": "bun-test-reports-201", "expired": false}]}'
 read_run ""
 check "a listed size above the bound: exits 1, naming it" \
@@ -1200,7 +1200,7 @@ check "names job 201's expired one" \
 check "prints no test row" "$(is "$(grep -c '"status"' <<<"$out" || true)" 0)"
 
 echo "case: a job list that cannot be read, or a gh that cannot start, makes the whole run UNKNOWN"
-rm -f "$(answer_file "actions/runs/7/attempts/2/jobs?per_page=50")"
+rm -f "$(answer_file "actions/runs/7/attempts/2/jobs?per_page=30")"
 read_run ""
 check "a 502: exits 1, naming it, with no row" \
   "$(is "$status:$(contains "$out" '"run": "7", "unknown": "the run.s jobs or artifacts could not be read: gh: Server Error (HTTP 502)'):$(grep -c '"status"' <<<"$out" || true)" 1:true:0)"
