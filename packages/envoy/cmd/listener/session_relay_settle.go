@@ -32,12 +32,10 @@ const (
 	relaySettlePoll = 10 * time.Millisecond
 )
 
-// endFrames ends the frames one pull left outstanding and hands them back to its caller. A relay
-// the term's end stopped settles them first and hands back what the settle leaves unanswered
-// (settleStoppedFrames, whose doc has that rule). Any other end forgets them at once: a retry, a
-// pause or a reconnect, where the relay itself goes on and restarts at the session's ack floor,
-// and a run cancelled while the term still runs, whose caller returns the frames to the server
-// with a nak (release).
+// endFrames ends the frames a run that lost its session left outstanding and hands them back to
+// its caller, which returns them to the server with a nak (handOver, release). A relay the term's
+// end stopped settles them first and hands back what the settle leaves unanswered
+// (settleStoppedFrames, whose doc has that rule); any other loss forgets them at once.
 func (m *sessionRelays) endFrames(ctx context.Context, run *relayRun) []*relayFrame {
 	if ctx.Err() != nil && !m.owned.Load() {
 		return m.settleStoppedFrames(run)

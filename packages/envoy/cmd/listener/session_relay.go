@@ -198,7 +198,9 @@ const (
 	// (bus.ErrRequestLostWithConnection), which is no failure of the session's or of its
 	// consumer's. The relay restarts at the ack floor at once, with no wait, and its retry backoff
 	// starts again from relayRetryFirst: the failures before this reconnect say nothing about the
-	// calls and the pull the new connection makes (sessionRelays.relay).
+	// calls and the pull the new connection makes (sessionRelays.relay). A run whose pull ended so
+	// keeps that pull, detached, and its frames until a restart starts its next pull or the run
+	// returns (relayRun.lost), so a run that loses its session meanwhile still hands them over.
 	relayReconnected
 	// relayPaused: the session answered no frame within relayReceiptWait; the relay restarts at the
 	// ack floor after the pause backoff, or at a registration of the session, or, at the edge, a
@@ -440,9 +442,11 @@ type relayTerm struct {
 // (context.WithCancelCause), which sets it atomically with the cancellation and propagates the
 // set's own cause to every run under it, so the run's goroutine reads the reason from its context
 // once it has returned, the line it writes then names it, and a person reading that line needs no
-// source to hand. It is an unsigned integer over named constants rather than a distinct error per
-// reason because this file already names its small sets that way (relayEvent, relayOutcome) and
-// the zero value is a constant of the set.
+// source to hand. A run that finds its session no longer this listener's before the loop cancels
+// it takes the reason from that lookup instead (sessionRelays.wanted, sessionRelays.relay). It is
+// an unsigned integer over named constants rather than a distinct error per reason because this
+// file already names its small sets that way (relayEvent, relayOutcome) and the zero value is a
+// constant of the set.
 type relayCancelReason uint32
 
 const (
@@ -506,10 +510,10 @@ func (r relayCancelReason) String() string {
 // (context.WithCancelCause), which takes an error.
 func (r relayCancelReason) Error() string { return r.String() }
 
-// relayHandOverLines is what a cancelled run's one hand-over line says for the reason it was
-// cancelled for: whole once it has given the server back every message it held, failed when a
-// nak of one of them, or the drain of its pull, did not reach the server (sessionRelays.release,
-// bus.SessionPull.Release).
+// relayHandOverLines is what the one hand-over line of a run that lost its session says for the
+// reason it lost it (relayCancelReason): whole once it has given the server back every message it
+// held, failed when a nak of one of them, or the drain of its pull, did not reach the server
+// (sessionRelays.release, bus.SessionPull.Release).
 //
 // A session whose record is gone gets lines of its own because no listener relays it
 // (sessionRelays.wanted), so the messages the run gives back wait on its consumer instead of
@@ -577,6 +581,12 @@ type relayRun struct {
 	// sessionRelays.framesMu.
 	outstanding map[string]*relayFrame
 	unanswered  []*relayFrame
+	// lost is the pull a connection event ended (relayReconnected), detached and kept with the
+	// run's frames until the run's next restart starts a pull, which forgets those frames and
+	// stops it (relayNATS), or until the run returns, which hands them over when the run lost its
+	// session (sessionRelays.relay, sessionRelays.handOver); nil otherwise. Only the run's own
+	// goroutine reads or writes it.
+	lost *bus.SessionPull
 	// exitMu orders the run's return against the loop's wakes. exiting is set under it once the
 	// run returns, and a wake the loop sends after that is refused (relayRun.wake), so the loop starts
 	// a run in its place; a wake sent before it is taken by the exit (relayRun.exit), which asks the
@@ -1122,10 +1132,28 @@ func (m *sessionRelays) start(sessionID string, previous <-chan struct{}) {
 // consumer. Without that, a run that had met a handful of failures would cost its session
 // relayRetryMax, 30 s, at every later reconnect.
 //
+// A run that returns holding the pull a connection event ended, with its frames (relayRun.lost),
+// hands them over when it lost its session, as a run that loses its session while it pulls does
+// (relayNATS, handOver): it was cancelled, or it found the session no longer this listener's. Any
+// other return forgets the frames and stops the pull, which leaves their messages to their ack
+// wait, as a pull that ends for a reason of its own does (forget).
+//
 // The pause is logged once an episode: the line is written for the first pause since the session
 // last answered a frame, not for each probe that found it silent again. A pause a registration
 // cut short is logged once an episode too, with the backoff it cut short.
 func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
+	defer func() {
+		if run.lost == nil {
+			return
+		}
+		if ctx.Err() != nil {
+			m.handOver(ctx, run, run.lost, relayCancelledFor(ctx))
+		} else {
+			m.forget(run)
+			run.lost.Stop()
+		}
+		run.lost = nil
+	}()
 	if wait := m.formerSettleWait(); wait > 0 {
 		// A pod that released this machine's lease has its stopped relays settling the frames
 		// they had unanswered (settleStoppedFrames); restarting the session's consumer at its
@@ -1173,7 +1201,15 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 			}
 			retry = min(retry*2, relayRetryMax)
 		}
-		if ours, _ := m.wanted(run.sessionID); !ours {
+		if ours, why := m.wanted(run.sessionID); !ours {
+			// A run that holds a lost pull here has lost its session as surely as a cancelled
+			// one: the loop cancels it for the same reason a moment later (apply, stopAll), and a
+			// run that returned with no hand-over would leave every message it holds to its ack
+			// wait. So it hands them over now, naming the reason the lookup gave.
+			if run.lost != nil && ctx.Err() == nil {
+				m.handOver(ctx, run, run.lost, why)
+				run.lost = nil
+			}
 			return
 		}
 	}
@@ -1541,7 +1577,7 @@ func (m *sessionRelays) restartFailed(ctx context.Context, sessionID string, err
 // before, and returns to the server what the pull got during the term and did not hand out
 // (bus.SessionPull.Release). A run whose term is current again, as after a renewal that landed
 // late, starts again at the ack floor at once with a new pull (relayReconnected).
-func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutcome {
+func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) (outcome relayOutcome) {
 	sessionID := run.sessionID
 	// An edge listener relays a session only on the projects of the token it admitted the
 	// session's registration or role claim on, which it holds in memory (edgeAdmissions) and never
@@ -1562,71 +1598,42 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	if pull == nil {
 		return outcome
 	}
+	// A pull a connection event ended (relayRun.lost) is given up once a restart has started
+	// this one: this pull has published nothing yet, so every frame the run holds is the lost
+	// pull's, and the restart at the ack floor delivers their messages again. A restart that
+	// failed, and the retry wait after it, kept them, so a run that lost its session meanwhile
+	// handed them over (sessionRelays.relay).
+	if run.lost != nil {
+		m.forget(run)
+		run.lost.Stop()
+		run.lost = nil
+	}
 	// A run whose context was cancelled lost its session: the session was deregistered or
 	// reaped, it moved to another listener, the machine's receive term ended, the listener is
-	// stopping, or a new epoch replaced the run. Such a run returns everything it holds; one
-	// that ended for a reason of its own leaves it where it is.
+	// stopping, or a new epoch replaced the run. Such a run returns everything it holds
+	// (handOver). One whose pull a connection event ended keeps the pull and its frames, since
+	// the run can still lose its session before its next restart starts a pull (relayRun.lost,
+	// sessionRelays.relay); one that ended for any other reason of its own leaves them where they
+	// are.
 	defer func() {
-		if ctx.Err() != nil {
-			// The inbox is unsubscribed before the frames settle, so the server hands the pull
-			// nothing more meanwhile (relayNATS's doc).
-			_ = pull.Detach()
-		}
-		// dropped is what endFrames left (its doc, and settleStoppedFrames' for a term's end);
-		// a cancelled run returns it below (release).
-		dropped := m.endFrames(ctx, run)
 		if ctx.Err() == nil {
+			if outcome == relayReconnected {
+				// The kept pull is detached at once (bus.SessionPull.Detach), which takes its
+				// interest away as Stop would and keeps what nats.go held unread for a
+				// hand-over. A reconnect in place subscribes the pull's inbox again on the new
+				// connection, so a pull request of this pull the server still holds could
+				// otherwise take a message stored while the restart keeps the consumer, and
+				// that message would wait out its ack wait once the restart stops this pull.
+				// The detach's error is not read here: a hand-over's Release answers it.
+				_ = pull.Detach()
+				run.lost = pull
+				return
+			}
+			m.forget(run)
 			pull.Stop()
 			return
 		}
-		// The pull is detached before anything is naked: above already for a run cancelled when
-		// it returned, here for one cancelled since. A cancelled pull still has a pull request
-		// standing at the server, so a nak sent while that pull is subscribed can be delivered
-		// straight back into the pull this run is giving up; its drain queues the message and the
-		// Release below naks it again, so the next owner gets it once more, as a further delivery
-		// and behind messages of higher sequences. Detached, the pull has no interest left and the
-		// frames reach the session's next owner, where it has one, in the order they are naked.
-		// TestSessionConsumerRelayLosingItsSessionReturnsEveryMessageItHoldsInStreamOrder
-		// holds that order. The detach's error is not read here: Release calls Detach again,
-		// which answers the same result, and joins it into the error it returns.
-		_ = pull.Detach()
-		// Every frame the run published was read from the pull's queue before anything still in
-		// it, so the frames are naked first and the queue after, each in the order it was sent or
-		// queued.
-		returned, err := m.release(sessionID, dropped)
-		fromPull, pullErr := pull.Release()
-		returned += fromPull
-		// What the line says depends on the reason, because a session with no record is
-		// delivered these messages only when it registers again, and not at all where the
-		// delete that took the record took its consumer: the line for every other reason
-		// promises the delivery of a next pull that neither case makes (relayHandOverLines).
-		reason := relayCancelledFor(ctx)
-		whole, failed := relayHandOverLines(reason)
-		// The run writes its hand-over line itself rather than the loop that cancelled it: only
-		// once the run's goroutine has given the messages back is it true that this listener
-		// relays the session no more, so a reader, and a test waiting for the hand-over, can
-		// order on it. One line per run stopped while it was pulling, so a listener that stops
-		// writes one for each session it was pulling for; a run cancelled before its pull
-		// opened, or while it waited out a pause or a retry, held nothing and writes none.
-		//
-		// The logger stamps every line with the machine id of the process it runs in; the
-		// relay_machine_id field is the relay set's own, which a test rig names apart from its
-		// logger, and a second machine_id key in one record would leave a reader to guess which
-		// won.
-		if err := errors.Join(err, pullErr); err != nil {
-			m.logger.Warn(failed,
-				slog.String("session_id", sessionID),
-				slog.String("relay_machine_id", m.machineID),
-				slog.String("reason", reason.String()),
-				slog.Int("returned", returned),
-				slog.String("error", err.Error()))
-			return
-		}
-		m.logger.Info(whole,
-			slog.String("session_id", sessionID),
-			slog.String("relay_machine_id", m.machineID),
-			slog.String("reason", reason.String()),
-			slog.Int("returned", returned))
+		m.handOver(ctx, run, pull, relayCancelledFor(ctx))
 	}()
 	if start.StreamID == "" {
 		m.logger.Warn("session relay could not read the stream's identity; retrying", slog.String("session_id", sessionID), slog.String("error", bus.ErrNoStreamID.Error()))
@@ -1765,6 +1772,66 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		}
 		gap, gapReason, owed = false, "", ""
 	}
+}
+
+// handOver gives back to the server every message run holds, the frames it published and what
+// pull holds that it had not read, once run lost its session for reason, and writes the run's one
+// hand-over line, which names reason and says whether every message reached the server
+// (relayHandOverLines). pull is the run's current pull (relayNATS) or the one a connection event
+// ended (relayRun.lost). A run the term's end stopped settles its frames first and hands back
+// what the settle leaves unanswered (endFrames, settleStoppedFrames); any other loss returns them
+// at once.
+func (m *sessionRelays) handOver(ctx context.Context, run *relayRun, pull *bus.SessionPull, reason relayCancelReason) {
+	sessionID := run.sessionID
+	// The pull is detached before anything is naked. A pull the run gives up can still have a
+	// pull request standing at the server, so a nak sent while that pull is subscribed can be
+	// delivered straight back into the pull this run is giving up; its drain queues the message
+	// and the Release below naks it again, so the next owner gets it once more, as a further
+	// delivery and behind messages of higher sequences. Detached, the pull has no interest left
+	// and the frames reach the session's next owner, where it has one, in the order they are
+	// naked. TestSessionConsumerRelayLosingItsSessionReturnsEveryMessageItHoldsInStreamOrder
+	// holds that order. The detach's error is not read here: Release calls Detach again, which
+	// answers the same result, and joins it into the error it returns.
+	_ = pull.Detach()
+	// What ending the run's frames leaves is returned to the server: a term's end settles them
+	// first and hands back what the settle left unanswered, any other loss forgets them at once
+	// (endFrames, settleStoppedFrames). Every frame the run published was read from the pull's
+	// queue before anything still in it, so the frames are naked first and the queue after, each
+	// in the order it was sent or queued.
+	dropped := m.endFrames(ctx, run)
+	returned, err := m.release(sessionID, dropped)
+	fromPull, pullErr := pull.Release()
+	returned += fromPull
+	// What the line says depends on the reason, because a session with no record is delivered
+	// these messages only when it registers again, and not at all where the delete that took the
+	// record took its consumer: the line for every other reason promises the delivery of a next
+	// pull that neither case makes (relayHandOverLines).
+	whole, failed := relayHandOverLines(reason)
+	// The run writes its hand-over line itself rather than the loop that cancels it: only once
+	// the run's goroutine has given the messages back is it true that this listener relays the
+	// session no more, so a reader, and a test waiting for the hand-over, can order on it. One
+	// line per run that lost its session while it held a pull, the one it pulled or one a
+	// connection event ended (relayRun.lost), so a listener that stops writes one for each
+	// session it held a pull for; a run that lost its session before its first pull opened, or
+	// while it waited out a pause, or a retry with no lost pull, held nothing and writes none.
+	//
+	// The logger stamps every line with the machine id of the process it runs in; the
+	// relay_machine_id field is the relay set's own, which a test rig names apart from its logger,
+	// and a second machine_id key in one record would leave a reader to guess which won.
+	if err := errors.Join(err, pullErr); err != nil {
+		m.logger.Warn(failed,
+			slog.String("session_id", sessionID),
+			slog.String("relay_machine_id", m.machineID),
+			slog.String("reason", reason.String()),
+			slog.Int("returned", returned),
+			slog.String("error", err.Error()))
+		return
+	}
+	m.logger.Info(whole,
+		slog.String("session_id", sessionID),
+		slog.String("relay_machine_id", m.machineID),
+		slog.String("reason", reason.String()),
+		slog.Int("returned", returned))
 }
 
 // noteRepositoryGap records that sessionID is owed the gap mark of a GitHub event the edge
@@ -2074,9 +2141,11 @@ func (m *sessionRelays) receiptDeadline(run *relayRun) (time.Time, uint64, bool)
 // forget drops every frame of run still awaiting an answer and returns them: a reply to one is
 // ignored from here on. It answers nothing to the server, so each dropped frame's message is
 // delivered again only once its ack wait has passed, or at the next restart at the ack floor.
-// That is right for a run that ended for a reason of its own; a run that was cancelled gives
-// what it dropped back to the server instead (release), and a run a term's end stopped settles
-// first (settleStoppedFrames, whose doc has that rule).
+// That is right for a pull that ended for a reason of the run's own (relayNATS), for the frames
+// of a pull a connection event ended once a restart has started the next pull, or once the run
+// returns still holding the session (relayRun.lost, sessionRelays.relay), and wrong for a run
+// that lost its session, which hands its frames over instead (handOver): it returns them to the
+// server, a term's end settling them first (release, settleStoppedFrames).
 //
 // A frame leaves the run here or at the done or nak that ends it (onReply), under framesMu and
 // once, so a frame this returns has not been acked and will not be.
