@@ -12,11 +12,10 @@
 -- (the R5 fast path), or the class's predicate. Only dispatch_app meets the predicate. The table's
 -- owner bypasses row security, which is not forced, so the migrations, the system pool and the
 -- release before this one, which run as the owner, read and write every row as before, and every
--- other role (the read login) passes the first arm. The first two arms and the viewer the access
--- clauses read ((select dispatch_viewer())) each read only the settings and are read once per
--- statement. A policy names no role, so it is made before dispatch_app exists (the last migration
--- of this release makes it). store.RowSecurityClasses names each table's class and reason, and
--- store.TestEveryTableIsClassedForRowSecurity holds them to the catalog.
+-- other role (the read login) passes the first arm. The first two arms each read only the settings
+-- and are read once per statement. A policy names no role, so it is made before dispatch_app exists
+-- (the last migration of this release makes it). store.RowSecurityClasses names each table's class
+-- and reason, and store.TestEveryTableIsClassedForRowSecurity holds them to the catalog.
 --
 -- ENABLE ROW LEVEL SECURITY and CREATE POLICY change the catalog alone: each takes ACCESS
 -- EXCLUSIVE on its table for the moment it runs, bounded by the runner's lock_timeout and tried

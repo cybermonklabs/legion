@@ -1,9 +1,9 @@
 -- 20261128230940_row_security_merged_tables.up.sql — row security on the tables the merge of main brought and on the search coverage counts by project (classes C, I and PC of plan D4, plan departure 16, INFRA-6168).
 --
 -- Class C: comment_thread_follows (20261128175523), a session's choice to follow or leave a comment
--- thread, through the thread's root comment it names, under comments' row security. Class I:
+-- thread, through the thread's root comment it names (dispatch_comment_visible). Class I:
 -- search_coverage_issues (20261124011834), an issue's coverage state, through the issue its key
--- names, under issues' row security. Class PC: search_coverage_project_counts and
+-- names (dispatch_issue_visible). Class PC: search_coverage_project_counts and
 -- search_coverage_project_deltas (20261128230939), through their own project_key by the project
 -- rule (dispatch_sees_project('') is false, so '' takes an arm of its own); a row whose project_key is '' counts items of no project (the windows of a conversation's
 -- file or of a message on no issue, a conversation's file's versions) and passes an open viewer
@@ -46,19 +46,19 @@ alter table public.comment_thread_follows enable row level security;
 create policy viewer on public.comment_thread_follows for all to public
 	using ((select not dispatch_request_role())
 		or (select dispatch_viewer_open() and not dispatch_viewer_private())
-		or exists (select 1 from public.comments seen_comment where seen_comment.id = comment_thread_follows.comment_id))
+		or dispatch_comment_visible(comment_thread_follows.comment_id))
 	with check ((select not dispatch_request_role())
 		or (select dispatch_viewer_open() and not dispatch_viewer_private())
-		or exists (select 1 from public.comments seen_comment where seen_comment.id = comment_thread_follows.comment_id));
+		or dispatch_comment_visible(comment_thread_follows.comment_id));
 
 alter table public.search_coverage_issues enable row level security;
 create policy viewer on public.search_coverage_issues for all to public
 	using ((select not dispatch_request_role())
 		or (select dispatch_viewer_open() and not dispatch_viewer_private())
-		or exists (select 1 from public.issues seen_issue where seen_issue.key = search_coverage_issues.key))
+		or dispatch_issue_visible(search_coverage_issues.key))
 	with check ((select not dispatch_request_role())
 		or (select dispatch_viewer_open() and not dispatch_viewer_private())
-		or exists (select 1 from public.issues seen_issue where seen_issue.key = search_coverage_issues.key));
+		or dispatch_issue_visible(search_coverage_issues.key));
 
 alter table public.search_coverage_project_deltas enable row level security;
 create policy viewer on public.search_coverage_project_deltas for all to public
