@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import type { LandingResponse } from "../web/src/api/types";
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
 import {
   createAsk,
@@ -17,6 +18,7 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
+import { isViewerRead, LANDING_PATH, rewriteLanding } from "./landing";
 import { expect, type Locator, type Page, test, type WebSocket } from "./test";
 import { asUser } from "./users";
 
@@ -70,12 +72,10 @@ async function renameUntilShown(
  */
 async function signInHead(page: Page): Promise<string> {
   const response = await page.waitForResponse(
-    (answer) =>
-      ["/api/v1/landing", "/auth/whoami"].includes(new URL(answer.url()).pathname) && answer.ok()
+    (answer) => isViewerRead(new URL(answer.url())) && answer.ok()
   );
-  const body = (await response.json()) as {
+  const body = (await response.json()) as Partial<LandingResponse> & {
     readonly event_head?: string;
-    readonly viewer?: { readonly event_head?: string };
   };
   const head = body.viewer?.event_head ?? body.event_head;
   if (head === undefined) throw new Error(`${response.url()} answered no event head`);
@@ -705,15 +705,15 @@ test("live: a fresh page load opens the socket at the current head and stays wit
   // its tab is opened.
   const firstLoad = [
     // The one read the page makes for its viewer, which carries the shell every page draws and
-    // the issue this address names (`web/src/api/queries.ts`, `readLanding`). Everything that
-    // was a request of its own before and is absent below - the sidebar's Inbox, Pinned and
-    // Projects, the viewer's state, the issue's detail, its comments, the margin's own ask list,
-    // its subscribers, the agent registry, the project's architecture sources, the Agents
-    // badge's state and the Inbox badge's reply count - rides this one answer and is seeded under
-    // the key that read's own reader holds (`seedShell`, `seedIssuePage`), so the page asks none
-    // of those routes at all. The header's repository control shares the Projects list for the
-    // project's default repository, so it asks no route of its own either.
-    `/api/v1/landing?page=issue&key=${issue.key}`,
+    // the issue this address names (`web/src/api/queries.ts`, `readLanding`). The sidebar's
+    // Inbox, Pinned and Projects, the viewer's state, the issue's detail, its comments, the
+    // margin's own ask list, its subscribers, the agent registry, the project's architecture
+    // sources, the Agents badge's state and the Inbox badge's reply count each ride this one
+    // answer and are seeded under the key that read's own reader holds (`seedShell`,
+    // `seedIssuePage`), so the page asks none of their routes at all and none is below. The
+    // header's repository control shares the Projects list for the project's default
+    // repository, so it asks no route of its own either.
+    `${LANDING_PATH}?page=issue&key=${issue.key}`,
     // The Conversation's own ask list, which asks the same route for each ask's thread
     // (`?thread=1`) and so is a request of its own, not the margin's shared.
     `/api/v1/issues/${issue.key}/asks?state=all&thread=1`,
@@ -826,8 +826,8 @@ test("live: an event during a project list's first load fetches it again once th
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "OLDTITLE" });
-  // Pinned, so the sidebar's pinned row shows the rename beside the board's own row: two draws
-  // of the event the page handled once the held load landed.
+  // Pinned, so the sidebar's pinned row shows the rename: the one sign on this page that the
+  // event was handled while the list's first load is still held.
   await putIssueState(issue.key, { pinned: true });
 
   const alice = await asUser(browser, "alice");
@@ -850,15 +850,27 @@ test("live: an event during a project list's first load fetches it again once th
     };
     page.on("requestfinished", settle);
     page.on("requestfailed", settle);
-    // The project list's first load is the landing: its one answer carries the list and seeds it
-    // under the key the board reads it by (`web/src/api/queries.ts`, `seedBoardPage`), and the
-    // board's own route is asked only for a read after that. So the landing is what is answered
-    // by the server now and held on the wire, and the body that eventually lands is genuinely
-    // older than the event below.
-    let landings = 0;
-    await page.route(/\/api\/v1\/landing(\?|$)/u, async (route) => {
-      landings += 1;
-      if (landings > 1) {
+    // The landing carries the board's open issues and seeds them under the key the board reads
+    // them by (`web/src/api/queries.ts`, `seedBoardPage`), so a page given them asks the board's
+    // own route only for a read after that. Here the landing answers that part null, as a
+    // Dispatch that could not read it answers, which the seed leaves to the board's own route,
+    // so the list's first load is the board's own read (`rewriteLanding`, `e2e/landing.ts`). It
+    // cannot be the landing: while the landing is out the page mounts nothing and opens no
+    // socket, so no event could reach it and no list read could go out beside it.
+    await rewriteLanding(page, (answer) => ({
+      ...answer,
+      page: {
+        ...answer.page,
+        board: answer.page.board === null ? null : { ...answer.page.board, issues: null },
+      },
+    }));
+    // The list's first request is answered by the server now and held on the wire, so the body
+    // that eventually lands is genuinely older than the event below; any later one goes straight
+    // through.
+    let routed = 0;
+    await page.route(listUrl, async (route) => {
+      routed += 1;
+      if (routed > 1) {
         await route.continue();
         return;
       }
@@ -870,25 +882,26 @@ test("live: an event during a project list's first load fetches it again once th
 
     await page.clock.install();
     await page.goto("/projects/CORE");
-    await inFlight;
-    // Renamed while that load is held, so the body it carries is older than this write. The
-    // page's event feed resumes from the head that same body carries, so Dispatch replays the
-    // rename on the socket the page opens once the body lands: one write is enough, where a feed
-    // that could have missed it needed ten.
-    const newTitle = "NEWTITLE";
-    await patchIssue(issue.key, { title: newTitle }, bob);
-    // Nothing went out for the list beside the held load, which is the half of the claim about
-    // what the page does while its first load is in flight.
-    expect(listRequests).toBe(0);
-    release();
-
-    // The held body predates the rename; the list is fetched again once it lands. The wait is
-    // the 2 s each rename of the loop this replaces waited, so the row waits no longer per
-    // assertion than it did (R10 of dispatch://INFRA-6276/spec).
     const pinnedRow = page
       .getByRole("navigation", { name: "Navigation" })
       .getByRole("link", { name: issue.key });
+    await expect(pinnedRow).toContainText("OLDTITLE");
+    await inFlight;
+    // Renamed while that read is held, so the body it carries is older than this write. The
+    // page's event feed resumes from the head its landing carried, which the landing read before
+    // this write, so the rename reaches the page whether its socket opened before the write or
+    // after it: one write is enough.
+    const newTitle = "NEWTITLE";
+    await patchIssue(issue.key, { title: newTitle }, bob);
+    // The pinned row shows the rename while the list's first load is still held: the feed is
+    // open and the event was handled while that load was in flight. The wait is 2 s, and R10 of
+    // dispatch://INFRA-6276/spec holds this row to no longer wait for one rename than that.
     await expect(pinnedRow).toContainText(newTitle, { timeout: 2_000 });
+    // The event did not start a second request beside the held one.
+    expect(listRequests).toBe(1);
+    release();
+
+    // The held body predates the rename; the list is fetched again once it lands.
     await expect(
       page.getByRole("row", { name: `${issue.key} ${newTitle}`, exact: true })
     ).toBeVisible();
@@ -896,14 +909,14 @@ test("live: an event during a project list's first load fetches it again once th
       0
     );
     // The 100 ms event batch and the refresh the scheduler holds back for
-    // `MIN_REFETCH_INTERVAL_MS` fire inside this jump, so a second request would already be
+    // `MIN_REFETCH_INTERVAL_MS` fire inside this jump, so a third request would already be
     // counted; the margin is for the request reaching Playwright's counter.
     await page.clock.runFor(MIN_REFETCH_INTERVAL_MS + 100);
-    // The margin that paragraph names: a second request would leave the page inside the jump
+    // The margin that paragraph names: a third request would leave the page inside the jump
     // above, and this window in Node is for it to reach Playwright's counter; a request that is
     // never made marks nothing else the row could wait on.
     await sleep(100);
-    expect([listRequests, mostInFlight]).toEqual([1, 1]);
+    expect([listRequests, mostInFlight]).toEqual([2, 1]);
   } finally {
     release();
     await alice.close();

@@ -85,7 +85,8 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 		t.Errorf("the landing's event_head = %q, want the decimal id the event feed resumes from", viewer.EventHead)
 	}
 
-	spec := landing.issueDocument(t)
+	page := landing.partOf(t, "issue")
+	spec := documentOf(t, page)
 	for _, part := range []struct {
 		part  string
 		body  json.RawMessage
@@ -100,21 +101,21 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 		{"shell.credential_requests", landing.Shell["credential_requests"], "/api/v1/credential-requests?approver=me"},
 		{"shell.priority_summary", landing.Shell["priority_summary"], "/api/v1/priorities?summary=true"},
 		{"shell.agents", landing.Shell["agents"], "/api/v1/agents"},
-		{"page.issue.issue", landing.Issue["issue"], "/api/v1/issues/" + issue.Key},
-		{"page.issue.user_state", landing.Issue["user_state"], "/api/v1/me/state"},
-		{"page.issue.comments", landing.Issue["comments"], "/api/v1/issues/" + issue.Key + "/comments"},
+		{"page.issue.issue", page["issue"], "/api/v1/issues/" + issue.Key},
+		{"page.issue.user_state", page["user_state"], "/api/v1/me/state"},
+		{"page.issue.comments", page["comments"], "/api/v1/issues/" + issue.Key + "/comments"},
 		// With no thread: the reader the dashboard seeds this part for asks for none.
-		{"page.issue.asks", landing.Issue["asks"], "/api/v1/issues/" + issue.Key + "/asks?state=all"},
-		{"page.issue.subscribers", landing.Issue["subscribers"], "/api/v1/issues/" + issue.Key + "/subscribers"},
-		{"page.issue.decisions", landing.Issue["decisions"], "/api/v1/issues/" + issue.Key + "/decisions"},
-		{"page.issue.coverage", landing.Issue["coverage"], "/api/v1/issues/" + issue.Key + "/coverage"},
-		{"page.issue.architecture_sources", landing.Issue["architecture_sources"], "/api/v1/projects/LAND/architecture-sources"},
+		{"page.issue.asks", page["asks"], "/api/v1/issues/" + issue.Key + "/asks?state=all"},
+		{"page.issue.subscribers", page["subscribers"], "/api/v1/issues/" + issue.Key + "/subscribers"},
+		{"page.issue.decisions", page["decisions"], "/api/v1/issues/" + issue.Key + "/decisions"},
+		{"page.issue.coverage", page["coverage"], "/api/v1/issues/" + issue.Key + "/coverage"},
+		{"page.issue.architecture_sources", page["architecture_sources"], "/api/v1/projects/LAND/architecture-sources"},
 		{"page.issue.document.artifact", spec["artifact"], "/api/v1/artifacts/" + issue.PrimaryArtifactID},
 		{"page.issue.document.text", spec["text"], "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text"},
 		{"page.issue.document.blocks", spec["blocks"], "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/blocks"},
 		{"page.issue.document.read", spec["read"], "/api/v1/me/documents/" + issue.PrimaryArtifactID + "/read"},
 	} {
-		assertSameJSON(t, part.part, part.body, readRouteBody(t, handler, part.route))
+		assertSameJSON(t, part.part, part.body, getBody(t, handler, part.route))
 	}
 
 	// The unread-reply count is one field of one route's answer, not a whole body: the landing
@@ -150,20 +151,22 @@ func TestLandingBoardInboxAndDocumentPagesAnswerWhatTheirRoutesAnswer(t *testing
 	// The board needs an open issue to list; nothing here reads the issue itself, and
 	// createSpecIssue already fails this test where the create did not answer.
 	createSpecIssue(t, handler, "LAND", "# Spec\n\nAn open issue for the board.\n")
-	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/LAND/artifacts", map[string]any{
-		"name": "rollout.md", "content": "# Rollout\n\nThe document page reads this.\n",
-	}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("upload project document: status=%d body=%s", response.Code, response.Body.String())
-	}
-	document := decodeBody[struct {
-		ID   string `json:"id"`
-		Slug string `json:"slug"`
-	}](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/LAND/artifacts/rollout-md", nil, "alice"))
+	document := createProjectDocument(t, handler, "LAND", "rollout.md", "# Rollout\n\nThe document page reads this.\n")
 	if document.ID == "" {
 		t.Fatalf("the project document has no id: %+v", document)
 	}
+	// pageOf reads the landing at target and answers its page's members, and fails unless the
+	// landing left the issue's member null.
+	pageOf := func(target, page string) map[string]json.RawMessage {
+		t.Helper()
+		landing := readLanding(t, handler, target)
+		if issue := landing.Page["issue"]; string(issue) != "null" {
+			t.Errorf("GET %s: page.issue = %s, want null", target, issue)
+		}
+		return landing.partOf(t, page)
+	}
 
-	board := readLanding(t, handler, "/api/v1/landing?page=board&project=LAND").partOf(t, "board")
+	board := pageOf("/api/v1/landing?page=board&project=LAND", "board")
 	for _, part := range []struct {
 		part  string
 		body  json.RawMessage
@@ -174,16 +177,16 @@ func TestLandingBoardInboxAndDocumentPagesAnswerWhatTheirRoutesAnswer(t *testing
 		{"page.board.user_state", board["user_state"], "/api/v1/me/state"},
 		{"page.board.architecture_sources", board["architecture_sources"], "/api/v1/projects/LAND/architecture-sources"},
 	} {
-		assertSameJSON(t, part.part, part.body, readRouteBody(t, handler, part.route))
+		assertSameJSON(t, part.part, part.body, getBody(t, handler, part.route))
 	}
 
-	inbox := readLanding(t, handler, "/api/v1/landing?page=inbox").partOf(t, "inbox")
+	inbox := pageOf("/api/v1/landing?page=inbox", "inbox")
 	// Every field but as_of, which is the database time of the snapshot each read took and so is
 	// a different moment on the two reads by design (listMyReplies).
 	assertSameJSONExcept(t, "page.inbox.threads", inbox["threads"],
-		readRouteBody(t, handler, "/api/v1/me/replies?kind=reply,agent&state=inbox"), "as_of")
+		getBody(t, handler, "/api/v1/me/replies?kind=reply,agent&state=inbox"), "as_of")
 
-	page := readLanding(t, handler, "/api/v1/landing?page=document&project=LAND&slug="+document.Slug).partOf(t, "document")
+	page := pageOf("/api/v1/landing?page=document&project=LAND&slug="+document.Slug, "document")
 	for _, part := range []struct {
 		part  string
 		body  json.RawMessage
@@ -195,7 +198,7 @@ func TestLandingBoardInboxAndDocumentPagesAnswerWhatTheirRoutesAnswer(t *testing
 		{"page.document.asks", page["asks"], "/api/v1/artifacts/" + document.ID + "/asks?state=all"},
 		{"page.document.comments", page["comments"], "/api/v1/artifacts/" + document.ID + "/comments"},
 	} {
-		assertSameJSON(t, part.part, part.body, readRouteBody(t, handler, part.route))
+		assertSameJSON(t, part.part, part.body, getBody(t, handler, part.route))
 	}
 }
 
@@ -293,7 +296,7 @@ func TestLandingCredentialRequestsAreTheValuesTheRouteRelays(t *testing.T) {
 	if broker.lastQuery != pendingQuery {
 		t.Fatalf("the landing asked the broker for ?%s, want ?%s", broker.lastQuery, pendingQuery)
 	}
-	relayed := readRouteBody(t, handler, "/api/v1/credential-requests?approver=me")
+	relayed := getBody(t, handler, "/api/v1/credential-requests?approver=me")
 	if broker.lastQuery != pendingQuery || broker.calls != 2 {
 		t.Fatalf("the broker was asked %d times, the last for ?%s, want 2 reads of ?%s",
 			broker.calls, broker.lastQuery, pendingQuery)
@@ -386,18 +389,16 @@ func TestLandingLeavesAnUnknownIssueNullAndAnswersTheShell(t *testing.T) {
 		}
 	}
 	assertSameJSON(t, "page.issue.decisions", issue["decisions"],
-		readRouteBody(t, handler, "/api/v1/issues/LAND-404/decisions"))
-	assertSameJSON(t, "shell.projects", landing.Shell["projects"], readRouteBody(t, handler, "/api/v1/projects"))
+		getBody(t, handler, "/api/v1/issues/LAND-404/decisions"))
+	assertSameJSON(t, "shell.projects", landing.Shell["projects"], getBody(t, handler, "/api/v1/projects"))
 }
 
 // A routed issue makes the database parts read the route roster from the listener: the inbox
 // (an open ask on a routed issue, on every landing), the pinned issues, the board's issues and
-// the issue's own detail. With the listener silent, each such read waits the roster's shared
-// fetch out, so the landing - which holds every cold page behind it - answers well past the
-// bound the service parts keep. Measured in a browser at acc4638d: with the
-// listener silent and one open ask on a routed issue, the board drew after 7.6 s and an unrouted
-// issue's page after 3.3 s, against 3.4 s and 1.3 s at the merge base d5e2a5fe, which held no page
-// behind the inbox's read.
+// the issue's own detail. With the listener silent, a landing whose reads each waited the
+// roster's shared fetch out would answer well past the bound the service parts keep, and hold
+// every cold page behind it that long: with one open ask on a routed issue, every landing reads
+// a routed issue's route.
 func TestLandingDoesNotWaitOnASilentListenerForARoutedIssue(t *testing.T) {
 	// Not parallel: it holds each landing to a wall-clock bound, landingServiceBound plus
 	// landingServiceTestMargin, and a landing read under the load of the package's parallel tests
@@ -542,28 +543,29 @@ func TestLandingDoesNotWaitOnASilentListenerOrBroker(t *testing.T) {
 			{"shell.projects", landing.Shell["projects"], "/api/v1/projects"},
 			{"shell.priority_summary", landing.Shell["priority_summary"], "/api/v1/priorities?summary=true"},
 		} {
-			assertSameJSON(t, part.part, part.body, readRouteBody(t, handler, part.route))
+			assertSameJSON(t, part.part, part.body, getBody(t, handler, part.route))
 		}
 		return landing
 	}
 
 	t.Run("the issue page", func(t *testing.T) {
-		landing := readSilently(t, "/api/v1/landing?page=issue&key="+issue.Key, "issue.subscribers")
-		if string(landing.Issue["subscribers"]) != "null" {
-			t.Errorf("page.issue.subscribers = %s, want null from a listener that never answered", landing.Issue["subscribers"])
+		page := readSilently(t, "/api/v1/landing?page=issue&key="+issue.Key, "issue.subscribers").
+			partOf(t, "issue")
+		if string(page["subscribers"]) != "null" {
+			t.Errorf("page.issue.subscribers = %s, want null from a listener that never answered", page["subscribers"])
 		}
-		spec := landing.issueDocument(t)
+		spec := documentOf(t, page)
 		for _, part := range []struct {
 			part  string
 			body  json.RawMessage
 			route string
 		}{
-			{"page.issue.issue", landing.Issue["issue"], "/api/v1/issues/" + issue.Key},
-			{"page.issue.comments", landing.Issue["comments"], "/api/v1/issues/" + issue.Key + "/comments"},
-			{"page.issue.decisions", landing.Issue["decisions"], "/api/v1/issues/" + issue.Key + "/decisions"},
+			{"page.issue.issue", page["issue"], "/api/v1/issues/" + issue.Key},
+			{"page.issue.comments", page["comments"], "/api/v1/issues/" + issue.Key + "/comments"},
+			{"page.issue.decisions", page["decisions"], "/api/v1/issues/" + issue.Key + "/decisions"},
 			{"page.issue.document.text", spec["text"], "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text"},
 		} {
-			assertSameJSON(t, part.part, part.body, readRouteBody(t, handler, part.route))
+			assertSameJSON(t, part.part, part.body, getBody(t, handler, part.route))
 		}
 	})
 
@@ -584,14 +586,14 @@ func TestLandingDoesNotWaitOnASilentListenerOrBroker(t *testing.T) {
 			{"page.document.asks", page["asks"], "/api/v1/artifacts/" + document.ID + "/asks?state=all"},
 			{"page.document.comments", page["comments"], "/api/v1/artifacts/" + document.ID + "/comments"},
 		} {
-			assertSameJSON(t, part.part, part.body, readRouteBody(t, handler, part.route))
+			assertSameJSON(t, part.part, part.body, getBody(t, handler, part.route))
 		}
 	})
 
 	t.Run("the shell alone", func(t *testing.T) {
 		inbox := readSilently(t, "/api/v1/landing?page=inbox", "").partOf(t, "inbox")
 		assertSameJSONExcept(t, "page.inbox.threads", inbox["threads"],
-			readRouteBody(t, handler, "/api/v1/me/replies?kind=reply,agent&state=inbox"), "as_of")
+			getBody(t, handler, "/api/v1/me/replies?kind=reply,agent&state=inbox"), "as_of")
 	})
 }
 
@@ -650,9 +652,9 @@ func TestLandingWarnsOfNoPartANotFoundAnswerLeftOut(t *testing.T) {
 		}
 		listener.mu.Unlock()
 		mark := len(records.Records())
-		landing := readLanding(t, handler, "/api/v1/landing?page=issue&key=LAND-404")
-		if string(landing.Issue["subscribers"]) != "null" {
-			t.Errorf("page.issue.subscribers = %s, want null from a listener that refused", landing.Issue["subscribers"])
+		page := readLanding(t, handler, "/api/v1/landing?page=issue&key=LAND-404").partOf(t, "issue")
+		if string(page["subscribers"]) != "null" {
+			t.Errorf("page.issue.subscribers = %s, want null from a listener that refused", page["subscribers"])
 		}
 		if named, _ := landingWarnings(records.Records()[mark:]); named["issue.subscribers"] != 1 {
 			t.Errorf("the warnings name %v, want issue.subscribers once: a refused read is a failure the operator must see", named)
@@ -781,26 +783,32 @@ type landingBody struct {
 	Viewer json.RawMessage            `json:"viewer"`
 	Shell  map[string]json.RawMessage `json:"shell"`
 	Page   map[string]json.RawMessage `json:"page"`
-	// Issue is the issue page's own members, read once for a test that walks them.
-	Issue map[string]json.RawMessage `json:"-"`
 }
 
-// partOf is one page's members, and fails when the landing answered that page null.
+// partOf is one page's members, and fails when the landing answered that page null or left it
+// out.
 func (b landingBody) partOf(t *testing.T, page string) map[string]json.RawMessage {
 	t.Helper()
-	members := map[string]json.RawMessage{}
-	if err := json.Unmarshal(b.Page[page], &members); err != nil {
-		t.Fatalf("decode the landing's page.%s %s: %v", page, b.Page[page], err)
-	}
-	return members
+	return membersOf(t, "page."+page, b.Page[page])
 }
 
-// issueDocument is the issue page's document members.
-func (b landingBody) issueDocument(t *testing.T) map[string]json.RawMessage {
+// documentOf is the members of the document an issue page's members carry, and fails when that
+// document is null.
+func documentOf(t *testing.T, issuePage map[string]json.RawMessage) map[string]json.RawMessage {
 	t.Helper()
+	return membersOf(t, "page.issue.document", issuePage["document"])
+}
+
+// membersOf is the members of the landing's object at path, and fails unless value is an object:
+// a null decodes into a map as no members at all and no error, so it is refused by name first.
+func membersOf(t *testing.T, path string, value json.RawMessage) map[string]json.RawMessage {
+	t.Helper()
+	if string(value) == "null" {
+		t.Fatalf("the landing's %s is null", path)
+	}
 	members := map[string]json.RawMessage{}
-	if err := json.Unmarshal(b.Issue["document"], &members); err != nil {
-		t.Fatalf("decode the landing's page.issue.document %s: %v", b.Issue["document"], err)
+	if err := json.Unmarshal(value, &members); err != nil {
+		t.Fatalf("decode the landing's %s %s: %v", path, value, err)
 	}
 	return members
 }
@@ -826,23 +834,7 @@ func landingFrom(t *testing.T, target string, response *httptest.ResponseRecorde
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
-	body := decodeBody[landingBody](t, response)
-	if issue, held := body.Page["issue"]; held && string(issue) != "null" {
-		if err := json.Unmarshal(issue, &body.Issue); err != nil {
-			t.Fatalf("decode the landing's page.issue %s: %v", issue, err)
-		}
-	}
-	return body
-}
-
-// readRouteBody reads one per-resource route as alice and fails unless it answered 200.
-func readRouteBody(t *testing.T, handler http.Handler, target string) []byte {
-	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
-	}
-	return response.Body.Bytes()
+	return decodeBody[landingBody](t, response)
 }
 
 // assertSameJSON fails when a part of the landing is not the JSON value its route answered. The

@@ -1,33 +1,28 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
-import { ownerAsksQuery } from "../../api/queries";
+import { type ListOwner, ownerAsksQuery } from "../../api/queries";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
-import type { MarginOwner } from "./useMarginItems";
 
 /**
  * Every anchored ask on the visible artifact. Document-owned asks arrive from the artifact
- * endpoint; issue-owned asks retain the single per-issue history query.
+ * endpoint; issue-owned asks retain the single per-issue history query. `owner` is the margin's
+ * own list owner (`useMarginItems`, `listOwnerOf`), undefined while the margin has none.
  */
-export function useAnsweredAsks(owner: MarginOwner | undefined, artifactID: string | undefined) {
+export function useAnsweredAsks(owner: ListOwner | undefined, artifactID: string | undefined) {
   const freshness = useNewIssuePageFreshness();
   const query = useQuery({
-    ...ownerAsksQuery(
-      owner === undefined
-        ? undefined
-        : owner.kind === "document"
-          ? { artifact: owner.artifactId }
-          : { issue: owner.key }
-    ),
+    ...ownerAsksQuery(owner),
     enabled: owner !== undefined,
     ...freshness,
   });
+  const ofDocument = owner !== undefined && "artifact" in owner;
   const asks = useMemo(
     () =>
-      owner?.kind === "document"
+      ofDocument
         ? (query.data ?? [])
         : (query.data ?? []).filter((ask) => ask.anchor?.artifact_id === artifactID),
-    [artifactID, owner?.kind, query.data]
+    [artifactID, ofDocument, query.data]
   );
 
   return {

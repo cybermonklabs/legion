@@ -243,8 +243,8 @@ export function listOwnerOf(owner: Exclude<ComposerOwner, { kind: "session" }>):
  *
  *  One factory for both owners, and not one for each, because most of its readers draw either
  *  owner's list and choose between them by the owner they were given. With one factory for each
- *  owner every such reader made that choice again, and `useQuery` did not compile over it: the
- *  two keys differ in type, and for the asks below the two answers do too. */
+ *  owner every such reader would make that choice again, and `useQuery` does not compile over
+ *  it: the two keys differ in type, and for the asks below the two answers do too. */
 export const ownerCommentsQuery = (owner: ListOwner | undefined) =>
   queryOptions({
     queryKey:
@@ -870,11 +870,12 @@ export function landingReadOf(pathname: string): LandingRead {
 
 /**
  * The refusals that are the answer itself, which no fallback may swallow: the 401 `AuthGate`
- * draws its sign-in page from, and the two 503s about the event log's head, which the query
- * client asks again by their codes (`api/query-client.ts`) - the first ends on its own, the
- * second ends at the page's error and its Retry. A page drawn without a head has no position
- * for its event feed to resume from, so neither may be answered with a viewer read some other
- * way.
+ * draws its sign-in page from, and the two 503s about the event log's head. The query client
+ * asks `EVENT_HEAD_UNAVAILABLE` again by its code for as long as it lasts, since it ends on its
+ * own (`queryRetry`, `api/query-client.ts`), and `EVENT_HEAD_READ_FAILED` twice, as it asks any
+ * 5xx again, before the page shows its error and its Retry. A page drawn without a head has no
+ * position for its event feed to resume from, so neither may be answered with a viewer read some
+ * other way.
  *
  * Every other failure - the 404 of a Dispatch older than this route, which a rolling deploy puts
  * in front of a browser, a dropped connection, a 5xx - says only that this one read did not

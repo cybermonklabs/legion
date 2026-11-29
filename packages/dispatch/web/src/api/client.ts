@@ -379,11 +379,12 @@ export function isEventHeadUnavailable(error: unknown): boolean {
 
 /** Whether `error` is the sign-in check's other 503, `EVENT_HEAD_READ_FAILED`: Dispatch could
  *  not read the event log's head at all, where `EVENT_HEAD_UNAVAILABLE` above says only that no
- *  id is proven final yet. The page asks again a few times by this code and then shows its error
- *  with a Retry (`api/query-client.ts`), because unlike the other one this does not end on its
- *  own. It is a predicate of its own, beside the one per coded error this file already keeps, so
- *  a caller reads the code in one place rather than spelling the status and the code out again
- *  (`api/queries.ts`, `refusalIsTheAnswer`). */
+ *  id is proven final yet. The query client retries it by no code of its own: it is retried as
+ *  any 5xx is (`isRetryableQueryError` below, through `queryRetry` in `api/query-client.ts`),
+ *  twice, and the page then shows its error with a Retry, because unlike the other one this does
+ *  not end on its own. It is a predicate of its own, beside the one per coded error this file
+ *  already keeps, so a caller reads the code in one place rather than spelling the status and the
+ *  code out again (`api/queries.ts`, `refusalIsTheAnswer`). */
 export function isEventHeadReadFailed(error: unknown): boolean {
   return (
     error instanceof ApiError && error.status === 503 && error.code === "EVENT_HEAD_READ_FAILED"

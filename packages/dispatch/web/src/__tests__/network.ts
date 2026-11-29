@@ -22,7 +22,7 @@
  * node build, which intercepts neither `fetch` nor `XMLHttpRequest` here.
  */
 
-import type { WhoamiUser } from "@legion/contracts";
+import { NO_ROUTE_MESSAGE_PREFIX, type WhoamiUser } from "@legion/contracts";
 import { FetchInterceptor } from "@mswjs/interceptors/fetch/web";
 import { XMLHttpRequestInterceptor } from "@mswjs/interceptors/XMLHttpRequest/web";
 import { http, type RequestHandler } from "msw";
@@ -70,14 +70,23 @@ const shellHandlers: RequestHandler[] = [
   ),
   http.get("/api/v1/agents", () => Response.json([])),
   // The one read a cold page makes before it draws anything (`api/queries.ts`, `readLanding`),
-  // answered as a Dispatch older than that route answers it. That is a real answer of this
-  // deployment - a rolling deploy puts such a server in front of a browser - and it is the one
-  // that leaves the suite measuring what it already measured: the read falls back to
+  // answered as a Dispatch older than that route answers it: the 404 its router gives a path no
+  // route serves (`writeNoRoute` in `packages/envoy/internal/dispatch/routes/router.go`), whose
+  // message the client reads as no route (`isNoRoute`, `api/client.ts`). That is a real answer of
+  // this deployment - a rolling deploy puts such a server in front of a browser - and it is the
+  // one that leaves the suite measuring what it already measured: the read falls back to
   // `/auth/whoami` and seeds nothing, so every page under test reads each resource from the
   // route its own test answers or spies. A test of the landing itself spies `api.getLanding`,
   // above this handler.
   http.get("/api/v1/landing", () =>
-    Response.json({ code: "NOT_FOUND", error: "no such route" }, { status: 404 })
+    Response.json(
+      {
+        code: "NOT_FOUND",
+        error: `${NO_ROUTE_MESSAGE_PREFIX}GET /api/v1/landing`,
+        hint: "GET /api/v1 lists every route",
+      },
+      { status: 404 }
+    )
   ),
   // The sidebar reads the project list wherever it is drawn - on a wide viewport with the sidebar
   // shown, or in the compact navigation drawer while it is open - with no `enabled` guard

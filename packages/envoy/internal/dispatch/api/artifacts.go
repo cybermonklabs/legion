@@ -1235,8 +1235,8 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 // loadArtifactText is the read behind the three text routes: a document's markdown and token
 // with the version beside them (documentText), the document's blocks for a caller that asked for
 // them (?blocks=true on those routes), and the markdown's display tree for a caller that asked for
-// the trees (wantsDisplayTrees). A file is 400 NOT_DOCUMENT, as it was when the check stood in the
-// handler. getArtifactText answers it, and GET /api/v1/landing carries it beside the document a
+// the trees (wantsDisplayTrees). A file is 400 NOT_DOCUMENT, the refusal each text route answers
+// for it. getArtifactText answers it, and GET /api/v1/landing carries it beside the document a
 // page opens.
 func (s *server) loadArtifactText(ctx context.Context, artifact model.Artifact, withBlocks, trees bool) (artifactText, error) {
 	if artifact.Kind != "doc" {
@@ -1334,8 +1334,8 @@ func (s *server) getArtifactBlocks(w http.ResponseWriter, r *http.Request) {
 // loadArtifactBlocks is the read behind the three blocks routes: a document's blocks, each with
 // the references it carries and where meaning search stands on it (documentBlocks), or at a cut
 // those of the document's newest version then, when the live document is not read
-// (artifactBlocksAtTheCut). A file is 400 NOT_DOCUMENT, as it was when the check stood in the
-// handler. getArtifactBlocks answers it, and GET /api/v1/landing carries it beside the document a
+// (artifactBlocksAtTheCut). A file is 400 NOT_DOCUMENT, the refusal each blocks route answers for
+// it. getArtifactBlocks answers it, and GET /api/v1/landing carries it beside the document a
 // page opens.
 func (s *server) loadArtifactBlocks(ctx context.Context, artifact model.Artifact) ([]model.ArtifactBlock, error) {
 	if artifact.Kind != "doc" {

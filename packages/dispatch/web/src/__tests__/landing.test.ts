@@ -20,6 +20,7 @@
  */
 
 import { expect, spyOn, test } from "bun:test";
+import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 
 import { ApiError, api } from "../api/client";
@@ -192,8 +193,9 @@ function dashboardClient(): QueryClient {
 }
 
 /** Every `api` read the landing stands in for, each spied so that a read that still goes out is
- *  named by these rows rather than by a request nothing answered. Each answers a value no
- *  assertion below expects, so a key filled by one of these reads cannot pass as a seeded one. */
+ *  named by these rows rather than by a request nothing answered. What a row holds them to is
+ *  `whatWentOut()`, the name of each one that was called: a key filled by one of these reads
+ *  rather than by the seed fails the row by that name, whatever the spy answered. */
 function readsBehindTheLanding() {
   const reads = {
     getArtifact: spyOn(api, "getArtifact").mockResolvedValue(projectDocument),
@@ -484,10 +486,14 @@ test("a part the landing leaves out is read from its own route", async () => {
 
 test("a landing a server cannot answer leaves every read where it was", async () => {
   // The 404 of a Dispatch older than the landing route, which a rolling deploy puts in front of a
-  // browser, and a server that failed some other way: both leave the page falling back to its
-  // per-resource routes.
+  // browser - the answer its router gives a path no route serves (`writeNoRoute` in
+  // `packages/envoy/internal/dispatch/routes/router.go`) - and a server that failed some other
+  // way: both leave the page falling back to its per-resource routes.
   for (const failure of [
-    new ApiError(404, { code: "NOT_FOUND", error: "no such route" }),
+    new ApiError(404, {
+      code: "NOT_FOUND",
+      error: `${NO_ROUTE_MESSAGE_PREFIX}GET /api/v1/landing`,
+    }),
     new ApiError(500, { error: "boom" }),
   ]) {
     const getLanding = spyOn(api, "getLanding").mockRejectedValue(failure);
@@ -525,8 +531,9 @@ test("a landing a server cannot answer leaves every read where it was", async ()
 
 test("the refusals the page is drawn from reach it rather than a fallback read", async () => {
   // The 401 `AuthGate` draws its sign-in page from, and the two 503s about the event log's head,
-  // which the query client asks again by their codes: each is the answer about this page, so no
-  // second read may stand in for it.
+  // which the query client asks again - `EVENT_HEAD_UNAVAILABLE` by its code, and
+  // `EVENT_HEAD_READ_FAILED` as any 5xx (`queryRetry`, `api/query-client.ts`): each is the answer
+  // about this page, so no second read may stand in for it.
   for (const refusal of [
     new ApiError(401, { code: "NO_IDENTITY", error: "no identity" }),
     new ApiError(503, { code: "EVENT_HEAD_UNAVAILABLE", error: "ask again" }),
@@ -589,14 +596,10 @@ test("the landing is read for the page the address is on", async () => {
   }
 });
 
-// `["whoami"]` is not only the cold read. `AuthGate` keeps an observer on it for the session and
-// refetches it on window focus (`main.tsx`), `api/live-socket.ts` invalidates it on a refused or
-// closed socket, `features/writes/write-store.ts` invalidates it twice - one of them awaited
-// inline in a write's 401 path - and `app.tsx` invalidates it on a cross-tab sign-in change.
-// Every one of those asks "am I still signed in?", which is one `GET /auth/whoami`; answering it
-// with a landing costs about twenty server-side reads and overwrites some twenty cache keys with
-// rows the page may have moved on from. So the landing is the read a page with no viewer makes,
-// and nothing else makes it.
+// `["whoami"]` is not only the cold read: `AuthGate` and the callers the `whoAmIQuery` doc names
+// (`api/queries.ts`) ask it again to learn whether the session still stands, which is one
+// `GET /auth/whoami`. So the landing is the read a page with no viewer makes, and nothing else
+// makes it.
 test("the landing is the cold read alone: a refetch that holds a viewer reads whoami", async () => {
   const getLanding = spyOn(api, "getLanding").mockResolvedValue(issueLanding());
   // A viewer of its own, so a read answered by this one cannot pass as the landing's.
@@ -622,7 +625,7 @@ test("the landing is the cold read alone: a refetch that holds a viewer reads wh
     // each of those callers makes; `AuthGate`'s observer is what refetches on it, and this read
     // stands in for that observer.
     client.setQueryData(issueQuery("CORE-1").queryKey, { ...issue, title: "Moved on" });
-    await client.invalidateQueries({ queryKey: ["whoami"] });
+    await client.invalidateQueries({ queryKey: whoAmIQuery().queryKey });
     const again = await client.fetchQuery(whoAmIQuery());
 
     expect(again).toEqual({ event_head: "42", kind: "user", login: "alice" });
@@ -639,7 +642,7 @@ test("the landing is the cold read alone: a refetch that holds a viewer reads wh
     // A sign-out resets this key rather than invalidating it (`app.tsx`), which drops the viewer
     // with it, so the next person to sign in here lands on a cold read and gets their own page
     // seeded.
-    await client.resetQueries({ queryKey: ["whoami"] });
+    await client.resetQueries({ queryKey: whoAmIQuery().queryKey });
     const afterSignOut = await client.fetchQuery(whoAmIQuery());
 
     expect(afterSignOut).toEqual({ event_head: "41", kind: "user", login: "alice" });

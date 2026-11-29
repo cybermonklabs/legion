@@ -2396,7 +2396,8 @@ test("a claim that moves while the Inbox is in flight sends that issue's later c
 // Inbox's key (`api/queries.ts`, `seedShell`), so that page reads `/inbox` not at all: when the
 // feed's first events arrive no Inbox read is in flight, and a card that mounts after them mounts
 // from the seeded body, which was composed before them. The marker is what sends that card to
-// the ask endpoint, and a marker set only while a read is in flight is never set here.
+// the ask endpoint, so the event must set it over a body that is in the cache with no read of it
+// in flight, as well as over one still being read.
 test("an event over a landed Inbox body, with no read of it in flight, marks the threads that body names until a newer Inbox lands", async () => {
   const onIssue = issueAsk({ id: "ask-1" });
   const edited = issueAsk({

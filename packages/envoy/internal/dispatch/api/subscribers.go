@@ -139,7 +139,7 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, base stri
 // loadSubscribers is the read behind the subscriber routes of both versions (subscribersOf):
 // every session the listener holds an interest of that would be delivered an event published
 // under base, newest seen first. A deployment with no listener configured is ENVOY_UNAVAILABLE,
-// as it was when the check stood in the handler. GET /api/v1/landing carries the same list beside
+// the 503 the subscriber routes answer for it. GET /api/v1/landing carries the same list beside
 // the issue or the document its page opens.
 func (s *server) loadSubscribers(ctx context.Context, base string) ([]subscriber, error) {
 	if s.deps.Envoy == nil {

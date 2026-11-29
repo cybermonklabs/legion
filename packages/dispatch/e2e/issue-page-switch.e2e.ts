@@ -1,6 +1,7 @@
 import { EMPTY_STATE_LINES } from "../web/src/features/issue-page/page-words";
 import { createIssue, createProject } from "./api";
 import { withIssuePage } from "./issue-page-option";
+import { rewriteLanding } from "./landing";
 import { openRail } from "./rail";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -356,19 +357,11 @@ test("with the setting on, an issue's loading, failure, absence and refused addr
   // since the page does not reload. It stays past `page.unroute(issueRead)` and changes nothing
   // there: the landing of the missing key has no issue to remove, and the address of the unknown
   // tab is no issue page, so its landing is the Inbox's and carries no issue page at all.
-  await page.route("**/api/v1/landing*", async (route) => {
-    const response = await route.fetch();
-    const body = (await response.json()) as {
-      page: { issue: Record<string, unknown> | null };
-    };
-    const landed = body.page.issue;
-    await route.fulfill({
-      json:
-        landed === null
-          ? body
-          : { ...body, page: { ...body.page, issue: { ...landed, issue: null } } },
-      response,
-    });
+  await rewriteLanding(page, (answer) => {
+    const landed = answer.page.issue;
+    return landed === null
+      ? answer
+      : { ...answer, page: { ...answer.page, issue: { ...landed, issue: null } } };
   });
 
   // Each state below is the first draw of an address the reader opens, so each is a load.

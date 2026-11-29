@@ -1,4 +1,5 @@
 import { createAsk, createComment, createIssue, createMessage, createProject } from "./api";
+import { LANDING_PATH } from "./landing";
 import { boxesApart } from "./layout";
 import { type BrowserContext, expect, type Locator, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
@@ -155,7 +156,7 @@ async function openWithReadLast(
     if (request.method() !== "GET") return;
     const path = new URL(request.url()).pathname;
     if (path === `/api/v1/issues/${issueKey}/comments`) carried.comments += 1;
-    if (path === "/api/v1/landing") carried.landing += 1;
+    if (path === LANDING_PATH) carried.landing += 1;
   });
   const held: Route[] = [];
   const heldRead = conversationRead(issueKey, last);

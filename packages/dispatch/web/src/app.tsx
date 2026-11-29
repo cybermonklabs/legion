@@ -212,22 +212,26 @@ function issueDrawsDocument(route: IssueRoute): boolean {
  * left to the router: `lazy` asks for the same import again, and a failure there is what
  * `DeploymentResilience` already decides about (`vite:preloadError`).
  */
-export function preloadRouteChunk(pathname: string = window.location.pathname): void {
-  const page = landingReadOf(pathname).page;
-  // The tab decides the document chunks of an issue page, not the issue: see
-  // `issueDrawsDocument`. The parse answers for every address the issue arm is reached by, since
-  // that is the arm's own test.
-  const issue = page === "issue" ? parseIssuePath(pathname) : undefined;
-  const chunks =
-    page === "issue"
-      ? issue !== undefined && issueDrawsDocument(issue)
-        ? [loadIssuePage, loadDocumentChunks]
-        : [loadIssuePage]
-      : page === "document"
-        ? [loadDocumentPage, loadDocumentChunks]
-        : page === "board"
-          ? [loadProjectPage]
-          : [];
+export function preloadRouteChunk(pathname: string): void {
+  let chunks: readonly (() => Promise<unknown>)[] = [];
+  switch (landingReadOf(pathname).page) {
+    case "issue": {
+      // The tab decides the document chunks of an issue page, not the issue: see
+      // `issueDrawsDocument`. The parse answers here, since it is the issue arm's own test.
+      const issue = parseIssuePath(pathname);
+      chunks =
+        issue !== undefined && issueDrawsDocument(issue)
+          ? [loadIssuePage, loadDocumentChunks]
+          : [loadIssuePage];
+      break;
+    }
+    case "document":
+      chunks = [loadDocumentPage, loadDocumentChunks];
+      break;
+    case "board":
+      chunks = [loadProjectPage];
+      break;
+  }
   // A failure is swallowed here and nowhere else: the same imports run again under the router,
   // where the Suspense boundary and the chunk-failure recovery decide what a reader sees.
   for (const load of chunks) void load().catch(() => undefined);

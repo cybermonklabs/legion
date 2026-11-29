@@ -7,6 +7,8 @@ import { relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type Page, type Route, test } from "@playwright/test";
 
+import { isLanding, LANDING_PATH } from "./landing";
+
 declare global {
   interface Window {
     /** The largest gap, in milliseconds, between two ticks of the page's main-thread heartbeat. */
@@ -20,12 +22,6 @@ declare global {
 
 /** The longest the page's own work may hold the main thread while the card draws. */
 const longestHoldMs = 1_000;
-
-/** The one read a cold page makes for its viewer, whose single answer carries the shell every
- *  page draws and the page the address names (`web/src/api/queries.ts`, `readLanding`). A body
- *  that answer carries reaches the page in it and in no request of that body's own, so this is
- *  the request the record starts at for such a body (`measureDraw`). */
-const landingRead = /\/api\/v1\/landing(\?.*)?$/;
 
 export interface Measured {
   /** Milliseconds from the record's start until this row saw the formatted body; the row's own
@@ -112,7 +108,7 @@ function refuseASharedRun(): void {
  * drawn, so the window holds the shell's first render as well as the draw. That widens what a
  * gap can be read from and narrows nothing: a longest gap over a longer window is at least the
  * longest gap over the draw alone, so the bound below is asserted of strictly more of the
- * page's work than it was when every body came in a read of its own.
+ * page's work than the draw.
  *
  * A gap counts three things, and only the first is what these rows are about: the page's own
  * work on its own thread; wall time in which the operating system did not schedule this renderer
@@ -203,13 +199,13 @@ export async function measureDraw(
     }
     await route.continue();
   };
-  await page.route(landingRead, startRecord);
+  await page.route(isLanding, startRecord);
   await page.route(reset, startRecord);
 
   await open();
   await drawn();
   if (!started) {
-    throw new Error(`the page asked for neither ${landingRead.source} nor ${reset.source}`);
+    throw new Error(`the page asked for neither ${LANDING_PATH} nor ${reset.source}`);
   }
   // `drawn` above waited for the formatted body, so the record read once here is the
   // measurement of that draw, which is what the row asserts.

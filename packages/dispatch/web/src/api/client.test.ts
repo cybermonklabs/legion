@@ -157,10 +157,10 @@ test("a request aborted during a no-route wait rejects at once with the abort an
 });
 
 // The landing has a fallback of its own (`api/queries.ts`, `readLanding`): a Dispatch older than
-// the route answers it with no route, and the page then reads as it read before the route. Sent
-// again through the no-route waits, the read only held a cold page's skeleton through those waits
-// before that fallback began, during exactly the rolling deploy that puts such a Dispatch in front
-// of the browser.
+// the route answers it with no route, and the page then reads as it reads without the route. Sent
+// again through the no-route waits, the read would hold a cold page's skeleton through those
+// waits before that fallback began, during exactly the rolling deploy that puts such a Dispatch
+// in front of the browser.
 test("a landing answered with no route rejects at once with that answer, sent once and never waited on", async () => {
   const stub = scriptedFetch([() => noRoute("GET", "/api/v1/landing")]);
   const wait = recordedSleep();

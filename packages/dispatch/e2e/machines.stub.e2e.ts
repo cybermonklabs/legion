@@ -18,6 +18,7 @@ import { expect, type Page } from "@playwright/test";
 
 import type { TmuxPlace } from "../web/src/api/types";
 import { agentFilter, openAgentFilters, setLiveSessions } from "./agents";
+import { LANDING_PATH } from "./landing";
 import {
   assertPaneProportions,
   DAEMON_SOCKET,
@@ -393,7 +394,7 @@ test.describe("@machines-readonly", () => {
       // - made the same read under its own route. Either is that read, and neither is a route of
       // this page's own.
       expect(
-        read.filter((path) => path === "/api/v1/landing" || path === "/api/v1/agents"),
+        read.filter((path) => path === LANDING_PATH || path === "/api/v1/agents"),
         "the page read the agent registry"
       ).not.toEqual([]);
       expect(

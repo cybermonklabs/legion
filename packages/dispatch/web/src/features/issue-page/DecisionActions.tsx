@@ -11,7 +11,7 @@ import {
 } from "react";
 
 import { api } from "../../api/client";
-import { issueDecisionsQuery } from "../../api/queries";
+import { issueDecisionsQuery, ownerCommentsQuery } from "../../api/queries";
 import type { Artifact, Decision, DisplayTree, IssueDecisions } from "../../api/types";
 import { useTooltips } from "../../components/tooltips";
 import {
@@ -357,7 +357,10 @@ function ChangeComposer({
     // the review list and draws the change under it as soon as the comment lands.
     onSuccess: () => {
       setBody("");
-      void queryClient.invalidateQueries({ exact: true, queryKey: ["comments", issueKey] });
+      void queryClient.invalidateQueries({
+        exact: true,
+        queryKey: ownerCommentsQuery({ issue: issueKey }).queryKey,
+      });
       onDone();
     },
     // A send Dispatch refused, or one the reader stopped, gives the words back to the draft: the

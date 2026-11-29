@@ -1,0 +1,70 @@
+/** The landing read as the rows see it: `GET /api/v1/landing`, the one read a cold page makes for
+ *  its viewer, whose answer carries the viewer, the shell every page draws and the page its
+ *  address names, each part seeded under the key the route it stands in for already uses
+ *  (`web/src/api/queries.ts`, `readLanding`).
+ *
+ *  The route's path, the tests a row matches its requests by, and the one way a row rewrites its
+ *  answer are written here once, so no row spells the route or the answer's shape again. Every
+ *  test here reads a URL and every rewrite answers a request the page already sent: nothing here
+ *  changes what the page asks for. */
+import type { Page } from "@playwright/test";
+
+import type { LandingResponse, LandingShell } from "../web/src/api/types";
+
+/** The landing route's path. */
+export const LANDING_PATH = "/api/v1/landing";
+
+/** Whether `url` is a landing read, whatever page it asks for. */
+export function isLanding(url: URL): boolean {
+  return url.pathname === LANDING_PATH;
+}
+
+/** The issue whose page `url` asks the landing for (`?page=issue&key=`), or `undefined` where
+ *  `url` is no landing of an issue's page. */
+export function issueLandingKey(url: URL): string | undefined {
+  if (!isLanding(url) || url.searchParams.get("page") !== "issue") return undefined;
+  return url.searchParams.get("key") ?? undefined;
+}
+
+/** Whether `url` is the landing of issue `key`'s page, whose one answer carries that issue and
+ *  the parts of its page (`web/src/api/queries.ts`, `seedIssuePage`). */
+export function isIssueLanding(url: URL, key: string): boolean {
+  return issueLandingKey(url) === key;
+}
+
+/** Whether `url` is a read the page makes for its viewer: the landing, and the `GET /auth/whoami`
+ *  the page falls back to where the landing failed in a way that is not the answer itself
+ *  (`web/src/api/queries.ts`, `refusalIsTheAnswer`). A row about a failing viewer read answers
+ *  both, since the page reads whichever of them it is given. */
+export function isViewerRead(url: URL): boolean {
+  return isLanding(url) || url.pathname === "/auth/whoami";
+}
+
+/** Answers every landing `page` reads with the server's own answer as `edit` changes it: each
+ *  request reaches the server, and the page is given that answer's status and headers with the
+ *  body `edit` makes of it. */
+export async function rewriteLanding(
+  page: Page,
+  edit: (answer: LandingResponse) => LandingResponse
+): Promise<void> {
+  await page.route(isLanding, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ json: edit((await response.json()) as LandingResponse), response });
+  });
+}
+
+/**
+ * Answers this page's landing with each of its shell's `parts` null, so the page reads each of
+ * those lists on its own route. A landing carries each list and seeds it under the key the page
+ * reads it by (`web/src/api/queries.ts`, `seedShell`), and a page given it asks that route not at
+ * all on its first load. Null is what a Dispatch that could not read the part answers, as one
+ * with no Envoy listener answers for the agents, and the seed leaves a null part for its own route
+ * on purpose, so this is the page's own fallback and no behaviour invented here.
+ */
+export async function landingWithout(page: Page, ...parts: (keyof LandingShell)[]): Promise<void> {
+  await rewriteLanding(page, (answer) => {
+    const shell: LandingShell = { ...answer.shell };
+    for (const part of parts) shell[part] = null;
+    return { ...answer, shell };
+  });
+}

@@ -16,6 +16,7 @@ import { recordClipboard } from "./clipboard";
 import { needsYouCards } from "./editor";
 import { nextFrames } from "./frames";
 import { issueDetailsButton, issueDetailsRow, openIssueDetails } from "./issue-details";
+import { isIssueLanding } from "./landing";
 import { clearIssueCreator, resetDatabase } from "./seed";
 import { expect, type Locator, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
@@ -55,8 +56,7 @@ test("database reset clears fake Envoy subscribers before the next issue", async
     const subscribers = page.waitForResponse((response) => {
       const url = new URL(response.url());
       return (
-        url.pathname === `/api/v1/issues/${issue.key}/subscribers` ||
-        (url.pathname === "/api/v1/landing" && url.searchParams.get("key") === issue.key)
+        url.pathname === `/api/v1/issues/${issue.key}/subscribers` || isIssueLanding(url, issue.key)
       );
     });
     await page.goto(`/issues/${issue.key}`);
@@ -1164,7 +1164,7 @@ test("issue header suggests its project's default repository, and a child resolv
       return (
         (url.pathname === "/api/v1/projects" &&
           new URL(page.url()).pathname === `/issues/${bare.key}`) ||
-        (url.pathname === "/api/v1/landing" && url.searchParams.get("key") === bare.key)
+        isIssueLanding(url, bare.key)
       );
     });
     await page.goto(`/issues/${bare.key}`);

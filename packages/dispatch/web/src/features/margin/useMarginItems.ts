@@ -6,6 +6,7 @@ import { api, type WriteBounds } from "../../api/client";
 import {
   inboxQuery,
   issueDecisionsQuery,
+  listOwnerOf,
   ownerCommentsQuery,
   userStateQuery,
 } from "../../api/queries";
@@ -46,7 +47,7 @@ export type MarginOwner =
   | { kind: "document"; artifactId: string; project: string; slug: string };
 
 /** Where a composer in the margin sends: the margin's issue, or its project document. */
-export function composerOwner(owner: MarginOwner): ComposerOwner {
+export function composerOwner(owner: MarginOwner): Exclude<ComposerOwner, { kind: "session" }> {
   return owner.kind === "issue"
     ? { issueKey: owner.key, kind: "issue" }
     : { artifactId: owner.artifactId, kind: "artifact", project: owner.project };
@@ -355,16 +356,11 @@ export function useMarginItems(
 ) {
   const queryClient = useQueryClient();
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
-  // The owner's comment list, under the key every other reader of it reads it by: the issue's
-  // whole list, or the project document's own. With no owner yet there is no list to read, and
-  // `enabled` below holds the read.
-  const commentsQuery = ownerCommentsQuery(
-    owner === undefined
-      ? undefined
-      : owner.kind === "document"
-        ? { artifact: owner.artifactId }
-        : { issue: owner.key }
-  );
+  // The owner's lists - its comments here, its asks in `useAnsweredAsks` - under the keys every
+  // other reader of them reads them by: the issue's, or the project document's own. With no
+  // owner yet there is no list to read, and each read's `enabled` holds it.
+  const listOwner = owner === undefined ? undefined : listOwnerOf(composerOwner(owner));
+  const commentsQuery = ownerCommentsQuery(listOwner);
   const commentsQueryKey = commentsQuery.queryKey;
   const asks = useQuery(inboxQuery());
   const inboxOpenAsks = useMemo(
@@ -396,7 +392,7 @@ export function useMarginItems(
       return fetchPinnedEvents(api.getIssueEvents.bind(api), owner.key, pinnedIds);
     },
   });
-  const answeredAsks = useAnsweredAsks(owner, visibleArtifact?.id);
+  const answeredAsks = useAnsweredAsks(listOwner, visibleArtifact?.id);
   // A Conversation card is pinned under its own id (`features/issue/pins.ts`), so the Pinned tab
   // resolves it from the lists this margin already reads: the issue's asks and its comments.
   // Only a pinned message needs a read of its own, and only while the tab is open.

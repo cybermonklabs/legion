@@ -63,7 +63,7 @@ func (s *server) listProjectArchitectureSources(w http.ResponseWriter, r *http.R
 // A project that does not exist is the no-rows error the handler above answers its 404 from,
 // which is why the existence check is here and not in the handler: the landing leaves its part
 // null for that error, as it does for every other failure, and the dashboard then reads the
-// route itself and draws the same 404 it drew before.
+// route itself and draws the 404 that route answers.
 func (s *server) loadProjectArchitectureSources(ctx context.Context, key string) ([]model.ArchitectureSource, error) {
 	sources, err := querySources(ctx, s.deps.Store.Pool, `where project_key = $1 order by id`, key)
 	if err != nil {

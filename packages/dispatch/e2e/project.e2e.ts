@@ -12,6 +12,7 @@ import {
 import { filterPicker, openFilterPanel, pickFilterOption } from "./filters";
 import { nextFrames } from "./frames";
 import { pendingWrites } from "./keyed-writes";
+import { isIssueLanding, LANDING_PATH } from "./landing";
 import {
   detailRead,
   expectReadWhileHeld,
@@ -416,12 +417,7 @@ test("picker keeps a pick on screen: a reload shows the newest pick from its fir
     const held = await holdIssuePatches(page, key);
     // The issue's detail route, and the landing of its page (`GET /api/v1/landing?page=issue`),
     // which is the read a cold issue page makes and which carries the issue's detail.
-    const reads = logReads(
-      page,
-      (url) =>
-        detailRead(key)(url) ||
-        (url.pathname === "/api/v1/landing" && url.searchParams.get("key") === key)
-    );
+    const reads = logReads(page, (url) => detailRead(key)(url) || isIssueLanding(url, key));
     const picker = pagePicker(page, `Priority of ${key}`);
     await page.goto(`/issues/${key}`);
     await expect(picker).toHaveValue("3");
@@ -441,8 +437,10 @@ test("picker keeps a pick on screen: a reload shows the newest pick from its fir
     // answered before the store sends P1 again: the landing answers who is signed in, and the
     // store takes up the writes the reload kept for that person once it knows (`app.tsx`,
     // `AuthenticatedApp`). So that answer lands while both picks are kept and neither is saved,
-    // under the newest pick.
+    // under the newest pick, and while the P1 the page sent before the reload is still held: a
+    // save of the pick is out when the older value arrives.
     const timeline = JSON.stringify({ reads, reloadedAt, saves: held.sent });
+    const outAtReload = held.sent.find((patch) => patch.arrivedAt < reloadedAt);
     const resent = held.sent.find(
       (patch) =>
         patch.arrivedAt >= reloadedAt &&
@@ -451,14 +449,15 @@ test("picker keeps a pick on screen: a reload shows the newest pick from its fir
     const firstRead = reads.find((read) => read.sentAt >= reloadedAt);
     expect(resent, `the reloaded page sent P1 again: ${timeline}`).toBeDefined();
     expect(firstRead?.url, `the reloaded page's first read of the issue: ${timeline}`).toContain(
-      "/api/v1/landing"
+      LANDING_PATH
     );
     expect(
       firstRead?.answeredAt !== undefined &&
         resent !== undefined &&
-        firstRead.answeredAt >= reloadedAt &&
+        outAtReload?.endedAt !== undefined &&
+        firstRead.answeredAt <= outAtReload.endedAt &&
         firstRead.answeredAt <= resent.arrivedAt,
-      `the first read of the issue after the reload was answered before P1 was sent again: ${timeline}`
+      `the first read of the issue after the reload was answered while the P1 sent before the reload was held, and before P1 was sent again: ${timeline}`
     ).toBe(true);
 
     // From the reloaded document's first frame: no picker until the page draws one, and then P2

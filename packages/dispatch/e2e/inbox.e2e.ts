@@ -33,10 +33,10 @@ import {
 } from "./inbox-filter";
 import { askCard, askControls, backToList, inboxList, inboxPane, inboxRow } from "./inbox-pane";
 import { expectInboxCount } from "./inbox-threads";
+import { isLanding, landingWithout } from "./landing";
 import { setCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
-import { landingWithout } from "./shell";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -48,21 +48,6 @@ const session = {
   },
   as: "agent" as const,
 };
-
-/**
- * Answers this page's landing with no Inbox list, so the page reads that list on its own route
- * (`landingWithout`, `e2e/shell.ts`, which says why that is the page's own fallback).
- *
- * The two rows that use it are about what the page does with an Inbox RESPONSE that is older
- * than an event: the freshness marker an event sets while an Inbox read is in flight, and what
- * a later response does with it (`web/src/features/inbox/ask-thread-freshness.ts`). That read
- * is the page's own, in flight, with the page's live socket already open - a landing cannot
- * stand in for it, since a page whose landing is still out has no socket and no card to mark -
- * and every refresh the Inbox makes after its first load is exactly this read.
- */
-async function landingWithoutTheInboxList(page: Page): Promise<void> {
-  await landingWithout(page, "inbox");
-}
 
 test("ask cards show urgency accents and copy their session ID, title, and tmux target", async ({
   browser,
@@ -267,8 +252,16 @@ test("an event before a delayed Inbox response refreshes that ask's thread", asy
     "websocket",
     (socket) => new URL(socket.url()).pathname === "/ws/live"
   );
-  // The list is read on its own route here, and held below: see `landingWithoutTheInboxList`.
-  await landingWithoutTheInboxList(page);
+  // The landing answers with no Inbox list, so the page reads that list on its own route
+  // (`landingWithout`, `e2e/landing.ts`, which says why that is the page's own fallback), and
+  // that read is held below. This row and the next are about what the page does with an Inbox
+  // RESPONSE that is older than an event: the freshness marker an event sets while an Inbox read
+  // is in flight, and what a later response does with it
+  // (`web/src/features/inbox/ask-thread-freshness.ts`). That read is the page's own, in flight,
+  // with the page's live socket already open - a landing cannot stand in for it, since a page
+  // whose landing is still out has no socket and no card to mark - and every refresh the Inbox
+  // makes after its first load is exactly this read.
+  await landingWithout(page, "inbox");
   // Only the first response is held on the pre-event snapshot; a refresh the client issues
   // after the event reaches the real server, exactly as a browser's would.
   let heldFirstInbox = false;
@@ -329,8 +322,8 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
     if (path === `/api/v1/asks/${hiddenAsk.id}`) hiddenAskReads += 1;
   });
   // The reloaded page below reads its Inbox list on its own route, which is the read this row
-  // holds: see `landingWithoutTheInboxList`.
-  await landingWithoutTheInboxList(page);
+  // holds, for the reason the row above gives.
+  await landingWithout(page, "inbox");
   await page.goto("/");
   await expect(page.getByTestId(`ask-${visibleAsk.id}`)).toBeVisible();
   inboxReads = 0;
@@ -367,7 +360,7 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
       if (request.method() !== "GET") return false;
       const url = new URL(request.url());
       return (
-        url.pathname === "/api/v1/landing" ||
+        isLanding(url) ||
         (url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true")
       );
     };
@@ -1169,7 +1162,7 @@ test("Nothing needs you stays on screen through a focus and a return to the Inbo
     // to loading would take the empty state off the screen for as long as the hold lasts.
     let credentialCalls = 0;
     await page.route(
-      (url) => url.pathname === "/api/v1/credential-requests" || url.pathname === "/api/v1/landing",
+      (url) => url.pathname === "/api/v1/credential-requests" || isLanding(url),
       async (route) => {
         credentialCalls += 1;
         if (credentialCalls > 1) await held.promise;

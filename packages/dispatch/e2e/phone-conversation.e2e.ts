@@ -81,10 +81,10 @@ const TABLE_DRAWN_WITHIN_MS = 544;
  * query's delivery on a zero-delay page timer, and a paused clock fires no timer at all. A cold
  * page does not draw in a millisecond or two of its own clock: its data is in the cache before
  * the first render (the landing carries it, `web/src/api/queries.ts`), so the shell and the
- * page's content draw together across the page's own frames. Measured on this row's cold board
- * at `34335365` (2026-11-11), the issue's row is on screen after 305 ms of the page's clock and
- * not after 300 ms, however many steps those milliseconds are spent in: stepping a millisecond a
- * poll would fire zero-delay timers without reaching that row inside the poll budget.
+ * page's content draw together across the page's own frames. On this row's cold board the
+ * issue's row needs some 300 ms of the page's clock, however many steps those milliseconds are
+ * spent in: stepping a millisecond a poll would fire zero-delay timers without reaching that row
+ * inside the poll budget.
  *
  * A frame a poll does, and still leaves the dwell: the loop stops at the first poll that
  * matches, so the board above costs about twenty frames, a third of the dwell's second. Nor can

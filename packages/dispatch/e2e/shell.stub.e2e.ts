@@ -13,12 +13,14 @@
  */
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { expect, type Route } from "@playwright/test";
+import { expect } from "@playwright/test";
 
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
 import { createIssue, createProject } from "./api";
+import { isViewerRead } from "./landing";
 import { missEntryChunk, pageAssetPath, tabReloads } from "./shell";
 import { stubbed } from "./stub/stub-test";
+import { loadsDocument } from "./traffic";
 
 const test = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
@@ -55,7 +57,7 @@ test("a page stops on Couldn't reach Dispatch. while whoami answers EVENT_HEAD_R
   page,
 }) => {
   let refused = 0;
-  const refuse = (route: Route) => {
+  await page.route(isViewerRead, (route) => {
     refused++;
     return route.fulfill({
       body: JSON.stringify({
@@ -65,9 +67,7 @@ test("a page stops on Couldn't reach Dispatch. while whoami answers EVENT_HEAD_R
       contentType: "application/json",
       status: 503,
     });
-  };
-  await page.route("**/auth/whoami", refuse);
-  await page.route(/\/api\/v1\/landing(\?|$)/u, refuse);
+  });
 
   await page.clock.install();
   await page.goto("/");
@@ -104,7 +104,7 @@ test("a page chunk that fails on every load reloads three times and then shows t
   // and a document a reload replaces before its `load` never fires one.
   let loads = 0;
   page.on("request", (request) => {
-    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) loads += 1;
+    if (loadsDocument(page, request)) loads += 1;
   });
 
   await page.goto(`/issues/${scene.unreachable}`);

@@ -1,4 +1,5 @@
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import type { LandingResponse } from "../web/src/api/types";
 
 import { setLiveSessions } from "./agents";
 import {
@@ -13,6 +14,7 @@ import {
   releaseClaim,
 } from "./api";
 import { inboxRow } from "./inbox-pane";
+import { isLanding, rewriteLanding } from "./landing";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -277,36 +279,28 @@ test("unfollowing a follower while a role route's holder is unknown says the rou
   // (`web/src/api/queries.ts`, `seedIssuePage` and `seedShell`). Rewriting only the routes
   // above would leave each page drawing the listener's real answer, where this row is about
   // what the page draws when that answer never came.
-  await page.route("**/api/v1/landing*", async (route) => {
-    const response = await route.fetch();
-    const body = (await response.json()) as {
-      page: { issue: { issue: Record<string, unknown> | null } | null };
-      shell: { inbox: { id: string; thread: Record<string, unknown> }[] | null };
-    };
-    const landed = body.page.issue;
-    const rows = body.shell.inbox;
-    await route.fulfill({
-      json: {
-        ...body,
-        page: {
-          ...body.page,
-          issue:
-            landed === null || landed.issue === null
-              ? landed
-              : { ...landed, issue: { ...landed.issue, ...unknownReach } },
-        },
-        shell: {
-          ...body.shell,
-          inbox:
-            rows === null
-              ? rows
-              : rows.map((row) =>
-                  row.id === ask.id ? { ...row, thread: { ...row.thread, ...unknownReach } } : row
-                ),
-        },
+  await rewriteLanding(page, (answer) => {
+    const landed = answer.page.issue;
+    const rows = answer.shell.inbox;
+    return {
+      ...answer,
+      page: {
+        ...answer.page,
+        issue:
+          landed === null || landed.issue === null
+            ? landed
+            : { ...landed, issue: { ...landed.issue, ...unknownReach } },
       },
-      response,
-    });
+      shell: {
+        ...answer.shell,
+        inbox:
+          rows === null
+            ? rows
+            : rows.map((row) =>
+                row.id === ask.id ? { ...row, thread: { ...row.thread, ...unknownReach } } : row
+              ),
+      },
+    };
   });
   try {
     await page.goto(`/issues/${issue.key}`);
@@ -456,13 +450,11 @@ test("a claim that lands while the Inbox is loading reaches the card that mounts
   const releaseFirst = Promise.withResolvers<void>();
   let staleClaimant: unknown;
   let landingReads = 0;
-  await page.route("**/api/v1/landing*", async (route) => {
+  await page.route(isLanding, async (route) => {
     landingReads += 1;
     if (landingReads === 1) {
       const response = await route.fetch();
-      const body = (await response.json()) as {
-        shell: { inbox: { id: string; thread: { claimant: unknown } }[] | null };
-      };
+      const body = (await response.json()) as LandingResponse;
       staleClaimant = body.shell.inbox?.find((row) => row.id === ask.id)?.thread.claimant;
       firstFetched.resolve();
       await releaseFirst.promise;

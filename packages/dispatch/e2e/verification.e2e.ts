@@ -299,10 +299,8 @@ A result at another commit of the linked repository names that repository.
 // load of the Verification tab. Most of it is the floor every row of these files pays,
 // measured on this row: a fresh Chromium context (0.25 s), the cold parse of the dashboard
 // bundle a fresh context cannot cache (0.40 s) and the dashboard's own boot reads before the
-// first check draws, which were fifteen reads costing 0.80 s when that reading was taken. One
-// read answers a landing since dispatch://INFRA-1109, so the last part is smaller than 0.80 s,
-// and nothing has measured how much smaller. The row's own assertions are 0.26 s of it,
-// measured when the row made seven of the eight it makes now; nothing in the row is removable.
+// first check draws: the landing and the reads its answer does not carry. The rest is the row's
+// own assertions, and nothing in the row is removable.
 test("a result the pull request has moved past stands at no commit the check compared with", async ({
   browser,
 }) => {

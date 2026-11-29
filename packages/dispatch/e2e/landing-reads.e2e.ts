@@ -68,12 +68,14 @@
  */
 import { once } from "node:events";
 
+import type { LandingResponse } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
 import { createIssue, createProject, createProjectDocument } from "./api";
 import { documentEditor } from "./editor";
 import { inboxPane } from "./inbox-pane";
 import { seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";
+import { LANDING_PATH } from "./landing";
 import {
   type Browser,
   type BrowserContext,
@@ -111,8 +113,9 @@ const PAGES = [
 ] as const;
 
 /**
- * One read of one landing: a GET under `/api/` or `/auth/`, with the time it started and the time
- * its response arrived, both in milliseconds from the navigation that began the landing.
+ * One read of one landing: a GET under `/api/` or `/auth/`, with the time it started, the time
+ * its response arrived, both in milliseconds from the navigation that began the landing, and the
+ * status it was answered with.
  *
  * The two times are `performance.now()` readings taken as Playwright hands over the request and
  * the response, and they are fractions rather than whole milliseconds on purpose. Two events of
@@ -122,15 +125,17 @@ const PAGES = [
  * The clock is monotonic and the events arrive in the order the browser raised them, so the
  * fractions keep that order and a wave is cut only where the browser really did wait.
  *
- * `respondedAt` is the one field written after the fact, by the response listener; it stands at
- * `Number.POSITIVE_INFINITY` while no response has come back, which is the honest reading for the
- * grouping - a read that was never answered inside the window started nothing inside it.
+ * `respondedAt` and `status` are the fields written after the fact, by the response listener.
+ * `respondedAt` stands at `Number.POSITIVE_INFINITY` while no response has come back, which is
+ * the honest reading for the grouping - a read that was never answered inside the window started
+ * nothing inside it - and `status` stays undefined.
  */
 interface Read {
   readonly pathname: string;
   readonly search: string;
   readonly startedAt: number;
   respondedAt: number;
+  status?: number;
 }
 
 /** What one landing cost: its reads in start order, and those reads grouped into waves. */
@@ -220,6 +225,11 @@ function wavesOf(reads: readonly Read[]): Read[][] {
  * known would still be read as two, and whether it passed would turn on which read of that wave
  * the browser happened to send first.
  *
+ * A landing read stands for the page's own data only where it answered 200 (`landingFor`): a
+ * landing answered anything else carries no data, and the page then reads as it reads without
+ * the route - the viewer from `/auth/whoami`, then the shell's reads and the page's own - so the
+ * waves this counts are that chain's before the page's own reads: two at least, over the bound.
+ *
  * `undefined` where the landing read no data of its own at all, which is no measurement: it is
  * reported as a fault of its own rather than passing as zero.
  */
@@ -258,6 +268,7 @@ function recordReads(
     const out = pending.get(response.request());
     if (out === undefined) return;
     out.read.respondedAt = performance.now() - from;
+    out.read.status = response.status();
     pending.delete(response.request());
     out.end();
   });
@@ -289,7 +300,7 @@ function waterfallOf({ landing, reads, routeChunk, waves }: Measurement): string
       lines.push(
         `  wave ${index + 1}  started ${stamp(read.startedAt)}  answered ${stamp(
           read.respondedAt
-        )}  GET ${read.pathname}${read.search}`
+        )}  ${read.status ?? "---"}  GET ${read.pathname}${read.search}`
       );
     }
   }
@@ -373,23 +384,26 @@ async function seedWorld(): Promise<World> {
   return { document: rollout.artifact.slug, issue: issue.key };
 }
 
-/** The landing route, which answers one page's whole cold read: the viewer, the shell, and the
- *  part of the answer the page named by `?page=` draws (`web/src/api/queries.ts`). */
-const LANDING_PATH = "/api/v1/landing";
-
 /** The issue page's route chunk, which `/issues/<key>` renders for every reader, whatever issue
  *  page they chose (`web/src/features/issue-page/IssuePage.tsx`). */
 const ISSUE_PAGE_CHUNK = /\/assets\/IssuePage-[^/]+\.js$/u;
 
-/** Whether `read` is the landing read that carries `page`'s own data.
+/** Whether `read` is the landing read that carries `page`'s own data: the landing of `page`
+ *  (`?page=`, `e2e/landing.ts`), answered 200.
  *
  *  A page's own data is whatever answers what that page shows, whichever route answers it: the
- *  landing route (`?page=`) or the per-resource read it stands in for. Each `ownData` below
- *  accepts either, so this row measures the waves before a page can draw whether its rows come
- *  from the one route or from the many.
+ *  landing route or the per-resource read it stands in for. Each `ownData` below accepts either,
+ *  so this row measures the waves before a page can draw whether its rows come from the one
+ *  route or from the many. A landing answered anything else - the 404 of a Dispatch without the
+ *  route, a failure - carries nothing the page draws, so it is no read of the page's own data,
+ *  and the page's own reads that follow it are (`shellWavesBeforeOwnData`).
  */
-function landingFor(read: Read, page: "issue" | "board" | "inbox" | "document"): boolean {
-  return read.pathname === LANDING_PATH && new URLSearchParams(read.search).get("page") === page;
+function landingFor(read: Read, page: keyof LandingResponse["page"]): boolean {
+  return (
+    read.pathname === LANDING_PATH &&
+    new URLSearchParams(read.search).get("page") === page &&
+    read.status === 200
+  );
 }
 
 function landingsOf(world: World): Landing[] {
@@ -455,8 +469,9 @@ function landingsOf(world: World): Landing[] {
       routeChunk: /\/assets\/DocumentPage-[^/]+\.js$/u,
       // The read this page gates on: `DocumentPage` holds everything else until
       // `["artifact-ref", "CORE/<slug>"]` answers with the document's id
-      // (`web/src/features/document/DocumentPage.tsx`, `web/src/api/useProjectArtifact.ts`), and
-      // the subscribers, text, blocks and asks reads all name that id.
+      // (`web/src/features/document/DocumentPage.tsx`,
+      // `web/src/features/document/useProjectArtifact.ts`), and the subscribers, text, blocks
+      // and asks reads all name that id.
       ownData: (read) =>
         read.pathname === `/api/v1/projects/CORE/artifacts/${world.document}` ||
         landingFor(read, "document"),
@@ -509,13 +524,13 @@ test("a cold landing draws each page from at most two waves of reads", async ({ 
       if (reads.length > landing.bounds.reads) {
         faults.push(
           `the ${landing.name} sent ${reads.length} reads, over the ${landing.bounds.reads} ` +
-            "R3 allows"
+            "R9 of dispatch://INFRA-6276/spec allows"
         );
       }
       if (waves.length > landing.bounds.waves) {
         faults.push(
           `the ${landing.name} took ${waves.length} waves, over the ${landing.bounds.waves} ` +
-            "R3 allows"
+            "R9 of dispatch://INFRA-6276/spec allows"
         );
       }
     }
@@ -525,7 +540,7 @@ test("a cold landing draws each page from at most two waves of reads", async ({ 
     } else if (shell > SHELL_WAVE_BOUND) {
       faults.push(
         `the ${landing.name} spent ${shell} waves on shell reads before its own data could ` +
-          `start, over the ${SHELL_WAVE_BOUND} R3 allows`
+          `start, over the ${SHELL_WAVE_BOUND} R9 of dispatch://INFRA-6276/spec allows`
       );
     }
     // The landing read is `AuthGate`'s `whoAmI` (`web/src/api/queries.ts`), which every cold

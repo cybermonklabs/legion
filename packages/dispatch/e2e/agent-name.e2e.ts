@@ -16,6 +16,7 @@ import {
 } from "./agent-name";
 import { setLiveSessions, setSessionLive } from "./agents";
 import { askCard } from "./inbox-pane";
+import { LANDING_PATH } from "./landing";
 import { devices, expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -148,7 +149,7 @@ test("the page reads the agent list once, asks nothing per agent, and shows a re
     const perAgentReads: string[] = [];
     page.on("request", (request) => {
       const path = new URL(request.url()).pathname;
-      if (path === "/api/v1/agents" || path === "/api/v1/landing") {
+      if (path === "/api/v1/agents" || path === LANDING_PATH) {
         registryReads.push(path);
       } else if (path.startsWith("/api/v1/agents/")) {
         perAgentReads.push(path);

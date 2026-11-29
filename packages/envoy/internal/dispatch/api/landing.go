@@ -1,11 +1,11 @@
 // landing.go is the one read a cold dashboard page makes: GET /api/v1/landing answers who the
 // caller is, what every page of the dashboard draws whatever its route, and what the page the
-// caller opened draws before it can paint. A landing of the issue page cost twenty-one reads in
-// four waves before it (packages/dispatch/e2e/landing-reads.e2e.ts measures them), because each
-// wave had to be answered before the next one knew what to ask for: the shell waited on whoami,
-// the issue's documents waited on the issue, and the document's text and blocks waited on the
-// document. This route knows all of that on the server, where each step costs a query rather
-// than a round trip over the network.
+// caller opened draws before it can paint. Read route by route, a landing of the issue page is a
+// chain of waves (packages/dispatch/e2e/landing-reads.e2e.ts measures them), because each wave
+// must be answered before the next one knows what to ask for: the shell waits on whoami, the
+// issue's documents on the issue, and the document's text and blocks on the document. This route
+// knows all of that on the server, where each step costs a query rather than a round trip over
+// the network.
 //
 // Nothing here reads the database itself. Each part calls the function the route it stands in
 // for calls, so there is one query behind each part and the landing cannot answer something the
@@ -62,8 +62,8 @@ const (
 	landingPageDocument = "document"
 )
 
-// landingPages is those four in the order a refusal names them.
-var landingPages = []string{landingPageIssue, landingPageBoard, landingPageInbox, landingPageDocument}
+// landingPageList is those four as a LANDING_INPUT refusal names them, in that order.
+var landingPageList = strings.Join([]string{landingPageIssue, landingPageBoard, landingPageInbox, landingPageDocument}, ", ")
 
 // landingServiceBound is how long the landing waits on a service outside the database - the Envoy
 // listener behind the agents, the subscribers and the route roster, the secrets broker behind the
@@ -265,10 +265,9 @@ func parseLandingRequest(w http.ResponseWriter, r *http.Request) (landingRequest
 		project: strings.TrimSpace(query.Get("project")),
 		slug:    strings.TrimSpace(query.Get("slug")),
 	}
-	pages := strings.Join(landingPages, ", ")
 	switch read.page {
 	case "":
-		writeError(w, r, apicode.LandingInput, fmt.Sprintf("page is required: it is %s", pages))
+		writeError(w, r, apicode.LandingInput, fmt.Sprintf("page is required: it is %s", landingPageList))
 		return landingRequest{}, false
 	case landingPageIssue:
 		if read.key == "" {
@@ -290,7 +289,7 @@ func parseLandingRequest(w http.ResponseWriter, r *http.Request) (landingRequest
 		// The Inbox is the caller's own; it needs nothing of the query.
 	default:
 		writeError(w, r, apicode.LandingInput,
-			fmt.Sprintf("page %q is no landing of this dashboard: it is %s", read.page, pages))
+			fmt.Sprintf("page %q is no landing of this dashboard: it is %s", read.page, landingPageList))
 		return landingRequest{}, false
 	}
 	return read, true
@@ -392,13 +391,12 @@ func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
 // as late, by landingServicePart.wait rather than here, so a slow service reads as slow.
 //
 // Every name below is prefixed with the arm of the answer it belongs to - `shell.`, `issue.`,
-// `board.`, `inbox.`, and `document.` for a project document's page - and nothing else is. That
-// is a change to what the log line says (dispatch://INFRA-1109): the issue page's own primary
-// document and the project document page both read a document, and both logged
-// `document.artifact`, `document.text` and `document.blocks`, so an operator could not tell
-// which of the two pages had failed. One prefix per arm answers that for every part at once -
-// the issue page's document is `issue.document.artifact` - rather than renaming the three
-// colliding names and leaving the next pair to collide.
+// `board.`, `inbox.`, and `document.` for a project document's page - and nothing else is. The
+// issue page's own primary document and the project document page both read a document, and
+// without the prefix both would log `document.artifact`, `document.text` and `document.blocks`,
+// so an operator could not tell which of the two pages had failed. One prefix per arm answers
+// that for every part at once - the issue page's document is `issue.document.artifact` - rather
+// than renaming the three colliding names and leaving the next pair to collide.
 //
 // The value is returned as it was read, so a part is the same whether it is logged or not. The
 // zero value a failure returns is the nil the response encodes as null, which is why each caller
@@ -605,9 +603,9 @@ func (s *server) startLandingServices(ctx context.Context, caller model.Actor, r
 	// The agents and the subscribers are the listener's to answer, and loadSubscribers refuses
 	// with ENVOY_UNAVAILABLE where there is no listener configured. On such a deployment that
 	// refusal is not a failed read but the shape of the deployment, so neither is read at all:
-	// without this guard every issue landing of a listener-less deployment wrote a warn line for a
-	// part that could never be answered (dispatch://INFRA-1109). The parts stay null either way,
-	// and the page reads their routes itself, which answer that same refusal.
+	// without this guard every issue landing of a listener-less deployment would write a warn
+	// line for a part that can never be answered. The parts stay null either way, and the page
+	// reads their routes itself, which answer that same refusal.
 	if s.deps.Envoy != nil {
 		started.agents = startLandingServicePart(ctx, s, "shell.agents", func(ctx context.Context) ([]agentResponse, error) {
 			agents, _, err := s.loadAgents(ctx)
@@ -831,7 +829,7 @@ func (s *server) landingDocumentPage(ctx context.Context, caller model.Actor, pr
 	}
 	// Guarded as the issue page's subscribers are, for the reason given there
 	// (startLandingServices): a deployment with no listener has nothing to answer this part with,
-	// and reading it anyway wrote a warn line on every document landing (dispatch://INFRA-1109).
+	// and reading it anyway would write a warn line on every document landing.
 	var subscribers *landingServicePart[[]subscriber]
 	if s.deps.Envoy != nil {
 		subscribers = startLandingServicePart(ctx, s, "document.subscribers", func(ctx context.Context) ([]subscriber, error) {

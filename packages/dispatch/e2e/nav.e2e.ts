@@ -1,4 +1,5 @@
 import { createAsk, createIssue, createProject } from "./api";
+import { isLanding, LANDING_PATH } from "./landing";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -53,7 +54,7 @@ test("sidebar shows Inbox, Pinned, one row per project with its open-ask badge, 
     if (request.method() !== "GET") {
       return;
     }
-    if (url.pathname === "/api/v1/landing") {
+    if (isLanding(url)) {
       issueRequests.push(url.pathname);
     }
     if (url.pathname === "/api/v1/issues") {
@@ -82,7 +83,7 @@ test("sidebar shows Inbox, Pinned, one row per project with its open-ask badge, 
     // block has its issue read, for the one field the live document is handed - whether the
     // issue is closed (`DecisionBody` in `ReadingPane.tsx`). These three are ordinary
     // questions, so the pane reads no issue and the navigation's one read stands alone.
-    await expect.poll(() => issueRequests).toEqual(["/api/v1/landing"]);
+    await expect.poll(() => issueRequests).toEqual([LANDING_PATH]);
     await page.screenshot({ path: testInfo.outputPath("projects-sidebar.png"), fullPage: true });
   } finally {
     await context.close();

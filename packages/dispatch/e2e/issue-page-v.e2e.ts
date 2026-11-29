@@ -74,6 +74,7 @@ import {
   verificationIssueRow,
   verificationUnreadable,
 } from "./issue-page-v";
+import { isIssueLanding } from "./landing";
 import { expect, type Route, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 
@@ -1124,7 +1125,7 @@ test("the Verification view says nothing of a check's statements before the Veri
         const url = new URL(response.url());
         return (
           url.pathname === `/api/v1/issues/${seeded.key}/coverage` ||
-          (url.pathname === "/api/v1/landing" && url.searchParams.get("key") === seeded.key)
+          isIssueLanding(url, seeded.key)
         );
       });
     const readsAnswered = () =>

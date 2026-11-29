@@ -1,9 +1,10 @@
 interface FreshnessState {
   activeInboxFetches: Set<number>;
   latestInboxFetch: number;
-  /** Ask id → the newest Inbox generation at the moment an event on that ask arrived: the read
-   *  in flight, or the one that last landed, or 0 where the landing seeded the list and no read
-   *  of it has run. */
+  /** Ask id → `latestInboxFetch` at the moment an event on that ask arrived: the generation of
+   *  the newest Inbox read this state has begun, in flight or landed, or 0 where none has begun
+   *  since the state was made - the landing seeded the list, or the state was discarded once
+   *  empty (`discardEmptyState`) and the generations count from 0 again. */
   pending: Map<string, number>;
   /** Issue key → the same generation, for an event moving every thread on that issue. */
   pendingIssues: Map<string, number>;

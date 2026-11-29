@@ -181,7 +181,11 @@ async function openPhone(stopped: boolean, signedIn = false): Promise<Page> {
         },
         commentB,
       ];
-      await act(() => queryClient.invalidateQueries({ queryKey: ["comments", "CORE-1"] }));
+      await act(() =>
+        queryClient.invalidateQueries({
+          queryKey: ownerCommentsQuery({ issue: "CORE-1" }).queryKey,
+        })
+      );
       await waitFor(() => expect(listTurn(commentA.id).textContent).toContain("Deleted by alice"));
     },
     reload: async () => {

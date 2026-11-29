@@ -3,8 +3,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { EVENT_HEAD_RETRY_CEILING_MS } from "../web/src/api/query-client";
 import { baseUrl, createIssue, createProject, sessionCookieName } from "./api";
 import { holdFirstRequest } from "./editor";
+import { isViewerRead } from "./landing";
 import { failBuildScript, missEntryChunk, recordTabReloads, tabReloads } from "./shell";
 import { expect, test } from "./test";
+import { loadsDocument } from "./traffic";
 import { asUser } from "./users";
 
 /**
@@ -30,13 +32,6 @@ interface NavigationEventTrace {
   url?: unknown;
 }
 
-/** Either request a page makes for its viewer: the landing, which answers the viewer beside the
- *  page's own data (`web/src/api/queries.ts`, `readLanding`), and the `/auth/whoami` the page
- *  falls back to where the landing failed in a way that is not the answer itself. A row about a
- *  failing viewer read answers both, since the page reads whichever of them it is given. */
-const viewerRead = (url: URL) =>
-  url.pathname === "/api/v1/landing" || url.pathname === "/auth/whoami";
-
 // It is no stubbed row: the row's own 503s are recorded beside the answer that follows them, and
 // a replay is given the first of them for every ask, so the page never opens.
 //
@@ -54,7 +49,7 @@ test("a transient whoami failure shows a retry banner and keeps the app, not the
   const page = await context.newPage();
 
   // Both of them, for the reason above the row.
-  await page.route(viewerRead, (route) =>
+  await page.route(isViewerRead, (route) =>
     route.fulfill({
       body: JSON.stringify({ error: "Dispatch is unavailable" }),
       contentType: "application/json",
@@ -68,7 +63,7 @@ test("a transient whoami failure shows a retry banner and keeps the app, not the
   await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Sign in with Google" })).toHaveCount(0);
 
-  await page.unroute(viewerRead);
+  await page.unroute(isViewerRead);
   await page.getByRole("button", { name: "Retry" }).click();
 
   await expect(page.getByText("Signed in as alice")).toBeVisible();
@@ -99,7 +94,7 @@ test("a page asks whoami again while it answers EVENT_HEAD_UNAVAILABLE, and open
   // retries any other failed read gets.
   const refusals = 5;
   let refused = 0;
-  await page.route(viewerRead, (route) => {
+  await page.route(isViewerRead, (route) => {
     if (refused >= refusals) {
       return route.continue();
     }
@@ -220,7 +215,7 @@ test("a chunk that fails after a Download link was followed reloads the page @pr
   const address = `/issues/${issue.key}`;
   let loads = 0;
   page.on("request", (request) => {
-    if (!request.isNavigationRequest() || request.frame() !== page.mainFrame()) return;
+    if (!loadsDocument(page, request)) return;
     if (new URL(request.url()).pathname.startsWith(address)) loads += 1;
   });
 
