@@ -564,11 +564,7 @@ func settlementMessage(token string, pr record.PullRequest) record.RoleMessage {
 // otherwise: a status the record keeps is stamped with the head whose settlement named it, and one
 // of another head says nothing of this one.
 func headChecks(pr record.PullRequest) string {
-	runs := classify.HeadRuns(pr)
-	shown := make(map[string]string, len(runs))
-	for _, run := range runs {
-		shown[run.Name] = shownAs(run, run.Conclusion)
-	}
+	shown := headShown(pr)
 	if len(shown) == 0 {
 		return ""
 	}
@@ -577,6 +573,17 @@ func headChecks(pr record.PullRequest) string {
 		statuses = keptStatuses(pr, pr.HeadSHA)
 	}
 	return "GitHub reported on head " + pr.HeadSHA + ": " + namedConclusions(shown) + namedStatuses(statuses) + skippedClause(shown)
+}
+
+// headShown is each check run headChecks names, by name, with the word it names the run by: the
+// runs of the fence on pr's current head (classify.HeadRuns), each as shownAs gives it.
+func headShown(pr record.PullRequest) map[string]string {
+	runs := classify.HeadRuns(pr)
+	shown := make(map[string]string, len(runs))
+	for _, run := range runs {
+		shown[run.Name] = shownAs(run, run.Conclusion)
+	}
+	return shown
 }
 
 // shownAs is what a text names run's check as, conclusion being what the text concludes the check
