@@ -8,12 +8,10 @@ package delivery
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
@@ -163,12 +161,7 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 // takeOverLastRetry: with calls that fail at once, that is eight tries within takeOverFinishWithin.
 // A try the connection's grant refuses (bus.ErrPublishDenied) is not tried again: the server
 // refuses it again however often it is sent, so the step gives up at once and the consumer lease
-// is released, rather than held for the rest of takeOverFinishWithin. keepDurable's update is the
-// one step whose refusal is not read so: it goes out on a jetstream handle, which reads no refusal
-// of the server's, so a grant that refuses it draws no answer, each try waits out
-// takeOverCallTimeout, and the step holds the lease until takeOverFinishWithin. The grant that
-// refuses that update refuses a create too, which goes to the same subject, so such a take-over
-// cannot succeed either way.
+// is released, rather than held for the rest of takeOverFinishWithin.
 const (
 	takeOverFinishWithin = 10 * time.Second
 	takeOverCallTimeout  = 3 * time.Second
@@ -262,11 +255,6 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 // (createStart). A failed update stops delivering, as a failed create does, and the next attempt
 // takes the durable over again.
 func (d *heldDurable) keepDurable(kept natsgo.ConsumerConfig, deployed *natsgo.ConsumerInfo, resumeAt uint64) {
-	update, err := jetstreamConfig(kept)
-	if err != nil {
-		d.tuning.log.Error("dispatch delivery: convert the kept NATS consumer's config", "name", d.name, "error", err)
-		return
-	}
 	finish, cancel := context.WithTimeout(context.Background(), takeOverFinishWithin)
 	defer cancel()
 	if !d.subscribeHeld(finish, kept) {
@@ -274,8 +262,8 @@ func (d *heldDurable) keepDurable(kept natsgo.ConsumerConfig, deployed *natsgo.C
 	}
 	floor := resumeAt - 1
 	if d.retryHeld(finish, "update NATS consumer to take it over", func(call context.Context) error {
-		_, err := onConnection(call, d.nats, func(request context.Context) (struct{}, error) {
-			return struct{}{}, d.updateDurable(request, update)
+		_, err := onConnection(call, d.nats, func(request context.Context) (*natsgo.ConsumerInfo, error) {
+			return d.updateDurable(request, kept)
 		})
 		return err
 	}, "subject", kept.FilterSubject, "ack_floor", floor) != nil {
@@ -285,37 +273,11 @@ func (d *heldDurable) keepDurable(kept natsgo.ConsumerConfig, deployed *natsgo.C
 	d.recordBound(finish, kept, resumeAt, "kept", true, "ack_floor", floor, "delivered_stream", deployed.Delivered.Stream)
 }
 
-// errNoConnection is an update of the durable tried while the intake's NATS client has no
-// connection to send it on (updateDurable).
-var errNoConnection = errors.New("the intake's NATS client has no connection")
-
-// jetstreamConfig is config as the jetstream package's type, which the update takes
-// (updateDurable), through its JSON: both types carry the JetStream API's own names.
-func jetstreamConfig(config natsgo.ConsumerConfig) (jetstream.ConsumerConfig, error) {
-	var converted jetstream.ConsumerConfig
-	encoded, err := json.Marshal(config)
-	if err != nil {
-		return converted, err
-	}
-	err = json.Unmarshal(encoded, &converted)
-	return converted, err
-}
-
 // updateDurable sends the update of the durable to config on the intake client's connection, on
-// the context call: the request with action update (jetstream's UpdatePushConsumer), which nats.go's
-// legacy JetStreamContext cannot send. It goes out on the connection this intake subscribed on, after
-// that subscribe (keepDurable). A client with no connection is a failed try.
-func (d *heldDurable) updateDurable(call context.Context, config jetstream.ConsumerConfig) error {
-	conn := d.nats.Connection()
-	if conn == nil {
-		return errNoConnection
-	}
-	js, err := jetstream.New(conn)
-	if err != nil {
-		return err
-	}
-	_, err = js.UpdatePushConsumer(call, bus.Stream, config)
-	return err
+// the context call: the request with action update (bus.Client.UpdateExistingConsumer). It goes
+// out on the connection this intake subscribed on, after that subscribe (keepDurable).
+func (d *heldDurable) updateDurable(call context.Context, config natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
+	return d.nats.UpdateExistingConsumer(call, bus.Stream, config)
 }
 
 // subscribeHeld subscribes this intake to config's deliver subject (subscribe), tried again as each

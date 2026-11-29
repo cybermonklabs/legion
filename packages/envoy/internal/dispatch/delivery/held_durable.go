@@ -158,9 +158,7 @@ type DurableLeases interface {
 // Under that one name the job intake, whose own durable is created by a pass under the same lease,
 // could only get in during the milliseconds between those holds: in CI's run of that row it never
 // did, and the row failed with "consumer delivery-jobs was not push-bound within 20s". A lease per
-// durable keeps a stuck change to the durable it is stuck on. The update of a durable a take-over
-// keeps reads no refusal, so a grant that refuses it holds that durable's lease for the update's
-// whole bound (takeOverFinishWithin).
+// durable keeps a stuck change to the durable it is stuck on.
 func consumerLease(durable string) string { return "delivery-consumer-" + durable }
 
 // bindThrottle is one intake's own standby-log state for its own durable: when it last said it
