@@ -75,6 +75,12 @@
 # but a success is a success there, so ci-ok.sh's verdict is failure, which is right: a selected
 # job that did not succeed fails ci-ok, and the group this run tests cannot merge.
 #
+# The read takes 30 jobs to a page and follows every page (`--paginate`). A run of ci.yaml can have
+# more than 100 jobs: run 46179591750, a pull request labelled full-ci, had 122. Read on 2026-11-28,
+# this route at 100 to a page answered HTTP 502 after 11 s on both tries, and at 30 to a page each
+# of its five pages answered in 0.9 to 4.9 s (dispatch-browser-run-reads.sh's head gives the same
+# run's attempt route at each size).
+#
 # A jobs read GitHub refuses at every attempt records every job as `unread`, which is no success
 # either, and the verdict goes up all the same: it is failing whatever those jobs go on to do, and
 # waiting for a read this job cannot make would leave the group with no ci-ok at all until
@@ -247,7 +253,7 @@ def live($job): [mine($job)[] | select(.status != "completed") | .status] | firs
 + ([$map | keys_unsorted[] | {key: ., value: {result: (ended(.) // live(.))}}] | from_entries)
 JQ
 if jobs=$(gh_read gh api --paginate \
-  "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+  "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=30" \
   --jq '.jobs[] | {name, status, conclusion}'); then
   needs=$(jq -n --argjson jobs "$(jq -s . <<<"$jobs")" --argjson changes "$CHANGES" \
     --argjson map "$selected_by" --argjson always "$always_run" "$program")
