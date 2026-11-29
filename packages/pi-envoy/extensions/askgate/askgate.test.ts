@@ -73,8 +73,8 @@ import { renderTemplate } from "./text";
 
 // The rule this file's limits follow is docs/testing.md's "A Bun test waits for its fact, and its
 // command sets its one guard": the package's `test` command sets the one guard, its `--timeout`,
-// and a row or hook sets none of its own, but for the rows that still name 30_000, which keep it
-// until each is carried to the shared wait. A wait for a fact goes through
+// and a row or hook sets none of its own, but for the one row that still names 30_000, which
+// keeps it until it is carried to the shared wait. A wait for a fact goes through
 // `@legion/test-fixtures/wait`, which ends at the row's deadline under that guard, early enough
 // that its own failure prints first. A model call that only the call's stop or the gate's own 90 s
 // default deadline (`GATE_TIMEOUT_MS`) ends is ended by that deadline inside the package's guard,
