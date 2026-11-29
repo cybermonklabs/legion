@@ -66,20 +66,25 @@
 # Test files are not among the files it reads - `*.test.ts`, `*.test.tsx`, and anything under a
 # `__tests__` directory. A unit test of this behaviour is the browser: its harness defines
 # `window.scrollY`, writes `scrollTop` to stand for the reader's own hand on the scrollbar, and
-# asserts on both to say where the page left the reader. Those 276 sites are the measurement
-# rather than the thing measured, and 228 of them carry no reason above them today, so a check
-# that refused them would be answered by 228 reason lines that each said "this is a test", which
-# buys a reader nothing. A test cannot introduce the defect either: the class is a surface
-# reading or writing the wrong box, and no test ships.
+# asserts on both to say where the page left the reader. Those sites - 521 of them in the change
+# that added this check - are the measurement rather than the thing measured, and 426 of them
+# carry no reason above them, so a check that refused them would be answered by 426 reason lines
+# that each said "this is a test", which buys a reader nothing. A test cannot introduce the
+# defect either: the class is a surface reading or writing the wrong box, and no test ships.
 #
 # The escape is the one the fireEvent gate has (`check-fireevent-reasons.sh`): a comment on the
-# line directly above the site, saying why this site is not the page's place-keeping. Two kinds
-# of site have one today, both in the Proof editor and each a scroll it really makes: a
-# ProseMirror transaction's own `scrollIntoView()` flag, applied to the text the reader has just
-# typed (packages/proof-editor/src/ask-content.ts and trailing-newline-input.ts), and the
+# line directly above the site, saying why this site is not the page's place-keeping. Three
+# kinds of site have one at the commit this check was added onto, each a scroll it really makes:
+# a ProseMirror transaction's own `scrollIntoView()` flag, applied to the text the reader has
+# just typed (packages/proof-editor/src/ask-content.ts and trailing-newline-input.ts); the
 # editor's own focus scroll of a mark or a block (`focusMark` and `focusBlock`,
-# packages/proof-editor/src/lib.ts). Why each is not the page's place-keeping is written above
-# each site, and only there, since that line is what this check reads.
+# packages/proof-editor/src/lib.ts); and a scroll of a box no place-keeping of the page watches -
+# a popover's, a drawer's or an open panel's own scroll box (features/agent-view/
+# ReferenceTriggers.tsx, features/issue-page/identity-block.ts, components/AnchoredPanel.tsx's
+# `scrollToShow`), and the inline axis of a box, which is how far across it stands rather than
+# where a reader is (components/focus-place.ts's `scrollAcross`). Why each is not the page's
+# place-keeping is written above each site, and only there, since that line is what this check
+# reads.
 # The window is one line rather than the five the fireEvent gate allows, because each of these
 # sites is a statement of its own and the reason has to stand against the site it excuses: a
 # reason five lines up is a reason for whatever was there when it was written.
@@ -227,7 +232,8 @@ if bare:
         "records where the page's own place-keeping left that box so a landing correction can tell "
         "it from the reader (`refocus-when-settled.ts`). Where the site really is not the page's "
         "place-keeping - a ProseMirror transaction's own `scrollIntoView()` flag, the editor's "
-        "focus scroll inside its own DOM - write that reason on the line directly above it.",
+        "focus scroll inside its own DOM, a popover's or a panel's own scroll box - write that "
+        "reason on the line directly above it.",
         file=sys.stderr,
     )
     sys.exit(1)
