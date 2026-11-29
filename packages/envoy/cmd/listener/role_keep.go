@@ -155,11 +155,13 @@ const roleKeepPublishWindow = 2 * time.Second
 // that lane a pass makes, which it hands to the walk it starts (walkKeptRole).
 //
 // It is bus.KeptRoleClaimWindow, whose doc says why a walk's life and its claim's hold are one
-// duration and what the window assumes of the two clocks it compares. So it runs on the machine's
-// clock (context.WithTimeout), as the claim's age is judged against the time the stream stored
-// the cursor, and not on the listener's clock (listenerDeliveryHandlerConfig.clock): a walk
-// window a test's clock held could outlive its own claim, and one a test's clock moved past a
-// lane-busy pause, which is the same span, would end a walk mid-forward.
+// duration and what the window assumes of the two clocks it compares. The window keeps the
+// listener's walk inside a span that the NATS server's clock measures: each walk judges a claim's
+// age against the time the server stored the lane's cursor. That is why it runs on the machine's
+// clock (context.WithTimeout) and not on the listener's clock (listenerDeliveryHandlerConfig.clock):
+// a walk window a test's clock held could outlive its own claim, and one a test's clock moved past
+// a lane-busy pause, which is the same span, would end a walk mid-forward. INFRA-3149's R4 allows
+// it there (dispatch://INFRA-3149/comment/9756c7e1-d0d3-44a2-bf02-9980096b40cf).
 const roleKeepDrainWindow = bus.KeptRoleClaimWindow
 
 // roleKeepDrainRetryPause is how long a handover waits before its next walk when the one before it
@@ -1067,6 +1069,8 @@ func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 		// Past that pause, the read before this pass is behind this handover, answered or not,
 		// and so is what the pass before this one found.
 		readErr, outcome = nil, keptRoleHandover{}
+		// On the machine's clock: the read stays inside the span the server's clock measures
+		// (roleKeepDrainWindow's doc says why).
 		headCtx, cancelHead := context.WithTimeout(ctx, roleKeepDrainWindow)
 		head, headErr := readKeptLaneHead(headCtx, cfg.client, role)
 		cancelHead()
@@ -1306,6 +1310,8 @@ func readKeptLaneHead(ctx context.Context, client *bus.Client, role string) (kep
 // stops. A read or a write the listener's shutdown cancelled ends the walk with its error all
 // the same, which the handover around it is what quiets (handOverKeptRole).
 func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, entry session.SessionEntry, head keptLaneHead, now func() time.Time) (roleKeepDrainResult, error) {
+	// On the machine's clock: the walk stays inside the span the server's clock measures
+	// (roleKeepDrainWindow's doc says why).
 	ctx, cancel := context.WithTimeout(ctx, roleKeepDrainWindow)
 	defer cancel()
 

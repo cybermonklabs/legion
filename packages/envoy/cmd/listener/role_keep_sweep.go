@@ -155,6 +155,8 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 // it again. A role with takeover records to pass is handed over whatever its lane holds, so the
 // sweep asks this of the other lanes alone.
 func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) bool {
+	// On the machine's clock: the read stays inside the span the server's clock measures
+	// (roleKeepDrainWindow's doc says why).
 	headCtx, cancelHead := context.WithTimeout(ctx, roleKeepDrainWindow)
 	head, err := readKeptLaneHead(headCtx, cfg.client, role)
 	cancelHead()
@@ -233,6 +235,8 @@ func takenRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig) map[stri
 // which is given back after it (sweepKeptRoleLanes).
 func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, from uint64) {
 	now := cfg.now()
+	// On the machine's clock: the read stays inside the span the server's clock measures
+	// (roleKeepDrainWindow's doc says why).
 	readCtx, cancel := context.WithTimeout(ctx, roleKeepDrainWindow)
 	wakes, err := keptLaneWakesItsRole(readCtx, cfg.client, role, from, now, cfg.keptScanBound())
 	cancel()
