@@ -2108,7 +2108,7 @@ describe("label_tree", () => {
 
   const controls = path.join(scenarios, "controls");
   /** The two files of #4902's plan guidance change at its head
-   * (c1dc35d990d1079684e674f1355ba32db227d074, on branch legion/INFRA-4115, whose pull request
+   * (ef2a447ab5888a14d0dac1aa0cf36d6139727696, on branch legion/INFRA-4115, whose pull request
    * carries the change since #4902 closed) that the control manifests change, committed as
    * controls/pr-4902-head/ (controls/patches/README.md): each fixture, the path it has in the head,
    * and its blob there. The names here say #4902, whose change it is. */
@@ -2116,12 +2116,12 @@ describe("label_tree", () => {
     [
       "architect-common.md",
       "packages/daemon/internal/prompts/go/architect-common.md",
-      "c4eceb4384d712cb88f5e1728a3d314123509fbf",
+      "564ab20a32037f7705936036e307759ca220d898",
     ],
     [
       "plan.md",
       "skills/legion-architect/references/plan.md",
-      "ad404ad4518604d99c0f0fe21cb3a6c88b2bc017",
+      "76e2fcd24339e2c23da5674754cff33a26eede1b",
     ],
   ] as const;
   /** A repository of one commit that holds #4902's head's two files at their paths, built from the
