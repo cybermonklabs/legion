@@ -24,7 +24,7 @@ import {
   usePublishLastHeldOpening,
   usePublishLastHeldReferences,
 } from "./graph-edit/last-held-store";
-import { useTakenTree } from "./graph-edit/node-writes";
+import { useDrawnTree } from "./graph-edit/node-writes";
 import { issueAddress, pathToTarget } from "./issue-address";
 import {
   buildIssueTree,
@@ -271,11 +271,12 @@ function builtTree(reads: IssueTreeReads): TreeNode {
  * `outlineOf`), the pages of it read so far - the first on load, each next on the reader's press
  * or an address (R15) - which place, order and word every node; no document's blocks are read.
  * Graph's read is drawn with each move and placing the server took since it began written over
- * it (`graph-edit/node-writes.ts`' `useTakenTree`), the cache keeping the server's answer.
- * `IssueTreeReads.tree` is that read's whole answer as loaded (R7), so `presetView` and
- * `filterSignals` read the one tree the page draws. `blocksOf` is `useTreeRead`'s, built from the
- * read as the cache holds it, so in Graph it holds no taken move until the read after it (R7)
- * answers. Beside the tree stand the reads that tell what the answer does not: the coverage,
+ * it, and each change pressed and not answered yet drawn over that (`graph-edit/node-writes.ts`'
+ * `useDrawnTree`), the cache keeping the server's answer. `IssueTreeReads.tree` is that read's
+ * whole answer as loaded (R7), so `presetView` and `filterSignals` read the one tree the page
+ * draws. `blocksOf` is `useTreeRead`'s, built from the read as the cache holds it, so in Graph it
+ * holds no move until a read of the outline after it answers. Beside the tree stand the reads
+ * that tell what the answer does not: the coverage,
  * decisions, results, comments, messages and the reader's login. Details' pins and the new page's
  * margin share the outline's asks read with each ask's thread (`issueAskThreadsQuery`). The
  * comments also say which decision a person asked to change (`decision-review.ts`); the login
@@ -302,7 +303,7 @@ function builtTree(reads: IssueTreeReads): TreeNode {
 export function useIssueTree(issue: IssueDetails): IssueTreeView {
   const key = issue.key;
   const read = useTreeRead(issue);
-  const outline = useTakenTree(key, read.answer);
+  const outline = useDrawnTree(key, read.answer);
   // Every read here takes `EVENT_FRESH`: events refresh it, and a slot mounted again reads
   // nothing.
   // The page's stage mounts the tree's slot again on every press of a view, so under the app's

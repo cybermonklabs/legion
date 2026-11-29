@@ -28,25 +28,28 @@ import { ownPathTo } from "./row-reveal";
  * the editor or the browser acts on it (`node-caret.ts`' `confineKey`, through `useNodeEditing.ts`'
  * `MoveKeyBridge`); Conversation and every filter give it nowhere, and keep today's keys.
  *
- * A key reads the node menu's own verdict for the node, from Graph's held read as it stands, on the
- * row the caret is in (`row-edits.tsx`' `verdictsFor`, as `RowMenu.tsx` reads it): a move goes into
- * the node's queue (`node-writes.ts`' `move`), which makes its body again as its turn comes, as
- * the menu's entries do; at a grey edge the key writes nothing, the caret stays, and the row draws
- * the entry's reason (`NodeWrites.grey`). While an act of the node is out or waiting in that queue
- * (`NodeWrites.busy`), the held read is one its answer is about to change, so a move key goes into
- * the queue whatever that read says, and the queue judges it at its turn from the answer before
+ * A key reads the node menu's own verdict for the node, from Graph's read as the page draws it,
+ * each move pressed and not answered yet drawn over it, on the row the caret is in
+ * (`row-edits.tsx`' `verdictsFor`, as `RowMenu.tsx` reads it): a move goes into the node's queue
+ * (`node-writes.ts`' `move`), which draws it at its new place at the press and makes its body
+ * again as its turn comes, as the menu's entries do; at a grey edge the key writes nothing, the
+ * caret stays, and the row draws the entry's reason (`NodeWrites.grey`). While an act of the node
+ * is out or waiting in that queue (`NodeWrites.busy`), a key the drawn read greys goes into the
+ * queue all the same, drawn nowhere, and the queue judges it at its turn from the answer before
  * it: where its entry is grey by then, it writes nothing and the row draws that entry's reason. A
  * block R2 does not admit - a kind it does not edit, a node of another issue, a closed issue -
  * takes none of the keys, which do there what they do today.
  *
- * A taken move draws the node under its new parent, or past the children its parent draws ("N more
- * rows", part T's R15), which is a row of another key (`rowKeyOf`) or past a parent's drawn page:
- * where a folded branch above that row or a parent's page keeps it from being drawn, the branch is
- * unfolded (`unfoldPath`) and the row's place named (`drawTo`) in the same render, so the render
- * that follows draws it and no render draws the tree with the edited row gone, which would end the
- * editing (`IssueTree.tsx`). Once the node's own row is drawn, the editing follows it there in
- * that render (`MoveKeyBridge.follow`), with the document's one editor and the caret where the
- * reader had it, so the reader goes on typing.
+ * A move draws the node under its new parent at the press, or past the children its parent draws
+ * ("N more rows", part T's R15), which is a row of another key (`rowKeyOf`) or past a parent's
+ * drawn page: where a folded branch above that row or a parent's page keeps it from being drawn,
+ * the branch is unfolded (`unfoldPath`) and the row's place named (`drawTo`) in the same render,
+ * so the render that follows draws it and no render draws the tree with the edited row gone,
+ * which would end the editing (`IssueTree.tsx`). Once the node's own row is drawn, the editing
+ * follows it there in that render (`MoveKeyBridge.follow`), with the document's one editor and the
+ * caret where the reader had it, so the reader goes on typing. The row moves again where its
+ * answer names another place, or a refusal or a drop puts it back, and the editing follows it
+ * there the same way.
  *
  * Two keys of a new row (R3) go the same way, with the caret at the end of the block's text:
  * Enter makes a new row below, as the menu's New row below does, through the room editor the
@@ -106,8 +109,9 @@ export function useMoveKeys({
   const moving = useRef<{ readonly id: string; revealed?: string; row: string } | undefined>(
     undefined
   );
-  // Whether the next commit is one a move draws: a row a taken move moved in the page, or one the
-  // editing followed, which drops the focus as the editor's box leaves the page (`restore`).
+  // Whether the next commit is one a move draws: a row a move moved in the page - at its press,
+  // and again where its answer, a refusal or a drop moves it - or one the editing followed, which
+  // drops the focus as the editor's box leaves the page (`restore`).
   const restoreNext = useRef(false);
   const drawn = (rowKey: string) =>
     rows.some((row) => row.kind === "node" && rowKeyOf(row) === rowKey);
@@ -126,8 +130,9 @@ export function useMoveKeys({
           // A second row of a node stands under a node it serves, which the verdicts name by its
           // read id, as the menu's row does (`row-edits.tsx`).
           const from = placementRowOf(row, readIds);
-          // The verdicts from Graph's held read as it stands, with the new rows it does not hold
-          // yet (`RowEditor.held`), or undefined where it does not hold the node.
+          // The verdicts from Graph's read as the page draws it, with each move pressed and not
+          // answered yet and the new rows it does not hold yet (`RowEditor.held`), or undefined
+          // where it does not hold the node.
           const verdictsNow = () =>
             verdictsFor(
               client,
@@ -148,8 +153,9 @@ export function useMoveKeys({
           const verdict = now.verdicts[move];
           if (verdict.kind === "grey") {
             if (NOT_ADMITTED[verdict.reason] === true) return false;
-            // A move pressed while an act of the node is out or waiting is judged at its turn, from
-            // the answer before it, as a menu pick is, never on this read (`NodeWrites.busy`).
+            // A move the drawn read greys while an act of the node is out or waiting is judged at
+            // its turn, from the answer before it, as a menu pick is, and drawn nowhere until then
+            // (`NodeWrites.busy`).
             if (move === "new_below" || !writes.busy(readId)) {
               writes.grey(readId, verdict.reason);
               return true;
@@ -170,9 +176,11 @@ export function useMoveKeys({
             return true;
           }
           moving.current = { id: row.node.id, row: rowKey };
-          void writes.move(readId, move, from).then((outcome) => {
-            if (outcome.status === "taken") restoreNext.current = true;
+          void writes.move(readId, move, from).then(() => {
+            restoreNext.current = true;
           });
+          // The move is drawn at its press: the commit the press asks for moves the row.
+          restoreNext.current = true;
           return true;
         };
 

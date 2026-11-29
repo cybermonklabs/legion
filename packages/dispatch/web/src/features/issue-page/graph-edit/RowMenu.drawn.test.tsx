@@ -77,7 +77,7 @@ import {
   signedIn,
 } from "./graph-edit-fixtures";
 import { newRowsOf } from "./new-rows";
-import { heldRead, readOutlinesAgain, serverRead, useTakenTree } from "./node-writes";
+import { heldRead, readOutlinesAgain, serverRead, useDrawnTree } from "./node-writes";
 import { ROW_MENU_ATTRIBUTE } from "./RowMenu";
 import { GRAPH_EDIT_META } from "./room-writes";
 
@@ -879,10 +879,12 @@ test("a 412 keeps the focus on the row where the server holds it", async () => {
   await openMenu(view, user);
   await user.click(entry(view, CONTROL_LABELS.edit_indent));
   await waitFor(() => expect(sent.patches).toHaveLength(1));
-  // While the Indent is out, a second move waits behind it, picked from the menu opened again.
+  // While the Indent is out, a second move waits behind it, picked from the menu opened again:
+  // Outdent, since the Indent is drawn at its press, first under the second statement, where Move
+  // up is grey.
   await user.click(await menuControl(view));
   await waitFor(() => expect(menuOf(view)).not.toBeNull());
-  await user.click(entry(view, CONTROL_LABELS.edit_move_up));
+  await user.click(entry(view, CONTROL_LABELS.edit_outdent));
   await waitFor(() =>
     expect(focusedRow(), "the pick left the focus off the row").toBe(rowId(STATEMENT_3))
   );
@@ -1461,11 +1463,11 @@ const OUTLINE_HASH = hashKey(outlineQuery(KEY, "graph").queryKey);
 const handsNothing: OnEditor = () => {};
 
 /** The outline at the address the router holds, drawn from the outline read the page's client
- *  holds with each taken move drawn over it, as the page's body draws Graph's read
- *  (`useTakenTree`), told of each write of the read as the body's own observer of the read is
- *  (`useQuery`), in TanStack Query's flush after the write, which a browser runs a timer on
- *  (`holdNotifications`), and of each taken move at once; with the editor of the document a row is
- *  edited in drawn on that document's stage. */
+ *  holds with each taken move and each move pressed and not answered yet drawn over it, as the
+ *  page's body draws Graph's read (`useDrawnTree`), told of each write of the read as the body's
+ *  own observer of the read is (`useQuery`), in TanStack Query's flush after the write, which a
+ *  browser runs a timer on (`holdNotifications`), and of each change of the moves at once; with
+ *  the editor of the document a row is edited in drawn on that document's stage. */
 function HeldOutline({
   asks,
   edited,
@@ -1485,7 +1487,7 @@ function HeldOutline({
     },
     () => client.getQueryData<TreeAnswer>(outlineQuery(KEY, "graph").queryKey) ?? converted
   );
-  const tree = useTakenTree(KEY, read) ?? converted;
+  const tree = useDrawnTree(KEY, read) ?? converted;
   const root = useMemo(
     () => buildIssueTree({ ...(asks === undefined ? {} : { asks }), issue: issueDetails(), tree }),
     [asks, tree]

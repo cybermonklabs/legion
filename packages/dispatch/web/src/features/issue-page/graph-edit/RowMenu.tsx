@@ -35,7 +35,7 @@ import { abortOnReaderAct } from "../useNodeEditing";
 import {
   type DeleteCount,
   type DeleteOutcome,
-  heldRead,
+  drawnRead,
   type MoveOutcome,
   type NewEntry,
   useNodeWriteLine,
@@ -93,8 +93,9 @@ import {
  * and gives the focus back to the row before its act goes. A submenu is drawn inside the menu,
  * under its entry, so the menu and its submenus stay inside a 390 px page.
  *
- * The moves go through the node's queue (`node-writes.ts`), whose verdict is made again as each
- * one's turn comes; a taken move keeps its row in view and focused (`keepInView`). Delete asks
+ * The moves go through the node's queue (`node-writes.ts`), which draws each at its new place at
+ * the press and makes its verdict again as its turn comes; the moved row stays in view and
+ * focused (`keepInView`). Delete asks
  * the server what it takes as the menu opens on a node R2 admits, or, on a menu opened on a new
  * row before its node was placed, once the placing turns Delete to `ask` (`NodeWrites.count`,
  * once an opening), and nothing on any other; until it answers, Delete says it is counting and
@@ -179,30 +180,33 @@ function readIdOf(outline: OutlineEdits, node: TreeNode): string | undefined {
   return node.readId ?? outline.editor?.readIdOf?.(node.id);
 }
 
-/** Whether the menu holds R1's editing entries for `node`: where Graph's held read as the verdicts
- *  read it is of a converted issue and holds the node the menu names it by (`editingRead`,
- *  `readIdOf`). The focused row's control and every other row's place (`RowMenuPlace`) ask it
- *  alike, so a row, a new row among them, keeps its height as the focus comes and goes. */
+/** Whether the menu holds R1's editing entries for `node`: where Graph's read as the page draws it
+ *  and the verdicts read it is of a converted issue and holds the node the menu names it by
+ *  (`editingRead`, `readIdOf`). The focused row's control and every other row's place
+ *  (`RowMenuPlace`) ask it alike, so a row, a new row among them, keeps its height as the focus
+ *  comes and goes. */
 function holdsEditing(client: QueryClient, outline: OutlineEdits, node: TreeNode): boolean {
   const readId = readIdOf(outline, node);
   return readId !== undefined && editingRead(client, outline, readId) !== undefined;
 }
 
 /**
- * Keeps the row of a node an act moves in view and focused (R4, R8). Made as the act is pressed,
- * with whether the act moves the node (`moves`): once a move is taken - whose answer
- * `node-writes.ts` draws over the held read (`heldRead`), under the node's old parent or a new one
- * alike, so Move up and Move down, which keep the parent and its `placement_seq`, are taken moves
- * too - and the reader has not acted since, the outline unfolds every branch above the node's own
- * row under its parent, a folded new parent among them, and draws the rows up to it where its
- * place is past the rows its parent draws, and gives that row the focus once it is drawn
- * (`RowReveal.moved`): under the row of the parent, which can be read as another node that row
- * draws with it (`placement.ts`' `rowReadIds`). A taken delete moves no focus here: the outline's
- * drop rule moves it once a read draws the tree without the node. An act refused with a refusal
- * that reads the tree again (a 412, a gone node), and an act dropped unsent - a move queued behind
- * a refused one, whose own pick ended the earlier act's hold on the reader's acts - keeps the focus
- * on the node's row where that read draws it (`RowReveal.kept`), so a `412 PRECONDITION_FAILED`
- * whose read draws the node under the parent the server holds leaves the reader on its row.
+ * Keeps the row of a node an act moves in view and focused (R4, R8; this issue's R1 and R2). Made
+ * as soon as the act is pressed, with whether the act moves the node (`moves`): a move is drawn at
+ * its press (`node-writes.ts`' `drawnRead`), under the node's old parent or a new one alike, so the
+ * outline unfolds every branch above the node's own row under its parent, a folded new parent
+ * among them, draws the rows up to it where its place is past the rows its parent draws, and
+ * gives that row the focus once it is drawn (`RowReveal.moved`): under the row of the parent,
+ * which can be read as another node that row draws with it (`placement.ts`' `rowReadIds`). Once
+ * the move is taken, and the reader has not acted since, it does so again where the answer puts
+ * the node, which is the drawn place but where another writer moved the parent first. A taken
+ * delete moves no focus here: the outline's drop rule moves it once a read draws the tree without
+ * the node. A move refused, which puts the row back at its held place, an act refused with a
+ * refusal that reads the tree again (a 412, a gone node), and an act dropped unsent - a move
+ * queued behind a refused one, whose own pick ended the earlier act's hold on the reader's acts -
+ * keeps the focus on the node's row where the outline then draws it (`RowReveal.kept`), so a
+ * `412 PRECONDITION_FAILED` whose read draws the node under the parent the server holds leaves the
+ * reader on its row.
  */
 function keepInView(
   client: QueryClient,
@@ -213,19 +217,25 @@ function keepInView(
 ): (outcome: MoveOutcome | DeleteOutcome) => void {
   const { key } = edit.outline.issue;
   const acts = abortOnReaderAct();
+  const reveal = () => {
+    const drawn = drawnRead(client, key);
+    const parent = drawn?.nodes?.find((each) => each.id === node)?.parent?.id;
+    if (drawn === undefined || parent === undefined) return;
+    edit.outline.reveal?.moved(id, rowReadIds(drawn, parent));
+  };
+  if (moves) reveal();
   return (outcome) => {
     const acted = acts.signal.aborted;
     acts.abort();
     if (acted) return;
-    if (outcome.status === "dropped" || (outcome.status === "refused" && outcome.line.reads)) {
+    if (
+      outcome.status === "dropped" ||
+      (outcome.status === "refused" && (moves || outcome.line.reads))
+    ) {
       edit.outline.reveal?.kept(node);
       return;
     }
-    if (!moves || outcome.status !== "taken") return;
-    const held = heldRead(client, key);
-    const parent = held?.nodes?.find((each) => each.id === node)?.parent?.id;
-    if (held === undefined || parent === undefined) return;
-    edit.outline.reveal?.moved(id, rowReadIds(held, parent));
+    if (moves && outcome.status === "taken") reveal();
   };
 }
 
@@ -367,8 +377,8 @@ export function RowMenu({
   const pickMove = (entry: MoveEntry) => {
     if (readId === undefined) return;
     finish();
-    const kept = keepInView(client, edit, node.id, readId, { moves: true });
-    void writes.move(readId, entry, edit.row).then(kept);
+    const moved = writes.move(readId, entry, edit.row);
+    void moved.then(keepInView(client, edit, node.id, readId, { moves: true }));
   };
 
   // A new row's place may stand on a page the page has not read (`read_next`): that page is read
@@ -779,8 +789,9 @@ export function RowEditLine({
   let press: (() => void) | undefined;
   if (again !== undefined && readId !== undefined) {
     press = () => {
+      const made = again.act();
       const kept = keepInView(client, edit, node.id, readId, again);
-      void again.act().then((outcome) => {
+      void made.then((outcome) => {
         if (outcome.status === "count_moved") edit.outline.confirmDelete(readId, outcome.count);
         kept(outcome);
       });

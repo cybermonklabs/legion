@@ -10,10 +10,10 @@ import type { DrawnRow } from "../tree-fold";
 import { readNextTreePage, type TreeAnswer } from "../tree-read/tree-read";
 import { READER_ACTS } from "../useNodeEditing";
 import {
-  heldRead,
+  drawnPlanningOf,
+  drawnRead,
   type NewEntry,
   type NodeWritesIssue,
-  planningOf,
   useNodeActs,
 } from "./node-writes";
 import {
@@ -184,25 +184,26 @@ export function placementRowOf(
     : { under: readIds.get(above) ?? above };
 }
 
-/** The read ids of each held read's nodes, made once for each read (`editingRead`): every row of
+/** The read ids of each drawn read's nodes, made once for each read (`editingRead`): every row of
  *  Graph asks whether the read holds its node on each draw of the outline. */
 const heldIds = new WeakMap<TreeAnswer, ReadonlySet<string>>();
 
 /**
- * Graph's held read of the outline's issue as the verdicts read it - with a node for each new row
- * it does not hold yet (`RowEditor.held`) - where it is of a converted issue and holds the node of
- * read id `readId`; undefined anywhere else, where the node menu holds Lens alone and the editor's
- * keys take nothing.
+ * Graph's read of the outline's issue as the page draws it and the verdicts read it - with each
+ * change pressed and not answered yet drawn over it (`node-writes.ts`' `drawnRead`), and a node
+ * for each new row it does not hold yet (`RowEditor.held`) - where it is of a converted issue and
+ * holds the node of read id `readId`; undefined anywhere else, where the node menu holds Lens
+ * alone and the editor's keys take nothing.
  */
 export function editingRead(
   client: QueryClient,
   outline: Pick<OutlineEdits, "editor" | "issue">,
   readId: string
 ): TreeAnswer | undefined {
-  return editingOf(heldRead(client, outline.issue.key), outline, readId);
+  return editingOf(drawnRead(client, outline.issue.key), outline, readId);
 }
 
-/** `read`, Graph's held read of the outline's issue, as `editingRead` answers it. */
+/** `read`, Graph's drawn read of the outline's issue, as `editingRead` answers it. */
 function editingOf(
   read: TreeAnswer | undefined,
   outline: Pick<OutlineEdits, "editor" | "issue">,
@@ -228,16 +229,18 @@ export interface VerdictsAsk {
   readonly unplaced: boolean;
 }
 
-/** Each entry's verdict for the node `ask` names (`placementOf`), from the node's planning
- *  (`node-writes.ts`' `planningOf`), as the chain plans the node's acts, on Graph's held read as
- *  the outline's editor holds it (`editingOf`); undefined where that read is of no converted
- *  issue or does not hold the node. The node menu and the editor's keys read the verdicts so. */
+/** Each entry's verdict for the node `ask` names (`placementOf`), from the node's planning on the
+ *  read the page draws (`node-writes.ts`' `drawnPlanningOf`), the read a move's press plans its
+ *  drawing on, as the outline's editor holds it (`editingOf`); undefined where that read is of no
+ *  converted issue or does not hold the node. The node menu and the editor's keys read the
+ *  verdicts so, and a move pressed before the one before it answers is judged from where that
+ *  one is drawn. */
 export function verdictsFor(
   client: QueryClient,
   outline: Pick<OutlineEdits, "editor" | "issue">,
   ask: VerdictsAsk
 ): { readonly held: TreeAnswer; readonly verdicts: Placement } | undefined {
-  const planning = planningOf(client, outline.issue.key, ask.node);
+  const planning = drawnPlanningOf(client, outline.issue.key, ask.node);
   if (planning === undefined) return undefined;
   const held = editingOf(planning.held, outline, ask.node);
   if (held === undefined) return undefined;

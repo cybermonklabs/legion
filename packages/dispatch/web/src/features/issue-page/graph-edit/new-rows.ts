@@ -12,14 +12,8 @@ import {
   type TreeAnswer,
   type TreeAnswerNode,
 } from "../tree-read/tree-read";
-import {
-  heldRead,
-  type NewEntry,
-  parentRefOf,
-  placeNode,
-  readOutlinesAgain,
-  subscribeTaken,
-} from "./node-writes";
+import { heldRead, type NewEntry, parentRefOf, placeNode, readOutlinesAgain } from "./node-writes";
+import { subscribeChanges } from "./pending-changes";
 import { type NewPlace, type Place, type PlaceLine, placingOf, standsAt } from "./placement";
 import { ownPathTo } from "./row-reveal";
 
@@ -253,11 +247,11 @@ export function typeNewRow(
 }
 
 /** Watches Graph's read of `issue` where nothing watches it yet. Each answer of that read in the
- *  cache, and each change of `issue`'s list of moves and placings the server took - one taken, or
- *  dropped by a read of the server (`node-writes.ts`' `subscribeTaken`) - lets go each placed row
- *  whose node the held read holds placed (`letPlacedGo`); a change of another issue's list does
- *  nothing. Each answer in the cache also sends the `PATCH` of each typed row whose node it holds
- *  (`placeHeld`). */
+ *  cache, and each change of `issue`'s changes - a move or placing the server took, one dropped by
+ *  a read of the server, or a change pressed or settled (`pending-changes.ts`' `subscribeChanges`)
+ *  - lets go each placed row whose node the held read holds placed (`letPlacedGo`); a change of
+ *  another issue's does nothing. Each answer in the cache also sends the `PATCH` of each typed row
+ *  whose node it holds (`placeHeld`). */
 function watchHeld(client: QueryClient, issue: string, held: IssueRows): void {
   if (held.unwatch !== undefined) return;
   const hash = hashKey(outlineQuery(issue, "graph").queryKey);
@@ -275,7 +269,7 @@ function watchHeld(client: QueryClient, issue: string, held: IssueRows): void {
       });
     }
   });
-  const unwatchTaken = subscribeTaken(client, (changed) => {
+  const unwatchTaken = subscribeChanges(client, (changed) => {
     if (changed === issue) queueMicrotask(() => letPlacedGo(client, issue));
   });
   held.unwatch = () => {
