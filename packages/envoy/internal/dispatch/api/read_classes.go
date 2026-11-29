@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -262,6 +263,27 @@ const asOfThreadPageAtACut = "At a cut, from as_of or from a token, order is 400
 // which describes the caller now as GET /api/v1/whoami does (asOfCaller). The INFRA-979 rows hold
 // no history at both paths, as their /api/v1 route files said on main before they became rows.
 func v2ReadClasses() map[string]readEntry {
+	if len(routeRegistry) == len(readClassDeclarations) &&
+		(len(routeRegistry) == 0 || &routeRegistry[0] == &readClassDeclarations[0]) {
+		return declaredV2ReadClasses()
+	}
+	// A test that plants its own registry (read_only_token_test.go) reads the classes that
+	// registry gives, so its negative control checks the table it planted.
+	return buildV2ReadClasses()
+}
+
+// readClassDeclarations is the registry installed by the route files at package initialization.
+var readClassDeclarations []routeDecl
+
+func init() {
+	readClassDeclarations = routeRegistry
+}
+
+// declaredV2ReadClasses reads the route file declarations, no Deps or options. Nothing writes
+// the map after it is built; mounting copies its entries onto the server's own routes.
+var declaredV2ReadClasses = sync.OnceValue(buildV2ReadClasses)
+
+func buildV2ReadClasses() map[string]readEntry {
 	read := readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory}
 	withNote := func(note string) readEntry {
 		return readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: note}

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -75,15 +76,30 @@ func unstorableForm(values map[string][]string) *apiError {
 // patternWildcard is a ServeMux pattern's {name} or {name...}.
 var patternWildcard = regexp.MustCompile(`\{([^}.$]+)(?:\.\.\.)?\}`)
 
+// unstorablePathWildcards reads only the declared pattern, no Deps or options. Nothing writes a
+// wildcard slice after it is built, and the parameter check only iterates it.
+var unstorablePathWildcards sync.Map // pattern -> func() []string
+
+func storableWildcardNames(pattern string) []string {
+	names, ok := unstorablePathWildcards.Load(pattern)
+	if !ok {
+		names, _ = unstorablePathWildcards.LoadOrStore(pattern, sync.OnceValue(func() []string {
+			var wildcards []string
+			for _, match := range patternWildcard.FindAllStringSubmatch(pattern, -1) {
+				wildcards = append(wildcards, match[1])
+			}
+			return wildcards
+		}))
+	}
+	return names.(func() []string)()
+}
+
 // refuseUnstorableParameters serves handler only when none of the request's path or query
 // parameters holds text unstorableText refuses: a parameter reaches a query as text, where
 // PostgreSQL refuses it on a read as on a write. pattern is the route's ServeMux pattern, whose
 // wildcards name the path parameters.
 func (s *server) refuseUnstorableParameters(pattern string, handler http.HandlerFunc) http.HandlerFunc {
-	var wildcards []string
-	for _, match := range patternWildcard.FindAllStringSubmatch(pattern, -1) {
-		wildcards = append(wildcards, match[1])
-	}
+	wildcards := storableWildcardNames(pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if refusal := unstorableParameter(r, wildcards); refusal != nil {
 			s.writeHandlerError(w, r, refusal)

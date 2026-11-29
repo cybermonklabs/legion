@@ -201,10 +201,10 @@ func (rule authorityRule) String() string {
 // declare, or on a value its enum does not list; a rule on a part other than the body or the
 // query; a body rule on a route with no JSON body, on a member no arm and no type declares, or
 // naming a state or kind no arm of the union is.
-func (d *v2Decoder) authorityFaults() []string {
+func (d v2RouteDecoder) authorityFaults() []string {
 	var faults []string
-	body := d.route.Body
-	for _, rule := range d.route.Authorities {
+	body := d.body
+	for _, rule := range d.authorities {
 		fault := ""
 		switch {
 		case rule.Where.Name == "" || len(rule.Scopes) == 0:
