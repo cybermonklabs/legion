@@ -2,6 +2,7 @@ package bus
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The create of a bucket's stream that EnsureKeyValue makes one request at a time
@@ -22,22 +24,19 @@ import (
 // which then reads the stream and updates it, then nats.go's again, which does the same. A config
 // the server refuses ends at the create, and both answer the same error. A config nats.go refuses
 // before its create (a history past nats.KeyValueMaxHistory) sends no create from either.
+//
+// Each row publishes a marker on the connection that sends its requests. The watcher receives
+// those requests before it receives the marker, so the row can count them without a quiet wait.
 func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	conn, err := nats.Connect(uri)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
+	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	watcher, err := nats.Connect(uri)
-	if err != nil {
-		t.Fatalf("connect the watcher: %v", err)
-	}
+	watcher := testnats.Connect(t, uri)
 	t.Cleanup(watcher.Close)
 	start := time.Unix(1_700_000_000, 0)
 	for index, row := range []struct {
@@ -67,8 +66,10 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			bucket := fmt.Sprintf("envoy_create_as_natsgo_%d", index)
 			stream := "KV_" + bucket
+			marker := "envoy.test.kv_create.done." + bucket
 			creates, err := watcher.SubscribeSync(jsAPI("STREAM.CREATE", stream))
 			if err != nil {
 				t.Fatalf("watch the stream's creates: %v", err)
@@ -77,7 +78,11 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 			if err != nil {
 				t.Fatalf("watch the stream's updates: %v", err)
 			}
-			if err := watcher.Flush(); err != nil {
+			markers, err := watcher.SubscribeSync(marker)
+			if err != nil {
+				t.Fatalf("watch the marker: %v", err)
+			}
+			if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the watcher: %v", err)
 			}
 			t.Cleanup(func() { _ = js.DeleteStream(stream) })
@@ -86,6 +91,14 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 			ours := createBucketStream(conn, js, row.config(bucket))
 			_, natsSecond := js.CreateKeyValue(row.config(bucket))
 
+			if err := conn.Publish(marker, nil); err != nil {
+				t.Fatalf("publish the marker after the creates: %v", err)
+			}
+			ctx := testwait.Context(t)
+			if _, err := markers.NextMsgWithContext(ctx); err != nil {
+				t.Fatalf("wait for the marker after the creates: %v", err)
+			}
+
 			if natsFirst == nil {
 				// The stream is there, so both later creates are answered "stream name already in
 				// use", and each reads the stream and, when it holds the configuration asked for,
@@ -93,28 +106,29 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 				if !sameErrorText(ours, natsSecond) {
 					t.Fatalf("createBucketStream over the stream nats.go created = %v, want nats.go's own second create's answer, %v", ours, natsSecond)
 				}
-				requireSameRequests(t, "create", creates, 3)
-				requireSameRequests(t, "update", updates, 0, 2)
+				requireSameRequests(t, ctx, "create", creates, 3)
+				requireSameRequests(t, ctx, "update", updates, 0, 2)
 				return
 			}
 			if !sameErrorText(ours, natsFirst) || !sameErrorText(natsSecond, natsFirst) {
 				t.Fatalf("the creates nats.go refused answered nats.go %v and %v, createBucketStream %v, want one answer", natsFirst, natsSecond, ours)
 			}
 			if errors.Is(natsFirst, nats.ErrHistoryToLarge) {
-				requireSameRequests(t, "create", creates, 0)
+				requireSameRequests(t, ctx, "create", creates, 0)
 				return
 			}
-			requireSameRequests(t, "create", creates, 3)
+			requireSameRequests(t, ctx, "create", creates, 3)
 		})
 	}
 
 	t.Run("a connection that has not connected", func(t *testing.T) {
+		t.Parallel()
 		client, err := Connect([]string{"nats://127.0.0.1:1"}, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())
 		if err != nil {
 			t.Fatalf("connect in the background: %v", err)
 		}
 		t.Cleanup(client.Close)
-		unconnected, err := client.Conn.JetStream()
+		unconnected, err := client.Conn.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("open JetStream: %v", err)
 		}
@@ -155,27 +169,28 @@ func sameErrorText(a, b error) bool {
 	return a.Error() == b.Error()
 }
 
-// requireSameRequests reads every request requests receives until none arrives for a second, and
-// fails the row unless their number is one of counts and their payloads are equal.
-func requireSameRequests(t *testing.T, kind string, requests *nats.Subscription, counts ...int) {
+// requireSameRequests checks the requests queued before the row's marker reached the watcher.
+// It fails unless their number is one of counts and their payloads are equal. No other reader
+// takes messages from the subscription, so the reads of its pending messages cannot block.
+func requireSameRequests(t *testing.T, ctx context.Context, kind string, requests *nats.Subscription, counts ...int) {
 	t.Helper()
-	var sent [][]byte
-	for {
-		message, err := requests.NextMsg(time.Second)
-		if errors.Is(err, nats.ErrTimeout) {
-			break
-		}
+	pending, _, err := requests.Pending()
+	if err != nil {
+		t.Fatalf("read the %s requests: %v", kind, err)
+	}
+	if !slices.Contains(counts, pending) {
+		t.Fatalf("%d %s requests were sent, want one of %v", pending, kind, counts)
+	}
+	var first []byte
+	for index := range pending {
+		message, err := requests.NextMsgWithContext(ctx)
 		if err != nil {
 			t.Fatalf("read the %s requests: %v", kind, err)
 		}
-		sent = append(sent, message.Data)
-	}
-	if !slices.Contains(counts, len(sent)) {
-		t.Fatalf("%d %s requests were sent, want one of %v", len(sent), kind, counts)
-	}
-	for index := 1; index < len(sent); index++ {
-		if !bytes.Equal(sent[index], sent[0]) {
-			t.Fatalf("%s request %d sent\n%s\nwhere request 1 sent\n%s", kind, index+1, sent[index], sent[0])
+		if index == 0 {
+			first = message.Data
+		} else if !bytes.Equal(message.Data, first) {
+			t.Fatalf("%s request %d sent\n%s\nwhere request 1 sent\n%s", kind, index+1, message.Data, first)
 		}
 	}
 }
