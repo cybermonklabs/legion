@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -90,13 +91,17 @@ func TestPerUserAgentStateRoundTripsAndIsIsolated(t *testing.T) {
 
 func TestPerUserAgentStateRejectsMalformedAndFutureCutoffs(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	// The server runs on a fake that stands still in the past of the database's clock, so the
+	// cutoffs below are judged on a moment the test sets, and the one that lands is stored as
+	// itself (least(cutoff, now()) on the database's clock).
+	fake := clocktest.New(time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC))
+	handler, _, _ := newTestServer(t, testServerOptions{clock: fake})
 	for name, body := range map[string]map[string]any{
 		"missing":    {},
 		"not a time": {"cleared_before": "yesterday"},
-		// Past the minute the route allows ahead of its own clock (agentStateCutoffSkew) by what
-		// is left of the run, so it stays past it however late the request reaches the server.
-		"future": {"cleared_before": time.Now().Add(agentStateCutoffSkew + runLeft(t)).UTC().Format(time.RFC3339Nano)},
+		// The route judges a cutoff against its own clock plus agentStateCutoffSkew, and this one
+		// is a microsecond past that on the fake the server runs on.
+		"future": {"cleared_before": fake.Now().Add(agentStateCutoffSkew + time.Microsecond).UTC().Format(time.RFC3339Nano)},
 	} {
 		response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/planner-session/state", body, "alice")
 		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_STATE"`) {
@@ -109,7 +114,7 @@ func TestPerUserAgentStateRejectsMalformedAndFutureCutoffs(t *testing.T) {
 	}
 	// A cutoff that is "now" by a client clock a few seconds ahead of the server's still lands.
 	ahead := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/planner-session/state", map[string]any{
-		"cleared_before": time.Now().UTC().Add(5 * time.Second).Format(time.RFC3339Nano),
+		"cleared_before": fake.Now().UTC().Add(5 * time.Second).Format(time.RFC3339Nano),
 	}, "alice")
 	if ahead.Code != http.StatusOK {
 		t.Fatalf("cutoff seconds ahead of the server clock: status=%d body=%s", ahead.Code, ahead.Body.String())

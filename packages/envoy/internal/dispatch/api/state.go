@@ -313,9 +313,17 @@ func (s *server) getUserAgentState(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, states)
 }
 
-// parseAgentStateCutoff reads one optional cutoff of a PUT: absent is nil, anything else must
-// be an RFC3339 timestamp no further ahead of the server clock than agentStateCutoffSkew.
+// parseAgentStateCutoff is parseAgentStateCutoffAt judged on the wall clock (time.Now), the form
+// markInboxRead (inbox_read.go), dismissInbox (inbox_dismiss.go) and putThreadRead (replies.go)
+// still call. It goes with its last caller, which moves to parseAgentStateCutoffAt with the
+// server's clock (server.clock).
 func parseAgentStateCutoff(name string, value *string) (*time.Time, error) {
+	return parseAgentStateCutoffAt(name, value, time.Now())
+}
+
+// parseAgentStateCutoffAt reads one optional cutoff of a PUT: absent is nil, anything else must
+// be an RFC3339 timestamp no further ahead of now than agentStateCutoffSkew.
+func parseAgentStateCutoffAt(name string, value *string, now time.Time) (*time.Time, error) {
 	if value == nil {
 		return nil, nil
 	}
@@ -323,7 +331,7 @@ func parseAgentStateCutoff(name string, value *string) (*time.Time, error) {
 	if err != nil {
 		return nil, errorf(http.StatusBadRequest, "INVALID_STATE", "%s must be an RFC3339 timestamp", name)
 	}
-	if parsed.After(time.Now().Add(agentStateCutoffSkew)) {
+	if parsed.After(now.Add(agentStateCutoffSkew)) {
 		return nil, errorf(http.StatusBadRequest, "INVALID_STATE", "%s must not be in the future", name)
 	}
 	return &parsed, nil
@@ -373,12 +381,14 @@ func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 			"cleared_before, read_through, read_replies or pinned is required")
 		return
 	}
-	clearedBefore, err := parseAgentStateCutoff("cleared_before", input.ClearedBefore)
+	// Both cutoffs are judged against one moment of the server's clock (Deps.Clock).
+	now := s.clock().Now()
+	clearedBefore, err := parseAgentStateCutoffAt("cleared_before", input.ClearedBefore, now)
 	if err != nil {
 		s.writeHandlerError(w, err)
 		return
 	}
-	readThrough, err := parseAgentStateCutoff("read_through", input.ReadThrough)
+	readThrough, err := parseAgentStateCutoffAt("read_through", input.ReadThrough, now)
 	if err != nil {
 		s.writeHandlerError(w, err)
 		return
@@ -416,9 +426,10 @@ func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 	// A Clear, a read mark or a pin is announced whenever it is given; replies read by id only
 	// when one of them gets a row (below).
 	announce := clearedBefore != nil || readThrough != nil || input.Pinned != nil
-	// A cutoff up to agentStateCutoffSkew ahead of the server clock is accepted, so a browser a few
-	// seconds fast is not refused, but it is stored as no later than now: a reply that lands in
-	// the gap is still after the viewer's Clear and read mark, so it shows and it counts.
+	// A cutoff up to agentStateCutoffSkew ahead of the server's clock (now, above) is accepted, so
+	// a browser a few seconds fast is not refused, but it is stored as no later than the
+	// database's now(): a reply that lands in the gap is still after the viewer's Clear and read
+	// mark, so it shows and it counts.
 	if clearedBefore != nil {
 		// The Clear is keyed on the raw actor id on purpose: user_agent_state is migration 0033's
 		// table and its rows predate the canonical convention 0048 and 0051 follow. This is not

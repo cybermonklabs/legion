@@ -267,9 +267,11 @@ type Deps struct {
 	// listRouteRoster, the read of the listener's session list (routeRosterTimeout); and a
 	// broadcast's resolution of its recipients (resolveBroadcastSessions,
 	// broadcastResolveAllowance). The deploy route judges a deploy's deployed_at, and stamps a
-	// deploy that names none, at Clock's now (createDeploy). Nil, which every deployment leaves
-	// it, is clock.Real(), for a server Register builds and for one built directly alike
-	// (server.clock); a test passes a clocktest.Fake and moves it.
+	// deploy that names none, at Clock's now (createDeploy), and the agent-state write judges a
+	// Clear's and a read mark's cutoff against Clock's now plus agentStateCutoffSkew
+	// (putUserAgentState). Nil, which every deployment leaves it, is clock.Real(), for a server
+	// Register builds and for one built directly alike (server.clock); a test passes a
+	// clocktest.Fake and moves it.
 	Clock clock.Clock
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE: while it is on, a write that would leave
 	// a parent's status out of line with its children's (R24) is refused 409
@@ -395,7 +397,7 @@ type DepsInput struct {
 	// BuildCommit is the commit this process was built from; see Deps.BuildCommit.
 	BuildCommit string
 	// Clock is the clock the API's timers and the listener client's window run on, and the deploy
-	// route's now; see Deps.Clock. Nil is clock.Real().
+	// route's and the agent-state write's now; see Deps.Clock. Nil is clock.Real().
 	Clock clock.Clock
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE; see Deps.ParentStatusRule.
 	ParentStatusRule ParentStatusRule
@@ -2491,9 +2493,9 @@ func (s *server) publish(ctx context.Context, events ...model.Event) {
 	s.storeEventDisplayTrees(ctx, events)
 }
 
-// clock is the clock the server's timers run on and the deploy route reads its now from (Deps.Clock
-// names each): Deps.Clock, clock.Real() where that is nil, for a server Register builds and for one
-// built directly alike, so no server literal sets a clock.
+// clock is the clock the server's timers run on and the deploy route and the agent-state write
+// read their now from (Deps.Clock names each): Deps.Clock, clock.Real() where that is nil, for a
+// server Register builds and for one built directly alike, so no server literal sets a clock.
 func (s *server) clock() clock.Clock {
 	if s.deps.Clock != nil {
 		return s.deps.Clock
