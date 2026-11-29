@@ -201,9 +201,13 @@ dotfiles_clients() {
   # dotfiles directory and "$work/marketplace.json" in the gate's temporary directory. A launcher
   # that reads its arguments as text (a mise shim) hands on each byte that is no UTF-8 as U+FFFD:
   # jq then fails on a path where nothing is, and the gate prints UNKNOWN. printable's python3
-  # still takes non-ASCII text as an argument. A directory these paths start from whose name is
-  # no UTF-8 is still UNKNOWN by name, and plugin_trees still refuses such a profile, as when
-  # the gate handed every path to its programs as arguments, so the gate's output is unchanged.
+  # still takes non-ASCII text as an argument. A HOME, dotfiles directory or CLAUDE_CONFIG_DIR
+  # whose name is no UTF-8 is still UNKNOWN by name, and plugin_trees still refuses such a profile,
+  # as when the gate handed every path to its programs as arguments, so the gate's output for such
+  # a box is unchanged. The gate's temporary directory is not refused by name: under a TMPDIR whose
+  # name is no UTF-8, jq fails on "$work/marketplace.json" and the gate prints UNKNOWN with jq's
+  # error. jq took that path as an argument before the path reader came in, so that line is
+  # unchanged too.
   for name in HOME "the dotfiles directory" CLAUDE_CONFIG_DIR; do
     case "$name" in
       HOME) path=$HOME ;;
