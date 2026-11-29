@@ -59,10 +59,15 @@ class ManifestTest(unittest.TestCase):
         self.assert_refused('dir', 'does not exist')
 
     def test_nonapplying_patch_names_patch(self):
-        # Keep the unified diff valid, but use a hunk for a guard that is not present.
+        # A valid unified diff of the fixture's model whose one hunk removes a line the model does
+        # not hold, written here rather than derived from the fixture's own fault patch, so a change
+        # to that fault does not change this test.
         bad = self.root / self.fixture / 'faults/bad.patch'
-        original = self.root / self.model['faults'][0]['patch']
-        bad.write_text(original.read_text().replace('-    holders == Set(),', '-    holders == Set("bad"),'))
+        bad.write_text('--- a/tests/models/fixture/fixture.qnt\n'
+                       '+++ b/tests/models/fixture/fixture.qnt\n'
+                       '@@ -1,1 +1,1 @@\n'
+                       '-a line the fixture model does not hold\n'
+                       '+a line in its place\n')
         self.model['faults'][0]['patch'] = bad.relative_to(self.root).as_posix()
         self.assert_refused('faults[0].patch', 'patch does not apply')
 
@@ -99,6 +104,10 @@ class QuintVerdictTest(unittest.TestCase):
         self.assertEqual(self.verdict(self.tlc_ok, tlc=True).status, 'PASS')
         self.assertEqual(self.verdict(self.tlc_ok.replace('5 distinct', '0 distinct'), tlc=True).status, 'NORESULT')
         self.assertEqual(self.verdict(self.ok, tlc=True).status, 'NORESULT')
+        # Quint's own line when the invariant held and a declared observation went unreached.
+        warned = '[warning] No violation found, but no trace reached bothEntered (469ms at 21322 traces/second).\n'
+        self.assertEqual(self.verdict(warned).status, 'PASS')
+        self.assertEqual(self.verdict(warned, dict(self.hold, kind='violate')).status, 'FAIL')
 
     def test_violation_of_named_property(self):
         for text, tlc in ((self.violated, False), (self.tlc_bad, True)):

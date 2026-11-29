@@ -391,7 +391,11 @@ def quint_verdict(output, prop, *, tlc=False):
     text = output.text
     quoted = re.escape(name)
     tlc_done = tlc and tlc_completed(text)
-    checked = tlc_done if tlc else re.search(r'^\[ok\] No violation found\b', text, re.M)
+    # `quint run` prints "[warning] No violation found, but no trace reached <O>" in place of
+    # "[ok] No violation found" when a declared observation went unreached (Quint 0.35.0,
+    # cliCommands.js); the invariant held either way, and the witness's own run judges <O>.
+    checked = tlc_done if tlc else re.search(
+        r'^\[(?:ok\] No violation found\b|warning\] No violation found, but no trace reached )', text, re.M)
     if kind == 'witness':
         if (not tlc or re.search(r'\bInvariant q_noObservation0 is violated\b', text)) and re.search(
                 rf'^\[observed\] Observed {quoted}(?:, which stopped the run)?(?:\s|$)', text, re.M):
