@@ -31,6 +31,37 @@ import (
 // pool is full of work queued behind the transaction's locks (store.Open sizes it to the CPU
 // count, 4 on CI's runner).
 
+// The caller of a write reads its own write the moment it is answered, through the two reads the
+// API serves a document by: its text and its blocks, with nothing waited for between the answer
+// and the reads. The handler commits the write before it answers, so a caller that sends its next
+// read the instant the 200 lands reads the write. Any move of work from before the answer to
+// after it must keep that true: under a burst of concurrent writes a write answered 200 reached
+// its caller after the caller's own one-minute deadline (INFRA-179), and the work after the
+// commit is what such a move would take out of the answer's way. That a browser already in the
+// room is told is the room publish's own work and is driven by the peer tests of this package.
+func TestAWriteIsReadableTheMomentItIsAnswered(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Read back a write", "before")
+	edited := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"ops": []map[string]string{{"op": "replace", "find": "before", "with": "after"}}, "actor": sessionActor(),
+	})
+	if edited.Code != http.StatusOK {
+		t.Fatalf("the edit answered %d: %s", edited.Code, edited.Body.String())
+	}
+	// Read back the instant the answer landed, with nothing waited for.
+	text := sessionRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil)
+	if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), "after") || strings.Contains(text.Body.String(), "before") {
+		t.Fatalf("the text read back %d %s, want the write the answer reported", text.Code, text.Body.String())
+	}
+	// The blocks carry each block's range rather than its text, so what shows the write there is
+	// the one paragraph's end: 5, the length of "after", where "before" would leave 6.
+	blocks := sessionRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil)
+	if blocks.Code != http.StatusOK || !strings.Contains(blocks.Body.String(), `"to":5`) {
+		t.Fatalf("the blocks read back %d %s, want the one paragraph ending at the 5 bytes of \"after\"", blocks.Code, blocks.Body.String())
+	}
+}
+
 func TestEditArtifactRollbackNeverReachesTheRoom(t *testing.T) {
 	t.Parallel()
 	f := newHeldWriteFixture(t, 50*time.Millisecond)

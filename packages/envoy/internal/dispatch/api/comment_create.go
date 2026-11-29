@@ -1023,7 +1023,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	waitingOn := threadTarget.waitingOnAfter(turn)
 	if comment.Anchor != nil {
 		s.registerCommentAnchor(ledger, comment, actor, false)
-		if err := s.deps.Docs.ProjectMark(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, commentMarkRecord(comment, nil, projectionKind), actor); err != nil {
+		if err := s.deps.Docs.ProjectMark(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, docs.CommentMarkRecord(comment, nil, projectionKind), actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -1076,7 +1076,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			if kindErr == nil {
 				rootProjectionKind = kind
 			}
-			if err := s.deps.Docs.ProjectMark(documentCtx, root.Anchor.ArtifactID, root.Anchor.MarkID, commentMarkRecord(root, replies, rootProjectionKind), actor); err != nil {
+			if err := s.deps.Docs.ProjectMark(documentCtx, root.Anchor.ArtifactID, root.Anchor.MarkID, docs.CommentMarkRecord(root, replies, rootProjectionKind), actor); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}

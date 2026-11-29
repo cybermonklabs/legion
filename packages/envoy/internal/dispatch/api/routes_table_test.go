@@ -177,11 +177,35 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 		default:
 			t.Fatalf("route %q has auth %q", key, route.Auth)
 		}
+		if testHookPattern(route.Pattern) {
+			t.Fatalf("route %q is served without test hooks, and only a test hook's path holds a _test segment", key)
+		}
 	}
-	// Fifteen hooks, each mounted at its /api/v1 path and at its /api/v2/_test path.
-	if got := len((&server{deps: Deps{TestHooksEnabled: true}}).routes()); got != len(routes)+2*15 {
-		t.Fatalf("test hooks add fifteen rows at two paths each: got %d, want %d", got, len(routes)+2*15)
+	// The hooks are read off the table, not pinned: a hook count is a number two branches that each
+	// add a hook cannot both be right about, for the reason given above for the routes. Each hook is
+	// mounted at its /api/v1 path and at its /api/v2/_test path (testHookRoutes).
+	hooked := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+	hooks := map[apiVersion]int{}
+	for _, route := range hooked {
+		if testHookPattern(route.Pattern) {
+			hooks[route.Version]++
+		}
 	}
+	if hooks[apiV1] == 0 {
+		t.Fatal("Deps.TestHooksEnabled mounts no row whose path holds a _test segment")
+	}
+	if hooks[apiV2] != hooks[apiV1] {
+		t.Fatalf("test hooks are mounted at %d /api/v1 paths and %d /api/v2 paths, want each hook at both", hooks[apiV1], hooks[apiV2])
+	}
+	if len(hooked) != len(routes)+hooks[apiV1]+hooks[apiV2] {
+		t.Fatalf("test hooks add %d rows, want the %d whose path holds a _test segment and no other", len(hooked)-len(routes), hooks[apiV1]+hooks[apiV2])
+	}
+}
+
+// testHookPattern is whether pattern is a test hook's: a path holding a _test segment, which both
+// paths of every hook Deps.TestHooksEnabled adds carry and no row the table serves without it does.
+func testHookPattern(pattern string) bool {
+	return slices.Contains(strings.Split(pattern, "/"), "_test")
 }
 
 // duplicateRoutes names, sorted, every "<method> <pattern>" that more than one of routes

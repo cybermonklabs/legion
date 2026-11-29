@@ -32,7 +32,11 @@ env:
 jobs:
   dispatch-memory:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 75
+    # The Dispatch memory step's 90-minute package timeout and the two minutes or so the job's own
+    # setup and the test binary's build took before that step (run 44333064387), with three
+    # minutes to spare. It does not add the CI store's memory step's own 40-minute timeout, as the
+    # 75 minutes before it did not add it to the 60.
+    timeout-minutes: 95
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -50,7 +54,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 75 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 95 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,11 +89,14 @@ jobs:
         name: Read the service's own address
         run: .github/scripts/postgres-service-address.sh "${{ job.services.postgres.id }}" >>"$GITHUB_OUTPUT"
       - name: Memory tests of the Dispatch server
+        # -timeout 90m holds the package's run as INFRA-179's branch measured it, 3,578 s at
+        # 7e798f23 and about 3,750 s at 55efde4b (run 44333064387 met the 60-minute limit there),
+        # with about 27 minutes to spare.
         env:
           DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@${{ steps.service-address.outputs.address }}:5432/postgres?sslmode=disable
         run: |
           pattern=$(../../.github/scripts/go-tagged-tests.sh memory ./cmd/dispatch)
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-memory.jsonl" --format standard-verbose --raw-command -- go test -json -tags memory -count=1 -timeout 60m -v -run "$pattern" ./cmd/dispatch
+          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-memory.jsonl" --format standard-verbose --raw-command -- go test -json -tags memory -count=1 -timeout 90m -v -run "$pattern" ./cmd/dispatch
         working-directory: packages/envoy
       # why: .github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own
       - name: Memory tests of the CI store

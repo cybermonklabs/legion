@@ -632,7 +632,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if err := s.deps.Docs.ProjectMark(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, commentMarkRecord(comment, replies, projectionKind), actor); err != nil {
+		if err := s.deps.Docs.ProjectMark(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, docs.CommentMarkRecord(comment, replies, projectionKind), actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

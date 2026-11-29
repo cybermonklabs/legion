@@ -295,7 +295,7 @@ func runWriteCorpus(t *testing.T, service *Service, specName, markdown string, o
 
 		// anchor writes the API's root comment on quote, a suggestion replacing it with
 		// replaceWith when that is set: the mark, the anchor's version, the suggestion's kind,
-		// and the mark's projection (resolveAnchor, then comment_create's commentMarkRecord).
+		// and the mark's projection (resolveAnchor, then comment_create's CommentMarkRecord).
 		anchor := func(ctx context.Context, step *writeCorpusStep, op func(string), kind MarkKind, id, quote, body, replaceWith string) error {
 			anchored, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: kind, ID: id, By: writeCorpusReviewer}, quote, nil)
 			if err != nil {

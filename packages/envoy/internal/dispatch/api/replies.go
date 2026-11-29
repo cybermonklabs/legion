@@ -1015,7 +1015,9 @@ func (s *server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Ac
 	// project, the cycle markInboxReadThreads rules out.
 	owner := store.OwnerOf(issueKey, artifactID)
 	if owner == nil {
-		return nil, fmt.Errorf("%s's user_threads row of thread %s names no issue and no document", login, threadID)
+		// The caller's login stays out of the error, which writeHandlerError logs whole: it is the
+		// person's email (CodeQL go/clear-text-logging).
+		return nil, fmt.Errorf("the caller's user_threads row of thread %s names no issue and no document", threadID)
 	}
 	// Whether the mark moves at all, read under that lock in the statement after it
 	// (store.LockOwnerAndRead) and by the predicate the update below writes by, against the same
