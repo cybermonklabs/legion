@@ -353,13 +353,13 @@ func (d *intakeDelivery) stop(ctx context.Context) {
 // disconnect, a reconnect in place, a close, a replacement), and drainCheckEvery after each read,
 // since nothing reports a lock a write holds. Each read takes the channel of the client's next
 // connection event in the same call, before it reads the connection, so an event between the read
-// and the wait still wakes the wait. The client hands that channel out under its own lock, which its
-// reconnect callback holds while it waits for nats.go's (bus.Client.onReconnect): taken outside the
-// call, it kept the stop waiting with that callback, past the stop's deadline, for whatever dial or
-// write held nats.go's lock; a read that does not answer for the client's lock gives the wait up as
-// one that does not answer for nats.go's does. The deadline and the spacing of the reads run on the
-// intake's clock (clock), and each read's own wait on the tuning's callClock (callNATS), so a test
-// moves a fake past each rather than waiting it out.
+// and the wait still wakes the wait. The client hands that channel out under its own lock, which a
+// call of the client's can hold while it waits for nats.go's (its close, its drain and its
+// re-send of a refused core subscription do): taken in the call, a wait for the client's lock is
+// bounded as one for nats.go's is, and a read that does not answer for it gives the wait up the
+// same way. The deadline and the spacing of the reads run on the intake's clock (clock), and each
+// read's own wait on the tuning's callClock (callNATS), so a test moves a fake past each rather
+// than waiting it out.
 func (d *intakeDelivery) awaitDrain(draining *natsgo.Subscription) {
 	// connReading is one read of the connection: the channel the client closes at its next
 	// connection event, taken first, and whether the connection was connected after it.

@@ -62,6 +62,12 @@ func (c *Client) onReconnect(nc *nats.Conn) {
 		c.closeStopped(nc)
 		return
 	}
+	// The reconnect count is read before the client's lock is taken: Stats waits for nats.go's
+	// connection lock, which nats.go holds through a reconnect's dial and handshake and through a
+	// write to a link that does not move, and the client's lock held across that wait would keep
+	// every call that takes it waiting as well (Connected). nats.go runs a connection's callbacks
+	// one at a time, so a later reconnect's callback still records its own count after this one.
+	reconnects := nc.Stats().Reconnects
 	// nc is the connection already in c.Conn, reconnected in place, and the JetStream context taken
 	// from it keeps working, so neither field is reassigned here. The reconnect is a connection
 	// event, so the hooks are due. A callback nats.go delivers late for a connection the client has
@@ -79,7 +85,7 @@ func (c *Client) onReconnect(nc *nats.Conn) {
 		c.subscriptionsMu.Lock()
 		core := &c.subscriptions[coreSubscription]
 		core.refused = false
-		core.sentOn, core.sentReconnects = nc, nc.Stats().Reconnects
+		core.sentOn, core.sentReconnects = nc, reconnects
 		c.subscriptionsMu.Unlock()
 	}
 	c.mu.Unlock()
