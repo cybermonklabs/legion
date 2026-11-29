@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -60,7 +62,7 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 	wsURL := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/ws/doc/" + artifactID
 
 	stop := make(chan struct{})
-	stopPeers := sync.OnceFunc(func() { close(stop) })
+	stopPeerAndWriter := sync.OnceFunc(func() { close(stop) })
 	var peers sync.WaitGroup
 	peers.Add(1)
 	go func() {
@@ -156,7 +158,7 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 	// dials or reads on past the test.
 	testcleanup.Add(t, func() {
 		haveEnough()
-		stopPeers()
+		stopPeerAndWriter()
 		testwait.Returns(t, "the four readers to stop", readers.Wait)
 		testwait.Returns(t, "the peer that joins and leaves to stop", peers.Wait)
 	})
@@ -206,7 +208,7 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 	})
 	haveEnough()
 	testwait.Returns(t, "the four readers to stop", readers.Wait)
-	stopPeers()
+	stopPeerAndWriter()
 	testwait.Returns(t, "the peer that joins and leaves to stop", peers.Wait)
 	result := testwait.Receive(t, "the writer, whose write in flight has no bound of its own, to report", written)
 	if result.err != nil {
@@ -573,11 +575,10 @@ func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 	}, bob); err != nil {
 		t.Fatal(err)
 	}
-	stored := testwait.Context(t)
-	if err := service.waitForPendingUpdates(stored, artifactID); err != nil {
+	if err := service.waitForPendingUpdates(drained, artifactID); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.waitForDurableAppends(stored, artifactID); err != nil {
+	if err := service.waitForDurableAppends(drained, artifactID); err != nil {
 		t.Fatal(err)
 	}
 	var changed bool
@@ -781,7 +782,7 @@ func newRetiringRoomService(t *testing.T) (*Service, *store.Store) {
 		Settle:   time.Hour,
 	})
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(testwait.Context(t)); err != nil {
+		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
 			t.Logf("shutdown document service: %v", err)
 		}
 	})
@@ -804,31 +805,31 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 		peer bool
 		// closes says the close takes the room, so it cannot return while the publish is inside.
 		closes bool
-		close  func(t *testing.T, service *Service, artifactID string) error
+		close  func(ctx context.Context, service *Service, artifactID string) error
 	}{
-		{"control: nothing closes the room", false, false, func(*testing.T, *Service, string) error { return nil }},
-		{"an issue's close closes the room", false, true, func(_ *testing.T, service *Service, _ string) error {
-			if _, err := service.store.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
+		{"control: nothing closes the room", false, false, func(context.Context, *Service, string) error { return nil }},
+		{"an issue's close closes the room", false, true, func(ctx context.Context, service *Service, _ string) error {
+			if _, err := service.store.Pool.Exec(ctx, `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
 				return err
 			}
-			service.issueOpenChanged(context.Background(), "DOC-1")
+			service.issueOpenChanged(ctx, "DOC-1")
 			return nil
 		}},
-		{"Evict closes the room", false, true, func(_ *testing.T, service *Service, artifactID string) error {
-			return service.Evict(context.Background(), artifactID)
+		{"Evict closes the room", false, true, func(ctx context.Context, service *Service, artifactID string) error {
+			return service.Evict(ctx, artifactID)
 		}},
-		{"a failed room is evicted", false, true, func(_ *testing.T, service *Service, artifactID string) error {
+		{"a failed room is evicted", false, true, func(ctx context.Context, service *Service, artifactID string) error {
 			service.failRoom(artifactID, errors.New("test: room failed"))
-			return service.awaitRoomRecovery(context.Background(), artifactID)
+			return service.awaitRoomRecovery(ctx, artifactID)
 		}},
 		// Shutdown spends its drain on the paused write's durable append, which this test holds,
 		// until the drain's budget ends, and then closes the room with a connected editor once the
 		// publish has left. The test ends that budget where Shutdown begins
 		// (Deps.ShutdownDrainDeadline), not ShutdownDrainBudget later on the real clock, so the close
 		// comes while the publish is still inside the room.
-		{"Shutdown with a connected editor", true, true, func(t *testing.T, service *Service, _ string) error {
+		{"Shutdown with a connected editor", true, true, func(ctx context.Context, service *Service, _ string) error {
 			service.shutdownDrain = clock.DeadlineAt(time.Now(), true)
-			_ = service.Shutdown(testwait.Context(t))
+			_ = service.Shutdown(ctx)
 			return nil
 		}},
 	} {
@@ -939,7 +940,8 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 				}
 			}
 			closed := make(chan error, 1)
-			go func() { closed <- test.close(t, service, artifactID) }()
+			ctx := testwait.Context(t)
+			go func() { closed <- test.close(ctx, service, artifactID) }()
 			if test.closes {
 				testwait.Until(t, "the close to be refused by the room the publish is inside, and to try again", func() (int32, bool) {
 					select {
@@ -1255,14 +1257,27 @@ func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
 	}
 }
 
-// goroutinesIn counts the goroutines whose stacks name every one of functions.
+// goroutinesIn counts the goroutines whose stacks name every one of functions. The stacks are read
+// whole, in a buffer grown until they fit, as testwait's blockedInAWait reads them: a dump cut off
+// at a fixed size would leave the goroutines past the cut uncounted.
 func goroutinesIn(functions ...string) int {
-	buffer := make([]byte, 1<<24)
+	buffer := make([]byte, 1<<20)
+	for {
+		if n := runtime.Stack(buffer, true); n < len(buffer) {
+			buffer = buffer[:n]
+			break
+		}
+		buffer = make([]byte, 2*len(buffer))
+	}
+	names := make([][]byte, len(functions))
+	for index, function := range functions {
+		names[index] = []byte(function)
+	}
 	count := 0
-	for _, stack := range strings.Split(string(buffer[:runtime.Stack(buffer, true)]), "\n\n") {
+	for _, stack := range bytes.Split(buffer, []byte("\n\n")) {
 		matches := true
-		for _, function := range functions {
-			matches = matches && strings.Contains(stack, function)
+		for _, name := range names {
+			matches = matches && bytes.Contains(stack, name)
 		}
 		if matches {
 			count++

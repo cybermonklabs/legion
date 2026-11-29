@@ -46,6 +46,13 @@ import (
 // roomBehind reports whether service's room for artifactID stands behind the document's head.
 func roomBehind(t *testing.T, service *Service, artifactID string) bool {
 	t.Helper()
+	return roomHeldThrough(t, service, artifactID) != storedHead(t, service.store, artifactID)
+}
+
+// roomHeldThrough is the version service's room for artifactID holds every update through (its
+// cursor), failing the test when no room is resident or the resident room lists no cursor.
+func roomHeldThrough(t *testing.T, service *Service, artifactID string) int64 {
+	t.Helper()
 	live := service.srv.GetDoc(artifactID)
 	if live == nil {
 		t.Fatal("no room is resident")
@@ -54,7 +61,7 @@ func roomBehind(t *testing.T, service *Service, artifactID string) bool {
 	if cursor == nil {
 		t.Fatal("the resident room lists no cursor")
 	}
-	return cursor.heldThrough() != storedHead(t, service.store, artifactID)
+	return cursor.heldThrough()
 }
 
 // storedHead is the document's durable head, the version its stored history stands at.
@@ -195,10 +202,8 @@ func TestASettlementFromARoomBehindTheHeadCatchesItUpAndTheNextSettlesBoth(t *te
 	pair.taskA.scheduleSettle(pair.artifactID)
 	pairClock.AwaitArmedAt(t, "task A's settlement, a settle delay from its arming,", armed)
 	pairClock.Set(armed)
-	if owed, err := settlementPending(context.Background(), pair.database.Pool, pair.artifactID); err != nil || owed {
-		t.Fatalf("the document owes a settlement = %v (%v) once the armed settlement ran, want false (armed on the clock now: %v)",
-			owed, err, pairClock.Armed())
-	}
+	requireNoPendingSettlement(t, pair.taskA, pair.artifactID,
+		fmt.Sprintf("once the armed settlement ran (armed on the clock now: %v)", pairClock.Armed()))
 	if now := latestVersionNumber(t, pair.taskA, pair.artifactID); now != versions+1 {
 		t.Fatalf("latest version = %d after the armed settlement, want %d", now, versions+1)
 	}
@@ -270,10 +275,8 @@ func TestASettlementWhoseRoomClosedBeforeItsCatchUpIsArmedAgain(t *testing.T) {
 	retry := armed.Add(pair.taskA.settle)
 	pairClock.AwaitArmedAt(t, "the retry of the settlement that stopped short, on task A's clock,", retry)
 	pairClock.Set(retry)
-	if owed, err := settlementPending(context.Background(), pair.database.Pool, pair.artifactID); err != nil || owed {
-		t.Fatalf("the document owes a settlement = %v (%v) once its retry ran, want false (armed on the clock now: %v)",
-			owed, err, pairClock.Armed())
-	}
+	requireNoPendingSettlement(t, pair.taskA, pair.artifactID,
+		fmt.Sprintf("once its retry ran (armed on the clock now: %v)", pairClock.Armed()))
 	if now := latestVersionNumber(t, pair.taskA, pair.artifactID); now != versions+1 {
 		t.Fatalf("latest version = %d after the retried settlement, want %d", now, versions+1)
 	}
@@ -364,10 +367,8 @@ func TestASettlementFromARoomBehindTheHeadKeepsItsRoomWithWorkInFlightOnIt(t *te
 				pairClock.AwaitArmedAt(t, "task A's settlement, armed again a settle delay on,", armed)
 				pairClock.Set(armed)
 			}
-			if owed, err := settlementPending(context.Background(), pair.database.Pool, pair.artifactID); err != nil || owed {
-				t.Fatalf("the document owes a settlement = %v (%v) once its work ended, want false (armed on the clock now: %v)",
-					owed, err, pairClock.Armed())
-			}
+			requireNoPendingSettlement(t, pair.taskA, pair.artifactID,
+				fmt.Sprintf("once its work ended (armed on the clock now: %v)", pairClock.Armed()))
 			if markdown, cursor := latestVersionOf(t, pair.database, pair.artifactID); !strings.Contains(markdown, "Bob's paragraph.") ||
 				cursor != storedHead(t, pair.database, pair.artifactID) {
 				t.Fatalf("the settled version = %q at cursor %d, want Bob's paragraph at the head %d",
@@ -542,10 +543,8 @@ func TestACloseOfAReplacedRoomLeavesTheRoomThatReplacedIt(t *testing.T) {
 			armed := pairClock.Now().Add(pair.taskA.settle)
 			pairClock.AwaitArmedAt(t, "task A's settlement of the write on the room that replaced the closed one,", armed)
 			pairClock.Set(armed)
-			if owed, err := settlementPending(context.Background(), pair.database.Pool, pair.artifactID); err != nil || owed {
-				t.Fatalf("the document owes a settlement = %v (%v) once the settlement on the room that replaced the closed one ran, want false (armed on the clock now: %v)",
-					owed, err, pairClock.Armed())
-			}
+			requireNoPendingSettlement(t, pair.taskA, pair.artifactID,
+				fmt.Sprintf("once the settlement on the room that replaced the closed one ran (armed on the clock now: %v)", pairClock.Armed()))
 			markdown, cursor := latestVersionOf(t, pair.database, pair.artifactID)
 			for _, want := range []string{"Bob's paragraph.", "Agent's paragraph."} {
 				if !strings.Contains(markdown, want) {
@@ -1088,10 +1087,8 @@ func TestAWriteOpenedWhileASettlementRunsArmsItWhenItEnds(t *testing.T) {
 			armed := pairClock.Now().Add(pair.taskA.settle)
 			pairClock.AwaitArmedAt(t, "the settlement the write took over, armed a settle delay on as the write ended,", armed)
 			pairClock.Set(armed)
-			if owed, err := settlementPending(context.Background(), pair.database.Pool, pair.artifactID); err != nil || owed {
-				t.Fatalf("the document owes a settlement = %v (%v) once the settlement the write took over ran, want false (armed on the clock now: %v)",
-					owed, err, pairClock.Armed())
-			}
+			requireNoPendingSettlement(t, pair.taskA, pair.artifactID,
+				fmt.Sprintf("once the settlement the write took over ran (armed on the clock now: %v)", pairClock.Armed()))
 			if err := pair.taskA.roomFailure(pair.artifactID); err != nil {
 				t.Fatalf("task A's room failed: %v", err)
 			}
@@ -1665,7 +1662,16 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 	}()
 	// The write has made its fork's decision once it waits on the document's advisory lock: for
 	// the confirmation that decision needs, or, having taken it without one, for its own append.
-	waitForLockWait(t, context.Background(), service.store, "%pg_advisory_xact_lock%", written)
+	const advisoryLock = "%pg_advisory_xact_lock%"
+	testwait.Until(t, "the write to wait on the document's advisory lock (statements matching "+advisoryLock+" waiting on a lock)", func() (int, bool) {
+		select {
+		case err := <-written:
+			t.Fatalf("the write returned (%v) before any statement matching %s waited on a lock", err, advisoryLock)
+		default:
+		}
+		waits := lockWaits(t, context.Background(), service.store, advisoryLock)
+		return waits, waits > 0
+	})
 	releaseWindow()
 	if err := testwait.Receive(t, "the write to return once the window was released", written); err != nil {
 		t.Fatalf("a mark projection made inside the window: %v", err)
@@ -2163,9 +2169,10 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 	recovered := make(chan error, 1)
 	// The room the backfill stamped fails while the stamp's transaction holds the document's
 	// lock. Its eviction cannot finish there: the compaction it ends with queues on that lock.
-	// The hook runs on the test goroutine, inside the backfill's transaction: a read of the lock
-	// waits that fails is reported with t.Errorf and lets the backfill go on, as the rest of the
-	// hook does.
+	// The hook runs on the test goroutine, inside the backfill's transaction. A read of the lock
+	// waits that fails, and an eviction that finished under the lock, are reported with t.Errorf
+	// and let the backfill go on; a wait for the eviction to queue that gives up ends the test
+	// there (testwait.Until fails it with t.Fatalf, which the test goroutine may call).
 	failUnderTheStamp := func() {
 		read = storedHead(t, service.store, artifactID)
 		service.failRoom(artifactID, errors.New("test: the stamped room failed under the backfill"))
@@ -2324,8 +2331,8 @@ func TestARoomIsReloadedOnceAKeystrokeLandsOnAHistoryACompactionFolded(t *testin
 	// the folded history would never meet the head: no stored row at or below its cursor
 	// remains for a catch-up to read.
 	testwait.Until(t, "the reloaded room to stand at the document's stored head", func() (string, bool) {
-		behind := roomBehind(t, service, artifactID)
-		return fmt.Sprintf("the room behind the stored head %d: %v", storedHead(t, database, artifactID), behind), !behind
+		cursor, head := roomHeldThrough(t, service, artifactID), storedHead(t, database, artifactID)
+		return fmt.Sprintf("the room holds every update through %d, the stored head is %d", cursor, head), cursor == head
 	})
 	typeOver(t, alice, "first keystroke", "second keystroke")
 	testwait.Until(t, "alice's second keystroke to be stored", func() (string, bool) {

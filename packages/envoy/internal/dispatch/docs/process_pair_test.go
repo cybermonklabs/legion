@@ -3,13 +3,13 @@ package docs
 import (
 	"context"
 	"log/slog"
+	"math"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -69,13 +69,27 @@ func newProcessPairOn(t *testing.T, serviceClock clock.Clock) processPair {
 	return pair
 }
 
+// roomQueryTestWait gives each process what is left of the shared wait when its fixture is built.
+// The room query takes a duration, not an absolute deadline. Production's roomQueryWait
+// is a latency budget: on a loaded machine an answer can take longer to cross Postgres
+// twice (INFRA-3904). TestAMemberThatNeverAnswersCostsTheWaitAndAWarn sets that budget
+// itself. With -timeout 0, use the largest duration the query's timer can take.
+func roomQueryTestWait(t *testing.T) time.Duration {
+	t.Helper()
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		return max(time.Until(end), time.Nanosecond)
+	}
+	return time.Duration(math.MaxInt64)
+}
+
 // newSeededProcessPair is the pair on a document seeded with markdown and not settled, which
 // leaves task A holding no room of its own: where the room-query tests start. Each process's
-// queries wait for the other's answers for roomWait, not production's roomQueryWait: what the
-// tests over the pair check is what an answer holds and what a write does with it, and on a loaded
-// machine an answer can take longer than that latency budget to cross Postgres twice, which
-// failed TestAShareHoldsEveryQueuedUpdateOfAPendingBatch with no answer at all
-// (dispatch://INFRA-3904). TestAMemberThatNeverAnswersCostsTheWaitAndAWarn holds the budget itself.
+// queries wait for the other's answers for what is left of the shared wait (roomQueryTestWait),
+// not production's roomQueryWait: what the tests over the pair check is what an answer holds and
+// what a write does with it, and on a loaded machine an answer can take longer than that latency
+// budget to cross Postgres twice, which failed TestAShareHoldsEveryQueuedUpdateOfAPendingBatch
+// with no answer at all (dispatch://INFRA-3904). TestAMemberThatNeverAnswersCostsTheWaitAndAWarn
+// holds the budget itself.
 func newSeededProcessPair(t *testing.T, markdown string) processPair {
 	t.Helper()
 	return newSeededProcessPairTo(t, markdown, nil)
@@ -90,7 +104,11 @@ func newSeededProcessPairTo(t *testing.T, markdown string, logger *slog.Logger) 
 	artifactID := createDocument(t, database, "# First")
 	taskA, serverA := newTestServiceInstanceTo(t, database, logger)
 	taskB, gateB := newGatedServiceInstanceTo(t, storetest.SecondProcess(t, database), logger)
-	return seedProcessPair(t, database, artifactID, markdown, taskA, serverA, taskB, gateB)
+	return seedProcessPair(t, processPair{
+		database: database, artifactID: artifactID,
+		taskA: taskA, serverA: serverA,
+		taskB: taskB, gateB: gateB,
+	}, markdown)
 }
 
 // newSeededProcessPairOn is newSeededProcessPairTo with both processes on serviceClock
@@ -108,7 +126,11 @@ func newSeededProcessPairOn(t *testing.T, markdown string, logger *slog.Logger, 
 	// the two: a test that fails with the gate held does not leave the shutdown waiting on an
 	// append that never comes.
 	testcleanup.Add(t, gateB.release)
-	return seedProcessPair(t, database, artifactID, markdown, taskA, newTestServer(t, taskA), taskB, gateB)
+	return seedProcessPair(t, processPair{
+		database: database, artifactID: artifactID,
+		taskA: taskA, serverA: newTestServer(t, taskA),
+		taskB: taskB, gateB: gateB,
+	}, markdown)
 }
 
 // newPairProcessOn is one process of a pair on serviceClock (Deps.Clock), its settlements an hour
@@ -116,16 +138,12 @@ func newSeededProcessPairOn(t *testing.T, markdown string, logger *slog.Logger, 
 // persistence; it is shut down through the shared wait when the test ends.
 func newPairProcessOn(t *testing.T, database *store.Store, appends VersionedStore, logger *slog.Logger, serviceClock clock.Clock) *Service {
 	t.Helper()
-	service := New(Deps{
-		Store:       database,
-		Persistence: appends,
-		Events:      events.NewBroker(),
-		Identity:    headerIdentity(database),
-		Origins:     testOrigins,
-		Settle:      time.Hour,
-		Clock:       serviceClock,
-		Logger:      logger,
-	})
+	deps := testServiceDeps(database)
+	deps.Persistence = appends
+	deps.Settle = time.Hour
+	deps.Clock = serviceClock
+	deps.Logger = logger
+	service := New(deps)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -134,19 +152,16 @@ func newPairProcessOn(t *testing.T, database *store.Store, appends VersionedStor
 	return service
 }
 
-// seedProcessPair is the pair of taskA and taskB on database, whose document artifactID it seeds
-// with markdown through task A, with each process's room queries waiting for roomWait
-// (newSeededProcessPair) and task B's document websocket served.
-func seedProcessPair(t *testing.T, database *store.Store, artifactID, markdown string, taskA *Service, serverA *httptest.Server, taskB *Service, gateB *gatedAppends) processPair {
+// seedProcessPair seeds pair's document with markdown through task A, with each process's room
+// queries waiting for roomQueryTestWait (newSeededProcessPair) and task B's document websocket
+// served, and returns pair with that websocket.
+func seedProcessPair(t *testing.T, pair processPair, markdown string) processPair {
 	t.Helper()
-	taskA.roomQueries.wait, taskB.roomQueries.wait = roomWait(t), roomWait(t)
-	serverB := newTestServer(t, taskB)
-	seedServiceText(t, taskA, artifactID, markdown)
-	return processPair{
-		database: database, artifactID: artifactID,
-		taskA: taskA, serverA: serverA,
-		taskB: taskB, serverB: serverB, gateB: gateB,
-	}
+	pair.taskA.roomQueries.wait = roomQueryTestWait(t)
+	pair.taskB.roomQueries.wait = roomQueryTestWait(t)
+	pair.serverB = newTestServer(t, pair.taskB)
+	seedServiceText(t, pair.taskA, pair.artifactID, markdown)
+	return pair
 }
 
 // runRoomSync runs both processes' room sync, as cmd/dispatch does: each process's listener makes
@@ -161,7 +176,7 @@ func (pair processPair) runRoomSync(t *testing.T) {
 func (pair processPair) openReader(t *testing.T, server *httptest.Server, login string) *docstest.Peer {
 	t.Helper()
 	reader := connectPeer(t, server.URL, pair.artifactID, login)
-	if err := reader.WaitForText(peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID), roomWait(t)); err != nil {
+	if err := reader.AwaitText(t, peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID)); err != nil {
 		t.Fatalf("%s's reader never received the document: %v", login, err)
 	}
 	return reader
@@ -174,7 +189,10 @@ func (pair processPair) heldEditOnB(t *testing.T, connection uint64, actor model
 	pair.gateB.hold()
 	pair.taskB.addConnection(pair.artifactID, connection, actor)
 	editAsPeer(t, pair.taskB, pair.artifactID, edit)
-	waitFor(t, roomWait(t), "task B's append of the edit to wait at the gate", func() bool { return pair.gateB.waiting.Load() == 1 })
+	testwait.Until(t, "task B's append of the edit to wait at the gate", func() (int32, bool) {
+		waiting := pair.gateB.waiting.Load()
+		return waiting, waiting == 1
+	})
 }
 
 // leaveTaskABehind loads task A's room, then has a browser on task B edit the document: task A's

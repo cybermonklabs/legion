@@ -666,8 +666,8 @@ func TestAPublishedWritesLossIsJudgedAtTheStoredHeadAfterTheOtherProcessFlushes(
 	pair := newQueryProcessesOn(t, nil, clocktest.New(time.Now()))
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	committed, proceed := make(chan struct{}), make(chan struct{})
-	var once, proceeded sync.Once
-	letGo := func() { proceeded.Do(func() { close(proceed) }) }
+	var once sync.Once
+	letGo := sync.OnceFunc(func() { close(proceed) })
 	testcleanup.Add(t, letGo)
 	pair.taskA.afterLiveCommit = func(string) {
 		once.Do(func() {
@@ -696,9 +696,9 @@ func TestAPublishedWritesLossIsJudgedAtTheStoredHeadAfterTheOtherProcessFlushes(
 	// The write's first flush, asked as it joined, was answered before it committed; task B counts
 	// its answer among its room's append waiters until that answer's call returns. Once it no
 	// longer does, the waiter the wait below reads can only be the publish's flush.
-	testwait.Until(t, "task B to let go of its answer to the write's first flush", func() (flushAnswering, bool) {
-		read, _ := answeringAFlush(pair)
-		return read, read.waiters <= 0
+	testwait.Until(t, "task B to let go of its answer to the write's first flush (the waiters task B's room counts on its appends, -1: no room)", func() (int, bool) {
+		waiters := appendWaitersOn(pair.taskB, pair.artifactID)
+		return waiters, waiters <= 0
 	})
 	pair.heldEditOnB(t, 1, bob, withoutFirstTopLevelBlock)
 	letGo()
@@ -799,11 +799,11 @@ func TestAColdWritesVersionIsNotRacedByTheOtherProcessesAppend(t *testing.T) {
 		t.Fatalf("the cold write's version reads %q; want the agent's edit alone, bob's append being queued behind its lock", markdown)
 	}
 	waitForLandedAppends(t, taskB, artifactID)
-	testwait.Until(t, "bob's edit to be stored once the write let go of the lock (the stored document)", func() (string, bool) {
+	stored := testwait.Until(t, "bob's edit to be stored once the write let go of the lock (the stored document)", func() (string, bool) {
 		stored := storedMarkdown(t, database, artifactID)
 		return stored, strings.Contains(stored, "by bob")
 	})
-	if stored := storedMarkdown(t, database, artifactID); !strings.Contains(stored, "by the agent") {
+	if !strings.Contains(stored, "by the agent") {
 		t.Fatalf("the stored document reads %q; want the agent's edit and bob's", stored)
 	}
 }

@@ -147,21 +147,7 @@ func TestShutdownJoinsTheSettlementItsLastBrowserLeavingStarted(t *testing.T) {
 	pause.armed.Store(true)
 	browser.Close()
 	testwait.Receive(t, "the settlement the browser's leaving owed to stamp the room", pause.held)
-	type answer struct {
-		err error
-		// held is whether the settlement was still held when Shutdown answered.
-		held bool
-	}
-	shutdown := make(chan answer, 1)
-	go func() {
-		err := service.Shutdown(ctx)
-		select {
-		case <-pause.proceed:
-			shutdown <- answer{err: err}
-		default:
-			shutdown <- answer{err: err, held: true}
-		}
-	}()
+	shutdown := shutdownOnTheSide(ctx, service, pause.proceed)
 	budget := drainClock.Now().Add(ShutdownDrainBudget)
 	drainClock.AwaitArmedAt(t, "Shutdown's drain budget on Deps.Clock", budget)
 	drainClock.Advance(ShutdownDrainBudget)
@@ -188,6 +174,30 @@ func TestShutdownJoinsTheSettlementItsLastBrowserLeavingStarted(t *testing.T) {
 		t.Fatalf("the document owes no settlement (%v) after a shutdown that settled nothing", err)
 	}
 	waitForPersistedProofText(t, database, artifactID, "before\n\nadded\n")
+}
+
+// shutdownAnswer is what shutdownOnTheSide's Shutdown answered: its error, and held, whether the
+// test still held what it lets go by closing released at the moment Shutdown answered.
+type shutdownAnswer struct {
+	err  error
+	held bool
+}
+
+// shutdownOnTheSide runs service's Shutdown under ctx on a goroutine of its own and sends what it
+// answered on the returned channel, with whether released was still open at the moment it
+// answered: read in Shutdown's goroutine as it returns, not sampled from the test's side later.
+func shutdownOnTheSide(ctx context.Context, service *Service, released <-chan struct{}) <-chan shutdownAnswer {
+	shutdown := make(chan shutdownAnswer, 1)
+	go func() {
+		err := service.Shutdown(ctx)
+		select {
+		case <-released:
+			shutdown <- shutdownAnswer{err: err}
+		default:
+			shutdown <- shutdownAnswer{err: err, held: true}
+		}
+	}()
+	return shutdown
 }
 
 // An append a room queued before the signal can be slow to store - waiting on its document's lock
@@ -388,25 +398,11 @@ func TestShutdownReturnsNilForARenderStillRunningPastItsDrainBudget(t *testing.T
 		<-release
 	}
 
-	type answer struct {
-		err error
-		// held is whether the render was still held when Shutdown answered.
-		held bool
-	}
-	shutdown := make(chan answer, 1)
 	// The document service's own deadline in production, ShutdownDrainBudget and the 5 s reserve
 	// past it (cmd/dispatch/shutdown.go's documentShutdownTimeout), on the service's clock.
 	shutdownCtx, cancelShutdown := drainClock.WithTimeout(testwait.Context(t), ShutdownDrainBudget+5*time.Second)
 	defer cancelShutdown()
-	go func() {
-		err := service.Shutdown(shutdownCtx)
-		select {
-		case <-release:
-			shutdown <- answer{err: err}
-		default:
-			shutdown <- answer{err: err, held: true}
-		}
-	}()
+	shutdown := shutdownOnTheSide(shutdownCtx, service, release)
 	testwait.Receive(t, "the settlement to reach its reconcile hook", entered)
 	// The render goes on until the service's clock is 3.4 s past the drain budget: the budget has
 	// ended under it, and Shutdown's own deadline is still 1.6 s off. A render or commit already
