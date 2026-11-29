@@ -316,11 +316,11 @@ func TestTheDriveJudgesOnlyTheWritesNoRollbackUndid(t *testing.T) {
 	}
 }
 
-// The drive accepts a write a rollback undid only on the results route and only to the tables its
-// writer writes (readMayRollBack); a simple-protocol string that opens, writes and commits is
-// judged by its write. The rows that must fail are the control: a rolled-back write on another
-// route, a rolled-back write of another table on the results route, and a commit hidden after a
-// write in one string.
+// The drive accepts a write a rollback undid only on the results routes, /api/v1's results read
+// and its /api/v2 successor, and only to the tables their writer writes (readMayRollBack); a
+// simple-protocol string that opens, writes and commits is judged by its write. The rows that
+// must fail are the control: a rolled-back write on another route, a rolled-back write of another
+// table on a results route, and a commit hidden after a write in one string.
 func TestTheDriveAcceptsARolledBackWriteOnlyOnTheResultsRouteAndItsTables(t *testing.T) {
 	t.Parallel()
 	statement := func(sql string) drivenStatement {
@@ -337,18 +337,19 @@ func TestTheDriveAcceptsARolledBackWriteOnlyOnTheResultsRouteAndItsTables(t *tes
 		statements []drivenStatement
 		fails      bool
 	}{
-		{"a rolled-back write of the results writer's table on the results route", rolledBackRoute, rolledBack(heads), false},
-		{"a rolled-back write of each of its tables", rolledBackRoute, slices.Concat(
+		{"a rolled-back write of the results writer's table on the results route", rolledBackRoutes[0], rolledBack(heads), false},
+		{"a rolled-back write of the results writer's table on its /api/v2 successor", rolledBackRoutes[1], rolledBack(heads), false},
+		{"a rolled-back write of each of its tables", rolledBackRoutes[0], slices.Concat(
 			rolledBack("insert into pull_request_texts (repo, number) values ($1, $2)"),
 			rolledBack("delete from pull_request_reads_owed where repo = $1"),
 			rolledBack("insert into branch_commits (repo, branch, sha) values ($1, $2, $3)")), false},
 		{"a rolled-back write of the same table on another route", http.MethodGet + " /api/v1/issues/{key}", rolledBack(heads), true},
-		{"a rolled-back write of another table on the results route", rolledBackRoute,
+		{"a rolled-back write of another table on the results route", rolledBackRoutes[0],
 			rolledBack("update issues set title = $2 where key = $1"), true},
 		// The string begins with the bare word begin, so a reading of control words alone takes it
 		// for the start of a transaction and hides its write; the guard at the top of
 		// transactionControl judges it by that write.
-		{"a write and its commit in one string on the results route", rolledBackRoute,
+		{"a write and its commit in one string on the results route", rolledBackRoutes[0],
 			[]drivenStatement{statement("begin\n" + heads + ";\ncommit")}, true},
 	} {
 		recorder := &errorRecorder{TB: t}
@@ -406,20 +407,23 @@ func writesIn(statements []drivenStatement) []string {
 	return written
 }
 
-// rolledBackRoute is the one route whose read may make writes a rollback undoes: a read-only
-// caller's results read makes the writes of its read-throughs with the writer's own code in a
-// transaction it rolls back (delivery.HeadAnswers), and rolledBackTables is every table that
-// writer's code writes.
-const rolledBackRoute = http.MethodGet + " /api/v1/issues/{key}/results"
+// rolledBackRoutes are the routes whose read may make writes a rollback undoes: a read-only
+// caller's results read, at /api/v1 and at its /api/v2 successor (one handler core), makes the
+// writes of its read-throughs with the writer's own code in a transaction it rolls back
+// (delivery.HeadAnswers), and rolledBackTables is every table that writer's code writes.
+var rolledBackRoutes = []string{
+	http.MethodGet + " /api/v1/issues/{key}/results",
+	http.MethodGet + " /api/v2/issues/{key}/checks",
+}
 
 var rolledBackTables = []string{"pull_request_heads", "pull_request_texts", "pull_request_reads_owed", "branch_commits"}
 
 // readMayRollBack is whether a read of route may make a write of table that a rollback undid:
-// only the results read, only to its writer's tables (rolledBackRoute, rolledBackTables), and
+// only a results read, only to its writer's tables (rolledBackRoutes, rolledBackTables), and
 // otherwise only a write the read may make anyway (readMayWrite). A rolled-back write still takes
 // row locks, fires triggers and draws sequence values, so no other route is given it.
 func readMayRollBack(route, verb, table, statement string) bool {
-	if route == rolledBackRoute && slices.Contains(rolledBackTables, table) {
+	if slices.Contains(rolledBackRoutes, route) && slices.Contains(rolledBackTables, table) {
 		return true
 	}
 	return readMayWrite(verb, table, statement)
@@ -442,8 +446,8 @@ func requireReadsWrites(t testing.TB, what, route string, statements []drivenSta
 			written = append(written, "rolled back "+write)
 			verb, table, _ := strings.Cut(write, " ")
 			if !readMayRollBack(route, verb, table, statement.sql) {
-				t.Errorf("%s: the window holds %s %s, rolled back, which a read of %s may not make: only %s may, and only to %v: %s",
-					what, verb, table, cmp.Or(route, "this route"), rolledBackRoute, rolledBackTables, oneLine(statement.sql))
+				t.Errorf("%s: the window holds %s %s, rolled back, which a read of %s may not make: only %v may, and only to %v: %s",
+					what, verb, table, cmp.Or(route, "this route"), rolledBackRoutes, rolledBackTables, oneLine(statement.sql))
 			}
 		}
 	}
