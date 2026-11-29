@@ -79,8 +79,8 @@ func readingRows(t *testing.T, rows []any) []json.RawMessage {
 	return encoded
 }
 
-// currentEvals is the page of project's current evals that the list read states its values over
-// (evals.CurrentIn, read in one snapshot), every eval of the project in one page.
+// currentEvals is the page of project's current evals (evals.CurrentIn, read in one snapshot),
+// every eval of the project in one page.
 func currentEvals(t *testing.T, database *store.Store, deps Deps, project string) evals.Page[evals.Entry] {
 	t.Helper()
 	tx, err := evals.New(database, deps.Docs, deps.Events, deps.Attributor).BeginSnapshot(t.Context())

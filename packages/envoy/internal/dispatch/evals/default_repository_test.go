@@ -31,7 +31,7 @@ import (
 // of them came through a default repository.
 type defaultTally struct{ n, via int }
 
-// readTallies reads, through the read the eval routes fold (DayWindowIn, over the deploy
+// readTallies reads, through the window read (DayWindowIn, over the deploy
 // repository the rows stand recorded under), project's rows of each eval of series (by slug, the
 // series to tally) on day, and answers each eval's tally and how many rows the read answered.
 func (r *refresherRig) readTallies(t *testing.T, project string, series map[string]string, day time.Time) (map[string]defaultTally, int) {
@@ -159,11 +159,10 @@ func TestADeployCountsOnceInEachProjectWhoseIssueOrDefaultRepositoryItReaches(t 
 	}
 }
 
-// owedPass makes one refresher pass as of the rig's clock with batch (nil for none, as wokenPass
-// makes it) while a wake of its loop is owed (duty.WakeOwed), as when a change commits during the
-// pass: its refold of the cuts a move marked stale folds one batch, the first paint of the first
-// cut whose mark owes one or else a batch of the first cut still marked, and stops there for the
-// wake (refresh.yields).
+// owedPass makes one refresher pass as of the rig's clock with batch (nil for none) while a wake
+// of its loop is owed (duty.WakeOwed), as when a change commits during the pass: once the pass has
+// made one write of its walks, its rebuild's queue or its cleanup, it stops there for the wake
+// (refresh.yields).
 func (r *refresherRig) owedPass(t *testing.T, batch *gapBatch) {
 	t.Helper()
 	owed := make(chan struct{}, 1)
@@ -224,7 +223,7 @@ func TestClearingTheLastDefaultRepositoryIsPublishedOnce(t *testing.T) {
 
 // A commit of a move of the default repositories locks every published default before it writes
 // one, in the byte order of their keys (readPublishedDefaults), as the boot's rename pass locks
-// those it moves (store's markRenamedCuts): the order the eval tables' lock order gives them.
+// those it moves (store's lockRenamedDefaults): the order the eval tables' lock order gives them.
 // ALPHA's published default moves and BRAVO's is cleared, and a transaction holds ALPHA's row, as
 // a rename pass that reached it would: the commit waits for it holding no lock of BRAVO's, and,
 // once let on, publishes ALPHA's move and BRAVO's clear. Red where the commit deletes the defaults

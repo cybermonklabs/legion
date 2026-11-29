@@ -87,7 +87,7 @@ import (
 //     repositories that hold a delivery run (syncKept), builds every other day those moves reach,
 //     through the last day the stored rows are whole through, and writes them with the days it
 //     names and its cursors in one transaction (refresh.writeNamed, commitPage): it moves no
-//     walk, and a view of the rows is sent one change (dispatch://INFRA-2916, R14);
+//     walk;
 //   - the walk computes every day it reaches, a day a page of the same pass wrote included, and
 //     every day holding rows of its family, whether or not it builds a row of it; each series'
 //     first input day it builds by is the first it holds among the days before the walk's next
@@ -118,7 +118,7 @@ type refresh struct {
 	// family's owners, every project and every owner key (owners.go) the store holds rows of or
 	// the pass's reads build rows of (noteOwners), whose delivery and CI days the walks, pages,
 	// spans, settings rewrites and rebuilds write alike. An owner key is no project: the Legion
-	// walks, the logged and unowned-p0 rows, the seed and the stored figures are the projects'.
+	// walks, the logged and unowned-p0 rows and the seed are the projects'.
 	projects []string
 	owners   []string
 	known    map[string]bool
@@ -254,9 +254,9 @@ func (r *refresh) loadSettings(ctx context.Context) error {
 // the issues whose repository or parent moved; the projects whose count of unowned P0 issues may
 // have moved; the walks to begin again; the rebuild to begin; whether a change of the delivery
 // settings row is among its changes; the delivery settings to record with the page's cursors as
-// the ones the delivery and CI rows stand built under, and whether that record moves what every
-// evals view reads; and the repositories to record as the ones they stand built for, with those
-// they stood built for before.
+// the ones the delivery and CI rows stand built under, and whether that record moves the deploy
+// repository a read of the evals takes; and the repositories to record as the ones they stand
+// built for, with those they stood built for before.
 type pageWork struct {
 	prs  map[string]pullRequestRef
 	runs map[string]runRef
@@ -286,9 +286,7 @@ type pageWork struct {
 	// the rebuild the page begins (syncSettings), nil for none. settingsApplied is set where that
 	// record moves the deploy repository a read of the evals takes (DeployRepoIn), or none was
 	// recorded and the page read a change of the settings row: the commit then says that the day
-	// rows stand at the settings (markSettingsApplied),
-	// which every evals view is recomputed for, and otherwise says nothing, since no evals view
-	// reads what it moves.
+	// rows stand at the settings (markSettingsApplied), and otherwise says nothing.
 	built           *delivery.DeliverySettings
 	settingsApplied bool
 	// kept is the repositories that hold a delivery run commitPage records in eval_days_settings,
@@ -1682,7 +1680,7 @@ func (r *refresh) batchKey(key walkKey) walkKey {
 
 // rebuildBatchKey is the key the walks' batch of the gap (gapBatch) counts the days of a rebuild's
 // walk key under, one apart from the walk's own, so a walk in the open and a rebuild's walk of one
-// family, and a project's figures walk and the rebuild's, each build up to a whole batch per gap.
+// family each build up to a whole batch per gap.
 func rebuildBatchKey(key walkKey) walkKey {
 	key.family = "rebuild " + key.family
 	return key

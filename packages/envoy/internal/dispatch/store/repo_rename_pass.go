@@ -738,8 +738,7 @@ var repoRenameLines = []repoRenameLine{
 	// a key's sharers and lists, so two keys of the old name meet only where they hold it in two
 	// spellings of case, and one row of the two stays; the plain key and a key that carries a list
 	// rename to two keys, and the rows of both move (ownerCollisions). The day-row refresher
-	// writes the new name's rows again from their input, and the eval_days change each write logs
-	// wakes the views that read them.
+	// writes the new name's rows again from their input, and each write logs an eval_days change.
 	//
 	// The keys themselves (eval_day_owners) take the new name first, under the same rule. The
 	// eval_days change trigger records the key of each row a statement writes or deletes

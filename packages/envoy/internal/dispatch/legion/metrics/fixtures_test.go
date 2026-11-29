@@ -129,12 +129,12 @@ func factsAt(population *Population, wanted map[string]bool) map[string]IssueFac
 }
 
 // window is what the Legion evals answer of a population's window in one cut, built the way the
-// refresher builds the day rows and the eval routes fold them (evals/legion_days.go): the facts of
-// every issue that finished in the window (factsAt's entries that closed in [From, To)) and
-// every filing the population read (ProjectFilings), turned into each eval's day parts by the
-// issue's close day and the filing's day, and folded in the cut. finished and filed are the
-// issues and the filings the cut keeps, in the population's order, which the eval items route
-// lists beside the numbers.
+// refresher builds the day rows (evals/legion_days.go) and the eval registry folds them
+// (evals/statistics.go): the facts of every issue that finished in the window (factsAt's entries
+// that closed in [From, To)) and every filing the population read (ProjectFilings), turned into
+// each eval's day parts by the issue's close day and the filing's day, and folded in the cut.
+// finished and filed are the issues and the filings the cut keeps, in the population's order,
+// which the eval items route lists beside the numbers.
 type window struct {
 	cut      Scope
 	finished []string

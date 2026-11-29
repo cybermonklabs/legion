@@ -19,10 +19,13 @@ import (
 
 // The seed writes the catalogue into a project (dispatch://INFRA-2916, R1 and R5): every computed
 // eval as version 1, written_via seed, with its series, and one section of the project's
-// `evals-md` per eval, whose method block the version's doc_block names. It runs where its caller
-// runs it: in a transaction of its own (Ensure), or in the caller's transaction, such as one that
-// creates the project (EnsureTx); UnseededProjects names every project no seed has reached. No
-// boot step and no project create of this build runs the seed yet.
+// `evals-md` per eval, whose method block the version's doc_block names. It runs at two places,
+// so every project holds the catalogue however it was made: in the transaction that creates a
+// project through the API (api's createProject, through EnsureTx); and on the day-row refresher's
+// passes (refresh.load), which seed every project on the first pass of each process, so a
+// catalogue the release changed reaches every project, and on each later pass every project no
+// seed has reached (UnseededProjects: one a command or a fixture wrote by SQL while the server
+// ran), with each project whose seed failed (seeding).
 //
 // A seed that finds an eval of the catalogue already written writes a new version of it only
 // where the release changed what the catalogue states of it, its Computation or its series'

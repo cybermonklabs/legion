@@ -81,10 +81,15 @@ func DeployRepoOf(definition Definition, deployRepo string) string {
 }
 
 // DeployRepoIn is, read in q, the deploy repository whose rows a read of the evals that read it
-// answers: the one recorded with the stored rows (eval_days_settings.deploy_repo), or, where
-// eval_days_settings records none, the one the delivery settings name; "" where neither names one.
-// No code of this build writes eval_days_settings yet, so a read answers the repository the
-// delivery settings name. One statement, two primary-key reads.
+// answers: the one recorded with the stored rows (eval_days_settings.deploy_repo,
+// recordBuiltUnder), or, where no pass has recorded the rows' settings, the one the delivery
+// settings name; "" where neither names one. The delivery settings name the new repository from
+// their save on, while the rows of the evals whose rule the same save moved stand under the old
+// rule until the refresher's rewrite commits, so a read by the saved one would answer a state
+// between the two; the record moves in the commit that brings the rows to the settings
+// (rewriteSettings, or the page's commit where no row moved), so a read in one snapshot answers
+// the old settings whole or the new ones whole (BuiltSettingsIn says the same of every field).
+// One statement, two primary-key reads.
 func DeployRepoIn(ctx context.Context, q delivery.Querier) (string, error) {
 	var repo string
 	if err := q.QueryRow(ctx, `

@@ -54,10 +54,9 @@ type goldenReports struct {
 }
 
 // goldenReport is one scope's report in the shape the base head's route wrote it, in the fields
-// a comparison of the Legion folds with those reports reads (#3976's, which Slice 6 brings): the
-// issues that finished, the work time with its table of issues, the seven bars and the idle
-// share, the rework figures with their table, and the splitting weeks, table and root figures.
-// No test of this head reads them: the seed reads the files' spec and window alone.
+// this comparison reads: the issues that finished, the work time with its table of issues, the
+// seven bars and the idle share, the rework figures with their table, and the splitting weeks,
+// table and root figures.
 type goldenReport struct {
 	Finished int `json:"finished"`
 	WorkTime struct {
@@ -130,7 +129,7 @@ const (
 // the history the golden reports were recorded over, with its facts and filings stored as the facts
 // consumer stores them, every day's Legion rows are written as the refresher's walk writes them;
 // then for each window of the golden files and each cut, the six folds over the window's stored
-// rows, read as the eval routes read them (DayWindowIn), answer every number the base head's report
+// rows, read through the window read (DayWindowIn), answer every number the base head's report
 // answered at the matching scope: work time, each bar with its segments, the idle share, rework
 // and splitting, whose root figures the base answered the same at every scope and the all cut
 // carries. The report's tables of issues are no folds: each is compared with the stored rows of

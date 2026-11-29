@@ -290,11 +290,11 @@ func (r *refresherRig) rebuildChanges(t *testing.T, seq int64, who string) map[s
 // the apply step named, and cleared. One pass of the first then rewrites what the change moves and
 // begins no walk, while the second begins its delivery walk again from no record of the settings
 // its rows stand built under, and walks every day. After each, the two hold the same delivery and
-// CI day rows, the same members and the same stored figures, the first's the fold of its rows;
+// CI day rows and the same members;
 // every eval whose rows moved is one settingsMoves names; and each, as the projects that read it
 // read it (an owner key's under each project that reads the key, readerEvals), has exactly one
-// eval_days change of the pass, and no other eval one, so an evals view hears of the change
-// once. Then the deploy repository is moved to one with pull requests and no run, and back: the
+// eval_days change of the pass, and no other eval one. Then the deploy repository is moved to one
+// with pull requests and no run, and back: the
 // pass writes no row and no member, logs no eval_days change and begins no walk, the read of the
 // evals keyed by the deploy repository answers none of their rows and then the old repository's
 // again, and the first still holds what the second's whole walk under the new settings holds.
@@ -412,7 +412,7 @@ const (
 	memberXmins = `select project_key || ' ' || family || ' ' || deploy_repo || ' ' || row_key, xmin::text from eval_day_members`
 )
 
-// keyedRead is the day rows the eval list reads of project's evals keyed by the deploy repository
+// keyedRead is the day rows a read of project's evals keyed by the deploy repository takes
 // where the delivery settings name deployRepo (DayWindowIn over every day through today), each as
 // `<eval> <series> <day> n=<n>`, sorted.
 func (r *refresherRig) keyedRead(t *testing.T, project, deployRepo string) []string {
@@ -447,7 +447,7 @@ func (r *refresherRig) keyedRead(t *testing.T, project, deployRepo string) []str
 // staging gate renamed from one name the production rule follows to the other (a name two cards
 // follow counts for the first, the production card), logs its settings change, and the pass after
 // it builds no delivery day (its report holds none: the rewrite records there each day it builds
-// and writes, as the walk does), writes no day row, member or stored figure, logs no eval_days
+// and writes, as the walk does), writes no day row or member, logs no eval_days
 // change of an eval, begins no walk, and leaves the settings the rows stand built under agreeing
 // with the new ones on every field a day row reads. Where the change moves one of those fields, the
 // pass logs one eval_days change of no project that the settings are recorded
@@ -731,8 +731,8 @@ func TestAProductionRuleChangeSendsOnlyTheDayRowsItMoves(t *testing.T) {
 // with which the first page publishes the projects' default repositories, which carry that
 // publishing's mark (delivery.EvalDaysWrittenByDefaults); the pass after the apply step is named
 // rewrites the evals that moves, and each eval_days change it logs carries the rewrite's mark
-// (delivery.EvalDaysWrittenBySettingsRewrite), for which the Delivery page's live hub recomputes
-// an evals view at once; and the ordinary pass after a merged pull request's opening moves an hour
+// (delivery.EvalDaysWrittenBySettingsRewrite); and the ordinary pass after a merged pull request's
+// opening moves an hour
 // earlier rewrites its merge day and logs eval_days changes that carry none. Each pass's changes
 // are read from the change log once a drain has moved the outbox's rows there.
 func TestOnlyTheSettingsRewritesEvalDaysChangesCarryItsMark(t *testing.T) {
@@ -1280,9 +1280,9 @@ func ruleChanges(t *testing.T, rng *rand.Rand, settings delivery.DeliverySetting
 // cleared) is saved in both, one after another; the test prints the seed, and
 // EVALS_RULE_CHANGES_SEED draws a series again. After each change one pass of the first rewrites
 // what it moves, and the second walks every day again from no record of its rows' settings; the
-// first then holds the same day rows, members and stored figures as the second (expectSameAsWalk).
+// first then holds the same day rows and members as the second (expectSameAsWalk).
 // A change after which the whole walk holds what it held before moves no verdict and no card's
-// part: its pass builds no day (its report holds none) and writes no day row, member or figure.
+// part: its pass builds no day (its report holds none) and writes no day row or member.
 // Each change is logged with the days its pass built and the day rows it wrote.
 func TestASeededSeriesOfProductionRuleChangesRewritesWhatAWholeWalkWrites(t *testing.T) {
 	t.Parallel()
@@ -1455,7 +1455,7 @@ func TestAStagingGateRenamedToAJobSomePushRunsHoldRewritesWhatAWholeWalkWrites(t
 // history, the deploy repository moves to the history's second repository, which holds pull
 // requests and no run, and that repository then gets its first deploy runs (the deploy
 // repository's of the history's first three days, copied). The passes after them leave the
-// database holding the delivery and CI rows, the members and the stored figures of a second
+// database holding the delivery and CI rows and the members of a second
 // database that held the same runs and settings before its first walk: every day of the new
 // repository from its start on, the lead times of the days after its last deploy among them, and
 // its members of every pull request it counts. The change that brings the runs names their days
@@ -1491,8 +1491,8 @@ func TestARepositoryThatNeverDeployedHoldsWhatAWholeWalkHoldsOnceItsFirstRunsArr
 // TestAnUnmappedRepositorysFirstRunsKeepWhatAWholeWalkKeeps: over a settled history, a repository
 // with no pull request gets deploy runs (the deploy repository's, copied), which ship none of its
 // pull requests (it has none) and count for no project, so the change that brings them
-// writes no day. The passes after them leave the database holding the delivery and CI rows, the
-// members and the stored figures of a second database that held the same runs before its first
+// writes no day. The passes after them leave the database holding the delivery and CI rows and the
+// members of a second database that held the same runs before its first
 // walk: the members of every project's pull requests under that repository from its start on,
 // which the walk keeps for every repository that holds a run. The repositories that hold runs move
 // (syncKept), and the page builds the new repository's members of every day from its start on in
@@ -1518,7 +1518,7 @@ func TestAnUnmappedRepositorysFirstRunsKeepWhatAWholeWalkKeeps(t *testing.T) {
 // TestASeriesWhoseFirstDayLosesItsInputBeginsWhereAWholeWalkBeginsIt: over a settled history,
 // every pull request merged on the first day of the main project's pr-open-to-merge is merged a
 // day later, so that day holds no input of it. The passes after it leave the database holding the
-// delivery and CI rows, the members and the stored figures of a second database that made the
+// delivery and CI rows and the members of a second database that made the
 // same move before its first walk: the series begins on the next day with input, and the day that
 // lost its input holds no row of it, where it kept its zero row before (the store's first day of
 // the series was that day itself). The page drops the zero row and, in the same commit, the
@@ -1607,7 +1607,6 @@ const storedPrint = `
 	select md5(` + dayRowsAndMembersPrint + `)`
 
 // storedSettingsPrint fingerprints the rows, members and recorded settings in one snapshot.
-// Use readSettingsSnapshot beside it: a settings rewrite can leave raw stored figures stale.
 const storedSettingsPrint = `
 	select md5(` + dayRowsAndMembersPrint + `) || ' ' || coalesce((
 		select md5(s::text) from (
@@ -1781,16 +1780,16 @@ func (r *refresherRig) walkRecord(t *testing.T) string {
 // walk two days each, so a walk moved back would need several, each of spanChanges is made, and
 // then one pass. That pass:
 //
-//   - commits every day row, member and stored figure it writes in one transaction (recordWrites);
+//   - commits every day row and member it writes in one transaction (recordWrites);
 //   - logs one eval_days change of each eval whose rows moved, as the projects that read it read
 //     it (readerEvals: an owner key's under each project that reads the key, none where no
 //     project does), and none of any other eval, each carrying the rebuild's mark
-//     (delivery.EvalDaysWrittenByRebuild), for which the live hub recomputes an evals view at once;
+//     (delivery.EvalDaysWrittenByRebuild);
 //   - leaves no reader a state other than the one before it and the one after it: the fingerprint
-//     of the rows, members and figures read after each of its commits (commitPrints) is one of the
+//     of the rows and members read after each of its commits (commitPrints) is one of the
 //     two;
 //   - leaves the delivery walk's record as it stood, and no walk with days to build;
-//   - and leaves the database holding the delivery and CI rows, the members and the stored figures
+//   - and leaves the database holding the delivery and CI rows and the members
 //     of a second database that made the same change before its first walk (expectSameAsWalk).
 func TestARewoundSpanLandsInOneCommitAsAWholeWalkHoldsIt(t *testing.T) {
 	t.Parallel()
@@ -2042,8 +2041,8 @@ type spanSeriesChange struct {
 // gone, E and C together) is made in both, one after another; the test prints the seed, and
 // EVALS_SPAN_CHANGES_SEED draws a series again. After each change one pass of the first rebuilds
 // what it moves and leaves no walk with days to build, and the second walks every day again from
-// no record of its rows' settings; the first then holds the same day rows, members and stored
-// figures as the second (expectSameAsWalk).
+// no record of its rows' settings; the first then holds the same day rows and members as the
+// second (expectSameAsWalk).
 func TestASeededSeriesOfSpanChangesLandsInOnePassEachAsAWholeWalkHoldsThem(t *testing.T) {
 	t.Parallel()
 	seed := rand.Uint64()
@@ -2411,9 +2410,8 @@ func TestAPullRequestLeavingTheDaysBeforeItsRepositorysHistoryRewritesTheDeployT
 // takes (DeployRepoIn's deploy repository, BuiltSettingsIn's every field eval_days_settings
 // records) at the old settings until the refresher's pass commits, and at the new ones once it
 // has: the record moves in the commit that brings the rows to the settings, not at the save. And
-// no reader sees the one move without the other: at each commit of the pass, the rows, members,
-// recorded settings and the answers of a first paint and an older window all agree with the
-// state before the pass or the state after it. Raw stored figures can change during the refold.
+// no reader sees the one move without the other: at each commit of the pass, the rows, members
+// and recorded settings all agree with the state before the pass or the state after it.
 func TestTheReadsSettingsMoveWithTheCommitThatBringsTheRowsToThem(t *testing.T) {
 	t.Parallel()
 	r, deliveries := newSettingsRig(t, walkBatch)
@@ -2471,8 +2469,8 @@ func TestTheReadsSettingsMoveWithTheCommitThatBringsTheRowsToThem(t *testing.T) 
 
 // TestASettingsChangeSaysTheRowsStandAtItWhereItMovesTheDeployRepository: over a settled history,
 // the pass after a save of the delivery settings logs the eval_days change of no eval, the word
-// that the rows stand at the settings (delivery.SettingsApplied), which every evals view is
-// recomputed for, only where the save moved the deploy repository, the one recorded setting a read
+// that the rows stand at the settings (delivery.SettingsApplied), only where the save moved the
+// deploy repository, the one recorded setting a read
 // of the evals takes (DeployRepoIn): none after the production rule moved, whose rewrite moves rows
 // and logs a change of each eval it moved, under that eval's project; exactly one after the deploy
 // repository moved alone, which moves no row; and exactly one after both moved back together,

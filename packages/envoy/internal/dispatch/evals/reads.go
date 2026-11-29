@@ -287,11 +287,14 @@ type walkKey struct {
 // Built is how far the stored rows of each family of computed evals are whole through, as one
 // answer reads them (BuiltIn), and that answer's UTC day, today: the rule each read of a computed
 // eval's window and compare range states its values by (Withhold), until a day row is built its
-// windows reading "no data" (R12). A family's serving record (eval_days_serving) is the first day
-// its stored rows are not whole through. A day on or after the record is one the stored rows are
-// not whole through, and a window that holds it would fold the days built so far as if they were
-// all of the window's. A family with no record is whole through no day, and no code of this build
-// writes a record yet.
+// windows reading "no data" (R12). A walk builds its family's days in day order, each day of every
+// key a project reads in one commit that moves the family's serving record (eval_days_serving)
+// past it (refresh.walkWrite), and a rebuild's flip moves the record in the commit that makes its
+// rows visible, never back, so a family a rebuild rebuilds keeps serving. A day on or after the
+// record is one the stored rows are not whole through: a family's first walk has not reached it,
+// or a walk a stopped server left behind has not caught up to it, and a window that holds it would
+// fold the days the walk has built as if they were all of the window's. A family no walk has
+// built a day of and no rebuild has flipped is whole through no day.
 type Built struct {
 	today time.Time
 	next  map[walkKey]time.Time

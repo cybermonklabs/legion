@@ -107,9 +107,9 @@ func readOwners(ctx context.Context, q delivery.Querier) ([]string, error) {
 
 // recordOwners records in eval_day_owners, in tx, each owner key of keys it does not hold yet, with
 // its repository, its sharers and its lists, as the eval_days change trigger records a key the
-// first time a statement writes a row of it (migration 20261117100014), so a key it records is read
-// by the projects its readers are before any row of it is written. No code of this build calls it
-// yet.
+// first time a statement writes a row of it (migration 20261117100014). Its caller is a rebuild's
+// stage (stageRows), which records the keys of the rows it stages before its flip writes them. A
+// key whose staged rows the rebuild abandons stands with no row, as one whose rows all went.
 func recordOwners(ctx context.Context, tx pgx.Tx, keys []string) error {
 	type owner struct{ key, repo, sharers, lists string }
 	var owners []owner
@@ -144,7 +144,7 @@ func recordOwners(ctx context.Context, tx pgx.Tx, keys []string) error {
 // (eval_project_owners), by owner, each owner's in key order: for a plain key, the projects whose
 // published default is its repository, less its sharers; for a key that carries lists, the
 // projects eval_owner_readers picks. One read for every owner, in statements of at most
-// statementBytes; an owner no project reads has none.
+// statementBytes; an owner no project reads has none. No code of this build calls it.
 func readersOf(ctx context.Context, q delivery.Querier, owners []string) (map[string][]string, error) {
 	readers := map[string][]string{}
 	for chunk := range statementChunks(owners, paramBytes(1), textBytes) {
@@ -178,7 +178,7 @@ func PublishedDefaultIn(ctx context.Context, q delivery.Querier, project string)
 }
 
 // asReader is the eval id evalID, of owner's rows, as project's read of them names it: the same
-// slug under project.
+// slug under project. Only the refresher's tests call it in this build.
 func asReader(owner, project, evalID string) string {
 	return EvalID(project, slugOf(owner, evalID))
 }

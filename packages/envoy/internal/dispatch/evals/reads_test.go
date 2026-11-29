@@ -356,9 +356,9 @@ func dayLabels(days []WindowRow) []string {
 }
 
 // listedValues is each of project's evals' values over window and compare (nil for none) as the
-// eval list's read states them from the day rows as of now (api's readEvalValues and
-// evalValues.items: FirstDaysIn, BuiltIn, DayWindowIn, SeriesValuesOf and Built.Withhold), and the
-// fold of the same rows with no rule of how far they are built (folded), by eval id; and the evals.
+// store's reads state them from the day rows as of now (FirstDaysIn, BuiltIn, DayWindowIn,
+// SeriesValuesOf and Built.Withhold), and the fold of the same rows with no rule of how far they
+// are built (folded), by eval id; and the evals.
 func (r *refresherRig) listedValues(t *testing.T, project string, window Range, compare *Range, now time.Time) (stated, folded map[string][]SeriesValues, entries []Entry) {
 	t.Helper()
 	ctx, pool := t.Context(), r.database.Pool
@@ -448,7 +448,7 @@ func noValue(values []SeriesValues, part string) bool {
 // TestAWindowTheWalkHasNotBuiltReadsNoDataUntilItHas (R12, dispatch://INFRA-2916's k12): over the
 // delivery and Legion histories, a first walk of one day a pass stops after its first pass, its
 // days built through the day before each family's serving record (eval_days_serving), which is
-// days before today. Read as the eval list reads them as of today (listedValues), for every
+// days before today. Read as the store's reads state them as of today (listedValues), for every
 // computed eval of each family: a window of the built day answers the values it answers once the
 // walk has ended; a window of three days that runs past it answers no value, while its built day's
 // own values are the settled ones; a compare range does the same against either window, the change

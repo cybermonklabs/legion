@@ -64,7 +64,7 @@ import (
 // 8): two databases loaded with the same inputs and settings hold the same rows, whichever order
 // the inputs arrived in. A day written holds exactly the rows its project's family builds of it,
 // upserted where a value moved (upsertDays), the rows the day no longer builds deleted
-// (deleteStaleDays), which the eval_days trigger logs, so a view of them wakes; and a zero row of
+// (deleteStaleDays), each logged by the eval_days trigger; and a zero row of
 // every series whose first input day is on or before it and that the day has no input of, written
 // on a day the stored rows are whole through (eval_days_serving, servingNext), whatever walk or
 // rebuild runs. A series' first input day is the first day the walk built holding input of it: the
@@ -88,8 +88,8 @@ const RefresherLease = "eval-days"
 
 // RefresherGap is the least time between the starts of two passes that begin a batch of the walks
 // (walkBatch, gapBatch), whose part of a pass is the background work no change asks for: the
-// walks' days, the daily tick, the fold of the walked days' figures, the figures walk and the
-// prune of the change log. It is also how long a process that found the lease held waits, plus up
+// walks' days, the daily tick and the prune of the change log. It is also how long a process
+// that found the lease held waits, plus up
 // to a tenth again, before it tries once more (duty.WokenLoop.Retry), how far on a pass that
 // failed asks for the next, and the longest a pass whose safe horizon held an event back waits for
 // the next (horizonRetry).
@@ -97,28 +97,17 @@ const RefresherLease = "eval-days"
 // No gap holds a pass a change woke: the loop's MinGap is zero, so at most one pass runs and at
 // most one is owed, a change that commits while a pass runs earns the one pass after it, which
 // starts as soon as the running one ends, and any number of changes during a pass earn that one
-// pass. A pass that begins no batch and continues none does the changes' work alone - its pages,
-// the days its writes left owed, the figures of the change log and the refold of stale cuts -
-// and asks for a pass at the gap's end, which begins the
-// next batch where the walks have days left or a page began one again. A computed eval's view
-// wakes once the refresher has rewritten its rows (R10), so a change reaches the view one running
-// pass and its own pass after its commit, the 2 s R14 allows.
-//
-// No gap paces the refold of a stale cut either: every pass, with a batch of the walks or none,
-// folds each stale cut again batch after batch until its mark is cleared (refoldStaleCuts), and its
-// batches are none of the gap's. The refold runs after the pass's pages, and, in a pass that builds
-// the gap's batch of the walks, after that batch's walks and the figures walk's batch too
-// (refresh): the pass that publishes a move or commits a settings rewrite begins the refold of
-// the cuts it marks once that work is done.
+// pass. A pass that begins no batch and continues none does the changes' work alone - its pages
+// and the days its writes left owed - and asks for a pass at the gap's end, which begins the
+// next batch where the walks have days left or a page began one again. So a change's day rows are
+// rewritten by the end of one running pass and its own pass after its commit.
 //
 // A batch's walks stop between two days when a wake is owed (duty.WakeOwed), once the pass has
 // built a day, so a change waits behind one day's build rather than a whole batch. The owed pass,
 // which starts at once, does its changes' work first and then builds the days the batch has left
 // (gapBatch), so the walks still build up to a whole batch per gap, whether the wake was a
 // change's or the echo of the refresher's own writes, which notify the change log's channel as
-// every eval write does. The figures walk, whose batch of each project is one transaction, stops
-// between two projects, and the refold of the stale cuts between two of its batches, each one
-// transaction, where the owed pass goes on with it.
+// every eval write does.
 const RefresherGap = 10 * time.Second
 
 // horizonRetry is how far on a pass whose safe horizon held an event back asks for the next, the
@@ -202,17 +191,14 @@ var serverRefresherSchedule = refresherSchedule{
 // RunRefresher keeps every project's day rows true to their inputs (the refresher's rules above)
 // until ctx is done: one pass at start; a pass on each wake, which starts as soon as the pass
 // running when it came ends; a pass RefresherGap after the last pass that began a batch of the
-// walks, where the walks had work left or the refold yielded with cuts still stale
-// (refreshed.walksLeft), or a pass since then began none
+// walks, where the walks had work left (refreshed.walksLeft), or a pass since then began none
 // (RefresherGap); a pass horizonRetry after one that left an event above the safe horizon it
 // read, the wait doubling with each such pass in a row up to RefresherGap; a pass RefresherGap
 // after one that failed; and a pass at the earliest of the next UTC midnight, which begins a day
 // every walk builds, and pruneSlack after the oldest delivery change passes
 // delivery.ChangeRetention, which the pass then prunes (delivery.PruneChanges), so the change log
-// keeps its retention where no GitHub App runs the reconcile that prunes it too. Every pass folds
-// again each stale cut to its end (refoldStaleCuts), including cuts it marked during its pages.
-// A pass that stops for an owed wake is followed at once by
-// the owed pass, which goes on with it.
+// keeps its retention where no GitHub App runs the reconcile that prunes it too. A pass that
+// stops for an owed wake is followed at once by the owed pass, which goes on with it.
 func (s *Store) RunRefresher(ctx context.Context, deps RefresherDeps) {
 	s.runRefresher(ctx, deps, serverRefresherSchedule)
 }
@@ -290,13 +276,12 @@ func earlier(a, b time.Time) time.Time {
 }
 
 // gapBatch is the walks' batch of one RefresherGap: how many of the batch days the gap gives each
-// walk (refresherSchedule.batch) it has built, by walk, and of each project's figures walk how many
-// end days. A pass whose walks stopped for an owed wake (refresh.yields) leaves the rest to the
-// next pass, which the loop starts at once and which builds them after its changes' work, so each
-// walk builds up to a whole batch per gap however many passes the wakes cut it into. The loop keeps
-// one across its passes and begins a new one each RefresherGap; RefreshThrough and a test's pass
-// give each pass a new one, which builds a whole batch. The refold of a stale cut takes none of it
-// (refoldStaleCuts).
+// walk (refresherSchedule.batch) it has built, by walk. A pass whose walks stopped for an owed
+// wake (refresh.yields) leaves the rest to the next pass, which the loop starts at once and which
+// builds them after its changes' work, so each walk builds up to a whole batch per gap however
+// many passes the wakes cut it into. The loop keeps one across its passes and begins a new one
+// each RefresherGap; RefreshThrough and a test's pass give each pass a new one, which builds a
+// whole batch.
 type gapBatch struct {
 	built map[walkKey]int
 }
@@ -332,7 +317,7 @@ const refreshThroughPasses = 100
 // until one leaves no walk with days left: every project's day rows then stand from each family's
 // first input day through now's UTC day as the server's refresher leaves them, every project
 // seeded. It takes no lease, so it is for a database no refresher of a running server writes: a
-// caller that loads one and then reads it, such as the tests of the eval routes, which so read the
+// caller that loads one and then reads it, such as the items route's tests, which so read the
 // rows production writes. The event log is read through everything committed before the call
 // (events.Horizon.Await). Its schedule is the server's, and no production code calls
 // RefreshThrough, whose caller writes nothing while it runs. Its passes run under transaction
@@ -366,11 +351,10 @@ func (s *Store) RefreshThrough(ctx context.Context, deps RefresherDeps, now time
 // what a check of which days a change touches reads, and each project whose seed it ran, in the
 // order it ran them. The unowned-p0 row of today is recorded under its slug, and a logged eval's
 // zero fill under walkLogged and the day it filled through. walksLeft is whether a walk of the day
-// rows or a figures walk has days left after the pass's batch, the refold stopped for an owed
-// wake with a mark left (refoldStaleCuts), or the rebuild or its
-// cleanup has work left (finishRebuild), yielded whether its walks or its refold stopped for an
-// owed wake with work left (refresh.yields), heldBack whether its safe horizon held an event back
-// (refresh), and parts how long each part of it took (passParts).
+// rows has days left after the pass's batch, or the rebuild or its cleanup has work left
+// (finishRebuild), yielded whether its walks stopped for an owed wake with work left
+// (refresh.yields), heldBack whether its safe horizon held an event back (refresh), and parts how
+// long each part of it took (passParts).
 type refreshed struct {
 	days      map[builtDay]bool
 	seeded    []string
@@ -472,7 +456,7 @@ func (p *passParts) mark(part passPart) {
 
 // logSlow logs the parts of a pass that took slowPass or more (passParts), and nothing for a faster
 // one: whether it began the gap's batch of the walks, went on with the batch a pass before it left
-// (walking), or built none, whether its walks or its refold stopped for an owed wake, whether work
+// (walking), or built none, whether its walks stopped for an owed wake, whether work
 // is left, and how many pages and delivery changes it read.
 func (r refreshed) logSlow(begun, walking bool) {
 	total := r.parts.total()
@@ -673,7 +657,7 @@ func (s *Store) readRefresherCursors(ctx context.Context) (feedCursors, bool, er
 // CI rows stand built under (eval_days_settings), and work.kept, where it is set, as the
 // repositories they stand built for (syncKept), in one transaction, which first writes spans:
 // the days of each family whose days the page writes in its commit, with every other day they
-// move (writeSpans: the rows, then the members, then the stored figures, ahead of the cursors,
+// move (writeSpans: the rows, then the members, ahead of the cursors,
 // the walks and the settings). The days the page named that move no other day are written before
 // it, so a crash between the two reads the same changes again, and a walk or a rebuild the changes
 // begin is recorded with the cursor that passed them, and with the settings it builds under where
@@ -684,11 +668,10 @@ func (s *Store) readRefresherCursors(ctx context.Context) (feedCursors, bool, er
 // says that the day rows stand at the settings
 // (markSettingsApplied); a rewrite of the rows says so in its own transaction where it moved the
 // deploy repository (rewriteSettings). Where a project's
-// default repository moved (work.defaults, syncDefaults), the commit publishes it, with the marks
-// of the stored cuts it moves and the first paints of those whose evals are all computed
+// default repository moved (work.defaults, syncDefaults), the commit publishes it
 // (publishDefaults). It takes no eval lock, whose place in the eval tables' lock order is before
-// every row lock (defaults.go): the day rows and stored figures it writes are of computed evals,
-// whose rows are the refresher's alone. The event cursor
+// every row lock (defaults.go): the day rows it writes are of computed evals, whose rows are the
+// refresher's alone. The event cursor
 // is stamped with the moment the pass ran as of, and the change cursor with its ReadAt, when a
 // page last read the change log to its end (page), which the lost-cursor rule reads and which a
 // full page leaves where it stood. Once the transaction commits, the pass records what the spans
@@ -777,8 +760,8 @@ func (r *refresh) commitPage(ctx context.Context, cursors feedCursors, restarts 
 		published.log(began, committed)
 	}
 	// The commit logged a change where it recorded the settings (recordBuiltUnder logs that they
-	// are recorded, which the delivery views are recomputed for), applied them, wrote a span or
-	// published a default: the log's outbox is moved into the log now, not at the next pass.
+	// are recorded), applied them, wrote a span or published a default: the log's outbox is moved
+	// into the log now, not at the next pass.
 	if work.built != nil || work.settingsApplied || len(spans) > 0 || work.defaults != nil {
 		r.store.drainChanges(ctx)
 	}
@@ -869,16 +852,14 @@ func (r *refresh) recordWalkIn(ctx context.Context, q executor, key walkKey, nex
 }
 
 // RefresherAgeIn answers, read in q, how long before now the refresher last read its feeds, as the
-// oldest of its two cursors' updated_at (the stored figures' own cursor, figuresCursor, is not one
-// of them), and false when no pass has committed on this database. Every pass stamps the event
-// cursor with the moment it ran as of, whether or not its feed held anything new, and the change
-// cursor with the moment one of its pages last read the change log to its end (commitPage). So
-// the age is the time since the last pass ran, or since a pass last read the change log to its
-// end, whichever is older: a pass catching up a backlog of changes reads as old as its last read
-// of the whole log. It is not how long ago the last change arrived: it is the freshness the eval
-// list states of the computed evals' day rows, read in the snapshot of the rows it states it of
-// (BeginSnapshot). A caller whose clock stands behind the writing process's reads a negative age,
-// as it would of any moment another process stamped.
+// oldest of its two cursors' updated_at, and false when no pass has committed on this database.
+// Every pass stamps the event cursor with the moment it ran as of, whether or not its feed held
+// anything new, and the change cursor with the moment one of its pages last read the change log
+// to its end (commitPage). So the age is the time since the last pass ran, or since a pass last
+// read the change log to its end, whichever is older: a pass catching up a backlog of changes
+// reads as old as its last read of the whole log. It is not how long ago the last change arrived.
+// Only tests call it in this build. A caller whose clock stands behind the writing process's reads
+// a negative age, as it would of any moment another process stamped.
 func RefresherAgeIn(ctx context.Context, q delivery.Querier, now time.Time) (time.Duration, bool, error) {
 	var oldest *time.Time
 	if err := q.QueryRow(ctx, `select min(updated_at) from eval_days_cursor where name = any($1)`, refresherCursors).Scan(&oldest); err != nil {

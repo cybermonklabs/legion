@@ -53,7 +53,7 @@ import (
 // project and the eval, the settings the rows stand built under, the day rows, the items they
 // counted and the delivery, CI, Legion and readings rows behind them, runs in one read-only
 // repeatable-read transaction (evals.Store.BeginSnapshot, readEvalItems), so a refresher pass
-// that commits a day's rows, members and figures while the answer reads is in the whole answer
+// that commits a day's rows and members while the answer reads is in the whole answer
 // or in none of it, and a page's items never mix the rows before it with those after it.
 
 // evalItemRow is one row of an items answer, the same fields for every row kind (R7): its key and
@@ -247,8 +247,8 @@ func listedSource(rows []evalItemRow) evalItemSource {
 
 // listProjectEvalItems answers GET /api/v1/projects/{key}/evals/{slug}/items: one page of the rows
 // behind the eval's numbers over the window and the compare range, filtered by series, row_kind,
-// row and repo, and for pr-ci's jobs ranked by sort (readEvalItems). 404 PROJECT_NOT_FOUND and
-// EVAL_NOT_FOUND as the detail read answers them.
+// row and repo, and for pr-ci's jobs ranked by sort (readEvalItems). 404 PROJECT_NOT_FOUND for a
+// project no row holds and EVAL_NOT_FOUND for a slug no eval of the project holds.
 func (s *server) listProjectEvalItems(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

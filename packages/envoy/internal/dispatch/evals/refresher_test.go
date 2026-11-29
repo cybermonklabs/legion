@@ -795,8 +795,8 @@ func (r *refresherRig) storeFacts(t *testing.T, history *legionEval, through int
 	return committed
 }
 
-// TestTheFactsAnEventMovesReachTheDayRowsAtTheirCommit: R14 gives a Legion facts write 2 s to
-// reach every evals view, and a view wakes once the refresher has rewritten its day rows. The
+// TestTheFactsAnEventMovesReachTheDayRowsAtTheirCommit: a Legion facts write reaches the day rows
+// in the refresher's pass that the commit of the stored facts wakes. The
 // write's event wakes the refresher at once, and that pass runs before the Legion facts consumer
 // has stored the facts the event moves, so it rewrites nothing; the consumer's commit wakes the
 // loop again. Here the loop runs as the server runs it, at loopGap, woken by hand: its first pass

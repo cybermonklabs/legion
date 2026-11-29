@@ -620,7 +620,7 @@ func (r *refresherRig) writeIssueEvent(t *testing.T, issue, kind, payload string
 //   - an issue whose close moves from one day to another in one write rewrites both, and the day
 //     it left, which holds no other input, keeps the zero rows of the project's series and loses
 //     its repository rows, as a whole walk over the moved close holds them, and logs an eval_days
-//     change naming it, so a view of it wakes;
+//     change naming it;
 //   - a change of an open issue's facts rewrites no day;
 //   - a filing whose class moves rewrites its filing day, and so does a write that moves the filed
 //     issue's repository, which moves the repository the filing is cut by;
@@ -760,7 +760,7 @@ func TestAMoveOfAnAncestorRewritesTheCloseDaysBelowIt(t *testing.T) {
 // repository whose issue is the first project's, and one of whose PR-checks runs started on
 // another day than its merge, moves to the second project (a new issue of it): the one pass after
 // the move counts each of its PR-checks runs for the second project and no more for the first, and
-// the database then holds the rows, members and figures a second database holds that made the same
+// the database then holds the rows and members a second database holds that made the same
 // move before its first walk. Then a write of repo_projects, which no rule reads, logs no change,
 // and the pass after it rewrites no day.
 func TestAPullRequestsIssueMoveMovesItsPRChecksRunsWithinOnePass(t *testing.T) {
@@ -863,9 +863,9 @@ func (r *refresherRig) mergeDayEarlier(t *testing.T, repo string, day time.Time)
 // repository's rows of that day, in every project and owner key (owners.go) that held one, where
 // it kept them as zero rows before; it logs an eval_days change spanning that day for the eval of
 // each, an owner key's under each project that reads the key and none where no project does
-// (migration 20261117100014's delete trigger), so a view of that repository's numbers wakes; it
+// (migration 20261117100014's delete trigger); it
 // creates no repository row of a day that never held that repository's input; and the database
-// then holds the delivery and CI rows, the members and the stored figures a second database holds
+// then holds the delivery and CI rows and the members a second database holds
 // that made the same move before its first walk, so the rows do not depend on whether the walk
 // read the history before the move or after it. Then the settings stop making the staging gate's
 // card: one pass deletes every row of that card, where a whole walk under the new settings holds
@@ -977,7 +977,7 @@ func TestARepositoryRowThatLosesItsLastInputIsDeletedAsAWholeWalkHoldsNone(t *te
 // reads "no data" (every statistic null) and its data_since is the next deploy day; and with the
 // zero row of the last, a day after that first input day with no input, so a window over it reads
 // 0 deploys a day. A second database whose runs were deleted before its first walk holds the same
-// rows, members and stored figures.
+// rows and members.
 func TestADayWithNoInputReadsZeroFromItsSeriesFirstInputDayOnAndNoDataBeforeIt(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
@@ -1106,10 +1106,10 @@ func (r *refresherRig) expectSameLegionAsWalk(t *testing.T, what string, walk *r
 // input day of the series a close has input of moves earlier, and the day between the new first day
 // and the old one needs their zero rows (B). Then it is closed on the third day again, so the new
 // first day loses its input, and it and the day after it hold no row of those series (E). After
-// each, one pass writes every Legion day row, member and stored figure it moves in one
+// each, one pass writes every Legion day row and member it moves in one
 // transaction, logs at most one eval_days change of each eval, each with the rebuild's mark, and
 // leaves the Legion walk's record as it stood and no walk with days to build; and the database
-// holds the Legion rows, the members and the stored figures of a second database whose issue
+// holds the Legion rows and the members of a second database whose issue
 // closed so before its first walk.
 func TestALegionSeriesWhoseFirstDayMovesLandsInOneCommitAsAWholeWalkHoldsIt(t *testing.T) {
 	t.Parallel()

@@ -106,16 +106,16 @@ func TestAChangeLandingBetweenTwoPagesOfAPassIsWritten(t *testing.T) {
 }
 
 // TestAPrunedCursorChangeIsNoLossAndAVanishedYoungOneIs: once every walk is done, the change the
-// cursors rest on (the day rows' and the stored figures', which a pass judges apart) passes its 24
-// hours and is pruned, as the refresher's own prune takes it on a day with no newer change, and the
-// next pass begins no rebuild and writes no day. The change the cursors rest on leaving the log
+// cursors rest on passes its 24 hours and is pruned, as the refresher's own prune takes it on a day
+// with no newer change, and the next pass begins no rebuild and writes no day. The change the
+// cursors rest on leaving the log
 // younger than its retention, as a reset log or a delete by hand takes it, is a loss no one can
 // name, and the pass after it begins a rebuild of every family, whose walk builds the days of each.
 // So is the change they rest on pruned after its retention when no pass had committed for longer
 // than the retention: while the refresher stood still the prune may have taken changes after the
 // cursors that no pass read, and its control is the same state with the last pass recent, which
 // begins no rebuild. Each case is judged by the rebuilds the pass began (eval_rebuilds) as well as
-// by the days it wrote, since a rebuild of the stored figures alone writes no day.
+// by the days it wrote.
 func TestAPrunedCursorChangeIsNoLossAndAVanishedYoungOneIs(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)

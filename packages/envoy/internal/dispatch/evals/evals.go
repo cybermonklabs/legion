@@ -14,10 +14,10 @@
 // computed eval's slug is stored and answered by its items alone (ItemsIn). Each row records
 // which of the two wrote it, and an eval's reads read its own writer's rows alone.
 //
-// The package serves no request and makes none: no route, boot step or background loop of this
-// build calls it yet, and a link is stored as its caller wrote it and its far side is never
-// fetched, so the package's own files import no HTTP client (imports_test.go reads their import
-// lists; packages they import, such as delivery for its GitHub reads, do import one).
+// The package serves no request and makes none: api's routes call it (a project's create seeds
+// it, and the items route reads it), and a link is stored as its caller wrote it and its far side
+// is never fetched, so the package's own files import no HTTP client (imports_test.go reads their
+// import lists; packages they import, such as delivery for its GitHub reads, do import one).
 package evals
 
 import (

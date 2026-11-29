@@ -75,12 +75,12 @@ func ownerRows(lines []string, renamed map[string]string) []string {
 }
 
 // A repository renamed by a pair the boot reads is stored and read under its new name once the
-// boot's rename pass and the refresher's next passes have run: every day row, member, stored
-// figure and stored Legion fact that named the old name names the new one and holds what it held,
+// boot's rename pass and the refresher's next passes have run: every day row, member and stored
+// Legion fact that named the old name names the new one and holds what it held,
 // and no row names an old name. The pass writes the delivery rows, the settings and the issues'
 // repositories under the new name, and the stored facts' repository (issue_facts.repo); the
 // triggers of those tables log each row it wrote as a change, which the refresher reads as any
-// other change, so it writes the days, members and figures of those rows again from the renamed
+// other change, so it writes the days and members of those rows again from the renamed
 // rows, and deletes those it held under the old name. Three repositories are renamed: the deploy
 // repository, which every run and the settings name and every row of the evals that read the
 // deploy repository is kept under, a repository of pull requests alone, and the repository the

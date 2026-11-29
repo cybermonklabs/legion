@@ -47,9 +47,9 @@ import (
 // span of each series that moved (buildSpan), compares the span's rows and members with the stored
 // ones, and writes the named days and the span's moved rows and members in the transaction that
 // moves its cursors (spanWrite, commitPage): one commit,
-// whose eval_days changes are one per eval and carry the rebuild's mark (MarkRebuild), so an
-// evals view is recomputed for them at once and no reader sees a state between the one before the
-// change and the one after it. It moves no walk: the span ends at the last day the stored rows are
+// whose eval_days changes are one per eval and carry the rebuild's mark (MarkRebuild), and no
+// reader sees a state between the one before the change and the one after it. It moves no walk:
+// the span ends at the last day the stored rows are
 // whole through (eval_days_serving), and the walk builds each later day from the first input days
 // of the days before it, the span's among them.
 //
@@ -534,9 +534,8 @@ func (b *spanWrite) writeMembers(ctx context.Context, tx pgx.Tx) error {
 // MarkRebuild marks tx as a rebuild's write of day rows, before its first write of a day row: the
 // refresher's write of a span (writeSpans) and a verified rebuild's flip (flipRebuild). It sets
 // the transaction-local setting dispatch.eval_days_cause to delivery.EvalDaysWrittenByRebuild
-// (markCause), as MarkSettingsRewrite sets the settings rewrite's. The Delivery page's live hub
-// recomputes an evals view at once for those changes: the rebuild's day rows arrive together, in
-// one transaction, with no burst left for the quiet to gather.
+// (markCause), as MarkSettingsRewrite sets the settings rewrite's. delivery.EvalDaysImmediate
+// names those changes: the rebuild's day rows arrive together, in one transaction.
 func MarkRebuild(ctx context.Context, tx pgx.Tx) error {
 	return markCause(ctx, tx, delivery.EvalDaysWrittenByRebuild, "the rebuild of a span")
 }

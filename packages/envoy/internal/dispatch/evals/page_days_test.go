@@ -227,7 +227,7 @@ const (
 )
 
 // TestAPagesDeliveryDaysAreTimed logs how long a refresher pass takes for each delivery day it
-// writes, at ten times the stated run rate (evalbench's TenTimes: 200 deploy runs a day of the
+// writes, at ten times the stated run rate (200 deploy runs a day of the
 // deploy workflow's four jobs and 600 PR-checks runs a day of 40 jobs, 24,000 jobs) over the days
 // dayWriteDaysEnv names, beside deliverytest's five days: once every day is walked, five rounds
 // each of one pass after the production job of one deploy run of one day moves, and one after one

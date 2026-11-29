@@ -28,15 +28,13 @@ import (
 //
 //   - The stored rows keep serving through the rebuild. A rebuild walks each family's days as a
 //     walk does (walkDays, with the walk's own builders and first input days), a batch a pass, and
-//     stages only what differs from the stored rows, members and figures (eval_rebuild_days,
-//     eval_rebuild_members, eval_rebuild_range_figures, eval_rebuild_day_figures, migration
-//     20261117100021), op `u` or `d`; each batch's staged rows and its progress commit together,
-//     in a short transaction, so a pass that fails resumes where the last batch left it. Once its
-//     day walks are done it folds every stored figure of its projects over the stored rows overlaid
-//     with the staged ones, a batch of end days a pass, and stages the figures that moved.
+//     stages only what differs from the stored rows and members (eval_rebuild_days,
+//     eval_rebuild_members, migration 20261117100021), op `u` or `d`; each batch's staged rows and
+//     its progress commit together, in a short transaction, so a pass that fails resumes where the
+//     last batch left it.
 //   - A page writes in the open during a rebuild, as it does at any time (R14), and judges each
 //     day's zero rows by what the stored rows are whole through (servingNext), so it keeps them.
-//     Every statement that writes day rows, members or figures, whatever process runs it, an older
+//     Every statement that writes day rows or members, whatever process runs it, an older
 //     build's during a roll among them, queues the days it touched that the rebuild had built, and
 //     the day the rebuild staged each member it touched on (eval_rebuild_reverify, by the tables'
 //     triggers); once the walks are done the rebuild builds the queued days again, a batch a
@@ -46,12 +44,11 @@ import (
 //     queued day that moves a series' first input day the rebuild found walks the rebuild back to
 //     it.
 //   - The flip is one transaction of set-based statements that read the staging by the rebuild's
-//     id and send no list (flipRebuild): it writes the staged rows, members and figures, logs an
-//     eval_days change of each eval whose figures alone moved, under the rebuild's mark
-//     (MarkRebuild), so an evals view is recomputed for it at once and gets one delta, moves the
-//     serving record to the rebuild's build, and records the walks the rebuild built as built. A
-//     rebuild whose values do not move stages nothing, so its flip writes no row and logs nothing.
-//     The staged rows are then deleted in short chunks (cleanRebuilds).
+//     id and send no list (flipRebuild): it writes the staged rows and members under the
+//     rebuild's mark (MarkRebuild), so each eval whose rows moved logs one eval_days change, moves
+//     the serving record to the rebuild's build, and records the walks the rebuild built as built.
+//     A rebuild whose values do not move stages nothing, so its flip writes no row and logs
+//     nothing. The staged rows are then deleted in short chunks (cleanRebuilds).
 //
 // At most one rebuild is building. A rewrite of a settings change and a page that finds a
 // repository's runs gone abandon it and begin it again
@@ -817,7 +814,8 @@ const stageRowsStatement = `
 
 // stageRows stages rows in tx, those of each op in statements of at most statementBytes of
 // parameters (dayRowRuns), each a `u` row with rb's build, as the flip writes it. The owner key of
-// each `u` row is recorded first (recordOwners), so the rebuild's fold reads its staged rows.
+// each `u` row is recorded first (recordOwners), so a pass reads it among the owner keys
+// (readOwners) before the flip writes its rows.
 func stageRows(ctx context.Context, tx pgx.Tx, rb *rebuildState, rows []stagedRow) error {
 	var owners []string
 	for _, one := range rows {
@@ -1247,8 +1245,8 @@ var flipStatements = []struct{ what, sql string }{
 }
 
 // flipRebuild makes what rb staged visible in one transaction of flipStatements, marked a
-// rebuild's (MarkRebuild), so the live hub recomputes an evals view of its eval_days changes at
-// once, one change per eval: the flip of a rebuild that staged nothing writes no row or member
+// rebuild's (MarkRebuild), so its eval_days changes carry the rebuild's mark, one change per
+// eval: the flip of a rebuild that staged nothing writes no row or member
 // and logs no change, and moves the rebuild's state, the serving records and the walks alone.
 // The transaction first locks rb's row and reads it again: a rebuild
 // replaced since the pass read it (replaceRebuild abandoned it)

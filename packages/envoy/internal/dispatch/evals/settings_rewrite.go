@@ -40,7 +40,7 @@ import (
 // on no run and no card's part, so the rewrite reads the history and, once the delivery walk has
 // written today, builds no day: it builds only the days whose rows the change
 // can move (movedDeliveryDays). Until then it builds every day (rewriteSettings says why). It
-// sends only rows and members that moved and marks only the cuts those rows reach.
+// sends only rows and members that moved.
 
 // settingsMoves is the delivery and CI evals (by slug) whose day rows a change of the delivery
 // settings from prev to next can move, and the families of eval_day_members it can move, read from
@@ -65,7 +65,7 @@ import (
 //   - deploy_repo: none. Every read of a day names it (the deploys, the apply runs, the CI runs),
 //     and containment ships its pull requests alone, but the evals those reads build are kept for
 //     every repository that holds a delivery run, each as if it were the deploy repository, and
-//     the eval list reads those of the repository recorded with the rows (DeployRepoIn).
+//     a read of the evals takes those of the repository recorded with the rows (DeployRepoIn).
 //   - deploy_workflow_path, pr_checks_workflow_path, population_authors, excluded_repos and
 //     pr_checks_rollup_job_name: none. The first four decide what the intake and the reconcile
 //     store, each store a change of its own, and no read of a day names them; the roll-up job is
@@ -220,13 +220,12 @@ func BuiltSettingsIn(ctx context.Context, q delivery.Querier) (*delivery.Deliver
 // stand built under (eval_days_settings), the fields sameBuiltSettings compares, and logs in the
 // same transaction one eval_days change of no project (delivery.SettingsRecorded: Ref
 // delivery.SettingsRecordedRef, carrying the rewrite's mark), recorded in the change log's outbox
-// as every eval change is (delivery_change_log_pending). The delivery routes and the live hub's
-// delivery views answer under the recorded settings (BuiltSettingsIn), so the hub marks every
-// delivery view for it and recomputes it at once (delivery.EvalDaysImmediate), whether or not the
-// commit moved a day row; it marks no evals view, which names no project of it and is no
-// SettingsApplied. Its callers are the rewrite's transaction (rewriteSettings) and the page's
-// commit that records settings whose difference moved no eval (commitPage); a save of the same
-// values records nothing (syncSettings), and so logs nothing.
+// as every eval change is (delivery_change_log_pending). A reader of the evals reads the rows
+// under the recorded settings (BuiltSettingsIn), so the change says that record moved, whether or
+// not the commit moved a day row; it names no project and is no SettingsApplied. Its callers are
+// the rewrite's transaction (rewriteSettings) and the page's commit that records settings whose
+// difference moved no eval (commitPage); a save of the same values records nothing
+// (syncSettings), and so logs nothing.
 func recordBuiltUnder(ctx context.Context, q pgx.Tx, settings delivery.DeliverySettings) error {
 	if _, err := q.Exec(ctx, `
 		insert into eval_days_settings (production_job_names, production_apply_step_name, staging_e2e_job_name, staging_apply_job_name, deploy_repo)
@@ -257,23 +256,21 @@ func recordBuiltUnder(ctx context.Context, q pgx.Tx, settings delivery.DeliveryS
 //     move (settingsMoves, rewriteSettings), which records the settings in its own transaction,
 //     or, where the difference moves no eval, has the page record them with its cursors (w.built);
 //   - where none are recorded (a database no pass of this release has brought to its settings, or
-//     one a bench reset), the rows' settings are unknown, so it has the page record them with its
-//     cursors and, in the same transaction, begin a rebuild of every served family (rebuild.go),
-//     which verifies every day under the settings it reads aside while the stored rows keep
-//     serving, or, where no delivery rows are served yet, begin the delivery walk again, which
-//     builds every day under them in the open.
+//     one whose record was deleted), the rows' settings are unknown, so it has the page record
+//     them with its cursors and, in the same transaction, begin a rebuild of every served family
+//     (rebuild.go), which verifies every day under the settings it reads aside while the stored
+//     rows keep serving, or, where no delivery rows are served yet, begin the delivery walk again,
+//     which builds every day under them in the open.
 //
-// The commit that records the settings says that the rows stand at them (markSettingsApplied),
-// which recomputes every evals view, where it moves the deploy repository, the one recorded field
-// a read of the evals takes (DeployRepoIn), or where none was recorded and the page read a change
-// of the settings row, and says nothing otherwise: the rewrite's eval_days changes, one of each
-// eval whose rows it moved, recompute the evals views of their projects, and a difference that
-// moves no row and not the deploy repository moves nothing an evals view reads. Until the first
-// record a read takes the deploy repository the settings name, so that record moves it only where
-// a save came after the pass read them, whose change a page then reads. A move of the deploy
-// repository alone moves no eval, so it writes no row: the page records the new repository with
-// its cursors, in the commit that says the rows stand at the settings, from which on a read
-// chooses its rows (DeployRepoIn).
+// The commit that records the settings says that the rows stand at them (markSettingsApplied)
+// where it moves the deploy repository, the one recorded field a read of the evals takes
+// (DeployRepoIn), or where none was recorded and the page read a change of the settings row, and
+// says nothing otherwise: the rewrite logs its own eval_days changes, one of each eval whose rows
+// it moved. Until the first record a read takes the deploy repository the settings name, so that
+// record moves it only where a save came after the pass read them, whose change a page then
+// reads. A move of the deploy repository alone moves no eval, so it writes no row: the page
+// records the new repository with its cursors, in the commit that says the rows stand at the
+// settings, from which on a read chooses its rows (DeployRepoIn).
 func (r *refresh) syncSettings(ctx context.Context, w *pageWork) error {
 	if r.settings == nil {
 		return nil
@@ -363,9 +360,8 @@ func recordKept(ctx context.Context, q pgx.Tx, kept []keptRepo) error {
 }
 
 // rewriteWorkers is the most goroutines rewriteSettings runs at once, each computing one
-// repository's containment under one rule, building one day or folding one stored figure: the
-// CPUs the process may use, up to this many. Every open evals view the rewrite moves waits for its
-// commit (R14's 2 s), and none is recomputed before it.
+// repository's containment under one rule or building one day: the CPUs the process may use, up
+// to this many.
 const rewriteWorkers = 16
 
 // memberParts is how many parts of the days rewriteSettings reads the stored members of, each
@@ -536,15 +532,12 @@ func keepPushRuns(stored map[memberKey]memberAt, deploys map[string]delivery.Run
 //     (syncKept's).
 //     Its eval_days changes are one per eval, as every transaction's are (migration
 //     20261117100014), each under the project that reads the eval (an owner key's under each
-//     project that reads the key), so the evals views of each project whose rows moved hear of the
-//     whole change once, and each carries the rewrite's mark (MarkSettingsRewrite), so the view is
-//     recomputed for them at once. Where the deploy repository moved too (repoMoved), the
-//     transaction says that the rows
-//     stand at the settings (markSettingsApplied), which every evals view is recomputed for, since
-//     a read of any project's evals takes that repository; otherwise no view of a project whose
-//     rows did not move hears of it. With no day to build it writes no row or member: the
-//     settings recorded, its word that the rows stand at them where the deploy repository moved,
-//     and a building rebuild begun again (replaceRebuild) alone.
+//     project that reads the key), and each carries the rewrite's mark (MarkSettingsRewrite).
+//     Where the deploy repository moved too (repoMoved), the transaction says that the rows
+//     stand at the settings (markSettingsApplied), since a read of any project's evals takes that
+//     repository. With no day to build it writes no row or member: the settings recorded, its
+//     word that the rows stand at them where the deploy repository moved, and a building rebuild
+//     begun again (replaceRebuild) alone.
 //
 // A day it does not build holds the rows it would build: its inputs, its rows' first days and the
 // settings its rows read are what they were built from. It leaves eval_days_owed as it is: it
@@ -1013,13 +1006,11 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 // (delivery_change_log_pending, migration 20261117100001). The refresher logs it in the
 // transaction that records a deploy repository other than the one recorded with the rows, or the
 // first record of the settings (syncSettings): the rewrite's where the change moved rows too, or
-// otherwise the page's commit (commitPage). The Delivery page's live hub recomputes every evals
-// view for it, at once: a read of any project's evals takes the deploy repository recorded with
-// the rows (DeployRepoIn), so a view is recomputed when the repository and the rows both stand,
-// and not at the change of the settings row, whose recompute would answer the new settings over
-// rows the old ones built. A change that moves rows and not the deploy repository logs none: its
-// rewrite's eval_days changes wake the views of the projects whose rows moved, and no other
-// view's answer moves.
+// otherwise the page's commit (commitPage). A read of any project's evals takes the deploy
+// repository recorded with the rows (DeployRepoIn), so the change marks the moment the repository
+// and the rows both stand, and not the change of the settings row, at which a read would take the
+// new settings over rows the old ones built. A change that moves rows and not the deploy
+// repository logs none: its rewrite logs its own eval_days changes.
 func markSettingsApplied(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, `select delivery_change_log_pending($1, $2, null, null, null, null)`,
 		delivery.ChangeKindEvalDays, delivery.EvalDaysWrittenBySettingsRewrite); err != nil {
@@ -1031,12 +1022,10 @@ func markSettingsApplied(ctx context.Context, tx pgx.Tx) error {
 // MarkSettingsRewrite marks tx as the refresher's rewrite of a delivery settings change, before its
 // first write of a day row: it sets the transaction-local setting dispatch.eval_days_cause to
 // delivery.EvalDaysWrittenBySettingsRewrite, which eval_days_change_log records as the run_kind of
-// each eval_days change the transaction logs (migration 20261117100014). The Delivery page's live
-// hub recomputes an evals view at once for those changes, as for a rebuild's and a publishing of
-// the defaults' (delivery.EvalDaysImmediate): the rewrite's day rows arrive together, in one
-// transaction, with no burst left for the quiet to gather, while the page has waited for the pass
-// since the settings change. MarkRebuild sets the same setting to a rebuild's cause; no other
-// writer of day rows sets it.
+// each eval_days change the transaction logs (migration 20261117100014). delivery.EvalDaysImmediate
+// names those changes, as it does a rebuild's and a publishing of the defaults': the rewrite's day
+// rows arrive together, in one transaction. MarkRebuild sets the same setting to a rebuild's
+// cause; no other writer of day rows sets it.
 func MarkSettingsRewrite(ctx context.Context, tx pgx.Tx) error {
 	return markCause(ctx, tx, delivery.EvalDaysWrittenBySettingsRewrite, "the rewrite of a settings change")
 }

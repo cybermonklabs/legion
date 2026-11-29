@@ -39,7 +39,7 @@ const (
 	evalRepoMax   = 100
 	evalRepoBytes = 512
 
-	// evalSessionQueryKey is the one query key every eval route takes beside those its shape
+	// evalSessionQueryKey is the one query key the items route takes beside those its shape
 	// declares: the `session` parameter every operation carries (actingPerson, openapi.go's
 	// openAPISessionParameter).
 	evalSessionQueryKey = "session"
@@ -224,7 +224,7 @@ func evalDaysAnswerable(key string, days evals.Range) error {
 	return nil
 }
 
-// evalReadQuery is what every eval read reads of its query: the window and the compare range, the
+// evalReadQuery is what an eval read reads of its query: the window and the compare range, the
 // repositories whose day rows it folds (repo, none for the project's own rows), and the page.
 type evalReadQuery struct {
 	ranges evalRanges
@@ -233,7 +233,7 @@ type evalReadQuery struct {
 	offset int
 }
 
-// parseEvalReadQuery reads what every eval read takes of its query; keys is the keys the reading
+// parseEvalReadQuery reads what an eval read takes of its query; keys is the keys the reading
 // route takes (evalItemsQueryKeys), any other of which is refused (undeclaredQueryKey), as is a
 // key named more than once that the read takes one value of (repeatedQueryKey). A malformed key
 // is 400 INVALID_QUERY naming it; the page is limit, 1 to evalPageMax (evalPageDefault where
@@ -271,7 +271,7 @@ func invalidEvalQuery(err error) error {
 // parameter, in name order (evalQueryKeys).
 // Such a key is read as its first value, so ?from=A&from=B would be answered the window from A: a
 // question other than the one asked, as a key the route does not take would be
-// (undeclaredQueryKey). A list key of the shape (every read's repositories) is taken any number of
+// (undeclaredQueryKey). A list key of the shape (the read's repositories) is taken any number of
 // times.
 func repeatedQueryKey(query url.Values, oneValue []string) error {
 	for _, key := range oneValue {

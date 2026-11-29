@@ -3123,7 +3123,8 @@ Migration `20261117100005_eval_registry` creates the eval registry's three table
 and `eval_readings`, one row per value logged under an eval, keyed by `id`, with `eval_readings_row` on `(eval_id, row_kind, row_key, measured_at desc)` over the readings no correction replaced, and the unique `eval_readings_replaces` on `replaces`, so a correction names a stored reading and a reading is corrected once.
 No write updates a version: a change of a definition or of a series writes the next version.
 The one update of a reading is the `superseded_at` that its correction sets, and a check refuses a reading with neither a value nor the reason it has none (`eval_readings_value_or_reason`).
-The package `internal/dispatch/evals` writes these tables (`Store.Register`, `Store.WriteReadings` and the catalogue seed, `Store.Ensure`) and reads them, and no route, boot step or background loop calls the package yet, so in this build the tables stay empty.
+The package `internal/dispatch/evals` writes these tables (`Store.Register`, `Store.WriteReadings` and the catalogue seed, `Store.Ensure`) and reads them.
+The seed runs in the transaction that creates a project and in the eval day-row refresher's passes (Background loops, above), so every project holds the catalogue's computed evals; no route of this build registers an eval or writes a reading, and `GET /api/v1/projects/{key}/evals/{slug}/items` reads them.
 The foreign key takes `SHARE ROW EXCLUSIVE` on `projects` for the migration's short transaction, so a project write waits for it and a project read does not.
 Nothing existing is read or rewritten, the previous release neither reads nor writes the new tables, and the census answers `0`.
 
@@ -3138,8 +3139,8 @@ It also creates the function `eval_owner_readers`, the readers of a key that car
 No project key starts with `:` (`projects_key_check`, `^[A-Z][A-Z0-9]{1,9}$`, `0001`), so an owner key never names a project.
 `eval_days` is stored with `fillfactor = 80`, and autovacuum vacuums it after every 1,000 inserts with its index cleanup on.
 The migration's header gives the measurements behind both settings.
-The day builders of `internal/dispatch/evals` (`delivery_days.go`, `legion_days.go`, `Store.WriteUnownedP0Day`) and its readings write store rows in the first four tables, and its window reads read them (`DayWindowIn`, `EvalDaysIn`, `CountedIn`), but no route, boot step or background loop calls the package yet, so in this build the tables stay empty.
-No code of this build writes `eval_days_defaults`, so no project publishes a default repository, and a read of a project folds its own rows and the owner keys whose lists name it as a terminal.
+The day builders of `internal/dispatch/evals` (`delivery_days.go`, `legion_days.go`, `Store.WriteUnownedP0Day`) and its readings write store rows in the first four tables, and its window reads read them (`DayWindowIn`, `EvalDaysIn`, `CountedIn`): the eval day-row refresher runs the day builders (Background loops, above), and `GET /api/v1/projects/{key}/evals/{slug}/items` reads the rows and their members.
+The refresher publishes each project's default repository in `eval_days_defaults` in a page's commit (`internal/dispatch/evals/defaults.go`), so a person's write of a default repository moves no read until that commit, and a read of a project folds its own rows and the owner keys the published defaults make it read (`eval_project_owners`).
 The foreign key and the trigger take `SHARE ROW EXCLUSIVE` on `projects` for the migration's short transaction, so a project write waits for it and a project read does not.
 Nothing existing is read or rewritten, the previous release neither reads nor writes the new tables, and the census answers `0`.
 
@@ -3151,7 +3152,8 @@ On `eval_days`, three statement triggers, after insert, update and delete, recor
 They ignore `updated_at` and `built_by` when they compare an updated row with the row before it, and they record the cause the transaction names in `dispatch.eval_days_cause` as `run_kind`.
 The change of an owner key's row is recorded once for each project whose read folds that row, under the project's key, and the first write of a key records the key in `eval_day_owners`.
 Only `20261117100001` defines `delivery_changes_kind_check`, and it admits the three kinds already, so these migrations change no constraint.
-Only `internal/dispatch/evals` inserts rows into these tables, and no route, boot step or background loop calls it yet, so in this build the tables stay empty and the triggers record no change.
+Only `internal/dispatch/evals` inserts rows into these tables: the seed writes versions and the eval day-row refresher writes day rows, whose triggers record their changes, and no route of this build writes a reading.
+No live view reads the three kinds (`touchedBy`, `internal/dispatch/api/delivery_live_hub_intake.go`).
 Each `create trigger` takes `SHARE ROW EXCLUSIVE` on its table for the migration's short transaction, which holds the table's writes and no read.
 The three migrations read and rewrite no stored row, the previous release writes none of these tables, and each census answers `0`.
 
@@ -3165,8 +3167,8 @@ Migration `20261117100021_eval_days_refresher` creates twelve tables that hold t
 and `eval_rebuild_days`, `eval_rebuild_members`, `eval_rebuild_range_figures` and `eval_rebuild_day_figures`, each keyed by the rebuild's id and the key of the row it stands for, with `op` `u` for a row to write and `d` for one to delete.
 It also creates two functions and seven statement triggers, three on `eval_days` and four on `eval_day_members`, that record in `eval_rebuild_reverify` each day of computed rows or members that a statement wrote, deleted or moved, where a walk of the `building` rebuild has built that day already.
 While no rebuild is `building`, a trigger costs its statement one probe of `eval_rebuilds_building` and writes nothing.
-No code of this build writes these tables or begins a rebuild, so the tables stay empty and the triggers write nothing.
-The window reads of `internal/dispatch/evals` read two of them, `eval_days_serving` (`BuiltIn`) and `eval_days_settings` (`DeployRepoIn`), and no route, boot step or background loop calls the package yet.
+The eval day-row refresher writes these tables and begins and flips the rebuilds (`internal/dispatch/evals/refresher.go`, `rebuild.go`), but for `eval_rebuild_range_figures` and `eval_rebuild_day_figures`, which no code of this build writes.
+The window reads of `internal/dispatch/evals` read two of them, `eval_days_serving` (`BuiltIn`) and `eval_days_settings` (`DeployRepoIn`, and `BuiltSettingsIn`, which the items route reads).
 None of the tables holds a foreign key.
 The triggers take `SHARE ROW EXCLUSIVE` on `eval_days` and `eval_day_members` for the migration's short transaction, which holds the two tables' writes and no read.
 Nothing existing is read or rewritten, the previous release neither reads nor writes the new tables, and the census answers `0`.
@@ -6224,6 +6226,17 @@ Each item below names a path with its method and identity, then its purpose.
   The cursor age is of the deployment's one consumer and not of the project, so it says how fresh the facts are and is null on a deployment whose consumer has never run.
   While the consumer holds an observation stamped after its pass's moment, which a daemon whose clock leads Dispatch's writes, `facts_cursor_age_seconds` is the time since its last pass that held none, so it grows with the hold until a pass reads that observation.
   `404 LEGION_NOT_CONFIGURED` when the project names no daemon, `400 INVALID_PROJECT` for a key that is not a project key, `404 PROJECT_NOT_FOUND` for a project that does not exist.
+
+- `/api/v1/projects/{key}/evals/{slug}/items?from=&to=&compare_from=&compare_to=&series=&row_kind=&row=&repo=&sort=&limit=&offset=` (GET; cookie, trusted header, or bearer)
+
+  The rows behind an eval's numbers, `{items, total, limit, offset}`, every row `{row_key, row_kind, cols, measured_at, source, href, links, range}` whatever its kind, `range: compare` for a row of the compare range.
+  Every eval answers its readings (a reading logged under a computed eval's slug among them) and its stored day rows (`day`); a computed eval answers the rows its numbers count, as its project's day rows counted them: a Legion eval's issues closed in the range and `legion-splitting`'s filings (`issue`, with the issue's title and priority), a delivery eval's pull requests and deploy runs (`pull_request`, `deploy`), a CI eval's runs (`run`) and `pr-ci`'s jobs (`job`), and `unowned-p0`'s open P0 issues with no owner (`issue`).
+  `series` narrows every row kind to one series, as `row_kind` narrows them to a row kind, so a series no row holds answers no row (`total` 0): the readings and the day rows of that series, and the computed rows that series counts, each kind under the series of its eval that count it (`internal/dispatch/api/evals_items.go`, `evalComputedItems`): a delivery eval's pull requests or deploy runs under the series that counts them (`change-fail-rate`'s deploys under `per_deploy` and `upper_bound`, its pull requests under `per_pr`), a CI eval's runs under `minutes`, `unowned-p0`'s issues under `issues`, a Legion eval's issues under a series the eval holds, those of the series' `:roots` or `:children` cut and a `filed:<class>` series' filings of that class, and each of `pr-ci`'s jobs under its `job:<name>`.
+  `row_kind` and `row` narrow to a row kind and a row key, `repo` to those repositories; `sort=median` answers `pr-ci`'s jobs with their series' `min_n` timed results, slowest first, and `sort=failures` the jobs that failed in the 24 hours before the range's end.
+  Each row's `measured_at` is when its value was measured, the moment its eval dates it by: a reading's own, a pull request's merge, a deploy run's and a CI run's start, a Legion issue's close, a filing's filing, a day row's day, a job's newest day and a failing job's latest failure; an open P0 issue with no owner is measured at the read.
+  `400 INVALID_QUERY` names a malformed key, one the route does not take, or a `limit` outside 1 to 200; `404 EVAL_NOT_FOUND` names a slug no eval of the project holds.
+  Every read of one answer, the project, the eval, the settings the rows stand built under, its day rows, the items they counted and the pull requests, runs, issues and readings behind them, runs in one read-only repeatable-read transaction, so a refresher pass that commits while the answer reads is in the whole answer or in none of it.
+  One route row serves it at this path and at `/api/v2/projects/{key}/evals/{slug}/items`, with the same answer.
 
 - `/api/v1/issues/{key}/legion` (GET; cookie, trusted header, or bearer)
 

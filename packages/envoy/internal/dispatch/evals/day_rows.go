@@ -18,11 +18,11 @@ import (
 
 // The computed day rows' write (dispatch://INFRA-2916, R12), shared by every family of computed
 // evals: projects' rows of UTC days and the items they counted (ProjectDay), written in one
-// transaction (writeProjectDays), whether one day of the delivery and CI evals of every project
-// and owner key (delivery_days.go), one day of one project's Legion evals (legion_days.go) or
-// several days of several projects, and the statements that write the rows themselves
-// (upsertDays, deleteStaleDays), which the unowned-p0 write (WriteUnownedP0Day) writes its row
-// through too. No code of this build but its tests calls the days' write yet.
+// transaction (writeProjectDays), as a walk writes one day of the delivery and CI evals of every
+// project and owner key (delivery_days.go) or of one project's Legion evals (legion_days.go) with
+// the walk's records (writeDays, refresh.walkWrite), and a page the days it names, of every
+// project, and the statements that write the rows themselves (upsertDays, deleteStaleDays), which
+// the unowned-p0 write (WriteUnownedP0Day) writes its row through too.
 
 // Member is one item a project's day counted, as eval_day_members records it beside the day: its
 // family (KindDelivery, KindCI or KindLegion), the deploy repository it was counted under ("" for

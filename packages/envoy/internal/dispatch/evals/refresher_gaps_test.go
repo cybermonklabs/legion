@@ -275,8 +275,8 @@ func (r *refresherRig) pageAlone(t *testing.T) refreshed {
 // computes it, and no row the page wrote is a zero row of a day the walk then writes with input.
 // A page that wrote the zero rows of every day after the merge day through today, days with input
 // among them, would leave those days reading 0 until the walk reached them. Once the walk has run,
-// the database holds the delivery and CI rows, the members and the stored figures
-// of a second database that made the same change before its first walk (expectSameAsWalk).
+// the database holds the delivery and CI rows and the members of a second database that made the
+// same change before its first walk (expectSameAsWalk).
 func TestAChangeBeforeTheFirstWalkWritesNoZeroRowOnADayWithInput(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)

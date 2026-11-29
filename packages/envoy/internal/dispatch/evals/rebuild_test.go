@@ -121,7 +121,7 @@ func allRepositorySeries(rows map[string]DayRow, project string, days ...time.Ti
 // its zero rows, its work time n 0; the 7th its zero rows beside EVAL-3's input. Before, the page
 // judged zero rows by the walk begun again, which had computed neither day, and deleted them, so
 // those series read "no data" until the walk came back. Once the passes settle, EVAL's Legion rows
-// and figures are a whole walk's over the moved close.
+// are a whole walk's over the moved close.
 func TestAChangeDuringARestartKeepsTheDaysZeroRows(t *testing.T) {
 	t.Parallel()
 	for _, restart := range restartCases {
@@ -174,10 +174,10 @@ func TestAChangeDuringARestartKeepsTheDaysZeroRows(t *testing.T) {
 // none of them and logs no change, so no page gets a delta. Over the settled delivery and Legion
 // histories, walked two days a pass, each restart (a release; a lost change cursor) runs pass after
 // pass until it has nothing left to do, within 100 passes: after every pass a reader reads the
-// stored day rows, members and figures it read before the restart, no row, member or figure was
+// stored day rows and members it read before the restart, no row or member was
 // written (its xmin stands), the restart began one rebuild, which flipped, and the change log holds
 // no eval_days change after the restart began. Before, a release rewrote every computed row whose
-// built_by was another build's, and its figures walk folded every figure again in the open.
+// built_by was another build's.
 func TestARestartOverStoredRowsServesThemUnchangedAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	for _, restart := range restartCases {
@@ -225,7 +225,8 @@ func TestARestartOverStoredRowsServesThemUnchangedAndWritesNothing(t *testing.T)
 
 // corruptDays moves three days of the main project's pr-open-to-merge rows, a member of its
 // delivery family and a day of its deploy-frequency rows away from what their input builds, as a
-// build whose rules differ leaves them, and lets a pass fold the figures of the days they hold.
+// build whose rules differ leaves them, and runs a pass, whose cursors pass the eval_days changes
+// those writes logged: a change of the day rows names no day.
 func (r *refresherRig) corruptDays(t *testing.T, project string) {
 	t.Helper()
 	r.exec(t, "move three days of pr-open-to-merge", `
@@ -250,12 +251,12 @@ func (r *refresherRig) corruptDays(t *testing.T, project string) {
 // TestARebuildThatMovesValuesLandsInOneCommit (07:59Z, 1): a release whose rebuild moves values
 // lands them as one delta, when the rebuild finishes. Over the settled delivery history, walked two
 // days a pass, three days of pr-open-to-merge, a day of deploy-frequency and a member are moved
-// away from what their input builds and their figures folded; then a new build's passes run until
-// they have nothing left to do. They commit every day row, member and stored figure they write in
+// away from what their input builds; then a new build's passes run until
+// they have nothing left to do. They commit every day row and member they write in
 // one transaction; a reader between any two commits of them reads the rows before or the rows
 // after, never a state between; the eval_days changes they log are one per eval, each with the
-// rebuild's mark, the moved ones among them; and the database then holds the rows, members and
-// figures of a second database that walked the same history whole (expectSameAsWalk). Before, the
+// rebuild's mark, the moved ones among them; and the database then holds the rows and members
+// of a second database that walked the same history whole (expectSameAsWalk). Before, the
 // new build's walk wrote each day in a commit of its own.
 func TestARebuildThatMovesValuesLandsInOneCommit(t *testing.T) {
 	t.Parallel()
@@ -694,7 +695,7 @@ func (r *refresherRig) stagedPrint(t *testing.T) string {
 // are moved too, so it stages rows, and its staging fails once at its progress: that pass
 // leaves the same rebuild building with each of its walks and its staged rows and members where
 // the batch before it left them; the passes then run to the flip: that one rebuild, the only one
-// the table holds, flipped, no staged row left, and the rows, members and figures a whole walk
+// the table holds, flipped, no staged row left, and the rows and members a whole walk
 // holds. Red where the failed pass, or one after it, abandons the rebuild and begins another, or
 // where a batch's staged rows commit apart from its progress.
 func TestARebuildResumesAfterACrash(t *testing.T) {
@@ -1129,7 +1130,7 @@ func TestARebuildWhoseBuildRunsIsNotAbandonedWhileItWaits(t *testing.T) {
 // reads it writes the first day and the day after it, which hold no input and no zero row any more,
 // and deletes their rows. The first day's first input days move, so the rebuild walks back to it
 // and walks it again, finding no row: once the passes settle, the one rebuild has flipped and
-// EVAL's Legion rows, members and figures are those of a second database that walked the history
+// EVAL's Legion rows and members are those of a second database that walked the history
 // whole. Before, the walk back left the staged rows of the days it found empty, which the flip
 // wrote back.
 func TestAWalkBackStagesNoRowOfADayAPageEmptied(t *testing.T) {
@@ -1176,7 +1177,7 @@ func TestAWalkBackStagesNoRowOfADayAPageEmptied(t *testing.T) {
 // rebuild stages its member on the fourth day, where it merges now, from the third. Before the
 // rebuild reaches the last day, the pull request merges a day later again, on the last day, which
 // a page writes in the open, moving the stored member there. Once the passes settle, the one
-// rebuild has flipped and the database holds the delivery and CI rows, the members and the figures
+// rebuild has flipped and the database holds the delivery and CI rows and the members
 // of a second database whose pull request merged on the last day before its first walk. Before,
 // the fourth day was not built again, and its staged rows counted the pull request beside the last
 // day's.
@@ -1290,15 +1291,13 @@ func (r *refresherRig) writeDuringRebuild(t *testing.T, deliveries deliveryseed.
 
 // TestTheRebuildBuildsItsQueueABatchATransactionAndStopsForAWake (08:20Z, 00:14Z): the days a
 // rebuild builds again before its flip are built a batch of the gap at a time, each its own
-// transaction, the end days of their figures folded again a batch at a time, and the rebuild stops
-// between two for an owed wake. Over the settled, moved delivery history, walked two days a pass,
-// four days a new build's rebuild has built are written with plain SQL, which queues them; then
-// every pass is made with a wake owed, until the rebuild flips. No pass takes more than two days,
-// or of a project more than two end days, off the queue; the rebuild flips only once its queue is
+// transaction, and the rebuild stops between two for an owed wake. Over the settled, moved
+// delivery history, walked two days a pass, four days a new build's rebuild has built are written
+// with plain SQL, which queues them; then every pass is made with a wake owed, until the rebuild
+// flips. No pass takes more than two days off the queue; the rebuild flips only once its queue is
 // empty; and the database then holds what a second database that walked the history whole holds.
-// Before, the pass that built the queue again built every day of it in one transaction and folded
-// the end days of every range that held any of them in another, however far apart, with no stop
-// for a wake.
+// Before, the pass that built the queue again built every day of it in one transaction, with no
+// stop for a wake.
 func TestTheRebuildBuildsItsQueueABatchATransactionAndStopsForAWake(t *testing.T) {
 	t.Parallel()
 	r, deliveries := newSettingsRigByIssue(t, 2)

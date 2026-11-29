@@ -17,17 +17,9 @@ import (
 // defaults.go publishes the projects' default repositories (eval_days_defaults, migration
 // 20261117100006), the selection every read of a project's day rows makes among the owner keys'
 // rows (owners.go): a person's write of a project's default repository
-// (PUT /api/v1/projects/{key}/default-repository, projects.default_repo) moves no read and no view
-// until the refresher's page that reads it publishes it, and that page's commit makes visible, with
-// the new defaults, the marks of the stored cuts it moves, the project's own rows ("") among them,
-// each naming the evals whose rows it moved there, and the first paint of each folded under them
-// where its mark names no logged eval (figures.go, foldMarkedFirstPaints). So a read in one
-// snapshot answers the old defaults whole, their figures among them, or the new ones whole: a read
-// of a first paint of a cut the move marked from the stored figures of its first paint once that is
-// folded, in the commit or in the first batch of the pass's refold, and from the day rows of the
-// evals the mark names before; a read of an older range from those day rows until the stored rows
-// it reads of them are folded again (refoldStaleCuts); and every other eval of the cut from its
-// stored figures, whose rows the move did not move. A default moves more than its own project's
+// (PUT /api/v1/projects/{key}/default-repository, projects.default_repo) moves no read until the
+// refresher's page that reads it publishes it, in that page's commit, so a read in one snapshot
+// answers the old defaults whole or the new ones whole. A default moves more than its own project's
 // reads: a pull request whose issue is held through a project's default repository (a condition of
 // its attribution list, delivery_days.go) counts for that project while its default is the pull
 // request's repository and for the repository's other readers otherwise, so the move moves what
@@ -40,9 +32,9 @@ import (
 // for each other in turn and never in a cycle:
 //
 //  1. The eval locks (lockEvals), one for each key in the order of the keys, before any row lock:
-//     the readings and register writes, the seed, the zero fill, and each fold of a logged eval's
-//     stored figures in a transaction of its own (lockLogged). The commit of a refresher's page and
-//     the transaction of a settings rewrite take none (foldMarkedFirstPaints).
+//     the readings and register writes, the seed and the zero fill. The commit of a refresher's
+//     page and the transaction of a settings rewrite take none: the day rows they write are of
+//     computed evals, whose rows are the refresher's alone.
 //  2. eval_days: its rows, in the byte order of their keys (writeDays); or, in the boot's rename
 //     pass, the whole table in share row exclusive mode, before any other lock of the pass's line
 //     of the eval tables (store's repoRenameLines).
@@ -51,25 +43,15 @@ import (
 //     day row (recordOwners), and the rename pass writes them behind eval_days' lock.
 //  4. eval_day_members and eval_days_owed, in either order: only the refresher, whose lease runs
 //     one pass at a time, and the rename pass, behind eval_days' lock, write them.
-//  5. The stored figures (eval_range_figures, eval_day_figures).
-//  6. eval_days_defaults, in the byte order of its keys, each row a transaction moves locked before
+//  5. eval_days_defaults, in the byte order of its keys, each row a transaction moves locked before
 //     it writes any: publishDefaults locks every published row (readPublishedDefaults), and the
-//     rename pass's markRenamedCuts those of the old name.
-//  7. eval_figure_cuts_stale, in the byte order of its keys (markStaleCuts, markRenamedCuts).
-//
-// The commit of a move and the transaction of a settings rewrite fold the first paints they fold
-// (5) after the marks they write (7), where a batch of a stale cut's refold folds (5) before it
-// records with its mark where it stands (7): every writer of both is the refresher, whose lease
-// runs one pass at a time (a rewrite runs in the pass's page, as the commit of a move does), or a
-// write that marks its own eval's cuts in its transaction, before it folds a first paint (a
-// readings write past inlineFoldDaySeries, foldWrittenPaints) or with no fold (a register write
-// that moves the eval's fold key), and the rename pass marks and no stored figure.
+//     rename pass those of the old name (store's lockRenamedDefaults).
 
 // defaultsMove is what a page publishes of the projects' default repositories (syncDefaults):
 // every project's default repository as it stands (live, by project), the projects whose published
 // default it moves (moved, in key order), and the project whose published default is the deploy
-// repository the delivery settings name (judging, the delivery views' judge: the delivery routes
-// read DeployRepoEvals of that repository) before and after it, "" for none.
+// repository the delivery settings name (judging: the project whose evals DeployRepoEvals reads
+// for that repository) before and after it, "" for none.
 type defaultsMove struct {
 	live              map[string]string
 	moved             []string
@@ -80,8 +62,8 @@ type defaultsMove struct {
 // syncDefaults reads the projects' default repositories and the published ones, and where they
 // differ records in w what the page's commit publishes (publishDefaults). One statement, which
 // reads every project's row, a few dozen at most, and the deploy repository of the delivery
-// settings, the one the delivery routes judge their views by (delivery_settings.deploy_repo), not
-// the one the day rows stand built under (DeployRepoIn), which lags it until the refresher's
+// settings (delivery_settings.deploy_repo), by which judgingProject names the judging project,
+// not the one the day rows stand built under (DeployRepoIn), which lags it until the refresher's
 // rewrite of a settings change commits.
 func (r *refresh) syncDefaults(ctx context.Context, w *pageWork) error {
 	pool := r.store.database.Pool
@@ -151,17 +133,16 @@ func judgingProject(defaults map[string]string, deployRepo string) string {
 // publishDefaults publishes, in tx, the page's commit, the default repositories move holds: every
 // project's published default replaced by the one it stands at, every published row locked first
 // in the byte order of its key (readPublishedDefaults); then, for each project the move moves, one
-// eval_days change of no eval (delivery.EvalDaysWrittenByDefaults), which marks its evals views;
-// and, where the project judging the
-// delivery views moved, one more change (delivery.JudgingMoved), which marks those views. It takes
-// the defaults' locks, and no eval lock, in the eval tables' lock order. The
-// projects it moves are those whose own default it moves, and every project whose owner keys
-// (eval_project_owners, with whether it reads each through the repository) the new defaults move,
-// read in tx before and after the write: a default move moves the readers of every key a list of
-// which holds a condition of the moved project, whatever their own defaults. Every
-// write of the commit lands together, so a read answers the old defaults or the new
-// ones. It answers how many projects the commit moved,
-// which the page logs once it commits (movePublished.log).
+// eval_days change of no eval under that project (delivery.EvalDaysWrittenByDefaults); and, where
+// the judging project moved (judgingProject), one more change under the deploy repository
+// (delivery.JudgingMoved). It takes the defaults' locks, and no eval lock, in the eval tables'
+// lock order. The projects it moves are those whose own default it moves, and every project whose
+// owner keys (eval_project_owners, with whether it reads each through the repository) the new
+// defaults move, read in tx before and after the write: a default move moves the readers of every
+// key a list of which holds a condition of the moved project, whatever their own defaults. Every
+// write of the commit lands together, so a read answers the old defaults or the new ones. It
+// answers how many projects the commit moved, which the page logs once it commits
+// (movePublished.log).
 func publishDefaults(ctx context.Context, tx pgx.Tx, build string, move *defaultsMove) (movePublished, error) {
 	projects := slices.AppendSeq(make([]string, 0, len(move.live)), maps.Keys(move.live))
 	slices.Sort(projects)

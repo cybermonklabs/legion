@@ -1541,7 +1541,7 @@ func TestAWriteThatEmptiesADayRowWritesItsZeroRowBesideTheRowsItFills(t *testing
 }
 
 // TestAReadingsWriteWritesTheZeroRowsItsReadingsLeaveOwed: a readings write writes, in its own
-// transaction, the zero row of every day its readings leave owed, so a view of the eval is sent one
+// transaction, the zero row of every day its readings leave owed, so the change log holds one
 // change of its day rows, and the refresher's fill after it finds nothing to write. A first reading
 // of a slug twelve days back leaves its series a row on every day from its own through today, and
 // then a reading three days before that first day leaves one on each of the two days up to it.
@@ -1549,7 +1549,7 @@ func TestAWriteThatEmptiesADayRowWritesItsZeroRowBesideTheRowsItFills(t *testing
 // reading's row), the change log holds one eval_days change of the eval spanning the days it wrote,
 // and the refresher's fill of the project's logged evals as of the same moment writes no row and
 // logs no change. Before, the fill wrote the days after the reading in a transaction of its own,
-// which a view was sent as a second change.
+// which logged a second change.
 func TestAReadingsWriteWritesTheZeroRowsItsReadingsLeaveOwed(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
