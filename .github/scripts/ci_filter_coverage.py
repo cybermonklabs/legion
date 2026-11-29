@@ -2041,12 +2041,15 @@ ENV_ALLOWED = frozenset({
     # repository again. go reads it nowhere.
     "CI_FILTERS_FILE",
     # The env of the lint job's later steps: BASE, the commit the ShellCheck gate diffs the change
-    # with, and the quality report's GH_TOKEN, HEAD_SHA, CHECK_NAME, CONCLUSION, TITLE,
-    # SUMMARY_FILE, DETAILS_URL and EXTERNAL_ID, which .github/scripts/post-check-run.sh reads to
-    # post its check run. around_job reads the env of every step of the job that runs
-    # go-release-notices.sh, as for CI_FILTERS_FILE above, so without these names every go command
-    # of that script would count as unreduced. go reads none of them.
-    "BASE", "CHECK_NAME", "CONCLUSION", "DETAILS_URL", "EXTERNAL_ID", "GH_TOKEN", "HEAD_SHA", "SUMMARY_FILE", "TITLE",
+    # with, and IMAGE and CHECK, the ShellCheck image it runs and the loop each container runs; and
+    # the quality report's GH_TOKEN, HEAD_SHA, CHECK_NAME, SUMMARY_FILE, DETAILS_URL and
+    # EXTERNAL_ID, which .github/scripts/post-check-run.sh reads to post its check run, with the
+    # CONCLUSION and TITLE its step sets. around_job reads the env of every step of the job that
+    # runs go-release-notices.sh, as for CI_FILTERS_FILE above, so without these names every go
+    # command of that script would count as unreduced, and go_notices would match every Go file
+    # again. go reads none of them.
+    "BASE", "CHECK", "CHECK_NAME", "CONCLUSION", "DETAILS_URL", "EXTERNAL_ID", "GH_TOKEN", "HEAD_SHA", "IMAGE",
+    "SUMMARY_FILE", "TITLE",
     "DATABASE_URL",
     "DISPATCH_E2E_FILE_STORE_BUCKET", "DISPATCH_E2E_FILE_STORE_ENDPOINT", "DISPATCH_FIRST_ROLLOUT_BUILD",
     "DISPATCH_PREVIOUS_BUILD", "DISPATCH_TEST_DATABASE_URL",
