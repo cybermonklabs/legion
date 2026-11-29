@@ -111,4 +111,105 @@ module examples {
     mergeCycle, multitarget, noAttester, oldinput, plainCycle, refusedMerge, serialClean, serial, stale, stopped,
     twowatch, needsPart, stepsAndOwner, ownerAndImplementation, shared, earlyChain, reviewByImplementer,
     sharedImplementer)
+
+  // No failed report, CI failure, cleanup, refused merge, stop, later version or defect.
+  pure val noBounds: Bounds = {
+    k: 0, ciFails: 0, ciTasks: Set(), cleanups: 0, mergeRefusals: 0, stops: 0, versions: 0, defects: 0
+  }
+  // Each setup here runs as the fault tests of faults_test.qnt do: Legion's own actions run to
+  // quiescence before an agent, the environment or the owner acts (workflow.qnt, `othersMayAct`).
+  pure def fixture(p: Plan, text: str, bounds: Bounds, twins: Set[str]): Setup =
+    { plan: p, text: text, bounds: bounds, reduce: true, twins: twins }
+
+  // The setup of each fault test of faults_test.qnt: its plan and text, and the bounds that its
+  // counterexample uses, without a stop, a later version or a defect that only spends the owner's
+  // way out of a dead end. `twins` names the property whose twin (workflow.qnt, `onFixtures`) the
+  // fault breaks on this setup; without a fault the setup keeps that property. The comment names
+  // the faults of each setup; where random runs seldom break it with the test's bounds, the comment
+  // says what the setup adds.
+  pure val FIXTURES: List[Setup] = [
+    // start-needs, merge-needs
+    fixture(earlyPlan, "approved", noBounds, Set()),
+    // part-parent, parts-done, action-subReport
+    fixture(nested, "approved", noBounds, Set("completion")),
+    // part-added
+    fixture(nestedRepair, "approved", noBounds, Set()),
+    // agent-free
+    fixture(shared, "approved", noBounds, Set()),
+    // fix-step-order
+    fixture(reviewByImplementer, "approved", noBounds.with("ciFails", 1).with("ciTasks", Set(0)),
+      Set("onlyAllowedStarts")),
+    // fix-only-push, fix-eligible, fix-once, fix-drained
+    fixture(independent, "approved", noBounds.with("ciFails", 2).with("ciTasks", Set(0)).with("cleanups", 1),
+      Set("onlyAllowedStarts")),
+    // own-pass
+    fixture(ineligible, "approved", noBounds, Set()),
+    // return-destination, group-reported, default-common-head
+    fixture(defaultPlan, "approved", noBounds.with("k", 1).with("cleanups", 1), Set("onlyAllowedStarts")),
+    // current-ci, merge-retro, close-done
+    fixture(stopped, "approved", noBounds, Set("completion", "oneRetroPerMerge")),
+    // preserve-done, close-no-defect
+    fixture(stopped, "approved", noBounds.with("stops", 1).with("defects", 1), Set()),
+    // restart-stopped: two tasks and three later versions, so that one task can be Done while the
+    // owner still has a version left to restart it with.
+    fixture(shared, "approved", noBounds.with("versions", 3), Set()),
+    // rejoin-repaired
+    fixture(lateReturn, "approved", noBounds.with("k", 1), Set("completion")),
+    // all-attesters
+    fixture(afterAttester, "approved", noBounds, Set()),
+    // early-inputs, separate-merge
+    fixture(earlyChain, "approved", noBounds, Set()),
+    // no-open-fix: the review's cleanup commit makes CI run again while the fix waits.
+    fixture(sharedImplementer, "approved", noBounds.with("ciFails", 1).with("ciTasks", Set(0)).with("cleanups", 1),
+      Set()),
+    // v-confirm-stale
+    fixture(stale, "variant", noBounds, Set("completion")),
+    // v-substitute
+    fixture(oldinput, "variant", noBounds.with("k", 1), Set("completion")),
+    // v-late-defect
+    fixture(multitarget, "variant", noBounds.with("k", 1).with("ciFails", 1).with("ciTasks", Set(1)),
+      Set("completion")),
+    // v-serialize-joined
+    fixture(serial, "variant", noBounds, Set()),
+    // v-notify-head
+    fixture(earlyPlan, "variant", noBounds.with("ciFails", 1).with("ciTasks", Set(0)), Set("completion")),
+    // v-adopt-head: a failed test of A keeps A unattested while Z finishes.
+    fixture(earlyChain, "variant", noBounds.with("k", 1), Set()),
+    // v-targets-done
+    fixture(afterAttester, "variant", noBounds.with("ciFails", 1).with("ciTasks", Set(0)), Set("completion")),
+    // refuse-cycle
+    fixture(plainCycle, "approved", noBounds, Set("completion")),
+    // refuse-needs-part
+    fixture(needsPart, "approved", noBounds, Set("completion")),
+    // refuse-steps-and-owner
+    fixture(ownerAndImplementation, "approved", noBounds, Set("completion")),
+    // refuse-unattested
+    fixture(noAttester, "approved", noBounds, Set()),
+    // refuse-attester-keyed
+    fixture(bothAuthor, "approved", noBounds.with("k", 1), Set("completion")),
+    // refuse-merge-wait
+    fixture(refusedMerge, "approved", noBounds, Set("completion")),
+    // refuse-wait-cycle
+    fixture(mergeCycle, "variant", noBounds, Set("completion"))
+  ]
+
+  // late-return with one more step after the test: either later step can send the test back to run
+  // again after A merged, when its failure of A is a late defect (variant, witness didLateDefect).
+  pure val lateReturnTwice = example("late-return-twice", lateReturn.tasks,
+    lateReturn.steps.put(3, sd(1, 2, Other, 4)))
+
+  // Setups that reach a witness that random runs of the plans above, with every bound 1, seldom
+  // reach, and that the ci exhaustive check (plan_workflow.qnt) reaches no other way. They run every
+  // interleaving, as the plans do. The comment names the witnesses of each setup.
+  pure def witness(p: Plan, text: str, bounds: Bounds): Setup =
+    { plan: p, text: text, bounds: bounds, reduce: false, twins: Set() }
+  pure val WITNESSES: List[Setup] = [
+    // didAddPart, didMergeRefused: a refused merge returns the sub-owner task, which adds its part.
+    witness(nestedRepair, "approved", noBounds.with("mergeRefusals", 1)),
+    // didLateDefect
+    witness(lateReturn, "variant", noBounds.with("k", 1)),
+    witness(lateReturnTwice, "variant", noBounds.with("k", 1)),
+    // didSubstitute
+    witness(oldinput, "variant", noBounds)
+  ]
 }

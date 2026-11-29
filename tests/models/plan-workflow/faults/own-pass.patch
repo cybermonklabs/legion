@@ -1,0 +1,8 @@
+# own-pass (R26): an agent that wrote behavior of the judged change cannot pass it. Dropping it breaks noOwnPass.
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -4,3 +4,3 @@
+ module drop {
+-  pure val DROP = ""
++  pure val DROP = "own-pass"
+ }

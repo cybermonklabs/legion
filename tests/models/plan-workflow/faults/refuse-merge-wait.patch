@@ -1,0 +1,8 @@
+# refuse-merge-wait (R14, R12): a plan where a step that attests a task that merges by itself needs a task that waits for that merge is refused. Dropping it breaks completionOnFixtures.
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -4,3 +4,3 @@
+ module drop {
+-  pure val DROP = ""
++  pure val DROP = "refuse-merge-wait"
+ }

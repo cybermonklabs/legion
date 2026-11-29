@@ -1,0 +1,8 @@
+# all-attesters (R7, R24, R26): a task finishes only when each step that attests it has a current pass by an agent that wrote none of it. Dropping it breaks attestedDone.
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -4,3 +4,3 @@
+ module drop {
+-  pure val DROP = ""
++  pure val DROP = "all-attesters"
+ }

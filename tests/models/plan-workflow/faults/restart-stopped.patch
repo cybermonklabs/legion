@@ -1,0 +1,8 @@
+# restart-stopped (R16): only a stopped task restarts. Dropping it breaks doneStays.
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -4,3 +4,3 @@
+ module drop {
+-  pure val DROP = ""
++  pure val DROP = "restart-stopped"
+ }

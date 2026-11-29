@@ -1,0 +1,8 @@
+# fix-only-push (R7a): no step of a task pushes while its fix runs. Dropping it breaks fixAlone.
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -4,3 +4,3 @@
+ module drop {
+-  pure val DROP = ""
++  pure val DROP = "fix-only-push"
+ }

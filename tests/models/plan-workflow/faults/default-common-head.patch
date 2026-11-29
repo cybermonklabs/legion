@@ -1,0 +1,8 @@
+# default-common-head (R25): the default steps' tester and reviewer pass at one head before the acceptance starts. Dropping it breaks onlyAllowedStartsOnFixtures.
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -4,3 +4,3 @@
+ module drop {
+-  pure val DROP = ""
++  pure val DROP = "default-common-head"
+ }

@@ -1,0 +1,8 @@
+# ci-notice-once (R7a): Legion tells the owner once for each failing head for which no fix starts. Dropping it breaks no property, because no state property counts the owner's notices.
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -4,3 +4,3 @@
+ module drop {
+-  pure val DROP = ""
++  pure val DROP = "ci-notice-once"
+ }

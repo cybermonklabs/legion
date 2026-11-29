@@ -1,0 +1,8 @@
+# close-done (R22): the issue closes only when every task is Done. Dropping it breaks closeOnlyWhenDone.
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -4,3 +4,3 @@
+ module drop {
+-  pure val DROP = ""
++  pure val DROP = "close-done"
+ }

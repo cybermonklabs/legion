@@ -1,0 +1,79 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { FAULTS, FAULTS_DIR, MODEL_DIR, writeFaults } from "./faults";
+import { firstDifference } from "./plans";
+
+const scratchDirectories: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(
+    scratchDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true }))
+  );
+});
+
+/** The quoted names in the parentheses of `pure val <name> ... = Set(...)` or `Map(...)`, in order. */
+function quotedNames(source: string, name: string, item: RegExp): string[] {
+  const code = source.replace(/\/\/[^\n]*/g, "");
+  const start = code.indexOf(`pure val ${name}`);
+  expect(start).toBeGreaterThan(-1);
+  const open = code.indexOf("(", start);
+  let end = open;
+  for (let depth = 0; end < code.length; end++) {
+    if (code[end] === "(") depth++;
+    if (code[end] === ")" && --depth === 0) break;
+  }
+  return [...code.slice(open, end).matchAll(item)].map((m) => m[1]);
+}
+
+test("every committed faults/*.patch is the output of gen/faults.ts", async () => {
+  const out = await mkdtemp(join(tmpdir(), "plan-faults-"));
+  scratchDirectories.push(out);
+  const written = (await writeFaults(out)).sort();
+  expect((await readdir(FAULTS_DIR)).sort()).toEqual(written);
+  for (const file of written) {
+    const d = firstDifference(
+      await readFile(join(out, file), "utf8"),
+      await readFile(join(FAULTS_DIR, file), "utf8")
+    );
+    if (d !== undefined) {
+      throw new Error(
+        `faults/${file}:${d.line} differs from the script's output; run ` +
+          `bun tests/models/plan-workflow/gen/faults.ts write\n` +
+          `  committed: ${JSON.stringify(d.have)}\n  script:    ${JSON.stringify(d.want)}`
+      );
+    }
+  }
+});
+
+test("FAULTS has each rule of RULES, each refusal fault and only actions that workflow.qnt drops", async () => {
+  const source = await readFile(join(MODEL_DIR, "workflow.qnt"), "utf8");
+  const rules = quotedNames(source, "RULES", /"([a-z-]+)"/g);
+  const refusals = quotedNames(source, "refusalFaults", /"([a-z-]+)" ->/g);
+  expect(rules.length).toBeGreaterThan(0);
+  expect(refusals.length).toBeGreaterThan(0);
+  const names = FAULTS.map((f) => f.name);
+  expect(new Set(names).size).toBe(names.length);
+  const actions = names.filter((n) => n.startsWith("action-"));
+  for (const action of actions) expect(source).toContain(`actionOn("${action}")`);
+  expect(names.sort()).toEqual([...rules, ...refusals, ...actions].sort());
+});
+
+test("each fault either breaks a property or says why none breaks", () => {
+  for (const f of FAULTS)
+    expect({ name: f.name, one: !f.breaks !== !f.why }).toEqual({ name: f.name, one: true });
+});
+
+test("the manifest's plan-workflow faults are the faults whose break the ci simulation reaches", async () => {
+  const manifest = JSON.parse(await readFile(join(MODEL_DIR, "..", "manifest.json"), "utf8"));
+  const model = manifest.models.find((m: { id: string }) => m.id === "plan-workflow");
+  expect(model).toBeDefined();
+  expect(model.faults).toEqual(
+    FAULTS.filter((f) => f.breaks && !f.unreached).map((f) => ({
+      name: f.name,
+      patch: `tests/models/plan-workflow/faults/${f.name}.patch`,
+      violates: f.breaks,
+    }))
+  );
+});

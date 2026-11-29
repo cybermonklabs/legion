@@ -1,0 +1,8 @@
+# current-ci (R7, R7a): a task finishes only when CI passed at its head. Dropping it breaks completionOnFixtures.
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -4,3 +4,3 @@
+ module drop {
+-  pure val DROP = ""
++  pure val DROP = "current-ci"
+ }

@@ -1,0 +1,8 @@
+# start-needs (R7): a task starts only when each task it needs passed its last step, after that task's own merge unless it attests it. Dropping it breaks startOrder.
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -4,3 +4,3 @@
+ module drop {
+-  pure val DROP = ""
++  pure val DROP = "start-needs"
+ }

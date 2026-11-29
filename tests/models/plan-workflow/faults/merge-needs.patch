@@ -1,0 +1,8 @@
+# merge-needs (R12): a task merges only after each task it needs is Done. Dropping it breaks mergeOrder.
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -4,3 +4,3 @@
+ module drop {
+-  pure val DROP = ""
++  pure val DROP = "merge-needs"
+ }

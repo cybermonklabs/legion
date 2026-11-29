@@ -12,10 +12,11 @@ of that document: 14 plans, 9 normal and 5 optimized for speed.
   infrastructure. The full text of each plan is the section of
   dispatch://INFRA-6542/artifact/plan-corpus-md at version 1 that its row below cites.
 - `<issue>-<variant>.qnt`: the module `corpus_<issue>_<variant>` with `pure val PLAN`, the plan as a
-  value of the type `Plan` of `../plan_form.qnt`.
+  value of the type `Plan` of `../plan_form.qnt`, and the `quint test` `shapeTest`: the plan's shape
+  by `shape(p)` of `../plan_form.qnt` is the number in the Model column below. The file names the
+  role `Test` by `Tester`, because `quint test` runs each definition whose name ends in `Test`.
+  Each file is an input of the model at its depth (`tests/models/manifest.json`).
 - `all.qnt`: the module `corpus` with `pure val CORPUS`, every plan in file order.
-- `shape_test.qnt`: a `quint test` that each plan's shape by `shape(p)` of `../plan_form.qnt` is the
-  number in the Model column below.
 
 ## Where each plan came from
 
@@ -49,7 +50,7 @@ bun tests/models/plan-workflow/gen/plans.ts extract --check "$doc"  # writes not
 bun tests/models/plan-workflow/gen/plans.ts extract "$doc"          # writes corpus/*.md
 bun tests/models/plan-workflow/gen/plans.ts write                   # writes corpus/*.qnt
 bun test tests/models/plan-workflow/gen                             # fails when a committed .qnt or this README differs
-quint test tests/models/plan-workflow/corpus/shape_test.qnt         # fails when shape(p) differs from the Model column
+for f in tests/models/plan-workflow/corpus/INFRA-*.qnt; do quint test "$f"; done  # fails when shape(p) differs from the Model column
 ```
 
 `extract --check` prints, for each plan file that differs, its name and its first differing line,

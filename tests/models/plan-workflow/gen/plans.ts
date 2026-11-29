@@ -11,8 +11,8 @@
  *     writes nothing; prints each committed corpus/*.md that differs from what extract would
  *     write, with its first differing line, and exits 1 on any difference, 0 when all match.
  *   bun tests/models/plan-workflow/gen/plans.ts write [<out dir>]
- *     reads every corpus/*.md and writes corpus/<name>.qnt for each plan, corpus/all.qnt with every
- *     plan, and corpus/shape_test.qnt with each plan's shape; into <out dir> when one is given.
+ *     reads every corpus/*.md and writes corpus/<name>.qnt for each plan, with a `quint test` of
+ *     the plan's shape, and corpus/all.qnt with every plan; into <out dir> when one is given.
  *
  * The script reads the `:::plan_task{...}` lines of a plan file and their attributes `#id`,
  * `parent`, `needs`, `steps`, `attests`, `merges` and `owner`; a plan file holds no block text.
@@ -407,13 +407,27 @@ const alias = (name: string) => name.replaceAll("-", "_");
 
 const set = (xs: number[]) => `Set(${[...new Set(xs)].sort((a, b) => a - b).join(", ")})`;
 
+/** The name of each role in plan_form.qnt. */
+const ROLE_NAMES: Record<Role, string> = {
+  Impl: "Impl",
+  Test: "Test",
+  Review: "Review",
+  Other: "Other",
+};
+
+/**
+ * The role names of a corpus file. `quint test` runs every definition whose name ends in `Test` as a
+ * test, so a corpus file, which is a test file, names the role `Test` by plan_form.qnt's `Tester`.
+ */
+const CORPUS_ROLES: Record<Role, string> = { ...ROLE_NAMES, Test: "Tester" };
+
 /** One `Plan` value of plan_form.qnt, as indented Quint lines starting at `{` and ending at `}`. */
-export function renderPlanValue(p: Plan, indent = "  "): string {
+export function renderPlanValue(p: Plan, indent = "  ", roles = ROLE_NAMES): string {
   const task = (d: TaskDef) =>
     `{ parent: ${d.parent}, sub: ${d.sub}, subAgent: ${d.subAgent}, needs: ${set(d.needs)}, ` +
     `merges: ${d.merges}, attests: ${set(d.attests)}, hasAttests: ${d.hasAttests}, added: ${d.added} }`;
   const step = (s: StepDef) =>
-    `{ task: ${s.task}, role: ${s.role}, agent: ${s.agent}, pos: ${s.pos} }`;
+    `{ task: ${s.task}, role: ${roles[s.role]}, agent: ${s.agent}, pos: ${s.pos} }`;
   const entries = <T>(xs: T[], render: (x: T) => string, note: (x: T) => string) =>
     xs.map(
       (x, i) =>
@@ -434,17 +448,23 @@ export function renderPlanValue(p: Plan, indent = "  "): string {
   ].join("\n");
 }
 
-/** The Quint module of one plan: `pure val PLAN` of the type `Plan` of plan_form.qnt. */
+/**
+ * The Quint module of one plan: `pure val PLAN` of the type `Plan` of plan_form.qnt, and the test
+ * `shapeTest` that its shape by plan_form.qnt `shape` is the script's, the Model column of the README.
+ */
 export function renderPlan(p: Plan): string {
   const added = p.addedFor.map(({ task, reason }, k) => {
     const part = p.tasks.length - p.addedFor.length + k;
     return `  // Added part: task ${part} under task ${task} (#${p.tasks[task].id}), because ${reason}.`;
   });
+  const s = shape(p);
   return [
     `// ${GENERATED}`,
     `// From corpus/${p.name}.md.`,
     `module corpus_${alias(p.name)} {`,
-    `  import plan_form.* from "../plan_form"`,
+    ...["Plan", ...Object.values(CORPUS_ROLES), "shape"].map(
+      (name) => `  import plan_form.${name} from "../plan_form"`
+    ),
     "",
     ...(added.length === 0
       ? []
@@ -454,7 +474,13 @@ export function renderPlan(p: Plan): string {
           "  // model brings one in when its sub-owner gets a return (workflow.qnt, `resetTarget`).",
           ...added,
         ]),
-    `  pure val PLAN: Plan = ${renderPlanValue(p)}`,
+    `  pure val PLAN: Plan = ${renderPlanValue(p, "  ", CORPUS_ROLES)}`,
+    "",
+    "  // The plan's shape by plan_form.qnt `shape`: the Model column of corpus/README.md.",
+    "  run shapeTest = assert(shape(PLAN) == {",
+    `    tasks: ${s.tasks}, parts: ${s.parts}, depth: ${s.depth}, steps: ${s.steps}, sharedKeys: ${s.sharedKeys},`,
+    `    separateMerges: ${s.separateMerges}, longestChain: ${s.longestChain}`,
+    "  })",
     "}",
     "",
   ].join("\n");
@@ -470,39 +496,6 @@ function renderAll(names: string[]): string {
     "  pure val CORPUS = [",
     ...names.map((n, i) => `    ${alias(n)}::PLAN${i < names.length - 1 ? "," : ""}`),
     "  ]",
-    "}",
-    "",
-  ].join("\n");
-}
-
-/** corpus/shape_test.qnt: each plan's shape by plan_form.qnt is the script's, as the README gives. */
-function renderShapeTest(plans: Plan[]): string {
-  return [
-    `// ${GENERATED}`,
-    "// Each plan's shape by plan_form.qnt `shape`: the Model column of corpus/README.md.",
-    "module corpus_shape_test {",
-    `  import plan_form.shape from "../plan_form"`,
-    `  import corpus.CORPUS from "./all"`,
-    "",
-    "  pure def shapeIs(name, tasks, parts, depth, steps, sharedKeys, merges, chain) =",
-    "    CORPUS.select(p => p.name == name).foldl(false, (_, p) => shape(p) == {",
-    "      tasks: tasks, parts: parts, depth: depth, steps: steps, sharedKeys: sharedKeys,",
-    "      separateMerges: merges, longestChain: chain",
-    "    })",
-    `  pure val corpusTest = assert(CORPUS.length() == ${plans.length})`,
-    ...plans.map((p) => {
-      const s = shape(p);
-      const numbers = [
-        s.tasks,
-        s.parts,
-        s.depth,
-        s.steps,
-        s.sharedKeys,
-        s.separateMerges,
-        s.longestChain,
-      ];
-      return `  pure val ${alias(p.name)}Test = assert(shapeIs("${p.name}", ${numbers.join(", ")}))`;
-    }),
     "}",
     "",
   ].join("\n");
@@ -528,7 +521,6 @@ async function renderCorpus(corpusDir: string): Promise<Map<string, string>> {
   const plans = await readPlans(corpusDir);
   const files = new Map(plans.map((p) => [`${p.name}.qnt`, renderPlan(p)]));
   files.set("all.qnt", renderAll(plans.map((p) => p.name)));
-  files.set("shape_test.qnt", renderShapeTest(plans));
   return files;
 }
 

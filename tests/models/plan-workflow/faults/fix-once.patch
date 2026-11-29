@@ -1,0 +1,8 @@
+# fix-once (R7a): one fix starts for each failing check at each head. Dropping it breaks oneFixPerHead.
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -4,3 +4,3 @@
+ module drop {
+-  pure val DROP = ""
++  pure val DROP = "fix-once"
+ }

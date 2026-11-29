@@ -1,0 +1,8 @@
+# last-at-head (R7): a task finishes only when its last group read its head. Dropping it breaks no property, because no property reads the head that a task's last group read; attestedDone reads the attesters' passes.
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -4,3 +4,3 @@
+ module drop {
+-  pure val DROP = ""
++  pure val DROP = "last-at-head"
+ }

@@ -1,0 +1,8 @@
+# fix-eligible (R7a): a fix starts only for a task whose CI failed after its first implementation step. Dropping it breaks onlyAllowedStartsOnFixtures.
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -4,3 +4,3 @@
+ module drop {
+-  pure val DROP = ""
++  pure val DROP = "fix-eligible"
+ }

@@ -1,0 +1,8 @@
+# part-parent (R10): a part starts only while its parent runs. Dropping it breaks startOrder.
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -4,3 +4,3 @@
+ module drop {
+-  pure val DROP = ""
++  pure val DROP = "part-parent"
+ }

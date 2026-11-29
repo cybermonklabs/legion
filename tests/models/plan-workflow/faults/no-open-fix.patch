@@ -1,0 +1,8 @@
+# no-open-fix (R7a): a task finishes only when no fix of it waits or runs. Dropping it breaks doneStays, which the ci simulation does not reach: fewer than 1 in 100 random runs of its fixture break it: the fix must wait for its agent while a cleanup commit makes CI pass again (faults_test.qnt, noOpenFixTest).
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -4,3 +4,3 @@
+ module drop {
+-  pure val DROP = ""
++  pure val DROP = "no-open-fix"
+ }

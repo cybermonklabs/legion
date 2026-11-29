@@ -1,0 +1,8 @@
+# action-subReport (R10): a sub-owner reports its parts' work (the control of the witness didSubReport). Dropping it breaks completionOnFixtures.
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -4,3 +4,3 @@
+ module drop {
+-  pure val DROP = ""
++  pure val DROP = "action-subReport"
+ }

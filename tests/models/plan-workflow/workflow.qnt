@@ -1,11 +1,17 @@
 module workflow {
   import plan_form.* from "./plan_form"
 
+  // Each plan of PLANS runs with each text of TEXTS that accepts it, under the bounds K to DEFECTS;
+  // each setup of SETUPS with its own text and bounds (examples.qnt: FIXTURES and WITNESSES).
+  // Init picks one setup.
   const PLANS: List[Plan]
-  const TEXT: str
+  const TEXTS: Set[str]
+  const SETUPS: List[Setup]
+  // The planted fault: one rule of RULES, one refusal of `refusalFaults` or one action, or "".
   const DROP: str
-  // The reduction: Legion handles each event to quiescence. While one of Legion's
-  // own actions is enabled, no agent, environment or owner action fires.
+  // The reduction of the setups of PLANS: Legion handles each event to quiescence. While one of
+  // Legion's own actions is enabled, no agent, environment or owner action fires. Each setup of
+  // SETUPS names its own reduction.
   const REDUCE: bool
   const K: int
   const CI_FAILS: int
@@ -59,8 +65,6 @@ module workflow {
     "v-targets-done"     // Early-start arm: variants.go canFinalize
   )
   pure def rule(name, condition) = condition or name == DROP
-  pure val useVariant = TEXT == "variant"
-  pure def variantRule(name) = useVariant and not(rule(name, false))
   pure def actionOn(dropName) = DROP != dropName
 
   type Phase = Wait | Run | Last | Merging | Done | Stopped
@@ -76,9 +80,10 @@ module workflow {
     ciFails: int -> int, cleanups: int -> int, mergeRefusals: int -> int,
     stops: int, versions: int, defects: int
   }
-  // Every fact that depends only on the plan, computed once by `facts` from
-  // plan_form.qnt's definitions. It never changes after init.
+  // Every fact that depends only on the run (its plan, text and bounds), computed once by
+  // `facts` from plan_form.qnt's definitions. It never changes after init.
   type Info = {
+    name: str, text: str, bounds: Bounds, reduce: bool, twins: Set[str],
     tasks: Set[int], steps: Set[int], taskOf: int -> int, roleOf: int -> Role,
     assignedOf: int -> int, posOf: int -> int, stepsOf: int -> Set[int], implOf: int -> Set[int],
     positionsOf: int -> Set[int], ngroups: int -> int, groupAt: (int, int) -> Set[int],
@@ -112,6 +117,9 @@ module workflow {
   pure val noFix: Fix = { st: "none", from: Set(), gotRep: false, pushed: false }
   pure val noProbe: ProbeBack = { phase: Wait, pos: -1, base: Set(), readOnly: Set() }
   pure def arg(id: int): Args = { id: id, push: false, targets: Set(), ret: -1, res: "" }
+  // The run's text, from the state's constant part.
+  pure def useVariant(w: WorkflowState): bool = w.info.text == "variant"
+  pure def variantRule(w: WorkflowState, name: str): bool = useVariant(w) and not(rule(name, false))
 
   pure def owner(p: Plan, t: int): int = {
     val parent = p.tasks.get(t).parent
@@ -126,12 +134,14 @@ module workflow {
       group(p, t, 3).forall(s => p.steps.get(s).role == Other and p.steps.get(s).agent == owner(p, t))
     }
   }
-  pure def facts(p: Plan): Info = {
+  pure def facts(r: Setup): Info = {
+    val p = r.plan
     val ts = taskIds(p)
     val ss = stepIds(p)
     val ups = ts.mapBy(t => upstream(p, t))
     val lastPos = ts.mapBy(t => positions(p, t).fold(-1, (n, g) => maxInt(n, g)))
     {
+      name: p.name, text: r.text, bounds: r.bounds, reduce: r.reduce, twins: r.twins,
       tasks: ts, steps: ss,
       taskOf: ss.mapBy(s => p.steps.get(s).task), roleOf: ss.mapBy(s => p.steps.get(s).role),
       assignedOf: ss.mapBy(s => p.steps.get(s).agent), posOf: ss.mapBy(s => p.steps.get(s).pos),
@@ -168,20 +178,42 @@ module workflow {
     "refuse-steps-and-owner" -> "steps-and-owner", "refuse-unattested" -> "unattested",
     "refuse-attester-keyed" -> "attester-keyed", "refuse-merge-wait" -> "merge-wait",
     "refuse-joined-key" -> "joined-key", "refuse-wait-cycle" -> "wait-cycle")
-  val acceptedPlans = PLANS.indices().map(i => PLANS[i]).filter(q => {
+  pure def accepts(p: Plan, text: str): bool = {
     val allowed = if (refusalFaults.keys().contains(DROP)) Set(refusalFaults.get(DROP)) else Set()
-    refusals(q, TEXT).subseteq(allowed)
-  })
-  action init = {
-    nondet p = acceptedPlans.oneOf()
-    initPlan(p)
+    refusals(p, text).subseteq(allowed)
   }
-  action initPlan(p) = {
-    val i = facts(p)
+  pure def planSetup(p: Plan, text: str): Setup = {
+    plan: p, text: text, reduce: REDUCE, twins: Set(),
+    bounds: {
+      k: K, ciFails: CI_FAILS, ciTasks: taskIds(p), cleanups: CLEANUPS, mergeRefusals: MERGE_REFUSALS,
+      stops: STOPS, versions: VERSIONS, defects: DEFECTS
+    }
+  }
+  // Every setup that init can pick: only a plan and a text that `refusals` accepts.
+  pure val planSetups: Set[Setup] = PLANS.indices().map(i => PLANS[i])
+    .map(p => TEXTS.map(text => planSetup(p, text))).flatten().filter(r => accepts(r.plan, r.text))
+  pure val ownSetups: Set[Setup] = SETUPS.indices().map(i => SETUPS[i]).filter(r => accepts(r.plan, r.text))
+  pure val setups: Set[Setup] = planSetups.union(ownSetups)
+  // Init picks from SETUPS as often as from the plans of PLANS, however many plans there are, so that
+  // random runs reach each fixture and each witness setup. TLC starts from every setup either way.
+  action init = {
+    nondet group = Set(planSetups, ownSetups).filter(g => g != Set()).oneOf()
+    nondet r = group.oneOf()
+    initSetup(r)
+  }
+  // A test starts a plan of PLANS with the one text of TEXTS that each test instance binds. It picks
+  // nothing at random, so that `quint test` runs each test once.
+  action initPlan(p) = all {
+    TEXTS.size() == 1,
+    initSetup(planSetup(p, TEXTS.fold("", (_, text) => text)))
+  }
+  action initSetup(r) = {
+    val i = facts(r)
     val ts = i.tasks
     val ss = i.steps
+    val b = r.bounds
     all {
-      acceptedPlans.contains(p),
+      setups.contains(r),
       state' = {
         info: i, phase: ts.mapBy(_ => Wait), pos: ts.mapBy(_ => -1),
         head: ts.mapBy(_ => Set()), startHead: ts.mapBy(_ => Set()), base: ts.mapBy(_ => Set()),
@@ -191,9 +223,9 @@ module workflow {
         offers: ts.mapBy(_ => Set()), waitOn: ts.mapBy(_ => Set()), early: ts.mapBy(_ => Set()),
         ci: ts.mapBy(_ => "none"), fix: ts.mapBy(_ => noFix), fixedAt: Set(),
         left: {
-          ciFails: ts.mapBy(_ => CI_FAILS), cleanups: ss.mapBy(_ => CLEANUPS),
-          mergeRefusals: ts.mapBy(_ => MERGE_REFUSALS), stops: STOPS, versions: VERSIONS,
-          defects: DEFECTS
+          ciFails: ts.mapBy(t => if (b.ciTasks.contains(t)) b.ciFails else 0),
+          cleanups: ss.mapBy(_ => b.cleanups), mergeRefusals: ts.mapBy(_ => b.mergeRefusals),
+          stops: b.stops, versions: b.versions, defects: b.defects
         },
         defects: 0, closed: false, subst: ss.mapBy(_ => -1), probe: ts.mapBy(_ => Set()),
         present: i.initial,
@@ -238,7 +270,7 @@ module workflow {
   pure def attestedAt(w, j, h) = w.info.attesters.get(j).subseteq(counted(w, j, h).map(v => v.step))
   // R24: an input's attested head is its own head, at which its attestation is current.
   pure def earlySatisfied(w, t) = {
-    val inputs = if (useVariant) w.info.tracked.get(t) else w.early.get(t)
+    val inputs = if (useVariant(w)) w.info.tracked.get(t) else w.early.get(t)
     inputs.forall(j => attestedAt(w, j, w.head.get(j)) and w.head.get(j).subseteq(w.head.get(t)))
   }
   pure def needsAllow(w, t) = w.info.needs.get(t).forall(j =>
@@ -277,7 +309,7 @@ module workflow {
   }
 
   // An agent's, the environment's or the owner's act waits while Legion can react.
-  pure def othersMayAct(w) = not(REDUCE) or legionMoves(w) == Set()
+  pure def othersMayAct(w) = not(w.info.reduce) or legionMoves(w) == Set()
 
   // R7, R8, R10, R24: start and pin the joined prerequisite head.
   pure def canStartTask(w, t) = actionOn("action-startTask") and w.phase.get(t) == Wait and
@@ -291,7 +323,7 @@ module workflow {
       val inherited = if (parent == -1) Set() else w.startHead.get(parent)
       val inputs = w.info.tracked.get(t)
       val certified = inputs.filter(j => attestedAt(w, j, w.head.get(j)) and not(w.repairing.contains(j)))
-      val extra = if (variantRule("v-adopt-head")) certified.map(j => w.head.get(j)).flatten() else Set()
+      val extra = if (variantRule(w, "v-adopt-head")) certified.map(j => w.head.get(j)).flatten() else Set()
       val h = w.info.needs.get(t).map(j => inputHead(w, j)).flatten()
         .union(w.mainSet).union(inherited).union(w.head.get(t)).union(extra)
       val early = w.info.upstream.get(t).filter(j => w.info.implTasks.contains(j) and not(certified.contains(j)))
@@ -307,14 +339,14 @@ module workflow {
   // R6, R7a: acquisition uses the assigned session, including during fixes.
   pure def proposedAgent(w, s) = {
     val t = task(w, s)
-    if (w.subst.get(s) == -1 and variantRule("v-substitute") and tgt(w, s) != Set() and
+    if (w.subst.get(s) == -1 and variantRule(w, "v-substitute") and tgt(w, s) != Set() and
         authored(w, assigned(w, s), w.base.get(t))) w.info.freshAgent + s
     else agent(w, s)
   }
   pure def freeForStep(w, s, a) = {
     // R6 still excludes other tasks and fixes if just the F-E rule is dropped.
     val peers = current(w, task(w, s)).exclude(Set(s))
-    val excludePeers = useVariant and rule("v-serialize-joined", false)
+    val excludePeers = useVariant(w) and rule("v-serialize-joined", false)
     not(activeSteps(w).exists(u => agent(w, u) == a and not(excludePeers and peers.contains(u)))) and
       not(tasksFixing(w).exists(t => agent(w, firstOf(w, t)) == a))
   }
@@ -348,7 +380,7 @@ module workflow {
       actionOn("action-pass"),
       if (implementation) pushes or w.probe.get(t).contains(s) else not(pushes) or mayWrite,
       not(pushes) or w.writes.get(s) < 9,
-      not(useVariant) or rule("v-cleanup-readonly", not(pushes) or not(w.probeBack.get(t).readOnly.contains(s)) or
+      not(useVariant(w)) or rule("v-cleanup-readonly", not(pushes) or not(w.probeBack.get(t).readOnly.contains(s)) or
         not(w.probe.get(t).contains(s))),
       rule("fix-only-push", not(pushes) or w.fix.get(t).st != "run"),
       rule("own-pass", live == Set() or not(authored(w, agent(w, s), w.base.get(t))))
@@ -378,7 +410,7 @@ module workflow {
   pure def failureTargets(w, s) = tgt(w, s).powerset()
   pure def returnChoices(w, s) = w.info.positionsOf.get(task(w, s)).union(Set(-1))
   pure def canFail(w, s, failedTargets, ret) =
-    actionOn("action-fail") and w.sst.get(s) == Active and w.nfail.get(s) < K and
+    actionOn("action-fail") and w.sst.get(s) == Active and w.nfail.get(s) < w.info.bounds.k and
     rule("return-destination", if (tgt(w, s) != Set())
       ret == -1 and failedTargets != Set() and failedTargets.subseteq(tgt(w, s))
     else failedTargets == Set() and (ret == -1 or (ret < position(w, s) and
@@ -389,7 +421,7 @@ module workflow {
     {
       val w = state
       val t = task(w, s)
-      val late = if (variantRule("v-late-defect")) failedTargets.filter(j => w.phase.get(j) == Done) else Set()
+      val late = if (variantRule(w, "v-late-defect")) failedTargets.filter(j => w.phase.get(j) == Done) else Set()
       val failed = failedTargets.exclude(late)
       val updated = w.with("sst", w.sst.set(s, Reported))
         .with("rep", w.rep.set(s, { ok: late != Set() and failed == Set(), failed: failed, ret: ret,
@@ -561,7 +593,7 @@ module workflow {
     )))
   })
   pure def confirmGroups(w, t) = staleSteps(w, t).map(s => position(w, s))
-  pure def canConfirm(w, t, g) = variantRule("v-confirm-stale") and actionOn("action-confirm") and
+  pure def canConfirm(w, t, g) = variantRule(w, "v-confirm-stale") and actionOn("action-confirm") and
     w.probe.get(t) == Set() and w.waitOn.get(t) == Set() and w.fix.get(t).st == "none" and
     (Set(Last, Merging).contains(w.phase.get(t)) or (
       w.phase.get(t) == Run and defaultBarrier(w, t) and reportedGroup(w, t) and failedIn(w, t) == Set()
@@ -585,7 +617,7 @@ module workflow {
 
   // R24: only a repeat attestation triggers an offer in the approved text.
   pure def canTellAttested(w, j) = actionOn("action-tellAttested") and not(w.closed) and (
-    if (variantRule("v-notify-head")) w.toTell.get(j).known
+    if (variantRule(w, "v-notify-head")) w.toTell.get(j).known
     else rule("repeat-attestation", w.announce.contains(j) and
       not(w.repairing.contains(j)) and attestedAt(w, j, w.head.get(j)))
   )
@@ -593,10 +625,10 @@ module workflow {
     canTellAttested(state, j),
     {
       val w = state
-      val at = if (variantRule("v-notify-head")) w.toTell.get(j).head else w.head.get(j)
+      val at = if (variantRule(w, "v-notify-head")) w.toTell.get(j).head else w.head.get(j)
       val updated = w.with("offers", recipients(w, j).fold(w.offers, (m, u) => m.setBy(u, h => h.union(at))))
         .with("announce", w.announce.exclude(Set(j)))
-        .with("sent", if (variantRule("v-notify-head")) w.sent.setBy(j, prev =>
+        .with("sent", if (variantRule(w, "v-notify-head")) w.sent.setBy(j, prev =>
           { known: true, head: prev.head.union(at) }) else w.sent)
         .with("toTell", w.toTell.set(j, noOffer))
       recordStep(updated, "tellAttested", arg(j))
@@ -615,9 +647,9 @@ module workflow {
   pure def targetsDone(w, t) = w.info.attestedBy.get(t).exclude(Set(t)).forall(j => w.phase.get(j) == Done)
   pure def finishChecks(w, t) = rule("last-at-head", lastAtHead(w, t)) and
     rule("all-attesters", attestedAt(w, t, w.head.get(t))) and
-    (if (useVariant) rule("v-adopt-head", earlySatisfied(w, t)) else rule("early-inputs", earlySatisfied(w, t))) and
-    (not(useVariant) or rule("v-confirm-stale", staleSteps(w, t) == Set())) and
-    (not(useVariant) or rule("v-targets-done", targetsDone(w, t))) and
+    (if (useVariant(w)) rule("v-adopt-head", earlySatisfied(w, t)) else rule("early-inputs", earlySatisfied(w, t))) and
+    (not(useVariant(w)) or rule("v-confirm-stale", staleSteps(w, t) == Set())) and
+    (not(useVariant(w)) or rule("v-targets-done", targetsDone(w, t))) and
     rule("no-open-fix", w.fix.get(t).st == "none") and rule("current-ci", currentCi(w, t, "pass"))
 
   // R7, R12, R13, R24: the finished branch either is Done or starts merge and retro.
@@ -856,7 +888,7 @@ module workflow {
         offerAction("runFix", canRunFix(w, t)),
         offerAction("afterFix", canAfterFix(w, t)),
         offerAction("ciNotice", canCiNotice(w, t)),
-        if (useVariant) confirmGroups(w, t).filter(g => canConfirm(w, t, g)).map(g => ("confirm", arg(t).with("ret", g))) else Set()
+        if (useVariant(w)) confirmGroups(w, t).filter(g => canConfirm(w, t, g)).map(g => ("confirm", arg(t).with("ret", g))) else Set()
       ).flatten()
     }).flatten()
     val acquires = w.info.steps.filter(s => canAcquire(w, s)).map(s => ("acquire", arg(s)))
@@ -883,19 +915,19 @@ module workflow {
     val steps = w.info.steps.map(s => {
       val reports = if (w.sst.get(s) != Active) Set() else
         Set(false, true).filter(b => canPass(w, s, b)).map(b => ("pass", arg(s).with("push", b)))
-      val failures = if (w.sst.get(s) != Active or w.nfail.get(s) >= K) Set() else
+      val failures = if (w.sst.get(s) != Active or w.nfail.get(s) >= w.info.bounds.k) Set() else
         failureTargets(w, s).map(js => returnChoices(w, s).filter(g => canFail(w, s, js, g))
           .map(g => ("fail", arg(s).with("targets", js).with("ret", g)))).flatten()
       reports.union(failures)
     }).flatten()
     tasks.union(steps)
   }
-  // With REDUCE, the other actions are offered only when Legion has nothing to do,
+  // With the reduction, the other actions are offered only when Legion has nothing to do,
   // so this set is empty exactly when no action at all is enabled.
   pure def enabledWork(w: WorkflowState): Set[(str, Args)] = {
     if (w.closed) Set() else {
       val legion = legionMoves(w)
-      if (REDUCE and legion != Set()) legion else legion.union(otherMoves(w))
+      if (w.info.reduce and legion != Set()) legion else legion.union(otherMoves(w))
     }
   }
   pure def workEnabled(w) = enabledWork(w) != Set()
@@ -1013,7 +1045,7 @@ module workflow {
   // A certificate is captured when it becomes current, not when its notice is
   // delivered. A later write can otherwise hide a certificate before tell runs.
   pure def captureCertificates(before: WorkflowState, updated: WorkflowState): WorkflowState = {
-    if (not(variantRule("v-notify-head")) or (
+    if (not(variantRule(updated, "v-notify-head")) or (
       before.passes == updated.passes and before.head == updated.head and before.fix == updated.fix and
       before.repairing == updated.repairing and before.waitOn == updated.waitOn
     )) updated else {
@@ -1046,7 +1078,7 @@ module workflow {
       .with("rep", ss.mapBy(s => {
         val t = task(w, s)
         val keepRead = position(w, s) == nGroups(w, t) - 1 or (w.info.attesting.contains(s) and
-          (useVariant or not(w.info.implTasks.contains(t)) or position(w, s) == w.pos.get(t)))
+          (useVariant(w) or not(w.info.implTasks.contains(t)) or position(w, s) == w.pos.get(t)))
         if (dormant.contains(t)) noRep
         else if (keepRead) w.rep.get(s) else w.rep.get(s).with("rd", Set())
       }))
@@ -1089,6 +1121,13 @@ module workflow {
   invariant noSilentStuck = state.closed or state.notices != Set() or workEnabled(state)
   invariant restartable = not(state.closed) and state.left.versions > 0 implies
     state.present.filter(t => state.phase.get(t) == Stopped).forall(t => canRestart(state, t))
+  // The twins: a property that the approved text breaks on some plan, checked only on the setups
+  // that name it (examples.qnt, FIXTURES), where it holds. A fault that breaks the property breaks
+  // its twin on its fixture.
+  def onFixtures(name: str, holds: bool): bool = not(state.info.twins.contains(name)) or holds
+  invariant completionOnFixtures = onFixtures("completion", completion)
+  invariant onlyAllowedStartsOnFixtures = onFixtures("onlyAllowedStarts", onlyAllowedStarts)
+  invariant oneRetroPerMergeOnFixtures = onFixtures("oneRetroPerMerge", oneRetroPerMerge)
   // INFRA-6542 R2: Completion. Under fair scheduling every run reaches a state where
   // nothing is enabled: it fails on any reachable cycle of state-changing steps, and on
   // an action that stays enabled while it changes nothing. TLC checks it.
@@ -1108,8 +1147,8 @@ module workflow {
   observation didTakeHead = state.tookHead
   observation didAgentWait = agentWait(state)
   observation didRetro = state.info.tasks.exists(t => state.retros.get(t) > 0)
-  observation didMergeRefused = state.info.tasks.exists(t => state.left.mergeRefusals.get(t) < MERGE_REFUSALS)
-  observation didDefect = state.left.defects < DEFECTS
+  observation didMergeRefused = state.info.tasks.exists(t => state.left.mergeRefusals.get(t) < state.info.bounds.mergeRefusals)
+  observation didDefect = state.left.defects < state.info.bounds.defects
   observation didNextChange = state.nextChanged
   observation didStopNoReturn = state.present.exists(t => state.phase.get(t) == Stopped and state.notices.contains((t, "no-return")))
   observation didEarlyStart = state.present.exists(t => started(state, t) and state.early.get(t) != Set())

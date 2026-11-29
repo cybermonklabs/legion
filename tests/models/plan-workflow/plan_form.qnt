@@ -10,6 +10,21 @@ module plan_form {
     tasks: int, parts: int, depth: int, steps: int, sharedKeys: int,
     separateMerges: int, longestChain: int
   }
+  // A run's bounds (workflow.qnt): failed reports per step (`k`), failed CI results per task of
+  // `ciTasks` (the others' CI passes), cleanup commits per attesting step, refused merges per task,
+  // and the owner's stops, the owner's later versions and the defects, per issue.
+  type Bounds = {
+    k: int, ciFails: int, ciTasks: Set[int], cleanups: int, mergeRefusals: int,
+    stops: int, versions: int, defects: int
+  }
+  // A setup of the model: a plan, the text that runs it, its bounds and whether Legion's own
+  // actions run to quiescence first (workflow.qnt, `othersMayAct`). `twins` names each property
+  // whose twin (workflow.qnt, `onFixtures`) reads this setup: a fixture of examples.qnt `FIXTURES`
+  // names them, a plan of `PLANS` and a setup of `WITNESSES` none.
+  type Setup = { plan: Plan, text: str, bounds: Bounds, reduce: bool, twins: Set[str] }
+  // The role `Test` by a name that `quint test` does not take for a test, which ends in `Test`:
+  // each corpus/*.qnt is a test file and imports the roles by name.
+  pure val Tester: Role = Test
 
   pure def taskIds(p: Plan): Set[int] = p.tasks.keys()
   pure def stepIds(p: Plan): Set[int] = p.steps.keys()

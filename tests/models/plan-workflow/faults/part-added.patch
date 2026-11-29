@@ -1,0 +1,8 @@
+# part-added (R10, R24): an added part starts only after its sub-owner adds it. Dropping it breaks startOrder.
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -4,3 +4,3 @@
+ module drop {
+-  pure val DROP = ""
++  pure val DROP = "part-added"
+ }

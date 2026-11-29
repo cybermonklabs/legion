@@ -1,0 +1,8 @@
+# v-serialize-joined (F-E, variant): joined steps that share an agent run in turn. Dropping it breaks oneStepPerAgent.
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -4,3 +4,3 @@
+ module drop {
+-  pure val DROP = ""
++  pure val DROP = "v-serialize-joined"
+ }

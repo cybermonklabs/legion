@@ -1,0 +1,8 @@
+# take-offer (R24): an agent takes a head only when Legion told it one. Dropping it breaks terminates.
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -4,3 +4,3 @@
+ module drop {
+-  pure val DROP = ""
++  pure val DROP = "take-offer"
+ }

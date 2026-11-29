@@ -1,0 +1,8 @@
+# refuse-wait-cycle (F-D, variant): a plan with a cycle of waits among starts, reports, finishes and merges is refused. Dropping it breaks completionOnFixtures.
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -4,3 +4,3 @@
+ module drop {
+-  pure val DROP = ""
++  pure val DROP = "refuse-wait-cycle"
+ }

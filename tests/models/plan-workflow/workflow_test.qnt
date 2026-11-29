@@ -26,18 +26,18 @@ module workflow_test {
   import plan_form.Review from "./plan_form"
   import plan_form.Other from "./plan_form"
   import examples.* from "./examples"
-  import workflow(PLANS = examplePlans, TEXT = "approved", DROP = "", REDUCE = false, K = 1,
-    CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
+  import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", REDUCE = false,
+    K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1) as w from "./workflow"
-  import workflow(PLANS = examplePlans, TEXT = "variant", DROP = "", REDUCE = false, K = 1,
-    CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
+  import workflow(PLANS = examplePlans, TEXTS = Set("variant"), SETUPS = List(), DROP = "", REDUCE = false,
+    K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1) as v from "./workflow"
   // The same texts under the reduction: Legion's own actions run to quiescence first.
-  import workflow(PLANS = examplePlans, TEXT = "approved", DROP = "", REDUCE = true, K = 1,
-    CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
+  import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", REDUCE = true,
+    K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1) as wr from "./workflow"
-  import workflow(PLANS = examplePlans, TEXT = "variant", DROP = "", REDUCE = true, K = 1,
-    CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
+  import workflow(PLANS = examplePlans, TEXTS = Set("variant"), SETUPS = List(), DROP = "", REDUCE = true,
+    K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1) as vr from "./workflow"
 
   pure def accepts(p) = refusals(p, "approved") == Set()
@@ -80,7 +80,7 @@ module workflow_test {
   })
   // The facts that workflow.qnt computes once at init equal plan_form.qnt's definitions.
   pure def factsAgree(p) = {
-    val i = w::facts(p)
+    val i = w::facts(w::planSetup(p, "approved"))
     val ts = taskIds(p)
     val ss = stepIds(p)
     and {
@@ -110,8 +110,10 @@ module workflow_test {
   }
   pure val factsTest = assert(and {
     examplePlans.foldl(true, (ok, p) => ok and factsAgree(p)),
-    w::facts(defaultPlan).defaultShape == Set(0), w::facts(independent).defaultShape == Set(),
-    w::facts(nestedRepair).addBranch.get(3) == Set(3), w::facts(nestedRepair).initial == Set(0, 1, 2)
+    w::facts(w::planSetup(defaultPlan, "approved")).defaultShape == Set(0),
+    w::facts(w::planSetup(independent, "approved")).defaultShape == Set(),
+    w::facts(w::planSetup(nestedRepair, "approved")).addBranch.get(3) == Set(3),
+    w::facts(w::planSetup(nestedRepair, "approved")).initial == Set(0, 1, 2)
   })
   pure def shapeIs(p, tasks, parts, depth, steps, sharedKeys, merges, chain) = shape(p) == {
     tasks: tasks, parts: parts, depth: depth, steps: steps, sharedKeys: sharedKeys,

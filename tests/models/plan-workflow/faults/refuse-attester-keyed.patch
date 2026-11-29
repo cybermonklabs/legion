@@ -1,0 +1,8 @@
+# refuse-attester-keyed (R14, R26): a plan where every step that attests an implementation task has the key of one of its implementers is refused. Dropping it breaks completionOnFixtures.
+--- a/tests/models/plan-workflow/drop.qnt
++++ b/tests/models/plan-workflow/drop.qnt
+@@ -4,3 +4,3 @@
+ module drop {
+-  pure val DROP = ""
++  pure val DROP = "refuse-attester-keyed"
+ }
