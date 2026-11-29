@@ -212,7 +212,8 @@ These public fixtures are regression data, not a fresh blind sample.
 ## Cache, exit codes and local checks
 
 Each valid judgement is cached under its packet, arm, repetition, owner, skill bytes and model configuration (model, reasoning effort, models file and executable), not the runner's source text.
-The served model id must match the requested model's complete id within its provider: `model-gateway/claude-opus-5-5` can be served as `claude-opus-5-5`. Only the requested route's outer provider prefix is removed; inner model-id prefixes are preserved, and the served id is not shortened.
+For agent-run judgements, the served model id must match the requested model's complete id within its provider: `model-gateway/claude-opus-5-5` can be served as `claude-opus-5-5`. Only the requested agent route's outer provider prefix is removed; inner model-id prefixes are preserved, and the served id is not shortened.
+Direct gateway calls and never-decide classifier cache entries require the exact requested gateway model name, such as `anthropic/claude-opus-5-5`; its bare name does not match.
 A real fallback-model response is a recorded fault and is retried, never scored as the requested model. This check also applies to saved access-fault attempts and previously accepted cache entries; rejected cached answers retain their served id and fault in `rejected-answer-<attempt>.json`.
 An identical command reuses valid answers without another model call.
 Faults, malformed responses, invalid option selections and bad ledgers are recorded as attempts, not final answers; up to three attempts are made per invocation.

@@ -203,6 +203,9 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
   const thinking = options.thinking ?? "high";
   if (!["minimal", "low", "medium", "high", "xhigh", "max"].includes(thinking))
     throw new Error("Unknown thinking level");
+  const providerSeparator = options.model.indexOf("/");
+  const modelId =
+    providerSeparator > 0 ? options.model.slice(providerSeparator + 1) : options.model;
   const source = join(ROOT, OWNER_PROXY_SKILL_PATH);
   const current = await skillBytes(source);
   const previous = join(out, "previous-05c3a040", "approval-review");
@@ -372,7 +375,7 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
         const answerPath = join(cache, "answer.json");
         if (await Bun.file(answerPath).exists()) {
           const cached = Result.parse(await Bun.file(answerPath).json());
-          const modelFault = servedModelFault(options.model, cached.model, true);
+          const modelFault = servedModelFault(options.model, cached.model, true, modelId);
           if (modelFault)
             await Bun.write(
               join(cache, `rejected-answer-${cached.attempts}.json`),
@@ -396,7 +399,7 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
             saved.failure?.startsWith("Out-of-packet access:") &&
             !(await Bun.file(join(cache, "started.json")).exists()) &&
             (await transcript.exists()) &&
-            servedModelFault(options.model, saved.model, true) === null &&
+            servedModelFault(options.model, saved.model, true, modelId) === null &&
             (await outsideReads(await transcript.text(), request.directory, request.home))
               .length === 0
           ) {
@@ -447,7 +450,8 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
           const transcript = clean(result.transcript ?? "");
           await Bun.write(join(cache, `attempt-${attempt}.jsonl`), transcript);
           const violations = await outsideReads(transcript, request.directory, request.home);
-          let failure = result.failure ?? servedModelFault(options.model, result.model, true);
+          let failure =
+            result.failure ?? servedModelFault(options.model, result.model, true, modelId);
           if (violations.length) {
             failure ??= `Out-of-packet access: ${violations.join(", ")}`;
             privacyFaults++;

@@ -483,20 +483,19 @@ export function labelsOf(text: string, labels: readonly string[]): string[] {
  * rows by endpoint (`servedModelFaultOf`), where a Jev arm asks for an alias and so is held to
  * naming its served model, not to the asked id.
  *
- * A provider/model request can be reported without its outer provider prefix. Match the whole
- * requested name or the complete model id inside that provider; retain inner model-id prefixes
- * and never shorten the served id. A different model or dated snapshot is still a fault.
+ * Gateway callers require the exact requested name. Agent callers can also supply the complete
+ * model id inside their selected provider as `modelId`, retaining any inner prefixes. This
+ * function strips neither name itself. Missing ids, different models and dated snapshots fault.
  * An ask that names no model has no served id that matches it.
  */
 export function servedModelFault(
   asked: string,
   served: string | null,
-  exactId: boolean
+  exactId: boolean,
+  modelId = asked
 ): string | null {
   if (served === null || served === "") return `asked ${asked}, and the answer names no model`;
   if (!exactId) return null;
-  const providerSeparator = asked.indexOf("/");
-  const modelId = providerSeparator > 0 ? asked.slice(providerSeparator + 1) : asked;
   if (asked !== "" && (served === asked || served === modelId)) return null;
   return `asked ${asked}, and the answer came from ${served}`;
 }

@@ -85,18 +85,26 @@ test("an earlier accepted fallback-model cache entry is rejected and retained as
 }, 30000);
 
 test.each([
-  ["model-gateway/claude-opus-5-5", "claude-opus-4-6", true],
-  ["model-gateway/claude-opus-5-5", "anthropic/claude-opus-4-6", true],
-  ["model-gateway/claude-opus-5-5", "model-gateway/claude-opus-5-5", false],
-  ["model-gateway/claude-opus-5-5", "claude-opus-5-5", false],
-  ["claude-opus-5-5", "claude-opus-5-5", false],
-  ["model-gateway/anthropic/claude-opus-5", "anthropic/claude-opus-5", false],
-  ["model-gateway/anthropic/claude-opus-5", "claude-opus-5", true],
-  ["model-gateway/claude-opus-5-5", "other-provider/claude-opus-5-5", true],
-] as const)("requested route %s served as %s has model fault %s", (asked, served, fault) => {
-  if (fault) expect(servedModelFault(asked, served, true)).not.toBeNull();
-  else expect(servedModelFault(asked, served, true)).toBeNull();
-});
+  ["model-gateway/claude-opus-5-5", "claude-opus-4-6", true, "claude-opus-5-5"],
+  ["model-gateway/claude-opus-5-5", "anthropic/claude-opus-4-6", true, "claude-opus-5-5"],
+  ["model-gateway/claude-opus-5-5", "model-gateway/claude-opus-5-5", false, "claude-opus-5-5"],
+  ["model-gateway/claude-opus-5-5", "claude-opus-5-5", false, "claude-opus-5-5"],
+  ["claude-opus-5-5", "claude-opus-5-5", false, "claude-opus-5-5"],
+  [
+    "model-gateway/anthropic/claude-opus-5",
+    "anthropic/claude-opus-5",
+    false,
+    "anthropic/claude-opus-5",
+  ],
+  ["model-gateway/anthropic/claude-opus-5", "claude-opus-5", true, "anthropic/claude-opus-5"],
+  ["model-gateway/claude-opus-5-5", "other-provider/claude-opus-5-5", true, "claude-opus-5-5"],
+] as const)(
+  "requested agent route %s served as %s has model fault %s",
+  (asked, served, fault, modelId) => {
+    if (fault) expect(servedModelFault(asked, served, true, modelId)).not.toBeNull();
+    else expect(servedModelFault(asked, served, true, modelId)).toBeNull();
+  }
+);
 
 test("a provider-qualified live request accepts the same bare model id without retrying", async () => {
   const { runtime, calls } = await fixture(

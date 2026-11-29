@@ -124,7 +124,6 @@ describe("servedModelFault", () => {
   test("takes the asked id, as the gateway echoes it and the agent reports it", () => {
     expect(servedModelFault(ASKED, ASKED, true)).toBeNull();
     expect(servedModelFault("claude-opus-5-5", "claude-opus-5-5", true)).toBeNull();
-    expect(servedModelFault(ASKED, "claude-opus-5-5", true)).toBeNull();
   });
 
   test("refuses the models a fallback ladder steps down to, naming the one that answered", () => {
@@ -134,8 +133,12 @@ describe("servedModelFault", () => {
     expect(servedModelFault(ASKED, "anthropic/claude-opus-5", true)).not.toBeNull();
   });
 
-  test("refuses a dated snapshot or another provider's model id", () => {
-    for (const served of ["anthropic/claude-opus-5-5-20261015", "pbc/claude-opus-5-5"]) {
+  test("refuses a dated snapshot, another provider's route, or the bare name of the asked id", () => {
+    for (const served of [
+      "anthropic/claude-opus-5-5-20261015",
+      "pbc/claude-opus-5-5",
+      "claude-opus-5-5",
+    ]) {
       expect(servedModelFault(ASKED, served, true)).toBe(
         `asked ${ASKED}, and the answer came from ${served}`
       );
