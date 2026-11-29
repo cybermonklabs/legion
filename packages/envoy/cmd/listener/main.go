@@ -1690,12 +1690,7 @@ func runListener(credentialWait time.Duration) {
 		messagesNAKed:     messagesNAKed,
 		deliveryDuration:  deliveryDuration,
 		roleKeptExpired:   roleKeptExpired,
-		// The walk's other outcomes beside the drop, the kept-role sweep's own readings (its walks'
-		// copies and the age of the copy its next walk is held at, sweepKeptRoleLanes), and the one
-		// publish a walk makes that is not a forward: a dropped copy's dead letter, stored on its
-		// sender's agent subject under the message id every listener gives it
-		// (endKeptCopyWithDeadLetter), or, for a copy Dispatch answers for - one its outbox kept, or
-		// one of its delivery of a post - its expiry notice to Dispatch (endKeptCopyWithExpiryNotice).
+
 		roleDeadLetters:       roleDeadLetters,
 		roleKeptExpiryNotices: roleKeptExpiryNotices,
 		roleKeptUndecodable:   roleKeptUndecodable,

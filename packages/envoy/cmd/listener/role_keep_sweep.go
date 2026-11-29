@@ -93,7 +93,10 @@ type keptRoleSweep struct {
 	// before the next pass. So each pass walks from 0 when it reads another identity or none, a
 	// last sequence below from less one, or a message at at's sequence that is not at
 	// (walkStartStands): a stream that holds at, with its sequence and its stored time, holds every
-	// message the pass that set from read up to it.
+	// message the pass that set from read up to it. at also leaves the stream when it reaches the
+	// stream's age, 72 hours, on a stream that stored no kept copy since or behind a lane that held
+	// the walk that long; the walk from 0 then reads what a walk from from would, as the stream
+	// holds no message older than at.
 	from uint64
 	// at is the copy from was set by - the copy the next walk starts at when a lane holds it,
 	// else the last copy the walk read - which the next pass reads back by its sequence before it
@@ -130,14 +133,16 @@ func newKeptRoleSweep() *keptRoleSweep {
 // the leader's memory each pass. Once a pass has completed, the next walks only the copies from the
 // oldest one that pass could not say is finished, which a copy waiting inside its hour keeps about
 // an hour and one interval behind the stream's end (keptRoleSweep.advance). A pass after one that
-// left a start reads back the copy that start was set by (walkStartStands), one read near the
-// stream's end. A pass walks from the stream's first copy when it reads another stream identity
-// than the last pass did, none, a last sequence below from less one, or a stream that no longer
-// holds that copy at its sequence with its stored time - a stream whose sequences went back, which
-// numbers its copies below from whether or not it has stored past from again since; all but the
-// first say so at WARN. A pass that cannot read the stream or that copy reads nothing more, under a
-// WARN, and the next pass reads again. A walk that fails is reported at WARN and its copies are
-// handed over all the same, and the pass leaves where the next walk starts as it was.
+// left a start reads back the copy that start was set by (walkStartStands): one read, near the
+// stream's end unless a lane holds the walk far back, of a block the walk's first read loads too.
+// A pass walks from the stream's first copy when it reads another stream identity than the last
+// pass did, none, a last sequence below from less one, or a stream that no longer holds that copy
+// at its sequence with its stored time - a stream whose sequences went back, which numbers its
+// copies below from whether or not it has stored past from again since, or one that copy left at
+// its age; all but the first say so at WARN. A pass that cannot read the stream or that copy reads
+// nothing more, under a WARN, and the next pass reads again. A walk that fails is reported at WARN
+// and its copies are handed over all the same, and the pass leaves where the next walk starts as it
+// was.
 //
 // The pass waits for a slot of sweep's pool, which its loop shares across passes, before it takes a
 // role's guard: a pass whose pool is full waits for the sweep's work on a role to end, or for ctx,
@@ -201,7 +206,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			return
 		}
 		if !stands {
-			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep's walk was left at a copy the stream no longer holds at its sequence, so it walks every kept copy",
+			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep's walk was left at a copy the stream no longer holds at its sequence (its sequences went back, or the copy left at its age), so it walks every kept copy",
 				slog.Uint64("from", sweep.from),
 				slog.Uint64("sequence", sweep.at.seq),
 				slog.String("stream", end.ID))
