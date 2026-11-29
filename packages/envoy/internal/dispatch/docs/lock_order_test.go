@@ -34,17 +34,20 @@ func lockOrderService(t *testing.T) (*store.Store, *Service, string) {
 }
 
 // waitForLockWait returns once a statement matching like waits on a lock, and fails at once with
-// the waiting operation's result if it returns first. The shared wait's failure names like, the
-// pattern it waited for, and the count of such waits it last read.
+// the waiting operation's result if it returns first. The wait has no bound of its own: its one
+// bound is the test binary's deadline less testwait's margin (testwait.Until). It reads the lock
+// waits on ctx without ctx's deadline and cancel (context.WithoutCancel), so a caller's context
+// that ends first cannot end the wait with a read error in place of the lock wait it names.
 func waitForLockWait(t *testing.T, ctx context.Context, database *store.Store, like string, returned <-chan error) {
 	t.Helper()
+	read := context.WithoutCancel(ctx)
 	testwait.Until(t, "a statement matching "+like+" to wait on a lock", func() (int, bool) {
 		select {
 		case err := <-returned:
 			t.Fatalf("the operation returned (%v) before any statement matching %s waited on a lock", err, like)
 		default:
 		}
-		waiting := lockWaits(t, ctx, database, like)
+		waiting := lockWaits(t, read, database, like)
 		return waiting, waiting > 0
 	})
 }
