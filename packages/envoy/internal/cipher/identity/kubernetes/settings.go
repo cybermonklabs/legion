@@ -212,9 +212,26 @@ func podAccountRefusal(setting, text, account string) error {
 	return nil
 }
 
+// ParseServiceAccount reads account as the account a service runs as, for the settings that name
+// one outside this package (BROKER_SERVICES, BROKER_SERVICE_LOGINS, BROKER_POD_REGISTRARS): the
+// subject as given, refused for a form that is not AccountForm (identity.FormError, which the
+// caller may answer with its own entry grammar) and for a namespace's default account in
+// DefaultAccountRefusal's words, which is what those settings have always said — their reader is
+// the broker, which gets no pod from such a token at all, where a pod-exchange setting's reader
+// cannot tell which pod is asking (podAccountRefusal).
+func ParseServiceAccount(setting, text, account string) (string, error) {
+	switch {
+	case !oauthwire.AccountSubject.MatchString(account):
+		return "", &identity.FormError{Words: fmt.Sprintf("%s must name %s accounts, got %q", setting, AccountForm, text)}
+	case isDefaultServiceAccount(account):
+		return "", DefaultAccountRefusal(setting, text)
+	}
+	return account, nil
+}
+
 // ParsePodAccount reads account as a pod's, for the settings that name one outside this package
-// (BROKER_SERVICES, BROKER_SERVICE_LOGINS, BROKER_POD_OPERATORS, BROKER_SESSION_ACCOUNT_PAIRS,
-// BROKER_POD_REGISTRARS): the subject as given, refused in podAccountRefusal's words.
+// (BROKER_POD_OPERATORS, BROKER_SESSION_ACCOUNT_PAIRS): the subject as given, refused in
+// podAccountRefusal's words.
 func ParsePodAccount(setting, text, account string) (string, error) {
 	if err := podAccountRefusal(setting, text, account); err != nil {
 		return "", err

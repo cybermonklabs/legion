@@ -107,14 +107,17 @@ type entry struct {
 	open            func(cfg any, shared Shared, keys func(issuer string) (*oidc.Keys, error), b *Boot) (opened, error)
 	parseAccount    func(setting, text, account string) (identity.Account, bool, error)
 	parsePodAccount func(setting, text, account string) (string, error)
-	accountForm     string
-	serves          func(cfg any, use identity.Use, site identity.Site) error
-	podsServed      func(cfg any, setting string) error
-	check           func(cfg any, shared Shared) error
-	mentions        func(cfg any, account identity.Account) []identity.Mention
-	services        func(cfg any) []string
-	logSettings     func(cfg any)
-	exchanges       func(cfg any) bool
+	// parseServiceAccount reads the account a service runs as, for the settings whose
+	// default-account refusal is the service one (ParseServiceAccount).
+	parseServiceAccount func(setting, text, account string) (string, error)
+	accountForm         string
+	serves              func(cfg any, use identity.Use, site identity.Site) error
+	podsServed          func(cfg any, setting string) error
+	check               func(cfg any, shared Shared) error
+	mentions            func(cfg any, account identity.Account) []identity.Mention
+	services            func(cfg any) []string
+	logSettings         func(cfg any)
+	exchanges           func(cfg any) bool
 	// natsAudience says whether this provider's own NATS audience setting carries a value
 	// (NATSAudience).
 	natsAudience func(cfg any) bool
@@ -371,6 +374,18 @@ func ParseAccount(setting, text, account string) (identity.Account, error) {
 // package (BROKER_SERVICES, BROKER_SERVICE_LOGINS, BROKER_POD_OPERATORS,
 // BROKER_SESSION_ACCOUNT_PAIRS, BROKER_POD_REGISTRARS): the pod provider's own reading, refused
 // in its words.
+func ParseServiceAccount(setting, text, account string) (string, error) {
+	for _, e := range entries {
+		if e.parseServiceAccount != nil {
+			return e.parseServiceAccount(setting, text, account)
+		}
+	}
+	return "", fmt.Errorf("%s names the account a service runs as, and this build of cipherd holds no identity provider that reads one", setting)
+}
+
+// ParsePodAccount reads account as a pod's, for the settings whose refusal of a namespace's
+// default account says the broker cannot tell which pod is asking (BROKER_POD_OPERATORS,
+// BROKER_SESSION_ACCOUNT_PAIRS).
 func ParsePodAccount(setting, text, account string) (string, error) {
 	for _, e := range entries {
 		if e.parsePodAccount != nil {

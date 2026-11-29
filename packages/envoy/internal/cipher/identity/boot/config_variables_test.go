@@ -1,9 +1,16 @@
 package boot_test
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/oidc"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/nats-io/nkeys"
@@ -462,5 +469,149 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 				t.Errorf("Load refused with\n  %q\nwant the sentence this broker gave before the move\n  %q", err.Error(), c.refusal)
 			}
 		})
+	}
+}
+
+// TestEveryAccountRefusalPathReadsAsConfigDid holds each distinct input a setting that names an
+// account refuses — a namespace's default account, and a form that is no account at all — to the
+// whole sentence this broker gave before the identity code moved into the providers. The table of
+// variables beside it carries one refused value per variable, which cannot see a variable's second
+// or third refusal path; these rows are those paths.
+//
+// The broker has two sentences for a default account, and which one a setting gives is part of
+// its operator interface: a setting the broker reads a service by (BROKER_SERVICES,
+// BROKER_SERVICE_LOGINS, BROKER_POD_REGISTRARS) says such a token proves nothing, and a setting
+// that reads a pod (BROKER_EXCHANGE_ACCOUNTS and the rest) says it cannot tell which pod is
+// asking. The last three rows are the pod-exchange control: they must keep their own sentence
+// while the others are repaired.
+func TestEveryAccountRefusalPathReadsAsConfigDid(t *testing.T) {
+	for _, c := range []struct {
+		// path names the setting and the input class, as the recording did.
+		path string
+		env  map[string]string
+		// refusal is the whole sentence main's own config.Load gave that input, recorded at the
+		// branch's base and compared byte for byte.
+		refusal string
+	}{
+		{
+			path:    "BROKER_SERVICES/default",
+			env:     map[string]string{"BROKER_SERVICES": "worker=system:serviceaccount:example-ns:default"},
+			refusal: "BROKER_SERVICES names a namespace's default service account, got \"worker=system:serviceaccount:example-ns:default\": every pod in that namespace whose spec names no account runs as it and can get a token for the broker's audience, so it proves nothing; name a dedicated account",
+		},
+		{
+			path:    "BROKER_SERVICES/form",
+			env:     map[string]string{"BROKER_SERVICES": "worker=not-a-service-account"},
+			refusal: "BROKER_SERVICES must be <service>=system:serviceaccount:<namespace>:<name> entries, each service lowercase letters, digits and hyphens, at most 64, not shared, got \"worker=not-a-service-account\"",
+		},
+		{
+			path:    "BROKER_SERVICE_LOGINS/default",
+			env:     cluster(map[string]string{"BROKER_SERVICE_LOGINS": "worker=system:serviceaccount:example-ns:default"}),
+			refusal: "BROKER_SERVICE_LOGINS names a namespace's default service account, got \"worker=system:serviceaccount:example-ns:default\": every pod in that namespace whose spec names no account runs as it and can get a token for the broker's audience, so it proves nothing; name a dedicated account",
+		},
+		{
+			path:    "BROKER_SERVICE_LOGINS/form",
+			env:     cluster(map[string]string{"BROKER_SERVICE_LOGINS": "worker=not-a-service-account"}),
+			refusal: "BROKER_SERVICE_LOGINS must be <service>=system:serviceaccount:<namespace>:<name> entries, each service lowercase letters, digits and hyphens, at most 64, not shared, got \"worker=not-a-service-account\"",
+		},
+		{
+			path:    "BROKER_POD_REGISTRARS/registrar-default",
+			env:     cluster(map[string]string{"BROKER_POD_REGISTRARS": "system:serviceaccount:example-ns:default=" + varAccount}),
+			refusal: "BROKER_POD_REGISTRARS names a namespace's default service account, got \"system:serviceaccount:example-ns:default=system:serviceaccount:example-ns:example-worker\": every pod in that namespace whose spec names no account runs as it and can get a token for the broker's audience, so it proves nothing; name a dedicated account",
+		},
+		{
+			path:    "BROKER_POD_REGISTRARS/pod-default",
+			env:     cluster(map[string]string{"BROKER_POD_REGISTRARS": "system:serviceaccount:example-ns:registrar=system:serviceaccount:example-ns:default"}),
+			refusal: "BROKER_POD_REGISTRARS names a namespace's default service account, got \"system:serviceaccount:example-ns:registrar=system:serviceaccount:example-ns:default\": every pod in that namespace whose spec names no account runs as it and can get a token for the broker's audience, so it proves nothing; name a dedicated account",
+		},
+		{
+			path:    "BROKER_POD_REGISTRARS/registrar-form",
+			env:     cluster(map[string]string{"BROKER_POD_REGISTRARS": "not-a-service-account=" + varAccount}),
+			refusal: "BROKER_POD_REGISTRARS must be <registrar account>=<pod account> entries, each account system:serviceaccount:<namespace>:<name>, got \"not-a-service-account=system:serviceaccount:example-ns:example-worker\"",
+		},
+		{
+			path:    "BROKER_POD_REGISTRARS/pod-form",
+			env:     cluster(map[string]string{"BROKER_POD_REGISTRARS": "system:serviceaccount:example-ns:registrar=not-a-service-account"}),
+			refusal: "BROKER_POD_REGISTRARS must be <registrar account>=<pod account> entries, each account system:serviceaccount:<namespace>:<name>, got \"system:serviceaccount:example-ns:registrar=not-a-service-account\"",
+		},
+		{
+			path:    "BROKER_SESSION_ACCOUNT_PAIRS/default",
+			env:     cluster(map[string]string{"BROKER_SESSION_ACCOUNT_PAIRS": "system:serviceaccount:example-ns:default=" + varAccount}),
+			refusal: "BROKER_SESSION_ACCOUNT_PAIRS names a namespace's default service account, got \"system:serviceaccount:example-ns:default=system:serviceaccount:example-ns:example-worker\": every pod in that namespace whose spec names no account runs as it, so its token says nothing about which pod is asking; name a dedicated account",
+		},
+		{
+			path:    "BROKER_API_ACCOUNTS/default",
+			env:     cluster(map[string]string{"BROKER_API_ACCOUNTS": "listener=system:serviceaccount:example-ns:default"}),
+			refusal: "BROKER_API_ACCOUNTS names a namespace's default service account, got \"listener=system:serviceaccount:example-ns:default\": every pod in that namespace whose spec names no account runs as it and can get a token for the broker's audience, so it proves nothing; name a dedicated account",
+		},
+		{
+			// The control of this set: a pod-exchange setting keeps its own sentence.
+			path:    "BROKER_EXCHANGE_ACCOUNTS/default",
+			env:     cluster(map[string]string{"BROKER_EXCHANGE_K8S_AUDIENCE": varExchangeAud, "BROKER_EXCHANGE_ACCOUNTS": "system:serviceaccount:example-ns:default=" + varProject + "=" + varPerson}),
+			refusal: "BROKER_EXCHANGE_ACCOUNTS names a namespace's default service account, got \"system:serviceaccount:example-ns:default=EXAMPLE=ada@example.com\": every pod in that namespace whose spec names no account runs as it, so its token says nothing about which pod is asking; name a dedicated account",
+		},
+		{
+			// The control of this set: a pod-exchange setting keeps its own sentence.
+			path:    "BROKER_EXCHANGE_ACCOUNTS/form",
+			env:     cluster(map[string]string{"BROKER_EXCHANGE_K8S_AUDIENCE": varExchangeAud, "BROKER_EXCHANGE_ACCOUNTS": "not-a-service-account=" + varProject + "=" + varPerson}),
+			refusal: "BROKER_EXCHANGE_ACCOUNTS must name system:serviceaccount:<namespace>:<name> accounts, got \"not-a-service-account=EXAMPLE=ada@example.com\"",
+		},
+		{
+			// The control of this set: a pod-exchange setting keeps its own sentence.
+			path:    "BROKER_EXCHANGE_READ_ACCOUNTS/default",
+			env:     cluster(map[string]string{"BROKER_EXCHANGE_K8S_AUDIENCE": varExchangeAud, "BROKER_EXCHANGE_READ_ACCOUNTS": "system:serviceaccount:example-ns:default=example-reader=read-session"}),
+			refusal: "BROKER_EXCHANGE_READ_ACCOUNTS names a namespace's default service account, got \"system:serviceaccount:example-ns:default=example-reader=read-session\": every pod in that namespace whose spec names no account runs as it, so its token says nothing about which pod is asking; name a dedicated account",
+		},
+	} {
+		t.Run(c.path, func(t *testing.T) {
+			_, err := loadWith(t, c.env)
+			if err == nil {
+				t.Fatalf("Load took this input, want %q", c.refusal)
+			}
+			if err.Error() != c.refusal {
+				t.Errorf("Load refused with\n  %q\nwant the sentence this broker gave before the move\n  %q", err.Error(), c.refusal)
+			}
+		})
+	}
+}
+
+// TestTheExchangeBootLineCountsEveryKindOfWorkflow: the one "token exchange" line an operator
+// watches at boot counts the workflow entries, the job entries and the result entries apart, as
+// this broker has always counted them. A deployment watching result_workflows to see its result
+// entries read would lose the field silently on upgrade, with the entries themselves still
+// working, so the count is read off the line and not only its presence.
+func TestTheExchangeBootLineCountsEveryKindOfWorkflow(t *testing.T) {
+	logged := &bytes.Buffer{}
+	logtest.SetDefault(t, slog.NewJSONHandler(logged, nil))
+	settings := settingsOf(t, map[string]string{
+		"BROKER_EXCHANGE_GITHUB_ISSUER":    varGitHubIssuer,
+		"BROKER_EXCHANGE_GITHUB_AUDIENCE":  varGitHubAud,
+		"BROKER_EXCHANGE_WORKFLOWS":        varRepository + "=" + varWorkflow + "=" + varRef + "=" + varProject + "=" + varPerson,
+		"BROKER_EXCHANGE_JOB_WORKFLOWS":    varRepository + "=.github/workflows/job.yaml=" + varRef + "=" + varProject,
+		"BROKER_EXCHANGE_RESULT_WORKFLOWS": varRepository + "=.github/workflows/ci-results.yaml=refs/heads/*=" + varProject + "=" + varPerson,
+	})
+	if _, err := boot.Open(context.Background(), settings, func(context.Context, string) (*oidc.Keys, error) {
+		return oidc.NewKeysAt(varGitHubIssuer), nil
+	}); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	var line map[string]any
+	for _, raw := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
+		var read map[string]any
+		if err := json.Unmarshal([]byte(raw), &read); err == nil && read["msg"] == "token exchange" {
+			line = read
+		}
+	}
+	if line == nil {
+		t.Fatalf("the boot wrote no token exchange line; it wrote %q", logged)
+	}
+	for field, want := range map[string]float64{"workflows": 1, "job_workflows": 1, "result_workflows": 1} {
+		got, held := line[field]
+		if !held {
+			t.Errorf("the token exchange line holds no %s field: %v", field, line)
+			continue
+		}
+		if got != want {
+			t.Errorf("the token exchange line counts %s = %v, want %v", field, got, want)
+		}
 	}
 }

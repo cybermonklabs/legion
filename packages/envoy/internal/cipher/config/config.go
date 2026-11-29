@@ -1161,7 +1161,7 @@ func parseServiceAccounts(setting, value string) ([]serviceAccountEntry, error) 
 		if !ok || !record.ValidService(service) || service == policy.OwnerShared {
 			return nil, entryForm(text)
 		}
-		if _, err := boot.ParsePodAccount(setting, text, subject); err != nil {
+		if _, err := boot.ParseServiceAccount(setting, text, subject); err != nil {
 			if errors.Is(err, boot.ErrAccountForm) {
 				return nil, entryForm(text)
 			}
@@ -1220,7 +1220,12 @@ func parsePodRegistrars(setting, value string) (api.PodRegistrars, error) {
 			return nil, fmt.Errorf("%s must be <registrar account>=<pod account> entries, each account %s, got %q", setting, boot.PodAccountForm(), text)
 		}
 		for _, side := range []string{registrar, pod} {
-			if _, err := boot.ParsePodAccount(setting, text, side); err != nil {
+			if _, err := boot.ParseServiceAccount(setting, text, side); err != nil {
+				// An account of no form is this setting's own grammar to refuse, which names both
+				// sides of the pair; every other refusal is the provider's own words.
+				if errors.Is(err, boot.ErrAccountForm) {
+					return nil, fmt.Errorf("%s must be <registrar account>=<pod account> entries, each account %s, got %q", setting, boot.PodAccountForm(), text)
+				}
 				return nil, err
 			}
 		}

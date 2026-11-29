@@ -36,7 +36,8 @@ func init() {
 					jobs++
 				}
 			}
-			return []any{"github", c.Issuer != "", "workflows", len(c.Workflows) - jobs, "job_workflows", jobs}
+			return []any{"github", c.Issuer != "", "workflows", len(c.Workflows) - jobs, "job_workflows", jobs,
+				"result_workflows", len(c.Results)}
 		},
 	})
 }

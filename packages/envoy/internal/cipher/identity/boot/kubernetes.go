@@ -11,12 +11,13 @@ import (
 func init() {
 	register(entry{
 		kind: kubernetes.Kind, rank: 10,
-		zero:            func() any { return kubernetes.Config{} },
-		load:            func(getenv func(string) string) (any, error) { return kubernetes.LoadConfig(getenv) },
-		open:            openKubernetes,
-		parseAccount:    kubernetes.ParseAccount,
-		parsePodAccount: kubernetes.ParsePodAccount,
-		accountForm:     kubernetes.AccountForm,
+		zero:                func() any { return kubernetes.Config{} },
+		load:                func(getenv func(string) string) (any, error) { return kubernetes.LoadConfig(getenv) },
+		open:                openKubernetes,
+		parseAccount:        kubernetes.ParseAccount,
+		parseServiceAccount: kubernetes.ParseServiceAccount,
+		parsePodAccount:     kubernetes.ParsePodAccount,
+		accountForm:         kubernetes.AccountForm,
 		serves: func(cfg any, use identity.Use, site identity.Site) error {
 			return cfg.(kubernetes.Config).Serves(use, site)
 		},
