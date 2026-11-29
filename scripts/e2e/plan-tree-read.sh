@@ -17,6 +17,11 @@
 #   - tree-parent-other-document: register_plan takes the first issue's prose-only plan.md v5
 #     from the tree. The store holds only task t from legion-plan.md v1, with its body and
 #     the written parent reference to r1. Task t is top-level.
+#   - tree-parent-spec-heading: register_plan takes the first issue's plan.md v6 from the tree.
+#     The store holds only top-level task a and its written parent reference to a live spec heading.
+#   - tree-parent-other-issue: register_plan takes the first issue's plan.md v7 from the tree.
+#     The store holds only top-level task a and its written parent reference to a block of
+#     the second issue's spec.
 #   - document-read: legion-plan.md v1 produces only task a, with the same steps and stored text.
 #   - document-needs-refused: legion-plan.md v2 has the task text of plan.md v3. Its 409 PLAN_REFUSED
 #     gives the same reasons in the same order.
