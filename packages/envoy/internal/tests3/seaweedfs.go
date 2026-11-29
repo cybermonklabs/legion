@@ -135,9 +135,6 @@ func startServer(ctx context.Context, t testing.TB, script string) (testcontaine
 			// The one-node master bootstraps its own HashiCorp Raft at once instead of
 			// waiting for the default Raft election.
 			"-master.raftHashicorp", "-master.raftBootstrap",
-			// Stop the volume server without its default 10-second delay. The test waits
-			// for the container to stop, subject to testcontainers' stop timeout.
-			"-volume.preStopSeconds=0",
 		),
 		testcontainers.WithFiles(testcontainers.ContainerFile{
 			Reader:            strings.NewReader(script),
@@ -153,7 +150,10 @@ func startServer(ctx context.Context, t testing.TB, script string) (testcontaine
 			hostConfig.Memory = 1 << 30
 		}),
 	)
-	testcontainers.CleanupContainer(t, container)
+	// Start registers its final check after this cleanup, so the check runs first.
+	// The container holds nothing the test needs after its last check. A zero stop timeout
+	// kills it immediately instead of allowing the default 10 seconds for a clean stop.
+	testcontainers.CleanupContainer(t, container, testcontainers.StopTimeout(0))
 	if err != nil {
 		t.Fatalf("start the S3-compatible server: %v", err)
 	}
