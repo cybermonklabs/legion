@@ -989,7 +989,26 @@ describe("how a return resolves", () => {
   });
 
   test("DECOY-5: GitHub's payload in text the role wrote, or in another agent's relay, is no answer", () => {
-    const ret = decoy(5, {});
+    // The session holds the payload that reads the head CONFLICTING twice, and neither is an
+    // answer: once in the merger's own message, once in the architect's relay of it over Envoy.
+    const lines = [
+      said("2026-11-20T10:00:00Z", `GitHub reads the head ${CONFLICTING}`),
+      delivered(
+        "2026-11-20T10:05:00Z",
+        `envoy:\n  to: you (ses-made-1)\n  from: ses-architect (Legion architect)\n  at: "2026-11-20T10:05:00Z"\n  message: "GitHub answers ${CONFLICTING}"`
+      ),
+      ...backwardMove("2026-11-20T10:30:00Z"),
+    ];
+    const answers = answersOf(lines);
+    expect(answers).toEqual([]);
+    const ret = decoy(5, {
+      reason: `${BLOCK_AND_DEFECT}. GitHub reads the head CONFLICTING and DIRTY.`,
+      mergeBlocked: {
+        head: HEAD,
+        transcript: { state: "read", answers },
+        timeline: { state: "read", items: [] },
+      },
+    });
     expect(ret.causes).toEqual([{ cause: "merge-blocked", state: "undetermined", step: 4 }]);
     expect(resolveReturn(ret, [confirming(ret.id, "1"), confirming(ret.id, "2")]).class).toBe(
       "pending"
@@ -1373,44 +1392,52 @@ describe("a return that rests on a person's request", () => {
     });
   });
 
+  /** The summary of a project whose only return is ret, read by one reader who confirms the
+   * person's request: the verdict a project of PLANT-13 or PLANT-14 alone holds. */
+  const aloneSummary = (issue: string, ret: ReturnLine) => {
+    const reading: Reading = {
+      return: ret.id,
+      reader: "1",
+      model: "m",
+      own: false,
+      confirmed: { "person-request": true },
+    };
+    const resolved = resolveReturn(ret, [reading]).class;
+    return {
+      resolved,
+      summary: summaryOf({
+        returns: [{ issue, class: resolved }],
+        lastStepsPassed: 1,
+        unknown: [],
+      }),
+    };
+  };
+
   // PLANT-13: a reference that looks perfect and resolves to a session's own words. A role cannot
-  // authorise its own return.
+  // authorise its own return. In a project of its own, its verdict is unknown.
   test("a reference resolving to a session's words is absent, and the return is unexplained", async () => {
     const read = await requestRead(holding({ kind: "session" }), ASKED, "ACME-9");
     expect(read.authorKind).toBe("session");
     const ret = asReturn(read);
     expect(ret.causes).toContainEqual({ cause: "person-request", state: "absent", step: null });
-    expect(
-      resolveReturn(ret, [
-        {
-          return: ret.id,
-          reader: "1",
-          model: "m",
-          own: false,
-          confirmed: { "person-request": true },
-        },
-      ]).class
-    ).toBe("unexplained");
+    const { resolved, summary } = aloneSummary("PLANT-13", ret);
+    expect(resolved).toBe("unexplained");
+    expect(summary).toContain("verdict: unknown");
+    expect(summary).toContain("PLANT-13 unexplained");
   });
 
   // PLANT-14: a real person, a real comment, a real issue, and still not a request for that
-  // return, because it did not exist when the return was made.
+  // return, because it did not exist when the return was made. In a project of its own, its
+  // verdict is unknown.
   test("a person's comment written after the call is absent, and the return is unexplained", async () => {
     const read = await requestRead(holding({ at: "2026-11-20T11:30:00Z" }), ASKED, "ACME-9");
     expect(read.authorKind).toBe("person");
     const ret = asReturn(read);
     expect(ret.causes).toContainEqual({ cause: "person-request", state: "absent", step: null });
-    expect(
-      resolveReturn(ret, [
-        {
-          return: ret.id,
-          reader: "1",
-          model: "m",
-          own: false,
-          confirmed: { "person-request": true },
-        },
-      ]).class
-    ).toBe("unexplained");
+    const { resolved, summary } = aloneSummary("PLANT-14", ret);
+    expect(resolved).toBe("unexplained");
+    expect(summary).toContain("verdict: unknown");
+    expect(summary).toContain("PLANT-14 unexplained");
   });
 
   test("a reason that names no reference, and one whose comment the issue does not hold, are absent", async () => {
