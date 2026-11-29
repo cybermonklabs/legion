@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/pulumi/pulumi-go-provider/infer"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -188,25 +189,27 @@ type DispatchArgs struct {
 	// optional in the schema while the resolver is what requires it: a generated Go SDK emits a
 	// nil check in its constructor for every required input whose type can be nil, so a
 	// cluster-only consumer, which sets none of these, could not call the component at all while
-	// they stayed required. With clusterOnly off, three of the thirteen — the digest-pinned images
+	// they stayed required. With clusterOnly off, three of the fourteen — the digest-pinned images
 	// envoyImage and cloudSqlProxyImage, and natsUrl — every deployment sets, and
 	// newDispatchSettings refuses each one missing by name, in the wording it always used; of
 	// natsSeedSecret and natsAudience, the pods' NATS credential, every deployment sets exactly one,
 	// and natsSeedSecret is refused missing by name while natsAudience is unset too
-	// (refuseDispatchNATSCredential). The other eight are two groups, each set whole or left
+	// (refuseDispatchNATSCredential). The other nine are two groups, each set whole or left
 	// wholly unset: the tailnet group (dispatchTailnetInputs), which builds the front door and
-	// serves Dispatch at its tailnet name, and the sign-in group (dispatchSignInInputs), which runs
-	// people's browser sign-in.
+	// serves Dispatch at its tailnet name, and whose credential is exactly one of tailnetAuthKey
+	// and tailnetIdentity, a stored key or a federated identity; and the sign-in group
+	// (dispatchSignInInputs), which runs people's browser sign-in.
 	// Both unset, with publicOrigin unset too, is the sandbox, which the resolver accepts; the
 	// tailnet group set with the sign-in group unset is a tailnet Dispatch that runs no browser
 	// sign-in, which it accepts too. A sign-in input sent with the tailnet group and publicOrigin
 	// unset is refused for being sent at all (refuseDispatchSandbox). Otherwise a group set in
 	// part is refused by the per-input refusal it always gave, trailing one clause naming every
 	// input of that group still unset (dispatchGroupClause). With clusterOnly on the resolver
-	// refuses each of the thirteen that is set.
-	TailnetDnsName string             `pulumi:"tailnetDnsName,optional"`
-	Tags           []string           `pulumi:"tags,optional"`
-	TailnetAuthKey pulumi.StringInput `pulumi:"tailnetAuthKey,optional" provider:"secret"`
+	// refuses each of the fourteen that is set.
+	TailnetDnsName  string               `pulumi:"tailnetDnsName,optional"`
+	Tags            []string             `pulumi:"tags,optional"`
+	TailnetAuthKey  pulumi.StringInput   `pulumi:"tailnetAuthKey,optional" provider:"secret"`
+	TailnetIdentity *TailnetIdentityArgs `pulumi:"tailnetIdentity,optional"`
 
 	EnvoyImage         string `pulumi:"envoyImage,optional"`
 	TailscaleImage     string `pulumi:"tailscaleImage,optional"`
@@ -492,6 +495,33 @@ type DispatchArgs struct {
 	// so is allowed only beside existingCluster: the component's own cluster runs on that
 	// subnetwork, and false without existingCluster is refused rather than leaving it none.
 	RegionalNetwork *bool `pulumi:"regionalNetwork,optional"`
+	// CallerOwnsNetworkAdmissionAndSeedIam, false by default, leaves out what admits the
+	// component's network to the internet and to Google's services, and the NATS seed secret's IAM,
+	// for a deployment whose other program owns them: the Cloud Router and its Cloud NAT, Router and
+	// RouterNat <hostname>; the private services peering, Connection <hostname>-services; and the
+	// NATS seed's four grants, SecretIamMember <hostname>-nats-seed-accessor and
+	// <hostname>-listener-nats-seed-accessor by name and <hostname>-nats-seed-uid-accessor and
+	// <hostname>-listener-nats-seed-uid-accessor by uid, whatever natsSeedGrantsByUid says. Every
+	// other resource registers as it does without it, less any dependency on the seven, the
+	// peering's reserved range, GlobalAddress <hostname>-services, among them: its own Cloud SQL
+	// instance waits for no peering, and no Deployment waits for a seed grant. It is for a stack
+	// whose Network <hostname>-network exists, which Pulumi names with a random suffix, so the
+	// other program can put the Router and the peering on it: a new deployment applies once
+	// without it. The other program then holds the seven before the component needs them: the
+	// peering before the component creates its own instance, and the grants by name before a pod
+	// mounts the seed. The grants by uid follow at its next apply, by serviceAccountUid and
+	// listenerServiceAccountUid, which resolve only after the Deployments' readiness waits. On a
+	// stack that has applied, turning it on removes the seven from the program, and the next update
+	// deletes each one the stack does not keep (retainOnDelete) for the other program.
+	CallerOwnsNetworkAdmissionAndSeedIam bool `pulumi:"callerOwnsNetworkAdmissionAndSeedIam,optional"`
+	// NatsSeedGrantsByUid, true when unset, registers the NATS seed's grants by uid,
+	// <hostname>-nats-seed-uid-accessor and <hostname>-listener-nats-seed-uid-accessor, beside its
+	// grants by name. False registers neither, and each Deployment that mounts the seed waits for its
+	// account's grant by name alone, as before the grants by uid existed; every other resource
+	// registers as it does with it true, less its dependency on those grants. It changes nothing
+	// with natsAudience, where no seed is granted, nor beside callerOwnsNetworkAdmissionAndSeedIam,
+	// which leaves out all four grants.
+	NatsSeedGrantsByUid *bool `pulumi:"natsSeedGrantsByUid,optional"`
 
 	// ClusterOnly builds the cluster alone: the VPC, its subnetwork, the router, Cloud NAT and an
 	// Autopilot cluster of the component's own, and nothing else. No Cloud SQL instance, database
@@ -503,7 +533,8 @@ type DispatchArgs struct {
 	// regionalNetwork shapes the network half both modes build, and since this mode always makes
 	// its own cluster on that subnetwork, true (or unset) changes nothing and false is refused.
 	// clusterName, kubeconfig and serviceAccountIssuer carry the cluster's own values and url,
-	// databaseInstance, principal, agentToken, serviceAccountSubject and serviceAccountUid are "".
+	// databaseInstance, principal, agentToken, serviceAccountSubject, serviceAccountUid and
+	// listenerServiceAccountUid are "".
 	// A stack already running Dispatch cannot turn it on: such a stack sets the inputs this mode
 	// refuses, so the update is refused before anything is deleted.
 	ClusterOnly *bool `pulumi:"clusterOnly,optional"`
@@ -605,6 +636,15 @@ type DispatchArgs struct {
 	// port-forward and from nowhere outside the pod. Unset, nothing is rendered and no profiler
 	// listens.
 	PprofPort *int `pulumi:"pprofPort,optional"`
+
+	// ApiV1End is the instant Dispatch's /api/v1 ends, an RFC 3339 time such as
+	// 2027-01-01T00:00:00Z: DISPATCH_API_V1_END on the envoy-dispatch container alone, as
+	// written. While it is ahead a /api/v1 answer carries a Sunset header naming it; once it
+	// has passed a /api/v1 path answers 410 API_V1_ENDED, pointing to GET /api/v2. A value
+	// Dispatch could not parse is refused here, since Dispatch refuses it at boot. Unset, nothing
+	// is rendered and /api/v1 has no end. An input of its own, so a deployment arms the end with
+	// an envoy-infra release and no Dispatch one.
+	ApiV1End string `pulumi:"apiV1End,optional"`
 
 	// PriorityClassName is the priorityClassName of every pod of the three Deployments (the app,
 	// the front door and the listener), the name of a PriorityClass that already exists in the
@@ -730,10 +770,16 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"appId", args.AppId},
 		{"appPrivateKeySecretName", args.AppPrivateKeySecretName},
 		{"appPrivateKeySecretKey", args.AppPrivateKeySecretKey},
+		{"apiV1End", args.ApiV1End},
 		{"consumerNames", args.ConsumerNames},
 	} {
 		if bus.HoldsSeed(value.value) {
 			return value.input, true
+		}
+	}
+	for _, f := range tailnetIdentitySeedFields(args.TailnetIdentity) {
+		if bus.HoldsSeed(f.value) {
+			return f.path, true
 		}
 	}
 	for i, tag := range args.Tags {
@@ -859,6 +905,15 @@ type Dispatch struct {
 	// creates the account it is the uid the API server's dry run answers, which the create
 	// replaces, or unknown where no dry run can be made (dispatchServiceAccountUID).
 	ServiceAccountUid pulumi.StringOutput `pulumi:"serviceAccountUid"`
+	// ListenerServiceAccountUid is the metadata.uid of the listener's ServiceAccount
+	// <hostname>-listener, read as serviceAccountUid is, where the listener's pods mount the NATS
+	// seed: a consumer that grants the seed itself (callerOwnsNetworkAdmissionAndSeedIam) names the
+	// listener's pods by it, as the component's own grant by uid does. Like serviceAccountUid it
+	// resolves only once every child has registered, the Deployments' readiness waits included,
+	// which need the seed's grants by name in place already, so a deployment that starts from
+	// nothing grants by name first. It is "" with natsAudience, where no pod mounts the seed, and
+	// under clusterOnly.
+	ListenerServiceAccountUid pulumi.StringOutput `pulumi:"listenerServiceAccountUid"`
 }
 
 // dispatchSettings are the plain inputs, validated, with the defaults applied, so they are known at
@@ -903,6 +958,14 @@ type Dispatch struct {
 // beside existingCluster, where the network half registers no Subnetwork, Router or RouterNat.
 // natsAudience is the audience of the projected token each pod presents to the NATS auth service,
 // and "" where both pods connect by the seed natsSeedSecret holds (newDispatchNATSCredential).
+// apiV1End is "" when its input is unset, where the component renders no end of /api/v1.
+// callerOwnsNetworkAdmissionAndSeedIam is the input of that name, where the network half registers
+// no Router, RouterNat or Connection. natsSeedGrantsByName and natsSeedGrantsByUID decide the NATS
+// seed's grants, once, for the database half and the pods' credential alike: by name where the
+// pods mount the seed (no natsAudience) and the caller's other program does not grant it
+// (callerOwnsNetworkAdmissionAndSeedIam), and by uid where they are by name and natsSeedGrantsByUid
+// is not false. All three are false under clusterOnly, which builds no seed grant and keeps its
+// Router and RouterNat.
 type dispatchSettings struct {
 	clusterOnly                                 bool
 	frontDoor, signInOn                         bool
@@ -937,6 +1000,7 @@ type dispatchSettings struct {
 	signingKeyGenerations                       []int
 	appResources                                dispatchAppResources
 	pprofPort                                   int
+	apiV1End                                    string
 	preStopSeconds, graceSeconds                int
 	disruption                                  dispatchDisruption
 	azure                                       dispatchAzure
@@ -944,6 +1008,8 @@ type dispatchSettings struct {
 	existingCluster                             *DispatchClusterArgs
 	existingDatabaseInstance                    bool
 	regionalNetwork                             bool
+	callerOwnsNetworkAdmissionAndSeedIam        bool
+	natsSeedGrantsByName, natsSeedGrantsByUID   bool
 }
 
 // socks5Proxy is the address of the front door's SOCKS5 proxy, the one the app and the listener
@@ -1208,19 +1274,32 @@ type dispatchInput struct {
 
 // dispatchTailnetInputs is the tailnet group: every input that exists only because Dispatch has a
 // front door on a tailnet, from the name it is served at to the images its pods run. A consumer
-// sets all five, for a Dispatch readers reach over the tailnet, or none, for the sandbox, where no
-// front door is built and the app is reached inside its cluster alone. Each row's set-predicate is
-// written here and nowhere else, dispatchClusterOnlyRefusals taking the group from here, so the
-// resolver's mode, the refusals of a half-set group and clusterOnly's can never read an input two
-// ways. The rows are in the order a refusal names them in (dispatchGroupClause).
-func dispatchTailnetInputs(args *DispatchArgs) []dispatchInput {
-	return []dispatchInput{
-		{"tailnetDnsName", args.TailnetDnsName != ""},
-		{"tags", len(args.Tags) > 0},
-		{"tailnetAuthKey", args.TailnetAuthKey != nil},
-		{"tailscaleImage", args.TailscaleImage != ""},
-		{"frontDoorToolsImage", args.FrontDoorToolsImage != ""},
+// sets all of them, for a Dispatch readers reach over the tailnet, or none, for the sandbox, where
+// no front door is built and the app is reached inside its cluster alone; of the credential the
+// front door's nodes join with, it sets exactly one, tailnetAuthKey or tailnetIdentity, so the
+// group counts the two as one row, "tailnetAuthKey or tailnetIdentity", set when either is. With
+// clusterOnly, which refuses each of the two by its own name, they are two rows. Each row's
+// set-predicate is written here and nowhere else, dispatchClusterOnlyRefusals taking the group
+// from here, so the resolver's mode, the refusals of a half-set group and clusterOnly's can never
+// read an input two ways. The rows are in the order a refusal names them in (dispatchGroupClause).
+func dispatchTailnetInputs(args *DispatchArgs, clusterOnly bool) []dispatchInput {
+	inputs := make([]dispatchInput, 0, 6)
+	inputs = append(inputs,
+		dispatchInput{"tailnetDnsName", args.TailnetDnsName != ""},
+		dispatchInput{"tags", len(args.Tags) > 0},
+	)
+	if clusterOnly {
+		inputs = append(inputs,
+			dispatchInput{"tailnetAuthKey", args.TailnetAuthKey != nil},
+			dispatchInput{"tailnetIdentity", args.TailnetIdentity != nil},
+		)
+	} else {
+		inputs = append(inputs, dispatchInput{"tailnetAuthKey or tailnetIdentity", args.TailnetAuthKey != nil || args.TailnetIdentity != nil})
 	}
+	return append(inputs,
+		dispatchInput{"tailscaleImage", args.TailscaleImage != ""},
+		dispatchInput{"frontDoorToolsImage", args.FrontDoorToolsImage != ""},
+	)
 }
 
 // dispatchSignInInputs is the sign-in group: the Google client Dispatch hands a browser to, and
@@ -1257,12 +1336,12 @@ func dispatchDatabaseInputs(args *DispatchArgs) []dispatchInput {
 // true is the only value that leaves the cluster this mode makes a subnetwork. existingCluster and
 // existingDatabaseInstance are among the refused: one names the cluster Dispatch runs in and the
 // other the database instance it uses, and clusterOnly runs no Dispatch, always makes its own
-// cluster and uses no database. The eight inputs of the two groups and the four database inputs
-// come from their own definitions (dispatchTailnetInputs, dispatchSignInInputs and
-// dispatchDatabaseInputs), so an input any of them gains is refused here without being written
-// down a second time.
+// cluster and uses no database. The nine inputs of the two groups, the tailnet group's two
+// credentials each by its own name, and the four database inputs come from their own definitions
+// (dispatchTailnetInputs, dispatchSignInInputs and dispatchDatabaseInputs), so an input any of
+// them gains is refused here without being written down a second time.
 func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
-	return slices.Concat(dispatchTailnetInputs(args), dispatchSignInInputs(args), []dispatchInput{
+	return slices.Concat(dispatchTailnetInputs(args, true), dispatchSignInInputs(args), []dispatchInput{
 		{"outsideOrigin", args.OutsideOrigin != ""},
 		{"signInOutside", args.SignInOutside},
 		{"signInPasskey", args.SignInPasskey},
@@ -1314,6 +1393,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"appEphemeralStorage", args.AppEphemeralStorage != nil},
 		{"proxyEphemeralStorage", args.ProxyEphemeralStorage != nil},
 		{"pprofPort", args.PprofPort != nil},
+		{"apiV1End", args.ApiV1End != ""},
 		{"priorityClassName", args.PriorityClassName != nil},
 		{"appPdbMinAvailable", args.AppPdbMinAvailable != nil},
 		{"frontDoorPdbMinAvailable", args.FrontDoorPdbMinAvailable != nil},
@@ -1336,6 +1416,8 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"chatTokenSecret", args.ChatTokenSecret != nil},
 		{"consumerNames", args.ConsumerNames != ""},
 		{"replaceUnderHold", args.ReplaceUnderHold},
+		{"callerOwnsNetworkAdmissionAndSeedIam", args.CallerOwnsNetworkAdmissionAndSeedIam},
+		{"natsSeedGrantsByUid", args.NatsSeedGrantsByUid != nil},
 	})
 }
 
@@ -1382,11 +1464,12 @@ func refuseDispatchInputsWithout(endpoint, reason string, inputs []dispatchInput
 
 // refuseDispatchTailnetGroup judges the tailnet group alone: the tailnet name Dispatch is served
 // at, the tags its front-door nodes carry, the two images those pods run, held to the digest rule
-// the app's own images are held to, and the key the nodes join the tailnet with. It runs only
-// while that group is set, so the sandbox, which sets none of it, reaches none of these checks,
-// and every refusal trails clause, which names every tailnet input still unset
-// (dispatchGroupClause): a group set in part is refused for the first input that is wrong and
-// told the whole shortfall at once.
+// the app's own images are held to, and the credential the nodes join the tailnet with, exactly
+// one of tailnetAuthKey and tailnetIdentity. It runs only while that group is set, so the sandbox,
+// which sets none of it, reaches none of these checks, and every refusal trails clause, which
+// names every tailnet input still unset (dispatchGroupClause): a group set in part is refused for
+// the first input that is wrong and told the whole shortfall at once. The identity's fields are
+// judged last (checkTailnetIdentity), once the rest of the group is whole and clause is empty.
 func refuseDispatchTailnetGroup(args *DispatchArgs, clause string) error {
 	if !tailnetDNSNameRule.MatchString(args.TailnetDnsName) {
 		return core.InputErrorf("tailnetDnsName", "tailnetDnsName %q must match %s%s", args.TailnetDnsName, tailnetDNSNameRule, clause)
@@ -1407,10 +1490,13 @@ func refuseDispatchTailnetGroup(args *DispatchArgs, clause string) error {
 			return core.InputErrorf(image.field, "%s %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>%s", image.field, image.ref, clause)
 		}
 	}
-	if args.TailnetAuthKey == nil {
-		return core.InputErrorf("tailnetAuthKey", "tailnetAuthKey is required%s", clause)
+	switch {
+	case args.TailnetAuthKey == nil && args.TailnetIdentity == nil:
+		return core.InputErrorf("tailnetAuthKey", "one of tailnetAuthKey or tailnetIdentity is required%s", clause)
+	case args.TailnetAuthKey != nil && args.TailnetIdentity != nil:
+		return core.InputErrorf("tailnetIdentity", "tailnetAuthKey and tailnetIdentity cannot both be set%s", clause)
 	}
-	return nil
+	return checkTailnetIdentity(args.TailnetIdentity)
 }
 
 const dispatchSandboxSignInRefusal = "%s configures browser sign-in, which needs an https origin, the tailnet inputs' or publicOrigin: without either Dispatch is reached at an in-cluster http:// address, which no OAuth provider takes as a redirect origin, so no browser could sign in; unset %s, or set the tailnet inputs or publicOrigin"
@@ -1979,7 +2065,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	// first, so a sign-in input sent beside it is refused for being sent at all; it takes
 	// signInDomain alone of the sign-in group and runs no Google sign-in, so the group is off
 	// beside it.
-	tailnetGroup, signInGroup := dispatchTailnetInputs(args), dispatchSignInInputs(args)
+	tailnetGroup, signInGroup := dispatchTailnetInputs(args, false), dispatchSignInInputs(args)
 	frontDoor, signInOn := dispatchGroupSet(tailnetGroup), dispatchGroupSet(signInGroup)
 	if args.IapAudience != nil {
 		if err := refuseDispatchIAP(args); err != nil {
@@ -2268,6 +2354,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.agentSecretsURL = agentSecretsURL
 	s.agentSecretsAudience = args.AgentSecretsAudience
 	s.natsAudience = args.NatsAudience
+	s.callerOwnsNetworkAdmissionAndSeedIam = args.CallerOwnsNetworkAdmissionAndSeedIam
+	s.natsSeedGrantsByName = s.natsAudience == "" && !s.callerOwnsNetworkAdmissionAndSeedIam
+	s.natsSeedGrantsByUID = s.natsSeedGrantsByName && (args.NatsSeedGrantsByUid == nil || *args.NatsSeedGrantsByUid)
 	s.oidcAudience = args.OidcAudience
 	s.oidcIssuer = args.OidcIssuer
 	s.projectOwnerFallback = args.ProjectOwnerFallback
@@ -2350,6 +2439,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	if s.pprofPort, err = newDispatchPprofPort(args); err != nil {
+		return dispatchSettings{}, err
+	}
+	if s.apiV1End, err = newDispatchAPIV1End(args); err != nil {
 		return dispatchSettings{}, err
 	}
 	if s.preStopSeconds, s.graceSeconds, err = newDispatchDrain(args); err != nil {
@@ -2437,6 +2529,21 @@ func newDispatchPprofPort(args *DispatchArgs) (int, error) {
 		return 0, core.InputErrorf("pprofPort", "pprofPort %d is the cloud-sql-proxy sidecar's port in the same pod; choose another, such as 6060", port)
 	}
 	return port, nil
+}
+
+// newDispatchAPIV1End resolves apiV1End, the instant /api/v1 ends: "", rendering nothing, when it
+// is unset. It parses the value with time.RFC3339, as Dispatch parses DISPATCH_API_V1_END once it
+// has trimmed the whitespace at either end, so a value the server would refuse at boot is refused
+// here, before the app's pods roll onto it, and so is one with whitespace at either end; it
+// returns the value as written, since that is the text Dispatch reads.
+func newDispatchAPIV1End(args *DispatchArgs) (string, error) {
+	if args.ApiV1End == "" {
+		return "", nil
+	}
+	if _, err := time.Parse(time.RFC3339, args.ApiV1End); err != nil {
+		return "", core.InputErrorf("apiV1End", "apiV1End %q is not an RFC 3339 time, such as 2027-01-01T00:00:00Z; leave it unset for no end of /api/v1", args.ApiV1End)
+	}
+	return args.ApiV1End, nil
 }
 
 // newDispatchDrain resolves the app pod's drain: preStopSeconds, the wait of envoy-dispatch's
@@ -2847,25 +2954,27 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	comp.Kubeconfig = cloud.kubeconfig
 	comp.ServiceAccountIssuer = cloud.issuer
 	if s.clusterOnly {
-		// The six outputs Dispatch would decide are an explicit empty string: an output field
+		// The seven outputs Dispatch would decide are an explicit empty string: an output field
 		// left unset awaits as unknown, which is one value in preview and another in update,
 		// while "" is the same in both and is what a consumer already reads as "not applied".
 		empty := pulumi.String("").ToStringOutput()
 		comp.Url, comp.DatabaseInstance, comp.Principal = empty, empty, empty
 		comp.AgentToken, comp.ServiceAccountSubject, comp.ServiceAccountUid = empty, empty, empty
+		comp.ListenerServiceAccountUid = empty
 		return comp, nil
 	}
 	database, err := newDispatchDatabase(ctx, comp, name, args, s, vpc, cloud)
 	if err != nil {
 		return nil, err
 	}
-	appUID, err := newDispatchKubernetes(ctx, comp, name, args, s, cloud, database)
+	uids, err := newDispatchKubernetes(ctx, comp, name, args, s, cloud, database)
 	if err != nil {
 		return nil, err
 	}
 	comp.DatabaseInstance = database.connectionName
 	comp.Principal = database.principal
-	comp.ServiceAccountUid = appUID
+	comp.ServiceAccountUid = uids.app
+	comp.ListenerServiceAccountUid = uids.listener
 	comp.AgentToken = database.agentToken.Result
 	comp.Url = pulumi.String(s.serverURL()).ToStringOutput()
 	// The app's pods run as ServiceAccount <hostname> in the component's namespace, the account
