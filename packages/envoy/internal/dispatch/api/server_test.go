@@ -191,8 +191,7 @@ type testServerOptions struct {
 	// documentClock is the document service's clock (docs.Deps.Clock), which its settlement timers
 	// and its other waits run on: nil is the real clock, and a test that moves the settlements
 	// itself passes a clocktest.Fake. Where it is set, settle stays zero and the service runs
-	// production's settle (docs.DefaultSettle), as dispatch://INFRA-6408's harness has it; a
-	// settle beside it fails the server's build.
+	// production's settle (docs.DefaultSettle); a settle beside it fails the server's build.
 	documentClock clock.Clock
 	// documentLogger is where the document service writes its lines (docs.Deps.Logger): nil is the
 	// default logger, and a test that reads the service's lines passes one of its own, so it runs

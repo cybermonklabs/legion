@@ -262,16 +262,19 @@ type Deps struct {
 	// resolves its caller again (whileCallerResolves), the bound on each listener lookup of a
 	// comment's route and mentions (resolveMentionTarget's mentionLookupTimeout), the read of a
 	// role's holder (roleHolderMayBe), the listener client's window, the take-over's tries
-	// (takeoverRetry), the related-item check's allowance
-	// (relatedBounds), an agent view's wait for its replay (agentStreamReplayTimeout) and the time
+	// (takeoverRetry), the related-item check's allowance (relatedBounds), an agent view's wait
+	// for its replay (agentStreamReplayTimeout), the moment each agent-state cutoff is judged
+	// against (read_through, dismiss_through and cleared_before are refused when they stand more
+	// than agentStateCutoffSkew ahead of this clock's reading, parseAgentStateCutoff) and the time
 	// each access-log line records (accesslog.HandlerOn), which a test hands AnswersLatency's
-	// clock too. Two listener lookups bound themselves on the wall clock instead
-	// (context.WithTimeout), and only the listener client's window of each runs on this clock:
-	// listRouteRoster, the read of the listener's session list (routeRosterTimeout); and a
-	// broadcast's resolution of its recipients (resolveBroadcastSessions,
-	// broadcastResolveAllowance). Nil, which every deployment leaves it, is clock.Real(), for a
-	// server Register builds and for one built directly alike (server.clock); a test passes a
-	// clocktest.Fake and moves it.
+	// clock too. A test that hands the server a fake standing at another moment than the wall
+	// clock therefore sends its marks from that fake. Two listener lookups bound themselves on the
+	// wall clock instead (context.WithTimeout), and only the listener client's window of each runs
+	// on this clock: listRouteRoster, the read of the listener's session list
+	// (routeRosterTimeout); and a broadcast's resolution of its recipients
+	// (resolveBroadcastSessions, broadcastResolveAllowance). Nil, which every deployment leaves
+	// it, is clock.Real(), for a server Register builds and for one built directly alike
+	// (server.clock); a test passes a clocktest.Fake and moves it.
 	Clock clock.Clock
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE: while it is on, a write that would leave
 	// a parent's status out of line with its children's (R24) is refused 409

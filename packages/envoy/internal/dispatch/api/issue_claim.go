@@ -535,7 +535,7 @@ const claimWalkTimeout = 500 * time.Millisecond
 // to 0 would let the walk it was set to cut off run to its end; rounded up, every bound stays a
 // bound, at most a millisecond longer. A unit finer than ms does not help: the server rounds a
 // '500us' to the nearest millisecond, which is 0 again. claimWalkTimeout is whole milliseconds,
-// so production's statement is unchanged.
+// so it is written exactly.
 func (s *server) boundClaimWalk() string {
 	bound := cmp.Or(s.claimWalkBound, claimWalkTimeout)
 	return fmt.Sprintf("set local statement_timeout = '%dms'", int64((bound+time.Millisecond-1)/time.Millisecond))

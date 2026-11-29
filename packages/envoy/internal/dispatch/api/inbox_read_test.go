@@ -376,19 +376,23 @@ func TestInboxReadMarksOnlyWhatTheNarrowingNames(t *testing.T) {
 
 // Every refusal, by status and code: the mark itself - the one ahead of the server's clock is a
 // second past the minute the product allows (agentStateCutoffSkew) on that clock, a fake that
-// stands still, so it stays past it however late the request reaches the server - the two owner
-// narrowings together, an unknown value in any list - the empty kind among them, which only the
-// list route's own split of an absent ?kind= stands for - a document id that is not one, and a
-// session, for whom the Inbox is nobody's.
+// stands still an hour behind the wall clock, so it stays past it however late the request reaches
+// the server - the two owner narrowings together, an unknown value in any list - the empty kind
+// among them, which only the list route's own split of an absent ?kind= stands for - a document id
+// that is not one, and a session, for whom the Inbox is nobody's.
 func TestInboxReadRefusesWhatItCannotMark(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(time.Now())
+	// The fake stands an hour behind the wall clock, so a route that judged a mark on the wall
+	// clock in place of its own clock would accept the "mark ahead" row's mark (nearly an hour
+	// behind the wall clock) and the row would fail; with the fake at the wall clock's moment,
+	// such a defect failed the row only when more than a second of wall time passed before the
+	// request.
+	fake := clocktest.New(time.Now().Add(-time.Hour))
 	handler, _, _ := newTestServer(t, testServerOptions{clock: fake})
 	issue := createInteractionIssue(t, handler, "TEST", "Refusals", "A spec")
-	// The server judges each mark on the fake, which stands still from before the server's build,
-	// so the other rows' mark is the fake's own moment. A wall-clock read could reach the server
-	// more than the allowance after it, and the route would then answer INVALID_STATE before the
-	// query check.
+	// The server judges each mark on the fake, which stands still an hour behind the wall clock,
+	// so the other rows' mark is the fake's own moment. A wall-clock read stands more than the
+	// allowance ahead of it, and the route would then answer INVALID_STATE before the query check.
 	now := fake.Now().UTC().Format(time.RFC3339Nano)
 	for name, refusal := range map[string]struct {
 		body map[string]any
