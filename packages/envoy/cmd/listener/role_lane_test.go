@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"slices"
@@ -17,10 +18,11 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -99,9 +101,7 @@ func TestRoleLaneForwarderPublishesEachHoldersForwardsInOrderWithoutWaitingForOu
 	})
 
 	close(release)
-	if !forwarder.wait(testwait.Context(t)) {
-		t.Fatalf("%d forwards still outstanding after the held waits ended", forwarder.outstanding())
-	}
+	forwarder.settled(t)
 	if logs := harness.logs.String(); strings.Count(logs, `"msg":"listener role forward failed"`) != perHolder || strings.Count(logs, `"msg":"listener role forwarded"`) != perHolder {
 		t.Fatalf("the forwarder reported %d failed forwards and %d delivered, want %d of each:\n%s",
 			strings.Count(logs, `"msg":"listener role forward failed"`), strings.Count(logs, `"msg":"listener role forwarded"`), perHolder, logs)
@@ -136,9 +136,94 @@ func startRoleLaneListeners(t *testing.T, uri string, env []string, machineIDs .
 func claimRoleThrough(t *testing.T, listener *listenerProcess, role string) string {
 	t.Helper()
 	sessionID := "ses_role_lane_" + id.New()
-	postListener(t, listener.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
+	postListener(t, listener.port, "/v1/interests/subscribe", holderRegistration(sessionID))
 	postListener(t, listener.port, "/v1/roles/set", `{"session_id":"`+sessionID+`","role":"`+role+`"}`)
 	return sessionID
+}
+
+// holderRegistration is the registration body a role lane holder posts to
+// /v1/interests/subscribe: at its first registration (claimRoleThrough) and at each renewal
+// (keepRegistered). It is one body at one consumer epoch, so a renewal is a heartbeat of the
+// session the first registration made, as a plugin's is, and never a client that connected anew.
+func holderRegistration(sessionID string) string {
+	return consumerRegistration(sessionID, "epoch-1")
+}
+
+// keepRegistered keeps sessionID, registered through listener, live there until the test ends:
+// it posts the session's registration again every session.LiveWindow/10 on a goroutine of its
+// own, and returns at once. A row whose holder is judged in a listener process needs it, because
+// that process's session registry judges the holder by the age of its last registration on the
+// process's own clock (session.StateOf), which no clock of the test reaches: a holder registered
+// once reads unresponsive session.LiveWindow later, and the role lane then keeps its messages
+// rather than forward them. A real session registers again at every heartbeat
+// (SESSION_HEARTBEAT_MS), and so does the row, so no verdict depends on how long the row takes.
+// The interval decides nothing: a row that ends within it renews nothing, and a row that runs
+// past it stays live. The ticker runs on the real clock on purpose, since the process judges the
+// holder on the real clock, and it is the one real-clock interval such a row adds.
+//
+// A renewal posts the very registration claimRoleThrough posted (holderRegistration) to
+// POST /v1/interests/subscribe, the route a plugin's heartbeat posts (subscribeHandler). For a
+// session that is live it moves the session entry's last registration (UpdatedAt) and renews the
+// role claim the session holds, and nothing else the row reads: the topics it registers are merged
+// into the stored row (store.MergedTopics), so the role's lane stays in it; its epoch is the
+// entry's, so the consumer is updated in place and its relay is not restarted
+// (registeredSession.epochChanged); and a heartbeat of a live session hands over no kept lane
+// (registeredSession.returning).
+//
+// The test's cleanup stops the loop and waits for it to return, so no renewal outlives the test.
+// A caller calls it once the listeners have started, so that cleanup runs before theirs (cleanups
+// run last in, first out) and no renewal is posted to a listener being stopped. A renewal that
+// fails is reported with t.Errorf, naming the session and the error, unless the cleanup has
+// stopped the loop, which is then what ended the renewal's request.
+func keepRegistered(t *testing.T, listener *listenerProcess, sessionID string) {
+	t.Helper()
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(session.LiveWindow / 10)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			if err := renewRegistration(ctx, listener, sessionID); err != nil && ctx.Err() == nil {
+				t.Errorf("renew %s's registration through the listener on port %d: %v", sessionID, listener.port, err)
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		stop()
+		testwait.Receive(t, "the end of "+sessionID+"'s renewals", done)
+	})
+}
+
+// renewRegistration posts sessionID's registration (holderRegistration) to listener's
+// /v1/interests/subscribe once, as the test's shared-token caller, and returns why it was not
+// answered 200. ctx is the request's, which keepRegistered's cleanup cancels.
+func renewRegistration(ctx context.Context, listener *listenerProcess, sessionID string) error {
+	url := "http://127.0.0.1:" + strconv.Itoa(listener.port) + "/v1/interests/subscribe"
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(holderRegistration(sessionID)))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Authorization", "Bearer "+listenerTestToken)
+	request.Header.Set("Content-Type", "application/json")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		return fmt.Errorf("read the answer: %w", err)
+	}
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("status %d: %s", response.StatusCode, answer)
+	}
+	return nil
 }
 
 // roleLaneFrame is a forward a holder stand-in received, with the time it arrived.
@@ -374,6 +459,7 @@ func TestRoleLaneForwardsAndStoresEachRoleMessageOnceAcrossTwoListeners(t *testi
 	}
 	role := "role-lane-once-" + id.New()
 	holderID := claimRoleThrough(t, listeners[0], role)
+	keepRegistered(t, listeners[0], holderID)
 	client := connectPublisher(t, uri)
 	holderFrames := receiveRoleForwards(t, client.Conn, holderID)
 
@@ -424,7 +510,9 @@ func TestRoleLaneForwardsOneRoleWithoutDelayingAnother(t *testing.T) {
 	}
 	otherRole, liveRole := "role-lane-other-"+id.New(), "role-lane-live-"+id.New()
 	otherID := claimRoleThrough(t, listeners[0], otherRole)
+	keepRegistered(t, listeners[0], otherID)
 	liveID := claimRoleThrough(t, listeners[1], liveRole)
+	keepRegistered(t, listeners[1], liveID)
 	holders := connectPublisher(t, uri)
 	otherFrames := receiveRoleForwards(t, holders.Conn, otherID)
 	liveFrames := receiveRoleForwards(t, holders.Conn, liveID)
@@ -509,6 +597,7 @@ func TestRoleLaneRefusedSharedQueueFallsBackToMachineGroupsAndStoresOneCopy(t *t
 	}
 	role := "role-lane-grant-" + id.New()
 	holderID := claimRoleThrough(t, listeners[0], role)
+	keepRegistered(t, listeners[0], holderID)
 	client, err := bus.Connect([]string{uri}, bus.WithName("listener-test-publisher"), bus.WithEnvironment(testnats.SeedOnly(seed)))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
@@ -543,84 +632,83 @@ func TestRoleLaneRefusedSharedQueueFallsBackToMachineGroupsAndStoresOneCopy(t *t
 }
 
 // A forward the stream does not store is not delivered, though its holder received it live: with
-// the agent subjects taken out of the stream, no acknowledgement comes back within the forward's
-// window, and the role lane reports the role message delivery_failed.
+// the stream narrowed so that it captures no agent subject, no acknowledgement comes back within
+// the forward's window, and the listener reports the role message delivery_failed.
 //
-// The row runs the role lane in the test's own process, a role lane connection of its own over the
-// delivery harness's handler, and its forward is the listener's own (startRoleForward), published
-// to the holder and waited for on its reply inbox: what that wait answers is the outcome the role
-// lane reports, so a wait that answered a forward the stream did not store as stored is reported
-// delivered. The seam hands the forward a window of its own in place of roleForwardTimeout, which
-// production keeps at 2 s, and returns its wait as it is. That window cannot decide the outcome:
-// nothing captures the holder's agent subject, as the stream's update answered, so no
-// acknowledgement of a stored copy can come, and every way the window ends is
-// bus.ErrForwardNotStored; it only ends the wait sooner. The harness's keeper runs on a clock nobody
-// moves, so it never puts the agent subjects back. The row waits for the forwarder to report the
-// forward's outcome, and reads no time.
+// The row runs the listener binary (startRoleLaneListeners), so what it proves is the binary's own
+// wiring of the role lane: main.go gives the delivery configuration the forward over the
+// listener's client (forwardRole: startRoleForward(client)), wires the role forwarder over that
+// configuration (wireRoleForwarder) and subscribes the role lane with its handler (startRoleLane,
+// coreNATSDeliveryHandler). A forward that does not wait for the stream to store it, or a wait
+// that reads a forward the stream did not store as stored, is logged delivered, and the row fails.
+//
+// The row narrows the agent subjects once, before the claim, as a hub move's quiesce narrows them
+// (bustest.NarrowStream): notifications.agent.> becomes notifications.agent.__envoy_move_frozen.>,
+// and the stream is stamped with a generation above every build's. The binary's stream keeper
+// leaves a stream of a higher generation as it is, and would put none of the binary's own subjects
+// back anyway, since the binary's notifications.agent.> overlaps the narrowed subject
+// (bus.keptSubjects). So from the narrowing to the row's end the stream captures no holder's agent
+// subject and stores no copy of the forward: no acknowledgement of a stored copy can come, and the
+// forward's window is how the forward ends. The stream is the row's own (testnats.URL gives each
+// test a JetStream account of its own, whose streams it deletes when the test ends), so the row
+// leaves it narrowed.
+//
+// The forward's window is production's, roleForwardTimeout (2 s), which the binary hands each
+// forward and the row does not shorten: a budget for one call, and no wait of the row's. The
+// listener's session registry judges the holder by the age of its last registration on the
+// process's own clock, which no clock of the test reaches, so the row renews the holder's
+// registration from its claim to the row's end (keepRegistered), as a session's heartbeat does,
+// and the holder stays live however long the row takes. Every wait is the shared wait's: for the
+// forward the holder receives; for the listener to log the outcome of the forward of the message
+// it took, with no forward outstanding (settledRoleForwards), after which no other outcome can
+// come; and for the exception.
 func TestRoleLaneForwardTheStreamDoesNotStoreIsDeliveryFailed(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client := setupPublishTestClient(t, bus.WithKeepClock(clocktest.New(time.Now())))
-	harness := newListenerDeliveryHarnessOn(t, client)
-	role, holderID := "role-lane-unstored-"+id.New(), "ses_role_lane_unstored"
-	claimRoleFor(t, harness.registry, harness.sessions, holderID, role, nil)
-	publisher := connectPublisher(t, uri)
-	frames := receiveRoleForwards(t, publisher.Conn, holderID)
+	listener := startRoleLaneListeners(t, uri, nil, "role-lane-unstored")[0]
+	client := connectPublisher(t, uri)
+	bustest.NarrowStream(t, client.JS(), func(subject string) bool { return !strings.HasPrefix(subject, contracts.AgentTopicPrefix) })
 
-	ctx := testwait.Context(t)
-	info, err := client.JS().StreamInfo(bus.Stream, natsgo.Context(ctx))
-	if err != nil {
-		t.Fatalf("read the stream: %v", err)
-	}
-	config := info.Config
-	config.Subjects = slices.DeleteFunc(slices.Clone(config.Subjects), func(subject string) bool {
-		return strings.HasPrefix(subject, contracts.AgentTopicPrefix)
-	})
-	updated, err := client.JS().UpdateStream(&config, natsgo.Context(ctx))
-	if err != nil {
-		t.Fatalf("take the agent subjects out of the stream: %v", err)
-	}
+	role := "role-lane-unstored-" + id.New()
+	holderID := claimRoleThrough(t, listener, role)
+	keepRegistered(t, listener, holderID)
+	frames := receiveRoleForwards(t, client.Conn, holderID)
 	holderSubject := contracts.LegacyAgentSubject(holderID)
-	if captured := slices.IndexFunc(updated.Config.Subjects, func(subject string) bool { return bus.SubjectContains(subject, holderSubject) }); captured >= 0 {
-		t.Fatalf("the stream still captures %s under %s; the row proves nothing about a forward it does not store", holderSubject, updated.Config.Subjects[captured])
-	}
-
-	// window is the forward's own window in place of roleForwardTimeout.
-	const window = 200 * time.Millisecond
-	forward := startRoleForward(client)
-	cfg := harness.config
-	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, _ time.Duration) (func() (bus.StoredAck, error), error) {
-		return forward(subject, item, msgID, window)
-	}
-	cfg = wireTestRoleForwarder(t, cfg)
-	lane, _, err := bus.ConnectRoleLane([]string{uri}, "test-machine", coreNATSDeliveryHandler(cfg))
+	info, err := client.JS().StreamInfo(bus.Stream, natsgo.Context(testwait.Context(t)))
 	if err != nil {
-		t.Fatalf("open the role lane: %v", err)
+		t.Fatalf("read the narrowed stream: %v", err)
 	}
-	t.Cleanup(lane.Close)
-	exceptions, err := publisher.Conn.SubscribeSync(bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + role)
+	if captured := slices.IndexFunc(info.Config.Subjects, func(subject string) bool { return bus.SubjectContains(subject, holderSubject) }); captured >= 0 {
+		t.Fatalf("the narrowed stream still captures %s under %s; the row proves nothing about a forward it does not store", holderSubject, info.Config.Subjects[captured])
+	}
+	exceptions, err := client.Conn.SubscribeSync(bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + role)
 	if err != nil {
 		t.Fatalf("subscribe to the role's exceptions: %v", err)
 	}
-	if err := publisher.Conn.Flush(); err != nil {
+	if err := client.Conn.Flush(); err != nil {
 		t.Fatalf("flush the exception subscription: %v", err)
 	}
 
-	item := publishRoleMessage(t, publisher.Conn, role, "a forward nothing stores")
+	item := publishRoleMessage(t, client.Conn, role, "a forward nothing stores")
 	gatherForwards(t, frames, 1)
-	// The holder has the forward live, so the forwarder holds it until it has reported its outcome:
-	// logged it, and published the exception it raises.
-	if !cfg.roleForwards.wait(testwait.Context(t)) {
-		t.Fatalf("%d role forwards were still outstanding when the test's waits gave up", cfg.roleForwards.outstanding())
+	// The listener logs a forward's outcome before it frees the forward's slot, so once it has
+	// logged an outcome for the one message it took and counts no forward outstanding, the
+	// outcome it logged is the forward's only one.
+	tally := settledRoleForwards(t, role, 1, listener)
+	if stored := storedForwards(t, client, holderSubject); stored != 0 {
+		t.Fatalf("the stream stored %d copies of event %s on %s, which the narrowed stream does not capture; the row proves nothing about a forward it does not store (the listener logged %s)",
+			stored, item.EventID, holderSubject, tally)
 	}
-	logs := harness.logs.String()
-	if delivered := linesIn(logs, "listener role forwarded", map[string]any{"event_id": item.EventID}); len(delivered) != 0 {
-		t.Fatalf("the role lane logged the unstored forward as delivered:\n%s", logs)
+	if tally.received != 1 || tally.forwarded != 0 || tally.failed != 1 {
+		t.Fatalf("the listener logged %s, want the one role message taken and its forward failed, none delivered:\n%s", tally, listener.Output.String())
 	}
-	failed := linesIn(logs, "listener role forward failed", map[string]any{"event_id": item.EventID})
-	if len(failed) != 1 || !strings.Contains(fmt.Sprint(failed[0]["error"]), bus.ErrForwardNotStored.Error()) {
-		t.Fatalf("the role lane logged %d failed forwards of event %s, want one naming %q:\n%s", len(failed), item.EventID, bus.ErrForwardNotStored, logs)
+	if failed := countRecords(listener, "listener role forward failed", func(record map[string]any) bool {
+		return record["event_id"] == item.EventID && strings.Contains(fmt.Sprint(record["error"]), bus.ErrForwardNotStored.Error())
+	}); failed != 1 {
+		t.Fatalf("the listener logged %d failed forwards of event %s naming %q, want one:\n%s", failed, item.EventID, bus.ErrForwardNotStored, listener.Output.String())
 	}
+	// The forwarder publishes the exception a failed forward raises before it frees the forward's
+	// slot, so the exception is on its way once the listener has settled.
 	testwait.Until(t, "the role's delivery exception for the forward nothing stored", func() (int, bool) {
 		pending, _, err := exceptions.Pending()
 		if err != nil {

@@ -53,7 +53,7 @@ func TestAHandoverWhoseHolderLookupFailedSaysSoWhereItsWalkDrainedTheLane(t *tes
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			harness := newListenerDeliveryHarness(t)
+			harness, sessionClock := heldSessionHarness(t, setupPublishTestClient(t))
 			const (
 				role   = "kept-holder-unresolved-drained"
 				holder = "ses_kept_holder_unresolved_drained"
@@ -65,7 +65,7 @@ func TestAHandoverWhoseHolderLookupFailedSaysSoWhereItsWalkDrainedTheLane(t *tes
 			if err != nil {
 				t.Fatalf("keep the copy: %v; the listener log says why:\n%s", err, harness.logs.String())
 			}
-			claimRoleBeyondTheSessionCache(t, harness, holder, role)
+			claimRoleBeyondTheSessionCacheOn(t, harness, sessionClock.Now, holder, role)
 			// Every read of the session bucket fails from here, so the handover's own resolution
 			// of the holder fails whichever other reader of the registry reads the bucket first.
 			failure := errors.New("the session bucket's read did not answer")

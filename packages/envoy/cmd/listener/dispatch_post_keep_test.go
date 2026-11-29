@@ -454,9 +454,7 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 // hold that forward, so the copy may have reached the session that held the role then.
 func (r *hourRig) writeForwardClaim(role string, seq uint64) {
 	r.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	current, err := r.client().ReadKeptRoleCursor(ctx, role)
+	current, err := r.client().ReadKeptRoleCursor(r.ctx, role)
 	if err != nil {
 		r.t.Fatalf("read role %s's drain cursor: %v", role, err)
 	}
@@ -464,7 +462,7 @@ func (r *hourRig) writeForwardClaim(role string, seq uint64) {
 	if err != nil {
 		r.t.Fatalf("encode the forward's claim: %v", err)
 	}
-	if _, err := r.client().PublishCursorAt(ctx, bus.KeptRoleCursorSubject(role), body, current.Sequence); err != nil {
+	if _, err := r.client().PublishCursorAt(r.ctx, bus.KeptRoleCursorSubject(role), body, current.Sequence); err != nil {
 		r.t.Fatalf("write the forward's claim of the copy at %d: %v", seq, err)
 	}
 }
@@ -512,20 +510,21 @@ func TestADeliverysNoticeKeepsWhatItsClaimSaidWhenAnotherWalkTakesTheClaimOver(t
 			}
 			seam := failingOnce(role, nil)
 			seam.installExpiryNotices(t, rig)
-			// Moving the clock makes every claim read older than bus.KeptRoleClaimWindow to the
-			// listeners the moment it is written, which lets a walk take the claims over. It would
-			// let the first listener's sweep take over the notice's claim while the second
-			// listener's walk publishes, so the first listener's guard is held for the whole row:
-			// both walks are the second listener's.
+			// Holding the clock at the copy's stored time plus 30 minutes, or plus an hour and a
+			// minute, makes every claim read older than bus.KeptRoleClaimWindow to the listeners the
+			// moment it is written, which lets a walk take the claims over. It would let the first
+			// listener's sweep take over the notice's claim while the second listener's walk
+			// publishes, so the first listener's guard is held for the whole row: both walks are the
+			// second listener's.
 			release, taken := rig.listeners[0].cfg.roleKeepDrains.hold(context.Background(), role)
 			if !taken {
 				t.Fatalf("take role %s's handover guard on the first listener", role)
 			}
 			defer release()
 			if tc.refused {
-				rig.moveClock(30 * time.Minute)
+				rig.holdClock(held.stored.Add(30 * time.Minute))
 			} else {
-				rig.moveClock(time.Hour + time.Minute)
+				rig.holdClock(held.stored.Add(time.Hour + time.Minute))
 			}
 			rig.sweep()
 			if tc.refused {
@@ -663,8 +662,7 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 			if err != nil {
 				t.Fatalf("keep the copy of Dispatch's delivery: %v; the listener log says why:\n%s", err, harness.logs.String())
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-			defer cancel()
+			ctx := testwait.Context(t)
 			if tc.claimed {
 				// The cursor a walk leaves when it ends with the copy claimed to forward it,
 				// written as the bytes a walk writes.

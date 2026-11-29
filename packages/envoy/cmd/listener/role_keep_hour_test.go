@@ -59,10 +59,16 @@ const (
 // wired again for that seam (wireTestRoleForwarder), the publish route and the role lane over
 // that configuration, and the metrics and the log lines a test reads.
 //
-// The clock is the real time moved on by an offset the test sets, held in an atomic because the
-// walks read it from goroutines of their own. A copy's age is that clock against the time the
-// stream stored the copy, which no test may choose, so moving the clock is how a test crosses a
-// copy's hour.
+// The clock is the real time moved on by an offset the test sets (moveClock, setClock), or an
+// instant the test holds it at (holdClock), kept in an atomic because the walks read it from
+// goroutines of their own. A copy's age is that clock against the time the stream stored the copy,
+// which no test may choose, so moving the clock is how a test crosses a copy's hour.
+//
+// Both listeners' session registries run on one clock the rig holds (sessionClock), a fake that
+// reads the moment the rig was built until a row moves it: the registries stamp a registration
+// with it and judge it live for session.LiveWindow with it, so a holder registered live stays live
+// however long the row takes (heldSessionHarness says why). A row that needs a registration of
+// another age sets that clock back for it and moves it on again.
 //
 // No sweep runs on its own: a row makes each pass of the listeners' kept-lane sweeps itself
 // (sweep, sweepTogether), and a pass returns once every handover it started has ended, so what a
@@ -74,9 +80,13 @@ type hourRig struct {
 	t   *testing.T
 	uri string
 	// ctx bounds the rig's own reads of the stream: the shared wait's context (testwait.Context).
-	ctx       context.Context
-	offset    atomic.Int64
+	ctx context.Context
+	// setting is how the listeners' clock reads, as the row last set it (moveClock, setClock,
+	// holdClock); nil reads the real time.
+	setting   atomic.Pointer[hourClock]
 	listeners [2]*hourListener
+	// sessionClock is the clock both listeners' session registries run on.
+	sessionClock *clocktest.Fake
 	// wakesRead is every report on bus.LegionWakeTopic that wakes has read, in stream order.
 	wakesRead []hourWake
 }
@@ -95,11 +105,11 @@ type hourListener struct {
 	clock *clocktest.Fake
 }
 
-func newHourRig(t *testing.T, sessionOptions ...session.SessionRegistryOption) *hourRig {
+func newHourRig(t *testing.T) *hourRig {
 	t.Helper()
-	rig := &hourRig{t: t, uri: testnats.URL(t), ctx: testwait.Context(t)}
+	rig := &hourRig{t: t, uri: testnats.URL(t), ctx: testwait.Context(t), sessionClock: clocktest.New(time.Now())}
 	for i := range rig.listeners {
-		harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t), sessionOptions...)
+		harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t), session.WithSessionClock(rig.sessionClock.Now))
 		l := &hourListener{harness: harness, cfg: harness.config}
 		l.cfg.now = rig.now
 		l.route = harness.publishDeps(t)
@@ -141,14 +151,40 @@ func (r *hourRig) driveClocks() {
 	}
 }
 
+// hourClock is how an hourRig's clock reads: the real time moved on by offset, or at, which does
+// not advance, while held.
+type hourClock struct {
+	offset time.Duration
+	held   bool
+	at     time.Time
+}
+
 // now is the listeners' clock.
-func (r *hourRig) now() time.Time { return time.Now().Add(time.Duration(r.offset.Load())) }
+func (r *hourRig) now() time.Time {
+	setting := r.setting.Load()
+	if setting == nil {
+		return time.Now()
+	}
+	if setting.held {
+		return setting.at
+	}
+	return time.Now().Add(setting.offset)
+}
 
 // moveClock sets the listeners' clock to the real time plus by.
-func (r *hourRig) moveClock(by time.Duration) { r.offset.Store(int64(by)) }
+func (r *hourRig) moveClock(by time.Duration) { r.setting.Store(&hourClock{offset: by}) }
 
 // setClock sets the listeners' clock so that it reads at as of this moment.
-func (r *hourRig) setClock(at time.Time) { r.offset.Store(int64(time.Until(at))) }
+func (r *hourRig) setClock(at time.Time) { r.setting.Store(&hourClock{offset: time.Until(at)}) }
+
+// holdClock holds the listeners' clock at at: it reads at, and does not advance, until the row
+// sets it again (moveClock, setClock, holdClock). The stream stamps a copy with the machine's
+// clock, so a clock moved on from the real time ages a copy by the real time that passes as well
+// as by the move, and a row that moves the clock to a moment inside a copy's hour, or inside its
+// forty wake minutes, keeps its verdict only while little real time passes. Such a row holds the
+// clock at that copy's stored time plus its step instead, and no real time passes on the copy's
+// age however long the row takes.
+func (r *hourRig) holdClock(at time.Time) { r.setting.Store(&hourClock{held: true, at: at}) }
 
 // client is the first listener's connection, which the tests read the stream through.
 func (r *hourRig) client() *bus.Client { return r.listeners[0].harness.client }
@@ -776,9 +812,9 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		)
 		answer := rig.kept(rig.listeners[0], roleMessage(role, sender, "hand this to the role's next holder"))
 		held := rig.copyOf(role, answer.EventID)
-		// The clock moves 50 minutes on below, so every claim reads older than
-		// bus.KeptRoleClaimWindow to the listeners the moment it is written: a pass of the first
-		// listener's sweep could take over the claim the claim's handover writes on the second
+		// The clock is held at the copy's stored time plus 50 minutes below, so every claim reads
+		// older than bus.KeptRoleClaimWindow to the listeners the moment it is written: a pass of the
+		// first listener's sweep could take over the claim the claim's handover writes on the second
 		// listener while that forward is in flight, and forward the copy again. The first
 		// listener's guard is held for the whole row, so its pass passes the lane over; the second
 		// listener's pass walks it before the claim, and the claim's handover makes the one forward.
@@ -792,7 +828,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			t.Fatalf("the copy was forwarded with no claim: %v", forwards)
 		}
 
-		rig.moveClock(50 * time.Minute)
+		rig.holdClock(held.stored.Add(50 * time.Minute))
 		frames := startStandIn(t, rig.uri, holder)
 		rig.claim(rig.listeners[1], holder, role, liveRoleActEntry)
 		got := expectFrames(t, frames, 1)[0]
@@ -828,14 +864,14 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		// The keep's own handover has ended, so each pass below walks the lane.
 		rig.settle(role)
 		for _, by := range []time.Duration{0, 59 * time.Minute} {
-			rig.moveClock(by)
+			rig.holdClock(held.stored.Add(by))
 			rig.sweep()
 			if dropped, letters := rig.count(hourExpired), rig.deadLetters(sender, held.item.EventID); dropped != 0 || len(letters) != 0 {
-				t.Fatalf("with the clock %s on, inside the copy's hour, the sweeps counted %d drops and stored %d dead letters, want none", by, dropped, len(letters))
+				t.Fatalf("with the clock held at the copy's stored time plus %s, inside its hour, the sweeps counted %d drops and stored %d dead letters, want none", by, dropped, len(letters))
 			}
 		}
 
-		rig.moveClock(time.Hour + time.Minute)
+		rig.holdClock(held.stored.Add(time.Hour + time.Minute))
 		rig.sweep()
 		rig.waitDeadLetter(held)
 		rig.waitPassed(role, held.sequence)
@@ -1316,13 +1352,19 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			last = rig.keep(role, listenerCopy(role, "", fmt.Sprintf("ended copy %d", i)))
 			events[last.item.EventID] = true
 		}
-		// More copies than one walk reads: the pass's handover walks the lane again for the copies
-		// past each walk's bound, and the passes after it find nothing left to end.
+		// More copies than one walk reads, and both listeners pass over the lane together: each
+		// pass's handover walks the lane again for the copies past its walk's bound, so a walk can
+		// reach its bound while the other listener's walk runs too, and their walks race for the
+		// lane's cursor and take each other's claims over, since every claim reads older than
+		// bus.KeptRoleClaimWindow once the clock is past the copies' hour. The passes after them
+		// find nothing left to end. The clock is moved on from the real time, so every copy stays
+		// past its hour however long the row takes, and the row holds no clock.
+		rig.driveClocks()
 		rig.moveClock(time.Hour + time.Minute)
-		rig.sweep()
+		rig.sweepTogether()
 		rig.waitReported(role, hourDropLine, copies)
 		rig.waitPassed(role, last.sequence)
-		rig.sweep()
+		rig.sweepTogether()
 
 		if dropped := rig.count(hourExpired); dropped != copies {
 			t.Fatalf("envoy_role_kept_expired_total rose by %d, want %d", dropped, copies)
@@ -1358,7 +1400,14 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		frames := startStandIn(t, rig.uri, holder)
 		claimRoleWith(t, rig.listeners[0].harness, holder, role, liveRoleActEntry)
 		// Both listeners walk the lane for the live holder together, so their walks race for its
-		// cursor, and a walk that finds another's claim of a copy leaves the lane to it.
+		// cursor, and a walk that finds another's claim of a copy leaves the lane to it. The
+		// listeners' clock is held at the first copy's stored time for that: inside every copy's
+		// hour, and no later than any claim either walk writes, which the stream stamps after it,
+		// so a walk reads the other's claim as younger than bus.KeptRoleClaimWindow, and
+		// outstanding, however long the row takes. On the real clock a claim a minute old would
+		// read as one no walk can still be forwarding, and the other walk would forward its copy
+		// again.
+		rig.holdClock(held[0].stored)
 		rig.driveClocks()
 		rig.sweepTogether()
 
@@ -1535,19 +1584,22 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		failed := make(chan struct{})
 		seam := failingOnce(role, func() { close(failed) })
 		seam.installDeadLetters(t, rig)
-		// The clock moves 30 minutes on below, which leaves the copy inside its hour and makes
-		// every claim read older than bus.KeptRoleClaimWindow to the listeners the moment it is
-		// written. That is what lets a walk take the forward's claim over, and it would let a pass
-		// of the first listener's sweep take over the dead letter's claim the second listener's
-		// walk writes while that walk's publish is in flight, and publish the dead letter a third
-		// time. The first listener's guard is held for the whole row, so its passes pass the lane
-		// over, and both walks are the second listener's, where the holder claims the role.
+		// The clock is held at the copy's stored time plus 59 minutes below, which leaves the copy
+		// inside its hour and makes every claim the row writes read older than
+		// bus.KeptRoleClaimWindow to the listeners the moment it is written: the stream stamps a
+		// claim with the machine's clock, and a claim stamped less than 58 minutes after the keep
+		// is more than a minute older than the held moment, a margin no run of the row reaches.
+		// That is what lets a walk take the forward's claim over, and it would let a pass of the
+		// first listener's sweep take over the dead letter's claim the second listener's walk
+		// writes while that walk's publish is in flight, and publish the dead letter a third time.
+		// The first listener's guard is held for the whole row, so its passes pass the lane over,
+		// and both walks are the second listener's, where the holder claims the role.
 		release, taken := rig.listeners[0].cfg.roleKeepDrains.hold(context.Background(), role)
 		if !taken {
 			t.Fatalf("take role %s's handover guard on the first listener", role)
 		}
 		defer release()
-		rig.moveClock(30 * time.Minute)
+		rig.holdClock(held.stored.Add(59 * time.Minute))
 		rig.sweep()
 		rig.claim(rig.listeners[1], holder, role,
 			session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}})
@@ -2201,18 +2253,19 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 
 	t.Run("e a publish to an unresponsive holder is kept and reaches that session once it registers again", func(t *testing.T) {
 		t.Parallel()
-		var registered atomic.Int64
-		rig := newHourRig(t, session.WithSessionClock(func() time.Time { return time.Now().Add(time.Duration(registered.Load())) }))
+		rig := newHourRig(t)
 		const (
 			role   = "hour-lapsed-unresponsive"
 			holder = "ses_hour_unresponsive_holder"
 		)
 		frames := startStandIn(t, rig.uri, holder)
 		// The holder's record says it last registered past the live window and well inside the
-		// gone horizon: it claimed the role and stopped renewing.
-		registered.Store(int64(-(session.LiveWindow + 2*time.Minute)))
+		// gone horizon: it claimed the role and stopped renewing. The record is stamped with the
+		// rig's session clock set back that far, which then moves on to where it stood.
+		lapsed := session.LiveWindow + 2*time.Minute
+		rig.sessionClock.Set(rig.sessionClock.Now().Add(-lapsed))
 		claimRoleWith(t, rig.listeners[0].harness, holder, role, liveRoleActEntry)
-		registered.Store(0)
+		rig.sessionClock.Advance(lapsed)
 		answer := rig.kept(rig.listeners[1], roleMessage(role, "ses_hour_unresponsive_sender", "are you still there?"))
 		if answer.KeptReason != "holder_lapsed" || answer.Holder != holder || answer.HolderState != "unresponsive" {
 			t.Fatalf("the answer is %+v, want kept_reason holder_lapsed naming %s as unresponsive", answer, holder)
@@ -2222,18 +2275,19 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 
 	t.Run("g a holder that answers again gets its kept copy at its registration with no sweep", func(t *testing.T) {
 		t.Parallel()
-		var registered atomic.Int64
-		rig := newHourRig(t, session.WithSessionClock(func() time.Time { return time.Now().Add(time.Duration(registered.Load())) }))
+		rig := newHourRig(t)
 		const (
 			role   = "hour-lapsed-returning"
 			holder = "ses_hour_returning_holder"
 		)
 		frames := startStandIn(t, rig.uri, holder)
 		// The holder's record says it last registered past the live window and well inside the
-		// gone horizon: it claimed the role and stopped renewing.
-		registered.Store(int64(-(session.LiveWindow + 2*time.Minute)))
+		// gone horizon: it claimed the role and stopped renewing. The record is stamped with the
+		// rig's session clock set back that far, which then moves on to where it stood.
+		lapsed := session.LiveWindow + 2*time.Minute
+		rig.sessionClock.Set(rig.sessionClock.Now().Add(-lapsed))
 		claimRoleWith(t, rig.listeners[0].harness, holder, role, liveRoleActEntry)
-		registered.Store(0)
+		rig.sessionClock.Advance(lapsed)
 		// The keep starts a handover of its own on the listener that kept the copy
 		// (keepForNextHolder). Its guard is held for the whole row, so that handover waits and
 		// resolves no holder, and the one handover that can hand the copy over is the one the
@@ -2335,12 +2389,34 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		frames := startStandIn(t, rig.uri, holder)
 		// The process that stalled registered and claimed the role under its own client instance.
 		// Its record says it last registered past the live window and well inside the gone
-		// horizon, written into the bucket as another writer's record arrives
-		// (storeSessionHeartbeat), so both listeners read it from there and the claim route finds
-		// it; and its claim is inside the live window on the registry's own clock, so another
+		// horizon on the rig's session clock, written into the bucket as another writer's record
+		// arrives (storeSessionHeartbeat), so both listeners read it from there and the claim route
+		// finds it; and its claim is inside the live window on the registry's own clock, so another
 		// process's claim of the role is refused while the session is not live.
-		storeSessionHeartbeat(t, rig.client(), holder, time.Now().Add(-(session.LiveWindow + 2*time.Minute)))
+		storeSessionHeartbeat(t, rig.client(), holder, rig.sessionClock.Now().Add(-(session.LiveWindow + 2*time.Minute)))
 		first := rig.listeners[0]
+		// The first listener's role-claim store runs on a clock the row holds, in place of the
+		// harness's, which runs on the real clock: the claim below is stamped renewed on it, and
+		// the claim route weighs that renewal against the live window on it
+		// (roleOwnSessionVerdict, store.Registry.ClaimRenewedWithin), so the claim stays renewed
+		// however long the row takes. On the real clock the route would read the claim's renewal
+		// lapsed once five minutes had passed, which a run's deadline leaves room for, and answer a
+		// grant or the grant guard's refusal rather than the 409. Every reader of the first
+		// listener's store this row reaches is given it: the claim route's reads of the claim and
+		// its renewal check (route.registry), the handovers the route starts (cfg.registry, wired
+		// again) and the row's own writes and reads (harness.registry). No other part of the first
+		// listener judges the claim.
+		claims := clocktest.New(time.Now())
+		registry, err := store.Open(t.Context(), first.harness.client.Conn, store.WithReplicas(1), store.WithClock(claims.Now))
+		if err != nil {
+			t.Fatalf("open the first listener's role-claim store on the row's clock: %v", err)
+		}
+		t.Cleanup(registry.StopWatch)
+		if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
+			t.Fatalf("wait for the first listener's role-claim store: %v", err)
+		}
+		first.harness.registry, first.route.registry, first.cfg.registry = registry, registry, registry
+		first.rewire(t)
 		if _, err := first.harness.registry.SetRoleWithPrevious(rig.ctx, store.RoleClaimRequest{
 			SessionID: holder, MachineID: "test-machine", ClientInstanceID: stalled, Role: role,
 		}); err != nil {
@@ -2532,16 +2608,11 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 		}
 
 		kept := stored[routed].stored
-		for role, held := range stored {
-			if spread := held.stored.Sub(kept); spread < 0 || spread > 30*time.Second {
-				t.Fatalf("role %s's copy was stored %s after the first, want the four copies in time of each other", role, spread)
-			}
-		}
 		shift := wakeStepShift(t, kept)
 		expected := map[string][]string{}
 		waiting := map[string]bool{routed: true, laned: true, taken: true}
 		for step := 1; step <= 14; step++ {
-			rig.setClock(kept.Add(time.Duration(step)*5*time.Minute + shift))
+			rig.holdClock(kept.Add(time.Duration(step)*5*time.Minute + shift))
 			at := rig.now()
 			rig.sweep()
 			for _, role := range []string{routed, laned, taken} {
@@ -2571,8 +2642,8 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 				}
 				waiting[taken] = false
 			}
-			if at.Sub(kept) > time.Hour {
-				for _, role := range []string{routed, laned, outbox} {
+			for _, role := range []string{routed, laned, outbox} {
+				if at.Sub(stored[role].stored) > time.Hour {
 					rig.waitPassed(role, stored[role].sequence)
 				}
 			}
@@ -2595,6 +2666,16 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 				}
 			}
 		}
+		// The route's two reports go out on its reporter's goroutines (wakeReporter.report), and
+		// publishWakeReport sends a report again after an attempt that failed: an attempt the stream
+		// stored but did not acknowledge within wakeReportAttempt is stored a second time. A report
+		// holds its slot of the reporter until publishWakeReport has returned, so once the reporter
+		// holds no slot, that retry can no longer come, and the count below is every report the
+		// route's keeps raised.
+		testwait.Until(t, "the route's wake reporter to hold no slot, so that no keep's report can be sent again", func() (int, bool) {
+			held := len(first.route.wakes.slots)
+			return held, held == 0
+		})
 		for role, want := range map[string]int{routed: 1, taken: 1, laned: 0, outbox: 0} {
 			if got := rig.keepWakes(role); len(got) != want {
 				t.Fatalf("role %s has %d wake reports no sweep raised, want %d: %v", role, len(got), want, got)
