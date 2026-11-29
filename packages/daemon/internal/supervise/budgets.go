@@ -360,8 +360,10 @@ func (m *Machine) turnOpen() bool {
 // The retirement's stop is where the process is let go, so that is where what it ended is
 // recorded, under the retirement's own cause (endRetired, letGo). A retirement that relaunches
 // stops its process first and relaunches it in the same decision, the relaunch's launching write
-// being its record (suspendProcess, writeTry); the launch that follows lets nothing go. The last
-// retirement ends the process rather than replacing it, so it stops nothing first: it records the
+// being its record (suspendProcess, writeTry): the revocation of the process's capability and the
+// stop of its session's registration follow that write once it lands or fails owed, and a write
+// the store refuses makes neither. The launch that follows lets nothing go. The last retirement
+// ends the process rather than replacing it, so it stops nothing first: it records the
 // retirement's end and fails the claim over its live process, the failure written before that
 // process is stopped (fail; D6 of dispatch://INFRA-4099's plan), so a failure the store refuses
 // stops nothing.

@@ -4,9 +4,10 @@ package supervise
 // pod-session registration and sends the clean stop of its Envoy session only once its claim write
 // landed or failed owed (R3 of dispatch://INFRA-4099's spec, D6 of its plan). A decision whose stop
 // is best effort writes before it stops; a suspension of a live process and a stop or a close
-// (suspendNow, end) ask the runtime first, and a refusal of the runtime writes nothing. A refused
-// write acts on nothing more; a write the window after a refusal holds back acts once a later write
-// lands (D5).
+// (suspendNow, end) ask the runtime first, and a refusal of the runtime writes nothing; so does a
+// decision that replaces the process with a relaunch in the same decision (suspendProcess), whose
+// record is the relaunch's launching write. A refused write acts on nothing more; a write the
+// window after a refusal holds back acts once a later write lands (D5).
 
 import (
 	"context"
@@ -183,12 +184,15 @@ func (h *harness) staleTimer() error {
 // asks of the world before its record whatever the store answers (first), and all it asks of the
 // world once its record is written or owed (acts, first included).
 //
-// first is the runtime's stop or release of a suspension of a live process and of a stop or a
-// close (suspendNow, end), which keep that call before their record; refuse makes the runtime
-// refuse it, and runtimeRefused is the state memory and the row read after that refusal, "" for
-// the state they read before the decision. A decision whose stop is best effort stops nothing
-// before its record and has no refuse; a death's first is the clean stop its judgement sends
-// (died).
+// first is the runtime's stop or release of a suspension of a live process, of a stop or a close
+// and of a relaunching retirement or deadline (suspendNow, end, suspendProcess), which keep that
+// call before their record; refuse makes the runtime refuse it, and runtimeRefused is the state
+// memory and the row read after that refusal, "" for the state they read before the decision. A
+// decision whose stop is best effort stops nothing before its record and has no refuse; a death's
+// first is the clean stop its judgement sends (died).
+//
+// landed is all a relaunching retirement or deadline (suspendProcess) asks of the world once its
+// launching write has landed, first included; the zero value for every other decision.
 type daemonDecision struct {
 	name           string
 	claim          func() Claim
@@ -199,6 +203,7 @@ type daemonDecision struct {
 	first, acts    acted
 	refuse         func(h *harness, err error)
 	runtimeRefused ClaimState
+	landed         acted
 }
 
 // writesState picks the claim writes of a claim in state.
@@ -208,7 +213,8 @@ func writesState(state ClaimState) func(string, Claim) bool {
 
 // daemonDecisions is the decisions of D6, one row each, with the failing branches of a prompt
 // retirement and of a registration deadline: first those whose stop is best effort, then the
-// suspensions of a live process (suspendNow), then the stops and the closes (end).
+// suspensions of a live process (suspendNow), then the stops and the closes (end), and last the
+// relaunching branches of a prompt retirement and of a registration deadline (suspendProcess).
 func daemonDecisions() []daemonDecision {
 	withBudgets := func(b Budgets) func() Claim {
 		return func() Claim {
@@ -227,6 +233,9 @@ func daemonDecisions() []daemonDecision {
 	stoppedAndToldAfter := acted{suspends: 1, revocations: 1, registrationStops: 1, cleanStops: 1}
 	releasedAfter := acted{releases: 1, revocations: 1, registrationStops: 1}
 	suspendedFirst, releasedFirst := acted{suspends: 1}, acted{releases: 1}
+	// A relaunch whose launching write fails owed stops the process it let go once more, since no
+	// start is coming to wait it out (writeTry).
+	relaunchOwed := acted{suspends: 2, revocations: 1, registrationStops: 1}
 	refuseSuspend := func(h *harness, err error) { h.rt.FailSuspend(err) }
 	refuseRelease := func(h *harness, err error) { h.rt.FailRelease(err) }
 	heldOverATurn := func(r *recordFirst) {
@@ -368,6 +377,28 @@ func daemonDecisions() []daemonDecision {
 			decide: func(r *recordFirst) error { return r.handle(RequestOperatorClose{Claim: r.token}) },
 			to:     StateRetired, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
 		},
+		{
+			name: "a relaunch: a prompt retirement that is not the last", claim: withBudgets(Budgets{PromptFailures: 2}),
+			before: func(r *recordFirst) {
+				r.reachEnrolled(StateReady)
+				r.must(RequestDeliver{Claim: r.token, Task: "implement the plan"})
+			},
+			record: writesState(StateLaunching),
+			decide: func(r *recordFirst) error { return r.fireNow(TimerTurn) },
+			to:     StateLaunching, first: suspendedFirst, acts: relaunchOwed, landed: stoppedAfter,
+			refuse: refuseSuspend,
+			// The take-back of the prompt's task is written all the same, and the claim stays ready
+			// over its process.
+			runtimeRefused: StateReady,
+		},
+		{
+			name: "a relaunch: a registration deadline whose count does not spend the launch budget", claim: recordsSession,
+			before: func(r *recordFirst) { r.reachEnrolled(StateShimConnected) },
+			record: writesState(StateLaunching),
+			decide: func(r *recordFirst) error { return r.fireNow(TimerRegistration) },
+			to:     StateLaunching, first: suspendedFirst, acts: relaunchOwed, landed: stoppedAfter,
+			refuse: refuseSuspend,
+		},
 	}
 }
 
@@ -388,11 +419,12 @@ func (h *harness) fireNow(kind TimerKind) error {
 
 // A decision of the daemon whose record the store refuses revokes nothing, stops no registration
 // and sends no clean stop (c-daemon-decisions of dispatch://INFRA-4099's verification): one whose
-// stop is best effort stops nothing either, and a suspension of a live process or a stop or a close
-// has made only the runtime's stop or release it makes before its record. Memory and the row read
-// as they did before the decision, and the decision answers the store's refusal. A suspension of a
-// live process or a stop or a close whose stop or release the runtime refuses writes no record at
-// all: it answers the runtime's refusal, and memory and the row stand as they were.
+// stop is best effort stops nothing either, and a suspension of a live process, a stop or a close,
+// or a relaunching retirement or deadline has made only the runtime's stop or release it makes
+// before its record. Memory and the row read as they did before the decision, and the decision
+// answers the store's refusal. A suspension of a live process, a stop or a close, or a relaunching
+// retirement or deadline whose stop or release the runtime refuses writes no record at all: it
+// answers the runtime's refusal, and memory and the row stand as they were.
 func TestADaemonDecisionWhoseRecordIsRefusedActsOnNothing(t *testing.T) {
 	for _, tc := range daemonDecisions() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -491,6 +523,51 @@ func TestADaemonDecisionWhoseRecordIsOwedActsAndTheRepairWritesIt(t *testing.T) 
 			}
 			if got := r.acted().since(before); got != tc.acts {
 				t.Errorf("the repair asked the world for %+v in all, want the %+v the decision asked once", got, tc.acts)
+			}
+		})
+	}
+}
+
+// A retirement or a registration deadline that relaunches its claim's process in the same decision
+// stops the process first and leaves what the let-go ends outside the machine to the relaunch's
+// launching write, its record (suspendProcess; D6 of dispatch://INFRA-4099's plan): when that write
+// reaches the store, the runtime's stop is all the decision has asked of the world, and once it
+// has landed the agent's capability is revoked and its pod-session registration stopped, each once.
+func TestARelaunchingDecisionActsOnlyOnceItsLaunchingWriteLands(t *testing.T) {
+	for _, tc := range daemonDecisions() {
+		if tc.landed == (acted{}) {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			r := recordFirstHarness(t, tc.claim())
+			tc.before(r)
+			before := r.acted()
+			var atRecord *acted
+			// Every write lands; the first that is the decision's record reads what was asked of
+			// the world by then.
+			r.s.refuseWhere(func(method string, c Claim) bool {
+				if atRecord == nil && tc.record(method, c) {
+					asked := r.acted().since(before)
+					atRecord = &asked
+				}
+				return false
+			})
+
+			if err := tc.decide(r); err != nil {
+				t.Fatalf("the decision answered %v, want its launching write landed", err)
+			}
+
+			if atRecord == nil {
+				t.Fatal("the decision made no launching write")
+			}
+			if *atRecord != tc.first {
+				t.Errorf("when its launching write reached the store the decision had asked the world for %+v, want only the %+v it asks before its record", *atRecord, tc.first)
+			}
+			if got := r.acted().since(before); got != tc.landed {
+				t.Errorf("the decision whose launching write landed asked the world for %+v, want %+v", got, tc.landed)
+			}
+			if got, stored := r.state(), r.store.load(r.token).State; got != tc.to || stored != tc.to {
+				t.Errorf("memory reads %s and the row %s, want %s in both", got, stored, tc.to)
 			}
 		})
 	}

@@ -5339,11 +5339,21 @@ func (m *Machine) release(ctx context.Context) error {
 
 // suspendProcess asks the runtime to stop the claim's process and keep its session, and lets the
 // stopped process go, for the next launch of the same session to wait out, recording what it
-// ended under cause (letGo). A suspension that fails leaves the claim holding its process, and
-// records nothing. It is the stop of a decision that replaces the process in the same decision —
-// the registration deadline's and a prompt retirement's whose budget is not spent — whose record
-// is the relaunch's own launching write (writeTry), so it stops first and lets go at once, as
-// those decisions always have (D6 of dispatch://INFRA-4099's plan, the decisions it leaves out).
+// ended under cause (letGo). It is the stop of a decision that replaces the process in the same
+// decision — the registration deadline's and a prompt retirement's whose budget is not spent —
+// whose record is the relaunch's own claim write. The runtime's stop comes first, as it always
+// has: a suspension that fails is the decision's refusal, so the claim keeps its process and
+// nothing is let go or written. What the let-go ends outside the machine — the revocation of the
+// process's enrollment and the stop of its session's registration — waits for that record, as a
+// launch's own let-go does (awaitRecord, launchNow): it is made once the write lands or fails
+// owed, and not at all where the store refuses it, so a refused record leaves the capability and
+// the registration standing for the process the row the machine is built again over still records
+// (recorded, settleRefusal; D6 of dispatch://INFRA-4099's plan). Every way the relaunch goes
+// writes the claim: the try's launching write (writeTry), a park in the wake pacing or at the
+// project pause's gate, which writes the claim launching with no process (waitOnMachine), and a
+// lifecycle check that refuses the relaunch, which writes the claim launching for its retry or
+// suspended for its tree's close (relaunchRefused).
+//
 // A decision that ends the process acts outside the machine only once its record is written: one
 // whose stop is best effort writes before it stops (suspended, fail, retire), and a suspension of
 // a live process and a stop or a close stop first, a refusal of that stop being the decision's,
@@ -5352,7 +5362,7 @@ func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
 	if err := m.deps.Runtime.Suspend(ctx, *m.claim.Locator); err != nil {
 		return err
 	}
-	m.act(ctx, m.letGo(ctx, cause))
+	m.awaitRecord(m.letGo(ctx, cause))
 	return nil
 }
 
@@ -5503,8 +5513,8 @@ const (
 // until then. A decision that ends the process — a suspension, a retirement, a failure — acts on
 // it once its own record is written (awaitRecord), so a record the store refuses leaves the
 // capability and the registration standing for the process the row the machine is built again
-// over still records; a launch's let-go acts on it once the launching write is made (launchNow);
-// the stop of a replacement acts on it at once (suspendProcess).
+// over still records; a launch's let-go acts on it once the launching write is made (launchNow),
+// and so does the stop of a replacement, whose record is the relaunch's write (suspendProcess).
 func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.recordEnd(ctx, cause)
 	m.disarmAll()
