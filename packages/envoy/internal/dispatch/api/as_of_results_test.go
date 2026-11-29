@@ -58,15 +58,27 @@ func (g *pastResultsGitHub) serve(mux *http.ServeMux) http.HandlerFunc {
 	}
 }
 
+// pastResultsAppPEM is the PEM text of the App key each newPastResultsRig server holds, generated
+// once per test binary: a 2048-bit RSA key costs real time under -race. The stand-in GitHub never
+// checks a signature the key makes, and every test reads the same PEM and none writes it, so it is
+// shared setup, not shared state. A failed generation's error is kept and reported by each test
+// that builds the rig.
+var pastResultsAppPEM = sync.OnceValues(func() (string, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return "", err
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})), nil
+})
+
 // newPastResultsRig is the package's test server on a traced store, holding an App key whose
 // GitHub is a pastResultsGitHub.
 func newPastResultsRig(t *testing.T, statements *markedStatements) (http.Handler, *pastResultsGitHub, *server) {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	pemText, err := pastResultsAppPEM()
 	if err != nil {
 		t.Fatalf("generate fixture key: %v", err)
 	}
-	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	github := &pastResultsGitHub{t: t}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
