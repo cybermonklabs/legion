@@ -527,8 +527,10 @@ func TestRestartAtFloorNeverDeliversWhatTheStreamHeldBeforeTheConsumer(t *testin
 
 // After some later messages were acked and earlier ones were not, a restart at the floor delivers
 // again, in stream order, everything from the first unacked message on, the acked ones after it
-// included, and each message's metadata names its stored subject, sequence, delivery and time.
+// included, and each message's metadata names its stored subject, sequence, delivery and time: the
+// time the stream itself records for that sequence (GetMsg).
 func TestRestartAtFloorRedeliversTheUnackedInStreamOrder(t *testing.T) {
+	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	ctx := context.Background()
 	const session = "ses_restart"
@@ -537,7 +539,6 @@ func TestRestartAtFloorRedeliversTheUnackedInStreamOrder(t *testing.T) {
 	if _, err := consumers.Ensure(ctx, session, filters, 0); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
-	stored := time.Now()
 	var seqs []uint64
 	for _, subject := range []string{agent, "notifications.github.o.r.push", agent, "notifications.slack.c.message", agent} {
 		seqs = append(seqs, publishStored(t, owner, subject, subject))
@@ -549,7 +550,6 @@ func TestRestartAtFloorRedeliversTheUnackedInStreamOrder(t *testing.T) {
 	for range delivered {
 		first = append(first, next(t, pull))
 	}
-	handed := time.Now()
 	for i, msg := range first {
 		if msg.StreamSeq != delivered[i] || msg.Delivered != 1 {
 			t.Fatalf("delivery %d = seq %d delivery %d, want seq %d delivery 1", i, msg.StreamSeq, msg.Delivered, delivered[i])
@@ -557,8 +557,12 @@ func TestRestartAtFloorRedeliversTheUnackedInStreamOrder(t *testing.T) {
 		if msg.Subject != string(msg.Data) {
 			t.Fatalf("delivery %d names subject %q, stored on %q", i, msg.Subject, msg.Data)
 		}
-		if msg.StoredAt.Before(stored) || msg.StoredAt.After(handed) {
-			t.Fatalf("delivery %d stored at %s, want between %s, before the publishes, and %s, after the deliveries", i, msg.StoredAt, stored, handed)
+		stored, err := owner.JS().GetMsg(Stream, msg.StreamSeq)
+		if err != nil {
+			t.Fatalf("read message %d from the stream: %v", msg.StreamSeq, err)
+		}
+		if !msg.StoredAt.Equal(stored.Time) {
+			t.Fatalf("delivery %d stored at %s, want %s, the time the stream records for sequence %d", i, msg.StoredAt, stored.Time, msg.StreamSeq)
 		}
 	}
 	// The first and third are acked; the second and fourth are not.
@@ -1502,15 +1506,18 @@ func TestSessionConsumersStreamID(t *testing.T) {
 // listener refuses that registration 503 no_grant and writes nothing - no interest row, no
 // session entry - rather than making the client wait out that timeout first.
 func TestEnsureWithoutTheCreateGrantIsErrConsumerNotGranted(t *testing.T) {
+	t.Parallel()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyGranted(t, public, "$JS.API.INFO", "$JS.API.STREAM.>", "$JS.API.CONSUMER.INFO.>", "_INBOX.>").URL
-	t.Setenv("NATS_NKEY_SEED", seed)
-	owner, err := ConnectOwningStream([]string{uri})
+	// Both clients read the user's seed from an environment of their own (testnats.SeedOnly), not
+	// the process's, so the test runs beside the others.
+	environment := WithEnvironment(testnats.SeedOnly(seed))
+	owner, err := ConnectOwningStream([]string{uri}, environment)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(func() { closeClient(t, owner) })
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, environment)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}

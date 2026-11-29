@@ -34,12 +34,12 @@ import (
 func TestRestartAtFloorAfterAOneCopyStreamLostEveryMessageDeliversThePendingMessagesAgain(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri}, WithReplicas(1))
+	owner, err := ConnectOwningStream([]string{uri}, WithReplicas(1), WithReconnectWait(cutReconnectWait))
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(func() { closeClient(t, owner) })
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, WithReconnectWait(cutReconnectWait))
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}

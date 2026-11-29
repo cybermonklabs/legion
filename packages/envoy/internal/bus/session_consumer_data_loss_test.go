@@ -27,20 +27,22 @@ import (
 // the stream's first message block is cut to half its size plus one byte and the stream's index
 // (index.db) is removed, so the restarted server rebuilds the stream from what the block still
 // holds. The test has a server of its own for that (testnats.Start), since it stops it and changes
-// its store (testnats.Server.CutStream). The messages stored before the consumer's start are most
-// of the block, so the cut falls below that start, at most at its sequence less 3. A restart at
-// OptStartSeq is then either at L + 3, past both messages stored after the loss, so it delivers
-// neither, or past the stream's end, where create clamps it to the stream's first sequence; neither
-// is the start after the floor the server reports, L + 1, which the test requires.
+// its store (testnats.Server.CutStream), and its two clients redial at cutReconnectWait, so each
+// reconnects soon after the server starts again. The messages stored before the consumer's start
+// are most of the block, so the cut falls below that start, at most at its sequence less 3. A
+// restart at OptStartSeq is then either at L + 3, past both messages stored after the loss, so it
+// delivers neither, or past the stream's end, where create clamps it to the stream's first
+// sequence; neither is the start after the floor the server reports, L + 1, which the test
+// requires.
 func TestRestartAtFloorAfterAOneCopyStreamLostDataDeliversThePendingMessagesAgain(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri}, WithReplicas(1))
+	owner, err := ConnectOwningStream([]string{uri}, WithReplicas(1), WithReconnectWait(cutReconnectWait))
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(func() { closeClient(t, owner) })
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, WithReconnectWait(cutReconnectWait))
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}

@@ -284,18 +284,23 @@ func TestADroppedPendingStartPastTheEndRecordsTheSequenceBeforeTheStreamsFirst(t
 // 0, and not the stream's last sequence, 2, which would start the next consumer at 3 and skip both
 // of them; the consumer created again, at a start past the end or with no start of its own, must
 // start at 1 and hand over both and then the next message stored.
+//
+// Each way runs as a subtest of its own, beside the other, on a server of its own (testnats.Start),
+// since the cut stops that server and changes its store; the subtest's two clients redial at
+// cutReconnectWait, so each reconnects soon after the server starts again.
 func TestADeleteOfTheConsumerAWholeLossLeftUnreconciledRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T) {
 	t.Parallel()
 	for _, again := range createdAgain {
 		t.Run(again.name, func(t *testing.T) {
+			t.Parallel()
 			srv, uri := testnats.Start(t)
-			owner, err := ConnectOwningStream([]string{uri}, WithReplicas(1))
+			owner, err := ConnectOwningStream([]string{uri}, WithReplicas(1), WithReconnectWait(cutReconnectWait))
 			if err != nil {
 				t.Fatalf("connect the stream's owner: %v", err)
 			}
 			t.Cleanup(func() { closeClient(t, owner) })
 			logs := &capturedLogs{}
-			consumers, err := ConnectSessionConsumers([]string{uri}, 0, slog.New(slog.NewJSONHandler(logs, nil)))
+			consumers, err := ConnectSessionConsumers([]string{uri}, 0, slog.New(slog.NewJSONHandler(logs, nil)), WithReconnectWait(cutReconnectWait))
 			if err != nil {
 				t.Fatalf("connect session consumers: %v", err)
 			}

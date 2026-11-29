@@ -3,11 +3,21 @@ package bus
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// cutReconnectWait is nats.go's wait between two rounds of redials (WithReconnectWait) for the two
+// clients of a cut, the stream's owner and the session consumers. It is short, so each client
+// redials soon after CutStream starts the server again, where the bus's own second would hold the
+// row up to a second past the restart. INFRA-3149 allows it
+// (dispatch://INFRA-3149/comment/769de508-777d-4a13-99c6-e857f3c9c9f5, item 2) because no verdict
+// reads how long the reconnect took: the row waits for the reconnect through
+// awaitReconnectsAfterCut.
+const cutReconnectWait = 10 * time.Millisecond
 
 // reconnectsBeforeCut reads how many times each connection has reconnected so far. A test reads
 // them before CutStream, then awaitReconnectsAfterCut waits until each count has risen and both

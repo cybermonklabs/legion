@@ -21,6 +21,7 @@ import (
 // forward answers ErrWindowDeadline before anything is sent, and the stream holds nothing of it
 // once it has stored a marker the same connection sent after it.
 func TestAForwardRequestTheFullClusterStreamRefusedIsStoredOnceTheStreamHasRoom(t *testing.T) {
+	t.Parallel()
 	const limit = 16 << 10
 	cluster := testnats.StartCluster(t, 3)
 	client := startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(limit))
@@ -48,7 +49,9 @@ func TestAForwardRequestTheFullClusterStreamRefusedIsStoredOnceTheStreamHasRoom(
 		}
 		return info.State.Subjects[subject]
 	}
-	// answer waits for outcome's answer, which each request's own timeout here bounds.
+	// answer waits for outcome's answer. Each request here carries the binary's own bound as its
+	// timeout (testwait.Remaining), a hang guard and not a span of this test's, so a loaded machine
+	// that is slow to store a forward on the three-copy stream fails no request.
 	answer := func(outcome <-chan error) error {
 		t.Helper()
 		return testwait.Receive(t, "the request to be answered", outcome)
@@ -74,7 +77,7 @@ func TestAForwardRequestTheFullClusterStreamRefusedIsStoredOnceTheStreamHasRoom(
 
 	holder := contracts.LegacyAgentSubject("ses_forward_stored")
 	item := forward("stored")
-	opts := RequestOptions{MsgID: ForwardMsgID(item.DedupeKey, holder), Timeout: 2 * time.Second}
+	opts := RequestOptions{MsgID: ForwardMsgID(item.DedupeKey, holder), Timeout: testwait.Remaining(t, 30*time.Second)}
 	refused(1, holder, item, opts)
 	if err := answer(client.WindowUntil(nil).Request(holder, item, opts)); err != nil {
 		t.Fatalf("the forward retried once the stream had room = %v, want nil", err)
@@ -94,8 +97,10 @@ func TestAForwardRequestTheFullClusterStreamRefusedIsStoredOnceTheStreamHasRoom(
 
 	fencedHolder := contracts.LegacyAgentSubject("ses_forward_fenced")
 	fenced := forward("fenced")
-	fencedOpts := RequestOptions{MsgID: ForwardMsgID(fenced.DedupeKey, fencedHolder), Timeout: 5 * time.Second}
-	fencedWindow := client.WindowUntil(func() time.Time { return time.Now().Add(-time.Second) })
+	// The window's deadline is a moment long past, which reads no clock: the window's clock reads a
+	// later Now (expired), so the window has expired before its first send.
+	fencedOpts := RequestOptions{MsgID: ForwardMsgID(fenced.DedupeKey, fencedHolder), Timeout: testwait.Remaining(t, 30*time.Second)}
+	fencedWindow := client.WindowUntil(func() time.Time { return time.Unix(1, 0) })
 	if err := answer(fencedWindow.Request(fencedHolder, fenced, fencedOpts)); !errors.Is(err, ErrWindowDeadline) {
 		t.Fatalf("a forward through a window whose deadline has passed = %v, want ErrWindowDeadline", err)
 	}
