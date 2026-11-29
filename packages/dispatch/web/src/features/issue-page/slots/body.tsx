@@ -177,7 +177,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // and on Conversation's address Graph's read and its next pages, which open Graph where they
   // hold it. So a plan task's or a check's `?node=` opens Graph with no older page read, and the
   // node address of a comment older than the 200 newest lands on its row as `?comment=` does
-  // (decision 563 (4), as INFRA-1196's architect ruled it at 11:23Z). Until that reading ends the
+  // (decision 563 (4), as the architect ruled it at 11:23Z). Until that reading ends the
   // address is decided no further, and a page refused holds it as a next page refused does.
   const nodeId = address.target?.kind === "node" ? address.target.id : undefined;
   const graphEnded =

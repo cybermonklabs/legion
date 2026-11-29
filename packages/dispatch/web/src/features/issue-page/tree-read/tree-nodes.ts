@@ -797,8 +797,8 @@ function draftAsk(
 
 /** A turn of the conversation, a comment or a message: who wrote it and when, and the record
  *  its words are, which its body's links resolve against, kept by the reading of its words
- *  (`stableSourceOf`). A turn its author corrected keeps its place (INFRA-1523, R2 and R3): an
- *  edited one keeps its words and carries when it was last edited (`editedAt`); a deleted one
+ *  (`stableSourceOf`). A turn its author corrected keeps its place (corrected posts' R2 and R3):
+ *  an edited one keeps its words and carries when it was last edited (`editedAt`); a deleted one
  *  carries when and by whom (`deletedAt`, `deletedBy`) and holds the deleted line as its text
  *  (`deletedPostLine`) and no reading, so no line, body, filter or citation read from the node
  *  reads any part of its body. It carries no `editedAt`: the deleted line already says what

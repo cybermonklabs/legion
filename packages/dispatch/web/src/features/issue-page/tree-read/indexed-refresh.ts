@@ -19,7 +19,7 @@ import { type RefreshTarget, refreshQueries } from "../../../api/query-refresh";
  * the refresh scheduler alone.
  *
  * While an issue's block index catches up it sends one such event for each pass, and each read
- * the whole outline again, with every page it had loaded: on the copy of INFRA-1196, 64 passes in
+ * the whole outline again, with every page it had loaded: on the largest issue's copy, 64 passes in
  * 231 s, a median of 2.6 s apart, and one load read the outline 43 times, 2 MB decoded each. No
  * freshness rule of the page bounds how soon a pass of the index reaches the outline: R6's re-read
  * follows the reader's own writes, whose events are of other types and whose hold reads the tree

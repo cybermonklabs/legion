@@ -777,7 +777,7 @@ function markedDecisions(view: RenderResult): string[] {
   );
 }
 
-// Decision 563 (4), as INFRA-1196's architect ruled it at 11:23Z (choice (b)): a decision whose
+// Decision 563 (4), as the architect ruled it at 11:23Z (choice (b)): a decision whose
 // Change may stand on a comment page Conversation's read has not loaded stays in the review list,
 // drawn with the outline's mark ("+" after its state), and the list's count leaves it out until
 // that page is read. The view reads it once the stage's view has drawn (`useTellViewDrawn`), and

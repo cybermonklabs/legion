@@ -1926,9 +1926,9 @@ test("a More press leaves the focus where it is as a read made again draws a new
 // R15: a press lands on the first row its page adds. The outline draws an ask by the block it was
 // asked on, so an ask the first page holds is drawn already when the next page brings that block.
 // The block is no new row of that page, and the focus does not go back up to the ask: it lands on
-// the first row the page adds (T's tester, round 22: on a copy of INFRA-1196, the third More press
-// in Graph put the focus on the outline's first row, a question the load drew, 85,000 px above the
-// page's first new row).
+// the first row the page adds (T's tester, round 22: on a copy of the largest issue, the third
+// More press in Graph put the focus on the outline's first row, a question the load drew,
+// 85,000 px above the page's first new row).
 test("a More press whose page brings the block of an ask drawn already lands on the page's first new row, not on the ask", async () => {
   const asked = {
     anchor: null,

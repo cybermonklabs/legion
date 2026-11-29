@@ -947,7 +947,7 @@ test("an address naming a comment older than the outline read's first page reads
   }
 });
 
-// R15 and decision 563 (4), as INFRA-1196's architect ruled it at 11:23Z: an address that names a
+// R15 and decision 563 (4), as the architect ruled it at 11:23Z: an address that names a
 // node by its id in the read (`?node=`) reaches it however old it is. Where the next pages are
 // read to their end, and on Conversation's address Graph's read too, and no read holds it, the
 // older comment pages are read until one does, so the node address of a comment older than the
