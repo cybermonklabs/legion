@@ -2,13 +2,19 @@ kind: Fixed
 body: |-
   Dispatch no longer takes a person's credential as the Legion daemon. Before, a personal agent
   token whose body named the session `legion-daemon:<PROJECT>` wrote that project's step records,
-  their ratings and experiments, its plans and its role holders as the daemon (200). Now the daemon
-  of the issue's project writes them only on its own broker token, which proves that session, or
+  their ratings and experiments, and its plans as the daemon (200), and, with
+  `DISPATCH_LEGION_STATUS_SCOPE` off, its role holders too. Now the daemon of the issue's project
+  writes them only on its own broker token, which holds `legion-status` and proves that session, or
   on a credential that acts for no person, such as the shared agent token. A credential that acts
   for a person (a sign-in, a personal agent token whatever its scopes, or a broker token that holds
-  `person`) is refused 403 `STEP_WRITER`, or 403 `ROLE_HOLDER_FORBIDDEN` on the role holders,
-  whatever session it names. A deployment whose `dispatch_token_file` holds a personal token must
-  give the daemon the shared agent token or turn on `dispatch_token_broker`.
+  `person`) is refused 403 `STEP_WRITER` whatever session it names, and so is a broker token that
+  proves the daemon's session and holds no `legion-status`. On the role holders, with
+  `DISPATCH_LEGION_STATUS_SCOPE` off, the same credentials are refused 403 `ROLE_HOLDER_FORBIDDEN`;
+  with it on, only the daemon's own broker token publishes, as before. The daemon's outbox ends a
+  refused step write for good, so a deployment whose `dispatch_token_file` holds a personal token
+  must give the daemon the shared agent token, or turn on `dispatch_token_broker`, before it
+  deploys this release. The shared agent token still names the daemon's session from any pane that
+  holds it, as before.
 time: 2026-11-28T21:10:17Z
 custom:
     Issue: INFRA-1588
