@@ -1,6 +1,8 @@
 # envoy's script tests, the merge-queue half of the old envoy-go-checks job
 # (.github/ci-notes/ci.md#envoy-go-checks-envoys-script-tests-in-the-merge-queue-only): each
-# step runs a bash harness of packages/envoy over fakes, and none starts a go command.
+# harness step runs a bash harness of packages/envoy over fakes and starts no go command. The
+# parity fuzz step is the exception: a Bun script of packages/proof-editor whose run builds
+# pmdoc's test binary with go.
 GATE = gate("envoy_go_checks", "envoy-go-checks", reads=reads(
     (f"{ENVOY}/**", "every step runs a harness under packages/envoy (scripts/, loadtest/ and deploy/scripts/), "
                     "which runs, sources and reads the scripts, fixtures and compose files beside it"),

@@ -53,7 +53,6 @@ USAGE
 require_env DISPATCH_URL MERGE_SHA LOGGING_PROJECT
 require_commands curl date gcloud gh jq sort
 
-# shellcheck disable=SC2031 # the DISPATCH_URL `cli` exports is its own; this one is the caller's
 readonly base="${DISPATCH_URL%/}"
 readonly merge="$MERGE_SHA"
 [[ "$merge" =~ ^[0-9a-f]{40}$ ]] || cannot_measure "MERGE_SHA is $merge, not a commit's 40 hex digits"

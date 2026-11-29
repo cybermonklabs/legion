@@ -1,6 +1,6 @@
 package main
 
-// legion: tool - plans every request body a replay of a production bundle sends and fails on one over Dispatch's 1 MiB, for a person who picks a bundle for a load run and must know it replays whole; run with LOADTEST_REPLAY_BUNDLE=<bundle dir> go test -count=1 -run '^$' -bench '^BenchmarkRequestBodiesBundle$' -benchtime 1x ./loadtest
+// legion: tool - plans every request body a replay of a production bundle sends and fails on one over Dispatch's 1 MiB, for a person who picks a bundle for a load run and must know it replays whole; run with LOADTEST_REPLAY_BUNDLE=<bundle dir> go test -count=1 -v -run '^$' -bench '^BenchmarkRequestBodiesBundle$' -benchtime 1x ./loadtest
 
 import (
 	"encoding/json"

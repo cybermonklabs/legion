@@ -68,7 +68,7 @@ variables:
     why: The empty database BenchmarkAsOfMeaningCostOnASyntheticCorpus builds its synthetic corpus in and times a search with meaning on, which the person running it makes and hands it.
   DISPATCH_BENCH_DATABASE_URL:
     class: tool
-    why: The seeded measurement database (cmd/dispatch-seed) the measurements read - each package's BenchmarkStatementTimings, BenchmarkRelatedTermsRefreshTiming and BenchmarkSearchLatencyOnCorpus among them - which the person running one hands it; CI leaves it unset.
+    why: The measurement database a tool reads, which the person running one hands it; CI leaves it unset. Each package's BenchmarkStatementTimings, BenchmarkRelatedTermsRefreshTiming and BenchmarkCoverageReadsOfMainAndTheHead take a database seeded by cmd/dispatch-seed, BenchmarkSearchLatencyOnCorpus a restored copy of the production corpus, and BenchmarkThreadPagesHoldTheirBoundOnTheLargestIssues an empty database it migrates and seeds itself.
   DISPATCH_COVERAGE_FILL_URL:
     class: tool
     why: The copy of the coverage corpus at scale S that BenchmarkTheServerFillsTheCoverageCountsAtScale starts the head's server on, which scripts/coverage-scale.sh leaves and hands it.

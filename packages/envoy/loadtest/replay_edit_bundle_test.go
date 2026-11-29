@@ -1,6 +1,6 @@
 package main
 
-// legion: tool - replays every edit a replay of a production bundle plans against a model of Dispatch's edit rules and fails on one Dispatch would refuse, for a person who picks a bundle for a load run and must know it replays whole; run with LOADTEST_REPLAY_BUNDLE=<bundle dir> go test -count=1 -run '^$' -bench '^BenchmarkReplayEditsBundle$' -benchtime 1x ./loadtest
+// legion: tool - replays every edit a replay of a production bundle plans against a model of Dispatch's edit rules and fails on one Dispatch would refuse, for a person who picks a bundle for a load run and must know it replays whole; run with LOADTEST_REPLAY_BUNDLE=<bundle dir> go test -count=1 -v -run '^$' -bench '^BenchmarkReplayEditsBundle$' -benchtime 1x ./loadtest
 
 import (
 	"flag"

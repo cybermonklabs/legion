@@ -190,8 +190,8 @@
 #      whose `path:` is not exactly that restore's, for a restore of ci.yaml or of a workflow
 #      ci.yaml calls - dispatch-browser.yaml's binaries, multiprocess, embedder and visual jobs
 #      restore go-browser-binaries, go-envoy and go-envoy-test for the dispatch-browser job - or of any other workflow
-#      of .github/workflows that restores it (the release builds, the nightly browser re-record,
-#      the fill workflows' own restores), since a drift there misses as silently (the keys compared
+#      of .github/workflows that restores it (the release builds, the fill workflows' own
+#      restores), since a drift there misses as silently (the keys compared
 #      as text, trailing whitespace aside, the paths as ordered lists of stripped lines), naming
 #      the file the restore is in, or that none of ci.yaml's files restores; a family saved both
 #      under `-${{ github.sha }}` and without it, in one fill workflow or across two; a save of a

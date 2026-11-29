@@ -1,6 +1,6 @@
 //go:build multiprocess
 
-// legion: tool - the outbox's load steps, the publish rate, latency and drain of Dispatch's outbox at production's evening load and ten times it, with one process and with two, for a person who changes the outbox and compares the build before the change with the build after it; run with DISPATCH_OUTBOX_LOAD_STEPS=1 go test -tags multiprocess -count=1 -run '^$' -bench '^BenchmarkTheOutboxLoadSteps$' -benchtime 1x -timeout 30m ./cmd/dispatch
+// legion: tool - the outbox's load steps, the publish rate, latency and drain of Dispatch's outbox at production's evening load and ten times it, with one process and with two, for a person who changes the outbox and compares the build before the change with the build after it; run with DISPATCH_OUTBOX_LOAD_STEPS=1 go test -tags multiprocess -count=1 -v -run '^$' -bench '^BenchmarkTheOutboxLoadSteps$' -benchtime 1x -timeout 30m ./cmd/dispatch
 
 // The outbox's load steps: the before/after numbers for Dispatch's outbox, taken from the outside.
 // Real envoy-dispatch binaries on one Postgres and one NATS server; every event is a comment

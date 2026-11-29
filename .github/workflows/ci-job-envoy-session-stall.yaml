@@ -142,10 +142,12 @@ jobs:
       # The second rig: two stalled sessions, one holding a role and the other an issue in a real
       # Dispatch on the stack's own bus, across an outage of that bus (test/envoy-stack.ts's
       # restartNats). It needs the Dispatch stack, so it runs here rather than in the hosts job.
-      # The pool takes it under the same suite name as the step above, the one file both run;
-      # each keeps a log and a bun test report of its own (session-stall, session-stall-outage).
+      # The pool takes it under a name of its own, the file and the word outage, as cluster.test.sh's
+      # entries are named, so its wall, its log's group and the wait's error name this rig and not
+      # the one above; each keeps a log and a bun test report of its own (session-stall,
+      # session-stall-outage).
       - name: Session state rig across an outage of the bus
-        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/test/session-stall.ts ../../.github/scripts/bun_test_run.py session-stall-outage bun test ./test/session-stall.ts -t "what a stalled session keeps "
+        run: ../../.github/scripts/harness-pool.sh start 'packages/envoy-client/test/session-stall.ts outage' ../../.github/scripts/bun_test_run.py session-stall-outage bun test ./test/session-stall.ts -t "what a stalled session keeps across an outage of the bus "
         working-directory: packages/envoy-client
       - name: Stall test of claude-envoy
         run: ../../.github/scripts/harness-pool.sh start packages/claude-envoy/tests/envoy-channel-stall.test.ts ../../.github/scripts/bun_test_run.py stall bun test tests/envoy-channel-stall.test.ts
@@ -337,7 +339,7 @@ jobs:
       # test of that describe and no other). The listener and natsd are built by
       # test/envoy-stack.ts on the Go above.
       - name: Session state rig of the real hosts' own sessions
-        run: ../../.github/scripts/bun_test_run.py session-stall-hosts bun test ./test/session-stall.ts -t "the real hosts' own sessions "
+        run: ../../.github/scripts/bun_test_run.py session-stall-hosts bun test ./test/session-stall.ts -t "the real hosts' own sessions on a listener with short windows "
         working-directory: packages/envoy-client
       - name: Keep the bun test reports
         if: always()

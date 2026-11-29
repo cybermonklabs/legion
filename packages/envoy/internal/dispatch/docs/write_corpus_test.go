@@ -1,6 +1,6 @@
 package docs
 
-// legion: tool - dumps what each document write answers and leaves on each spec of a corpus, for a person who changes how the writes read and render a document and compares the dumps of two revisions with cmp; run with DISPATCH_TOKEN_CORPUS=<dir of specs> DISPATCH_WRITE_CORPUS_OUT=<dump> go test -count=1 -run '^$' -bench '^BenchmarkWriteCorpus$' -benchtime 1x ./internal/dispatch/docs
+// legion: tool - dumps what each document write answers and leaves on each spec of a corpus, for a person who changes how the writes read and render a document and compares the dumps of two revisions with cmp; run with DISPATCH_TOKEN_CORPUS=<dir of specs> DISPATCH_WRITE_CORPUS_OUT=<dump> DISPATCH_TEST_DATABASE_URL=<test server> go test -count=1 -run '^$' -bench '^BenchmarkWriteCorpus$' -benchtime 1x ./internal/dispatch/docs
 
 // The write corpus differential runs the document writes the API makes - an anchored comment, a
 // suggestion, and an edit with its version, each one committed transaction in the API's order -

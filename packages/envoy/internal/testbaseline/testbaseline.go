@@ -1,4 +1,6 @@
-// Package testbaseline names the commit a test of the `basebuild` tag compares this build with.
+// Package testbaseline names the commit a test compares this build with: cmd/dispatch's
+// basebuild-tagged store census (store_census_test.go) and the api package's
+// TestNoRouteOrFieldTheForkPointServedIsGone (no_reach_base_test.go), which carries no tag.
 // The commit is the one in the environment variable BASELINE_SHA, and only that one: no test
 // works it out from the repository itself. Work done on a branch that lands on main compares
 // with `git merge-base origin/main HEAD`. A child stacked on another branch compares with that

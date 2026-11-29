@@ -698,7 +698,7 @@ Five drivers source `e2e/acceptance/lib.sh`: the four above, and
 It holds the preamble they share: it refuses an unset input or a missing command with exit 2, and
 reads the bearer from `DISPATCH_TOKEN` or `DISPATCH_TOKEN_FILE` without printing it, unsetting
 both so no process the script starts inherits it.
-It holds the check vocabulary, `pass`, `fail`, `skip`, `want_status`, `expect` and `query`.
+It holds the check vocabulary, `pass`, `fail`, `want_status` and `query`.
 It also holds the steps the two looks at production share: `cannot_measure`, which ends a look
 that cannot measure with exit 2; `stamp` and `epoch`, a time as a look prints one and back again;
 `p90`; `fleet_commit`, the commit `/healthz` says the fleet serves; `carries`, GitHub's compare of
@@ -872,7 +872,7 @@ engine, viewport, origin and server-process count. The iPhone project uses Chrom
 same projects but the two stubbed ones and the three `-alone` ones, so its `iphone` project also
 runs only the `@phone` tests, and it holds no wall-clock row: that command names no project, and
 the three wall-clock projects are out of the default selection. Listed at this head, a deployed
-run holds 1,302 rows in 169 files, and the other 51 are a wall-clock run of its own, under the
+run holds 1,302 rows in 169 files, and the other 52 are a wall-clock run of its own, under the
 same base URL:
 `bun run build:contracts && PLAYWRIGHT_BASE_URL=… bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --project=firefox-alone --project=webkit-alone --workers=1`,
 which is `bun run e2e:clock` less the SPA build that script runs first and a deployed run has
@@ -909,21 +909,23 @@ tab holds the person's writes for another tab's sign-out on a renewed lease rath
 tab's lock.
 The last three projects run the rows whose claim is a wall-clock time, with the machine to
 themselves: `chromium-alone` runs `e2e/heavy-bodies.e2e.ts` and `e2e/nested-directive.e2e.ts`
-(a card draws without holding the main thread for a second)
-and `e2e/agent-workspace-timing.e2e.ts` (a sleeping live view of an ordinary conversation comes
+(a card draws without holding the main thread for a second),
+`e2e/agent-workspace-timing.e2e.ts` (a sleeping live view of an ordinary conversation comes
 back inside half a second on the fastest of up to five fresh wakes, a sleeping view at the
 stream's worst case comes back inside 1.2 seconds on the fastest of up to eight fresh wakes, and
 the Agents page paints six hundred sessions inside 100 milliseconds while holding the main
-thread under 150 ms, the first load inside both of those bounds of up to twenty taken), and
+thread under 150 ms, the first load inside both of those bounds of up to twenty taken) and
+`e2e/failed-room.e2e.ts` (a writer queued behind a failing live room is told before its client
+gives up at 30 s, while a trigger holds the room's append for 20 s), and
 `firefox-alone` and `webkit-alone` run `e2e/heavy-bodies.e2e.ts` in the other two engines.
-Each sets `default: false`, so a run that names no project holds none of their 51 rows, and each
+Each sets `default: false`, so a run that names no project holds none of their 52 rows, and each
 caps its own workers at one.
-What holds a reading to a quiet machine is the run being one worker wide, and the three files
+What holds a reading to a quiet machine is the run being one worker wide, and the four files
 reach that in two ways: `e2e/main-thread-hold.ts` fails a measuring row of
 `e2e/heavy-bodies.e2e.ts` or `e2e/nested-directive.e2e.ts` in a run of more than one worker,
 since four workers on one machine make a second of wall clock unmeasurable, and the rows of
-`e2e/agent-workspace-timing.e2e.ts`, which read a clock of their own, take that one worker from
-the command that runs them.
+`e2e/agent-workspace-timing.e2e.ts` and `e2e/failed-room.e2e.ts`, which read a clock of their
+own, take that one worker from the command that runs them.
 `bun run e2e:clock` is the command that runs all three projects, and it names `--workers=1`
 beside them; one file in one engine is
 `bun run e2e -- --project=chromium-alone e2e/heavy-bodies.e2e.ts --workers=1`, which names that

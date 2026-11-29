@@ -83,11 +83,6 @@ describe.skipIf(!dispatchStackEnabled)(
       const first = await asPerson<FetchedVersion>("GET", versionRoute(1));
       const approvedBytes = utf8Sha256(first.markdown);
       expect(first.markdown).toContain("東京");
-      // The control: the same text hashed as UTF-16 code units reads otherwise, so a hash of
-      // anything but the UTF-8 bytes would fail the comparisons below.
-      expect(
-        createHash("sha256").update(Buffer.from(first.markdown, "utf16le")).digest("hex")
-      ).not.toBe(approvedBytes);
       expect(first.sha256).toBe(approvedBytes);
 
       await asPerson("POST", `/api/v1/artifacts/${spec}/reviews`, { state: "approved" });

@@ -1,6 +1,6 @@
 package sessionanswers
 
-// legion: tool - times the agents' answers read against the text it replaced (EXPLAIN ANALYZE on one connection, the median of runs 2 to 12, both plans and both buffer counts printed) on a cmd/dispatch-seed database, for the author of a change to that read; run with DISPATCH_BENCH_DATABASE_URL=<seeded database> go test -count=1 -run '^$' -bench '^BenchmarkStatementTimings$' -benchtime 1x -timeout 90m ./internal/dispatch/sessionanswers
+// legion: tool - times the agents' answers read against the text it replaced (EXPLAIN ANALYZE on one connection, the median of runs 2 to 12, both plans and both buffer counts printed) on a cmd/dispatch-seed database, for the author of a change to that read; run with DISPATCH_BENCH_DATABASE_URL=<seeded database> go test -count=1 -v -run '^$' -bench '^BenchmarkStatementTimings$' -benchtime 1x -timeout 90m ./internal/dispatch/sessionanswers
 
 import (
 	"os"

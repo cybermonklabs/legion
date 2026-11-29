@@ -1,6 +1,6 @@
 package api
 
-// legion: tool - replays a project's exported history of creates against the near-copy gate and prints what each bar refuses and nudges and what the gate costs, for a person who changes the gate's scoring and must set duplicateRefuseScore and duplicateNudgeScore again; run with DISPATCH_NEARCOPY_CORPUS=<scripts/near-copy-replay.sh's file> go test -count=1 -run '^$' -bench '^BenchmarkNearCopyRefusalReplay$' -benchtime 1x -timeout 60m ./internal/dispatch/api
+// legion: tool - replays a project's exported history of creates against the near-copy gate and prints what each bar refuses and nudges and what the gate costs, for a person who changes the gate's scoring and must set duplicateRefuseScore and duplicateNudgeScore again; run with DISPATCH_NEARCOPY_CORPUS=<scripts/near-copy-replay.sh's file> go test -count=1 -v -run '^$' -bench '^BenchmarkNearCopyRefusalReplay$' -benchtime 1x -timeout 60m ./internal/dispatch/api
 
 import (
 	"bufio"

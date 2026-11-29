@@ -111,9 +111,10 @@ for (const name of uncommitted) {
   console.error(`  ${name}: the re-recording wrote this, and the tree holds no committed copy`);
 }
 console.error(
-  "\nThe re-recorded set is this run's `dispatch-browser-recordings` artifact. Replace " +
+  `\nThe re-recorded set is ${fresh}, which CI uploads as its own ` +
+    "`<job>-recordings-<attempt>` artifact (.github/workflows/dispatch-browser.yaml). Replace " +
     "packages/dispatch/e2e/__recordings__ with it - delete the directory first and put the " +
-    "artifact in its place - and read the diff. A copy over the directory would leave behind " +
+    "fresh set in its place - and read the diff. A copy over the directory would leave behind " +
     "every recording named above as written by no row any more, and the next run would report " +
     "them again.\n\nRead the recording step first, because this comparison runs even where it " +
     "failed, and a row that failed leaves one of two things. A row that threw while seeding " +

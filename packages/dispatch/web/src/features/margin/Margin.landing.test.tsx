@@ -44,7 +44,7 @@ import { RELAYOUT_SETTLES_FRAMES } from "./useCardHold";
 
 // The reply composer the landing card opens (`MentionField`) draws again when the lazy Markdown
 // engine lands. A row that waits outside `act` - the scroll stream below waits a frame at a time -
-// would take that draw outside it whenever the engine lands late, which the cold lane makes every
+// would take that draw outside it whenever the engine lands late, which `test:web:cold` makes every
 // time. So each row starts with the engine loaded, whatever ran before it.
 beforeAll(async () => {
   await warmMarkdownRenderer();

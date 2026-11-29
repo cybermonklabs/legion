@@ -7,7 +7,8 @@ name: CI job envoy-go-checks
 # The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
 # these steps selects this job alone, where a change to ci.yaml selects every job.
 #
-# envoy's script tests, each a bash harness over fakes. The job runs in the merge queue only:
+# envoy's script tests, each a bash harness over fakes, beside the parity fuzz, a Bun script
+# whose run builds pmdoc's test binary with go. The job runs in the merge queue only:
 # ci.yaml's envoy_go_checks output carries the event term
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and its
 # build, vet, format, generated-code and migration checks are envoy-go-build's, which a pull

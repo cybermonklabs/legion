@@ -2,7 +2,7 @@
 
 `@sjawhar/claude-envoy` is the Claude Code plugin for Envoy and Dispatch;
 `codex/` and `src/codex/` are the Codex CLI plugin, `@sjawhar/codex-envoy`, built from this source.
-`README.md` has the architecture, the bundle and release, the commands and the smokes.
+`README.md` has the architecture, the bundle and release, the commands and the local checks.
 
 ## Components
 

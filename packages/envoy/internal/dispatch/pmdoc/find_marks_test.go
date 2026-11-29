@@ -71,7 +71,7 @@ func frozenMarkAttrs(doc *Node, markType, id string) (Attrs, bool) {
 // second time, checks each against frozenFindMark and frozenMarkAttrs asked for that key alone, as
 // it does FindMark and MarkAttrs, and returns how many distinct keys were found. Its failures name
 // the document, the key's index and type, ranges, quote lengths and the first byte the quotes
-// differ at, never the document's text: the anchor corpus it also checks is private.
+// differ at, never the document's text.
 func assertFindMarksMatchesOracle(t testing.TB, name string, doc *Node, keys []MarkRef) int {
 	t.Helper()
 	query := make([]MarkRef, 0, len(keys)+len(findMarksAbsentKeys)+1)

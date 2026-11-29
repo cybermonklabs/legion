@@ -1,6 +1,6 @@
 package api
 
-// legion: tool - BenchmarkTheLegionReadMatchesACapturedDaemonState holds GET /api/v1/issues/{key}/legion and one board answer to a capture of one daemon's GET /legion/v1/state, for a person who changes the route, Dispatch's decode of the daemon's state or the daemon's state document; run with LEGION_STATE_CAPTURE=<the capture> DISPATCH_TEST_DATABASE_URL=<a PostgreSQL server> go test -count=1 -run '^$' -bench '^BenchmarkTheLegionReadMatchesACapturedDaemonState$' -benchtime 1x ./internal/dispatch/api
+// legion: tool - BenchmarkTheLegionReadMatchesACapturedDaemonState holds GET /api/v1/issues/{key}/legion and one board answer to a capture of one daemon's GET /legion/v1/state, for a person who changes the route, Dispatch's decode of the daemon's state or the daemon's state document; run with LEGION_STATE_CAPTURE=<the capture> DISPATCH_TEST_DATABASE_URL=<a PostgreSQL server> go test -count=1 -v -run '^$' -bench '^BenchmarkTheLegionReadMatchesACapturedDaemonState$' -benchtime 1x ./internal/dispatch/api
 
 import (
 	"encoding/json"

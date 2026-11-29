@@ -796,14 +796,15 @@ matches no file (its rule 9).
 
 ## envoy_go_checks: envoy's script tests (envoy-go-checks) and the scripts they drive
 
-envoy's script tests (envoy-go-checks): each step runs a bash harness under packages/envoy
-(scripts/, loadtest/ and deploy/scripts/) over fakes, and the harness runs, sources and reads
-the scripts, fixtures and compose files beside it, so the filter names that tree whole, with the
-workspace install the job's Bun step reads and .github/actions/install-helm, the helm the
-cluster suite's render of nats.yaml runs, and .github/actions/install-gotestsum with
-.github/scripts/go-test.sh and go-test.jq, which backend-count.test.sh's runs of
-backend-count.sh go through over its stub go. No step's `run:` starts a go command, so no go
-command's closure is on it.
+envoy's script tests (envoy-go-checks): every step but the parity fuzz runs a bash harness
+under packages/envoy (scripts/, loadtest/ and deploy/scripts/) over fakes, and the harness
+runs, sources and reads the scripts, fixtures and compose files beside it, so the filter names
+that tree whole, with the workspace install the job's Bun step reads and
+.github/actions/install-helm, the helm the cluster suite's render of nats.yaml runs, and
+.github/actions/install-gotestsum with .github/scripts/go-test.sh and go-test.jq, which
+backend-count.test.sh's runs of backend-count.sh go through over its stub go. No such step's
+`run:` starts a go command, so no go command's closure is on it. The parity fuzz is the
+exception: a Bun script of packages/proof-editor whose run builds pmdoc's test binary with go.
 The job's parity fuzz step has a filter of its own, parity_fuzz, so it runs only when the proof
 editor's script, the sources it loads, the four markdown patches, the pmdoc package whose test
 binary that script builds or the manifests its two installs read change; the job's own filter
@@ -3427,12 +3428,15 @@ its logs and its checks read the same lines as off a runner, and each run keeps 
 status. The job uploads them through `.github/actions/go-test-events-upload` with `if: always()`,
 as the other jobs do.
 
-The base revision the script compares against is the pull request's base sha or the merge group's
-base sha, which the shallow checkout lacks, so a step of its own fetches it and writes it into
-`$GITHUB_ENV` as BASELINE_SHA; a run with neither (a dispatch) compares the checked-out commit
-with its parent, after a depth-2 fetch. The corpus is every tracked `*.md` file of this commit,
-built into one JSONL file of `{"id", "md"}` lines beside the in-repo corpus the script always
-reads. A failed gate names each flagged document in report.jsonl alone, so a failure uploads it.
+The base revision the script compares against is the merge group's base sha, and on any other run
+the checked-out commit's parent: on a pull request GitHub's merge commit's first parent, since the
+event's own base sha is older whenever main has moved (#the-commit-a-change-is-measured-against),
+and on a dispatch its parent, after a depth-2 fetch. The shallow checkout lacks it, so a step of
+its own fetches it and hands it to the differential step as BASELINE_SHA through its step output,
+not `$GITHUB_ENV`, which check-ci-filters.sh reads as able to move what every later go command
+compiles. The corpus is every tracked `*.md` file of this commit but the in-repo corpus the script
+always reads, built by one python3 process into one JSONL file of `{"id", "md"}` lines. A failed
+gate names each flagged document in report.jsonl alone, so a failure uploads it.
 
 ## What envoy-go's natslive step runs
 
@@ -3960,15 +3964,16 @@ there for ever. The filter envoy_session_stall already selects packages/envoy/**
 packages/envoy-client/**, so the suite brings no new path into this job's closure.
 
 The rig is three rigs in one file (packages/envoy-client/test/session-stall.ts), each a step that
-picks it by name with `-t`, so each starts a stack of its own and the pool runs them beside each
-other.
+picks it by its describe's whole title and a space with `-t`, so each starts a stack of its own:
+the pool runs the first two beside each other, and the third runs in a job of its own, without
+the pool.
 The first is the states themselves, the step "Session state rig of a stalled session".
 The second, "Session state rig across an outage of the bus", stalls two sessions, one holding a
 role and the other an issue in a real Dispatch on the stack's own bus, stops natsd for twenty
 seconds and starts it again on the same ports and store (test/envoy-stack.ts's restartNats):
-neither claim is released, and Dispatch, which reads a claim holder's session by windows of its
-own, reads the holder unresponsive rather than live because the stack gives it the listener's
-windows (test/dispatch-stack.ts's sessionWindows).
+neither claim is released, and Dispatch, which reads a claim holder's state from the listener's
+session list, reads the holder unresponsive rather than live by the listener's short windows.
+The pool names it by the file and the word outage, so its wall is its own.
 The third is the envoy-session-stall-hosts job's, a second job of the same called file: it runs
 the pinned Oh My Pi and Claude Code themselves against a model stand-in, for what a host does
 with the session it leaves — Oh My Pi's `new_session` and Claude Code's `/clear` each leave the
@@ -4040,10 +4045,11 @@ failure (airlock-mutants.sh against a mutant) or whose -run a rerun of the root 
 itself, for every go test it runs: the mutants step of airlock-lean runs that script, and so does
 its own harness, over a fixture tree and a stand-in
 go; kind's runtime legs are no job of ci.yaml. Beside go-test.sh's own harness, which sets the
-event and GO_TEST_RETRY each case needs, the only runs CI makes under go-test.sh whose expected
-result is a failure are the planted failures of packages/envoy/scripts/database-skips.test.sh
-(envoy-go-skips), through database-skips.sh: each fails on every attempt or panics on its
--timeout, so a merge group's rerun changes no verdict. The command keeps its own words, so
+event and GO_TEST_RETRY each case needs, the runs CI makes under go-test.sh whose expected result
+is a failure are airlock-lean's mutants and the planted failures of
+packages/envoy/scripts/database-skips.test.sh (envoy-go-skips), through database-skips.sh: each of
+those fails on every attempt or panics on its -timeout, so a merge group's rerun changes no
+verdict. The command keeps its own words, so
 check-ci-filters.sh, the test-reach search and go-test-step-expansion.py read it with the
 wrapper taken off.
 

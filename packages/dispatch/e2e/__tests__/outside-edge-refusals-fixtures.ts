@@ -17,9 +17,10 @@
  *  the refusal lines are the sixteen of the plan's refusal file, with example hosts of the same
  *  shape.
  *
- *  The host tools (`bash`, `curl`), a run's record (`Run`, `verdict`), `fakeHost` and
- *  `closedPort` are at the end of this module; the three test files take them from here, as the
- *  outside-agent tests take `closedPort`.
+ *  The host tools (`bash`, `curl`) are near the top of this module, and a run's record (`Run`,
+ *  `verdict`), `fakeHost`, which starts `edgeHost`, and `closedPort` at its end; the three test
+ *  files take the tools, the record and `closedPort` from here, as the outside-agent tests take
+ *  `closedPort`.
  */
 
 import { createHash, randomUUID } from "node:crypto";
@@ -502,7 +503,7 @@ export function verdict(run: Run): string {
 
 /** One fake a host of fakes serves: the port it answers on, the record of every request it
  *  answered, in the order it answered them, and its stop. */
-export interface Fake<Entry> {
+interface Fake<Entry> {
   port: number;
   seen(): Promise<Entry[]>;
   /** Stops the host, which closes the fake's connections. A host that has gone already, as one a
@@ -525,7 +526,7 @@ export interface Fake<Entry> {
  *  `outside-edge-refusals.test.ts` at a load of 690 to 930, one row's script ran 129 s past its
  *  90 s limit, and the 76 rows after it each read `the stand-in edge host did not answer`. Each
  *  row now stops its own host, so a timeout kills only the hosts of the rows still running. */
-export function fakeHost<Config, Entry>(
+function fakeHost<Config, Entry>(
   program: string,
   what: string
 ): (config: Config) => Promise<Fake<Entry>> {

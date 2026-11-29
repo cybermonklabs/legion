@@ -471,8 +471,8 @@ for entry in broker=cipherd dev-oidc-issuer=dev-oidc-issuer dev-airlock-stands=d
   fi
   ( cd "$ENVOY_DIR" && GOTOOLCHAIN=go1.27.3 go build -o "$BIN_DIR/${entry%%=*}" "./cmd/${entry#*=}" )
 done
-# The end of the build, which a caller that waits on the build reads under a bound of its own: on a
-# cold build cache the six builds take far longer than the start of what they built.
+# The end of the build, so a reader of the log sees where it ends: on a cold build cache the six
+# builds take far longer than the start of what they built.
 if [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
   echo "dev-broker: built five into $BIN_DIR, and the broker is a copy of DEV_BROKER_BROKER_BIN ($DEV_BROKER_BROKER_BIN)" >&2
 else

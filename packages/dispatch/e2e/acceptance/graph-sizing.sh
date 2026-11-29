@@ -136,7 +136,6 @@ if [[ ! "$production_days" =~ ^[0-9]+$ ]] || [[ "$production_days" -lt 14 ]]; th
   exit 2
 fi
 
-# shellcheck disable=SC2031 # the DISPATCH_URL lib.sh's `cli` exports is its own subshell's; this one is the caller's
 readonly base="${DISPATCH_URL%/}"
 # The dashboard's origin, the scheme and host of DISPATCH_URL: a write the person's cookie
 # authenticates must name it (enforceCookieOrigin).

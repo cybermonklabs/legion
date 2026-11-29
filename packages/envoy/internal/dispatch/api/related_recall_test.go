@@ -1,7 +1,7 @@
 package api
 
-// legion: tool - BenchmarkRelatedRecallOnDuplicates prints how many duplicate pairs exported from a Dispatch project the related-item check lists, beside the old 40-word OR query, for a person who changes the check's ranking; run with DISPATCH_RECALL_CORPUS=<scripts/related-recall.sh's file> go test -count=1 -run '^$' -bench '^BenchmarkRelatedRecallOnDuplicates$' -benchtime 1x -timeout 60m ./internal/dispatch/api
-// legion: tool - BenchmarkRelatedCheckLatencyOnRecallCorpus prints the related-item check's stage-1 latency on that exported project, for a person who changes the term pick or the keyword query; run with DISPATCH_RECALL_CORPUS=<file> DISPATCH_RECALL_LATENCY_ISSUE=<key> go test -count=1 -run '^$' -bench '^BenchmarkRelatedCheckLatencyOnRecallCorpus$' -benchtime 1x -timeout 60m ./internal/dispatch/api
+// legion: tool - BenchmarkRelatedRecallOnDuplicates prints how many duplicate pairs exported from a Dispatch project the related-item check lists, beside the old 40-word OR query, for a person who changes the check's ranking; run with DISPATCH_RECALL_CORPUS=<scripts/related-recall.sh's file> go test -count=1 -v -run '^$' -bench '^BenchmarkRelatedRecallOnDuplicates$' -benchtime 1x -timeout 60m ./internal/dispatch/api
+// legion: tool - BenchmarkRelatedCheckLatencyOnRecallCorpus prints the related-item check's stage-1 latency on that exported project, for a person who changes the term pick or the keyword query; run with DISPATCH_RECALL_CORPUS=<file> DISPATCH_RECALL_LATENCY_ISSUE=<key> go test -count=1 -v -run '^$' -bench '^BenchmarkRelatedCheckLatencyOnRecallCorpus$' -benchtime 1x -timeout 60m ./internal/dispatch/api
 
 import (
 	"bufio"

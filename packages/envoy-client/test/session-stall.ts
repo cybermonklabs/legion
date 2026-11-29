@@ -39,7 +39,7 @@ import { connect, Events, type KV, type NatsConnection, StringCodec } from "nats
 import { z } from "zod";
 // Relative rather than by package name: @legion/pi-shared depends on this package, so this package
 // cannot depend on it, and the harness is test code that only this rig and the plugins' own tests
-// run (scripts/e2e/lib/messages-standin.ts imports it the same way).
+// run.
 import {
   type Block,
   type Cleanup,
@@ -458,17 +458,13 @@ async function roleAnswer(envoyUrl: string, role: string): Promise<RoleAnswer> {
   return { status: response.status, refusal: RoleRefusalSchema.parse(body) };
 }
 
-/** A role lookup that waits out the listener's 503 once the bus is back, as `awaitStateThrough`
- *  waits out the session read: the lookup reads the claim from the bus itself, within one
- *  request's budget, and is refused until that read is served again. */
-async function roleAnswerThrough(
-  envoyUrl: string,
-  role: string,
-  deadline: number
-): Promise<RoleAnswer> {
+/** What `read` answers, read again until deadline while it throws: a read that a bus outage
+ *  refuses says nothing of what it reads, so it is retried every POLL_MS, and its last error is
+ *  thrown past the deadline. */
+async function retried<T>(read: () => Promise<T>, deadline: number): Promise<T> {
   for (;;) {
     try {
-      return await roleAnswer(envoyUrl, role);
+      return await read();
     } catch (error) {
       if (Date.now() > deadline) throw error;
     }
@@ -483,22 +479,16 @@ async function roleClaim(claims: KV, role: string): Promise<RoleClaim | undefine
   return RoleClaimSchema.parse(JSON.parse(entry.string()));
 }
 
-/** The claim the role bucket holds, read again until deadline while the test's own connection
- *  is still back from a bus outage: JetStream's read of the bucket answers TIMEOUT until the
- *  client has reconnected (CI run 44816526076), which says nothing of the claim. */
-async function roleClaimThrough(
-  claims: KV,
-  role: string,
-  deadline: number
-): Promise<RoleClaim | undefined> {
-  for (;;) {
-    try {
-      return await roleClaim(claims, role);
-    } catch (error) {
-      if (Date.now() > deadline) throw error;
-    }
-    await Bun.sleep(POLL_MS);
-  }
+/** The listener's settings for a stack with the rigs' short windows, under the gone horizon
+ *  `goneHorizonMs` names. */
+function shortWindows(goneHorizonMs: number): Record<string, string> {
+  return {
+    ENVOY_SESSION_LIVE_WINDOW: goDuration(LIVE_WINDOW_MS),
+    ENVOY_SESSION_GONE_HORIZON: goDuration(goneHorizonMs),
+    ENVOY_SESSION_REAP_INTERVAL: goDuration(REAP_INTERVAL_MS),
+    ENVOY_ROLE_CLAIM_REAP_INTERVAL: goDuration(REAP_INTERVAL_MS),
+    ENVOY_SESSION_MAX_AGE: goDuration(SESSION_MAX_AGE_MS),
+  };
 }
 
 describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
@@ -524,13 +514,7 @@ describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
   beforeAll(async () => {
     const started = await startEnvoyStack({
       work: stackDirectory,
-      listenerEnv: {
-        ENVOY_SESSION_LIVE_WINDOW: goDuration(LIVE_WINDOW_MS),
-        ENVOY_SESSION_GONE_HORIZON: goDuration(GONE_HORIZON_MS),
-        ENVOY_SESSION_REAP_INTERVAL: goDuration(REAP_INTERVAL_MS),
-        ENVOY_ROLE_CLAIM_REAP_INTERVAL: goDuration(REAP_INTERVAL_MS),
-        ENVOY_SESSION_MAX_AGE: goDuration(SESSION_MAX_AGE_MS),
-      },
+      listenerEnv: shortWindows(GONE_HORIZON_MS),
     });
     stack = started;
     client = createEnvoyClient({ baseUrl: started.envoyUrl, fetch });
@@ -852,9 +836,8 @@ describe.skipIf(!envoyStackEnabled || !dispatchStackEnabled)(
       ).key;
 
     /** A stalled-session child on this rig, under a session id and a role of the test's own. The
-     *  role spells the name's `_` as `-`: Dispatch takes a role route only when the role is
-     *  `[a-z0-9-]` (`roleRoutePattern`, packages/envoy/internal/dispatch/model/model.go), and a
-     *  row that routes an issue to the holder's role would be refused 400 ROUTE_INVALID. */
+     *  role spells the name's `_` as `-`, a role Dispatch takes a route to (`[a-z0-9-]`,
+     *  `roleRoutePattern`, packages/envoy/internal/dispatch/model/model.go). */
     const session = (name: string): Promise<StalledSession> => {
       const { stack } = rig();
       return startStalledSession({
@@ -871,24 +854,14 @@ describe.skipIf(!envoyStackEnabled || !dispatchStackEnabled)(
     beforeAll(async () => {
       const started = await startEnvoyStack({
         work: keptStackDirectory,
-        listenerEnv: {
-          ENVOY_SESSION_LIVE_WINDOW: goDuration(LIVE_WINDOW_MS),
-          ENVOY_SESSION_GONE_HORIZON: goDuration(KEPT_GONE_HORIZON_MS),
-          ENVOY_SESSION_REAP_INTERVAL: goDuration(REAP_INTERVAL_MS),
-          ENVOY_ROLE_CLAIM_REAP_INTERVAL: goDuration(REAP_INTERVAL_MS),
-          ENVOY_SESSION_MAX_AGE: goDuration(SESSION_MAX_AGE_MS),
-        },
+        listenerEnv: shortWindows(KEPT_GONE_HORIZON_MS),
       });
       stack = started;
-      // Dispatch reads a claim holder's session by windows of its own, so it is given the
-      // listener's: with its five-minute default it would read a stalled holder live.
+      // Dispatch reads a claim holder's state from the listener's session list, so the listener's
+      // short windows are the ones the issue read below reports.
       dispatch = await startDispatchStack({
         work: keptDispatchDirectory,
         envoy: { envoyUrl: started.envoyUrl, natsUrl: started.natsUrl },
-        sessionWindows: {
-          liveWindow: goDuration(LIVE_WINDOW_MS),
-          goneHorizon: goDuration(KEPT_GONE_HORIZON_MS),
-        },
       });
       // The observer outlives the outage below: it reconnects for as long as the bus is down.
       nats = await connect({
@@ -942,9 +915,11 @@ describe.skipIf(!envoyStackEnabled || !dispatchStackEnabled)(
             Date.now() + 60_000
           );
         }
-        const lookup = await roleAnswerThrough(
-          stack.envoyUrl,
-          roleHolder.role,
+        // A role lookup waits out the listener's 503 once the bus is back, as `awaitStateThrough`
+        // waits out the session read: the lookup reads the claim from the bus itself, within one
+        // request's budget, and is refused until that read is served again.
+        const lookup = await retried(
+          () => roleAnswer(stack.envoyUrl, roleHolder.role),
           Date.now() + 60_000
         );
         expect("refusal" in lookup ? lookup.refusal : undefined).toMatchObject({
@@ -952,7 +927,9 @@ describe.skipIf(!envoyStackEnabled || !dispatchStackEnabled)(
           holder_state: "unresponsive",
           claim_released: false,
         });
-        const after = await roleClaimThrough(claims, roleHolder.role, Date.now() + 60_000);
+        // JetStream's read of the bucket answers TIMEOUT until the test's own connection has
+        // reconnected from the outage (CI run 44816526076), which says nothing of the claim.
+        const after = await retried(() => roleClaim(claims, roleHolder.role), Date.now() + 60_000);
         expect(after).toEqual(claimed);
         const read = IssueClaimSchema.parse(
           await write("person", "GET", `/api/v1/issues/${issue}`)
@@ -1073,13 +1050,7 @@ describe.skipIf(!envoyStackEnabled)(
       if (hosts.missing) return;
       stack = await startEnvoyStack({
         work: hostsStackDirectory,
-        listenerEnv: {
-          ENVOY_SESSION_LIVE_WINDOW: goDuration(LIVE_WINDOW_MS),
-          ENVOY_SESSION_GONE_HORIZON: goDuration(GONE_HORIZON_MS),
-          ENVOY_SESSION_REAP_INTERVAL: goDuration(REAP_INTERVAL_MS),
-          ENVOY_ROLE_CLAIM_REAP_INTERVAL: goDuration(REAP_INTERVAL_MS),
-          ENVOY_SESSION_MAX_AGE: goDuration(SESSION_MAX_AGE_MS),
-        },
+        listenerEnv: shortWindows(GONE_HORIZON_MS),
       });
       // One model for both hosts: a turn that asks for envoy_subscribe gets the call, once, and
       // every other turn a word. Oh My Pi reaches it under /anthropic (`writeStandinProfile`),

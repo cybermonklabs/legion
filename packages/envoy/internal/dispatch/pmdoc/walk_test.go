@@ -103,8 +103,7 @@ func recordWalk(run walker, doc *Node, stopAt int) (visits []walkVisit, panicked
 	return visits, false
 }
 
-// describeVisit names a visit by everything but its text, of which it gives only the length, so a
-// failure on a private document leaks none of it.
+// describeVisit names a visit by everything but its text, of which it gives only the length.
 func describeVisit(visit walkVisit) string {
 	nodeType, textLen := "<nil>", 0
 	if visit.node != nil {

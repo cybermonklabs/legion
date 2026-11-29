@@ -46,10 +46,9 @@ import (
 //     refusal of a count for a kind the map does not declare;
 //   - the tuple table read through the column list `graph_edges` declares, mapped by position,
 //     one rendered row of the view compared column by column with the tuple under it;
-//   - the alias a credential that proved both a session and its person leaves, which is the one
-//     row of c-person-graph's identity table no shell driver can present: the broker's token
-//     signs a DPoP proof per request, so the driver carries every other row and this test
-//     carries this one.
+//   - the alias a credential that proved both a session and its person leaves, the one row of
+//     c-person-graph's identity table that needs the broker's token, which signs a DPoP proof
+//     per request.
 func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

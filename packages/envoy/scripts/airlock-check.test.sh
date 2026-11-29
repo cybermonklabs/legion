@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Exercises airlock-check.sh's usage before it creates a work directory or starts a stack: a
 # stand-in mktemp stops an accepted run at that boundary, without network calls or builds. Then,
-# under fakes, the run's result line, the broker start every control of a check uses, the approval
-# a human-tier name waits for, and k47's readers, each read out of airlock-check.sh.
+# under fakes, the run's result line, the broker start k47's controls use, the approval a
+# human-tier name waits for, and k47's readers, each read out of airlock-check.sh.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -42,7 +42,7 @@ run_check
 label='a run that names no check is refused with 2'; check test "$status" -eq 2
 label='that refusal asks for the check to run'; check test "${output#*'name the check to run'}" != "$output"
 run_check k1
-label='a check this script no longer runs is refused with 2'; check test "$status" -eq 2
+label='a check this script does not run is refused with 2'; check test "$status" -eq 2
 label='that refusal names the checks it does hold'; check test "${output#*'it holds k9 and k47'}" != "$output"
 run_check --no-such-option k9
 label='an unexpected option is refused with 2'; check test "$status" -eq 2

@@ -51,9 +51,10 @@
 # step of ci.yaml's airlock-lean job runs that script, and so does its own harness, over a
 # fixture tree and a stand-in go. kind's runtime legs are no job of ci.yaml.
 # Beside this script's own harness, which sets the event and GO_TEST_RETRY each case needs, the
-# only runs CI makes under it whose expected result is a failure are the planted failures of
-# packages/envoy/scripts/database-skips.test.sh (envoy-go-skips), through database-skips.sh: each
-# fails on every attempt or panics on its -timeout, so a merge group's rerun changes no verdict.
+# runs CI makes under it whose expected result is a failure are airlock-lean's mutants (above) and
+# the planted failures of packages/envoy/scripts/database-skips.test.sh (envoy-go-skips), through
+# database-skips.sh: each of those fails on every attempt or panics on its -timeout, so a merge
+# group's rerun changes no verdict.
 # GO_TEST_RETRY=on turns the retry on on any event, for a workflow_dispatch run that proves the
 # retry as a merge group would. These are the cases the paragraph "The Go retry follows R22" of
 # dispatch://INFRA-3411/artifact/decisions-md lists.

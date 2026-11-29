@@ -57,29 +57,39 @@ jobs:
     timeout-minutes: 30
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      # The built model the two runs below compare the Go code against. Naming no file makes
-      # FuzzAirlock, TestModelAgreesOnHostShapes and TestTheModelRefusesAHostlessEntry skip
-      # (modelPath in internal/cipher/proxyrules/airlock_fuzz_test.go), and a skip is a pass, so the
-      # build step checks the binary is there before those runs read this.
+      # The built model the two runs below and the mutants step's Go mutants compare the Go code
+      # against. Naming no file makes FuzzAirlock, TestModelAgreesOnHostShapes and
+      # TestTheModelRefusesAHostlessEntry skip (modelPath in
+      # internal/cipher/proxyrules/airlock_fuzz_test.go), and a skip is a pass, so the build step
+      # checks the binary is there before those runs read this.
       AIRLOCK_MODEL: ${{ github.workspace }}/packages/envoy/internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # The two go tests below run under .github/scripts/go-test.sh.
+      # The go tests below, the mutants step's among them, run under .github/scripts/go-test.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
-      # No Go test cache family: the proxyrules package imports only the standard library and
-      # internal/fold, which imports only the standard library. The job downloads no Go module.
-      # The gotestsum install uses no Actions cache.
-      # It fetches the release tarball its .github/ci-tools.yaml row pins.
-      #
+      # go-envoy-test, the envoy module's family that envoy-go's jobs fill: the mutants step tests
+      # internal/cipher/proxy, policy and requests, which import third-party modules (pgx, the AWS
+      # SDK, go-jose), in a copy of the module per mutant. The proxyrules runs import only the
+      # standard library and internal/fold. The gotestsum install uses no Actions cache: it fetches
+      # the release tarball its .github/ci-tools.yaml row pins.
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       # elan and the Lean toolchain it installs, under the ELAN_HOME
       # .github/actions/install-elan sets ($RUNNER_TEMP/elan, under the runner's work directory),
       # keyed on the runner's architecture, since elan and the toolchain are binaries of it, and on

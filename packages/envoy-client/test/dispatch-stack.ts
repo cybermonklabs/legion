@@ -74,14 +74,6 @@ export interface DispatchStackOptions {
    */
   readonly envoy?: Pick<EnvoyStack, "envoyUrl" | "natsUrl">;
   /**
-   * The session windows the server judges a role route's holder by, as Go durations: its
-   * `ENVOY_SESSION_LIVE_WINDOW` and `ENVOY_SESSION_GONE_HORIZON`. The server reads the holder's
-   * session itself, by these windows and not by the listener's, so a rig whose listener runs
-   * with windows of its own gives the server the same ones, and the two read a stalled holder
-   * the same. Unset, the server runs with its own defaults.
-   */
-  readonly sessionWindows?: { readonly liveWindow: string; readonly goneHorizon: string };
-  /**
    * Settings the server is given beside the ones below, for a row that needs a deployment the
    * default stack is not: `DISPATCH_OIDC_ISSUER` and `DISPATCH_OIDC_AUDIENCE` make a server that
    * verifies projected service-account tokens, and an issuer nothing serves makes every such
@@ -181,12 +173,6 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
           ...(options.envoy === undefined
             ? { DISPATCH_NATS_DISABLED: "1" }
             : { NATS_URLS: options.envoy.natsUrl, ENVOY_URL: options.envoy.envoyUrl }),
-          ...(options.sessionWindows === undefined
-            ? {}
-            : {
-                ENVOY_SESSION_LIVE_WINDOW: options.sessionWindows.liveWindow,
-                ENVOY_SESSION_GONE_HORIZON: options.sessionWindows.goneHorizon,
-              }),
           // With DISPATCH_LISTEN_FD these name the held socket's address, which the server checks.
           DISPATCH_LISTEN_HOST: "127.0.0.1",
           DISPATCH_PORT: String(port),

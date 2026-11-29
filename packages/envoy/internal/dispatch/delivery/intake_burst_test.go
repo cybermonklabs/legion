@@ -1,6 +1,6 @@
 package delivery
 
-// legion: tool - how long the intake takes to store a burst of 20 merged pull requests when every GitHub call takes 200 ms, for a person who changes the intake and compares the build before the change with the build after it; run with DISPATCH_INTAKE_BURST=1 go test -count=1 -run '^$' -bench '^BenchmarkIntakeBurstOfMergedPullRequests$' -benchtime 1x ./internal/dispatch/delivery
+// legion: tool - how long the intake takes to store a burst of 20 merged pull requests when every GitHub call takes 200 ms, for a person who changes the intake and compares the build before the change with the build after it; run with DISPATCH_INTAKE_BURST=1 go test -count=1 -v -run '^$' -bench '^BenchmarkIntakeBurstOfMergedPullRequests$' -benchtime 1x ./internal/dispatch/delivery
 
 // A measurement, not a check: how long the intake takes to handle a burst of merged pull requests
 // when every GitHub call takes 200 ms. It uses only what the package's tests had before the intake

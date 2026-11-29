@@ -3,8 +3,8 @@
 #
 # Runs the proxy chain's checks end to end on the local stack (scripts/dev-airlock.sh) and says
 # whether each passed, so the implementer and the tester run the same command and read the same
-# evidence. Its stack helpers are lib/check-stack.sh's, and its result block is the one the
-# checks of this directory print. Three parts:
+# evidence. Its stack helpers are lib/check-stack.sh's, and its result block is the one
+# airlock-check.sh prints. Three parts:
 #
 #   k27      (the default) each broker pod signs with an intermediate from the pool, renews it
 #            with 2 days left, keeps signing no later than its end while the pool fails, takes
@@ -670,7 +670,7 @@ check_compat() {
 ###############################################################################################
 
 # From here on a step that answers non-zero is a property that did not pass, not the end of the
-# run (the rule every check of this directory prints its result under).
+# run (the rule airlock-check.sh prints its result under too).
 set +e
 
 case "$PART" in

@@ -37,9 +37,9 @@ type identityRow struct {
 }
 
 // TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn is the identity half of
-// the check c-person-graph, the rows its shell driver cannot present: a session
-// the server proved a person's, which needs the secrets broker's DPoP-bound token, and a role
-// that person's session held, which needs a claim store this pod's fake Envoy does not have.
+// the check c-person-graph: a session the server proved a person's, which needs the secrets
+// broker's DPoP-bound token, and a role that person's session held, which needs a claim store
+// this pod's fake Envoy does not have.
 // Here the session is proved through the server's own broker-token path, with an ES256 key the
 // test makes (ciphertokentest.NewCaller), and the role's holder comes from a claim store the
 // outbox is handed (outbox.Deps.RoleClaims), so both rows are written through the real paths.

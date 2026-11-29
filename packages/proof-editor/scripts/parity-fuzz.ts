@@ -7,8 +7,9 @@
  *
  * The `envoy-go-checks` job of ci.yaml runs it with a tenth of the default document counts. Each
  * check prints `CHECK <name>: PASS` after a line saying what it saw, or `CHECK <name>: FAIL:
- * <what it saw>`, and the run exits 1 after a FAIL; a step it cannot do without (a missing `go`,
- * the oracle's install, the committed CommonMark examples) is a `CHECK setup: FAIL` naming it.
+ * <what it saw>`, and the run exits 1 after a FAIL; a step it cannot do without (a missing `go`
+ * where the phase runs the Go check, the oracle's install, the committed CommonMark examples) is a
+ * `CHECK setup: FAIL` naming it.
  *
  * What it compares, over every document it generates and every document it reads:
  *
@@ -41,7 +42,7 @@
  * lazy family generates (default 12,000), `--seed <n>` the first seed,
  * `--oracle <dir>` where the unpatched packages live, `--phase patches|all` to stop after the
  * patch comparison (`patches` leaves the bound uninstalled, for a run against a mutated
- * dependency tree), `--keep` to leave the Go inputs on disk.
+ * dependency tree, and needs no `go`), `--keep` to leave the Go inputs on disk.
  */
 
 import {
@@ -720,7 +721,7 @@ async function prepared<T>(step: () => T | Promise<T>): Promise<T> {
   }
 }
 
-for (const tool of ["bun", "go"]) {
+for (const tool of settings.phase === "patches" ? ["bun"] : ["bun", "go"]) {
   await prepared(() => {
     if (Bun.which(tool) === null) throw new Error(`${tool} is not on PATH`);
   });

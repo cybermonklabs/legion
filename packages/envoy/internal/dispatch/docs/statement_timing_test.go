@@ -1,6 +1,6 @@
 package docs
 
-// legion: tool - times each of this package's changed anchor reads against the text it replaced (EXPLAIN ANALYZE on one connection, the median of runs 2 to 12, both plans printed) on a cmd/dispatch-seed database, for the author of a change to those reads; run with DISPATCH_BENCH_DATABASE_URL=<seeded database> go test -count=1 -run '^$' -bench '^BenchmarkStatementTimings$' -benchtime 1x -timeout 90m ./internal/dispatch/docs
+// legion: tool - times each of this package's changed anchor reads against the text it replaced (EXPLAIN ANALYZE on one connection, the median of runs 2 to 12, both plans printed) on a cmd/dispatch-seed database, for the author of a change to those reads; run with DISPATCH_BENCH_DATABASE_URL=<seeded database> go test -count=1 -v -run '^$' -bench '^BenchmarkStatementTimings$' -benchtime 1x -timeout 90m ./internal/dispatch/docs
 
 import (
 	"context"

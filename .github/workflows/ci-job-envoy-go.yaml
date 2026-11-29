@@ -531,26 +531,16 @@ jobs:
         with:
           consts: |
             packages/envoy/cmd/cipher/secret_moto_test.go motoImage
-      # The built agent-secrets against moto's AWS, with no AWS account
-      # (cmd/cipher/secret_moto_test.go, TestTheBuiltCLIAgainstMoto): the one run of the binary
-      # through the AWS SDK's own profile and credential chain, which the in-process tests replace
-      # (useAWS). The test sits behind the moto build tag, builds the CLI from this tree and starts
-      # moto itself in a test container (startMoto) from motoImage, the row of .github/ci-images.yaml
-      # the pull step above fetched. The package's untagged tests run in a unit leg, so the -run
-      # comes from .github/scripts/go-tagged-tests.sh, and the assignment is a line of its own, so
-      # that under bash -e an empty or refused list fails the step instead of running -run "".
+      # The built agent-secrets against moto's AWS, behind the moto tag (TestTheBuiltCLIAgainstMoto).
+      # why: .github/ci-notes/ci.md#why-envoy-go-skips-runs-the-built-agent-secrets-against-moto
       - name: Run the built agent-secrets against moto (moto)
         timeout-minutes: 12
         run: |
           moto=$(../../.github/scripts/go-tagged-tests.sh moto ./cmd/cipher)
           ../../.github/scripts/go-test.sh go test -count=1 -timeout 10m -tags moto -run "$moto" ./cmd/cipher/
         working-directory: packages/envoy
-      # cmd/dispatch's basebuild files: the store census, a tool that builds an older server
-      # (store_census_test.go says how a person runs it), and the cost helpers the cost tools of
-      # INFRA-1098's branches build on (graph_cost_test.go, read_cost_test.go, write_cost_test.go).
-      # No step runs them, and the tag keeps them out of every other build of the package, so this
-      # step builds the package's tests under the tag and runs none (-run '^$'): a change that
-      # breaks their compile fails here. The package's untagged tests run in a unit leg.
+      # Builds cmd/dispatch's basebuild tools and helpers and runs none, so a broken compile fails.
+      # why: .github/ci-notes/ci.md#why-envoy-go-skips-compiles-cmddispatchs-basebuild-files
       - name: Compile the basebuild tools and helpers of the Dispatch server (basebuild)
         timeout-minutes: 8
         run: ../../.github/scripts/go-test.sh go test -count=1 -timeout 5m -tags basebuild -run '^$' ./cmd/dispatch/
@@ -745,28 +735,38 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      # The base commit the differential compares with, which the shallow checkout lacks. It is a
-      # step of its own, so the step below holds no command substitution the step reader cannot read.
+      # The base commit the differential compares with: the merge group's base, and on any other run
+      # the checked-out commit's parent - on a pull request GitHub's merge commit's first parent
+      # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). The shallow checkout lacks
+      # it, so this step fetches it and hands it on as its output, not through $GITHUB_ENV, which
+      # check-ci-filters.sh reads as able to move what every later go command compiles.
       - name: Fetch the base the differential compares with
+        id: base
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          BASELINE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
-          if [ -z "$BASE" ]; then
+          base=$BASELINE_SHA
+          if [ -z "$base" ]; then
             git fetch --no-tags --depth=2 origin "$GITHUB_SHA"
-            BASE=$(git rev-parse HEAD^)
+            base=$(git rev-parse HEAD^)
           else
-            git fetch --no-tags --depth=1 origin "$BASE"
+            git fetch --no-tags --depth=1 origin "$base"
           fi
-          echo "BASELINE_SHA=$BASE" >> "$GITHUB_ENV"
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+      # Every tracked markdown file but the in-repo corpus, which differential.sh always reads itself.
       - name: Build the corpus of this commit's markdown
         run: |
           mkdir -p "$RUNNER_TEMP/differential-corpus"
-          git ls-files -z -- '*.md' | while IFS= read -r -d '' document; do
-            jq -Rsc --arg id "$document" '{id: $id, md: .}' "$document"
-          done > "$RUNNER_TEMP/differential-corpus/repository-markdown.jsonl"
+          git ls-files -z -- '*.md' ':(exclude,glob)packages/envoy/internal/dispatch/pmdoc/testdata/corpus/*.md' ':(exclude,glob)packages/envoy/internal/dispatch/pmdoc/testdata/corpus-display/*.md' |
+            python3 -c 'import json, pathlib, sys
+          for document in sys.stdin.buffer.read().decode().split("\0")[:-1]:
+              md = pathlib.Path(document).read_bytes().decode("utf-8", "replace")
+              print(json.dumps({"id": document, "md": md}))' > "$RUNNER_TEMP/differential-corpus/repository-markdown.jsonl"
       - name: Compare pmdoc's reading of the corpus at the head with the base commit's
         timeout-minutes: 12
         run: packages/envoy/internal/dispatch/pmdoc/gen/differential.sh --base "$BASELINE_SHA" --corpus "$RUNNER_TEMP/differential-corpus/repository-markdown.jsonl" --out "$RUNNER_TEMP/differential"
+        env:
+          BASELINE_SHA: ${{ steps.base.outputs.sha }}
       # A failed gate names each flagged document in report.jsonl alone, so a failure keeps it.
       - if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

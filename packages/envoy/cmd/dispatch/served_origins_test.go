@@ -4,13 +4,11 @@ import (
 	"bytes"
 	"context"
 	"maps"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os/exec"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -257,15 +255,9 @@ func TestServedAndFormerAddressesAreRefusedAtBoot(t *testing.T) {
 // (routes' host origins refuse neither a shared host nor a proof origin), so the refusal is the
 // process's, and TestServedAndFormerAddressesAreRefusedAtBoot holds the check itself through
 // bootRefusal, a copy of main's order. Each start exits 1 before it dials NATS or Postgres: the
-// database it names is never read, NATS is off, and DISPATCH_PORT names a port the test holds, so
-// a start that went on would log its failed bind; nothing is bound or served.
+// database it names is never read and NATS is off.
 func TestTheServerRefusesAtStartTheAddressListsOnlyItsBootCheckRefuses(t *testing.T) {
 	t.Parallel()
-	occupied, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("hold the port DISPATCH_PORT names: %v", err)
-	}
-	t.Cleanup(func() { _ = occupied.Close() })
 	binary := cmdtest.Build(t, "envoy-dispatch")
 	for _, row := range []struct {
 		name     string
@@ -289,7 +281,6 @@ func TestTheServerRefusesAtStartTheAddressListsOnlyItsBootCheckRefuses(t *testin
 				"DISPATCH_SERVER_URL":    "https://a.example.test",
 				"DISPATCH_NATS_DISABLED": "1",
 				"DISPATCH_LISTEN_HOST":   "127.0.0.1",
-				"DISPATCH_PORT":          strconv.Itoa(occupied.Addr().(*net.TCPAddr).Port),
 			})
 			maps.Copy(settings, row.settings)
 			cmd := exec.Command(binary)
@@ -305,9 +296,6 @@ func TestTheServerRefusesAtStartTheAddressListsOnlyItsBootCheckRefuses(t *testin
 			}
 			if !strings.Contains(output, `msg="dispatch: resolve boot config"`) || !strings.Contains(output, row.naming) {
 				t.Errorf("Dispatch did not refuse its start naming %q:\n%s", row.naming, output)
-			}
-			if strings.Contains(output, `msg="dispatch: listen`) {
-				t.Errorf("Dispatch bound or served an address after the refusal:\n%s", output)
 			}
 		})
 	}

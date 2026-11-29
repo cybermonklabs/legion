@@ -76,7 +76,7 @@ import {
 
 // A message, a reply and a held send's words are Markdown (`MarkdownBody`), drawn by the lazy
 // Markdown engine, and several rows read them as soon as their row shows. So the file loads the
-// engine before its first row, in whatever order the rows run and in the cold lane, which holds
+// engine before its first row, in whatever order the rows run and under `test:web:cold`, which holds
 // the engine's load back.
 beforeAll(async () => {
   await warmMarkdownRenderer();

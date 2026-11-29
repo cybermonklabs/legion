@@ -53,13 +53,14 @@
 #        file name, with or without the .patch suffix (for example go-carries-value).
 #
 # Every go test here runs under .github/scripts/go-test.sh, with its retry off: a run against a
-# mutant is expected to fail, so a rerun would only run the failure again. So it needs go and
-# gotestsum, GNU patch or git (the patches are plain unified diffs, and `git apply -p1`
-# applies them where patch is not installed), and, for the model mutants, lake from the Lean
-# toolchain this environment names (ELAN_HOME and PATH are taken as they are); a missing
-# lake exits 2. The Go mutants need the built model, and the proxy, policy and requests mutants
-# need neither. One PASS:, FAIL:, UNKNOWN: or SKIPPED: line per mutant; the exit is 1 when any
-# mutant was not caught, else 3 when any was not run (UNKNOWN), else 0.
+# mutant is expected to fail, so a rerun would only run the failure again. So it needs go,
+# gotestsum and jq (go-test.sh reads each run's events with jq), GNU patch or git (the patches
+# are plain unified diffs, and `git apply -p1` applies them where patch is not installed), and,
+# for the model mutants, lake from the Lean toolchain this environment names (ELAN_HOME and PATH
+# are taken as they are); a missing tool exits 2. The Go mutants need the built model, and the
+# proxy, policy and requests mutants need neither. One PASS:, FAIL:, UNKNOWN: or SKIPPED: line
+# per mutant; the exit is 1 when any mutant was not caught, else 3 when any was not run
+# (UNKNOWN), else 0.
 #
 # The `airlock-lean` job of ci.yaml runs it, in a step behind the airlock_mutants filter, so it
 # runs only when the airlock's own files change.
@@ -106,7 +107,7 @@ the run exits 3.
 No patch is ever applied to this repository. It prints one PASS:, FAIL:, UNKNOWN: or SKIPPED:
 line per mutant and a summary naming each mutant that was not run. It exits 1 when a mutant
 was not caught, else 3 when a mutant was not run or when no mutant ran at all, else 0, and 2
-when go, gotestsum, lake or both patch and git are missing.
+when go, gotestsum, jq, lake or both patch and git are missing.
 EOF
 }
 
@@ -134,6 +135,10 @@ if ! command -v go >/dev/null 2>&1; then
 fi
 if ! command -v gotestsum >/dev/null 2>&1; then
 	echo "airlock-mutants: gotestsum is not on PATH (.github/actions/install-gotestsum installs it), and every go test here runs under .github/scripts/go-test.sh" >&2
+	exit 2
+fi
+if ! command -v jq >/dev/null 2>&1; then
+	echo "airlock-mutants: jq is not on PATH, and .github/scripts/go-test.sh, which every go test here runs under, reads each run's events with it" >&2
 	exit 2
 fi
 if ! command -v patch >/dev/null 2>&1 && ! command -v git >/dev/null 2>&1; then

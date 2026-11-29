@@ -174,7 +174,7 @@ func (r *Runner) cachedPlans(t testing.TB, name, side, cacheMode string, stateme
 		line := fmt.Sprintf("%s: %s %s ran %s and reads %d shared buffers at its top node (%d hit, %d read); pg_prepared_statements counts %d generic and %d custom plans",
 			name, side, mode, ran, reading.Shared(), reading.Hit, reading.Read, genericCount, customCount)
 		if execution < cachedPlanLogged {
-			t.Log(line)
+			Logf(t, "%s", line)
 			continue
 		}
 		Logf(t, "%s, its plan:\n%s", line, reading.Explained)

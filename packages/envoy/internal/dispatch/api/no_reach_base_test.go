@@ -18,9 +18,10 @@ import (
 // an operation, with a space and `<in> <name>` for one of its parameters, ` body` for its request
 // body or ` <status>` for one of its answers; `<Schema>` for a component schema; and
 // `<Schema>.<field>` for one of its fields. An entry is read before each failure the test would
-// report about that part, and an entry that names nothing the fork point served fails the test,
-// so the list holds no entry past the change it was written for: once the fork point is past
-// that change, the entry comes out.
+// report about that part, and an entry that names nothing the fork point served is logged as one
+// that can come out, never failed: once the change it was written for merges, every later fork
+// point is past it, and a failure there would fail every merge group until another change took
+// the entry out.
 var removedOnPurpose = map[string]string{}
 
 // TestNoRouteOrFieldTheForkPointServedIsGone is the half of c-no-regression that needs the build
@@ -57,7 +58,7 @@ func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 		t.Fatalf("the fork point's document holds %d paths and %d schemas, which is too few to be the document",
 			len(base.paths), len(base.schemas))
 	}
-	requireEveryWaiverNamesTheForkPoint(t, base)
+	logWaiversPastTheForkPoint(t, base)
 	// regressed reports what a part of the fork point's API lost, unless removedOnPurpose names it.
 	regressed := func(part, format string, args ...any) {
 		t.Helper()
@@ -127,11 +128,13 @@ func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 	}
 }
 
-// requireEveryWaiverNamesTheForkPoint fails the test for each entry of removedOnPurpose that names
-// no part of the fork point's document base: an operation, one of its parameters, its body or one
-// of its answers, a schema or one of its fields. Such an entry waives nothing any more, because
-// the fork point has moved past the change it was written for, so it comes out of the list.
-func requireEveryWaiverNamesTheForkPoint(t *testing.T, base servedDocument) {
+// logWaiversPastTheForkPoint logs each entry of removedOnPurpose that names no part of the fork
+// point's document base: an operation, one of its parameters, its body or one of its answers, a
+// schema, or one of its fields or required fields. Such an entry waives nothing any more, because
+// the fork point has moved past the change it was written for, so it can come out of the list. A
+// key is registered for every part the test can report a failure under, so every failure can be
+// waived: an operation's body whether or not the fork point declared one.
+func logWaiversPastTheForkPoint(t *testing.T, base servedDocument) {
 	t.Helper()
 	served := map[string]bool{}
 	for path, operations := range base.paths {
@@ -141,9 +144,7 @@ func requireEveryWaiverNamesTheForkPoint(t *testing.T, base servedDocument) {
 			for parameter := range operation.parameters {
 				served[name+" "+parameter] = true
 			}
-			if operation.body != "" {
-				served[name+" body"] = true
-			}
+			served[name+" body"] = true
 			for status := range operation.responses {
 				served[name+" "+status] = true
 			}
@@ -154,10 +155,13 @@ func requireEveryWaiverNamesTheForkPoint(t *testing.T, base servedDocument) {
 		for field := range schema.properties {
 			served[name+"."+field] = true
 		}
+		for _, field := range schema.required {
+			served[name+"."+field] = true
+		}
 	}
 	for part, why := range removedOnPurpose {
 		if !served[part] {
-			t.Errorf("removedOnPurpose waives %s (%s), which the fork point did not serve: take the entry out", part, why)
+			t.Logf("removedOnPurpose waives %s (%s), which the fork point did not serve: the entry can come out", part, why)
 		}
 	}
 }

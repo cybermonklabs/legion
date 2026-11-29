@@ -1,6 +1,6 @@
 //go:build basebuild
 
-// legion: tool - the store census from a build before the node and tuple store (BASELINE_SHA) to this one, for a person who moves a database from such a build and must know that every row and every read survives; run with BASELINE_SHA=62110c253b58ea2c852b60b85a7cd371f4951eac go test -tags basebuild -count=1 -run '^$' -bench '^BenchmarkTheStoreCensusReadsZeroDifferences$' -benchtime 1x -timeout 2h ./cmd/dispatch
+// legion: tool - the store census from a build before the node and tuple store (BASELINE_SHA) to this one, for a person who moves a database from such a build and must know that every row and every read survives; run with BASELINE_SHA=62110c253b58ea2c852b60b85a7cd371f4951eac go test -tags basebuild -count=1 -v -run '^$' -bench '^BenchmarkTheStoreCensusReadsZeroDifferences$' -benchtime 1x -timeout 2h ./cmd/dispatch
 //
 // The basebuild tag holds per-change tools, not standing tests. Each is run at a child's head
 // against a base its Verification document names, never on its own as a check of main: this

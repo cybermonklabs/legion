@@ -21227,8 +21227,10 @@ console.log(JSON.stringify(args));
   // of this file still runs. On GitHub Actions a held port fails this describe instead, and
   // nothing of the pi-envoy job holds it: its NATS service takes a host port the runner picks,
   // which the job hands the omp rows as LEGION_TEST_NATS_URL (.github/workflows/ci-job-pi-envoy.yaml),
-  // and the one describe of this file that reaches a real NATS starts its own on free ports
-  // (`startEnvoyStack`); every other NATS URL here names a host no row resolves.
+  // and the two describes of this file that reach a real NATS start their own on free ports
+  // ("against a real natsd and Envoy listener", `startEnvoyStack`; "the replay answer under a
+  // session's own NATS grant", `natsServerWithConfig`); every other NATS URL here names a host
+  // no row resolves.
   const dialProbe = listenCountingDials(NATS_DEFAULT_PORT);
   const withoutDialProbe = requireOrSkip(
     `127.0.0.1:${NATS_DEFAULT_PORT} free for this file's own listener, which the rows that count ` +

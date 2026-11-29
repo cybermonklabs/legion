@@ -1,6 +1,6 @@
 package main
 
-// legion: tool - runs the history planner over every document of a production bundle and fails on a version it cannot reach, for a person who picks a bundle for a load run and must know it replays whole; run with LOADTEST_REPLAY_BUNDLE=<bundle dir> go test -count=1 -run '^$' -bench '^BenchmarkPlanHistoryBundle$' -benchtime 1x ./loadtest
+// legion: tool - runs the history planner over every document of a production bundle and fails on a version it cannot reach, for a person who picks a bundle for a load run and must know it replays whole; run with LOADTEST_REPLAY_BUNDLE=<bundle dir> go test -count=1 -v -run '^$' -bench '^BenchmarkPlanHistoryBundle$' -benchtime 1x ./loadtest
 
 import (
 	"os"

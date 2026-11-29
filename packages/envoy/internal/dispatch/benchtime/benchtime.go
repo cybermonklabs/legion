@@ -87,8 +87,8 @@ import (
 // DatabaseURLEnv names the seeded measurement database (cmd/dispatch-seed). It is deliberately
 // not DISPATCH_TEST_DATABASE_URL: the database the Go suites template theirs from holds none of
 // the seed's rows, and a dev box's test cluster runs with its durability off and a 128 MB cache,
-// so a measurement names its own database: envoy-go's statement-timing step creates one on the
-// job's Postgres and seeds it.
+// so a measurement names its own database, which the person running it creates, seeds and hands
+// it; no CI step sets it.
 const DatabaseURLEnv = "DISPATCH_BENCH_DATABASE_URL"
 
 // TimingEnv opens the lane to a service level the product promises about time that no database

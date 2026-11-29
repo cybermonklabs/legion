@@ -74,8 +74,8 @@ jobs:
       JOB_TIMEOUT_MINUTES: 90 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The broker's store, which the package's contract tests open (brokerstoretest.Open in
-      # internal/dispatch/api/contract_test.go) and skip without; a skip is a pass, so without this
-      # variable they never run under the race detector.
+      # internal/dispatch/api/contract_test.go); on GitHub Actions they fail without it
+      # (requireServerURL, internal/cipher/store/storetest/storetest.go).
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -110,16 +110,18 @@ jobs:
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The commit the API's route and field comparison reads its fork point's OpenAPI document at
       # (TestNoRouteOrFieldTheForkPointServedIsGone, no_reach_base_test.go, through
-      # internal/testbaseline): the base of the pull request or the merge group, which the shallow
-      # checkout lacks, so this step fetches it. A dispatched run has no base, so it compares the
-      # checked-out commit with its parent. Every leg fetches it, whichever group holds the test.
+      # internal/testbaseline): the merge group's base, and on any other run the checked-out
+      # commit's parent - on a pull request GitHub's merge commit's first parent, the main the change
+      # lands on, where the event's own base.sha is older whenever main has moved
+      # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). The shallow checkout lacks
+      # either, so this step fetches it. Every leg fetches it, whichever group holds the test.
       # The race step takes it as BASELINE_SHA from this step's output, not from $GITHUB_ENV, which
       # check-ci-filters.sh reads as able to move what every later go command compiles; the test
       # fails on GitHub Actions without it (testprereq.Require).
       - name: Fetch the base the API's route and field comparison reads
         id: base
         env:
-          BASELINE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          BASELINE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
           base=$BASELINE_SHA
           if [ -z "$base" ]; then

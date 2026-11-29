@@ -54,8 +54,11 @@
 # planted for such a line.
 # OUTSIDE_EDGE_CONNECT_SECONDS and OUTSIDE_EDGE_READ_SECONDS bound each probe, as curl's
 # --connect-timeout and --max-time: 3 and 10 s when unset or empty. Each must be a whole number of
-# seconds from 2 to 999999, in digits, as the deployment's outside-path-reach.sh bounds its own;
-# any other value refuses the run, naming the setting.
+# seconds from 2 to 999999, in digits; any other value refuses the run, naming the setting. A
+# curl built with the synchronous resolver (neither threaded nor c-ares) gives up before it
+# resolves a name, 127.0.0.1 included, with under 1000 ms of the bound left, which a 1 s bound
+# reaches once 1 ms has passed; curl reads 0 as no bound; and curl 7.55 and later refuse a bound
+# past 2147483 s where a long has 32 bits, which six digits stay under.
 # OUTSIDE_EDGE_ALLOW_HTTP=1 lets OUTSIDE_EDGE_ADDRESS be http://127.0.0.1:<port>, and nothing
 # else, for this script's own tests: each probe then goes over HTTP to that port.
 #

@@ -666,24 +666,22 @@ machine without setsid.
 
 ## airlock-lean-axioms.sh
 
-Holds the airlock model's theorems to the axioms Lean's own kernel admits, and is the
-one copy of that check: `ci.yaml`'s `airlock-lean` job runs it, and so does `k15` of
-`airlock-check.sh`, so what the model must rest on is written once, in this script.
-How many theorems there are is written nowhere: this script and `k15` both count the
-`#print axioms` lines of `Axioms.lean`, so a theorem added there is one both hold the
-model to.
+Holds the airlock model's theorems to the axioms Lean's own kernel admits:
+`ci.yaml`'s `airlock-lean` job runs it, so what the model must rest on is written
+once, in this script. How many theorems there are is written nowhere: this script
+counts the `#print axioms` lines of `Axioms.lean`, so a theorem added there is one it
+holds the model to.
 
 ```bash
 packages/envoy/scripts/airlock-lean-axioms.sh packages/envoy/internal/cipher/proxyrules/lean
 ```
 
 It runs `lake env lean Axioms.lean` in that directory and writes what that printed to
-its stdout, so a reader of either log sees the axioms. What is wrong goes to stderr
+its stdout, so a reader of the log sees the axioms. What is wrong goes to stderr
 and exits 1: an axiom outside `propext`, `Classical.choice` and `Quot.sound`, a
 `sorryAx`, a count of printed theorems other than the number of `#print axioms` lines
-in `Axioms.lean`, or a `lake env lean` that failed. `--axioms-file PATH` keeps a copy
-of the axiom text for a caller that reads it back, which is what `k15` does for its
-result block; `--help` prints the usage, and a usage error exits 2.
+in `Axioms.lean`, or a `lake env lean` that failed. `--help` prints the usage, and a
+usage error exits 2.
 
 ## airlock-mutants.sh
 
@@ -712,10 +710,11 @@ AIRLOCK_MODEL=<the built airlock-model> BROKER_TEST_DATABASE_URL=<a Postgres ser
 
 With no name it runs every mutant; a name is a patch's file name with or without
 `.patch`. Every `go test` it runs goes through `.github/scripts/go-test.sh` with the retry off
-(a run against a mutant is expected to fail), so it needs `gotestsum`. It prints one `PASS:`,
-`FAIL:`, `UNKNOWN:` or `SKIPPED:` line per mutant. It
-exits 1 when any was not caught, else 3 when any was not run or none ran, else 0, and 2 when the
-model mutants need `lake` and it is not installed. `ci.yaml`'s `airlock-lean` job runs it in its
+(a run against a mutant is expected to fail), so it needs `go`, `gotestsum` and `jq`, and GNU
+`patch` or `git` to apply the patches. It prints one `PASS:`, `FAIL:`, `UNKNOWN:` or `SKIPPED:`
+line per mutant. It exits 1 when any was not caught, else 3 when any was not run or none ran,
+else 0, and 2 when one of those tools is missing, or the model mutants need `lake` and it is not
+installed. `ci.yaml`'s `airlock-lean` job runs it in its
 step "Mutants of the airlock, its proxy, its policy and its request states", behind the
 `airlock_mutants` filter, which names the patches, this script and the packages whose tests a
 mutant is held to, so the step runs only when one of them changes; that job's step before it

@@ -7,7 +7,7 @@
 # sent a signal, so a caller reads its output down to that line, applies the lines, runs whatever
 # addresses the stack, and stops it. This script is those four steps, for a caller that wants one
 # command run and nothing else: the acceptance drivers beside it, which speak to a Dispatch server
-# over HTTP and through the repository's own `dispatch` command.
+# over HTTP.
 #
 # Until cybermonklabs/legion#3435 the same thing was written `bun e2e/run.ts -- <command>`; that
 # program is gone, and the browser suite starts its stacks through Playwright's own global setup

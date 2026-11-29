@@ -1166,8 +1166,9 @@ exported on the command line, not in an `env:`, for the reason the shard job's h
 the config's own reporters print each row by name.
 
 Four workers, so four stacks, each a Postgres of its own from DISPATCH_E2E_PG_BIN and the
-binaries job's server and broker, as a shard leg starts them; the step before this one says why
-four. Each worker records the rows it runs against its own stack's address, and every row's
+binaries job's server and broker, as a shard leg starts them; "The recordings job's measured
+steps and its budget" above says why four. Each worker records the rows it runs against its own
+stack's address, and every row's
 recording is a file of its own, named for its project and its titles
 (`packages/dispatch/e2e/stub/recordings.ts#recordingFor`), so no two workers write one file. No
 file store: the scheduled job ran with none, and `packages/dispatch/e2e/harness-pool.ts#stackBucket`

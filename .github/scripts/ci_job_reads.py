@@ -830,7 +830,6 @@ AIRLOCK_AXIOMS_SCRIPT = f"{ENVOY}/scripts/airlock-lean-axioms.sh"
 # packages whose tests a mutant is held to. Their test closures hold each package's testdata, the
 # mutant patches and the fuzz seed corpus among it.
 AIRLOCK_MUTANTS_STEP = "Mutants of the airlock, its proxy, its policy and its request states"
-AIRLOCK_MUTANTS_PG_STEP = "Start a Postgres for the request-state mutants"
 AIRLOCK_MUTANTS_SCRIPT_PATH = f"{ENVOY}/scripts/airlock-mutants.sh"
 # Each package of the script, with the go test line that runs it: the comparison fuzz test for the
 # model's own package, and named_go_test's one line per package for the rest.
@@ -2100,11 +2099,6 @@ DIFFERENTIAL_TESTS = ["TestDifferentialCompare", "TestDifferentialDump"]
 DIFFERENTIAL_PACKAGE = "internal/dispatch/pmdoc"
 DIFFERENTIAL_SCRIPT_PATH = f"{ENVOY}/{DIFFERENTIAL_PACKAGE}/gen/differential.sh"
 DIFFERENTIAL_STEP = "Compare pmdoc's reading of the corpus at the head with the base commit's"
-DIFFERENTIAL_BASE_STEP = "Fetch the base the differential compares with"
-DIFFERENTIAL_CORPUS_STEP = "Build the corpus of this commit's markdown"
-DIFFERENTIAL_RUN = (f'{DIFFERENTIAL_SCRIPT_PATH} --base "$BASELINE_SHA" '
-                    '--corpus "$RUNNER_TEMP/differential-corpus/repository-markdown.jsonl" '
-                    '--out "$RUNNER_TEMP/differential"')
 if DIFFERENTIAL_PACKAGE not in ENVOY_UNIT_PACKAGES:
     raise ValueError(f"the pmdoc differential's tests are in {DIFFERENTIAL_PACKAGE}, which no {ENVOY_PLAIN_JOB} leg "
                      f"of {GO_LEGS} runs, so the unit step does not run them and the -skip below skips nothing; "
@@ -2854,7 +2848,8 @@ PMDOC = f"{ENVOY}/internal/dispatch/pmdoc"
 # Every first-party package but pmdoc's own that pmdoc's test binary compiles, as
 # `cd packages/envoy/internal/dispatch/pmdoc && GOWORK=off go list -deps -test .` names it;
 # pmdoc and pmdoc/heavybodies stand under the pmdoc glob below. A package's own test files are
-# no part of that binary, so each one is read as its non-test .go files.
+# no part of that binary, so each one is read as its non-test .go files, beside each file a
+# non-test file of them embeds (`grep '^//go:embed'` over them finds text's one).
 PARITY_FUZZ_PMDOC_PACKAGES = (
     "httpoutage",
     "internal/cipher/oauthwire",
@@ -2878,9 +2873,10 @@ PARITY_FUZZ_PMDOC_PACKAGES = (
 def parity_fuzz_reads():
     """What the parity fuzz step reads: the script, the three sources of packages/proof-editor it
     loads, the CommonMark examples committed beside it, the four patches, the pmdoc package whose
-    test binary it builds and the first-party packages that binary compiles, and the manifests
-    the two installs read. The step starts no go command of its own: its script does, inside the
-    pmdoc directory and with GOWORK=off, so the closure is named here rather than reduced."""
+    test binary it builds and the first-party packages that binary compiles with the file one of
+    them embeds, and the manifests the two installs read. The step starts no go command of its
+    own: its script does, inside the pmdoc directory and with GOWORK=off, so the closure is named
+    here rather than reduced."""
     step = at(PARITY_FUZZ_JOB, PARITY_FUZZ_STEP)
     builds = (f"{step}: `packages/proof-editor/scripts/parity-fuzz.ts#refusedByGo` builds the "
               "pmdoc test binary and runs TestDifferentialDump out of it")
@@ -2908,6 +2904,10 @@ def parity_fuzz_reads():
         *[(path, f"{builds}, which compiles this file")
           for directory in PARITY_FUZZ_PMDOC_PACKAGES
           for path in files_but_tests(f"{ENVOY}/{directory}")],
+        (f"{ENVOY}/internal/dispatch/text/dashboard-pages.json",
+         f"{builds}, which embeds this file "
+         "(`packages/envoy/internal/dispatch/text/dashboard_pages.go#dashboardPagesFile`) and decodes it when the "
+         "package starts"),
         (f"{ENVOY}/go.mod", f"{builds}, under this module"),
         (f"{ENVOY}/go.sum", f"{builds}, under this module"),
         ("package.json", f"{step}: `packages/proof-editor/scripts/parity-fuzz.ts#resolvedVersions` reads the version "

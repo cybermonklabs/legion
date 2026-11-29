@@ -45,9 +45,10 @@
 #        <id> is k9 or k47. --keep-stack leaves the stack and the work directory up for a person
 #        to look at a failure with. --help prints this usage. A usage error exits 2.
 #
-# Needs bash, curl, jq, python3, openssl and node; k9 needs git, and k47 builds two control
-# brokers with go. DEV_BROKER_POSTGRES_URL is passed to dev-airlock.sh as it is, so a pod with
-# no container runtime names its test server there.
+# Needs bash, curl, jq and go, with which dev-broker.sh builds the stack's binaries; k9 needs git,
+# and k47 builds two control brokers with go, putting their defects in with perl.
+# DEV_BROKER_POSTGRES_URL is passed to dev-airlock.sh as it is, so a pod with no container
+# runtime names its test server there.
 #
 # k9 is a long run: ten minutes of connections and two stacks, about twenty-five minutes in all.
 # k47 builds two brokers and approves four grants, about ten minutes.
@@ -278,7 +279,7 @@ start_stack() {
 	mapfile -t BROKER_PROXY_ADDRS < <(sed -n 's/^  broker [0-9]*:.*proxy \([^,]*\),.*/\1/p' "$STACK_LOG")
 	BROKER_BIN="$DEV_BROKER_DIR/bin/broker"
 	# dev-broker.sh builds this binary with the rest of the stack's binaries, under the work
-	# directory its own banner named. Three of this script's steps are subcommands of it.
+	# directory its own banner named. Check k9 drives its load subcommand.
 	STANDS_BIN="$DEV_BROKER_DIR/bin/dev-airlock-stands"
 	echo "airlock-check: the stack is up (${#BROKER_API_ADDRS[@]} brokers, work directory $AIRLOCK_DIR)" >&2
 }
@@ -366,29 +367,12 @@ logged_addr() { # <message> <log>
 	jq -Rnr --arg message "$1" '[inputs | fromjson? | select(.message == $message) | .addr][0] // empty' "$2" || true
 }
 
-# stack_facts reads the few settings a second broker and the memory store need and that the
-# banner does not name: the namespace prefix the brokers serve (their own /v1/settings route), and
-# the resolve and dial-allow lists, which are the stack's bound hosts on their own loopback
-# addresses.
+# stack_facts reads the namespace prefix the brokers serve (their own /v1/settings route), which
+# the memory store's secret names carry and the banner does not name.
 stack_facts() {
 	local settings
 	settings="$(curl -sS "$AGENT_SECRETS_URL/v1/settings")"
 	STACK_SECRETS_PREFIX="$(printf '%s' "$settings" | jq -r .secrets_prefix)"
-	STACK_DIAL_ALLOW=""
-	STACK_RESOLVE=""
-	local host addr
-	while read -r host addr; do
-		[ -n "$host" ] || continue
-		STACK_DIAL_ALLOW="${STACK_DIAL_ALLOW:+$STACK_DIAL_ALLOW }$host:443"
-		STACK_RESOLVE="${STACK_RESOLVE:+$STACK_RESOLVE }$host=$addr"
-	done <<-EOF
-		s.airlock.test 127.0.0.2
-		t.airlock.test 127.0.0.3
-		microsoft.airlock.test 127.0.0.4
-		azure-resource.airlock.test 127.0.0.4
-		aws.airlock.test 127.0.0.5
-		api.anthropic.com 127.0.0.6
-	EOF
 }
 
 # --- Talking to the brokers --------------------------------------------------------------------
@@ -1005,7 +989,7 @@ check_k47() {
 	expect "the rules test refuses the copy whose anthropic kind allows GET under /v1/organizations/ alone, and names each profile row its kind's allow does not hold, POST and DELETE under /v1/organizations/"
 	expect "the negative controls: a build whose proxy reads a profile's allow and not its kind's lets K's POST /v1/messages reach the stand-in API with the exchange's token; a build whose minter takes any lifetime lets the request after the 3601 answer reach it; a parent run with a grant of another kind keeps the NO_PROXY entry in the child, and the child's call does not reach the proxy; and the search for sk-ant-oat01- over the stand-in API's record of (a) finds the token"
 
-	# One broker, not the stack's two, for the reason k5 gives: each pod mints and holds its own
+	# One broker, not the stack's two: each pod mints and holds its own
 	# token for a grant, and the front gives each connection whichever pod it pleases, so with two
 	# the three allowed requests of one secret carry one token or two by where the front sent
 	# them. "One exchange serves the three allowed requests" is read on the pod that served them,

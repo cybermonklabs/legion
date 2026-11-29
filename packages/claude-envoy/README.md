@@ -386,7 +386,8 @@ Neither is an ephemeral session (`codex exec --ephemeral`), which no message cou
   `codex` from `CODEX_THREAD_ID`, for a shell that can reach Dispatch.
 
 `tests/codex-real.test.ts` runs the real binary (`LEGION_TEST_CODEX=<path to codex>`) against a
-stand-in model; it skips without one, and nothing in CI installs Codex.
+stand-in model; it skips without one, except on GitHub Actions, where the claude-envoy job's
+`.github/actions/install-codex` installs the release `.codex-pin` pins and names its native binary.
 
 ## Skills
 
