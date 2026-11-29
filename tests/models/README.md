@@ -82,6 +82,20 @@ A change to the manifest, runner, tool pins, fetch helper or installer selects e
 A checker that exits without reporting a verdict does not pass.
 A Go package that cannot build and a selected top-level Go test that skips or does not run give no result.
 
+## Replay a Quint model against Go
+
+Use [`modelreplay.Quint`](../../packages/envoy/internal/modelreplay/quint.go) to generate Informal Trace Format (ITF) traces with a fixed seed and explicit bounds.
+The helper fails the test if Quint or its pinned evaluator is missing, or if it cannot read the generated traces.
+Use `modelreplay.Replay` with an adapter that applies each recorded action and compares Go with the resulting model state.
+The adapter can read the state index, action, nondeterministic picks and decoded model variables.
+Replay stops at the first adapter error and reports the state index and action.
+Traces only contain actions the model took, so check refused actions separately if Go could allow more transitions than the model.
+The [lock test](../../packages/envoy/internal/modelreplay/fixturelock/lock_test.go) shows both comparisons.
+
+Declare repository files the test reads with `//ci:reads` comments after the package clause.
+In the manifest, name the Go check under `go_tests` and refer to it from a `hold` property's `go_test` field.
+Run just the Go check with `python3 tests/models/models.py run <model> --depth ci --stage go-tests`.
+
 ## Tools and Java
 
 `tools` installs Quint and its Rust evaluator through [the pinned installer](../../.github/actions/install-model-tools/install.sh).

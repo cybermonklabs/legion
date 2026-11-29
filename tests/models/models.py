@@ -516,13 +516,15 @@ def _go_verdict(output, events, expected, import_path, malformed):
             failed.append(name)
     if failed and events[-1]['Action'] == 'fail':
         trace = ''.join(e.get('Output', '') for e in events) + output.stderr
-        if re.search(r'start lean model |write to model:|read from model:|model could not parse case |panic:|fatal error:', trace):
+        if re.search(r'model replay unavailable:|start lean model |write to model:|read from model:|model could not parse case |panic:|fatal error:', trace):
             return Verdict('NORESULT', 'the comparison did not complete cleanly', trace)
         children = [e['Test'] for e in events if e['Action'] == 'fail' and
                     any(e.get('Test', '').startswith(name + '/') for name in failed)]
         return Verdict('FAIL', f'Go tests failed: {", ".join(children or failed)}', trace, True)
     if not failed and events[-1]['Action'] == 'pass':
-        return Verdict('PASS', 'Go tests passed: ' + ', '.join(sorted(expected)))
+        # Show the evidence from selected tests even when the comparison passes.
+        trace = ''.join(e.get('Output', '') for e in events if e.get('Test', '').partition('/')[0] in expected)
+        return Verdict('PASS', 'Go tests passed: ' + ', '.join(sorted(expected)), trace)
     return noresult(output, 'package failed without a failure of a selected test')
 
 
@@ -750,6 +752,8 @@ class Runner:
             tree = Path(scratch)
             paths = [model['dir'], *model['code'], *(i['path'] for i in model['inputs']),
                      *(t['module'] for t in model.get('go_tests', []))]
+            if model['kind'] == 'quint' and model.get('go_tests'):
+                paths.append(TOOL_ROWS)  # The replay harness locates the scratch root and can read the pins here.
             if fault:
                 paths.extend(patch_paths(self.root / fault['patch']))
             copy_paths(self.root, tree, paths)

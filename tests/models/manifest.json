@@ -5,11 +5,15 @@
       "id": "fixture",
       "kind": "quint",
       "dir": "tests/models/fixture",
-      "code": [],
+      "code": ["packages/envoy/internal/modelreplay/fixturelock/lock.go"],
       "quint": {"main": "fixture.qnt", "module": "fixture", "tests": ["fixture.qnt"]},
       "properties": [
         {"name": "mutex", "kind": "hold"},
-        {"name": "bothEntered", "kind": "witness"}
+        {"name": "bothEntered", "kind": "witness"},
+        {"name": "lockAgrees", "kind": "hold", "go_test": "replay"}
+      ],
+      "go_tests": [
+        {"name": "replay", "module": "packages/envoy", "package": "./internal/modelreplay/fixturelock", "run": "^TestTheLockAgreesWithTheFixtureModel$"}
       ],
       "faults": [
         {"name": "acquire-without-guard", "patch": "tests/models/fixture/faults/acquire-without-guard.patch", "violates": "mutex"}
