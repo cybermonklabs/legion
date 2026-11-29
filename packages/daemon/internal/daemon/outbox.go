@@ -628,9 +628,11 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 	case record.DesignGatesPublish:
 		// Nobody is told: the one refusal that ends this row is an issue Dispatch does not know
 		// (permanentRefusal, ISSUE_NOT_FOUND), and no architect of such an issue is there to
-		// hear it. The line is what says the row ended, since without it the drop would be
+		// hear it. The line is what says the publication ended, since without it the drop would be
 		// silent, and it names what Dispatch is left holding: whatever set it last took for
-		// that issue, which its write advice goes on reading.
+		// that issue, which its write advice goes on reading. A newer set a gate change queued
+		// while this run held the row is not dropped with it: the finish frees the row for that
+		// set (record's finishLease) rather than deleting it.
 		refusal, _ := dispatch.PermanentRefusal(cause)
 		told = func() {
 			r.log.Warn("outbox design-gates publish refused by Dispatch and dropped; the set Dispatch holds for the issue is the last one it took",
@@ -642,7 +644,8 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		// daemon is wrong; and a 400 that refuses the set, an ERROR, since this daemon read a set
 		// from its own claims that Dispatch will never take. The issue's next ready, end or other
 		// change of a claim queues a fresh publication of the set (roleHoldersChanged, the
-		// store's putClaim).
+		// store's putClaim); one that came while this run held the row is not dropped with it, since
+		// the finish frees the row for that change (record's finishLease) rather than deleting it.
 		// permanentRefusal ended the row only on a coded *dispatch.Error, so refusal is set.
 		var refusal *dispatch.Error
 		errors.As(cause, &refusal)

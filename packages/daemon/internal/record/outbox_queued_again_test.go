@@ -130,12 +130,20 @@ func TestARowQueuedAgainWhileARunHoldsItIsFreedByThatRunsEndAndNoOther(t *testin
 			failed := mustClaim(now, "the first run")
 			retry(failed.LeaseToken, now)
 
-			// The next run is inside its PUT when what the row stands for changes again.
+			// The next run is inside its PUT when what the row stands for changes again, and then
+			// once more: the second change leaves the mark as the first wrote it, once.
 			running := mustClaim(now, "the run the change lands in")
 			queue()
-			if row, rows := read(); rows != 1 || row.ID != id || row.LeaseToken == "" || row.LeaseToken == running.LeaseToken {
+			marked, rows := read()
+			if rows != 1 || marked.ID != id || marked.LeaseToken == "" || marked.LeaseToken == running.LeaseToken {
 				t.Fatalf("the publication of %s after a change in its run = %d rows, row %d leased %q: want the one row %d, its lease marked queued again (the run's own is %q)",
-					issue, rows, row.ID, row.LeaseToken, id, running.LeaseToken)
+					issue, rows, marked.ID, marked.LeaseToken, id, running.LeaseToken)
+			}
+			queue()
+			latest, rows := read()
+			if rows != 1 || latest.LeaseToken != marked.LeaseToken {
+				t.Fatalf("the publication of %s after a second change in its run = %d rows leased %q, want the one row leased %q as the first change marked it",
+					issue, rows, latest.LeaseToken, marked.LeaseToken)
 			}
 			claimsNothing(now.Add(30*time.Second), "inside the run's lease")
 			if !leased(running.LeaseToken) {
@@ -154,6 +162,9 @@ func TestARowQueuedAgainWhileARunHoldsItIsFreedByThatRunsEndAndNoOther(t *testin
 			if rows != 1 || freed.ID != id || freed.LeaseToken != "" || freed.LeaseUntil != nil || freed.Attempts != 0 || freed.LastError != "" || freed.NextAt.After(now) {
 				t.Fatalf("the publication of %s after the run that a change outran ended = %d rows, %+v: want the row %d unleased, with no attempt and no error, due at once",
 					issue, rows, freed, id)
+			}
+			if string(freed.Payload) != string(latest.Payload) {
+				t.Fatalf("the freed publication of %s carries %s, want what the last change queued, %s", issue, freed.Payload, latest.Payload)
 			}
 			next := mustClaim(now.Add(10*time.Second), "the run after the freed one")
 
