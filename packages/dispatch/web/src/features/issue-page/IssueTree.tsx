@@ -58,7 +58,7 @@ import {
   withUnfolded,
   zoomBreadcrumb,
 } from "./tree-fold";
-import { decisionBehind, nextQuestion, nodesInOrder, rowKeyOf } from "./tree-keys";
+import { decisionBehind, nextQuestion, nodesInOrder, placeOfKey, rowKeyOf } from "./tree-keys";
 import type { NextTreePage, OlderComments } from "./tree-read/tree-read";
 import { abortOnReaderAct, type OnEditing, useNodeEditing } from "./useNodeEditing";
 import { moveToRow, type TreeSearch, useTreeKeymap } from "./useTreeKeymap";
@@ -249,6 +249,14 @@ export function IssueTree({
   // row with every child before it at its own place, past its parent's page where a read moved
   // it there (`treeRows`' `placed`).
   const [stop, setStop] = useState<string | undefined>(undefined);
+  // The rows as this tree last drew them, and the place of the row the tab stop rests on, as it
+  // last stood among them (`placeOfKey`). The page holds a row by its key, which is the node's
+  // own id where the drawing holds the node at one place (`rowKeyOf`), while the reader's folds
+  // and the rows `treeRows` draws up to are kept by the row's place: these turn the one into the
+  // other, and the stop's place is remembered because a read that drops its row is the reason it
+  // is named at all.
+  const drawnRows = useRef<readonly DrawnRow[]>([]);
+  const stopPlace = useRef<string | undefined>(undefined);
   // Focus branch is the page's, held above the tree with the Contents list's requests
   // (`outline-request.tsx`), and it outlives a view drawn in the tree's place where the zoom does
   // not: the tree drawn again as the view is turned off is a new one, and the request that zoomed
@@ -429,7 +437,9 @@ export function IssueTree({
   // parent's page where it stands there (R15).
   const rootedAbove = rootedPath.slice(0, -1).map((one) => one.id);
   const named = [target?.id, wanted].filter((id): id is string => id !== undefined);
-  const placed = [stop, drawnTo].filter((place): place is string => place !== undefined);
+  const placed = [stopPlace.current, drawnTo].filter(
+    (place): place is string => place !== undefined
+  );
   const drawn = treeRows(rooted, shown, rootedAbove, named, placed);
   // The issue is no row: the header is the issue, so the nodes under it are the tree's top
   // level, with no filter on as under one. A zoom into a node keeps that node's own row, which
@@ -439,6 +449,12 @@ export function IssueTree({
     head?.kind === "node" && head.node.id === root.id
       ? drawn.slice(1).map((row) => ({ ...row, level: row.level - 1 }))
       : drawn;
+  drawnRows.current = rows;
+  // The stop's place while its row is drawn; where a read drops that row, the place it last had,
+  // which is what names it to the next drawing (`placed`).
+  const stopDrawn = stop === undefined ? undefined : placeOfKey(rows, stop);
+  if (stop === undefined) stopPlace.current = undefined;
+  else if (stopDrawn !== undefined) stopPlace.current = stopDrawn;
   const breadcrumb: readonly TreeNode[] = zoom === undefined ? [] : zoomBreadcrumb(root, zoom);
   // Where each thread of the issue is marked read in the reader's Inbox: its newest write's row.
   const threads = useMemo(() => threadMarks(root), [root]);
@@ -510,13 +526,16 @@ export function IssueTree({
   const releaseFocus = useReleaseFocus({ editing: editing !== undefined, onLeave: leave });
   // What the twisty, the arrow keys and `o` do to one row, by its key: the reader's fold, which
   // lasts for the load and leaves every other row of the node as it was (`tree-fold.ts`'s
-  // `withFold`).
+  // `withFold`). A fold is kept by the row's place, which tells the rows of a node drawn under
+  // two parents apart; the key is the node's own id where the drawing holds it at one place, so
+  // the key the row is folded by is read as the place that row is drawn at (`placeOfKey`).
   const unfold = useCallback((row: string, open: boolean) => {
-    setOpened((held) => withFold(held, row, open));
+    const place = placeOfKey(drawnRows.current, row) ?? row;
+    setOpened((held) => withFold(held, place, open));
     // A fold of a row the address's path holds open lets that row, and the path below it, go of
     // the hold for this following, so the fold is drawn.
     const { landing, places } = pathHold.current;
-    const at = open ? -1 : places.indexOf(row);
+    const at = open ? -1 : places.indexOf(place);
     if (at !== -1) {
       setReleased((held) => ({
         landing,

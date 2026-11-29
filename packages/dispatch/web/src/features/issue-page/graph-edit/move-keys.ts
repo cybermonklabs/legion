@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { focusOnDocument } from "../../shell/roving";
 import type { TreeNode } from "../issue-tree";
 import type { EndKey } from "../node-caret";
-import { type DrawnRow, placesAlong } from "../tree-fold";
+import { type DrawnRow, placeOf, placesAlong } from "../tree-fold";
 import { rowKeyOf } from "../tree-keys";
 import type { EditedRow, MoveKeyBridge } from "../useNodeEditing";
 import { queueNewRowMove } from "./new-rows";
@@ -205,7 +205,11 @@ export function useMoveKeys({
     const node = path?.at(-1);
     if (path !== undefined && node !== undefined) {
       const trail = path.slice(0, -1).map((above) => above.id);
-      const to = rowKeyOf({ kind: "node", level: path.length, node, trail });
+      // A node the path down to it draws under more than one parent is drawn at more than one
+      // place, and its rows are told apart by their place alone (`tree-fold.ts`' `shared`).
+      const shared = path.some((one) => one.alsoUnder.length > 0);
+      const to = rowKeyOf({ kind: "node", level: path.length, node, shared, trail });
+      const drawnPlace = placeOf(trail, node.id);
       if (to !== held.row && drawn(to)) {
         const from = held.row;
         held.row = to;
@@ -213,9 +217,10 @@ export function useMoveKeys({
         bridge.follow?.(from, to);
       } else {
         if (placesAlong(trail).some((place) => closed.has(place))) unfoldPath(trail);
-        if (held.revealed !== to) {
-          held.revealed = to;
-          drawTo(to);
+        // `drawTo` names the row by its place, which is what the drawing reads.
+        if (held.revealed !== drawnPlace) {
+          held.revealed = drawnPlace;
+          drawTo(drawnPlace);
         }
       }
     }

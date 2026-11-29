@@ -10,9 +10,12 @@ import { stopTheLateWrite } from "../../../__tests__/stop-late-write";
 import { api, NetworkError } from "../../../api/client";
 import { tellFeedEvent } from "../../../api/feed-listeners";
 import type { DispatchEvent } from "../../../api/types";
-import { KEY } from "../decisions-filter/decisions-fixtures";
+import { issueDetails, KEY } from "../decisions-filter/decisions-fixtures";
+import { buildIssueTree } from "../issue-tree";
 import { waitInAct } from "../outline-fixtures";
 import { ANSWER_LINES } from "../page-words";
+import { placeOf, treeRows } from "../tree-fold";
+import { rowKeyOf } from "../tree-keys";
 import { outlineQuery, type TreeAnswer, type TreeAnswerNode } from "../tree-read/tree-read";
 import {
   answerDeletes,
@@ -265,6 +268,68 @@ test("an indent is drawn under its new parent before its PATCH answers", async (
   });
   expect(drawnPlace(client, STATEMENT)).toBe(INDENTED);
   expect(drawnRead(client, KEY), "a pending change is still drawn").toBe(heldRead(client, KEY));
+});
+
+/** The key of the row of the node of read id `id` and of each row below it, in the order the
+ *  outline draws them over the read Graph draws now (`drawnRead`), and the place each of those
+ *  rows stands at, which is what a row's key held before this issue (the control). */
+function subtreeRows(
+  client: QueryClient,
+  id: string
+): { readonly keys: string[]; readonly places: string[]; readonly shared: string[] } {
+  const read = drawnRead(client, KEY);
+  if (read === undefined) throw new Error("the client holds no read of Graph");
+  const rows = treeRows(buildIssueTree({ issue: issueDetails(), tree: read }));
+  const at = rows.findIndex((row) => row.kind === "node" && row.node.readId === id);
+  if (at < 0) throw new Error(`the outline draws no row of ${id}`);
+  const level = rows[at]?.level ?? 0;
+  const below = rows.findIndex((row, index) => index > at && row.level <= level);
+  const subtree = rows.slice(at, below < 0 ? rows.length : below);
+  // A node the drawing holds at more than one place is told apart by its place, and a move draws
+  // its rows under other keys: the fixture's check under two statements, and the result below it,
+  // are those rows (`tree-fold.ts`' `shared`).
+  const own = subtree.filter((row) => row.kind === "node" && row.shared !== true);
+  return {
+    keys: own.map(rowKeyOf),
+    places: own.map((row) => placeOf(row.trail, row.kind === "page" ? row.of.id : row.node.id)),
+    shared: subtree.filter((row) => row.kind === "node" && row.shared === true).map(rowKeyOf),
+  };
+}
+
+// R1 of this issue: the rows of the subtree a move takes with it keep the keys they had, so the
+// outline draws those rows again with new props and React keeps each row's element, the editor
+// and the caret in one of them and the focus on it (`TreeRows.tsx`, `tree-keys.ts`' `rowKeyOf`).
+// The control is the key as the trail held it, which the same move gives every row of the
+// subtree anew: with that key the case fails.
+test("a pending move under a new parent gives each row of the moved subtree the key it had before the move", async () => {
+  const out = Promise.withResolvers<void>();
+  const patches = answerPatches({ ...moved.indent, gate: out.promise });
+  const { client, writes } = mount();
+  const before = subtreeRows(client, STATEMENT);
+  expect(before.keys.length, "the statement draws no subtree").toBeGreaterThan(1);
+  let taken: Promise<MoveOutcome> | undefined;
+  act(() => {
+    taken = writes().move(STATEMENT, "indent");
+  });
+  expect(drawnPlace(client, STATEMENT), "the indent was not drawn at its press").toBe(INDENTED);
+  const after = subtreeRows(client, STATEMENT);
+  expect(after.keys, "the moved subtree's rows are drawn under other keys").toEqual(before.keys);
+  expect(
+    after.places,
+    "the control: with the trail in the key the move draws every row of the subtree anew"
+  ).not.toEqual(before.places);
+  // The rows of a node the drawing holds at more than one place are told apart by their place,
+  // and the move draws each of them under another key.
+  expect(
+    after.shared,
+    "the fixture draws no node of the subtree at more than one place"
+  ).not.toEqual([]);
+  expect(after.shared, "a row told apart by its place kept its key").not.toEqual(before.shared);
+  await waitFor(() => expect(patches.calls).toHaveLength(1));
+  await act(async () => {
+    out.resolve();
+    await taken;
+  });
 });
 
 // R1: Outdent draws the statement under its old parent's parent, right after the old parent, at

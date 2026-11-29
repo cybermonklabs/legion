@@ -144,12 +144,16 @@ test("the decision behind a check is the one that informed the requirement it se
   expect(decisionBehind(root, "result-1")).toBeUndefined();
 });
 
-test("a row is told from another by the path from the root down to it", () => {
+// R1 of this issue: a node the drawing holds at one place is told apart by that node, so a move
+// that puts it under another parent leaves its row's key as it was; a node the drawing holds at
+// more than one place is told apart by its place, and so is every row below it (`shared`).
+test("a row is told from another by its node, and by its place where the drawing holds it twice", () => {
   const one = node("spec#b-r1", "requirement");
-  expect(rowKeyOf({ kind: "node", level: 2, node: one, trail: ["CORE-1"] })).toBe(
+  expect(rowKeyOf({ kind: "node", level: 2, node: one, trail: ["CORE-1"] })).toBe("spec#b-r1");
+  expect(rowKeyOf({ kind: "node", level: 1, node: one, trail: [] })).toBe("spec#b-r1");
+  expect(rowKeyOf({ kind: "node", level: 2, node: one, shared: true, trail: ["CORE-1"] })).toBe(
     "CORE-1>spec#b-r1"
   );
-  expect(rowKeyOf({ kind: "node", level: 1, node: one, trail: [] })).toBe("spec#b-r1");
   expect(
     rowKeyOf({ kind: "page", left: 7, level: 4, of: one, trail: ["CORE-1", "spec#b-r2"] })
   ).toBe("page:CORE-1>spec#b-r2>spec#b-r1");
@@ -184,9 +188,8 @@ test("a node drawn under two requirements gives every row below it a key of its 
     "CORE-1>spec#b-r1>verification-md#b-c1>res1",
     "CORE-1>spec#b-r2>verification-md#b-c1>res1",
   ]);
-  expect(folded.filter((key) => key.endsWith(">note"))).toEqual([
-    "CORE-1>spec#b-r2>verification-md#b-c1>res1>note",
-  ]);
+  // The fold leaves the one note the drawing holds at one place, which its node tells apart.
+  expect(folded.filter((key) => key.endsWith("note"))).toEqual(["note"]);
 });
 
 // R11: a reader who zooms into a node reads the tree from that node (`IssueTree.tsx`), and what
@@ -205,7 +208,7 @@ test("a row keeps its key when the tree is drawn from the node a zoom is on", ()
     NOTHING_OPENED,
     above.slice(0, -1).map((one) => one.id)
   ).map(rowKeyOf);
-  expect(zoomed).toEqual(["CORE-1>spec#b-r1", "CORE-1>spec#b-r1>verification-md#b-c1"]);
+  expect(zoomed).toEqual(["spec#b-r1", "verification-md#b-c1"]);
   expect(whole).toEqual(["CORE-1", ...zoomed]);
 });
 
@@ -221,7 +224,7 @@ test("every row of a node drawn under two parents has a key of its own", () => {
   expect(new Set(keys).size).toBe(keys.length);
   expect(keys).toEqual([
     "CORE-1",
-    "CORE-1>spec",
+    "spec",
     "CORE-1>spec>spec#b-r1",
     "CORE-1>spec>spec#b-r1>spec#b-q1",
     "CORE-1>spec#b-r1",

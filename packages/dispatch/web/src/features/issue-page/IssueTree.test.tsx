@@ -7006,9 +7006,11 @@ test("a focus a redraw drops while the page opens goes back to the same node's n
       type: "issue",
     })
   );
+  // The row drawn again stands under the key it had: the drawing holds the question at one
+  // place, so its row is told apart by its node, which the move leaves as it is (`rowKeyOf`).
   const drawnAgain = rowsFor(container, "ask-theirs").map((row) => row.dataset.rowKey);
   expect(drawnAgain).toHaveLength(1);
-  expect(drawnAgain).not.toContain(theirsKey);
+  expect(drawnAgain).toContain(theirsKey);
   await waitFor(() =>
     expect(focusedRow(container), "the row drawn again lost the focus").toBe("ask-theirs")
   );
@@ -7080,7 +7082,7 @@ test("the question the page opened on takes back a focus a redraw drops, and kee
     tree.redraw(placedUnder(true));
     const drawnAgain = rowsFor(container, "ask-mine").map((row) => row.dataset.rowKey);
     expect(drawnAgain).toHaveLength(1);
-    expect(drawnAgain).not.toContain(questionKey);
+    expect(drawnAgain).toContain(questionKey);
     await waitFor(() =>
       expect(
         focusedRow(container),
@@ -7169,7 +7171,9 @@ test("the question the opening unfolded again after its answer keeps the focus t
       rowsFor(container, "ask-mine"),
       "the later read left the question folded away: the answer's unfolding ended the opening"
     ).toHaveLength(1);
-    expect(rowsFor(container, "ask-mine")[0], "the later read kept the question's row").not.toBe(
+    // React keeps a row of a node the drawing holds at one place through a read that draws it
+    // under another parent (`TreeRows.tsx`): the row is the one that stood there.
+    expect(rowsFor(container, "ask-mine")[0], "the later read drew the question's row anew").toBe(
       unfolded
     );
     expect(
@@ -7484,7 +7488,7 @@ test("a focus a script puts on a control before the question's landing frame sta
       })
     );
     expect(rowsFor(container, "ask-1"), "the read drew the question's row nowhere").toHaveLength(1);
-    expect(rowsFor(container, "ask-1")[0], "the read kept the question's row").not.toBe(asked);
+    expect(rowsFor(container, "ask-1")[0], "the read drew the question's row anew").toBe(asked);
     await frames.run();
     expect(
       document.activeElement,
@@ -7588,7 +7592,7 @@ test("a focus on the question's own row while its landing waits is still the ope
       })
     );
     expect(rowsFor(container, "ask-1"), "the read drew the question's row nowhere").toHaveLength(1);
-    expect(rowsFor(container, "ask-1")[0], "the read kept the question's row").not.toBe(asked);
+    expect(rowsFor(container, "ask-1")[0], "the read drew the question's row anew").toBe(asked);
     await frames.run();
     expect(
       focusedRow(container),

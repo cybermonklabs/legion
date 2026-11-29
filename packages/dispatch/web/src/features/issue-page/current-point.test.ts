@@ -317,7 +317,7 @@ test("the point's own row is marked here, and no other row is marked", () => {
   const root = deepQuestion();
   const path = currentPath(root, NOTHING_AIMED);
   const rows = treeRows(root);
-  const here: Readonly<Record<string, PointMark>> = { "CORE-1>c1>c2>a1": "here" };
+  const here: Readonly<Record<string, PointMark>> = { a1: "here" };
   expect(Object.fromEntries(pointMarks(rows, path))).toEqual(here);
   expect(Object.fromEntries(pointMarks(rows.slice(1), path))).toEqual(here);
 });
@@ -330,18 +330,18 @@ test("with the point folded away, each drawn row on its path is marked path", ()
   const rows = treeRows(root, closed(placeOf([KEY, "c1"], "c2")));
   expect(Object.fromEntries(pointMarks(rows, path))).toEqual({
     "CORE-1": "path",
-    "CORE-1>c1": "path",
-    "CORE-1>c1>c2": "path",
+    c1: "path",
+    c2: "path",
   });
   expect(Object.fromEntries(pointMarks(rows.slice(1), path))).toEqual({
-    "CORE-1>c1": "path",
-    "CORE-1>c1>c2": "path",
+    c1: "path",
+    c2: "path",
   });
   expect(
     Object.fromEntries(pointMarks(treeRows(root, closed(placeOf([KEY], "c1"))), path))
   ).toEqual({
     "CORE-1": "path",
-    "CORE-1>c1": "path",
+    c1: "path",
   });
 });
 
@@ -355,11 +355,11 @@ test("the rows of a zoomed outline are marked by their trails", () => {
   if (zoom === undefined) throw new Error("the issue holds no comment to zoom into");
   const zoomed = (opened: OpenedBranches) => treeRows(zoom, opened, [KEY]);
   expect(Object.fromEntries(pointMarks(zoomed(NOTHING_OPENED), path))).toEqual({
-    "CORE-1>c1>c2>a1": "here",
+    a1: "here",
   });
   expect(Object.fromEntries(pointMarks(zoomed(closed(placeOf([KEY, "c1"], "c2"))), path))).toEqual({
-    "CORE-1>c1": "path",
-    "CORE-1>c1>c2": "path",
+    c1: "path",
+    c2: "path",
   });
 });
 
@@ -380,7 +380,7 @@ test("a transcluded placement's rows are never marked", () => {
   expect(folded.filter((row) => row.kind === "node" && row.node.id === CHECK)).toHaveLength(2);
   expect(Object.fromEntries(pointMarks(folded, path))).toEqual({
     "CORE-1": "path",
-    "CORE-1>spec#b-r2": "path",
+    "spec#b-r2": "path",
     [`CORE-1>spec#b-r2>${CHECK}`]: "path",
   });
 });
@@ -407,7 +407,7 @@ test("a row that pages a node's children is marked path where the point stands a
   expect(rows.flatMap((row) => (row.kind === "page" ? [row.of.id] : []))).toEqual(["c0", "c1"]);
   const behind: Readonly<Record<string, PointMark>> = {
     "CORE-1": "path",
-    "CORE-1>c1": "path",
+    c1: "path",
     "page:CORE-1>c1": "path",
   };
   const under = currentPath(root, NOTHING_AIMED);
@@ -420,7 +420,7 @@ test("a row that pages a node's children is marked path where the point stands a
   // The control: the point among the first page's children.
   const drawn = currentPath(root, replyingTo("r1", "comment"));
   expect(drawn).toEqual([KEY, "c1", "r1"]);
-  expect(Object.fromEntries(pointMarks(rows, drawn))).toEqual({ "CORE-1>c1>r1": "here" });
+  expect(Object.fromEntries(pointMarks(rows, drawn))).toEqual({ r1: "here" });
 });
 
 /** The page's writer and the point it holds over `root`, every read the writer makes answered

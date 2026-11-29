@@ -2,6 +2,7 @@ import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 
 import type { TreeNode } from "../issue-tree";
 import { focusIsLoose, rowSelectorOf } from "../tree-focus";
+import { placeOf } from "../tree-fold";
 import { rowKeyOf } from "../tree-keys";
 import { abortOnReaderAct } from "../useNodeEditing";
 import { moveToRow } from "../useTreeKeymap";
@@ -126,7 +127,11 @@ export function useRowReveal({
       return;
     }
     const trail = path.slice(0, -1).map((above) => above.id);
-    const key = rowKeyOf({ kind: "node", level: path.length, node, trail });
+    // The outline draws the node at more than one place where a node on the path down to it sits
+    // under more than one parent, and those rows are told apart by their place alone
+    // (`tree-fold.ts`' `shared`); every other row is told apart by its node.
+    const shared = path.some((one) => one.alsoUnder.length > 0);
+    const key = rowKeyOf({ kind: "node", level: path.length, node, shared, trail });
     // The issue is the tree's root, which the read names by its key, its `TreeNode.id`.
     if (pending.kind === "moved" && !pending.parents.includes(parent.readId ?? parent.id)) return;
     if (pending.kind === "kept" && key === pending.from) return;
@@ -137,7 +142,8 @@ export function useRowReveal({
       return;
     }
     unfoldPath(trail);
-    drawTo(key);
+    // `drawTo` names the row by its place, which is what the drawing reads (`IssueTree.tsx`).
+    drawTo(placeOf(trail, node.id));
     setPending({ key, kind: "focus", ...(kept === undefined ? {} : { kept }) });
   }, [body, drawTo, pending, root, unfoldPath]);
   const latest = useRef({ body, reach, root });

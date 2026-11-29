@@ -78,6 +78,12 @@ export interface TreeRow {
   readonly folded?: number;
   readonly level: number;
   readonly node: TreeNode;
+  /** Whether the drawing this row belongs to holds its node at more than one place (`treeRows`):
+   *  a node under two parents, or a node below one. Absent, and so false, for a node the drawing
+   *  holds at one place, whose row is told apart by that node alone (`rowKeyOf`). A row built
+   *  outside a drawing, to read the key a node's own row is drawn under, says it where the path
+   *  down to the node passes through a node that sits under more than one parent. */
+  readonly shared?: boolean;
   /** The ids of the nodes this row sits under, the outermost first and its own parent last;
    *  empty for the root. One node is drawn under two parents (R23), so this is what tells its
    *  rows apart, down to the rows below them (`rowKeyOf`). */
@@ -152,6 +158,19 @@ export function treeRows(
     if (left > 0) rows.push({ kind: "page", left, level: level + 1, of: node, trail });
   };
   walk(root, 1, above, start);
+  // Which nodes this drawing holds at more than one place (R23): a node under two parents is a
+  // row under each, and so is every node below it. Those rows are told apart by their place and
+  // nothing else, and every other row by its node, which a move leaves as it is (`rowKeyOf`).
+  // Counted over the rows once the walk is done, since a row is drawn before the walk reaches the
+  // second place of its node.
+  const places = new Map<string, number>();
+  for (const row of rows) {
+    if (row.kind === "node") places.set(row.node.id, (places.get(row.node.id) ?? 0) + 1);
+  }
+  rows.forEach((row, at) => {
+    if (row.kind !== "node" || (places.get(row.node.id) ?? 0) < 2) return;
+    rows[at] = { ...row, shared: true };
+  });
   return rows;
 }
 

@@ -860,9 +860,25 @@ function rowUnder(
   parent: TreeAnswerNode,
   child: TreeAnswerNode
 ): HTMLElement | null {
-  const path = `>${rowId(parent)}>${rowId(child)}`;
   const rows = [...view.container.querySelectorAll<HTMLElement>("[data-node-row]")];
-  return rows.find((row) => row.dataset.rowKey?.endsWith(path) === true) ?? null;
+  return (
+    rows.find(
+      (row, at) =>
+        row.dataset.nodeId === rowId(child) && parentRow(rows, at)?.dataset.nodeId === rowId(parent)
+    ) ?? null
+  );
+}
+
+/** The row `rows` draws `rows[at]` under: the nearest row before it at a level above its own
+ *  (`aria-level`), which is what the outline draws a row under. Undefined for a row at the
+ *  outline's top level, which stands under the issue and under no row. A row's key says it no
+ *  more: a node the drawing holds at one place is told apart by that node (`rowKeyOf`). */
+function parentRow(rows: readonly HTMLElement[], at: number): HTMLElement | undefined {
+  const level = Number(rows[at]?.getAttribute("aria-level") ?? "0");
+  for (let above = at - 1; above >= 0; above -= 1) {
+    if (Number(rows[above]?.getAttribute("aria-level") ?? "0") < level) return rows[above];
+  }
+  return undefined;
 }
 
 // R8: a 412 says the node moved since the page read it and reads the tree again, which draws the
@@ -2379,7 +2395,7 @@ test("a move down from the menu made again from its line, keeping the placement_
   expect(
     childKeys(view, heading).slice(CHILD_PAGE - 1, CHILD_PAGE + 1),
     "the moved row is not drawn right after the sibling it moved past"
-  ).toEqual([below.id, moving.id].map((id) => `${heading}>${id}`));
+  ).toEqual([below.id, moving.id]);
 });
 
 // R4: at a grey edge the key writes nothing, the caret stays where it was with the focus, and the
@@ -2552,9 +2568,11 @@ async function pickOn(
 /** The keys of the rows drawn right under the row of key `parent` (the issue's key for the
  *  outline's top), in the order they are drawn. */
 function childKeys(view: RenderResult, parent: string): string[] {
-  return [...view.container.querySelectorAll<HTMLElement>("[data-node-row]")].flatMap((row) => {
+  const rows = [...view.container.querySelectorAll<HTMLElement>("[data-node-row]")];
+  return rows.flatMap((row, at) => {
     const key = row.dataset.rowKey;
-    return key !== undefined && key === `${parent}>${row.dataset.nodeId}` ? [key] : [];
+    const above = parentRow(rows, at)?.dataset.rowKey;
+    return key !== undefined && (above ?? KEY) === parent ? [key] : [];
   });
 }
 
@@ -2609,13 +2627,13 @@ test("a new row is drawn with the caret and writes nothing", async () => {
   const sent = answerNodeRoutes({ deletes: [deleted.dry_run, deleted.dry_run] });
   const live = drawLive();
   const tree = live.rooms.get(TREE_ID);
-  const headingKey = `${KEY}>${HEADING.id}`;
+  const headingKey = HEADING.id;
 
   await pickOn(live, user, HEADING, CONTROL_LABELS.edit_new_below);
   const below = await caretInNewRow(live);
   const fragment = fragmentOf(tree);
   const top = childKeys(live.view, KEY);
-  expect(top.indexOf(`${KEY}>${below.row.dataset.nodeId}`), "New row below stands elsewhere").toBe(
+  expect(top.indexOf(below.row.dataset.nodeId ?? ""), "New row below stands elsewhere").toBe(
     top.indexOf(headingKey) + 1
   );
   expect(live.edited.at(-1), "the new row is not edited in the tree artifact").toBe(TREE_ID);
@@ -2625,7 +2643,7 @@ test("a new row is drawn with the caret and writes nothing", async () => {
   await pickOn(live, user, HEADING, CONTROL_LABELS.edit_new_under);
   const under = await caretInNewRow(live);
   expect(childKeys(live.view, headingKey), "New row under stands elsewhere").toEqual([
-    `${headingKey}>${under.row.dataset.nodeId}`,
+    under.row.dataset.nodeId ?? "",
   ]);
   pressIn(under.editable, "Escape");
   await waitFor(() => expect(rowIds(live.view)).not.toContain(under.row.dataset.nodeId));
@@ -2638,8 +2656,8 @@ test("a new row is drawn with the caret and writes nothing", async () => {
   const enter = await caretInNewRow(live);
   const criterionKey = rowOf(live.view, CRITERION)?.dataset.rowKey ?? "";
   const children = childKeys(live.view, criterionKey);
-  expect(children.indexOf(`${criterionKey}>${enter.row.dataset.nodeId}`), "Enter's row").toBe(
-    children.indexOf(`${criterionKey}>${rowId(STATEMENT_3)}`) + 1
+  expect(children.indexOf(enter.row.dataset.nodeId ?? ""), "Enter's row").toBe(
+    children.indexOf(rowId(STATEMENT_3)) + 1
   );
   expect(live.edited.at(-1), "Enter's row is not edited in the tree artifact").toBe(TREE_ID);
 
@@ -2725,7 +2743,7 @@ test("a new row not yet placed takes its moves and Enter at its end, and sends n
   const selection = [editor.state.selection.anchor, editor.state.selection.head];
   // Where each key draws the row: under the heading, back under the issue right after it, right
   // before it, and right after it again.
-  const headingKey = `${KEY}>${HEADING.id}`;
+  const headingKey = HEADING.id;
   for (const [name, key, modifiers, parent, before] of [
     ["Tab", "Tab", {}, headingKey, undefined],
     ["Shift+Tab", "Tab", { shiftKey: true }, KEY, headingKey],
@@ -2739,7 +2757,7 @@ test("a new row not yet placed takes its moves and Enter at its end, and sends n
       ANSWER_LINES.grey_not_placed
     );
     const keys = childKeys(live.view, parent);
-    const at = keys.indexOf(`${parent}>${id}`);
+    const at = keys.indexOf(id);
     expect(at, `${name} drew the row elsewhere`).toBeGreaterThanOrEqual(0);
     if (before !== undefined) expect(keys[at - 1], `${name} drew the row elsewhere`).toBe(before);
     else if (parent === KEY)
@@ -2804,9 +2822,7 @@ test("the placed node keeps its row and its caret", async () => {
   expect(row.isConnected, "the placed node is drawn in another row").toBe(true);
   expect(row.dataset.nodeReadId, "the row is not the placed node's").toBe(id);
   const top = childKeys(live.view, KEY);
-  expect(top.indexOf(row.dataset.rowKey ?? ""), "the row moved").toBe(
-    top.indexOf(`${KEY}>${HEADING.id}`) + 1
-  );
+  expect(top.indexOf(row.dataset.rowKey ?? ""), "the row moved").toBe(top.indexOf(HEADING.id) + 1);
   expect(document.activeElement, "the row lost the caret").toBe(editable);
   expect(caretPlace(), "the caret moved").toEqual(before);
   expect(editorsFrom(live, TREE_ID), "the placing let the editor go").toEqual([TREE_ID]);
@@ -2924,7 +2940,7 @@ test("a new row below a criterion under a question stands in the question's row,
     "the question is drawn other than once"
   ).toEqual([question.dataset.rowKey]);
   const questionKey = question.dataset.rowKey ?? "";
-  const criterionKey = `${questionKey}>${rowId(CRITERION)}`;
+  const criterionKey = rowId(CRITERION);
   expect(childKeys(live.view, questionKey), "the criterion stands elsewhere").toContain(
     criterionKey
   );
@@ -2936,7 +2952,7 @@ test("a new row below a criterion under a question stands in the question's row,
   const id = fresh.row.dataset.nodeId ?? "";
   typed.id = id;
   const children = childKeys(live.view, questionKey);
-  expect(children.indexOf(`${questionKey}>${id}`), "Enter's row stands elsewhere").toBe(
+  expect(children.indexOf(id), "Enter's row stands elsewhere").toBe(
     children.indexOf(criterionKey) + 1
   );
   expect(live.edited.at(-1), "Enter's row is not edited in the tree artifact").toBe(TREE_ID);
@@ -2960,7 +2976,7 @@ test("a new row below a criterion under a question stands in the question's row,
   expect(heldNode(live, id)?.parent?.id).toBe(QUESTION.id);
   expect(cached(live), "the placing was written into the cache").toEqual(converted);
   expect(fresh.row.isConnected, "the placed node is drawn in another row").toBe(true);
-  expect(fresh.row.dataset.rowKey, "the placed node's row moved").toBe(`${questionKey}>${id}`);
+  expect(fresh.row.dataset.rowKey, "the placed node's row moved").toBe(id);
   expect(document.activeElement, "the row lost the caret").toBe(fresh.editable);
   expect(caretPlace(), "the caret moved").toEqual(before);
 });
@@ -3054,7 +3070,7 @@ test("a new row below a block of the spec stands right after the question's row 
   await pickOn(live, user, CRITERION, CONTROL_LABELS.edit_new_below);
   const below = await caretInNewRow(live);
   const top = childKeys(live.view, KEY);
-  expect(top.indexOf(`${KEY}>${below.row.dataset.nodeId}`), "New row below stands elsewhere").toBe(
+  expect(top.indexOf(below.row.dataset.nodeId ?? ""), "New row below stands elsewhere").toBe(
     top.indexOf(question.dataset.rowKey ?? "") + 1
   );
 });
@@ -3136,7 +3152,7 @@ test("typing in a new row under a node while its placing settles keeps the row a
   const { editable, row } = await caretInNewRow(live);
   const id = row.dataset.nodeId ?? "";
   typed.id = id;
-  const key = `${KEY}>${HEADING.id}>${id}`;
+  const key = id;
   expect(row.dataset.rowKey, "New row under stands elsewhere").toBe(key);
   pressIn(editable, "Q");
   await waitFor(() => expect(caretPlace()).toEqual([`${id}|Q|1`, `${id}|Q|1`]));
@@ -3245,7 +3261,7 @@ async function placedUnder(
     drawn,
     editable,
     id,
-    key: `${parentKey}>${id}`,
+    key: id,
     live,
     parentKey,
     row,
@@ -3267,7 +3283,7 @@ test("a new row under a node with conversation children stands after them and ke
     "the fixture's message holds another conversation"
   ).toEqual([MESSAGE_BLOCK, AGENT_REPLY.id]);
   const placed = await placedUnder(MESSAGE, { after: null, parent: MESSAGE_ROUTE });
-  const reply = `${placed.parentKey}>${AGENT_REPLY.id}`;
+  const reply = AGENT_REPLY.id;
   expect(placed.before, "the reply stands elsewhere").toEqual([reply]);
   expect(placed.drawn, "New row under stands elsewhere among the message's children").toEqual([
     reply,
@@ -3298,11 +3314,9 @@ test("a new row under a node with conversation children stands after them and ke
 // editing follows it with the document's one editor and the caret where the reader had it.
 test("a placed node drawn under another row's key takes the editing and the caret with it", async () => {
   const placed = await placedUnder(MESSAGE, { after: HEADING.id, parent: `issue/${NAMED}` });
-  const key = `${KEY}>${placed.id}`;
+  const key = placed.id;
   const top = childKeys(placed.live.view, KEY);
-  expect(top.indexOf(key), "the placed node stands elsewhere").toBe(
-    top.indexOf(`${KEY}>${HEADING.id}`) + 1
-  );
+  expect(top.indexOf(key), "the placed node stands elsewhere").toBe(top.indexOf(HEADING.id) + 1);
   expect(document.activeElement, "the placed node's row lost the caret").toBe(placed.editable);
   expect(placed.editable.closest<HTMLElement>("[data-node-row]")?.dataset.rowKey).toBe(key);
   // The row drawn anew draws the editor's selection again, which names the end of the block's
@@ -3469,13 +3483,12 @@ test("a new row under a comment keeps its row and its caret until a read holds i
   let heard: (() => void) | undefined;
   const live = drawLive(undefined, undefined, read.first, () => heard?.());
   const tree = live.rooms.get(TREE_ID);
-  const commentKey = `${KEY}>${COMMENT}`;
-  const afterReplies = (keys: readonly string[]) =>
-    keys.indexOf(`${commentKey}><reply-${REPLIES - 1}>`) + 1;
+  const commentKey = COMMENT;
+  const afterReplies = (keys: readonly string[]) => keys.indexOf(`<reply-${REPLIES - 1}>`) + 1;
   await pickOn(live, user, nodeOf(read.first, COMMENT), CONTROL_LABELS.edit_new_under);
   const { editable, row } = await caretInNewRow(live);
   const id = row.dataset.nodeId ?? "";
-  const key = `${commentKey}>${id}`;
+  const key = id;
   const drawn = childKeys(live.view, commentKey);
   expect(drawn.indexOf(key), "New row under stands elsewhere among the comment's children").toBe(
     afterReplies(drawn)
@@ -3707,8 +3720,8 @@ test("a new row picked from the menu before the room opens is drawn with the car
   expect(tree?.editor, "the room's editor was made before the caret").toBeUndefined();
   expect(live.edited.at(-1), "the pick opened no room").toBe(TREE_ID);
   const top = childKeys(live.view, KEY);
-  expect(top.indexOf(`${KEY}>${row.dataset.nodeId}`), "the new row stands elsewhere").toBe(
-    top.indexOf(`${KEY}>${HEADING.id}`) + 1
+  expect(top.indexOf(row.dataset.nodeId ?? ""), "the new row stands elsewhere").toBe(
+    top.indexOf(HEADING.id) + 1
   );
 
   await user.type(field, "Quick");
@@ -3929,7 +3942,7 @@ test("Enter, Tab, Shift-Tab, Move up and Move down in the field are drawn at the
   const id = row.dataset.nodeId ?? "";
   typed.id = id;
   await user.type(field, "Quick");
-  const headingKey = `${KEY}>${HEADING.id}`;
+  const headingKey = HEADING.id;
   // Where each key draws the row: under the heading, back under the issue right after it, right
   // before it, and right after it again.
   for (const [name, key, modifiers, parent, before] of [
@@ -3940,10 +3953,17 @@ test("Enter, Tab, Shift-Tab, Move up and Move down in the field are drawn at the
   ] as const) {
     const field = fieldOf(live, id);
     if (field === null) throw new Error(`${name} found no field`);
-    expect(pressIn(field, key, modifiers), `${name} was left to the browser`).toBe(false);
+    // The press is in an `act`: the row a move draws keeps its element (`rowKeyOf`), so React
+    // moves it and puts the focus back inside the press, and the focus moving in the tree is a
+    // change of the page's own state.
+    let taken = true;
+    act(() => {
+      taken = pressIn(field, key, modifiers);
+    });
+    expect(taken, `${name} was left to the browser`).toBe(false);
     await waitInAct(50);
     const keys = childKeys(live.view, parent);
-    const at = keys.indexOf(`${parent}>${id}`);
+    const at = keys.indexOf(id);
     expect(at, `${name} drew the row elsewhere`).toBeGreaterThanOrEqual(0);
     if (before !== undefined) expect(keys[at - 1], `${name} drew the row elsewhere`).toBe(before);
     else if (parent === KEY)
@@ -3958,7 +3978,15 @@ test("Enter, Tab, Shift-Tab, Move up and Move down in the field are drawn at the
   const kept = fieldOf(live, id);
   if (kept === null) throw new Error("Enter found no field");
   act(() => kept.setSelectionRange(5, 5));
-  expect(pressIn(kept, "Enter"), "Enter was left to the browser").toBe(false);
+  // In an `act` that outlives the press: the row the key draws keeps its element (`rowKeyOf`),
+  // so React puts the focus back into it inside the press, and the tree takes that focus once
+  // the press has ended, a task later (`press-focus.ts`).
+  let enter = true;
+  await act(async () => {
+    enter = pressIn(kept, "Enter");
+    await waitInAct(0);
+  });
+  expect(enter, "Enter was left to the browser").toBe(false);
   await waitInAct(50);
   const made = fieldInNewRow(live);
   expect(made.row.dataset.nodeId, "Enter made no new row").not.toBe(id);
@@ -4017,9 +4045,7 @@ test("Enter in the middle of the field's words makes a new row below with the wo
   expect(made.field.selectionStart, "the caret is elsewhere in the new field").toBe(0);
   expect(fieldOf(live, id)?.value, "the first row kept the words after the caret").toBe("Quick ");
   const top = childKeys(live.view, KEY);
-  expect(top.indexOf(`${KEY}>${below}`), "the new row stands elsewhere").toBe(
-    top.indexOf(`${KEY}>${id}`) + 1
-  );
+  expect(top.indexOf(below), "the new row stands elsewhere").toBe(top.indexOf(id) + 1);
   expect(sent.patches, "Enter in a field sent a request").toEqual([]);
 });
 
