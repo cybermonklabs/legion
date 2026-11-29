@@ -43,7 +43,8 @@
 # right reaches nothing but a backend's signal (start). It is granted pg_monitor too: diagnosing a
 # refused or slow connect needs the detail of other Postgres roles' backends and of background
 # processes, and settings only a superuser reads, which pg_monitor shows; it reads no file and runs
-# no program (start).
+# no program (start). It is granted SET on session_replication_role too, so a test that writes
+# with triggers off runs as it does in CI; it reaches that one setting (start).
 set -eu
 
 name=legion-testpg
@@ -343,6 +344,20 @@ start() {
 	# every start, and a server already serving keeps what it has.
 	super -d postgres -c "grant pg_monitor to $user" >> "$log" 2>&1 ||
 		die "grant pg_monitor to $user failed; $log holds its output"
+	# SET on session_replication_role lets the DSN's role run `set session_replication_role =
+	# replica`, the setting a logical-replication apply or a restore runs under, so no ordinary
+	# trigger fires for what the session writes. This repository's own tests write with triggers
+	# off that way (withTriggersOff in
+	# packages/envoy/internal/dispatch/embedqueue/coverage_test.go, and
+	# packages/envoy/internal/dispatch/events/horizon_test.go), and without the grant they fail in
+	# the pod alone, with `permission denied to set parameter "session_replication_role"`
+	# (SQLSTATE 42501), and pass in CI, whose login is a superuser. The grant reaches that one
+	# setting and nothing else: it makes no superuser, reads no file and runs no program. It is the
+	# per-parameter SET privilege PostgreSQL 15 added, which lets a role that is no superuser set a
+	# parameter only a superuser may otherwise set. Like the grants above it runs on every start,
+	# and a server already serving keeps what it has.
+	super -d postgres -c "grant set on parameter session_replication_role to $user" >> "$log" 2>&1 ||
+		die "grant set on parameter session_replication_role to $user failed; $log holds its output"
 	if [ "$database" != postgres ]; then
 		super -tA -d postgres -c "select 1 from pg_database where datname = '$database'" 2>> "$log" |
 			grep -q 1 ||

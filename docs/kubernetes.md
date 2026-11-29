@@ -460,6 +460,10 @@ Then:
   Every role connects as the same login, so each already sees its siblings' backends in full in `pg_stat_activity`;
   what the grant adds is the detail of backends under other roles of the cluster, the superuser's connections from `ensure`'s steps and the login roles a suite creates and connects as, of background processes such as autovacuum, and the settings only a superuser reads.
   It reads no file, since it does not hold `pg_read_server_files`, and runs no program.
+  The role is granted `SET` on the parameter `session_replication_role` too (`grant set on parameter session_replication_role`), so a test that writes with triggers off (`set session_replication_role = replica`) runs in the pod as it does in CI.
+  Without it the tests that write through `withTriggersOff` in `packages/envoy/internal/dispatch/embedqueue`, and the horizon test in `packages/envoy/internal/dispatch/events` whose event writer does the same, fail in the pod alone with `permission denied to set parameter "session_replication_role"` (SQLSTATE 42501).
+  The grant reaches that one setting: it makes no superuser, reads no file and runs no program.
+  The image build's toolchain step sets it as the DSN's login, so a script without the grant fails the build.
 
 - `ensure` is idempotent and cheap when the server is up:
   it returns after one connection through the DSN itself (`psql … select 1`, with a connect timeout), and otherwise initialises and starts under `flock -o`.
