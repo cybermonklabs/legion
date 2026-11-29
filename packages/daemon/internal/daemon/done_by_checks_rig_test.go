@@ -167,7 +167,7 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 		}, http.StatusOK, nil)
 		t.Logf("Dispatch reads GitHub at %s: delivery settings saved for %s", standIn.url, liveRepo)
 	}
-	made := make([]createdIssue, len(options.issues))
+	made := make([]madeIssue, len(options.issues))
 	for place, issue := range options.issues {
 		made[place] = r.makeIssue(issue)
 	}
@@ -224,14 +224,20 @@ func (r *doneByChecksRig) registerController() {
 	t.Logf("the project's controller is registered as %s (claim %s) and holds its role at the listener", session, registered.ClaimToken)
 }
 
-// makeIssue makes issue in Dispatch, with its documents, its Verification document, and its status
-// and the legion label. The documents are written before the status, so the sequence the daemon is
-// seeded with (createdIssue.LastSeq) is past their events. It adds the issue to the run's issues
-// and answers it as Dispatch made it.
-func (r *doneByChecksRig) makeIssue(issue doneByChecksIssueSpec) createdIssue {
+// madeIssue is an issue of the run as Dispatch made it (makeIssue), with the id of its spec, which
+// the person approved and which the seed opens its gate on (stepRecordsRig.seed).
+type madeIssue struct {
+	createdIssue
+	spec string
+}
+
+// makeIssue makes issue in Dispatch with its spec, which the person approves (approvedIssue), its
+// documents, its Verification document, and its status and the legion label. The documents are
+// written before the status, so the sequence the daemon is seeded with (createdIssue.LastSeq) is
+// past their events. It adds the issue to the run's issues and answers it as Dispatch made it.
+func (r *doneByChecksRig) makeIssue(issue doneByChecksIssueSpec) madeIssue {
 	r.t.Helper()
-	var created createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": issue.title}, http.StatusCreated, &created)
+	created, spec := r.approvedIssue(issue.title)
 	r.documents(created.Key, issue)
 	status := "in_progress"
 	if issue.reviewing {
@@ -239,7 +245,7 @@ func (r *doneByChecksRig) makeIssue(issue doneByChecksIssueSpec) createdIssue {
 	}
 	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
 	r.issues = append(r.issues, walkIssue{key: created.Key, title: issue.title, number: issue.number})
-	return created
+	return madeIssue{createdIssue: created, spec: spec}
 }
 
 // documents writes the documents issue names on key in Dispatch as the run's person, in the order
@@ -267,13 +273,13 @@ func (r *doneByChecksRig) documents(key string, issue doneByChecksIssueSpec) {
 // of the release before, and its reviewer's launch is one that release began and never recorded,
 // which the boot relaunches as it relaunches the architect's: the boot starts no role of a phase
 // the record already stands in. Every other root stands at admitted.
-func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created createdIssue) {
+func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created madeIssue) {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
 	pull := stepRecordsPullRequest(r.key, issue.number)
 	pull.HeadSHA = issue.head
-	r.seed(created.Rank, created.LastSeq)
+	r.seed(created.Rank, created.LastSeq, created.spec)
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if issue.reviewing {
 			seeded, err := r.records.Issue(ctx, tx, r.key)
