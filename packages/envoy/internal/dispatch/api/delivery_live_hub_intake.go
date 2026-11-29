@@ -176,8 +176,8 @@ func (h *deliveryHub) catchUp(g *hubGeneration) {
 }
 
 // catchUpChanges reads every delivery change after the cursor, marking the views each can touch.
-// It first moves the change log's pending rows into the log (delivery.DrainPending): a Legion
-// facts or filings write's change rows wait there until a drain moves them, their notification wakes this
+// It first moves the change log's pending rows into the log (delivery.DrainPending): an eval or
+// Legion write's change rows wait there until a drain moves them, their notification wakes this
 // hub at the write's commit, and the write's own drain may not have run, its process killed
 // between the two. Before each read it checks for a lost cursor by the log's one rule
 // (delivery.CursorLost), on the hub's own clock; a lost cursor moves to the newest row and marks
@@ -407,7 +407,9 @@ func (h *deliveryHub) recheckHeardLocked(g *hubGeneration, view *deliveryView, n
 // showsIssue is whether a write to the issue key, a P0 before or after it when p0, can move the
 // view's answer: the view's population, or its ancestors, names the issue, or the view shows the
 // unowned P0 list and the issue is a P0. A Legion board names its own issues and shows no P0
-// list, so only the first rule reaches it; a legion_issue view names no issue, so none does.
+// list, so only the first rule reaches it; a legion_issue view names no issue, and an evals view
+// neither names one nor shows the list, so no issue write reaches either (an evals view's
+// unowned-p0 count is a stored row, whose rewrite the change log carries).
 func (view *deliveryView) showsIssue(key string, p0 bool) bool {
 	_, named := view.issues[key]
 	_, ancestor := view.ancestors[key]
@@ -429,30 +431,61 @@ func (h *deliveryHub) dirtyAllLocked(g *hubGeneration, now time.Time, mark strin
 // markChangesLocked marks, for each change, the views it can touch (touchedBy) whose answer does
 // not already hold it: a change at or before a view's last answer, or the position of the read
 // under way, marks nothing.
+//
+// An eval_days change that the refresher's rewrite of a delivery settings change wrote carries the
+// rewrite's mark (delivery.EvalDaysWrittenBySettingsRewrite in its RunKind, which the rewrite's
+// transaction sets: evals.MarkSettingsRewrite), and marks with cause settings-rewrite; one its
+// rebuild of a span or a rebuild's flip wrote carries the rebuild's
+// (delivery.EvalDaysWrittenByRebuild, evals.MarkRebuild), and marks with cause rebuild; and one its
+// page logs in the commit that publishes the projects' default repositories carries the
+// publishing's (delivery.EvalDaysWrittenByDefaults), and marks with cause defaults. None of them
+// waits for a quiet (delivery.EvalDaysImmediate, markDirtyLocked), and each counts by its cause.
+// Every other change waits the quiet, and counts by its kind. The rewrite, the rebuild and the
+// publishing each write what they move in one transaction, so their changes reach the log
+// together, and the one recompute they make due answers them all.
 func (h *deliveryHub) markChangesLocked(g *hubGeneration, changes []delivery.Change, now time.Time) {
 	for _, change := range changes {
+		mark := change.Kind
+		if delivery.EvalDaysImmediate(change) {
+			switch change.RunKind {
+			case delivery.EvalDaysWrittenByRebuild:
+				mark = deliveryCauseRebuild
+			case delivery.EvalDaysWrittenByDefaults:
+				mark = deliveryCauseDefaults
+			default:
+				mark = deliveryCauseSettingsRewrite
+			}
+		}
 		for _, view := range g.views {
 			if change.Seq > max(view.seq, view.readingSeq) && view.touchedBy(change, now) {
-				h.markDirtyLocked(g, view, now, change.Kind)
+				h.markDirtyLocked(g, view, now, mark)
 			}
 		}
 	}
 }
 
 // markDirtyLocked marks view for a recompute and wakes g's worker, counting the mark by what made
-// it (countMark): a subscribe (deliveryCauseSubscribe), whose mark waits for no quiet and is the
-// recompute's cause, or a change of any kind (a delivery change's kind or a deliveryMark), whose
-// cause is deliveryCauseChange.
+// it (countMark). Marks coalesce on the view whatever made them, so one recompute answers every
+// mark made before its read takes them over (deliveryHub.read). Four marks wait for no quiet
+// (immediate) and are the recompute's cause: a subscribe's (deliveryCauseSubscribe), whose sub
+// waits for its first answer, and a settings rewrite's, a rebuild's and a publishing of the
+// defaults' (deliveryCauseSettingsRewrite, deliveryCauseRebuild, deliveryCauseDefaults:
+// markChangesLocked). The quiet gathers a burst of changes into one recompute, and a rewrite, a
+// rebuild or a publishing has no burst left to gather, since the refresher writes what it moves in
+// one transaction, whose changes arrive in one drain. Its page has meanwhile waited for the
+// refresher's pass, which shares with the recompute the 2 s R14 gives the change. Every other mark
+// (a delivery change's kind or a deliveryMark) has cause deliveryCauseChange.
 func (h *deliveryHub) markDirtyLocked(g *hubGeneration, view *deliveryView, now time.Time, mark string) {
-	cause := deliveryCauseChange
-	if mark == deliveryCauseSubscribe {
-		cause = deliveryCauseSubscribe
+	cause, immediate := deliveryCauseChange, false
+	switch mark {
+	case deliveryCauseSubscribe, deliveryCauseSettingsRewrite, deliveryCauseRebuild, deliveryCauseDefaults:
+		cause, immediate = mark, true
 	}
 	if !view.dirty {
 		view.dirty, view.firstDirty, view.cause = true, now, cause
 	}
 	view.lastDirty = now
-	if cause == deliveryCauseSubscribe {
+	if immediate {
 		view.immediate, view.cause = true, cause
 	}
 	view.countMark(mark)
@@ -473,6 +506,20 @@ func (view *deliveryView) countMark(mark string) {
 // arm, as is a write of the eval registry's rows (an eval's readings, versions or day rows), and
 // every other kind is a delivery row, which moves only a view that reads the delivery rows
 // (touchedByDeliveryRow, behind that test).
+//
+// A change of the delivery settings row marks no evals view. Such a view reads the settings and
+// the day rows together: the deploy repository recorded with the rows chooses the rows of the
+// evals that read it (evals.DeployRepoIn, evals.DeployRepoOf), the one setting the list read
+// takes, and the judged names are what the refresher built the rows under. A recompute at the
+// settings change would answer the new settings over rows the refresher has not rewritten yet, a
+// state the inputs never had where one save moves the deploy repository and a judged name
+// together. The refresher's commit that brings the rows to the settings marks what it moved: its
+// rewrite's eval_days changes, one of each eval whose rows moved under that eval's project, mark
+// the evals views of the projects whose rows moved, and, where the recorded deploy repository
+// moved, the commit that records it (the rewrite's, or the page's where no row moved) logs one
+// eval_days change of no eval (delivery.SettingsApplied), which marks every evals view. Each marks
+// at once (markChangesLocked). A change that moves no row and not the deploy repository moves
+// nothing an evals view reads, and marks none.
 func (view *deliveryView) touchedBy(change delivery.Change, now time.Time) bool {
 	switch change.Kind {
 	case delivery.ChangeKindIssueFacts:
@@ -489,21 +536,36 @@ func (view *deliveryView) touchedBy(change delivery.Change, now time.Time) bool 
 		// moved, and a timeline, measures or pipeline answer cannot move when one does.
 		return view.spec.kind == legionBoardView && view.spec.project == change.Repo
 	case delivery.ChangeKindIssueFilings:
-		// One filing of a Legion session. No view reads a filing: the Legion board reads the
-		// stored facts (legionfacts.ReadOpen and legionfacts.ReadShownClosed) and the daemon's
-		// state, a legion_issue view its project's daemon and its runs, and the delivery views
-		// read the delivery rows alone.
+		// One filing of a Legion session. No view reads a filing: the refresher does, and
+		// rewrites the day's Legion rows, whose eval_days change marks the evals view; the Legion
+		// board reads the stored facts (legionfacts.ReadOpen and legionfacts.ReadShownClosed) and
+		// the daemon's state, a legion_issue view its project's daemon and its runs, and the
+		// delivery views read the delivery rows alone.
 		return false
 	case delivery.ChangeKindEvalReadings, delivery.ChangeKindEvalVersions, delivery.ChangeKindEvalDays:
-		// One eval's readings, a new version of its definition, or its day rows. No live view
-		// reads the eval registry's rows yet: there is no evals view, and the delivery views read
-		// the delivery rows alone.
+		// One eval's readings, a new version of its definition, or its day rows: what the evals
+		// view of the eval's project reads (readEvalList). The change's repo holds that project
+		// (migrations 20261117100012 to 20261117100014).
+		//
+		// No other kind marks an evals view. A computed eval's value moves when the refresher
+		// rewrites its day rows, after its input's own change (a pull request, a run, a stored
+		// fact, a filing, the settings row) was logged: a view woken by the input would read the
+		// rows before the rewrite, and the eval_days change of the rewrite is what wakes it. The
+		// eval_days change of no eval is the refresher's word that the rows stand at the delivery
+		// settings under a deploy repository that moved (delivery.SettingsApplied), which every
+		// evals view reads, whatever its project.
+		if view.spec.kind == evalsView {
+			return view.spec.project == change.Repo || delivery.SettingsApplied(change)
+		}
+		// No other view reads the eval registry's rows: the Legion views read the daemon's state
+		// and the stored facts, and the delivery views the delivery rows alone.
 		return false
 	default:
 		// A delivery row. A view that reads none moves by other things: a Legion board by a read
 		// of its daemon (legion.StateChannel), a write of one of its issues (dirtyIssueLocked) or
-		// a write of its stored facts (the arm above), and a legion_issue view by a read of its
-		// project's daemon or a write of one of its runs (workflowstore.RunsChannel).
+		// a write of its stored facts (the arm above), a legion_issue view by a read of its
+		// project's daemon or a write of one of its runs (workflowstore.RunsChannel), and an evals
+		// view by the eval kinds above.
 		return view.spec.classes().reads == viewReadsDelivery && view.touchedByDeliveryRow(change, now)
 	}
 }

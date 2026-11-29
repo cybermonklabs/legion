@@ -26,11 +26,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The helpers the items route's tests (evals_items_test.go) read the eval registry through: the
-// histories they read, the day rows the refresher writes of them, and the registry's own writes
-// and reads where no route of this build reaches them.
+// The helpers the items route's tests (evals_items_test.go) and the live evals view's
+// (delivery_live_evals_test.go) read the eval registry through: the histories they read, the day
+// rows the refresher writes of them, the registry's own writes and reads where no route of this
+// build reaches them, and an eval route's refusal.
 
-// testServerBuild is the build the items tests write day rows as (eval_days.built_by).
+// testServerBuild is the build every test server runs as (newTestServer's Deps.Build): what the
+// day rows its eval readings writes, and the items tests' own writes, keep record as their writer
+// (eval_days.built_by).
 const testServerBuild = "api-test-build"
 
 // evalAuthor is the person the items tests write the registry as.
@@ -50,6 +53,16 @@ func evalGet[T any](t *testing.T, handler http.Handler, target string) T {
 		t.Fatalf("GET %s: status %d, body %s", target, response.Code, response.Body.String())
 	}
 	return decodeBody[T](t, response)
+}
+
+// evalRefusal is a refusal of an eval route: its code, its message and, for a readings write, the
+// refused rows.
+type evalRefusal struct {
+	Code        string           `json:"code"`
+	Error       string           `json:"error"`
+	Field       string           `json:"field"`
+	Rows        []evals.RowError `json:"rows"`
+	RowsOmitted int              `json:"rows_omitted"`
 }
 
 // seriesValues is the series name of values, failing where they state none.

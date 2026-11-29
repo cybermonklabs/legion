@@ -103,8 +103,9 @@ const DefaultsJudgingRef = "judging"
 const SettingsRecordedRef = "settings-recorded"
 
 // SettingsApplied reports whether change is the refresher's word that the day rows stand at the
-// delivery settings (EvalDaysWrittenBySettingsRewrite): an eval_days change of no eval. Only tests
-// call it in this build.
+// delivery settings (EvalDaysWrittenBySettingsRewrite): an eval_days change of no eval. The
+// Delivery page's live hub calls it: such a change marks every evals view, whatever its project
+// (api's touchedBy).
 func SettingsApplied(change Change) bool {
 	return change.Kind == ChangeKindEvalDays && change.Repo == "" && change.Ref == ""
 }
@@ -129,8 +130,9 @@ func JudgingMoved(change Change) bool {
 
 // EvalDaysImmediate reports whether change is an eval_days change whose day rows arrived together
 // in one transaction of the refresher's, its rewrite of a settings change, its rebuild of a span or
-// its publishing of the default repositories, with no burst left to gather. No code of this build
-// calls it.
+// its publishing of the default repositories, with no burst left to gather. The Delivery page's
+// live hub calls it: a view such a change marks is recomputed at once, with no quiet (api's
+// markChangesLocked).
 func EvalDaysImmediate(change Change) bool {
 	return change.Kind == ChangeKindEvalDays && (change.RunKind == EvalDaysWrittenBySettingsRewrite ||
 		change.RunKind == EvalDaysWrittenByRebuild || change.RunKind == EvalDaysWrittenByDefaults)

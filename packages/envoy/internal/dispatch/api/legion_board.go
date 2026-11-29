@@ -397,6 +397,14 @@ type legionBoardCard struct {
 	Phase            string     `json:"phase"`
 	PhaseSince       *time.Time `json:"phase_since"`
 	Slot             *int       `json:"slot"`
+	// TreeSlot is the slot of the issue's tree root, for an issue that holds none of its own: a
+	// slot belongs to the tree's root, and a child works under it. Null for a root, an issue
+	// holding its own slot, and a tree whose root holds none.
+	TreeSlot *int `json:"tree_slot"`
+	// SlotSince is when Dispatch first recorded the slot the issue holds of its own, which is the
+	// admission only where the Legion state intake was recording the daemon then (observe); null
+	// with no slot of its own.
+	SlotSince *time.Time `json:"slot_since"`
 	// WaitingPlace is the issue's place in the daemon's waiting line, from 1; null for an issue
 	// the line does not name.
 	WaitingPlace *int             `json:"waiting_place"`
@@ -558,6 +566,9 @@ type legionBoardIssue struct {
 	// own read takes them through (legion.IssueState), so a card and that read agree on the
 	// issue's phase, its slot and the roles in a turn.
 	state legion.IssueState
+	// slotSince is when the newest slot observation was recorded: the first read of the daemon
+	// that carried that slot, which need not be the admission (observe).
+	slotSince time.Time
 	// title, priority, resolvedPriority and priorityFrom are Dispatch's, read from the issue's one
 	// row in one statement (describe), so the own priority and the resolved one are of one moment;
 	// empty for an issue Dispatch does not hold. The parent Dispatch records is p.parents, which
@@ -754,7 +765,7 @@ func (p *legionBoardPopulation) readCurrent(ctx context.Context, tx pgx.Tx) erro
 			issue = &legionBoardIssue{key: one.IssueKey}
 			p.issues[one.IssueKey] = issue
 		}
-		issue.state.Observe(one.Field, one.Value, one.ObservedAt)
+		issue.observe(one.Field, one.Value, one.ObservedAt)
 	}
 	p.reported = current.Reported
 	return nil
@@ -768,6 +779,20 @@ func (p *legionBoardPopulation) observeProject(field string, value []byte) {
 		p.admission = legion.AdmissionOf(value)
 	case legion.FieldSettings:
 		_ = json.Unmarshal(value, &p.settings)
+	}
+}
+
+// observe takes one newest observation into the issue: its state, by the one per-issue rule
+// (legion.IssueState.Observe), and for its slot also when that slot was recorded. A row is written
+// only where the value moved, so that is the first record of the daemon that carried the slot:
+// the admission when the Legion state intake was already recording the daemon then, and otherwise
+// a later record, such as the first whole read after the project's daemon is configured. A card
+// shows that moment only beside a slot the issue holds (card), so a slot value of another shape,
+// which the state reads as no slot, shows none.
+func (issue *legionBoardIssue) observe(field string, value []byte, at time.Time) {
+	issue.state.Observe(field, value, at)
+	if field == legion.FieldSlot {
+		issue.slotSince = at
 	}
 }
 
@@ -1170,12 +1195,22 @@ func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string
 	if wait, read := legion.ParseWait(issue.state.WaitingOn); read {
 		card.WaitingOn = (*legionBoardWait)(wait)
 	}
+	if card.Slot == nil && card.Tree != issue.key {
+		if root := p.issues[card.Tree]; root != nil && root.state.Slot != nil {
+			slot := *root.state.Slot
+			card.TreeSlot = &slot
+		}
+	}
 	if card.BlockedBy == nil {
 		card.BlockedBy = []string{}
 	}
 	if !issue.state.PhaseSince.IsZero() {
 		since := issue.state.PhaseSince.UTC()
 		card.PhaseSince = &since
+	}
+	if issue.state.Slot != nil && !issue.slotSince.IsZero() {
+		since := issue.slotSince.UTC()
+		card.SlotSince = &since
 	}
 	return card
 }

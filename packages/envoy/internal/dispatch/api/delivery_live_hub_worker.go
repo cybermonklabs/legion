@@ -13,10 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 )
 
-// work recomputes g's dirty views and the expired ones, one at a time, and keeps the freshness
-// verdict on its threshold, until g ends. One timer, re-armed after every pass, wakes it at the
+// work recomputes g's dirty views and the expired ones, and keeps the freshness verdict on its
+// threshold, until g ends: each delivery view, Legion view and expiry itself, one at a time, and
+// each evals view, which its expiry reads again too, on a goroutine of its own, up to
+// evalsRecomputes at once (recomputeAside). One timer, re-armed after every pass, wakes it at the
 // earliest moment a view is due or the reconciled sources cross their threshold; nothing else
-// wakes it but a mark.
+// wakes it but a mark and the end of an evals view's recompute, after which a mark made during it
+// falls due (dueAt).
 func (h *deliveryHub) work(g *hubGeneration) {
 	select {
 	case <-g.ctx.Done():
@@ -52,7 +55,12 @@ func (h *deliveryHub) work(g *hubGeneration) {
 	}
 }
 
-// runDue recomputes, or narrows, the view that is due earliest, and is false when none is due.
+// runDue recomputes, or narrows, the view that is due earliest, and is false when none is due or
+// when g ended while an evals view waited for a slot. An evals view is read again whatever it is
+// due for, its expiry among them, since its expiry is the moment the refresher's age it states
+// moves a step (readEvalsView), which no narrowing reads; it is set computing before the lock is
+// let go, so no later pass picks it while its recompute waits for a slot or runs. Every other
+// view's expiry narrows what it read last (expire).
 func (h *deliveryHub) runDue(g *hubGeneration) bool {
 	now := h.clock.Now()
 	h.mu.Lock()
@@ -65,10 +73,16 @@ func (h *deliveryHub) runDue(g *hubGeneration) bool {
 			due, dueAt, cause = view, at, why
 		}
 	}
+	aside := due != nil && due.spec.classes().reads == viewReadsEvals
+	if aside {
+		due.computing = true
+	}
 	h.mu.Unlock()
 	switch {
 	case due == nil:
 		return false
+	case aside:
+		return h.recomputeAside(g, due, cause)
 	case cause == deliveryCauseExpiry:
 		h.expire(g, due)
 	default:
@@ -77,9 +91,38 @@ func (h *deliveryHub) runDue(g *hubGeneration) bool {
 	return true
 }
 
+// recomputeAside recomputes view, an evals view runDue set computing, on a goroutine of its own
+// once one of g's evalsRecomputes slots is free, and is false where g ended first, leaving view
+// computed by none. The goroutine frees its slot once recompute has ended and wakes the worker:
+// a mark made during the recompute left view dirty, and computing kept it due nowhere until then
+// (dueAt). Each recompute's read takes a pool mark of its own (readContext), so the reads that run
+// at once refuse each other no connection. A view is computed by one recompute at a time, which
+// sends its frames in the hold of the lock that ends it, so the deltas of one view go out in the
+// order of its reads.
+func (h *deliveryHub) recomputeAside(g *hubGeneration, view *deliveryView, cause string) bool {
+	select {
+	case g.evalsSlots <- struct{}{}:
+	case <-g.ctx.Done():
+		h.mu.Lock()
+		view.computing = false
+		h.mu.Unlock()
+		return false
+	}
+	h.running.Add(1)
+	go func() {
+		defer h.running.Done()
+		h.recompute(g, view, cause)
+		<-g.evalsSlots
+		signal(g.wakeWork)
+	}()
+	return true
+}
+
 // dueAt is when the view is next due, and why: a dirty view viewQuiet after its last mark or
-// viewMaxWait after its first, whichever is sooner (at once for a subscribe's), not before a
-// failed read's retry; a clean one with an answer at its expiry.
+// viewMaxWait after its first, whichever is sooner, or at once for a mark that waits for no quiet
+// (immediate, markDirtyLocked), never before a failed read's retry; a clean one with an answer at
+// its expiry. A view being computed is not due, so it is never recomputed twice at once: a mark
+// made meanwhile falls due by these rules once that recompute has ended.
 func (view *deliveryView) dueAt() (time.Time, string, bool) {
 	if view.computing {
 		return time.Time{}, "", false
@@ -145,6 +188,9 @@ type deliveryViewRead struct {
 	unfetchable       int
 	times             deliveryRecomputeTimes
 	marks             map[string]int
+	// ageStep is an evals read's coarse refresher age (refresherAgeStep), which its body's
+	// freshness revision holds, and 0 where the body states no age.
+	ageStep int
 }
 
 // recompute answers one dirty view from a fresh read: the newest change position first, which
@@ -171,12 +217,17 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	code, message, refused := classes.reads.refusal(err)
 	h.mu.Lock()
 	view.computing, view.readingSeq = false, 0
-	if read.p0 != nil {
+	if classes.unownedP0 {
 		// The open P0 issues the read found stand whatever its later reads answered, with what
-		// the events heard since its position decided over them; their record ends here either way.
-		g.installP0Locked(read.p0)
+		// the events heard since its position decided over them; their record ends here either
+		// way. Only such a view's read keeps the record (read), so a recompute of any other view,
+		// an evals view's running aside among them (recomputeAside), leaves it to the read that
+		// keeps it.
+		if read.p0 != nil {
+			g.installP0Locked(read.p0)
+		}
+		g.p0Heard = nil
 	}
-	g.p0Heard = nil
 	sent := 0
 	switch {
 	case g.views[spec.key] != view:
@@ -305,6 +356,11 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	started = time.Now()
 	read.body, read.times.revision, err = encodeDeliveryBody(spec.kind, body)
 	read.times.encode = time.Since(started) - read.times.revision
+	if err == nil && read.ageStep > 0 {
+		folding := time.Now()
+		read.body.foldRefresherAgeStep(read.ageStep)
+		read.times.revision += time.Since(folding)
+	}
 	return read, err
 }
 
@@ -345,6 +401,41 @@ func (h *deliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLive
 	answer, err := h.server.readLegionIssue(ctx, spec.issue)
 	if err != nil {
 		return nil, err
+	}
+	return answer, nil
+}
+
+// readEvalsView is an evals view's read: the list read of GET /api/v1/projects/{key}/evals, through
+// the function the route answers with (readProjectEvalList), from the query the route would be
+// sent (evalsQuery). So the body is the route's for the same query, byte for byte. A project no
+// row holds is loadProject's errProjectNotFound, which the view refuses as the route answers it
+// (viewReads.refusal, live_frames.go): its subscribers are told so once, with that refusal's code
+// and message, and stay open, since the project's creation seeds its evals and the change rows of
+// those versions mark the view, whose next read answers it.
+//
+// It names no issue and no session, and reads no delivery settings: what moves its rows is a write
+// of its project's readings, versions or day rows, each of which the change log carries
+// (touchedBy). A window is whole UTC days, which move at midnight, and the refresher's pass at
+// midnight writes every project's rows of the new day, its unowned-p0 row at least, whatever its
+// inputs (evals' walkDaily), whose change marks the view. The refresher's age the body states
+// moves with the clock, which no change carries: the read keeps its step (refresherAgeStep) in
+// the freshness revision, and the view expires when the age reaches the next step, when runDue
+// reads it again, so its pages hold an age at most one step behind while no write moves it, a
+// refresher that stopped among them. A body that states no age, where no pass has run, sets no
+// expiry. It times no compute of its own: the route's read folds the values it read inside its
+// one call (readEvalList), so the whole of it is the recompute's read stage.
+func (h *deliveryHub) readEvalsView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
+	answer, err := h.server.readProjectEvalList(ctx, spec.evalsQuery(now), spec.project, now)
+	if err != nil {
+		return nil, err
+	}
+	if seconds := answer.Freshness.RefresherAgeSeconds; seconds != nil {
+		age := time.Duration(*seconds) * time.Second
+		step, next := refresherAgeStep(age)
+		read.ageStep = step
+		if next > 0 {
+			read.expiry = now.Add(next - age)
+		}
 	}
 	return answer, nil
 }
@@ -502,7 +593,8 @@ func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView) {
 //     (legionBoardResponse's encodedMap, composeDeliveryBody), of which only the rest is read back;
 //   - revision, the revisions of those (deliveryLiveRevision, deliveryLiveRevisionWithout, and a
 //     Legion board's own of its issues map, legionBoardResponse's mapRevisions), the timeline's
-//     maps and lists among them;
+//     maps and lists among them, and an evals body's fold of the refresher age's step into its
+//     freshness's (foldRefresherAgeStep);
 //   - diff, the send to every subscriber of its snapshot or of its delta against the revisions
 //     it holds (sendLocked), each built and queued on its connection.
 //

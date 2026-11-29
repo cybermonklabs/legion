@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/evals/evalfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -28,10 +29,11 @@ import (
 // child gains its work through an event that names no issue. After each move's pass, every issue
 // the move touched holds the row a computation of it answers.
 //
-// It runs over two histories: the rig's own, with two of its three trees unobserved, and a richer
-// one (half of the trees unobserved, queued roots, backlog and icebox time, merges and filings),
-// at 16 finished issues. So a defect that drops the gained hours fails here, and not only in a
-// re-run of the check.
+// It runs over two histories: the rig's own, with two of its three trees unobserved, and the shape
+// of the evals fixture the tester runs k21 on (evalfixture.LegionSpec: half of the trees
+// unobserved, queued roots, backlog and icebox time, merges and filings), at 16 finished issues
+// rather than the fixture's 240. So a defect that drops the gained hours fails here, and not only
+// in a re-run of the check.
 func TestARetitleMovesPartOfAClosedRootsWorkToTheClosedChildItNames(t *testing.T) {
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 	for _, shape := range []struct {
@@ -39,7 +41,7 @@ func TestARetitleMovesPartOfAClosedRootsWorkToTheClosedChildItNames(t *testing.T
 		spec legionseed.Spec
 	}{
 		{"the rig's history, two of three trees unobserved", legionseed.Spec{Project: "LEGION", Trees: 3, Unobserved: 2, Now: now}},
-		{"queued roots, backlog and icebox time, merges and filings, half of the trees unobserved", legionseed.Spec{Project: "LEGK", Trees: 4, Now: now, Spacing: 6 * time.Hour, Unobserved: 2, Queued: true, InBacklogOrIcebox: true, Merged: true, Filings: true}},
+		{"the evals fixture's history", evalfixture.LegionSpec("LEGK", 16, now, 0)},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			database := storetest.Open(t)
