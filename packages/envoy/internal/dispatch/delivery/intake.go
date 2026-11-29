@@ -602,10 +602,14 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 // alone, incomplete and unstamped, and the reconcile's own pass reads it again.
 // The head write reads no setting, so it runs with no settings saved (settings nil) as well.
 // An event under a renamed repository's old name that GitHub answers with another repository
-// writes nothing at all and is acknowledged, and one whose answer for that name could not be read
-// writes nothing either and is handed back, unless a rate limit stopped the read
-// (errOldNameIsAnotherRepository, errOldNameUnread): the merge handling below never runs for
-// either, so a failed read is no licence to write a delivery row the head write refused.
+// stores none of its facts — no head row, no branch evidence a merge seeds, no delivery row — and
+// is acknowledged, and one whose answer for that name could not be read stores none of them either
+// and is handed back, unless a rate limit stopped the read (errOldNameIsAnotherRepository,
+// errOldNameUnread): the merge handling below never runs for either, so a failed read is no
+// licence to write a delivery row the head write refused. The acknowledged event of another
+// repository, like every pull request event routed without an error while settings are saved,
+// still moves the Delivery page's event freshness (route, RecordEventAt), which says that
+// GitHub's events are arriving, not that this one was stored.
 // Only a merge (action "closed", merged "true") does anything for the delivery timeline
 // after that, and only by the settings; its author and excluded-repository checks run on the
 // envelope's own fields, so a merge by anyone outside the population costs no GitHub call of its

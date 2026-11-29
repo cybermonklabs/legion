@@ -25,22 +25,21 @@ const oldNameAnswerLife = time.Minute
 // intake's handlers share one, so the goroutines of different keys read its answers through one
 // lock, which no GitHub read holds.
 //
-// Reads of one name can overlap, and the one that started last is the newer evidence whichever
-// finishes first: a read that started before a repository took the name can answer true after a
-// read that started later answered false. So each read takes a number when it starts (reads), and
-// only the answer of the highest-numbered read is kept, standing a minute from that read's start.
+// Reads of one name can overlap, and neither the order they start in nor the order they finish in
+// is the order in which each saw GitHub's answer for the old name. That answer moves one way only:
+// once GitHub answers the name with another repository, it does not answer the renamed one again
+// unless that repository is deleted. So a false, from whichever read, wins over a held true that
+// stands, and a true is kept only where no false stands. Between two answers alike, the one whose
+// read started later is kept, standing a minute from that read's start.
 type oldNameReads struct {
 	mu      sync.Mutex
 	answers map[string]oldNameAnswer
-	reads   uint64
 	now     func() time.Time
 }
 
-// oldNameAnswer is one answer of stillRenamed, the number its read took when it started, and when
-// that read started.
+// oldNameAnswer is one answer of stillRenamed and when its read started.
 type oldNameAnswer struct {
 	renamed bool
-	read    uint64
 	at      time.Time
 }
 
@@ -64,35 +63,36 @@ func newOldNameReads() *oldNameReads {
 // names no id is such a failure (repositoryID), so two answers that name no id never compare
 // equal.
 //
-// A read whose answer a read that started after it has already kept answers with that newer
-// answer, not its own, and keeps nothing (oldNameReads).
+// A read that finishes where another read's answer stands answers by the rule oldNameReads keeps:
+// a standing false answers false and keeps it, and a standing true started later than this read
+// keeps its place.
 func (r *oldNameReads) stillRenamed(ctx context.Context, client *githubapp.Client, oldName, canonical string) (bool, error) {
 	key := strings.ToLower(oldName) + " " + strings.ToLower(canonical)
 	r.mu.Lock()
 	answer, held := r.answers[key]
 	started := r.now()
+	r.mu.Unlock()
 	if held && started.Sub(answer.at) < oldNameAnswerLife {
-		r.mu.Unlock()
 		return answer.renamed, nil
 	}
-	r.reads++
-	read := r.reads
-	r.mu.Unlock()
 	renamed, err := readStillRenamed(ctx, client, oldName, canonical)
 	if err != nil {
 		return false, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if newer, held := r.answers[key]; held && newer.read > read {
-		return newer.renamed, nil
+	if standing, held := r.answers[key]; held && started.Sub(standing.at) < oldNameAnswerLife {
+		if renamed && !standing.renamed {
+			return false, nil
+		}
+		if renamed == standing.renamed && standing.at.After(started) {
+			return renamed, nil
+		}
 	}
-	r.answers[key] = oldNameAnswer{renamed: renamed, read: read, at: started}
+	r.answers[key] = oldNameAnswer{renamed: renamed, at: started}
 	return renamed, nil
 }
 
-// readStillRenamed is stillRenamed's two reads of GitHub, with no answer kept: the canonical
-// repository's id, and the id GitHub answers for oldName with that repository's token.
 func readStillRenamed(ctx context.Context, client *githubapp.Client, oldName, canonical string) (bool, error) {
 	owner, repo, token, err := repositoryRead(ctx, client, canonical)
 	if err != nil {

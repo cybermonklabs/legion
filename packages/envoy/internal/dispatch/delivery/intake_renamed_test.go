@@ -248,10 +248,12 @@ func headFacts(t *testing.T, ctx context.Context, pool *store.Pool, number int, 
 // repository sent before its rename does. Where GitHub answers the old name with another
 // repository, or answers it unreadable, which a redirect to the renamed repository would not be,
 // the event is the other repository's and is stored nowhere: the renamed repository's row of the
-// same number keeps every fact its own event wrote, and the other repository's merge seeds no
-// branch evidence. Where GitHub's answers cannot be read, or name no repository id, nothing says
-// which repository the event is, so nothing is written either, and the envelope is handed back
-// (ErrHeadNotStored).
+// same number keeps every fact its own event wrote, the other repository's merge seeds no branch
+// evidence, and the merge handling never asks GitHub for that pull request, though the settings
+// are saved and the merge's author is in the population. Where GitHub's answers cannot be read,
+// or name no repository id, nothing says which repository the event is, so nothing is stored
+// either, and the envelope is handed back (ErrHeadNotStored). The App is installed on the other
+// repository's owner, as it must be for its events to reach Dispatch at all.
 func TestAnEventUnderAnOldNameAnotherRepositoryTookStoresNothing(t *testing.T) {
 	t.Parallel()
 	const (
@@ -296,12 +298,20 @@ func TestAnEventUnderAnOldNameAnotherRepositoryTookStoresNothing(t *testing.T) {
 			pool, ctx := deliveryTestPool(t)
 			issue := seedGadgetsIssue(t, ctx, pool, tc.number)
 			seedRenamedGadgets(t, ctx, pool)
-			fake := renamedGadgetsFake(t)
+			fake := newFakeGitHub(t)
 			reads := answerRepositoryReads(fake, tc.canonical(t), tc.old(t))
+			var pullReads atomic.Int64
+			for _, pulls := range []string{"GET /repos/oldco/gadgets/pulls/", "GET /repos/acme/gadgets/pulls/"} {
+				fake.handle(pulls, func(w http.ResponseWriter, _ *http.Request) {
+					pullReads.Add(1)
+					w.WriteHeader(http.StatusNotFound)
+				})
+			}
+			settings := seedDeliverySettingsOn(t, ctx, pool, gadgetsRepo)
 			in := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, NewAttributor(renamesOf(t, ctx, pool)))
 			number := strconv.Itoa(tc.number)
 
-			if _, err := in.handlePullRequestEnvelope(ctx, nil, map[string]string{
+			if _, err := in.handlePullRequestEnvelope(ctx, &settings, map[string]string{
 				"kind": "pr", "action": "opened", "repo": gadgetsRepo, "number": number, "state": "open",
 				"title": issue + ": the work", "head_sha": ownHead, "head_ref": "legion/work", "head_repo": gadgetsRepo,
 				"base_ref": "main", "url": "https://github.com/acme/gadgets/pull/" + number, "updated_at": "2026-11-28T10:00:00Z",
@@ -309,12 +319,14 @@ func TestAnEventUnderAnOldNameAnotherRepositoryTookStoresNothing(t *testing.T) {
 				t.Fatalf("record %s#%d from its own event: %v", gadgetsRepo, tc.number, err)
 			}
 			before, _ := headFacts(t, ctx, pool, tc.number, foreignSHA)
+			pullsBefore := pullReads.Load()
 
-			_, err := in.handlePullRequestEnvelope(ctx, nil, map[string]string{
+			_, err := in.handlePullRequestEnvelope(ctx, &settings, map[string]string{
 				"kind": "pr", "action": "closed", "merged": "true", "repo": gadgetsOldRepo, "number": number, "state": "closed",
 				"title": issue + ": the other repository's work", "head_sha": foreignHead, "head_ref": "other/work",
 				"head_repo": gadgetsOldRepo, "base_ref": "main", "url": "https://github.com/oldco/gadgets/pull/" + number,
 				"updated_at": "2026-11-28T11:00:00Z", "merge_commit_sha": foreignSHA, "merged_at": "2026-11-28T11:00:00Z",
+				"author": "octocat",
 			})
 
 			after, commits := headFacts(t, ctx, pool, tc.number, foreignSHA)
@@ -323,6 +335,9 @@ func TestAnEventUnderAnOldNameAnotherRepositoryTookStoresNothing(t *testing.T) {
 			}
 			if commits != 0 {
 				t.Errorf("the merge commit %s of #%d under %s is in %d branch_commits rows; want none", foreignSHA, tc.number, gadgetsOldRepo, commits)
+			}
+			if got := pullReads.Load() - pullsBefore; got != 0 {
+				t.Errorf("the merge of #%d under %s read GitHub's pull request %d times; want none: the merge handling never runs for it", tc.number, gadgetsOldRepo, got)
 			}
 			if tc.decided && err != nil {
 				t.Fatalf("the other repository's merge of #%d = %v; want it acknowledged, with nothing stored", tc.number, err)
@@ -408,6 +423,80 @@ func TestTheOldNameAnswerOfTheReadThatStartedLastStands(t *testing.T) {
 	}
 	if got := reads.Load(); got != 3 {
 		t.Fatalf("the old name was read %d times, want 3: past its minute the answer is read again", got)
+	}
+}
+
+// TestAnOldNameAnswerOfAnotherRepositoryWinsOverAHeldTrue: the order reads start in is not the
+// order they read the old name in. A read that starts first can be slow on its canonical lookup
+// and read the old name after a repository took it (false), while a read that started after it
+// read the old name before (true) and kept that. GitHub's answer moves one way, so the false
+// wins: the slow read answers false and keeps it, and the next event within the minute reads
+// nothing and answers false.
+func TestAnOldNameAnswerOfAnotherRepositoryWinsOverAHeldTrue(t *testing.T) {
+	t.Parallel()
+	fake := renamedGadgetsFake(t)
+	var taken atomic.Bool
+	var canonicalReads atomic.Int64
+	arrived, release := make(chan struct{}), make(chan struct{})
+	var released sync.Once
+	releaseSlow := func() { released.Do(func() { close(release) }) }
+	t.Cleanup(releaseSlow)
+	reads := answerRepositoryReads(fake, func(w http.ResponseWriter, r *http.Request) {
+		if canonicalReads.Add(1) == 1 {
+			close(arrived)
+			<-release
+		}
+		repositoryAnswer(t, gadgetsRepoID, gadgetsRepo)(w, r)
+	}, func(w http.ResponseWriter, r *http.Request) {
+		if taken.Load() {
+			repositoryAnswer(t, squatterRepoID, gadgetsOldRepo)(w, r)
+			return
+		}
+		repositoryAnswer(t, gadgetsRepoID, gadgetsRepo)(w, r)
+	})
+	client := fake.newTestClient()
+	clock := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	advance := func(by time.Duration) {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		clock = clock.Add(by)
+	}
+	reader := newOldNameReads()
+	reader.now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return clock
+	}
+	ctx := context.Background()
+
+	type answer struct {
+		renamed bool
+		err     error
+	}
+	slow := make(chan answer, 1)
+	go func() {
+		renamed, err := reader.stillRenamed(ctx, client, gadgetsOldRepo, gadgetsRepo)
+		slow <- answer{renamed, err}
+	}()
+	<-arrived
+	advance(5 * time.Second)
+	fast, err := reader.stillRenamed(ctx, client, gadgetsOldRepo, gadgetsRepo)
+	if err != nil || !fast {
+		t.Fatalf("the read that started second and read %s before a repository took it = %t, %v; want true", gadgetsOldRepo, fast, err)
+	}
+	taken.Store(true)
+	releaseSlow()
+	if got := <-slow; got.err != nil || got.renamed {
+		t.Fatalf("the read that started first and read %s after a repository took it = %t, %v; want false", gadgetsOldRepo, got.renamed, got.err)
+	}
+
+	advance(time.Second)
+	if renamed, err := reader.stillRenamed(ctx, client, gadgetsOldRepo, gadgetsRepo); err != nil || renamed {
+		t.Fatalf("an event after both reads = %t, %v; want false: a mismatch GitHub answered stands over the true a read that started later kept", renamed, err)
+	}
+	if got := reads.Load(); got != 2 {
+		t.Fatalf("the old name was read %d times, want 2: the false stands its minute", got)
 	}
 }
 
