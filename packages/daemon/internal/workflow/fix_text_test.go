@@ -23,16 +23,6 @@ func withWorkspace(engine *Engine) *Engine {
 	return engine
 }
 
-// lastStart is the task of the latest start of role the outbox holds for LEGION-208, "" for none.
-func (r *fixRig) lastStart(role claim.Role) string {
-	r.t.Helper()
-	starts := roleStartsOf(r.t, r.pool, "LEGION-208", role)
-	if len(starts) == 0 {
-		return ""
-	}
-	return starts[len(starts)-1].Task
-}
-
 // assertHolds fails unless task holds each of facts, what naming the task.
 func assertHolds(t *testing.T, what, task string, facts ...string) {
 	t.Helper()
@@ -60,7 +50,7 @@ func assertLacks(t *testing.T, what, task string, facts ...string) {
 func TestTheFixTextNamesItsCopyAndItsFailures(t *testing.T) {
 	t.Parallel()
 	r := newFixRig(t, withWorkspace(returnEngine()), []string{"implementer", "tester", "reviewer"})
-	assertLacks(t, "the implementer's first task", r.lastStart(claim.RoleImplementer), fixWorkspace+"-fix", "k-ci")
+	assertLacks(t, "the implementer's first task", lastStart(t, r.pool, "LEGION-208", claim.RoleImplementer), fixWorkspace+"-fix", "k-ci")
 	move(t, r.pool, r.engine, "LEGION-208", TriggerImplementationReady, "", record.PhaseRow{})
 	move(t, r.pool, r.engine, "LEGION-208", TriggerTesterPassed, "", record.PhaseRow{})
 	r.fails(fixHead, "k-ci", "k-ci2")
@@ -83,14 +73,14 @@ func TestAnImplementationStepsTaskTextNamesTheFailedChecks(t *testing.T) {
 		r.fails(fixHead, "k-ci", "k-ci2")
 		assertStrings(t, "the failures while the planner runs", r.failures(), nil)
 		move(t, r.pool, r.engine, "LEGION-208", TriggerPlannerCompleted, "", record.PhaseRow{})
-		assertHolds(t, "the implementer's task", r.lastStart(claim.RoleImplementer), fixHead, "k-ci", "k-ci2")
+		assertHolds(t, "the implementer's task", lastStart(t, r.pool, "LEGION-208", claim.RoleImplementer), fixHead, "k-ci", "k-ci2")
 		assertStrings(t, "the failures after its start", r.failures(), []string{failureOf("k-ci", "implementer", 0), failureOf("k-ci2", "implementer", 0)})
 	})
 
 	t.Run("the control: no failure at the head names none", func(t *testing.T) {
 		r := newFixRig(t, returnEngine(), []string{"planner", "implementer", "reviewer"})
 		move(t, r.pool, r.engine, "LEGION-208", TriggerPlannerCompleted, "", record.PhaseRow{})
-		assertLacks(t, "the implementer's task", r.lastStart(claim.RoleImplementer), "k-ci", fixHead)
+		assertLacks(t, "the implementer's task", lastStart(t, r.pool, "LEGION-208", claim.RoleImplementer), "k-ci", fixHead)
 	})
 }
 
@@ -103,12 +93,12 @@ func TestAStepThatStartsBesideAFixTaskTextNamesTheFix(t *testing.T) {
 		r.fails(fixHead, "k-ci")
 		assertStrings(t, "the fixes", r.fixes(), []string{fixOf(1, "reading", "k-ci")})
 		move(t, r.pool, r.engine, "LEGION-208", TriggerTesterPassed, "", record.PhaseRow{})
-		assertHolds(t, "the reviewer's task", r.lastStart(claim.RoleReviewer), "k-ci", fixHead)
+		assertHolds(t, "the reviewer's task", lastStart(t, r.pool, "LEGION-208", claim.RoleReviewer), "k-ci", fixHead)
 	})
 
 	t.Run("the control: no fix names none", func(t *testing.T) {
 		r := newFixRig(t, returnEngine(), []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady, TriggerTesterPassed)
-		assertLacks(t, "the reviewer's task", r.lastStart(claim.RoleReviewer), "k-ci", fixHead)
+		assertLacks(t, "the reviewer's task", lastStart(t, r.pool, "LEGION-208", claim.RoleReviewer), "k-ci", fixHead)
 	})
 }
 

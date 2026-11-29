@@ -1,6 +1,6 @@
 package record
 
-import "slices"
+import "github.com/sjawhar/envoy/cicase"
 
 // CIState is what the one rule of a check that a CI job runs (CIVerdict) reads of its state at a
 // head: what fails there and what passes there. The rule is declared here, below every reader,
@@ -25,34 +25,27 @@ const (
 // CINotCompleted is the case of a check CI proves whose run at the head has not concluded.
 const CINotCompleted = "not_completed"
 
-// ciPasses is the state of a check that passes at its head, as Dispatch publishes it.
-const ciPasses = "yes"
-
-// ciWaitCases are the ci_case words of a job that has not ended at the head, as Dispatch writes
-// them: no run yet, a run not concluded, a run not started, no head to read at, and a read of
-// GitHub that failed.
-var ciWaitCases = []string{"absent", CINotCompleted, "not_started", "no_head", "github_unreadable"}
-
 // CIVerdict is the one rule of a check that a CI job runs, on state, the state the daemon holds
 // of it at a head, held false for none: what fails at a head and what passes there. No state held
-// is CIUnknownKind, and a state with no ci_case is CINotCI. A case of ciWaitCases is CIRunning,
-// whatever the state reads, since the job has not ended. Then yes is CIPassed, and every other
-// state is CIFailed: the job ended there without a pass, under any word Dispatch writes for its
-// end, a word the daemon does not know among them, so no such word waits without end.
+// is CIUnknownKind, and a state with no ci_case is CINotCI. A case of a job that has not ended, or
+// whose end Dispatch could not read (cicase.NotEnded, the list Dispatch writes those cases from),
+// is CIRunning, whatever the state reads. Then yes is CIPassed, and every other state is CIFailed:
+// the job ended there without a pass, under a case of cicase.Ended. The intake refuses a case
+// Dispatch does not publish (cicase.Known), so no other case reaches the rule.
 func CIVerdict(state CheckState, held bool) CIState {
-	return ciVerdictWaiting(state, held, ciWaitCases)
+	return ciVerdictWaiting(state, held, cicase.NotEnded)
 }
 
-// ciVerdictWaiting is CIVerdict with waits as the cases of a job that has not ended.
-func ciVerdictWaiting(state CheckState, held bool, waits []string) CIState {
+// ciVerdictWaiting is CIVerdict with waits saying which cases are of a job that has not ended.
+func ciVerdictWaiting(state CheckState, held bool, waits func(ciCase string) bool) CIState {
 	switch {
 	case !held:
 		return CIUnknownKind
 	case state.CICase == "":
 		return CINotCI
-	case slices.Contains(waits, state.CICase):
+	case waits(state.CICase):
 		return CIRunning
-	case state.State == ciPasses:
+	case state.State == StateYes:
 		return CIPassed
 	default:
 		return CIFailed

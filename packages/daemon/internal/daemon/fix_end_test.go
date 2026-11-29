@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -391,30 +392,53 @@ func (e *fixEnd) assertFixAdopted(t *testing.T) {
 const fixEndHoldLine = "the phase task waits rather than adopt the working copy they share"
 
 // awaitFixTask waits for the fix's task to reach the implementer's shim, or for the daemon to log
-// that it holds the implementer's task for another claim's turn; one of the two comes whatever the
-// turn hold decides. It answers the prompt, and the log line where the hold came instead.
+// that it holds the fix's task for another claim's turn; one of the two comes whatever the turn
+// hold decides. It answers the prompt, and the log line where the hold came instead, or came before
+// the prompt (fixHoldLine). It needs the rig's log of the outbox (logOutbox).
 func (e *fixEnd) awaitFixTask() (shimwire.Prompt, string) {
 	r := e.at()
 	r.t.Helper()
 	implementer := e.worker(claim.RoleImplementer)
-	token := `"claim":"` + string(implementer.token) + `"`
 	var prompt shimwire.Prompt
 	var held string
 	r.await("the fix's task on "+e.key+"'s implementer, or the hold of it for another claim's turn", func() bool {
 		select {
 		case prompt = <-implementer.prompts:
+			held = e.fixHoldLine(prompt.DeliveryID)
 			return true
 		default:
 		}
-		for line := range strings.SplitSeq(r.logs.String(), "\n") {
-			if strings.Contains(line, fixEndHoldLine) && strings.Contains(line, token) {
-				held = line
-				return true
-			}
-		}
-		return false
+		held = e.fixHoldLine("")
+		return held != ""
 	})
 	return prompt, held
+}
+
+// fixHoldLine is the daemon's line that holds a task of the fix for another claim's turn, "" for
+// none: the hold line of the implementer's claim (fixEndHoldLine) whose delivery is a start of fix
+// 1 the outbox was given (fixStartRows), or sent, the delivery a prompt of the fix's task carried
+// ("" before one came). A hold of another task of the implementer's, its own step's before the fix
+// started among them, is no hold of the fix's: the turn hold rightly holds a task of the shared
+// working copy for a turn there (supervise's copiesOf), and the whole log holds that line from
+// then on.
+func (e *fixEnd) fixHoldLine(sent string) string {
+	r := e.r
+	r.t.Helper()
+	token := `"claim":"` + string(e.worker(claim.RoleImplementer).token) + `"`
+	var deliveries []string
+	for _, id := range e.fixStartRows() {
+		deliveries = append(deliveries, `"delivery":"`+outboxDeliveryPrefix+strconv.FormatInt(id, 10)+`"`)
+	}
+	if sent != "" {
+		deliveries = append(deliveries, `"delivery":"`+sent+`"`)
+	}
+	for line := range strings.SplitSeq(r.logs.String(), "\n") {
+		if strings.Contains(line, fixEndHoldLine) && strings.Contains(line, token) &&
+			slices.ContainsFunc(deliveries, func(delivery string) bool { return strings.Contains(line, delivery) }) {
+			return line
+		}
+	}
+	return ""
 }
 
 // fixStarts is the start of fix 1 for k-ci at X, after the daemon holds the failure: its row
@@ -604,6 +628,9 @@ func (e *fixEnd) walkToTheEndWhileTheJobRuns() api.Issue {
 func TestVFixEnd(t *testing.T) {
 	t.Parallel()
 	r := newFixRig(t, fixEndIssues...)
+	// The hold of the fix's task is told from the holds of the implementer's other tasks by the
+	// outbox rows of the fix's start (fixHoldLine), which the rig's log of the outbox keeps.
+	r.logOutbox()
 	a, b, c, d, e, f := r.walking(0), r.walking(1), r.walking(2), r.walking(3), r.walking(4), r.walking(5)
 
 	t.Run("A is not done while its job runs, and its fix ends at its one notice", func(t *testing.T) {

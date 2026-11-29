@@ -2608,7 +2608,8 @@ func (r *outbox) ciNewsStale(ctx context.Context, key string, role claim.Role, p
 // of its retro, while the row waits on its retries, and the branches of each fix opened then stand
 // under a higher number. It mints the implement App's token for the owner of the repository GitHub
 // holds the issue's under now, as createBranch does, lists each prefix (git/matching-refs) and
-// deletes each branch it names. The list is GitHub's answer, and a delete removes whatever ref it
+// deletes each branch it names, by its name escaped as a path (ghbranch.RefPath) in the delete and
+// the read below alike. The list is GitHub's answer, and a delete removes whatever ref it
 // names, so each entry is checked before either request: an entry that is not a branch under the
 // prefix the list asked for, `refs/heads/` and the prefix, is refused with a Warn line naming its
 // ref, asks nothing of GitHub and fails the row. A deletion logs the branch and the commit it stood
@@ -2666,7 +2667,7 @@ func (r *outbox) besideBranchesDelete(ctx context.Context, row record.OutboxRow,
 			}
 			branch := strings.TrimPrefix(found.Ref, "refs/heads/")
 			at := append(slices.Clone(attributes), "branch", branch, "commit", found.Object.SHA)
-			deleted := github.Delete(ctx, "/git/refs/heads/"+branch)
+			deleted := github.Delete(ctx, "/git/refs/heads/"+ghbranch.RefPath(branch))
 			var answer *githubrest.Answer
 			switch {
 			case deleted == nil:
@@ -2678,7 +2679,7 @@ func (r *outbox) besideBranchesDelete(ctx context.Context, row record.OutboxRow,
 				continue
 			case answer.Status == http.StatusUnprocessableEntity:
 				var still ref
-				read := github.Get(ctx, "/git/ref/heads/"+branch, &still)
+				read := github.Get(ctx, "/git/ref/heads/"+ghbranch.RefPath(branch), &still)
 				var readAnswer *githubrest.Answer
 				if errors.As(read, &readAnswer) && readAnswer.Status == http.StatusNotFound {
 					r.log.Info("outbox found a branch beside a fix already absent: GitHub answered its delete 422 and its ref 404", at...)

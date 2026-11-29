@@ -1685,6 +1685,13 @@ type Machine struct {
 	// the prompt still on its way to its turn. Its outcome reads the mark (refused) and clears it,
 	// and so do a new send and a let-go (startSend, forgetSend). It is memory only.
 	heldSend string
+	// olderShimPod is the pod (podOf) whose shim answered an adoption with no echo of a member it
+	// named (runtime.ErrAdoptionUnsupported, refused), "" for none: a shim built before the members,
+	// which ignores them and adopts the shared working copy as it always did. No later adoption
+	// that names a member goes to that pod (awaitsNewerShim), so the shared copy is not adopted
+	// again at every sweep, hello and turn end; the claim's process in another pod, the one its
+	// update round builds, is sent it. It is memory only: a restart asks the pod once more.
+	olderShimPod string
 	// unsaved is a pending delivery the store's row does not hold as memory holds it — a write of
 	// it the store did not take (saved), a row a rotation the daemon never heard of left under
 	// another id (retirePending), or the copy of an unconfirmed task's news that letGo dropped in

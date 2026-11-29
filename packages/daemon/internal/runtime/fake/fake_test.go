@@ -104,10 +104,10 @@ func TestRuntimeRecordsEveryCallInOrderWithItsArguments(t *testing.T) {
 
 // An adoption names a fix's commit, the fix's own branch and the task's move beside the identity,
 // and the fake records each member with the call. It answers as the shim of this release does,
-// echoing each member it was asked: the fix's working copy (FixDir) for a fix's commit or its own
-// branch, and the commit it moved to for a move. Told to answer as a shim built before those
-// members, it answers ok with neither echo, which is what the daemon reads as a pod its update round
-// must replace.
+// echoing each commit it was asked: the fix's working copy (FixDir) for a fix's commit, which the
+// fix's own branch only rides with, so a branch alone is echoed nothing, and the commit it moved to
+// for a move. Told to answer as a shim built before those members, it answers ok with neither echo,
+// which is what the daemon reads as a pod its update round must replace.
 func TestAnAdoptionRecordsItsFixAndMoveAndEchoesThem(t *testing.T) {
 	ctx := context.Background()
 	identity := runtime.GitIdentity{Name: "Legion", Email: "legion@example.com"}
@@ -127,6 +127,7 @@ func TestAnAdoptionRecordsItsFixAndMoveAndEchoesThem(t *testing.T) {
 		{name: "a fix's commit and its own branch", adoption: runtime.Adoption{FixFrom: fixFrom, FixBranch: fixBranch},
 			want: runtime.Adopted{FixDir: FixDir}},
 		{name: "a fix's commit and its own branch to an older shim", older: true, adoption: runtime.Adoption{FixFrom: fixFrom, FixBranch: fixBranch}},
+		{name: "a fix's branch alone", adoption: runtime.Adoption{FixBranch: fixBranch}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := NewRuntime()

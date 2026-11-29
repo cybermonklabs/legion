@@ -4,6 +4,8 @@ import (
 	"maps"
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/envoy/cicase"
 )
 
 // ciVerdictRow is one state of a check and what the rule of a CI check reads of it.
@@ -15,15 +17,15 @@ type ciVerdictRow struct {
 }
 
 // ciVerdictRows is every case of the rule of a CI check: each case of a job that has not ended at
-// the head waits, a job that passed passes, and a job that ended with any other answer, a word
-// Dispatch writes that the daemon does not know among them, fails. A check that no CI job runs
-// has no CI verdict, and a check with no state held is not known to be one.
+// the head, or whose end Dispatch could not read, waits, a job that passed passes, and a job that
+// ended with any other answer fails. A check that no CI job runs has no CI verdict, and a check
+// with no state held is not known to be one.
 func ciVerdictRows() []ciVerdictRow {
 	state := func(answer, reason, ciCase string) CheckState {
 		return CheckState{Check: "k1", State: answer, Reason: reason, CICase: ciCase, Roles: []string{"ci"}}
 	}
 	rows := []ciVerdictRow{}
-	for _, ciCase := range []string{"absent", "not_completed", "not_started", "no_head", "github_unreadable"} {
+	for _, ciCase := range []string{"absent", "not_completed", "not_started", "no_head", "github_unreadable", "read_failed"} {
 		rows = append(rows, ciVerdictRow{ciCase + " with no", state("no", "no_result", ciCase), true, CIRunning})
 	}
 	rows = append(rows,
@@ -39,7 +41,7 @@ func ciVerdictRows() []ciVerdictRow {
 	return append(rows,
 		ciVerdictRow{"job_recorded with yes", state("yes", "", "job_recorded"), true, CIPassed},
 		ciVerdictRow{"job_recorded with no", state("no", "fail", "job_recorded"), true, CIFailed},
-		ciVerdictRow{"an unknown word startup_failure with unknown", state("unknown", "pass_and_fail", "startup_failure"), true, CIFailed},
+		ciVerdictRow{"startup_failure, a conclusion GitHub wrote, with unknown", state("unknown", "pass_and_fail", "startup_failure"), true, CIFailed},
 		ciVerdictRow{"no ci_case: no CI job runs the check", state("no", "fail", ""), true, CINotCI},
 		ciVerdictRow{"no state held", CheckState{}, false, CIUnknownKind},
 	)
@@ -59,10 +61,10 @@ func TestCIVerdictOfEachCase(t *testing.T) {
 	}
 
 	t.Run("the control: a rule that does not wait on not_completed fails the table", func(t *testing.T) {
-		waits := slices.DeleteFunc(slices.Clone(ciWaitCases), func(ciCase string) bool { return ciCase == "not_completed" })
-		if len(waits) != len(ciWaitCases)-1 {
-			t.Fatalf("the wait cases %v hold no not_completed to take out", ciWaitCases)
+		if !cicase.NotEnded(CINotCompleted) {
+			t.Fatalf("cicase.NotEnded does not hold %s, so the copy takes nothing out", CINotCompleted)
 		}
+		waits := func(ciCase string) bool { return ciCase != CINotCompleted && cicase.NotEnded(ciCase) }
 		missed := map[string]CIState{}
 		for _, row := range ciVerdictRows() {
 			if got := ciVerdictWaiting(row.state, row.held, waits); got != row.want {

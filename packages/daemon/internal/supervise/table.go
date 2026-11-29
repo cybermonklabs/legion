@@ -1945,7 +1945,10 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // of the fix's commit or the task's move it was asked (runtime.ErrAdoptionUnsupported): that shim
 // ignored the members, so the task waits rather than run in the wrong working copy. It is charged
 // nothing, since asking that shim again changes nothing and spending the budget would only fail a
-// claim whose pod the update round replaces; its one WARN line names the claim and the pod.
+// claim whose pod the update round replaces; its one WARN line names the claim and the pod. The
+// machine marks that pod (Machine.olderShimPod) and sends it no further adoption that names a
+// member (awaitsNewerShim), since each would have the shim adopt the shared working copy again:
+// the task waits as it did, charged nothing, until the claim's process runs in another pod.
 //
 // Every failure here, charged or not, is recorded on the pending delivery before the split acts:
 // how many sends of this task have failed, when this one failed and the error it failed
@@ -2031,9 +2034,11 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 		msg = "supervise: the prompt was lost to the transport; the delivery waits"
 		if errors.Is(r.Err, runtime.ErrAdoptionUnsupported) {
 			// An older shim's answer mints no outcome (sendOutcome), so it is charged nothing and
-			// waits as a lost send does, under a line of its own that names the pod.
+			// waits as a lost send does, under a line of its own that names the pod, which is
+			// asked no adoption that names a member again (awaitsNewerShim).
 			msg = "supervise: the issue's pod runs a shim that does not make a fix's working copy or move the task's; the task waits, charged nothing, until the pod's update round replaces it"
-			args = append(args, "pod", podOf(m.claim.Locator))
+			m.olderShimPod = podOf(m.claim.Locator)
+			args = append(args, "pod", m.olderShimPod)
 		}
 	default:
 		args = append(args, "outcome", string(outcome))

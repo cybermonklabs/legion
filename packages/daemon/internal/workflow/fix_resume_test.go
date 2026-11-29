@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -244,8 +245,9 @@ func (r *fixRig) silence() {
 
 // The silence tick reminds the fix's implementer: a live implementer nothing will prompt while
 // the fix runs beside the review is sent the fix's stored task again as a start of the fix, and
-// its architect is told. The control, kept: once the fix ended, the implementer works no open
-// phase, and its silence is passed over.
+// its architect is told by one notice whose phase and reason both name the phase of the fix's
+// work, implementing, not the issue's, reviewing (WorkStanding). The control, kept: once the fix
+// ended, the implementer works no open phase, and its silence is passed over.
 func TestASilenceTickRemindsTheFix(t *testing.T) {
 	t.Parallel()
 	t.Run("the fix's implementer is reminded", func(t *testing.T) {
@@ -260,6 +262,10 @@ func TestASilenceTickRemindsTheFix(t *testing.T) {
 		notices := noticesOfKind(t, r.pool, "LEGION-208", workerSilentNotice)
 		if len(notices) != 1 || notices[0].Role != claim.RoleImplementer {
 			t.Fatalf("the %s notices = %+v, want the one of the implementer", workerSilentNotice, notices)
+		}
+		if notices[0].Phase != phase.Implementing || !strings.Contains(notices[0].Reason, "no task of "+string(phase.Implementing)+",") {
+			t.Fatalf("the %s notice stands in %s and says %q, want both to name the fix's work, %s", workerSilentNotice, notices[0].Phase,
+				notices[0].Reason, phase.Implementing)
 		}
 	})
 

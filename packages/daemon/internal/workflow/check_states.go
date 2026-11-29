@@ -18,7 +18,8 @@ import (
 // The words of a check state the testing move reads, as Dispatch publishes them in
 // check.state_changed (intake.DispatchCheckState).
 const (
-	stateYes = "yes"
+	// stateYes is a check that passes at the head, as record spells it.
+	stateYes = record.StateYes
 	// reasonNoResult is a check with no result at the head.
 	reasonNoResult = "no_result"
 	// ciNotCompleted is the case of a check CI proves whose run at the head has not concluded.

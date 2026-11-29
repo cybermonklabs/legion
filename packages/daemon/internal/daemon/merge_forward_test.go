@@ -284,7 +284,10 @@ func TestAMergeForwardAskInMergingGoesToTheMerger(t *testing.T) {
 // A merge forward a fix of the task took as its own (record.MergeForward.Fix) is the fix's work, so
 // every ordinary message of that ask still queued ends with nothing published: the ask to the
 // implementer and the hold of the tester queued before the fix took it, and a landed or a review
-// queued once it landed. The control, kept: each same row of an ask no fix took is published once.
+// queued once it landed. The control, kept: each same row of an ask no fix took is published once,
+// to its role's launched claim, whose session the listener names as the role's holder: a row with no
+// session to hold the role waits for one, and an ask whose delivery reached no launch is sent again
+// to the claim's launch (workflow.MergeForwardAskEnded), which queues a row of its own.
 // The test reads the rows, the publishes and the executor's log lines by their fields, never a
 // message's words.
 func TestAFixOwnedMergeForwardMessageEndsUndelivered(t *testing.T) {
@@ -319,7 +322,12 @@ func TestAFixOwnedMergeForwardMessageEndsUndelivered(t *testing.T) {
 					asked.Fix = owner
 				}
 				publisher := &holderPublisher{}
-				runner, _, pool, logs := mergeForwardRunner(t, publisher, &asked)
+				runner, sup, pool, logs := mergeForwardRunner(t, publisher, &asked)
+				if !owned {
+					session := "ses-" + string(tc.message.Role)
+					launchedClaimAs(t, sup, "LEGION-208", "LEGION-208", tc.message.Role, session)
+					publisher.holdBy(func() string { return session })
+				}
 				enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", tc.message, time.Now().Add(-time.Minute)))
 				drainAt(t, runner, 0, "the row's attempt")
 				attempts, delivered := publisher.snapshot()

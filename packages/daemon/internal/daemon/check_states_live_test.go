@@ -65,7 +65,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -246,9 +245,10 @@ type statesProof struct {
 	blind   []string
 	// stopped is the pid the case completion-before-event stopped, 0 while none is stopped.
 	stopped int
-	// ciFailedHead is the head at which the stand-in of GitHub the run's Dispatch reads answers
-	// statesCIJob completed, failure: ci-failure-tells's issue's, set once it is filed; "" before.
-	ciFailedHead atomic.Pointer[string]
+	// checks is the fake GitHub the run's Dispatch reads check runs from (githubtest.ServeChecks),
+	// nil where no chosen case reads CI. ci-failure-tells's issue's head holds statesCIJob
+	// completed, failure, once the issue is filed (setUpDispatch), and every other head none.
+	checks *githubtest.Checks
 }
 
 // TestCheckStatesLive makes each chosen case, in statesCaseOrder. Its name is short on purpose: the
@@ -346,13 +346,13 @@ func newStatesProof(t *testing.T) *statesProof {
 	r.note("Oh My Pi %s at %s; cases %s", strings.TrimSpace(string(version)), omp, strings.Join(cases, ", "))
 
 	r.root = proofCheckoutRoot(t)
-	// Only ci-failure-tells reads CI, so only a run that makes it gives Dispatch a GitHub App and
-	// the stand-in of GitHub it calls (dispatchGitHub); every other case reads no CI run.
-	var dispatchEnv []string
+	// Only ci-failure-tells reads CI, so only a run that makes it gives Dispatch the shared fake
+	// GitHub, whose App it reads check runs through (githubtest.ServeChecks); every other case reads
+	// no CI run.
 	if slices.Contains(cases, "ci-failure-tells") {
-		dispatchEnv = r.dispatchGitHub()
+		r.checks = githubtest.ServeChecks(t)
 	}
-	r.dispatch = startStatesDispatch(t, r.root, os.Getenv(liveNATSURLEnv), dispatchEnv)
+	r.dispatch = startStatesDispatch(t, r.root, os.Getenv(liveNATSURLEnv), r.checks)
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
@@ -395,15 +395,15 @@ func newStatesProof(t *testing.T) *statesProof {
 
 // startStatesDispatch starts the run's Dispatch server from root's packages/envoy on a database of
 // its own, as startHandoffDispatch does, with its events published on natsURL, the run's broker,
-// where the daemon consumes them, and env's settings of its own (a GitHub App, where a case reads
-// CI). Dispatch's own log goes beside the daemon's in the evidence directory when the script
-// names one.
-func startStatesDispatch(t *testing.T, root, natsURL string, env []string) *handoffDispatch {
+// where the daemon consumes them, and github's App and base where a case reads CI (nil for none:
+// scratchDispatchOptions.github). Dispatch's own log goes beside the daemon's in the evidence
+// directory when the script names one.
+func startStatesDispatch(t *testing.T, root, natsURL string, github *githubtest.Checks) *handoffDispatch {
 	t.Helper()
 	if natsURL == "" {
 		t.Fatalf("%s names no broker for Dispatch to publish its events on", liveNATSURLEnv)
 	}
-	options := scratchDispatchOptions{root: root, natsURL: natsURL, env: env}
+	options := scratchDispatchOptions{root: root, natsURL: natsURL, github: github}
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 		file, err := os.OpenFile(filepath.Join(filepath.Dir(daemonLog), "dispatch.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
@@ -450,8 +450,8 @@ func (r *statesProof) setUpDispatch() {
 			issue := &statesIssue{key: created.Key, title: spec.title, head: headCommit(created.Key, "test"), number: int(base)}
 			r.issues[name] = append(r.issues[name], issue)
 			if spec.ciJob {
-				head := issue.head
-				r.ciFailedHead.Store(&head)
+				r.checks.SetCheckRun(liveRepo, issue.head, githubtest.CheckRun{ID: 7001, Name: statesCIJob, Status: "completed",
+					Conclusion: "failure", CompletedAt: time.Now().UTC(), AppSlug: "github-actions"})
 			}
 			r.note("%s filed %s %q with %s; its pull request #%d is open at %s", name, issue.key, issue.title, document, issue.number, issue.head)
 		}

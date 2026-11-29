@@ -212,18 +212,22 @@ func (e *Engine) fixFailure(ctx context.Context, tx pgx.Tx, pass *fixPass, state
 // the check at the head (no row, or a row of no fix) and the task takes a fix and has an
 // implementation step, a fix starts there (openFix), the row taking its number; else its owner is
 // told once, by one ci-failed notice (record.Store.TellOwnerOnce, ciFailedNotice), the row the
-// owner's where none was written.
+// owner's where none was written. A row that says its owner was told asks nothing more of the
+// store: the tell would change no row and answer false.
 func (e *Engine) endFailure(ctx context.Context, tx pgx.Tx, pass *fixPass, state record.CheckState, row *record.CIFailure, failure record.CIFailure) error {
 	issue, w := pass.issue, pass.w
 	fixed := row != nil && row.Fix > 0
 	if first, hasImplementation := firstImplementation(w); !fixed && w.Stored && pass.fixesCI && hasImplementation {
 		return e.openFix(ctx, tx, pass, state.Check, first, failure, row)
 	}
-	if row == nil {
+	switch {
+	case row == nil:
 		failure.WentTo = record.CIFailureToOwner
 		if _, err := e.store.PutCIFailure(ctx, tx, failure); err != nil {
 			return err
 		}
+	case row.OwnerTold:
+		return nil
 	}
 	told, err := e.store.TellOwnerOnce(ctx, tx, issue.Key, issue.Generation, w.Task, state.Check, pass.head)
 	if err != nil || !told {

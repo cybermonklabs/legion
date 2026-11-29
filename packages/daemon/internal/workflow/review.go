@@ -60,7 +60,6 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	// context and a context it leaves out stays as it is kept (classify.ApplySettlement,
 	// intake.PullRequestChecks.StatusesUnread).
 	candidate := settlementCandidate(fact)
-	told := settledViewOf(*pr)
 	before := *pr
 	settled, applied := classify.ApplyCheckSettlement(*pr, candidate)
 	if !applied {
@@ -103,7 +102,7 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.tellChecks(ctx, tx, before, pr, told, woken)
+	return intake.Result{}, e.tellChecks(ctx, tx, before, pr, woken)
 }
 
 // settlementCandidate is the settlement fact as the apply step reads it, and the one place it is
@@ -690,9 +689,9 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // reason it tells no other task.
 //
 // Every other task, one whose run takes no fix, is told by role message: told is what the
-// settlement standing for the head said before this one (settledView), so a second settlement of
-// the same head that leaves the same conclusions tells nobody again, and so does a settlement that
-// stands for no head. Each receiver gets the settlement's line in one role message
+// settlement standing for the head said before this one (settledViewOf of before), so a second
+// settlement of the same head that leaves the same conclusions tells nobody again, and so does a
+// settlement that stands for no head. Each receiver gets the settlement's line in one role message
 // (record.RoleMessage), but where Legion itself acts next for the task (ciNext: the task held at
 // its end for its CI or for its fix, a fix that runs, the testing move waiting for Dispatch's
 // states), which then gets one report of the settlement's runs and statuses naming that act
@@ -742,8 +741,13 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // A holder this daemon cannot name is an error here, and with it the settlement's whole
 // transaction: the settlement moves no issue, so there is nothing kept by telling the rest, and
 // the next settlement of the head asks again.
-func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, before record.PullRequest, pr *record.PullRequest, told settledView, woken claim.Role) error {
-	now := settledViewOf(*pr)
+func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, before record.PullRequest, pr *record.PullRequest, woken claim.Role) error {
+	told, now := settledViewOf(before), settledViewOf(*pr)
+	// A settlement whose only change is skipped runs tells no task of either kind, so it reads
+	// nothing of the issue.
+	if now.changesOnlySkippedRuns(told) {
+		return nil
+	}
 	settled := now.line()
 	issue, err := e.store.Issue(ctx, tx, pr.Issue)
 	if err != nil || issue == nil || issue.Phase == phase.AwaitingChildren {
@@ -761,12 +765,9 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, before record.PullRe
 		return err
 	}
 	if fixesCI {
-		if now.changesOnlySkippedRuns(told) {
-			return nil
-		}
 		return e.reportRuns(ctx, tx, *issue, w, before, *pr)
 	}
-	if settled == "" || settled == told.line() || now.changesOnlySkippedRuns(told) {
+	if settled == "" || settled == told.line() {
 		return nil
 	}
 	recipients, err := e.ciReceivers(ctx, tx, *issue)

@@ -6064,7 +6064,7 @@ What the proof stands in for lies outside the move:
 
 - GitHub's REST API, as the daemon reads it, is the driver's stand-in for those pull requests.
 
-- In `ci-failure-tells`, GitHub as Dispatch reads it is a stand-in of its own on a loopback host, reached through a throwaway GitHub App whose key the run makes (`check_states_live_ci_test.go`'s `dispatchGitHub`); no other case gives Dispatch an App, so no other case reads CI.
+- In `ci-failure-tells`, GitHub as Dispatch reads it is the shared fake `githubtest.ServeChecks`, reached through the fake's own GitHub App, whose key it makes (`check_states_live_test.go`'s `statesProof.checks`); no other case gives Dispatch an App, so no other case reads CI.
 
 - Envoy's listener is the package's `noticeListener`.
 

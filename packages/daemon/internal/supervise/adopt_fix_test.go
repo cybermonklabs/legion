@@ -110,11 +110,13 @@ func TestAFixDeliveryAdoptsItsCopyFirst(t *testing.T) {
 // A pod built before a fix ran beside the other steps runs a shim that ignores the adoption's
 // members and answers ok with no echo. The daemon reads the missing echo as that pod: the task is
 // not sent, the claim's prompt budget is not charged, and one WARN line names the claim and the
-// pod. The task stays pending, unconfirmed, and goes once the pod answers the echo, as the pod its
-// update round builds does. A task that only moves the task's working copy is held the same way,
-// and so is a fix's task that names its own branch and moves nothing, whose echo is the fix's
-// working copy. The control is the same task to a shim that echoes: it is sent at once, so the hold
-// is the missing echo's.
+// pod. Nor is that pod asked the adoption again: the sweep and the shim's hello that follow send
+// it no second adoption, since each would have that shim adopt the shared working copy again and
+// change nothing else (Machine.olderShimPod). The task stays pending, unconfirmed, and goes once
+// the claim's process runs in another pod, as the pod its update round builds, whose shim echoes. A
+// task that only moves the task's working copy is held the same way, and so is a fix's task that
+// names its own branch and moves nothing, whose echo is the fix's working copy. The control is the
+// same task to a shim that echoes: it is sent at once, so the hold is the missing echo's.
 func TestAnOlderShimHoldsTheFixWithoutCharge(t *testing.T) {
 	moveOnly := fixTask()
 	moveOnly.Fix, moveOnly.FixFrom, moveOnly.FixBranch, moveOnly.Task = 0, "", "", "Implement the plan. Move to "+moveToHead+" first."
@@ -161,14 +163,33 @@ func TestAnOlderShimHoldsTheFixWithoutCharge(t *testing.T) {
 				t.Fatalf("%q was written %d times, want none: the shim refused nothing", adoptRefusedLine, len(refusals))
 			}
 
-			// The pod its update round builds runs this release's shim, which echoes: the next
-			// sweep sends the task.
-			h.rt.AnswerAdoptionsAsAnOlderShim(false)
+			// The sweep and the shim's hello that follow find the same pod: no adoption is asked
+			// of it again, nothing is sent and nothing is charged.
 			h.observe(runtime.Alive)
+			h.connect()
+			h.wantPrompts(0)
+			h.wantBudgets(Budgets{})
+			if adoptions := h.rt.CallsOf("AdoptWorkingCopy"); len(adoptions) != 1 {
+				t.Fatalf("adoptions after a sweep and a hello of the same pod = %+v, want the first alone", adoptions)
+			}
+			if lines := h.records.of(olderShimLine); len(lines) != 1 {
+				t.Fatalf("%q was written %d times after a sweep and a hello of the same pod, want once", olderShimLine, len(lines))
+			}
+
+			// The pod its update round builds runs this release's shim, which echoes: the claim's
+			// process in it is sent the task, its prompt budget still uncharged.
+			h.rt.AnswerAdoptionsAsAnOlderShim(false)
+			h.observe(runtime.Gone)
+			h.relaunched()
 			if prompts := h.wantPrompts(1); prompts[0].DeliveryID != h.pending().ID {
 				t.Fatalf("the prompt carries delivery %s, want the held task %s", prompts[0].DeliveryID, h.pending().ID)
 			}
-			h.wantBudgets(Budgets{})
+			if budgets := h.budgets(); budgets.PromptFailures != 0 || budgets.PromptRetires != 0 {
+				t.Fatalf("budgets = %+v, want the prompt budget uncharged", budgets)
+			}
+			if adoptions := h.rt.CallsOf("AdoptWorkingCopy"); len(adoptions) != 2 || adoptions[1].Locator.Incarnation == adoptions[0].Locator.Incarnation {
+				t.Fatalf("adoptions = %+v, want a second one, of the process in the new pod", adoptions)
+			}
 		})
 	}
 
@@ -216,5 +237,30 @@ func TestADeliveryWithNoFixAdoptsAsToday(t *testing.T) {
 				t.Fatalf("%q was written %d times, want once", adoptedLine, len(lines))
 			}
 		})
+	}
+}
+
+// A shim of this release echoes the fix's working copy for the fix's commit alone, which the fix's
+// own branch only rides with (shim's runAdoption, fake.Echo), so an adoption that names the branch
+// and no commit is answered with no echo, and that answer is no older shim's: the task is sent at
+// once, charged nothing, and no WARN line is written. No start queues such a task today; the rule
+// reads the members the shim echoes, so a task naming one is never held for an echo no shim gives.
+// Its red is the echo asked for the branch too: the task is then held as for an older shim.
+func TestAFixBranchAloneAsksNoEchoOfTheFixsCopy(t *testing.T) {
+	h, _ := fixAdoptingHarness(t)
+	task := fixTask()
+	task.FixFrom, task.MoveTo = "", ""
+
+	h.must(task)
+
+	if prompts := h.wantPrompts(1); prompts[0].DeliveryID != h.pending().ID {
+		t.Fatalf("the prompt carries delivery %s, want the task %s", prompts[0].DeliveryID, h.pending().ID)
+	}
+	h.wantBudgets(Budgets{})
+	if adoptions := h.rt.CallsOf("AdoptWorkingCopy"); len(adoptions) != 1 || adoptions[0].Adoption != (runtime.Adoption{FixBranch: fixBranchName}) {
+		t.Fatalf("adoptions = %+v, want one naming the fix's branch alone", adoptions)
+	}
+	if lines := h.records.of(olderShimLine); len(lines) != 0 {
+		t.Fatalf("%q was written %d times for a shim of this release, want none", olderShimLine, len(lines))
 	}
 }

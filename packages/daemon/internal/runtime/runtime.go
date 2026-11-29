@@ -1106,9 +1106,9 @@ type GitIdentity struct {
 type Adoption struct{ FixFrom, MoveTo, FixBranch string }
 
 // Adopted is the shim's echo of what an adoption acted on: FixDir, the directory of the fix's
-// working copy, for FixFrom and FixBranch, and MovedTo, the commit the task's working copy moved
-// to, for MoveTo. Each is "" where the adoption did not name its member, and where the shim was
-// built before the member, which it ignores.
+// working copy, for FixFrom, which FixBranch only rides with, and MovedTo, the commit the task's
+// working copy moved to, for MoveTo. Each is "" where the adoption did not name its member, and
+// where the shim was built before the member, which it ignores.
 type Adopted struct{ FixDir, MovedTo string }
 
 // ErrAdoptionUnsupported is an adoption that named a fix's commit or the task's move and was

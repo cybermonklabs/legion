@@ -1080,6 +1080,9 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// with no agent round trip in it. Two sends that start inside each other's tail are what
 	// remains, and no answer read outside the other machine's lock can rule that out.
 	if m.adopts(*p) {
+		if m.awaitsNewerShim(*p) {
+			return nil
+		}
 		if other, inTurn := m.issueInTurn(copiesOf(*p)); inTurn {
 			m.log.Info("supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share",
 				"delivery", p.ID, "issue", m.claim.Issue, "inTurn", other)
@@ -1841,6 +1844,22 @@ func copiesOf(d Delivery) WorkingCopies {
 	return copies
 }
 
+// asksShimMembers is whether the adoption before d names a member only a shim of the
+// fix-beside-review contract entry acts on and echoes: the fix's commit or the task's move
+// (Delivery.FixFrom, MoveTo; adopt).
+func asksShimMembers(d Delivery) bool { return d.FixFrom != "" || d.MoveTo != "" }
+
+// awaitsNewerShim is whether d waits for its claim's process to run in another pod than the one
+// whose shim answered an adoption with no echo of a member it named (Machine.olderShimPod, refused):
+// d's adoption names such a member, and that shim would ignore it again and adopt the shared
+// working copy, changing nothing but that copy. The task waits, charged nothing and sending
+// nothing, as the refusal left it; a process in another pod, the one the update round builds, is
+// sent it at the next trigger.
+func (m *Machine) awaitsNewerShim(d Delivery) bool {
+	pod := podOf(m.claim.Locator)
+	return pod != "" && pod == m.olderShimPod && asksShimMembers(d)
+}
+
 // servedCopies is each working copy the delivery a claim serves touches, pending or confirmed —
 // the claim holds it until it is retired (Claim.Pending) — and the shared copy for a claim that
 // serves none: a turn no task started, an Envoy message's among them, is held to work there, as is
@@ -1885,11 +1904,12 @@ func (m *Machine) issueInTurn(copies WorkingCopies) (claim.Token, bool) {
 // The adoption names d's fix's commit, the fix's own branch and its move (Delivery.FixFrom,
 // FixBranch, MoveTo): the shim makes or moves the fix's working copy, at the fix's branch where it
 // makes it and origin holds the branch, and adopts it in the workspace's place, and moves the task's
-// working copy first. A shim echoes each member it acted on: the fix's working copy (FixDir) for
-// the fix's commit and its branch, the commit for the move. An answer that lacks the echo of a
-// member d named is a shim built before the members, which ignored them and adopted the task's
-// working copy as it always did; the task must not run there, so the send fails with an error that
-// wraps runtime.ErrAdoptionUnsupported, which the refusal charges nothing (table.go's refused).
+// working copy first. A shim echoes each commit it acted on: the fix's working copy (FixDir) for
+// the fix's commit, which the branch only rides with, and the commit for the move. An answer that
+// lacks the echo of a commit d named is a shim built before the members, which ignored them and
+// adopted the task's working copy as it always did; the task must not run there, so the send fails
+// with an error that wraps runtime.ErrAdoptionUnsupported, which the refusal charges nothing
+// (table.go's refused), and that pod is asked no such adoption again (awaitsNewerShim).
 func (m *Machine) adopt(ctx context.Context, role claim.Role, loc *runtime.Locator, d *Delivery) error {
 	if loc == nil {
 		return fmt.Errorf("adopt the working copy of %s: the claim has no locator", m.claim.Token)
@@ -1904,7 +1924,7 @@ func (m *Machine) adopt(ctx context.Context, role claim.Role, loc *runtime.Locat
 	if err != nil {
 		return err
 	}
-	if ((d.FixFrom != "" || d.FixBranch != "") && adopted.FixDir == "") || adopted.MovedTo != d.MoveTo {
+	if (d.FixFrom != "" && adopted.FixDir == "") || adopted.MovedTo != d.MoveTo {
 		return fmt.Errorf("%w: adopt the working copy of %s for delivery %s naming fixFrom %q, fixBranch %q and moveTo %q: the shim answered fixDir %q and movedTo %q",
 			runtime.ErrAdoptionUnsupported, m.claim.Token, d.ID, d.FixFrom, d.FixBranch, d.MoveTo, adopted.FixDir, adopted.MovedTo)
 	}

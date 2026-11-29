@@ -132,9 +132,10 @@ func requestsOf(refs *githubtest.Refs, method, branch string) []int {
 // the row for its retry too. A ref the list answers outside the prefix it was asked for, the
 // issue's own branch or a tag, is refused before either request: it is logged at WARN by its ref,
 // GitHub is asked no delete of it, and the row fails and is kept for its retry, while the list's
-// branches of fix 1 are deleted. Each runs on a whole daemon (besideDaemon), the row on its
-// role-message lane. The red of the fence is a row that listed the whole task's prefix, which
-// deleted fix 2's branch with fix 1's.
+// branches of fix 1 are deleted. A branch whose name holds a character a URL path reads as its own
+// syntax, a `#` or a `%`, is asked of GitHub by its own name, escaped as a path, and deleted. Each
+// runs on a whole daemon (besideDaemon), the row on its role-message lane. The red of the fence is
+// a row that listed the whole task's prefix, which deleted fix 2's branch with fix 1's.
 func TestTheBranchesBesideAFixAreDeleted(t *testing.T) {
 	t.Parallel()
 	t.Run("the row through fix 1 takes fix 1's branches, a 404 is an absence, and the row through fix 2 the task's rest", func(t *testing.T) {
@@ -266,6 +267,32 @@ func TestTheBranchesBesideAFixAreDeleted(t *testing.T) {
 		}
 		if !d.rowLeft(id) || len(d.ciLines(rowFailedLine, id)) == 0 {
 			t.Fatalf("after the refusal the row left %t with %d failures, want it failed and kept for its retry", d.rowLeft(id), len(d.ciLines(rowFailedLine, id)))
+		}
+	})
+	t.Run("a branch whose name holds a character of a URL's own syntax is deleted by its own name", func(t *testing.T) {
+		t.Parallel()
+		d, refs, b := besideDaemon(t)
+		// A `#` would end the path at the fragment, and a `%41` would reach GitHub as `A`: each
+		// asks GitHub about another branch, b.fix1[2] or one nobody holds, unless the name is
+		// escaped as a path (ghbranch.RefPath).
+		odd := []string{b.fix1[2] + "#2", b.fix1[2] + "%41"}
+		for i, name := range odd {
+			refs.Set(liveRepo, name, string(rune('e'+i))+"100000000000000000000000000000000000000")
+		}
+		id := d.queue(record.BesideBranchesDelete{Generation: 1, Task: "default", Through: 1})
+		d.until("", "the row to finish", func() bool { return !d.rowLeft(id) })
+		if held := standing(refs, append(slices.Clone(b.fix1), odd...)...); len(held) != 0 {
+			t.Fatalf("after the row %v of fix 1 stand, want none: each delete names the branch GitHub listed", held)
+		}
+		for _, name := range odd {
+			if deletes := requestsOf(refs, http.MethodDelete, name); len(deletes) != 1 || deletes[0] != http.StatusNoContent ||
+				len(d.besideLines(besideDeletedLine, name)) != 1 {
+				t.Fatalf("GitHub answered the deletes of %s %v, and the daemon logged %d deletions of it; want one delete answered 204, logged once",
+					name, deletes, len(d.besideLines(besideDeletedLine, name)))
+			}
+		}
+		if held := standing(refs, b.fix2, b.other, b.issue); len(held) != 3 {
+			t.Fatalf("after the row %v stand, want every branch outside fix 1's", held)
 		}
 	})
 }
