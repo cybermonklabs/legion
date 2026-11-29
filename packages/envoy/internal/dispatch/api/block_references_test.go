@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -1224,6 +1226,129 @@ func TestTheReferencesReadReadsTheNotesOfAtMostSixteenDocuments(t *testing.T) {
 		t.Fatalf("version 1 is %q, which defines no k1, so its pin would read the call as text however many documents a read reads", markdown)
 	}
 	requireFootnotedTree(t, "the pin's text_tree, the seventeenth document's", json.RawMessage(pin.TextTree), nil, paragraph)
+}
+
+// The reference graph's read parses no seventeenth document for the containers of a pin, as it
+// reads no seventeenth document's notes: the parse of the version that a pin names, which gives
+// the pin its containers where the graph store's parent tuples state none, is the pin's document
+// in the request's bound of 16 documents, taken last in the request's order (R7). A read of a
+// document's block pinned to its first version, with an edge whose excerpt is cut from each of 15
+// other documents, each of whose texts calls a note its document defines, gives the node and the
+// 15 excerpts the 16 places. The block is a fenced code block of two lines of code in a list item,
+// whose stored text carries the item's two columns before each of its lines after the first. Its
+// first version is older than the parent tuples' history, seeded as row 10 of check c-open-fence
+// seeds it (putBlocksBeforeTheStore), so no tuple states the pin's containers and only a parse of
+// that version's markdown could read them. The second version writes a call into the block's
+// first line of code under the block's id, so the node's text, which reads it as code, holds `[^`
+// and its document takes the first place, while the pin's text, version 1's, holds no call. With
+// no place left for the pin's document, the pin reads as a block whose containers the block index
+// does not record, a fenced code block that is no typed block (fencePrefix): it answers the tree
+// of its stored text alone, one code block whose two lines of code keep the item's two leading
+// spaces, and the request reads and parses 16 documents and no seventeenth. A seventeenth parse,
+// of version 1's markdown, would give the pin the item's prefix and take it off the pin's lines,
+// so its code would lose those spaces.
+func TestTheReferencesReadParsesNoSeventeenthDocumentForAPinsContainers(t *testing.T) {
+	t.Parallel()
+	handler, database := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createReferenceAPIIssue(t, handler, "CORE")
+	const (
+		firstLine  = "The first code line of the petrel item."
+		secondLine = "The second code line of the petrel item."
+		// prefix is what the list item writes before each line of the code block after the first.
+		prefix = "  "
+	)
+	// code is the code the block holds as its stored text read alone holds it, each line keeping
+	// prefix, and stored is that stored text, each of whose lines after the first carries prefix.
+	code := prefix + firstLine + "\n" + prefix + secondLine
+	stored := "```\n" + code + "\n" + prefix + "```"
+	pinned := uploadIssueDocument(t, handler, issue.Key, "petrel-pinned.md",
+		"- The petrel item holds code.\n\n"+prefix+stored+"\n\n[^k1]: The note of the petrel item.\n")
+	codeID := blockIDsByText(t, handler, pinned.ID)[stored]
+	if codeID == "" {
+		t.Fatalf("the pinned document lists no block whose text is the code block %q", stored)
+	}
+	if text := storedBlockText(t, database, pinned.ID, codeID); text != stored {
+		t.Fatalf("the code block's stored text is %q, want %q, its lines after the first carrying the list item's %q", text, stored, prefix)
+	}
+	codeRef := refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+pinned.Slug, codeID)
+
+	// Version 1 is put in the shape a release before the node and tuple store left an indexed
+	// version in (putBlocksBeforeTheStore). The second version, written through the API, writes
+	// the call into the block's first line of code, so the block's text changes under its id, and
+	// the store dates its blocks' part_of tuples by that version's time.
+	putBlocksBeforeTheStore(t, database, pinned.ID)
+	calling := strings.TrimSuffix(firstLine, ".") + "[^k1]."
+	if version := editIssueDocument(t, handler, issue.Key, pinned.Slug, []map[string]any{
+		{"op": "replace", "find": firstLine, "with": calling},
+	}); version.Number != 2 {
+		t.Fatalf("the edit wrote version %d, want 2", version.Number)
+	}
+	requireParentsAfterVersionOne(t, database, pinned.ID)
+	latest := strings.Replace(stored, firstLine, calling, 1)
+	if text := storedBlockText(t, database, pinned.ID, codeID); text != latest {
+		t.Fatalf("the code block %s's stored text after the edit is %q, want %q", codeID, text, latest)
+	}
+	if text := readBlockTexts(t, database, pinned.ID, 1)[codeID]; text == nil || *text != stored || strings.Contains(*text, "[^") {
+		t.Fatalf("version 1 records another text than %q for the code block %s, or none, want that text, which calls no note", stored, codeID)
+	}
+
+	// Each mention's words carry its index, so no two documents share a markdown, nor the entry
+	// the process keeps of its parse (footnoteParses).
+	mentions := map[string]bool{}
+	for index := 1; index <= 15; index++ {
+		words := "The petrel mention " + strconv.Itoa(index) + " reads the note"
+		mentions[words] = false
+		uploadIssueDocument(t, handler, issue.Key, "petrel-mention-"+strconv.Itoa(index)+".md",
+			words+"[^k1] and cites "+codeRef+".\n\n[^k1]: The note of the petrel mention "+strconv.Itoa(index)+".\n")
+	}
+
+	read := decodeBody[graphReferencesRead](t, treesRequest(t, handler,
+		"/api/v1/references?"+url.Values{"to": {codeRef + "@v1"}}.Encode(), true))
+	if read.Node.Text != latest || read.Node.TextTree == nil {
+		t.Fatalf("the node = %#v, want the code block's stored text %q, which writes the call in its code, with its text_tree",
+			read.Node.GraphNode, latest)
+	}
+	if len(read.Edges) != len(mentions) {
+		t.Fatalf("the read answered %d edges, want the %d mentions", len(read.Edges), len(mentions))
+	}
+	for index, edge := range read.Edges {
+		excerpt := edge.Excerpt
+		if excerpt == nil || excerpt.TextTree == nil || strings.Contains(excerpt.Text, "]:") {
+			t.Fatalf("edge %d's excerpt = %#v, want a mention's paragraph with no footnote definition, with its text_tree", index, excerpt)
+		}
+		words, _, called := strings.Cut(excerpt.Text, "[^k1]")
+		if seen, mention := mentions[words]; !called || !mention || seen {
+			t.Fatalf("edge %d's excerpt %q calls k1 after no mention's words, or after those of a mention an earlier edge answered", index, excerpt.Text)
+		}
+		mentions[words] = true
+		requireFootnotedTree(t, "edge "+strconv.Itoa(index)+"'s excerpt "+strconv.Quote(excerpt.Text), json.RawMessage(excerpt.TextTree),
+			&footnotedReference{label: "k1", follows: words}, words, " and cites ")
+	}
+
+	pin := read.Node.Pin
+	if pin == nil || pin.Version != 1 || pin.Text != stored || strings.Contains(pin.Text, "[^") || pin.TextTree == nil {
+		t.Fatalf("the node's pin = %#v, want version 1's stored text %q, which calls no note, with its text_tree", pin, stored)
+	}
+	got := sameShape(t, json.RawMessage(pin.TextTree))
+	alone := sameShape(t, pmdoc.DisplayJSON(pin.Text, pmdoc.DisplayLatest))
+	unprefixed := sameShape(t, pmdoc.DisplayJSON(withoutPrefix(pin.Text, prefix), pmdoc.DisplayLatest))
+	if !bytes.Equal(got, alone) {
+		t.Errorf("the pin's text_tree, the seventeenth document's, is\n\t%s\nwant the tree of its stored text %q alone, as a block whose containers the block index does not record\n\t%s",
+			got, pin.Text, alone)
+	}
+	var root footnotedTreeNode
+	if err := json.Unmarshal(got, &root); err != nil {
+		t.Fatalf("decode the pin's text_tree %s: %v", got, err)
+	}
+	if held := readFootnotedTree(t, got).text; len(root.Content) != 1 || root.Content[0].Type != "code_block" || held != code {
+		t.Errorf("the pin's text_tree holds the text %q, want one code block whose code is %q, each line keeping the list item's %q:\n\t%s",
+			held, code, prefix, got)
+	}
+	if bytes.Equal(got, unprefixed) {
+		t.Errorf("the pin's text_tree is\n\t%s\nthe tree of its stored text with the list item's %q taken off, which a seventeenth parse, of version 1's markdown, draws; want the tree of its stored text alone\n\t%s",
+			got, prefix, alone)
+	}
 }
 
 // "Changed" compares the current text with the pinned version's, not the history between: a text
