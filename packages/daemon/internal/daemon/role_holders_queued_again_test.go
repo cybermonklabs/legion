@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,28 +24,21 @@ const heldPublishWait = 2 * time.Minute
 
 // heldRoleHoldersPublish is a real Dispatch client whose first role-holder publication is held
 // inside its PUT: the call sends the set it carries on entered, and goes on to Dispatch only once
-// the test lets it go (let) or its context ends. Every later publication goes straight through.
-// So a test changes a claim while a worker of the board lane is inside that PUT with the set it
-// read before the change, the moment a claim that readies mid-publication meets in production,
-// and races for nothing. The test's cleanup lets the PUT go, so a test that fails while it is held
-// leaves no lane blocked behind it.
+// release is closed or its context ends. Every later publication goes straight through. So a test
+// changes a claim while a worker of the board lane is inside that PUT with the set it read before
+// the change, the moment a claim that readies mid-publication meets in production, and races for
+// nothing. The lane's context is drain's, whose cleanup ends it, so a test that fails while the PUT
+// is held leaves no lane blocked behind it.
 type heldRoleHoldersPublish struct {
 	dispatch.Client
-	entered  chan []dispatch.RoleHolder
-	release  chan struct{}
-	released sync.Once
-	held     atomic.Bool
+	entered chan []dispatch.RoleHolder
+	release chan struct{}
+	held    atomic.Bool
 }
 
-func newHeldRoleHoldersPublish(t *testing.T, client dispatch.Client) *heldRoleHoldersPublish {
-	t.Helper()
-	d := &heldRoleHoldersPublish{Client: client, entered: make(chan []dispatch.RoleHolder, 1), release: make(chan struct{})}
-	t.Cleanup(d.let)
-	return d
+func newHeldRoleHoldersPublish(client dispatch.Client) *heldRoleHoldersPublish {
+	return &heldRoleHoldersPublish{Client: client, entered: make(chan []dispatch.RoleHolder, 1), release: make(chan struct{})}
 }
-
-// let lets the held PUT go on to Dispatch, once however often it is called.
-func (d *heldRoleHoldersPublish) let() { d.released.Do(func() { close(d.release) }) }
 
 func (d *heldRoleHoldersPublish) PutRoleHolders(ctx context.Context, key string, holders []dispatch.RoleHolder) error {
 	if d.held.CompareAndSwap(false, true) {
@@ -88,7 +80,6 @@ func (d *heldRoleHoldersPublish) drain(t *testing.T, r *roleHoldersRig, issue st
 	}()
 	t.Cleanup(func() {
 		cancel()
-		d.let()
 		select {
 		case <-exited:
 		case <-time.After(heldPublishWait):
@@ -97,7 +88,7 @@ func (d *heldRoleHoldersPublish) drain(t *testing.T, r *roleHoldersRig, issue st
 	})
 	return func() {
 		t.Helper()
-		d.let()
+		close(d.release)
 		select {
 		case <-exited:
 			if !drained {
@@ -116,20 +107,14 @@ func (d *heldRoleHoldersPublish) drain(t *testing.T, r *roleHoldersRig, issue st
 // issue or above it (403 DOCUMENT_WRITER_NOT_ARCHITECT), is taken. The worker is held inside its
 // PUT (heldRoleHoldersPublish) rather than raced for, and the lane's clock is held (microClock),
 // so the lease the worker took never lapses inside the test however slow the machine is: the test
-// fails on every run of the code it guards against, not on two runs of 24 as the traced run of
-// INFRA-5580 did (dispatch://INFRA-3994/comment/cac04be4-773b-4842-a156-2fcf4b5ef21a).
-//
-// The control is the code before this change, where the ready's queue rotated the lease of the
-// row the worker held: the worker's finish deleted nothing, the lane found no row it could run
-// and exited, and the row ran again only at the outbox's first sweep after that lease lapsed, up to
-// a minute later. There the create is refused 403.
+// fails on every run of the code it guards against.
 func TestAnArchitectThatReadiesDuringItsIssuesPublicationIsNamedWhenThatPublicationEnds(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
 	issue := createScratchDispatchIssue(t, baseURL, "legion")
 	r := newRoleHoldersRig(t)
 	clock := microClock()
-	held := newHeldRoleHoldersPublish(t, dispatch.New(baseURL, dispatch.BearerTransport(token, nil)))
+	held := newHeldRoleHoldersPublish(dispatch.New(baseURL, dispatch.BearerTransport(token, nil)))
 	r.runner.dispatch, r.runner.now, r.runner.clock = held, clock.Now, clock
 
 	// The boot's publication of the issue, before any claim holds a role of it: the board lane
@@ -155,8 +140,10 @@ func TestAnArchitectThatReadiesDuringItsIssuesPublicationIsNamedWhenThatPublicat
 		"actor": map[string]string{"kind": "session", "id": session},
 	}, bearing(token))
 	if status != http.StatusCreated {
-		t.Fatalf("the architect's child of %s = %d %s once the publication in flight at its ready ended, want 201: Dispatch names %+v, and the outbox holds %s",
-			issue, status, body, scratchRoleHolders(t, baseURL, token, issue), roleHoldersRowsOf(t, r.pool, issue, clock.Now()))
+		// The refusal is reported before the reads that say why, so a read that fails cannot hide it.
+		t.Errorf("the architect's child of %s = %d %s once the publication in flight at its ready ended, want 201", issue, status, body)
+		t.Fatalf("Dispatch names %+v on %s, and the outbox holds %s",
+			scratchRoleHolders(t, baseURL, token, issue), issue, roleHoldersRowsOf(t, r.pool, issue, clock.Now()))
 	}
 }
 
@@ -168,16 +155,12 @@ func TestAnArchitectThatReadiesDuringItsIssuesPublicationIsNamedWhenThatPublicat
 // the client's own request timeout keeps a real PUT short of, so the renewed lease alone is what
 // keeps the order here. A daemon frozen past its lease, its renewal frozen with it, is outside
 // what a lease can hold: another daemon then runs the row, as it runs any row whose lease lapsed.
-//
-// The control is the code before this change, where the change's queue rotated the lease of the
-// row: the running worker's renewal then matched nothing, the lease lapsed while the PUT was held,
-// and the second daemon sent the newer set first, so the older one landed last.
 func TestAPublicationQueuedAgainInFlightKeepsItsLeaseSoTheOlderSetNeverLandsLast(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
 	r := newRoleHoldersRig(t)
 	clock := microClock()
-	held := newHeldRoleHoldersPublish(t, r.client)
+	held := newHeldRoleHoldersPublish(r.client)
 	r.runner.dispatch, r.runner.now, r.runner.clock = held, clock.Now, clock
 	other := &outbox{pool: r.pool, records: r.records, dispatch: r.client, dispatchProject: gatePublishProject, now: clock.Now, log: quietLogger()}
 
@@ -220,9 +203,9 @@ func TestAPublicationQueuedAgainInFlightKeepsItsLeaseSoTheOlderSetNeverLandsLast
 }
 
 // roleHoldersRowsOf is the role-holder publication rows of issue as the outbox holds them, the
-// reading that says why a set did not go out: each row's id, attempts, its lease (none; held; or
-// held and marked queued again, record's queuedAgainMark), and when the lease ends against now,
-// the lane's own clock, which a test that holds that clock has moved away from the database's.
+// reading that says why a set did not go out: each row's id, attempts, its lease token as stored,
+// and when the lease ends against now, the lane's own clock, which a test that holds that clock
+// has moved away from the database's.
 func roleHoldersRowsOf(t *testing.T, pool *store.Pool, issue string, now time.Time) string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select id, attempts, lease_token, lease_until from outbox
@@ -240,13 +223,7 @@ func roleHoldersRowsOf(t *testing.T, pool *store.Pool, issue string, now time.Ti
 		if err := rows.Scan(&id, &attempts, &token, &until); err != nil {
 			t.Fatalf("read the role-holder publication rows of %s: %v", issue, err)
 		}
-		lease := "no lease"
-		switch {
-		case strings.HasSuffix(token, "+queued-again"):
-			lease = "a lease marked queued again"
-		case token != "":
-			lease = "a lease"
-		}
+		lease := fmt.Sprintf("lease token %q", token)
 		if until != nil {
 			lease += fmt.Sprintf(" until %s, %s from the lane's clock at %s", until.UTC().Format(time.RFC3339Nano), until.Sub(now), now.Format(time.RFC3339Nano))
 		}

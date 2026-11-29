@@ -632,11 +632,10 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		// silent, and it names what Dispatch is left holding: whatever set it last took for
 		// that issue, which its write advice goes on reading. A newer set a gate change queued
 		// while this run held the row is not ended with it: the finish frees the row for that set
-		// (record's finishLease) rather than deleting it, so the line says the run ended, not the
-		// row, and names the one case in which the row runs again.
+		// (record's finishLease) rather than deleting it.
 		refusal, _ := dispatch.PermanentRefusal(cause)
 		told = func() {
-			r.log.Warn("outbox design-gates publish refused by Dispatch and its run ended; the set Dispatch holds for the issue is the last one it took, and a gate change queued during the run publishes again",
+			r.log.Warn("outbox design-gates publish refused by Dispatch and its run ended; the set Dispatch holds for the issue is the last one it took, and a gate change queued during the run runs the row again",
 				"row", row.ID, "issue", row.Issue, "status", refusal.Status, "code", refusal.Code, "error", kept)
 		}
 	case record.RoleHoldersPublish:
@@ -655,7 +654,7 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			log = r.log.Error
 		}
 		told = func() {
-			log("outbox role-holders publish refused by Dispatch and its run ended; the set Dispatch holds for the issue is the last one it took, and a change of a claim on the issue queued during the run, or the next ready or end of one, publishes again",
+			log("outbox role-holders publish refused by Dispatch and its run ended; the set Dispatch holds for the issue is the last one it took; a change of a claim on the issue queued during the run runs the row again, and the next ready or end of one queues it again",
 				"row", row.ID, "issue", row.Issue, "status", refusal.Status, "code", refusal.Code, "error", kept)
 		}
 	case record.StateChange, record.StateAdmission, record.StateBoot:

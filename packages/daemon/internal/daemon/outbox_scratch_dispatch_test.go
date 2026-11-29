@@ -312,29 +312,19 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 }
 
 // scratchRoleHolders is the set of role holders the scratch Dispatch at baseURL names on issue, read
-// with the agent token token.
+// with the agent token token through the scratch Dispatch client (dispatchAnswerWith).
 func scratchRoleHolders(t *testing.T, baseURL, token, issue string) []dispatch.RoleHolder {
 	t.Helper()
-	request, err := http.NewRequest(http.MethodGet, baseURL+"/api/v1/issues/"+url.PathEscape(issue)+"/role-holders", nil)
-	if err != nil {
-		t.Fatalf("build the role-holder read: %v", err)
-	}
-	request.Header.Set("Authorization", "Bearer "+token)
-	response, err := pollClient.Do(request)
-	if err != nil {
-		t.Fatalf("read the role holders of %s: %v", issue, err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(response.Body)
-		t.Fatalf("read the role holders of %s = %s %s", issue, response.Status, body)
+	status, body := dispatchAnswerWith(t, baseURL, http.MethodGet, "/api/v1/issues/"+url.PathEscape(issue)+"/role-holders", nil, bearing(token))
+	if status != http.StatusOK {
+		t.Fatalf("read the role holders of %s = %d %s", issue, status, body)
 	}
 	var read struct {
 		Issue   string                `json:"issue"`
 		Holders []dispatch.RoleHolder `json:"holders"`
 	}
-	if err := json.NewDecoder(response.Body).Decode(&read); err != nil {
-		t.Fatalf("decode the role holders of %s: %v", issue, err)
+	if err := json.Unmarshal(body, &read); err != nil {
+		t.Fatalf("decode the role holders of %s %s: %v", issue, body, err)
 	}
 	if read.Issue != issue {
 		t.Fatalf("the read answered issue %q, want %s", read.Issue, issue)
