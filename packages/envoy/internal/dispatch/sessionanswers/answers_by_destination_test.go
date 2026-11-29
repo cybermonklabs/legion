@@ -23,8 +23,9 @@ import (
 // person's events of the five types.
 const destinationsIndex = "events_person_words_destinations"
 
-// askPayloadIndex is the index answer_events reads the listed asks' ask.answered events through,
-// by their payload id. It is the one other read of events the statement makes.
+// askPayloadIndex is the index answer_events' owner lookup (answeredEventsFunction) reads the
+// listed asks' ask.answered events through, by their payload id. It is the one other read of
+// events the statement makes.
 const askPayloadIndex = "events_ask_payload_id"
 
 // TestTheAnswersReadAnswersMainsRows holds the answers read (query) to the rows main's read
@@ -278,8 +279,10 @@ func readAnswerRows(t *testing.T, database *store.Store, statement, session stri
 // agents' events and none of the issue.updated events delivered to the reader in the window, none
 // of the 4,000 events delivered to other sessions in the window, and none of the reader's 300
 // deliveries before it. The read itself, as the request role runs it under an open viewer of this
-// deployment, which holds no private project, must take those events from the function, once, and
-// read no relation without an index condition (explaintest.ScansWithoutIndexCond).
+// deployment, which holds no private project, must take those events from the function, once,
+// and read no relation without an index condition (explaintest.ScansWithoutIndexCond). So must
+// the body of answer_events' owner lookup (answeredEventsFunction, plan D6's form F2), bound to
+// the asks the fixture's answers name, which must read events through askPayloadIndex.
 //
 // The control is main's text, as the request role runs it, which reads events with no candidate
 // function and filters the array on its rows: the check of the read of events, run on it, must
@@ -306,11 +309,7 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 	defer connection.Release()
 	requests := storetest.Request(t, f.database)
 	viewed := store.WithViewer(ctx, model.Viewer{Open: true})
-	var body string
-	if err := f.database.Pool.QueryRow(ctx, `
-		select p.prosrc from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`, candidateFunction).Scan(&body); err != nil {
-		t.Fatalf("read the body of %s: %v", candidateFunction, err)
-	}
+	body := functionBody(t, f.database, candidateFunction)
 	unseq := "set local enable_seqscan = off"
 	plans := func(number int, statement string, arguments []any, owner bool) []answersPlan {
 		parameters, literals := benchtime.PreparedArguments(t, "the answers read", arguments...)
@@ -340,6 +339,22 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 			}
 		}
 	}
+	var answered []string
+	if err := f.database.Pool.QueryRow(ctx, `
+		select coalesce(array_agg(distinct payload->>'id'), '{}') from events where type = 'ask.answered'`).Scan(&answered); err != nil {
+		t.Fatalf("read the asks the fixture's answers name: %v", err)
+	}
+	for _, plan := range plans(3, functionBody(t, f.database, answeredEventsFunction), []any{answered}, true) {
+		subject := fmt.Sprintf("%s's body under %s", answeredEventsFunction, plan.name)
+		if unkeyed := explaintest.ScansWithoutIndexCond(t, plan.plan); len(unkeyed) > 0 {
+			t.Errorf("%s reads %v under no index condition:\n%s", subject, unkeyed, plan.plan)
+		}
+		if !slices.ContainsFunc(explaintest.Nodes(t, plan.plan), func(node explaintest.Node) bool {
+			return node.Index == askPayloadIndex && node.IndexCond != ""
+		}) {
+			t.Errorf("%s does not read events through %s:\n%s", subject, askPayloadIndex, plan.plan)
+		}
+	}
 	arguments := []any{answersReader, since, topic}
 	for _, plan := range plans(1, query, arguments, false) {
 		subject := fmt.Sprintf("the answers read under %s", plan.name)
@@ -363,6 +378,26 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 // candidateFunction is the owner-run candidate function the answers read takes the events of its
 // destination arm from (destinationPredicate).
 const candidateFunction = "dispatch_person_words_to"
+
+// cutCandidateFunction is the candidate function the read at a cut takes the events of its
+// destination arm from, bounded by the cut too (destinationPredicate).
+const cutCandidateFunction = "dispatch_person_words_to_at_cut"
+
+// answeredEventsFunction is the owner lookup answer_events takes the answered asks' ask.answered
+// events from, by their payload id (plan D6's form F2).
+const answeredEventsFunction = "dispatch_ask_answered_events"
+
+// functionBody is the body of the function name of schema public as pg_proc holds it, which a
+// test explains as the function runs it.
+func functionBody(t *testing.T, database *store.Store, name string) string {
+	t.Helper()
+	var body string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select p.prosrc from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`, name).Scan(&body); err != nil {
+		t.Fatalf("read the body of %s: %v", name, err)
+	}
+	return body
+}
 
 // requestRoleOfAnOpenViewer is plan D2's settings statement for an open viewer of a deployment
 // that holds no private project, written out whole, for a generic plan read on a connection of the

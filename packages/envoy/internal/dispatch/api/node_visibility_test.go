@@ -619,7 +619,7 @@ func requirePredicatesInSQL(t *testing.T, reads []recordedRead) {
 }
 
 // read is one route read made as login on a recording context, with every statement it issued
-// through the fixture's traced store.
+// through the fixture's traced store but the request layer's (readStatements).
 func (f privateNodeFixture) read(t *testing.T, target, login string) (*httptest.ResponseRecorder, []recordedStatement) {
 	t.Helper()
 	response := httptest.NewRecorder()
@@ -629,15 +629,28 @@ func (f privateNodeFixture) read(t *testing.T, target, login string) (*httptest.
 		request.Header.Set("X-Dispatch-User", login)
 		f.handler.ServeHTTP(response, request)
 	})
-	return response, statements
+	return response, readStatements(statements)
 }
 
-// recorded runs one direct read on a recording context and answers the statements it issued.
+// recorded runs one direct read on a recording context and answers the statements it issued but
+// the request layer's (readStatements).
 func (f privateNodeFixture) recorded(t *testing.T, read func(ctx context.Context)) []recordedStatement {
 	t.Helper()
-	return f.recorder.record(func() {
+	return readStatements(f.recorder.record(func() {
 		read(context.WithValue(t.Context(), recordingKey{}, true))
-	})
+	}))
+}
+
+// readStatements is statements without the request layer's (requestLayerStatement): the viewer's
+// resolution, which withViewer makes once per request on the system store (access.Resolve), and
+// the begin, the viewer's settings and the commit or rollback the request store sends around a
+// read's own statements. None of them is a read's statement, so the counted reads of
+// priority_read_harness_test.go leave them out too (speedTrace.takeRead). The resolution's
+// access.VisibleProjectsSQL reads projects.visibility by the access package's rule, the one rule
+// of which projects a caller sees, and binds no predicate of the registry's, which is a rule of
+// which nodes a read may answer.
+func readStatements(statements []recordedStatement) []recordedStatement {
+	return slices.DeleteFunc(statements, func(statement recordedStatement) bool { return requestLayerStatement(statement.SQL) })
 }
 
 // searchCount is how many matches a search counts for login in one fixture.
