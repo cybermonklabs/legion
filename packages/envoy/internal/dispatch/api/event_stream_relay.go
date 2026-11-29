@@ -203,6 +203,10 @@ type eventStreamRelay struct {
 	// reads back and counts the ones under way through it, so it orders a reset of the log
 	// against them by what the relay is doing rather than by a sleep.
 	aroundRead func() (ended func())
+	// afterRead is called by run once a read has returned and its re-read is scheduled, with the
+	// horizon it read through and the gap it left open. Nil in production; tests wait on it for
+	// a read the relay's own goroutine makes and then read the relay's published cursor or timers.
+	afterRead func(safe int64, gap events.Gap)
 
 	// running counts every generation's goroutines. Add runs under mu and only while closed is
 	// false, so no Add can follow the Wait in wait.
@@ -503,6 +507,9 @@ func (r *eventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 			ended()
 		}
 		gaps.schedule(safe, gap)
+		if r.afterRead != nil {
+			r.afterRead(safe, gap)
+		}
 	}
 }
 

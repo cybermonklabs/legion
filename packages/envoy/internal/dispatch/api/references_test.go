@@ -1612,22 +1612,6 @@ func cutSinceRead(t *testing.T, fake *clocktest.Fake, handler http.Handler, quer
 	return decodeBody[model.GraphReferences](t, response)
 }
 
-// awaitSinceRead reads again until holds accepts the answer, for a since read on a server of the
-// real clock, which answers only the edges at or below the event log's safe horizon
-// (awaitHorizonRead). A server on a clocktest fake reads once instead (wholeSinceRead). The what
-// argument names the read in a failure, and database is the one the server reads. It returns the
-// answer holds accepted.
-func awaitSinceRead(
-	t *testing.T,
-	database *store.Store,
-	what string,
-	read func() model.GraphReferences,
-	holds func(model.GraphReferences) bool,
-) model.GraphReferences {
-	t.Helper()
-	return awaitHorizonRead(t, database, what, read, holds, showEdges)
-}
-
 // awaitHorizonRead reads again until holds accepts the answer, for a route on a server of the real
 // clock that answers only what stands at or below the event log's safe horizon (sinceHorizon): an
 // event write of the server's database holds that horizon back for as long as it stays open - the
