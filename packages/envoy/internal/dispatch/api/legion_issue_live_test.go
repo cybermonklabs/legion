@@ -275,24 +275,17 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 	// notesAt answers how many notes each hub, A then B, has made, which passQuietWindow reads the
 	// notes after.
 	notesAt := func() [2]int { return [2]int{rig.mark(), rigB.mark()} }
-	// passQuietWindow spares a row the hub's quiet window (viewQuiet) in the lane every run makes.
-	// Once a hub has routed the store's notification, on channel with payload, since from (its
-	// "notified" note), the marks that notification makes are made (onNotify), and an advance of
-	// the hub's clock by viewQuiet makes their recompute due at once: it fires the timer the hub
-	// armed for it, or the arm that follows finds its moment reached (fakeHubClock). A notification
-	// heard late, or one more after it, costs the row only the quiet window it would have waited
-	// anyway.
-	// These rows prove nothing by the quiet window, which TestABurstCoalescesIntoOneRecompute
-	// holds. On the clock the hub's clock runs with the wall clock alone, so the twin reads each
-	// delta's send time on the path production takes, quiet window and all.
+	// passQuietWindow spares a row the hub's quiet window in the lane every run makes
+	// (passLegionQuietWindow at each hub). On the clock the hub's clock runs with the wall clock
+	// alone, so the twin reads each delta's send time on the path production takes, quiet window
+	// and all.
 	passQuietWindow := func(from [2]int, channel, payload string) {
 		t.Helper()
 		if lane == benchtime.OnTheClock {
 			return
 		}
 		for i, hub := range []*hubRig{rig, rigB} {
-			hub.waitFor(t, from[i], fmt.Sprintf("hub %c to route the notification on %s of %q", 'A'+i, channel, payload), notified(channel, payload))
-			hub.clock.Advance(viewQuiet)
+			passLegionQuietWindow(t, hub, fmt.Sprintf("hub %c", 'A'+i), from[i], channel, payload)
 		}
 	}
 
@@ -638,7 +631,23 @@ func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenIts
 
 	phased := read.At.Add(time.Minute)
 	seedLegionObservation(t, rig.database, "LIVE", key, legion.FieldPhase, `"planning"`, phased)
-	page.step(t, announce(t, rig, "LIVE"), legionIssueBody{configured: true, read: read, state: &legionIssueWant{
+	from := rig.mark()
+	stored := announce(t, rig, "LIVE")
+	passLegionQuietWindow(t, rig, "the hub", from, legion.StateChannel, "LIVE")
+	page.step(t, stored, legionIssueBody{configured: true, read: read, state: &legionIssueWant{
 		phase: "planning", since: phased, roles: []wireLegionRole{}, blockedBy: []string{},
 	}}, "state")
+}
+
+// passLegionQuietWindow spares a row the hub's quiet window (viewQuiet). Once the hub has routed
+// the store's notification, on channel with payload, since from (its "notified" note), the marks
+// that notification makes are made (onNotify), and an advance of the hub's clock by viewQuiet makes
+// their recompute due at once: it fires the timer the hub armed for it, or the arm that follows
+// finds its moment reached (fakeHubClock). A notification heard late, or one more after it, costs
+// the row only the quiet window it would have waited anyway. These rows prove nothing by the quiet
+// window, which TestABurstCoalescesIntoOneRecompute holds. hub names the hub in a failure.
+func passLegionQuietWindow(t *testing.T, rig *hubRig, hub string, from int, channel, payload string) {
+	t.Helper()
+	rig.waitFor(t, from, fmt.Sprintf("%s to route the notification on %s of %q", hub, channel, payload), notified(channel, payload))
+	rig.clock.Advance(viewQuiet)
 }
