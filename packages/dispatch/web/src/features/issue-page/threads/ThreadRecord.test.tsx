@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 
 import { BODY, newQueryClient, REFUSAL } from "../../../__tests__/draft-matrix-fixture";
 import { jump, realClock } from "../../../__tests__/fake-clock";
+import { heldNotDisabled } from "../../../__tests__/held-press";
 import {
   dwellOn,
   type IntersectionControl,
@@ -400,7 +401,7 @@ describe("the boxes and the send (R9, R11)", () => {
           },
         ],
       ]);
-      await waitFor(() => expect(replyField(root?.id ?? "")).toBeDisabled());
+      await waitFor(() => expect(heldNotDisabled(replyField(root?.id ?? ""), "Reply")).toBe(true));
       expect(
         within(box(root?.id ?? "") as HTMLElement).getByText(ANSWER_LINES.sending)
       ).toBeTruthy();

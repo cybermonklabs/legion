@@ -5,6 +5,7 @@ import { type FormEvent, type ReactNode, useState } from "react";
 
 import { type ArtifactOwner, api, type WriteBounds } from "../../api/client";
 import type { Ask, AskRead, Comment, CommentWithTrees, CreateCommentInput } from "../../api/types";
+import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
@@ -183,8 +184,8 @@ export function UnsentReply({ className, text }: { className?: string; text: str
  * or to its document for a project-document ask, then invalidates the shared thread so the reply
  * shows first. Its draft is the ask's (`reply-drafts.ts`), and its send is the ask's too: while
  * any composer's reply to this ask is out, every composer for it, including one mounted since,
- * shows the draft disabled. A file pasted or dropped into the field uploads to `uploadOwner` and
- * its text joins the draft.
+ * holds the draft read-only. A file pasted or dropped into the field while it can be edited
+ * uploads to `uploadOwner` and its text joins the draft.
  */
 export function AskReplyComposer({
   ask,
@@ -202,7 +203,9 @@ export function AskReplyComposer({
   // Keyed by the ask, so the send outlives the composer that started it and any composer for the
   // ask sees it in flight.
   const mutationKey = ["ask-reply", ask.id];
-  const { sending } = useSending(mutationKey);
+  const { sending, sendingNow } = useSending(mutationKey);
+  const held = useHeldThroughAnswer(sending);
+  const replyHeld = () => held || sendingNow();
   // A file's text joins the draft of the ask it was pasted or dropped under, which its press
   // carries (`useDraftUpload`): a host may draw this composer for another ask before it lands.
   const upload = useDraftUpload((text: string, askId: string) =>
@@ -243,7 +246,7 @@ export function AskReplyComposer({
     event.preventDefault();
     const text = body.trim();
     // A reply sent while a picture is still uploading would go without it.
-    if (text === "" || sending || uploading) {
+    if (text === "" || replyHeld() || uploading) {
       return;
     }
     submit.mutate({ ask, questionWords: question.line(), text });
@@ -254,34 +257,45 @@ export function AskReplyComposer({
       {question.reads}
       <MentionField
         body={body}
-        disabled={sending}
+        held={held}
         issueKey={ask.issue_key ?? undefined}
         label="Reply"
         labelClassName={`block text-sm font-medium ${textSecondaryOnCanvas}`}
         onChange={(change) => setBody(change.body)}
         onDrop={
-          uploadOwner === undefined ? undefined : (event) => upload.drop(event, uploadOwner, ask.id)
+          uploadOwner === undefined
+            ? undefined
+            : (event) => {
+                if (replyHeld()) event.preventDefault();
+                else upload.drop(event, uploadOwner, ask.id);
+              }
         }
         onKeyDown={(event) => submitOnModifiedEnter(event, { disabled: uploading })}
         onPaste={
           uploadOwner === undefined
             ? undefined
-            : (event) => upload.paste(event, uploadOwner, ask.id)
+            : (event) => {
+                if (replyHeld()) event.preventDefault();
+                else upload.paste(event, uploadOwner, ask.id);
+              }
         }
         writing={dispatchWritingBox("ask-thread-reply", "comment")}
       />
       <DraftUploadStatus upload={upload} />
       <button
-        className={`self-start rounded-lg border px-3 py-1.5 text-sm font-medium ${borderStrong} ${textSecondaryOnSurface} ${enabledCardHoverBorder} disabled:cursor-not-allowed disabled:opacity-50`}
-        disabled={body.trim() === "" || sending || uploading}
+        aria-disabled={held || undefined}
+        className={`self-start rounded-lg border px-3 py-1.5 text-sm font-medium ${borderStrong} ${textSecondaryOnSurface} ${enabledCardHoverBorder} refused:cursor-not-allowed refused:opacity-50`}
+        disabled={!held && (body.trim() === "" || uploading)}
         type="submit"
       >
-        {sending ? "Replying…" : "Reply"}
+        {held ? "Replying…" : "Reply"}
       </button>
       {submit.isError ? (
         <QueryError
           message={stoppedNote(submit, "your reply", "posted") ?? "Could not post your reply."}
-          onRetry={submit.retry}
+          onRetry={() => {
+            if (!replyHeld()) submit.retry();
+          }}
           retrying={submit.isPending}
         />
       ) : null}

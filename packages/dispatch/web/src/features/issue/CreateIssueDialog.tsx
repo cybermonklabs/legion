@@ -6,6 +6,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { ApiError, api, type WriteBounds } from "../../api/client";
 import { projectsQuery } from "../../api/queries";
 import type { CreateIssueInput, Issue } from "../../api/types";
+import { heldField, heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -91,6 +92,7 @@ export function CreateIssueDialog({
       setSpec("");
     },
   });
+  const held = useHeldThroughAnswer(mutation.isPending);
 
   const available = projects.data ?? [];
   const selectedProject =
@@ -100,8 +102,9 @@ export function CreateIssueDialog({
     "";
   const trimmedTitle = title.trim();
   const trimmedSpec = spec.trim();
-  const canSubmit = selectedProject !== "" && trimmedTitle !== "" && !mutation.isPending;
-  const submit = (force: boolean) =>
+  const hasRequiredFields = selectedProject !== "" && trimmedTitle !== "";
+  const submit = (force: boolean) => {
+    if (held || !hasRequiredFields) return;
     submitGuard.guard(() =>
       mutation.mutate({
         project: selectedProject,
@@ -110,16 +113,18 @@ export function CreateIssueDialog({
         ...(force ? { force } : {}),
       })
     );
+  };
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (canSubmit) {
-      submit(false);
-    }
+    submit(false);
   };
   const duplicate =
     mutation.error instanceof ApiError && mutation.error.code === "POSSIBLE_DUPLICATE"
       ? mutation.error
       : undefined;
+  // A forced create clears the duplicate error as it starts. Keep the button the reader
+  // pressed in place until that write is answered.
+  const showCreateAnyway = duplicate !== undefined || (held && mutation.variables?.force === true);
 
   return (
     <>
@@ -169,7 +174,7 @@ export function CreateIssueDialog({
             Title
             <input
               className={`mt-1 block min-h-11 w-full rounded-lg border px-3 py-2 text-sm font-normal outline-none ${inputClasses(true)}`}
-              disabled={mutation.isPending}
+              {...heldField(held)}
               maxLength={ISSUE_TITLE_MAX}
               onChange={(event) => {
                 mutation.forgetUnanswered();
@@ -183,7 +188,7 @@ export function CreateIssueDialog({
           <MentionField
             body={spec}
             className="text-sm"
-            disabled={mutation.isPending}
+            held={held}
             label="Spec (optional)"
             onChange={(change) => setSpec(change.body)}
             onKeyDown={(event) => submitOnModifiedEnter(event)}
@@ -206,7 +211,9 @@ export function CreateIssueDialog({
                     ? mutation.error.message
                     : "Could not create the issue.")
                 }
-                onRetry={() => submitGuard.retryLast(mutation)}
+                onRetry={() => {
+                  if (!held) submitGuard.retryLast(mutation);
+                }}
                 retrying={mutation.isPending}
               />
             ) : (
@@ -223,22 +230,23 @@ export function CreateIssueDialog({
             >
               Cancel
             </button>
-            {duplicate === undefined ? null : (
+            {showCreateAnyway ? (
               <button
-                className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-                disabled={!canSubmit}
-                onClick={() => submit(true)}
+                className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} refused:cursor-not-allowed refused:opacity-50`}
+                disabled={!held && !hasRequiredFields}
+                {...heldPress(held, () => submit(true))}
                 type="button"
               >
-                Create anyway
+                {held ? "Creating…" : "Create anyway"}
               </button>
-            )}
+            ) : null}
             <button
+              aria-disabled={held || undefined}
               className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
-              disabled={!canSubmit}
+              disabled={!held && !hasRequiredFields}
               type="submit"
             >
-              {mutation.isPending ? "Creating…" : "Create"}
+              {held ? "Creating…" : "Create"}
             </button>
           </div>
         </form>

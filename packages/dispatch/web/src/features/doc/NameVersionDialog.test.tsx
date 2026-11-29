@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
 // biome-ignore lint/style/noRestrictedImports: the Enter that ends an input method's composition below, which user-event cannot mark as one
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
+
+import { pressHeld } from "../../__tests__/held-press";
 
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { NameVersionDialog } from "./NameVersionDialog";
@@ -64,6 +67,46 @@ test("Enter submits the trimmed summary", async () => {
     await user.keyboard("{Enter}");
     expect(saved).toEqual(["Tightened the intro"]);
   } finally {
+    view.unmount();
+  }
+});
+
+test.each([
+  ["Save keeps the focus while the version is named", "button", "Save"],
+  [
+    "Enter in the version box keeps the focus in the box while the version is named",
+    "textbox",
+    "What changed?",
+  ],
+] as const)("%s", async (_title, role, name) => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<void>();
+  const saved: string[] = [];
+  function Dialog() {
+    const [saving, setSaving] = useState(false);
+    return (
+      <NameVersionDialog
+        error={null}
+        onClose={() => {}}
+        onSave={(summary) => {
+          saved.push(summary);
+          setSaving(true);
+          void answer.promise.then(() => setSaving(false));
+        }}
+        open
+        saving={saving}
+      />
+    );
+  }
+  const view = render(<Dialog />);
+  try {
+    const field = screen.getByLabelText("What changed?");
+    await user.click(field);
+    await user.paste("Tightened the intro");
+    await pressHeld(user, screen.getByRole(role, { name }), { name, sent: () => saved.length });
+    expect(screen.getByRole("button", { name: "Saving…" })).toBeInTheDocument();
+  } finally {
+    await act(async () => answer.resolve());
     view.unmount();
   }
 });

@@ -9,6 +9,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { pressHeld } from "../../__tests__/held-press";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type DeclineAskInput, NetworkError } from "../../api/client";
@@ -262,6 +263,51 @@ test("a decline sends the person's note and closes the question", async () => {
     expect(card.queryByRole("dialog")).not.toBeInTheDocument();
   } finally {
     view.unmount();
+  }
+});
+
+test.each([
+  ["Decline keeps the focus while the decline runs", "button", "Decline to answer", "{Enter}"],
+  [
+    "a modified Enter in the note box keeps the focus in the box while the decline runs",
+    "textbox",
+    "Note (optional)",
+    "{Meta>}{Enter}{/Meta}",
+  ],
+] as const)("%s", async (_title, role, name, press) => {
+  const user = userEvent.setup();
+  const open = openAsk();
+  const note = "The release owner decides this one.";
+  const declined = declinedAsk(note);
+  const answer = Promise.withResolvers<Ask>();
+  const sent: DeclineAskInput[] = [];
+  const { view, queryClient } = renderCard(
+    <AskCard
+      ask={open}
+      declineAsk={(_id, input) => {
+        sent.push(input);
+        return answer.promise;
+      }}
+      getAskThread={async () => thread(declined)}
+      initialThread={thread(open)}
+    />
+  );
+  const card = within(view.container);
+  try {
+    await user.click(await card.findByRole("button", { name: "Decline to answer" }));
+    const dialog = within(card.getByRole("dialog", { name: "Decline to answer" }));
+    await user.click(dialog.getByRole("textbox", { name: "Note (optional)" }));
+    await user.paste(note);
+    await pressHeld(user, dialog.getByRole(role, { name }), {
+      name,
+      press,
+      sent: () => sent.length,
+    });
+    expect(dialog.getByRole("button", { name: "Declining…" })).toBeInTheDocument();
+  } finally {
+    await act(async () => answer.resolve(declined));
+    view.unmount();
+    queryClient.clear();
   }
 });
 

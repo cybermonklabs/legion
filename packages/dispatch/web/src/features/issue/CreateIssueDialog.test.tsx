@@ -1,13 +1,14 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the dialog form's own submit, which user-event has no form for
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { pressHeld } from "../../__tests__/held-press";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -145,6 +146,61 @@ test("preselects the route's project, submits title and spec, and opens the crea
     ]);
     expect(closed).toBe(1);
   } finally {
+    view.unmount();
+  }
+});
+
+test.each([
+  ["Create keeps the focus while the issue is created", "button", "Create", "{Enter}"],
+  [
+    "Create anyway keeps the focus while the issue is created",
+    "button",
+    "Create anyway",
+    "{Enter}",
+  ],
+  [
+    "Enter in the Title box keeps the focus in the box while the issue is created",
+    "textbox",
+    "Title",
+    "{Enter}",
+  ],
+  [
+    "a modified Enter in the Spec box keeps the focus in the box while the issue is created",
+    "textbox",
+    "Spec (optional)",
+    "{Control>}{Enter}{/Control}",
+  ],
+] as const)("%s", async (_title, role, name, press) => {
+  const answer = Promise.withResolvers<Issue>();
+  const sent: CreateIssueInput[] = [];
+  const force = name === "Create anyway";
+  const view = renderDialog(userEvent.setup(), async (input) => {
+    if (force && input.force !== true && sent.length === 0) {
+      throw new ApiError(409, {
+        code: "POSSIBLE_DUPLICATE",
+        error: "Possible duplicate of CORE-1",
+      });
+    }
+    sent.push(input);
+    return answer.promise;
+  });
+  try {
+    await projectPicked();
+    await view.user.click(screen.getByRole("textbox", { name: "Title" }));
+    await view.user.paste("Ship the keymap");
+    if (force) {
+      await view.user.click(screen.getByRole("button", { name: "Create" }));
+      await screen.findByRole("button", { name });
+    }
+    const pressed = screen.getByRole(role, { name });
+    await pressHeld(view.user, pressed, { name, press, sent: () => sent.length });
+    expect(sent[0]?.force).toBe(force ? true : undefined);
+    if (role === "button") expect(pressed).toHaveTextContent("Creating…");
+  } finally {
+    const input = sent[0];
+    if (input !== undefined) {
+      await act(async () => answer.resolve(issue(input, "CORE-7")));
+    }
     view.unmount();
   }
 });

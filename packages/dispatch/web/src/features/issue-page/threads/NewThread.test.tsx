@@ -5,6 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
 import { REFUSAL } from "../../../__tests__/draft-matrix-fixture";
+import { heldNotDisabled } from "../../../__tests__/held-press";
 import { answerRequests } from "../../../__tests__/network";
 import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
@@ -228,9 +229,9 @@ describe("New thread (R10, R11, R15)", () => {
       expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
         [KEY, { body: WORDS, delivery: "steer", target: PLANNER_ROLE }],
       ]);
-      await waitFor(() => expect(messageField()).toBeDisabled());
+      await waitFor(() => expect(heldNotDisabled(messageField(), "Message")).toBe(true));
       expect(sendButton()).toHaveTextContent(ANSWER_LINES.sending);
-      expect(sendButton()).toBeDisabled();
+      expect(heldNotDisabled(sendButton() as HTMLButtonElement, "Send")).toBe(true);
       expect(messageField().value, "the send took the reader's words").toBe(WORDS);
     } finally {
       await act(async () => answered.resolve(CREATED));

@@ -5,6 +5,7 @@ import { act, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
+import { pressHeld } from "../../../__tests__/held-press";
 import { plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
 import type { Message } from "../../../api/types";
@@ -170,5 +171,39 @@ describe("the message boxes of an opened record (R10, R15)", () => {
         window.restore();
       }
     });
+  }
+});
+
+test.each([
+  ["Send keeps the focus while the message is sent", "button", CONTROL_LABELS.send, "{Enter}"],
+  [
+    "a modified Enter in the message box keeps the focus in the box while the message is sent",
+    "textbox",
+    CONTROL_LABELS.reply,
+    "{Meta>}{Enter}{/Meta}",
+  ],
+] as const)("%s", async (_title, role, name, press) => {
+  const window = stubWindow(1440);
+  answerThreads();
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<Message>();
+  const create = spyOn(api, "createMessage").mockReturnValue(answer.promise);
+  const client = signedInAsReader(newQueryClient());
+  const drawn = drawThreads(threadsAt(ROOT.id), { client });
+  try {
+    await openBoxes(user);
+    const composer = within(box(ROOT.id) as HTMLElement);
+    await user.type(composer.getByRole("textbox", { name: CONTROL_LABELS.reply }), WORDS);
+    await pressHeld(user, composer.getByRole(role, { name }), {
+      name,
+      press,
+      sent: () => create.mock.calls.length,
+    });
+    expect(composer.getByRole("button", { name: "Sending…" })).toBeInTheDocument();
+  } finally {
+    await act(async () => answer.resolve(CREATED));
+    drawn.done();
+    create.mockRestore();
+    window.restore();
   }
 });

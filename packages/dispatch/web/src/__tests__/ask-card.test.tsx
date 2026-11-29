@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a form's own submit, the same-task pair of presses, a press on a control the send holds disabled, and a key that must not press the button it reaches
+// biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a form's own submit, the same-task pair of presses, and a key that must not press the button it reaches
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -28,6 +28,7 @@ import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { commentDeliveryFields } from "./comment-fixture";
 import { realClock, tick } from "./fake-clock";
 import { graphNode } from "./graph-fixture";
+import { heldNotDisabled } from "./held-press";
 import { keyedAttempt } from "./keyed-attempt";
 import { specFormRefusal, specFormRefusalBody } from "./spec-form-fixture";
 import { userOnFakeClock } from "./user";
@@ -2849,7 +2850,7 @@ test("AskCard with no replies offers Write a reply only once the ask is not open
   }
 });
 
-test("a reply composer remounted while its send is out shows the draft disabled and posts once", async () => {
+test("a reply composer remounted while its send is out holds the draft and posts once", async () => {
   const user = userEvent.setup();
   const input = answered(ask(), []);
   const sent = Promise.withResolvers<Comment>();
@@ -2878,16 +2879,16 @@ test("a reply composer remounted while its send is out shows the draft disabled 
   try {
     const field = second.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
     expect(field.value).toBe("hello");
-    expect(field.disabled).toBe(true);
-    const send = second.getByRole("button", { name: /^Repl/ }) as HTMLButtonElement;
-    expect(send.disabled).toBe(true);
-    // The send holds this one disabled, and user-event refuses a disabled control; the point of
-    // this line is that the press the browser still delivers posts nothing a second time.
-    fireEvent.click(send);
+    expect(heldNotDisabled(field, "Reply field")).toBe(true);
+    const send = second.getByRole("button", { name: "Replying…" }) as HTMLButtonElement;
+    expect(heldNotDisabled(send, "Reply button")).toBe(true);
+    await user.click(send);
 
     await act(async () => sent.resolve(reply({ body: "hello" })));
-    await waitFor(() => expect(field.value).toBe(""));
-    expect(field.disabled).toBe(false);
+    await waitFor(() => {
+      expect(field.value).toBe("");
+      expect(heldNotDisabled(field, "Reply field")).toBe(false);
+    });
     expect(bodies).toEqual(["hello"]);
   } finally {
     second.unmount();
@@ -2920,8 +2921,8 @@ test("two reply composers for one ask share its draft and its send", async () =>
 
     await user.click(view.getAllByRole("button", { name: "Reply" })[1] as HTMLElement);
     await waitFor(() => expect(bodies).toEqual(["One draft"]));
-    expect(margin.disabled).toBe(true);
-    expect(block.disabled).toBe(true);
+    expect(heldNotDisabled(margin, "margin Reply field")).toBe(true);
+    expect(heldNotDisabled(block, "block Reply field")).toBe(true);
 
     await act(async () => sent.resolve(reply({ body: "One draft" })));
     await waitFor(() => expect(margin.value).toBe(""));
