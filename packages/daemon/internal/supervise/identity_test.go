@@ -261,11 +261,98 @@ func TestATesterPhaseTaskWaitsForTheImplementersTurnToEnd(t *testing.T) {
 	}
 }
 
+// Background work of a role — a subagent, a job — goes on writing the working copy the issue's
+// roles share after the role's turn ended, so a phase task that would adopt that working copy
+// waits while a claim of its issue reports such work running: another role's, and the claim's
+// own, whose job writes under the very adoption its next task would make. The hold reads the
+// claim's issue, adopts and sends nothing while the report stands, and the sweep's next
+// observation after the work ends adopts and sends the task, once.
+func TestAPhaseTaskWaitsWhileAClaimOfItsIssueReportsBackgroundWork(t *testing.T) {
+	bot := runtime.GitIdentity{Name: "legion-tester[bot]", Email: "7+legion-tester[bot]@users.noreply.github.com"}
+	for _, tc := range []struct {
+		name   string
+		holder claim.Token
+	}{
+		{name: "another role's", holder: testToken},
+		{name: "its own", holder: testerToken},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarnessOf(t, testerClaim())
+			h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
+			running := true
+			var asked []string
+			h.deps.IssueBackgroundWork = func(_ context.Context, issue string) (claim.Token, []string, bool, error) {
+				asked = append(asked, issue)
+				if !running {
+					return "", nil, false, nil
+				}
+				return tc.holder, []string{"subagent"}, true, nil
+			}
+			h.restart()
+			h.reach(StateReady)
+
+			h.must(RequestDeliver{Claim: testerToken, Task: "test the branch", Phase: phase.Testing, Generation: 5})
+
+			h.wantPrompts(0)
+			h.wantCalls("AdoptWorkingCopy", 0)
+			if p := h.pending(); p.Prompted || !p.ConfirmedAt.IsZero() {
+				t.Fatalf("pending %+v, want the task held, unprompted, while the background work runs", p)
+			}
+			if len(asked) == 0 || asked[0] != testerClaim().Issue {
+				t.Fatalf("background work was read for issues %v, want the claim's issue %s", asked, testerClaim().Issue)
+			}
+
+			running = false
+			h.observe(runtime.Alive)
+
+			if sent := h.wantPrompts(1)[0]; sent.Message != "test the branch" {
+				t.Fatalf("sent %+v, want the tester's task once the background work ended", sent)
+			}
+			if adoptions := h.wantCalls("AdoptWorkingCopy", 1); adoptions[0].Identity != bot {
+				t.Fatalf("adoptions = %+v, want one for %v", adoptions, bot)
+			}
+		})
+	}
+}
+
+// An agent can be in a turn the daemon has not seen start: one an Envoy message started, whose
+// agent_start the daemon has not read. The adoption runs before the prompt, so a phase task sent
+// then would move that turn's edits off the commit they were written on before the agent's busy
+// answer came back. The agent is asked first: one that says it is in a turn records the claim
+// working, and nothing is adopted or sent. The end of that turn adopts and sends the task, once.
+func TestAPhaseTaskWaitsForATurnOfItsAgentTheDaemonHasNotSeenStart(t *testing.T) {
+	bot := runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}
+	h := newHarness(t)
+	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
+	h.restart()
+	h.reach(StateReady)
+	h.conn.SetStreaming(true)
+
+	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 5})
+
+	h.wantPrompts(0)
+	h.wantCalls("AdoptWorkingCopy", 0)
+	h.wantState(StateWorking)
+	if p := h.pending(); p.Prompted || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending %+v, want the task held, unprompted, while the agent's own turn runs", p)
+	}
+
+	h.conn.SetStreaming(false)
+	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+
+	if sent := h.wantPrompts(1)[0]; sent.Message != "implement the plan" {
+		t.Fatalf("sent %+v, want the task once the agent's turn ended", sent)
+	}
+	if adoptions := h.wantCalls("AdoptWorkingCopy", 1); adoptions[0].Identity != bot {
+		t.Fatalf("adoptions = %+v, want one for %v", adoptions, bot)
+	}
+}
+
 // A delivery that is no phase task adopts nothing: a message another role sent, a notice, a
 // reminder, an operator's own task. The role is not about to commit for a phase, and the working
 // copy is the issue's rather than this claim's, so nothing is asked of the App and nothing is
 // taken from the role working in that copy — which is also why such a prompt waits for no turn of
-// another role: it has no adoption to hold back.
+// another role, and for no background work: it has no adoption to hold back.
 func TestADeliveryThatIsNoPhaseTaskAdoptsNothingAndWaitsForNoTurn(t *testing.T) {
 	h := newHarness(t)
 	var asked []claim.Role
@@ -277,6 +364,10 @@ func TestADeliveryThatIsNoPhaseTaskAdoptsNothingAndWaitsForNoTurn(t *testing.T) 
 	h.deps.IssueInTurn = func(string, claim.Token) (claim.Token, bool) {
 		reads++
 		return testerToken, true
+	}
+	h.deps.IssueBackgroundWork = func(context.Context, string) (claim.Token, []string, bool, error) {
+		reads++
+		return testerToken, []string{"subagent"}, true, nil
 	}
 	h.restart()
 	h.reach(StateReady)
@@ -291,6 +382,6 @@ func TestADeliveryThatIsNoPhaseTaskAdoptsNothingAndWaitsForNoTurn(t *testing.T) 
 		t.Fatalf("identity asked for roles %v, want none for a delivery that is no phase task", asked)
 	}
 	if reads != 0 {
-		t.Fatalf("the issue's turns were read %d times, want none: a delivery that adopts nothing is held by no turn", reads)
+		t.Fatalf("the issue's turns and background work were read %d times, want none: a delivery that adopts nothing is held by neither", reads)
 	}
 }

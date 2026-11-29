@@ -774,3 +774,75 @@ func TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue(t *testing.T) {
 		t.Fatalf("adoptions = %+v, want one more, for the tester's App", made)
 	}
 }
+
+// The daemon answers supervise's Deps.IssueBackgroundWork from every live claim of the issue, the
+// asking claim's own included (claimBackgroundWork): each claim's last turn from its machine's
+// published claim, and its report from the record of that launch (Deps.ClaimActivity), where the
+// activity route writes it. A report of background work running since that turn started holds the
+// tester's phase task, adopting and sending nothing; once the session reports the work ended, the
+// next trigger adopts and sends the task.
+func TestAPhaseTaskWaitsForBackgroundWorkAClaimOfItsIssueReported(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		holder claim.Role
+	}{
+		{name: "the implementer's", holder: claim.RoleImplementer},
+		{name: "the tester's own", holder: claim.RoleTester},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newIssueRig(t)
+			var mu sync.Mutex
+			reports := map[claim.Token]supervise.ActivityReport{}
+			report := func(token claim.Token, r supervise.ActivityReport) {
+				mu.Lock()
+				defer mu.Unlock()
+				reports[token] = r
+			}
+			rig.sup.deps.ClaimActivity = func(_ context.Context, token claim.Token, _ uint64) (supervise.ActivityReport, bool, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				r, held := reports[token]
+				return r, held, nil
+			}
+			rig.sup.deps.IssueBackgroundWork = rig.sup.claimBackgroundWork
+			implementer, _ := rig.ready(claim.RoleImplementer, fake.NewConn())
+			testerConn := fake.NewConn()
+			tester, waiting := rig.ready(claim.RoleTester, testerConn)
+			holder := implementer
+			if tc.holder == claim.RoleTester {
+				holder = tester
+			}
+			report(holder, supervise.ActivityReport{At: time.Now(), Background: true, Kinds: []string{"subagent"}})
+			adoptions := rig.adoptions()
+
+			if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test the branch", ID: "outbox:2",
+				Phase: phase.Testing, Generation: 1}); err != nil {
+				t.Fatalf("deliver the tester's task: %v", err)
+			}
+			waiting.Wait()
+
+			if prompts := testerConn.Prompts(); len(prompts) != 0 {
+				t.Fatalf("the tester was prompted %+v while %s background work ran; want its task held", prompts, tc.name)
+			}
+			if got := rig.adoptions(); got != adoptions {
+				t.Fatalf("adoptions = %d while %s background work ran, want the %d made before it", got, tc.name, adoptions)
+			}
+
+			report(holder, supervise.ActivityReport{At: time.Now()})
+			if err := waiting.Handle(rig.ctx, supervise.IssueTurnEnded{Claim: tester}); err != nil {
+				t.Fatalf("wake the tester: %v", err)
+			}
+			waiting.Wait()
+
+			if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test the branch" {
+				t.Fatalf("the tester was prompted %+v once the background work ended, want its own task once", prompts)
+			}
+			made := rig.rt.CallsOf("AdoptWorkingCopy")
+			if len(made) != adoptions+1 || made[adoptions].Identity.Name != "legion-tester[bot]" {
+				t.Fatalf("adoptions = %+v, want one more, for the tester's App", made)
+			}
+		})
+	}
+}

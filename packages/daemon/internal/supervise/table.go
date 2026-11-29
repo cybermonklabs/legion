@@ -2227,13 +2227,19 @@ func lateRefused(m *Machine, ctx context.Context, ev Event) error {
 // after the agent stops streaming, by the stall backstop from the step written here, and by a
 // death.
 func (m *Machine) recordBusyTurn(ctx context.Context) error {
+	return m.recordAgentTurn(ctx, "supervise: the agent's busy answer records the claim working; its task waits for the end of the turn the agent is in")
+}
+
+// recordAgentTurn is recordBusyTurn's record, logged with line, which says what told the daemon of
+// the turn: a busy answer, or the agent's answer, asked before a phase task's adoption, that it is
+// in a turn (sendPending).
+func (m *Machine) recordAgentTurn(ctx context.Context, line string) error {
 	if state := m.claim.State; state != StateReady && state != StateIdle {
 		return nil
 	}
 	m.claim.State = StateWorking
 	m.busyTurn = true
-	m.log.Info("supervise: the agent's busy answer records the claim working; its task waits for the end of the turn the agent is in",
-		"delivery", pendingID(m.claim.Pending), "outstanding", m.outstanding)
+	m.log.Info(line, "delivery", pendingID(m.claim.Pending), "outstanding", m.outstanding)
 	m.startTurn("")
 	if err := m.durableWrite(ctx, StateWorking, m.persist); err != nil {
 		return err

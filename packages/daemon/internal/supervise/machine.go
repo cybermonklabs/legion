@@ -1222,6 +1222,15 @@ type Deps struct {
 	// that prompt's adoption go out (ClaimView.SendInFlight) — which is read without waiting on
 	// any decision in flight (Machine.View). nil holds no delivery back.
 	IssueInTurn func(issue string, except claim.Token) (claim.Token, bool)
+	// IssueBackgroundWork names a live claim of issue, any role's and the asking claim's own
+	// included, whose process reported background work of its own running since its last turn
+	// started (claim.ReadSessionWork's WorkRunning), with the kinds that report named, and reports
+	// whether there is one. Such work — a subagent, a job — goes on writing the working copy the
+	// issue's roles share after its turn ended, so a phase task that would adopt that working copy
+	// waits for it as it waits for a turn (sendPending). The report is read from the record, where
+	// the activity route writes it, since a machine's own claim holds it only as read at boot. nil
+	// holds no delivery back.
+	IssueBackgroundWork func(ctx context.Context, issue string) (holder claim.Token, kinds []string, running bool, err error)
 	// PhaseHolds says whether issue is still in phase p on run generation: the workflow enqueues a
 	// task for the phase and run its issue was in, and the outbox refuses to start a role for a
 	// phase the issue has left (daemon/outbox.go), so a delivery queued before the phase or the run

@@ -118,6 +118,38 @@ func (s *supervisor) claimInTurn(issue string, except claim.Token) (claim.Token,
 	return "", false
 }
 
+// claimBackgroundWork names a live claim of issue, the asking claim's own included, whose process
+// reported background work of its own running since its last turn started, for the adoption a
+// phase task makes of the working copy an issue's roles share (supervise's
+// Deps.IssueBackgroundWork). A subagent or a job of a role goes on writing that working copy after
+// the role's turn ended, and the asking claim's own counts as much as another's: its agent's next
+// turn is the task's, and the adoption before it would move the job's edits off their commit.
+//
+// Each claim's turn is read from its machine's published claim (Claim.LastTurnStart), which every
+// turn moves, and its report from the record of that claim's launch (Deps.ClaimActivity), since
+// the activity route writes the store and posts nothing to the machine: a machine holds the report
+// only as it read it at its own boot. A report read before the turn started says nothing of what
+// runs now (claim.ReadSessionWork), as the pod update round reads it (backgroundClaims).
+func (s *supervisor) claimBackgroundWork(ctx context.Context, issue string) (claim.Token, []string, bool, error) {
+	if issue == "" || s.deps.ClaimActivity == nil {
+		return "", nil, false, nil
+	}
+	for _, machine := range s.supervised() {
+		view := machine.View()
+		if view.Issue != issue || view.Gone() {
+			continue
+		}
+		report, held, err := s.deps.ClaimActivity(ctx, view.Token, view.Generation)
+		if err != nil {
+			return "", nil, false, err
+		}
+		if held && claim.ReadSessionWork(report.At, view.LastTurnStart, report.Background) == claim.WorkRunning {
+			return view.Token, report.Kinds, true, nil
+		}
+	}
+	return "", nil, false, nil
+}
+
 // wakeIssue tells the issue's other claims that token's turn has ended, once token's own machine
 // has recorded that end: a claim holding a task it would not adopt the shared working copy for
 // can send it now (supervise's IssueTurnEnded). It is posted after the machine's decision rather

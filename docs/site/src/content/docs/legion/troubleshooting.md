@@ -1456,11 +1456,15 @@ These tasks adopt nothing:
 
 Notices, hooks, merge-forward messages and phase reminders reach the agent through Envoy or through its plugin, not as a task, so they adopt nothing either.
 
-**A phase task waits for the turns of the other roles.**
+**A phase task waits for the turns of the other roles, for background work, and for a turn of its own agent.**
 The daemon does not send a phase task while another claim of the same issue is in a turn, or while a prompt is on its way to one.
 It sends the task when that turn ends, and the adoption runs then.
+It also holds the task while any claim of the issue, the task's own claim included, reports background work running since its last turn started: a subagent or a job, which goes on writing the working copy after its turn ended.
+An Oh My Pi pane reports within seconds of that work's end, and the daemon's next sweep sends the task.
+Before the adoption, the daemon asks the agent whether it is in a turn, such as one that an Envoy message started.
+An agent that answers yes is recorded in a turn, and the end of that turn sends the task.
 
-**Four lines in the daemon's log show what each adoption did.**
+**Six lines in the daemon's log show what each adoption did.**
 Each line carries the `claim` attribute, whose value is `legion-<project>-<key in lower case>-<role>`, for example `legion-widgets-widgets-12-implementer`.
 So search the daemon's own log for the key and the `-` after it, without regard to case: the `-` keeps out the lines of a longer key, such as `WIDGETS-120` for `WIDGETS-12`.
 Read the log of the daemon's pod under Kubernetes, or the output of `legion start` under tmux:
@@ -1484,6 +1488,11 @@ A search that finds no line for a time before the first line does not show that 
 
 - `supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share` is a phase task that waits.
   `inTurn` names the claim whose turn holds it.
+
+- `supervise: a claim of this issue reports background work running; the phase task waits rather than adopt the working copy they share` is a phase task that waits for background work.
+  `background` names the claim that reported the work, and `kinds` names what runs: `subagent`, `async-job` or `claude-background-task`.
+
+- `supervise: the agent is in a turn the daemon has not seen start; its phase task waits for that turn's end rather than adopt the working copy under it` is a phase task that waits for a turn of its own agent.
 
 - `supervise: the shim refused to adopt the working copy; the prompt was never sent` is an adoption that failed, with the shim's own words.
   The task stays queued, and the refusal counts against the prompt budget of the claim.

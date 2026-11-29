@@ -1192,11 +1192,39 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// machine's decision publishes (ClaimView.SendInFlight), a tail of its own locked section
 	// with no agent round trip in it. Two sends that start inside each other's tail are what
 	// remains, and no answer read outside the other machine's lock can rule that out.
+	//
+	// Two more writers of that working copy hold the task the same way. A claim of the issue whose
+	// process reported background work of its own running since its last turn started, this
+	// claim's included (Deps.IssueBackgroundWork), goes on writing after its turn ended: a subagent
+	// or a job. An Oh My Pi session reports again within seconds of that work's end (its pane reads
+	// its jobs every 5 s and reports a change), and the sweep's next observation decides the hold
+	// again, so the task goes within a sweep of that report. And this claim's own
+	// agent can be in a turn the daemon has not seen start, as one an Envoy message starts: the
+	// adoption runs before the prompt, so a send that meets only the agent's busy answer has
+	// already moved that turn's edits off its commit. So the agent is asked first (streaming),
+	// unless the question a restart left asked it above in this same decision, and an agent that
+	// says it is in a turn records the claim working for that turn, as a busy answer does
+	// (recordAgentTurn), and the end of that turn sends the task. An agent that cannot answer is
+	// sent the task as before, since its prompt meets the same fault.
 	if m.adopts(*p) {
 		if other, inTurn := m.issueInTurn(); inTurn {
 			m.log.Info("supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share",
 				"delivery", p.ID, "issue", m.claim.Issue, "inTurn", other)
 			return nil
+		}
+		holder, kinds, running, err := m.issueBackgroundWork(ctx)
+		if err != nil {
+			return err
+		}
+		if running {
+			m.log.Info("supervise: a claim of this issue reports background work running; the phase task waits rather than adopt the working copy they share",
+				"delivery", p.ID, "issue", m.claim.Issue, "background", holder, "kinds", kinds)
+			return nil
+		}
+		if !askAgent {
+			if streaming, _ := m.streaming(ctx, conn); streaming {
+				return m.recordAgentTurn(ctx, "supervise: the agent is in a turn the daemon has not seen start; its phase task waits for that turn's end rather than adopt the working copy under it")
+			}
 		}
 	}
 	// A resume task is written at its send, wherever that send is decided: one on a daemon that
@@ -2071,6 +2099,25 @@ func (m *Machine) issueInTurn() (claim.Token, bool) {
 		return "", false
 	}
 	return m.deps.IssueInTurn(m.claim.Issue, m.claim.Token)
+}
+
+// issueBackgroundWork names a claim of this claim's issue, this claim included, whose process
+// reported background work of its own running since its last turn started, with the kinds that
+// report named (Deps.IssueBackgroundWork). A daemon that wires no answer, and a claim of no issue,
+// hold nothing. The read is of the record and bounded as a decision's writes are (bounded); one
+// that fails holds the task, and the next trigger reads again.
+func (m *Machine) issueBackgroundWork(ctx context.Context) (claim.Token, []string, bool, error) {
+	if m.deps.IssueBackgroundWork == nil || m.claim.Issue == "" {
+		return "", nil, false, nil
+	}
+	reading, cancel := m.bounded(ctx)
+	defer cancel()
+	holder, kinds, running, err := m.deps.IssueBackgroundWork(reading, m.claim.Issue)
+	if err != nil {
+		return "", nil, false, fmt.Errorf("read whether a claim of %s runs background work before %s's phase task adopts their working copy: %w",
+			m.claim.Issue, m.claim.Token, err)
+	}
+	return holder, kinds, running, nil
 }
 
 // adopt hands the working copy the role's App identity before the phase task d reaches the agent,
