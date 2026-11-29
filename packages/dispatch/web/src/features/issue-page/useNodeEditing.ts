@@ -172,14 +172,14 @@ export function nodeEditable(
  * and on no link, control or chip in them (`pressed-words.ts`'s `rowWordsAt`), and at its click,
  * which a tap sends as well (`wordsPressAt`): a click that is a press, as a key's is not, on the
  * same words, that selected nothing - a drag that selects words opens no editor, and the
- * selection stays - on a row that is not the one edited and that the press gave the focus. The
- * point is read at that click, before the row the press focused draws its body (`pressInWords`);
- * the caret goes in a task later, once the tree has taken the press's focus (`IssueTree.tsx`'s
- * `usePressFocus`) and let go of an editing the press ended (the press rule, above), where the
- * row still holds the focus and the words. A press on a row that takes no caret only focuses it,
- * and one on a link or a control does what it does. The Spec view's statements and cells are no
- * rows this hook's listener reads: the Spec view reads its own press, by the same rule, so a
- * press puts the caret in a statement once.
+ * selection stays - on a row that is not the one edited and that holds the focus the press gave,
+ * itself or a code block or a table of its words. The point is read at that click, before the
+ * row the press focused draws its body (`pressInWords`); the caret goes in a task later, once the
+ * tree has taken the press's focus (`IssueTree.tsx`'s `usePressFocus`) and let go of an editing
+ * the press ended (the press rule, above), where the row still holds the focus and the words. A
+ * press on a row that takes no caret only focuses it, and one on a link or a control does what it
+ * does. The Spec view's statements and cells are no rows this hook's listener reads: the Spec
+ * view reads its own press, by the same rule, so a press puts the caret in a statement once.
  */
 export function useNodeEditing({
   artifacts,
@@ -937,7 +937,7 @@ export function useNodeEditing({
         const at = wordsPressAt(event, words, rows, row, pressReads.current.editingRow);
         if (at === undefined || row === null || rowKey === undefined || id === undefined) return;
         window.setTimeout(() => {
-          if (document.activeElement === row && row.contains(words)) {
+          if (row.contains(document.activeElement) && row.contains(words)) {
             pressReads.current.edit(rowKey, { id }, at);
           }
         }, 0);

@@ -8,15 +8,25 @@ export function focusedTreeItem(tree: HTMLElement): HTMLElement | null {
   return tree.contains(item) ? item : null;
 }
 
-/** Which words a press hit of a row `rows` selects - a statement of the Spec view
+/** What a press on a row's words is not: a link, a control or a chip, where the press is theirs. */
+const NO_WORDS = `${FOCUSABLE}, summary, [role="button"], [role="link"], [data-node-trail]`;
+
+/** A code block and a table, which scroll sideways in a row's words and take a tab stop for the
+ *  keys that scroll them (`RowText.tsx`'s `useOutOfTabOrder`): their words are the row's text. */
+const SCROLLER = "pre, table";
+
+/** Which words a press hit of a row `rows` selects - a statement or a kept row of the Spec view
  *  (`SpecFilterBody.tsx`), a row of the outline that takes a caret (`useNodeEditing.ts`) -
- *  excluding their links, controls and chips. */
+ *  excluding their links, controls and chips. A code block or a table in them is their words,
+ *  though it takes a tab stop (`SCROLLER`). */
 export function rowWordsAt(target: EventTarget | null, rows: string): HTMLElement | null {
   if (!(target instanceof Element)) return null;
-  const words = target.closest<HTMLElement>(`${rows} [data-node-words]`);
-  const control = target.closest(
-    `${FOCUSABLE}, summary, [role="button"], [role="link"], [data-node-trail]`
-  );
+  const words = target.closest<HTMLElement>("[data-node-words]");
+  if (words?.parentElement?.closest(rows) == null) return null;
+  let control = target.closest(NO_WORDS);
+  while (control?.matches(SCROLLER) === true) {
+    control = control.parentElement?.closest(NO_WORDS) ?? null;
+  }
   return words !== null && !words.contains(control) ? words : null;
 }
 
@@ -24,7 +34,9 @@ export function rowWordsAt(target: EventTarget | null, rows: string): HTMLElemen
  *  are what the press's `mousedown` hit (`rowWordsAt`), and the click is a press, as a key's is
  *  not, on the same words of a row `rows` selects, that selected nothing - a drag that selects
  *  words opens no editor, and the selection stays - on `row`, which has a key other than
- *  `editingRow`, the row edited, and which the press gave the focus. None where any of that fails. */
+ *  `editingRow`, the row edited, and which holds the focus the press gave: the row itself, or a
+ *  code block or a table of its words, which takes the focus of a press on it. None where any of
+ *  that fails. */
 export function wordsPressAt(
   event: MouseEvent,
   words: HTMLElement | null,
@@ -40,7 +52,7 @@ export function wordsPressAt(
     window.getSelection()?.isCollapsed !== false &&
     rowKey !== undefined &&
     rowKey !== editingRow &&
-    document.activeElement === row
+    row?.contains(document.activeElement) === true
   ) {
     return pressInWords(words, event.clientX, event.clientY);
   }
@@ -87,7 +99,9 @@ function isAtom(element: Element): boolean {
  * is counted, ends the line the press was on: the count is the end of that line, before the "\n",
  * with no `after: "text"`, and the editor puts the caret there, before the break or at the end of
  * the paragraph before. A place inside a hard break stands at the break, and a place at a
- * paragraph's first place stands in that paragraph, after its start.
+ * paragraph's first place stands in that paragraph, after its start. The end of the place's
+ * paragraph ends its line whatever block follows it, a code block or a heading too: a press there
+ * goes into no text after it, and past at most the atoms the paragraph ends with.
  * Where an atom is the last thing counted before a press there, or before a press past everything
  * counted, the press says it fell past that atom (`after: "atoms"`), and the editor puts the
  * caret after the atom, on its line, rather than before it; a press inside the atom still counts
@@ -123,12 +137,16 @@ export function pressInWords(words: HTMLElement, x: number, y: number): CaretAt 
   if (node === undefined || !words.contains(node)) return { x, y, offset: 0 };
   const end = doc.createRange();
   end.setStart(node, position?.offset ?? range?.startOffset ?? 0);
-  const atom = (node instanceof Element ? node : node.parentElement)?.closest(HELD_OTHERWISE);
-  if (atom == null) toLineEnd(words, end);
-  else if (pastAtomEnd(atom, x, y)) {
-    end.setStartAfter(atom);
+  const marked = (node instanceof Element ? node : node.parentElement)?.closest(HELD_OTHERWISE);
+  if (marked == null) toLineEnd(words, end);
+  else if (pastAtomEnd(marked, x, y)) {
+    end.setStartAfter(marked);
     toLineEnd(words, end);
   }
+  // The paragraph the place stands in: its end ends the line the press was on, whatever block
+  // comes after it, a code block or a heading as much as a paragraph.
+  const container = end.startContainer;
+  const line = (container instanceof Element ? container : container.parentElement)?.closest("p");
   const walker = doc.createTreeWalker(words, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
   // The words as the editor holds them, and the press's place in them once it is passed.
   let held = "";
@@ -167,9 +185,12 @@ export function pressInWords(words: HTMLElement, x: number, y: number): CaretAt 
     if (offset === undefined) {
       if (other?.contains(end.startContainer) === true || end.comparePoint(drawn, 0) >= 0) {
         offset = held.length;
-        // An atom counts as no character, so after one that opens the words `held` is still
-        // empty, and `counted` is that atom.
-        if (other === null && (held !== "" || counted !== null)) after = "text";
+        // What comes after the end of the place's paragraph is on no line the press was on, so
+        // the press goes past at most the atoms it ends with. An atom counts as no character, so
+        // after one that opens the words `held` is still empty, and `counted` is that atom.
+        if (line != null && !line.contains(drawn)) {
+          if (counted !== null && isAtom(counted)) after = "atoms";
+        } else if (other === null && (held !== "" || counted !== null)) after = "text";
       } else if (drawn === end.startContainer) offset = held.length + end.startOffset;
     }
     counted = other;
@@ -188,19 +209,20 @@ export function pressInWords(words: HTMLElement, x: number, y: number): CaretAt 
   };
 }
 
-/** Whether the point (`x`, `y`) stands past the end of `atom`'s last line: right of its last box.
- *  The last box is the rightmost of that line: the page draws every row left to right - nothing
- *  in it sets `dir` or `direction` - and Chromium gives the boxes of one line left to right
+/** Whether the point (`x`, `y`) stands past the end of the last line of `marked`, an element drawn
+ *  in place of the editor's text (`HELD_OTHERWISE`) - an atom or a reference: right of its last
+ *  box. The last box is the rightmost of that line: the page draws every row left to right -
+ *  nothing in it sets `dir` or `direction` - and Chromium gives the boxes of one line left to right
  *  on the screen. A box is on the last line where its middle stands at or below the last box's
- *  top; a padded atom's boxes can be taller than its line and overlap the line above, as a link
+ *  top; a padded element's boxes can be taller than its line and overlap the line above, as a link
  *  under `.prose` is, so no edge tells the two lines apart. An atom's box is as tall as its font,
  *  not as its line, so `y` only tells the last line from the one before it, the last box above the
  *  last line: the two lines meet half way between that box's foot and the last box's top, and a
- *  point at or above that is on no last line. An atom whose boxes all stand on one line has no
- *  line before its last. Read only for a place the browser answered inside an atom, so no other
- *  press lays the words out. */
-function pastAtomEnd(atom: Element, x: number, y: number): boolean {
-  const boxes = atom.getClientRects();
+ *  point at or above that is on no last line. An element whose boxes all stand on one line has no
+ *  line before its last. Read only for a place the browser answered inside such an element, so no
+ *  other press lays the words out. */
+function pastAtomEnd(marked: Element, x: number, y: number): boolean {
+  const boxes = marked.getClientRects();
   const last = boxes[boxes.length - 1];
   if (last === undefined) return false;
   let earlier: DOMRect | undefined;
