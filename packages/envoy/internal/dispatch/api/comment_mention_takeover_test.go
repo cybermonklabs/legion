@@ -40,7 +40,8 @@ type takeOverTries struct {
 	mu sync.Mutex
 	// taken is the clock's reading as the front took each registry lookup.
 	taken []time.Time
-	// moved is how many lookups the front had taken when the clock last moved.
+	// moved is how many lookups the front had taken when the clock last moved: none at the start,
+	// so a takeOverTries drives one comment's lookups, which may reach the front before answer runs.
 	moved int
 }
 
@@ -92,9 +93,6 @@ func (w *takeOverTries) took() {
 // ones the clock has moved past, and the clock's moment and what is armed on it.
 func (w *takeOverTries) answer(t *testing.T, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
-	w.mu.Lock()
-	w.moved = len(w.taken)
-	w.mu.Unlock()
 	var response *httptest.ResponseRecorder
 	testwait.Until(t, "the comment to answer once its mention's lookups had waited the take-over out",
 		func() (string, bool) {

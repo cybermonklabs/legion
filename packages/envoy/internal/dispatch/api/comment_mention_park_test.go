@@ -99,10 +99,7 @@ func newParkRig(t testing.TB, capacity int) *parkRig {
 		}
 	}
 	rig.sender.mu.Unlock()
-	t.Cleanup(func() {
-		stop()
-		testwait.Returns(t, "the park rig's mention sender's lanes and claim refresh to return once its lifetime ended", rig.sender.wait)
-	})
+	t.Cleanup(func() { stopMentionSender(t, stop, rig.sender) })
 	return rig
 }
 

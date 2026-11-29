@@ -312,14 +312,14 @@ func newMentionSender(
 	reread func(context.Context, []mentionClaim) ([]mentionClaim, error),
 	release func(context.Context, []mentionClaim) error,
 ) *mentionSender {
-	return newMentionSenderOn(lifetime, claimRefresh, nil, send, refresh, reread, release)
+	return newMentionSenderOn(lifetime, claimRefresh, clock.Real(), send, refresh, reread, release)
 }
 
 // newMentionSenderOn builds a mention sender whose keepClaims writes its claims again every
-// claimRefresh on refreshes: nil, as newMentionSender passes, is clock.Real(). The refreshes have a
-// clock of their own, apart from the server's (Deps.Clock) and the sender's parks (clock), so a
-// test that holds or moves either still counts every timer it armed there, and a test of the
-// refresh loop passes a fake it moves to each refresh.
+// claimRefresh on refreshes. The refreshes have a clock of their own, apart from the server's
+// (Deps.Clock) and the sender's parks (clock), so a test that holds or moves either still counts
+// every timer it armed there, and a test of the refresh loop passes a fake it moves to each
+// refresh.
 func newMentionSenderOn(
 	lifetime context.Context,
 	claimRefresh time.Duration,
@@ -329,9 +329,6 @@ func newMentionSenderOn(
 	reread func(context.Context, []mentionClaim) ([]mentionClaim, error),
 	release func(context.Context, []mentionClaim) error,
 ) *mentionSender {
-	if refreshes == nil {
-		refreshes = clock.Real()
-	}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(lifetime))
 	context.AfterFunc(lifetime, func() { time.AfterFunc(mentionDrainTimeout, cancel) })
 	m := &mentionSender{

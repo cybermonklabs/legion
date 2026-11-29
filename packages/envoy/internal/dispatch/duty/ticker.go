@@ -107,23 +107,12 @@ const (
 // start or one interval after.
 //
 // The ticks are a clock.Ticker's on the real clock (RunLeasedOn takes another), whose doc gives
-// the grid, the moment each tick hands and what a pass that overruns the interval gets.
-// TickAtStart makes one tick at the moment the loop starts, with that moment, and
-// TickAfterInterval makes the first one interval after it; the ticks after either fall on the
-// grid one interval apart from the start. A tick's due time, the moment it hands Exclusive, is the
-// moment it fired, read on the wall clock as it fired, and not a moment worked out from a reading
-// taken at start, so a step of the wall clock while the loop runs moves the due times after it
-// with it; it does not move the grid, which the real clock's monotonic readings keep. The grid's
-// ticks are one interval apart while each pass takes less than the interval, so a lone loop's due
-// times fall in consecutive periods on this process's clock (periodBoundary) and no period is
-// lost. A tick armed one interval after the pass before it returned would be due one interval
-// plus that pass's time after it, and as those delays add up its due times would drift across the
-// period boundaries and jump over a period no pass serves. A pass that overruns the interval gets
-// what a time.Ticker gives a slow receiver (Go's runtime, time.go): the first tick it overran
-// comes at once, with the moment it was due, and only the ticks after it are dropped, so due times
-// stay whole intervals apart and overrun ticks are not run late one after another. Each next tick
-// is armed once the tick's Exclusive call has returned, so a test that sees it armed on a
-// clocktest.Fake knows that call has given the lease back.
+// the grid they fall on, the moment each tick hands Exclusive as its due time and what a pass that
+// overruns the interval gets. Exclusive serves each tick the period of this process's wall clock
+// its due time falls in (periodBoundary), so while each pass takes less than the interval a lone
+// loop's ticks fall in consecutive periods and no period is lost. Each next tick is armed once the
+// tick's Exclusive call has returned, so a test that sees it armed on a clocktest.Fake knows that
+// call has given the lease back.
 //
 // ctx ending returns at once from a wait, and from a tick once its pass returns. Exclusive's lines
 // go to the default logger as it is when each is written; RunLeasedTo sends them elsewhere.

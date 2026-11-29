@@ -923,6 +923,19 @@ func TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost(t *t
 // pass. It is staged state for the database's clock, not a wait.
 const stagedAhead = 24 * time.Hour
 
+// openAttemptAhead opens the attempts of commentID stagedAhead past the database's now(), so no
+// delivery sweep pass reads them owed. A row opens a send in flight's attempt ahead rather than
+// staging its claim: that send is held by the claim its own try took, which its settle must still
+// carry.
+func openAttemptAhead(t *testing.T, database *store.Store, commentID string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		update comment_deliveries set created_at = now() + make_interval(secs => $2) where comment_id = $1
+	`, commentID, stagedAhead.Seconds()); err != nil {
+		t.Fatalf("open the attempt of the send in flight ahead of the database's clock: %v", err)
+	}
+}
+
 // ageAttempts moves the creation of the comments' attempts a claim lease and a second into the
 // past: the delivery sweep takes an attempt only once it has waited that long.
 func ageAttempts(t *testing.T, database *store.Store, commentIDs ...string) {
@@ -1036,13 +1049,12 @@ func TestARollingUpdatesSuccessorSendsTheMentionTheOldProcessAcceptedWhileDraini
 // comment was accepted. The waiting attempts are aged a claim lease, so only their claims keep
 // them from the sweep: the sweep's read of what is owed leaves them out, and its pass takes none.
 // Those claims are the sender's own, staged stagedAhead past the database's now()
-// (ageQueuedClaims), and its refresh loop runs on a fake no one moves
-// (withMentionClaimRefreshOn), so they are live however long the row takes. The send in flight is
-// held by the claim its own try took, which its settle must still carry, so its attempt is
-// opened stagedAhead past the database's now() instead: no pass reads it owed. The server's clock
-// is held (clocktest.Held), so no window of the listener client's ends the held send before the
-// row releases it; a sweep pass that took one of the lane's sends would wait on the held
-// listener, which the shared wait ends by name.
+// (stageQueuedClaimsAhead), and its refresh loop runs on a fake no one moves
+// (withMentionClaimRefreshOn), so they are live however long the row takes. The send in flight's
+// attempt is opened ahead of the database's clock instead (openAttemptAhead): no pass reads it
+// owed. The server's clock is held (clocktest.Held), so no window of the listener client's ends
+// the held send before the row releases it; a sweep pass that took one of the lane's sends would
+// wait on the held listener, which the shared wait ends by name.
 func TestTheSweepLeavesABusySendersUnstartedSendsToIt(t *testing.T) {
 	t.Parallel()
 	listener, state := newMentionListener(t)
@@ -1066,12 +1078,8 @@ func TestTheSweepLeavesABusySendersUnstartedSendsToIt(t *testing.T) {
 		}
 	}
 	ageAttempts(t, database, queued...)
-	if _, err := database.Pool.Exec(context.Background(), `
-		update comment_deliveries set created_at = now() + make_interval(secs => $2) where comment_id = $1
-	`, sending, stagedAhead.Seconds()); err != nil {
-		t.Fatalf("open the attempt of the send in flight ahead of the database's clock: %v", err)
-	}
-	ageQueuedClaims(t, database, served.mentions, -stagedAhead)
+	openAttemptAhead(t, database, sending)
+	stageQueuedClaimsAhead(t, database, served.mentions)
 	owed, err := served.owedDeliveries(context.Background())
 	if err != nil {
 		t.Fatalf("read the owed deliveries: %v", err)
@@ -1267,6 +1275,37 @@ func joinRegisteredMentions(t *testing.T, served *server) {
 // asks it: it answers no row's claim as the sender's.
 func rereadNone(context.Context, []mentionClaim) ([]mentionClaim, error) { return nil, nil }
 
+// fakeMentionClock is a fake for a mention sender's own clocks - its parks (mentionSender.clock)
+// or its claim refreshes (withMentionClaimRefreshOn): its timers fire, and what it stamps ages,
+// only as the test moves it.
+func fakeMentionClock() *clocktest.Fake {
+	return clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+}
+
+// newMentionSenderOnHeld is a mention sender with the test's stand-ins for its four statements,
+// whose claim refreshes tick every mentionClaimRefresh on a held fake no test moves
+// (newMentionSenderOn, clocktest.Held): none runs but the ones a test makes itself
+// (refreshHeldClaims), and none arms a timer on a fake the test moves the sender's parks on.
+func newMentionSenderOnHeld(
+	lifetime context.Context,
+	send func(context.Context, mentionSend) (mentionSend, bool),
+	refresh func(context.Context, []mentionClaim) ([]mentionClaim, error),
+	reread func(context.Context, []mentionClaim) ([]mentionClaim, error),
+	release func(context.Context, []mentionClaim) error,
+) *mentionSender {
+	return newMentionSenderOn(lifetime, mentionClaimRefresh, clocktest.Held(), send, refresh, reread, release)
+}
+
+// stopMentionSender ends sender's lifetime with stop and waits, through the shared wait, for its
+// lanes - each logging its late WARNs as its sends leave - and its claim refresh to return
+// (mentionSender.wait): a send the test holds in flight would hold that wait. A second call stops
+// nothing more and returns at once.
+func stopMentionSender(t testing.TB, stop context.CancelFunc, sender *mentionSender) {
+	t.Helper()
+	stop()
+	testwait.Returns(t, "the mention sender's lanes and its claim refresh to return once its lifetime ended", sender.wait)
+}
+
 // queuedAndInFlight is how many sends sender holds on its lanes, not started yet, and how many it
 // holds in flight.
 func queuedAndInFlight(sender *mentionSender) (queued, inflight int) {
@@ -1280,10 +1319,10 @@ func queuedAndInFlight(sender *mentionSender) (queued, inflight int) {
 
 // ageQueuedClaims moves every claim the sender holds on a send that has not started back by by,
 // on the attempt row and in the sender's own record together: what a lane held that long leaves
-// behind when nothing writes those claims again. A negative by moves them that far ahead instead,
-// which stages claims the database reads live however long a row runs (stagedAhead). A send in
-// flight is left as it is, its try having claimed its row for itself. It holds the sender's lock
-// throughout, so no refresh records anything until every row and its record agree again.
+// behind when nothing writes those claims again. A negative by moves them that far ahead instead
+// (stageQueuedClaimsAhead). A send in flight is left as it is, its try having claimed its row for
+// itself. It holds the sender's lock throughout, so no refresh records anything until every row
+// and its record agree again.
 func ageQueuedClaims(t *testing.T, database *store.Store, sender *mentionSender, by time.Duration) {
 	t.Helper()
 	sender.mu.Lock()
@@ -1315,6 +1354,14 @@ func ageQueuedClaims(t *testing.T, database *store.Store, sender *mentionSender,
 	}
 }
 
+// stageQueuedClaimsAhead moves every claim the sender holds on a send that has not started
+// stagedAhead ahead, on the attempt row and in the sender's own record together
+// (ageQueuedClaims): claims the database reads live however long a row runs.
+func stageQueuedClaimsAhead(t *testing.T, database *store.Store, sender *mentionSender) {
+	t.Helper()
+	ageQueuedClaims(t, database, sender, -stagedAhead)
+}
+
 // awaitRefreshedClaims waits until every comment's attempt for target is under a claim a statement
 // wrote at or after since, a moment read off the database's clock (databaseNow) before the
 // refresh the caller waits for: the sender's refresh loop has written the claims it holds again
@@ -1333,9 +1380,9 @@ func awaitRefreshedClaims(t *testing.T, database *store.Store, commentIDs []stri
 
 // refreshedClaims is how many of the comments' attempts for target are pending under a claim a
 // statement wrote at or after since and no later than this read (clock_timestamp()): written since
-// then. A claim staged ahead of the database's clock (ageQueuedClaims with a negative by) is past
-// this read, so it does not count. A statement stamps the claims it writes with its transaction's
-// now(), so no time that passes after the write moves one out.
+// then. A claim staged ahead of the database's clock (stageQueuedClaimsAhead) is past this read,
+// so it does not count. A statement stamps the claims it writes with its transaction's now(), so
+// no time that passes after the write moves one out.
 func refreshedClaims(t *testing.T, database *store.Store, commentIDs []string, target string, since time.Time) int {
 	t.Helper()
 	var refreshed int
@@ -1368,21 +1415,21 @@ func postMentionOfS1(t *testing.T, handler http.Handler, issueKey, body string) 
 // or after a moment of the database's clock read before the move (awaitRefreshedClaims).
 //
 // Every claim the refresh and the sweep judge is staged stagedAhead past the database's now()
-// (ageQueuedClaims with a negative age), before the refresh and again before the sweep, so each is
-// live when it is judged however long the row takes: a claim the refresh writes is live for one
-// lease after its write and no longer. That a lapsed claim is not written again is
+// (stageQueuedClaimsAhead), before the refresh and again before the sweep, so each is live when
+// it is judged however long the row takes: a claim the refresh writes is live for one lease after
+// its write and no longer. That a lapsed claim is not written again is
 // TestALostRefreshNeverRevivesALapsedClaim's, and that a sweep takes the queued sends of a lane
-// whose claims lapsed is the row below's. The send in flight is held by the claim its own try
-// took, which its settle must still carry, so its attempt is opened stagedAhead past the
-// database's now() instead: no pass reads it owed. The server's clock is held (clocktest.Held), so
-// no window of the listener client's ends the stalled send before the row releases it.
+// whose claims lapsed is the row below's. The send in flight's attempt is opened ahead of the
+// database's clock instead (openAttemptAhead): no pass reads it owed. The server's clock is held
+// (clocktest.Held), so no window of the listener client's ends the stalled send before the row
+// releases it.
 func TestAHeldLaneKeepsItsQueuedCommentsInOrderThroughASweep(t *testing.T) {
 	t.Parallel()
 	listener, state := newMentionListener(t)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: listener.URL, clock: clocktest.Held(),
 	})
-	refreshes := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	refreshes := fakeMentionClock()
 	began := refreshes.Now()
 	withMentionClaimRefreshOn(t, served, refreshes)
 	issue := createInteractionIssue(t, handler, "TEST", "A held lane", "before")
@@ -1407,12 +1454,8 @@ func TestAHeldLaneKeepsItsQueuedCommentsInOrderThroughASweep(t *testing.T) {
 	// sweep.
 	comments := append([]string{sending}, queued...)
 	ageAttempts(t, database, queued...)
-	if _, err := database.Pool.Exec(context.Background(), `
-		update comment_deliveries set created_at = now() + make_interval(secs => $2) where comment_id = $1
-	`, sending, stagedAhead.Seconds()); err != nil {
-		t.Fatalf("open the attempt of the send in flight ahead of the database's clock: %v", err)
-	}
-	ageQueuedClaims(t, database, served.mentions, -stagedAhead)
+	openAttemptAhead(t, database, sending)
+	stageQueuedClaimsAhead(t, database, served.mentions)
 	since := databaseNow(t, database.Pool)
 	refresh := refreshes.AwaitArmed(t, "the sender's first claim refresh", 1)
 	if want := began.Add(mentionClaimRefresh); len(refresh) != 1 || !refresh[0].Equal(want) {
@@ -1424,7 +1467,7 @@ func TestAHeldLaneKeepsItsQueuedCommentsInOrderThroughASweep(t *testing.T) {
 	}
 	refreshes.Set(refresh[0])
 	awaitRefreshedClaims(t, database, queued, "session:s1", since)
-	ageQueuedClaims(t, database, served.mentions, -stagedAhead)
+	stageQueuedClaimsAhead(t, database, served.mentions)
 	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
@@ -1625,7 +1668,7 @@ func TestTheMentionDrainGivesBackItsClaimsAfterItsSendContextIsCancelled(t *test
 	var released []mentionClaim
 	var releaseErr error
 	// The sender's claim refresh runs on a fake no one moves, so none runs beside the drain.
-	sender := newMentionSenderOn(lifetime, mentionClaimRefresh, clocktest.Held(),
+	sender := newMentionSenderOnHeld(lifetime,
 		func(context.Context, mentionSend) (mentionSend, bool) {
 			close(started)
 			<-finish

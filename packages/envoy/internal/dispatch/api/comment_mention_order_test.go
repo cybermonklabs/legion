@@ -228,6 +228,16 @@ func TestAMentionCopyKeepsTheIssueOrder(t *testing.T) {
 			state.landed = view.mentionLanded
 			state.mu.Unlock()
 			runOutboxBeside(t, deps, view)
+			// wakeOutbox wakes the outbox beside the row as an insert of events wakes it, a
+			// notification on EventsChannel: it scans at once, and runs its fallback pass after the
+			// scan, rather than when its retry timer, armed to the earliest back-off on the real
+			// clock, fires.
+			wakeOutbox := func() {
+				t.Helper()
+				if _, err := database.Pool.Exec(context.Background(), `select pg_notify($1, '')`, EventsChannel); err != nil {
+					t.Fatalf("wake the outbox: %v", err)
+				}
+			}
 			waitUntil(t, "the issue's first events published", func() bool {
 				return unpublishedEvents(t, database, issue.Key) == 0
 			})
@@ -288,8 +298,9 @@ func TestAMentionCopyKeepsTheIssueOrder(t *testing.T) {
 					t.Fatalf("make the mention's fallback row due: %v", err)
 				}
 				release()
-				// A fallback pass decides the row while event 1 still backs off: it holds the
-				// copy back behind event 1 rather than publishing it.
+				// The outbox is woken, so a fallback pass decides the row now, while event 1 still
+				// backs off: it holds the copy back behind event 1 rather than publishing it.
+				wakeOutbox()
 				awaitFallbackReleased(t, database, mention.ID, contracts.LegacyAgentSubject("s1"))
 			} else if tc.backsOff {
 				// The mention's send waits behind event 1 on a held lane, so nothing reaches s1
@@ -301,6 +312,48 @@ func TestAMentionCopyKeepsTheIssueOrder(t *testing.T) {
 				}
 			}
 			view.refuseTopics(false)
+			if tc.backsOff {
+				// Event 1's back-off ends now on the database's clock, which the outbox's scan reads
+				// it due by (next_attempt_at), and the outbox is woken, so the scan publishes event 1
+				// now rather than at the end of the back-off its refused sends earned.
+				if _, err := database.Pool.Exec(context.Background(), `
+					update events set next_attempt_at = now() where id = $1 and published_at is null
+				`, first); err != nil {
+					t.Fatalf("end event 1's back-off: %v", err)
+				}
+				if tc.fallback {
+					// The fallback row's wait, which the pass that held the copy back gave it, ends
+					// too, so the fallback pass that follows the woken scan - after event 1 is
+					// published - decides the row on this wake rather than once that wait has passed.
+					if _, err := database.Pool.Exec(context.Background(), `
+						update comment_fallback_copies set next_attempt_at = now() - interval '1 second'
+						where comment_id = $1 and settled_at is null
+					`, mention.ID); err != nil {
+						t.Fatalf("end the mention's fallback row's wait: %v", err)
+					}
+				}
+				wakeOutbox()
+			}
+			if tc.fallback {
+				// The woken scan held the comment's own event back again, for the outbox's pending
+				// delay, before the pass after it published the copy. Once the row has settled - the
+				// copy out behind event 1, the mention's attempt already failed - that wait ends too
+				// and the outbox is woken once more, so the scan publishes the comment's event now.
+				testwait.Until(t, "the mention's fallback row settled (its rows)", func() (string, bool) {
+					rows := fallbackCopiesOf(t, database, mention.ID)
+					settled := len(rows) > 0
+					for _, row := range rows {
+						settled = settled && row.settled
+					}
+					return fmt.Sprintf("%+v", rows), settled
+				})
+				if _, err := database.Pool.Exec(context.Background(), `
+					update events set next_attempt_at = now() where id = $1 and published_at is null
+				`, comment); err != nil {
+					t.Fatalf("end the comment's event's wait: %v", err)
+				}
+				wakeOutbox()
+			}
 
 			waitUntil(t, "every event of the issue published and the mention settled", func() bool {
 				settled := true

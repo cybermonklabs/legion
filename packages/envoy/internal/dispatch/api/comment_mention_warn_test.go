@@ -11,42 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// warnClock is the fake a held-WARN row's sender runs on (mentionSender.clock): its parks' timers
-// fire, and its held sends age, only as the row moves it.
-func warnClock() *clocktest.Fake {
-	return clocktest.New(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-}
-
-// newWarnSender is a mention sender for this file's rows, with the row's stand-ins for its four
-// statements. Its claim refreshes tick every mentionClaimRefresh on a held fake no row moves
-// (newMentionSenderOn), so none runs but the ones a row makes itself (refreshHeldClaims), and none
-// arms a timer on the fake a row moves its parks on (warnClock).
-func newWarnSender(
-	lifetime context.Context,
-	send func(context.Context, mentionSend) (mentionSend, bool),
-	refresh func(context.Context, []mentionClaim) ([]mentionClaim, error),
-	reread func(context.Context, []mentionClaim) ([]mentionClaim, error),
-	release func(context.Context, []mentionClaim) error,
-) *mentionSender {
-	return newMentionSenderOn(lifetime, mentionClaimRefresh, clocktest.Held(), send, refresh, reread, release)
-}
-
-// stopWarnSender ends sender's lifetime and waits, through the shared wait, for its lanes, the
-// late WARNs they log as their sends leave, and its claim refresh to return (mentionSender.wait):
-// a send a row holds in flight would hold that wait.
-func stopWarnSender(t testing.TB, stop context.CancelFunc, sender *mentionSender) {
-	t.Helper()
-	stop()
-	testwait.Returns(t, "the mention sender's lanes, their late WARNs logged, and its claim refresh to return once its lifetime ended", sender.wait)
-}
 
 // Every send that waits on a held lane past the warn threshold is reported, once: the one that
 // waited for an earlier event of its issue and each send of that issue to the same recipient
@@ -61,18 +31,18 @@ func TestEverySendHeldPastTheThresholdIsReportedOnce(t *testing.T) {
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	lifetime, stop := context.WithCancel(context.Background())
-	sender := newWarnSender(lifetime,
+	sender := newMentionSenderOnHeld(lifetime,
 		func(_ context.Context, item mentionSend) (mentionSend, bool) { return item, true },
 		func(_ context.Context, queued []mentionClaim) ([]mentionClaim, error) { return queued, nil },
 		rereadNone,
 		func(context.Context, []mentionClaim) error { return nil },
 	)
-	fake := warnClock()
+	fake := fakeMentionClock()
 	sender.mu.Lock()
 	sender.heldWarnAfter = 200 * time.Millisecond
 	sender.clock = fake
 	sender.mu.Unlock()
-	t.Cleanup(func() { stopWarnSender(t, stop, sender) })
+	t.Cleanup(func() { stopMentionSender(t, stop, sender) })
 	for _, id := range []string{"a-first", "a-second", "a-third"} {
 		sender.enqueue(context.Background(), mentionSend{
 			comment: model.Comment{ID: id, IssueKey: new("A-1")}, mention: ResolvedMention{Target: "session:s1"},
@@ -125,7 +95,7 @@ func TestASendWhoseWaitPassesTheThresholdInFlightIsReportedAsItGoes(t *testing.T
 	lifetime, stop := context.WithCancel(context.Background())
 	retrying, release := make(chan struct{}), make(chan struct{})
 	var tries atomic.Int32
-	sender := newWarnSender(lifetime,
+	sender := newMentionSenderOnHeld(lifetime,
 		func(_ context.Context, item mentionSend) (mentionSend, bool) {
 			if item.comment.ID == "a-first" {
 				if tries.Add(1) == 1 {
@@ -141,13 +111,13 @@ func TestASendWhoseWaitPassesTheThresholdInFlightIsReportedAsItGoes(t *testing.T
 		rereadNone,
 		func(context.Context, []mentionClaim) error { return nil },
 	)
-	fake := warnClock()
+	fake := fakeMentionClock()
 	queuedAt := fake.Now()
 	sender.mu.Lock()
 	sender.heldWarnAfter = 200 * time.Millisecond
 	sender.clock = fake
 	sender.mu.Unlock()
-	t.Cleanup(func() { stopWarnSender(t, stop, sender) })
+	t.Cleanup(func() { stopMentionSender(t, stop, sender) })
 	// a-first's retry waits on release until the row lets it go, and the sender's wait above
 	// returns only once it has. Cleanups run last first, so this one lets the retry go before that
 	// wait: a row that fails while the retry is held fails by name rather than hang in it.
@@ -193,7 +163,7 @@ func TestASendWhoseWaitPassesTheThresholdInFlightIsReportedAsItGoes(t *testing.T
 
 	// A send leaves held (claimedDuring) before its goroutine logs its late WARN (reportLate):
 	// join that goroutine before reading the log.
-	stopWarnSender(t, stop, sender)
+	stopMentionSender(t, stop, sender)
 	logged := logs.String()
 	t.Logf("WARN lines: %d", strings.Count(logged, marker))
 	for _, id := range []string{"a-first", "a-second"} {
@@ -224,7 +194,7 @@ func TestALateReportWithNoWaitOnItsLaneNamesTheSendsOwnWait(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
-	fake := warnClock()
+	fake := fakeMentionClock()
 	sender := &mentionSender{heldWarnAfter: time.Millisecond, clock: fake, waits: map[laneKey]heldWait{}, mu: new(sync.Mutex)}
 	item := mentionSend{
 		comment: model.Comment{ID: "late", IssueKey: new("A-1")}, mention: ResolvedMention{Target: "session:s1"},
@@ -252,7 +222,7 @@ func TestAReparkedHeldLaneHasOneGoroutine(t *testing.T) {
 	var mu sync.Mutex
 	var sent []string
 	entered, proceed, abort := make(chan string, 8), make(chan struct{}), make(chan struct{})
-	sender := newWarnSender(lifetime,
+	sender := newMentionSenderOnHeld(lifetime,
 		func(_ context.Context, item mentionSend) (mentionSend, bool) {
 			now := active.Add(1)
 			defer active.Add(-1)
@@ -279,7 +249,7 @@ func TestAReparkedHeldLaneHasOneGoroutine(t *testing.T) {
 	sender.mu.Lock()
 	sender.after = func(_ time.Duration, f func()) { f() }
 	sender.mu.Unlock()
-	t.Cleanup(func() { stopWarnSender(t, stop, sender) })
+	t.Cleanup(func() { stopMentionSender(t, stop, sender) })
 	// Cleanups run last first, so this one runs before the sender's wait: a row that failed while a
 	// send was held in flight lets it go.
 	t.Cleanup(func() { close(abort) })
@@ -336,7 +306,7 @@ func TestAParkedLanesTimerStartsOnceNoGoroutineServesIt(t *testing.T) {
 	t.Parallel()
 	lifetime, stop := context.WithCancel(context.Background())
 	var tries atomic.Int32
-	sender := newWarnSender(lifetime,
+	sender := newMentionSenderOnHeld(lifetime,
 		func(_ context.Context, item mentionSend) (mentionSend, bool) {
 			if item.comment.ID == "a-first" && tries.Add(1) <= 3 {
 				item.heldFor, item.heldBy = "s1", model.MentionCopyHolder{EventID: 7}
@@ -362,7 +332,7 @@ func TestAParkedLanesTimerStartsOnceNoGoroutineServesIt(t *testing.T) {
 		timers <- f
 	}
 	sender.mu.Unlock()
-	t.Cleanup(func() { stopWarnSender(t, stop, sender) })
+	t.Cleanup(func() { stopMentionSender(t, stop, sender) })
 	for _, id := range []string{"a-first", "a-second"} {
 		sender.enqueue(context.Background(), mentionSend{
 			comment: model.Comment{ID: id, IssueKey: new("A-1")}, mention: ResolvedMention{Target: "session:s1"},
@@ -413,7 +383,7 @@ func TestASendParkedForAFailedClaimReadIsNoHeldCopy(t *testing.T) {
 			logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 			lifetime, stop := context.WithCancel(context.Background())
 			tried := make(chan mentionKey, 4)
-			sender := newWarnSender(lifetime,
+			sender := newMentionSenderOnHeld(lifetime,
 				func(_ context.Context, item mentionSend) (mentionSend, bool) {
 					tried <- item.key()
 					return mentionSend{}, false
@@ -435,7 +405,7 @@ func TestASendParkedForAFailedClaimReadIsNoHeldCopy(t *testing.T) {
 			// lane until its claim is unknown.
 			sender.serving = mentionSendLanes
 			sender.mu.Unlock()
-			t.Cleanup(func() { stopWarnSender(t, stop, sender) })
+			t.Cleanup(func() { stopMentionSender(t, stop, sender) })
 			item := mentionSend{
 				comment: model.Comment{ID: "a-first", IssueKey: new("A-1")}, mention: ResolvedMention{Target: "session:s1"},
 				attempt: 1, claimed: time.Now(),
@@ -513,7 +483,7 @@ func TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes(t *testing.T) {
 			if tc.readFail {
 				fails.Store(1)
 			}
-			sender := newWarnSender(lifetime,
+			sender := newMentionSenderOnHeld(lifetime,
 				func(_ context.Context, item mentionSend) (mentionSend, bool) {
 					tried <- item.key()
 					if tc.headWaits && item.comment.ID == "a-first" && headTries.Add(1) == 1 {
@@ -531,7 +501,7 @@ func TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes(t *testing.T) {
 				},
 				func(context.Context, []mentionClaim) error { return nil },
 			)
-			fake := warnClock()
+			fake := fakeMentionClock()
 			timers := make(chan func(), 4)
 			sender.mu.Lock()
 			sender.heldWarnAfter = 30 * time.Millisecond
@@ -540,7 +510,7 @@ func TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes(t *testing.T) {
 			// No lane goroutine may take the send before its claim is unknown.
 			sender.serving = mentionSendLanes
 			sender.mu.Unlock()
-			t.Cleanup(func() { stopWarnSender(t, stop, sender) })
+			t.Cleanup(func() { stopMentionSender(t, stop, sender) })
 			item := mentionSend{
 				comment: model.Comment{ID: "a-first", IssueKey: new("A-1")}, mention: ResolvedMention{Target: "session:s1"},
 				attempt: 1, claimed: fake.Now(),
@@ -606,7 +576,7 @@ func TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes(t *testing.T) {
 			}
 			// reportLate runs after a send leaves held, on the goroutine that served it: join that
 			// goroutine before reading the log.
-			stopWarnSender(t, stop, sender)
+			stopMentionSender(t, stop, sender)
 			const marker = `msg="dispatch: a comment mention's send waits behind an earlier event of its owner"`
 			var lines []string
 			for l := range strings.SplitSeq(logs.String(), "\n") {

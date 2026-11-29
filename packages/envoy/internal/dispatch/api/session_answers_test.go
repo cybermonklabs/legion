@@ -22,6 +22,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -60,20 +61,15 @@ func newAnswersFixture(t *testing.T) *answersFixture {
 	return newAnswersFixtureOn(t, nil)
 }
 
-// newAnswersFixtureOn is newAnswersFixture on a server whose clock (testServerOptions.clock) is
-// fake, for a test that reads a moment the server takes from its clock; a nil fake is the real
-// clock.
-func newAnswersFixtureOn(t *testing.T, fake *clocktest.Fake) *answersFixture {
+// newAnswersFixtureOn is newAnswersFixture on a server whose clock (testServerOptions.clock) is c,
+// for a test that reads a moment the server takes from its clock; a nil c is the real clock.
+func newAnswersFixtureOn(t *testing.T, c clock.Clock) *answersFixture {
 	t.Helper()
 	listener, _ := newBroadcastListener(t, `[
 		{"session_id":"`+answersSession+`","title":"Answers","capabilities":["aside","btw","steer"],"last_seen":200},
 		{"session_id":"`+answersOther+`","title":"Other","capabilities":["aside","btw","steer"],"last_seen":100}
 	]`)
-	options := testServerOptions{envoyURL: listener.URL}
-	if fake != nil {
-		options.clock = fake
-	}
-	handler, database, deps := newTestServer(t, options)
+	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: c})
 	const title = "Session answers"
 	issue := createInteractionIssue(t, handler, "ANS", title, "The issue's spec.")
 	return &answersFixture{handler: handler, database: database, deps: deps, issue: issue.Key, title: title}

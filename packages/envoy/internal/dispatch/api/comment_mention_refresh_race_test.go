@@ -115,9 +115,9 @@ func TestARefreshThatLosesToAKeyedRepeatKeepsTheRepeatsClaim(t *testing.T) {
 // all three). The send, the refresh and the rule are the server's own, on the database; only
 // their order is the test's. The control row runs the refresh while the send is parked. Before
 // the last refresh the parked claim is staged stagedAhead past the database's now(), row and
-// record together (ageClaimAndRecord), so that refresh finds it live however long the row took
-// since the claim was written, and it is read as a claim a statement wrote at or after a moment
-// of the database's clock read before it.
+// record together (stageClaimAndRecordAhead), so that refresh finds it live however long the row
+// took since the claim was written, and it is read as a claim a statement wrote at or after a
+// moment of the database's clock read before it.
 func TestARefreshDuringAParkedSendsTryLeavesTheSenderHoldingTheRowsClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -143,7 +143,7 @@ func TestARefreshDuringAParkedSendsTryLeavesTheSenderHoldingTheRowsClaim(t *test
 			tryGo, letTryGo := heldUntilReleased(t)
 			refreshEntered, tryEntered := make(chan struct{}), make(chan struct{})
 			// Its claim refresh runs on a fake no one moves: the only refreshes are the row's.
-			sender := newMentionSenderOn(served.lifetime, mentionClaimRefresh, clocktest.Held(),
+			sender := newMentionSenderOnHeld(served.lifetime,
 				func(ctx context.Context, item mentionSend) (mentionSend, bool) {
 					if item.heldFor != "" && gated.Load() {
 						tryEntered <- struct{}{}
@@ -205,7 +205,7 @@ func TestARefreshDuringAParkedSendsTryLeavesTheSenderHoldingTheRowsClaim(t *test
 			}
 			// The claim is staged ahead, row and record together, so the next refresh finds it live
 			// however long the row took since it was written.
-			ageClaimAndRecord(t, database, sender, key, -stagedAhead)
+			stageClaimAndRecordAhead(t, database, sender, key)
 			staged := attemptClaimedAt(t, database, comment, "session:s1")
 			since := databaseNow(t, database.Pool)
 			sender.refreshHeldClaims(context.Background())
@@ -227,8 +227,7 @@ func recordedClaim(sender *mentionSender, key mentionKey) (time.Time, bool) {
 // ageClaimAndRecord moves the claim key's row carries and the claim sender records for it back by
 // by together, as that much time passing with no statement on the row leaves them: a record that
 // agreed with its row still agrees, and one behind its row is still behind it. A negative by moves
-// both that far ahead instead, which stages a claim the database reads live however long a row
-// runs (stagedAhead).
+// both that far ahead instead (stageClaimAndRecordAhead).
 func ageClaimAndRecord(t *testing.T, database *store.Store, sender *mentionSender, key mentionKey, by time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -242,6 +241,15 @@ func ageClaimAndRecord(t *testing.T, database *store.Store, sender *mentionSende
 	state.claimed = state.claimed.Add(-by)
 	sender.held[key] = state
 	sender.mu.Unlock()
+}
+
+// stageClaimAndRecordAhead moves the claim key's row carries and the claim sender records for it
+// stagedAhead ahead together (ageClaimAndRecord): a claim the database reads live however long a
+// row runs. A record that agreed with its row still agrees, and one behind its row is still
+// behind it.
+func stageClaimAndRecordAhead(t *testing.T, database *store.Store, sender *mentionSender, key mentionKey) {
+	t.Helper()
+	ageClaimAndRecord(t, database, sender, key, -stagedAhead)
 }
 
 // publishIssueEvents marks every event of the issue published, as the outbox does once it has
@@ -341,7 +349,7 @@ func TestAParkedSendKeepsTheRefreshsClaimWhenARefreshLandsBetweenItsTryAndItsPar
 			var unsureDuring bool
 			gate := newParkGate(t)
 			var sender *mentionSender
-			sender = newMentionSenderOn(served.lifetime, mentionClaimRefresh, clocktest.Held(),
+			sender = newMentionSenderOnHeld(served.lifetime,
 				func(ctx context.Context, item mentionSend) (mentionSend, bool) {
 					again, waits := served.sendCommentMention(ctx, item)
 					if (tc.during || tc.between) && item.heldFor == "" && refreshed.CompareAndSwap(false, true) {
@@ -404,14 +412,15 @@ func TestAParkedSendKeepsTheRefreshsClaimWhenARefreshLandsBetweenItsTryAndItsPar
 			// it, and the attempt is old enough to be owed: each refresh writes the row again, and
 			// the sweep must find the attempt held. No third of a lease is aged in against the
 			// database's clock: before each refresh, and before the sweep, the claim is staged
-			// stagedAhead past the database's now(), row and record together (ageClaimAndRecord),
-			// so it is live when it is judged however long the row takes, and each refresh is read
-			// as one that wrote the row at or after a moment of the database's clock read before
-			// it. A record left behind its row stays behind it when staged, so that refresh writes
-			// nothing, and the step finds the row still carrying the claim staged.
+			// stagedAhead past the database's now(), row and record together
+			// (stageClaimAndRecordAhead), so it is live when it is judged however long the row
+			// takes, and each refresh is read as one that wrote the row at or after a moment of the
+			// database's clock read before it. A record left behind its row stays behind it when
+			// staged, so that refresh writes nothing, and the step finds the row still carrying the
+			// claim staged.
 			ageAttempts(t, database, a1)
 			for step := range 3 {
-				ageClaimAndRecord(t, database, sender, key, -stagedAhead)
+				stageClaimAndRecordAhead(t, database, sender, key)
 				staged := attemptClaimedAt(t, database, a1, "session:s1")
 				since := databaseNow(t, database.Pool)
 				sender.refreshHeldClaims(ctx)
@@ -422,7 +431,7 @@ func TestAParkedSendKeepsTheRefreshsClaimWhenARefreshLandsBetweenItsTryAndItsPar
 						step+1, row, recorded, unsure, since)
 				}
 			}
-			ageClaimAndRecord(t, database, sender, key, -stagedAhead)
+			stageClaimAndRecordAhead(t, database, sender, key)
 			owed, err := served.owedDeliveries(ctx)
 			if err != nil {
 				t.Fatalf("read the owed deliveries: %v", err)
@@ -487,7 +496,7 @@ func TestAHandOffDuringASendsTryIsTriedAgainUnderItsClaim(t *testing.T) {
 			var tried []time.Time
 			// Its claim refresh runs on a fake no one moves: nothing writes the parked send's claim
 			// again but what the row runs.
-			sender := newMentionSenderOn(served.lifetime, mentionClaimRefresh, clocktest.Held(),
+			sender := newMentionSenderOnHeld(served.lifetime,
 				func(ctx context.Context, item mentionSend) (mentionSend, bool) {
 					if item.heldFor != "" {
 						mu.Lock()
@@ -612,7 +621,7 @@ func TestAHandOffAfterTheRetryCheckIsNotDropped(t *testing.T) {
 			// The sender stamps and judges a held send's wait on its own clock (sendClock), here a
 			// fake no one moves, which the wait's start is read off too: reportLate finds the send
 			// waited two minutes, past heldWarnAfter, with no clock moving.
-			senderClock := warnClock()
+			senderClock := fakeMentionClock()
 			item := mentionSend{
 				comment: model.Comment{ID: "a-first", IssueKey: new("A-1")}, mention: ResolvedMention{Target: "session:s1"},
 				attempt: 1, claimed: first,
@@ -637,7 +646,7 @@ func TestAHandOffAfterTheRetryCheckIsNotDropped(t *testing.T) {
 			var tried []time.Time
 			triedHandOff := make(chan struct{}, 1)
 			// Its claim refresh runs on a fake no one moves, so none comes.
-			sender = newMentionSenderOn(lifetime, mentionClaimRefresh, clocktest.Held(),
+			sender = newMentionSenderOnHeld(lifetime,
 				func(_ context.Context, try mentionSend) (mentionSend, bool) {
 					mu.Lock()
 					tried = append(tried, try.claimed)
@@ -660,10 +669,7 @@ func TestAHandOffAfterTheRetryCheckIsNotDropped(t *testing.T) {
 			// goroutines are joined before the next subtest starts: its claim keeper would otherwise
 			// outlive the subtest. The stop and the join below run first on the passing path, so
 			// the tries are read once nothing can add one; a second stop and join do nothing.
-			t.Cleanup(func() {
-				stop()
-				testwait.Returns(t, "the mention sender's lane and its claim refresh to return once its lifetime ended", sender.wait)
-			})
+			t.Cleanup(func() { stopMentionSender(t, stop, sender) })
 			sender.mu.Lock()
 			sender.heldWarnAfter = time.Nanosecond
 			sender.clock = senderClock
@@ -684,8 +690,7 @@ func TestAHandOffAfterTheRetryCheckIsNotDropped(t *testing.T) {
 				}
 			})
 			held := holds()
-			stop()
-			testwait.Returns(t, "the mention sender's lane and its claim refresh to return once its lifetime ended", sender.wait)
+			stopMentionSender(t, stop, sender)
 			mu.Lock()
 			defer mu.Unlock()
 			t.Logf("handed off %t; tries carried %v; hand-off claim %v; sender still holds the key %t", handedOff.Load(),
