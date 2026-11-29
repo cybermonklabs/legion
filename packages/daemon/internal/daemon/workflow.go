@@ -3338,12 +3338,11 @@ func (w *workflowRuntime) sessionStoreFault(c supervise.Claim, detail string) {
 // the task's next refusal tells again.
 //
 // Each task is told once (startAtRefusedSource): the notice's transaction marks the claim and the
-// task, and a mark that stands already enqueues nothing and answers nil. The task is named by what
-// a rewrite of it keeps (supervise's rewritePending), its run, its phase entry and its branch, not
-// by its delivery id, which a rewrite of the task's text replaces (rotateTaskID). The machine's own mark
-// (supervise's StartAt.Told) reaches the store only with the delivery's next write, so a machine
-// rebuilt over a row that never held it, after the store refused that write for good, or a daemon
-// that stopped between the notice's commit and that write, asks for the telling again.
+// task (startAtRefusedKey), and a mark that stands already enqueues nothing and answers nil. The
+// machine's own mark (supervise's StartAt.Told) reaches the store only with the delivery's next
+// write, so a machine rebuilt over a row that never held it, after the store refused that write for
+// good, or a daemon that stopped between the notice's commit and that write, asks for the telling
+// again.
 func (w *workflowRuntime) startAtRefused(ctx context.Context, c supervise.Claim, d supervise.Delivery, reason string) error {
 	if c.Issue == "" || c.Role == claim.RoleController {
 		return nil
@@ -3369,8 +3368,9 @@ func (w *workflowRuntime) startAtRefused(ctx context.Context, c supervise.Claim,
 const startAtRefusedSource = "start-at-refused"
 
 // startAtRefusedKey names d, a task of claim c whose start the shim refused, for startAtRefusedSource:
-// the claim's token, the task's generation and phase entry, and the branch it starts at. A rewrite
-// of the task keeps all four and gives it a new delivery id, so the id is not part of it.
+// the claim's token, the task's generation and phase entry, and the branch it starts at. Its
+// delivery id is not part of it: the id can change while the task stays the same (supervise's
+// rotateTaskID), and every rewrite of the task keeps these four (rewritePending).
 func startAtRefusedKey(c supervise.Claim, d supervise.Delivery) string {
 	return fmt.Sprintf("%s:%d:%d:%s", c.Token, d.Generation, d.Entry, d.StartAt.Bookmark)
 }
