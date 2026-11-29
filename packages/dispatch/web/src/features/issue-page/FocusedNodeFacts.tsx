@@ -423,22 +423,23 @@ function ItemControls({
   });
   // Why the read of this item's list has not settled, once the bound ended the hold through it,
   // on the row whose press made that read (`useListReadBound`): the page's words for that read
-  // failing, the reason, the line's Retry, which reads the list again under the same bound and
-  // never makes the write again, and whether that read is out.
+  // failing, why (the page's own words, `unsettledReason`, never a stored text), the line's
+  // Retry, which reads the list again under the same bound and never makes the write again, and
+  // whether that read is out.
   const unsettled =
     item.kind === "comment"
       ? {
           read: STATE_LINES.comments_unreadable,
           readAgain: readCommentsAgain,
-          reason: commentsUnsettledOf(item.id),
           retrying: readingComments,
+          why: commentsUnsettledOf(item.id),
         }
       : item.kind === "message"
         ? {
             read: STATE_LINES.messages_unreadable,
             readAgain: readMessagesAgain,
-            reason: messagesUnsettledOf(item.id),
             retrying: readingMessages,
+            why: messagesUnsettledOf(item.id),
           }
         : undefined;
   const pinId = conversationItemId(item.kind, item.id);
@@ -674,12 +675,12 @@ function ItemControls({
           })}
         </ul>
       )}
-      {unsettled?.reason === undefined ? null : (
+      {unsettled?.why === undefined ? null : (
         // A write here landed, and the read that draws what it changed has not settled: Retry
         // reads the list again (`readAgain`), busy while that read is out, and never makes the
         // write again - a delivery's Retry made twice would deliver twice.
         <DetailsErrorLine
-          message={`${unsettled.read} ${unsettled.reason}.`}
+          message={`${unsettled.read} ${unsettled.why}.`}
           onRetry={unsettled.readAgain}
           retrying={unsettled.retrying}
         />
