@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -661,9 +662,9 @@ func TestHandOffToLegionHandsARoleOnlyToItsTokensOwnProject(t *testing.T) {
 // delivery. Every session that is not a Legion agent's is in this shape, which is why the hand-off
 // is offered and not assumed: what it does not take keeps the answer it has without it.
 func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWithoutTheHandoff(t *testing.T) {
-	harness := newListenerDeliveryHarness(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
+	t.Parallel()
+	harness := unplaceableHarness(t)
+	ctx := testwait.Context(t)
 	const sessionID = "ses-not-a-legion-agent"
 
 	agents, err := legionagents.Open(t.Context(), harness.client.Conn, legionagents.WithReplicas(1))
@@ -704,18 +705,20 @@ func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWit
 
 	handler(&nats.Msg{Data: marshalListenerEnvelope(t, item)})
 
-	if exception, err := probe.NextMsg(500 * time.Millisecond); err == nil {
-		t.Fatalf("the message raised the delivery exception %s, want none: a message on an agent subject raises no exception", exception.Data)
-	}
+	// The handler ran on this goroutine, so it has returned: an exception it published went out on
+	// harness.client before the marker requireNoException publishes there.
+	requireNoException(t, unplaceableDeliveryRun{harness: harness, item: item, exceptions: probe})
 	if records := deliveryRecords(t, harness.logs.String(), "listener agent wake reported"); len(records) != 1 || records[0].SessionID != sessionID || records[0].EventID != item.EventID {
 		t.Fatalf("%d lines report the wake, want one naming %s and event %s:\n%s", len(records), sessionID, item.EventID, harness.logs.String())
 	}
 	if got := counterValue(t, metricsBody(t, harness), deliveredSeries("failed")); got != -1 {
 		t.Fatalf("%s = %d, want no series at all: a session with no record is woken, never failed, whatever its interest row names:\n%s", deliveredSeries("failed"), got, harness.logs.String())
 	}
-	if woken := agentWakesFor(t, wakes, sessionID, 5*time.Second, 500*time.Millisecond); woken != 1 {
-		t.Fatalf("%d agent wakes were reported for %s, want the one its decision reported:\n%s", woken, sessionID, harness.logs.String())
-	}
+	// The decision stores its one wake report inline on harness.client (storeAgentWake), before the
+	// handler returns, so that report is read first; a reporter over that client, which holds
+	// nothing in flight, carries the marker, and a second report of the session would come before it.
+	awaitWake(t, wakes, wakeKindAgent, sessionID)
+	requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, sessionID)
 	if count, data := handoffs(t, harness.client, sessionID); count != 0 {
 		t.Fatalf("the stream holds %d hand-offs for %s, want none: the registry names no such agent; the last: %s", count, sessionID, data)
 	}

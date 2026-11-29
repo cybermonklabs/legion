@@ -1,15 +1,18 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The copy Dispatch queues itself for a session no store of the listener's holds
@@ -26,9 +29,9 @@ import (
 // carries the queued copy whole, and nothing is woken. So the person's message is answered by the
 // daemon about one wait after it was queued, rather than waiting for a run that never comes.
 func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp(t *testing.T) {
-	harness := newListenerDeliveryHarness(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	t.Parallel()
+	harness := unplaceableHarness(t)
+	ctx := testwait.Context(t)
 	const target = "ses_dispatch_queued_impl"
 
 	agents, err := legionagents.Open(t.Context(), harness.client.Conn, legionagents.WithReplicas(1))
@@ -75,11 +78,24 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
 	}
 	wakes := subscribeWakes(t, harness.client.Conn)
-	run := startEnvelopeDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), target, item)
+	// inFlight counts the deliveries the handler has taken and not yet returned from. The hand-off
+	// is published inside the handler, so once the stream holds it and nothing is in flight, the
+	// delivery that handed the copy off has returned.
+	var inFlight atomic.Int64
+	handler := jetStreamDeliveryHandler(cfg)
+	run := startEnvelopeDeliveryThrough(t, harness, func(msg *natsgo.Msg) {
+		inFlight.Add(1)
+		defer inFlight.Add(-1)
+		handler(msg)
+	}, target, item)
 
-	waitFor(t, "the queued copy to be handed to "+target+"'s daemon", func() bool {
+	testwait.Until(t, "the queued copy to be handed to "+target+"'s daemon", func() (uint64, bool) {
 		count, _ := handoffs(t, harness.client, target)
-		return count == 1
+		return count, count == 1
+	})
+	testwait.Until(t, "the handler to return from the delivery that handed the queued copy off", func() (int64, bool) {
+		held := inFlight.Load()
+		return held, held == 0
 	})
 	_, data := handoffs(t, harness.client, target)
 	wire := decodeHandoff(t, data)
@@ -105,10 +121,9 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 	if reports := recordsFor(deliveryRecords(t, logs, "listener agent wake reported"), target); len(reports) != 0 {
 		t.Fatalf("the queued copy's wake was reported as well as the copy handed off:\n%s", logs)
 	}
-	if notice, err := run.exceptions.NextMsg(time.Second); err == nil {
-		t.Fatalf("a delivery exception was published for the queued copy in place of nothing: %s", notice.Data)
-	}
-	if woken := agentWakesFor(t, wakes, target, time.Second, 500*time.Millisecond); woken != 0 {
-		t.Fatalf("%d agent wakes were reported for %s, want none: the daemon answers the copy, and no pod is coming", woken, target)
-	}
+	requireNoException(t, run)
+	// The delivery stores a wake report inline on harness.client (storeAgentWake), before the
+	// handler returns, so a reporter over that client, which holds nothing in flight, carries the
+	// marker, and a report the delivery that handed the copy off stored would come before it.
+	requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, target)
 }

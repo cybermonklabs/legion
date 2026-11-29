@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -15,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A Legion agent whose issue pod the daemon released because it was idle has stopped as any other
@@ -38,8 +38,7 @@ import (
 // raw bytes carrying "released": true, a field the registry's entry does not declare.
 func putReleasedEntry(t *testing.T, client *bus.Client, agents *legionagents.Store, entry legionagents.Entry) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	stored, err := agents.Put(ctx, entry)
 	if err != nil {
 		t.Fatalf("record %s: %v", entry.SessionID, err)
@@ -219,7 +218,7 @@ func TestReleasedRolesMarkedSendIsHandedToItsDaemonAndRaisesNoWake(t *testing.T)
 // its wake (`listener agent wake reported`) and, as every message on an agent subject, publishes
 // no delivery exception.
 func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
-	harness := newListenerDeliveryHarness(t)
+	harness := unplaceableHarness(t)
 	const released, unnamed = "ses_released_thread", "ses_unnamed_thread"
 	agents, err := legionagents.Open(t.Context(), harness.client.Conn, legionagents.WithReplicas(1))
 	if err != nil {
@@ -273,9 +272,9 @@ func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.
 	if wire := decodeHandoff(t, data); wire.TargetSession != released || wire.OriginalTopic != item.Topic {
 		t.Fatalf("the stored hand-off is %+v, want the reply on %s handed to %s", wire, item.Topic, released)
 	}
-	if exception, err := probe.NextMsg(500 * time.Millisecond); err == nil {
-		t.Fatalf("the reply handed off raised the exception %s, want none", exception.Data)
-	}
+	// The handler ran on this goroutine (reply), so it has returned: an exception it published went
+	// out on harness.client before the marker requireNoException publishes there.
+	requireNoException(t, unplaceableDeliveryRun{harness: harness, item: item, exceptions: probe})
 	if count := wakeLines(released); count != 0 {
 		t.Fatalf("%d lines report the wake of %s, want none: the reply was handed off:\n%s", count, released, harness.logs.String())
 	}
@@ -283,10 +282,8 @@ func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.
 	// returns, so a reporter over that client, which holds nothing in flight, carries the marker.
 	requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, released)
 
-	_, probe = reply(unnamed)
-	if exception, err := probe.NextMsg(500 * time.Millisecond); err == nil {
-		t.Fatalf("control: the reply to %s raised the exception %s, want none: a message on an agent subject raises no exception", unnamed, exception.Data)
-	}
+	item, probe = reply(unnamed)
+	requireNoException(t, unplaceableDeliveryRun{harness: harness, item: item, exceptions: probe})
 	if count := wakeLines(unnamed); count != 1 {
 		t.Fatalf("control: %d lines report the wake of %s, want one:\n%s", count, unnamed, harness.logs.String())
 	}

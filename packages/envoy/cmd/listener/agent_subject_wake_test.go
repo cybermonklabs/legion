@@ -745,17 +745,30 @@ func unmovedClock() *clocktest.Fake {
 	return clocktest.New(time.Unix(0, 0))
 }
 
+// endUnansweredReads moves fake past the bound (deliverySessionReadTimeout) of reads of a
+// session's record that do not answer, one read at a time, each once the read has armed its bound
+// on fake. The handler reads on the subscription's goroutine, so each read is blocked on its bound
+// while the test goroutine moves the fake. The fake is moved no further, so the one attempt of a
+// wake report the handler makes after the last of those reads (storeAgentWake) never ends on it.
+func endUnansweredReads(t *testing.T, fake *clocktest.Fake, reads int) {
+	t.Helper()
+	for read := 1; read <= reads; read++ {
+		fake.AwaitArmedAt(t, fmt.Sprintf("the bound of unanswered record read %d of %d", read, reads), fake.Now().Add(deliverySessionReadTimeout))
+		fake.Advance(deliverySessionReadTimeout)
+	}
+}
+
 // startAloneDelivery runs one envelope for sessionID through the listener's own durable handler,
 // built from harness's configuration, its clock among it, with the agent wait set to aloneWindow,
 // over a durable of its own. A harness that carries no clock gets one nothing moves
 // (unmovedClock), so the handler's bounds on its read of the session's record and on its wake
 // report's one attempt never end: a row reads the report the stream stored and the answer the
 // handler sent however late the stream acknowledges the report (row k). A row that must cross one
-// of those bounds sets its own clock on the harness first (row j's fake, which it moves, and
-// unreadHandoffRig's clock.Real). before sees each delivery first and reports whether the handler
-// takes it: one it keeps back, it settles itself. after runs once the handler has settled a
-// delivery. Both run on the subscription's goroutine, so a delivery before holds holds every later
-// one.
+// of those bounds sets its own clock on the harness first (the fake of row j and of
+// unreadHandoffRig, which the row moves past each read that does not answer: endUnansweredReads).
+// before sees each delivery first and reports whether the handler takes it: one it keeps back, it
+// settles itself. after runs once the handler has settled a delivery. Both run on the
+// subscription's goroutine, so a delivery before holds holds every later one.
 func startAloneDelivery(t *testing.T, harness listenerDeliveryHarness, sessionID string, before func(*natsgo.Msg, *natsgo.MsgMetadata) bool, after func(*natsgo.MsgMetadata)) (unplaceableDeliveryRun, *aloneDeliveries) {
 	t.Helper()
 	cfg := harness.config
@@ -1335,15 +1348,6 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			}
 			return server, client, harness
 		}
-		// unanswered moves fake past the bound of reads that do not answer, one at a time, each once
-		// it is armed.
-		unanswered := func(t *testing.T, fake *clocktest.Fake, reads int) {
-			t.Helper()
-			for read := 1; read <= reads; read++ {
-				fake.AwaitArmedAt(t, fmt.Sprintf("the bound of unanswered record read %d of %d", read, reads), fake.Now().Add(deliverySessionReadTimeout))
-				fake.Advance(deliverySessionReadTimeout)
-			}
-		}
 		unreadLines := func(t *testing.T, harness listenerDeliveryHarness, run unplaceableDeliveryRun, sessionID string) {
 			t.Helper()
 			lines := deliveryRecords(t, harness.logs.String(), "listener agent record unread")
@@ -1363,7 +1367,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 					close(third)
 				}
 			})
-			unanswered(t, fake, 3)
+			endUnansweredReads(t, fake, 3)
 			testwait.Receive(t, "the handler to settle a third delivery while the read fails", third)
 			if got := storedWakeCount(t, client); got != 0 {
 				t.Errorf("the stream holds %d wake reports while the read fails, want none", got)
@@ -1408,7 +1412,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 				}
 				return true
 			}, nil)
-			unanswered(t, fake, 2)
+			endUnansweredReads(t, fake, 2)
 			seen.awaitSeen(t, 2)
 
 			count, seq := seen.seen()
@@ -1443,7 +1447,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 				}
 				return true
 			}, nil)
-			unanswered(t, fake, 1)
+			endUnansweredReads(t, fake, 1)
 			seen.awaitSeen(t, 1)
 
 			count, seq := seen.seen()
