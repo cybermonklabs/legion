@@ -16,9 +16,10 @@ import { abortOnReaderAct } from "./reader-acts";
  *   press pushes Dashboard's explicit address, which closes a document, and the focus lands on
  *   the list's first item once Dashboard has drawn it (`useWaitingPress`).
  * - Where Dashboard is drawn, the bare address included, the press writes no history entry and
- *   moves the focus (`useWaitingWalk`): onto the item after the one the focus last stood on, by
- *   the list as it stands at the press, which draws the next five when that item is the sixth,
- *   and onto the first item, the list drawing its first five again, after the last.
+ *   moves the focus (`useWaitingWalk`): onto the item after the one the walk last stood on - the
+ *   one its last press landed on, or one the reader pressed since - by the list as it stands at
+ *   the press, which draws the next five when that item is the sixth, and onto the first item,
+ *   the list drawing its first five again, after the last.
  *
  * A press is held here, in memory, and not in the history entry it writes: an entry's state
  * outlives the press, so Back, Forward or a reload would put it to work again. A press whose focus
@@ -59,7 +60,7 @@ function settle(): void {
  *  kind and its id. */
 const ITEM_PREFIX = "dashboard-item-";
 
-/** The item the focus last stood on, and the order of the list when it did. */
+/** The item the walk last stood on, and the order of the list when it did. */
 interface Stood {
   readonly key: string;
   readonly order: readonly string[];
@@ -67,9 +68,9 @@ interface Stood {
 
 /**
  * The item the next press moves the focus to, by the list `keys` as it stands at the press: the
- * item after the one the focus last stood on, `wrapped` where that is past the last and the press
- * comes round to the first; the first item where the focus stood on none. An item answered since
- * the focus stood on it is no longer in the list, so the press goes on to the next item after it,
+ * item after the one the walk last stood on, `wrapped` where that is past the last and the press
+ * comes round to the first; the first item where the walk stood on none. An item answered since
+ * the walk stood on it is no longer in the list, so the press goes on to the next item after it,
  * in the order the list had then, that the list still holds, or comes round where none is.
  */
 function nextWaiting(
@@ -105,8 +106,15 @@ function itemOf(box: HTMLElement | null, key: string): HTMLElement | null {
  * the other. `active` is false on today's page, which draws no count and takes no press. The press
  * lands once `loaded` says the list holds every read its items come from, on the item the walk
  * names then, and a press that needs the sixth item draws the next five first and lands once they
- * are drawn. Returns the ref of the element that holds the list, in which an item that takes the
- * focus, by a press or by the reader's own move, is the one the next press goes on from.
+ * are drawn. Returns the ref of the element that holds the list.
+ *
+ * The next press goes on from the item the walk last stood on: the one its own last press landed
+ * on, or an item the reader pressed since, by the pointer anywhere on it or by Enter or Space on a
+ * control inside it, since a press is the reader choosing that item. A focus that only moves onto
+ * an item does not move the walk: a keyboard reader gets back to the count with Shift+Tab, whose
+ * focus passes through the controls of every item above the one the last press landed on. A focus
+ * that lands on an item and stays there is told from one that passes through only by how long it
+ * stays, which needs a timer, so no keyboard focus moves the walk.
  */
 export function useWaitingWalk({
   active,
@@ -155,6 +163,7 @@ export function useWaitingWalk({
     item.tabIndex = -1;
     item.focus({ preventScroll: true });
     bringOnScreen(item);
+    stood.current = { key: next.key, order: now.keys };
     settle();
   }, [step]);
   useEffect(() => {
@@ -168,7 +177,9 @@ export function useWaitingWalk({
   useEffect(() => {
     const list = box.current;
     if (!active || list === null) return;
-    const stand = (event: FocusEvent) => {
+    // A click is a press: the pointer's on any part of an item, or Enter's or Space's on a control
+    // inside one. Tab and Shift+Tab move the focus and press nothing, so they leave the walk be.
+    const choose = (event: MouseEvent) => {
       const item =
         event.target instanceof Element
           ? event.target.closest<HTMLElement>(`[data-testid^="${ITEM_PREFIX}"]`)
@@ -176,8 +187,8 @@ export function useWaitingWalk({
       const key = item?.dataset.testid?.slice(ITEM_PREFIX.length);
       if (key !== undefined) stood.current = { key, order: latest.current.keys };
     };
-    list.addEventListener("focusin", stand);
-    return () => list.removeEventListener("focusin", stand);
+    list.addEventListener("click", choose);
+    return () => list.removeEventListener("click", choose);
   }, [active]);
   // A press whose focus is owed lands in the commit that draws the item it names: the first item
   // once the list holds it, or the sixth once the next five are drawn. Every render looks, since

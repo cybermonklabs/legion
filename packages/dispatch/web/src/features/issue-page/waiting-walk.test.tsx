@@ -537,6 +537,41 @@ test("an item answered between presses: the next press goes to the next item sti
   }
 });
 
+test("a focus that passes through an item, as Shift+Tab back to the count does, does not move the walk: the next press goes on from the item the last press landed on", async () => {
+  const user = userEvent.setup();
+  const store = six();
+  const keys = keysOf(store);
+  const view = drawPage(CONVERSATION, store);
+  try {
+    await expectCounts(keys.length, { list: false });
+    await walk(user, keys, 2, "Enter");
+    // The walk back to the count from item 2 passes through item 1: a focus, and no press.
+    const passed = screen.getByTestId(itemId(keys[0] ?? ""));
+    await act(async () => passed.focus());
+    expect(focusedTestId(), "the focus did not pass through item 1").toBe(itemId(keys[0] ?? ""));
+    await pressCount(user, "Enter");
+    await focusOn(keys[2] ?? "", "the press went on from the item the focus passed through");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an item the reader presses by the pointer is the one the next press goes on from", async () => {
+  const user = userEvent.setup();
+  const store = six();
+  const keys = keysOf(store);
+  const view = drawPage(CONVERSATION, store);
+  try {
+    await expectCounts(keys.length, { list: false });
+    await walk(user, keys, 2);
+    await user.click(screen.getByTestId(itemId(keys[3] ?? "")));
+    await pressCount(user, "pointer");
+    await focusOn(keys[4] ?? "", "the press did not go on from the item the reader pressed");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("Dashboard's list still loading: a press opens Dashboard, and the focus lands on the first item once the list holds it, once", async () => {
   const user = userEvent.setup();
   const store = six();
