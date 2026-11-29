@@ -1,9 +1,13 @@
 package agenthistory
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -21,21 +25,26 @@ import (
 // were recorded, each found by the title its session gave itself (Title). A conversation is
 // recorded, as a scanned one, only when its session is no subagent's, its title names an issue role
 // and issue (never the controller's), and the session itself claimed that role's token for this
-// project in its last envoy-role-claim entry. A subagent's session is told by where it lies, under
-// session files (Files) and in Oh My Pi's session table (Table) alike: Oh My Pi keeps a subagent's
-// session inside a directory named after its parent session's file minus `.jsonl`, so the path of
-// the directory it lies in plus `.jsonl` is its parent's session (oh-my-pi
+// project in its last envoy-role-claim entry. A subagent's session is told two ways, under session
+// files (Files) and in Oh My Pi's session table (Table) alike. One is where it lies: Oh My Pi lays
+// out a subagent's session inside a directory named after its parent session's file minus
+// `.jsonl`, so the path of the directory it lies in plus `.jsonl` is its parent's session (oh-my-pi
 // packages/coding-agent/src/session/session-manager.ts, resolveBreadcrumbToInteractiveRoot; Legion's
 // own reader of that layout is transcriptSaysSubagent in packages/pi-shared/src/subagent-session.ts).
 // Only a subagent's session lies there: a fork of a session lies in the sessions directory beside
 // it, and a move lies in the directory of the file it moved from, never in another session's
-// directory. Neither a subagent's title nor its role claim tells it from an agent's own session: a
-// seance consult is a subagent's session forked from the session it consults, and copies that
-// session's title and entries, its envoy-role-claim among them. Nor does its parentSession header,
-// which Oh My Pi also sets on a fork, on a branch into a new file and on a move to a sibling file of
-// an agent's own session. Every other conversation is skipped with one log line naming its path and
-// why, a subagent's whatever its title and role claim say. A conversation already recorded is never
-// rewritten (store.Store.ScanConversation).
+// directory. The other is a header that names a seanceSource, which Oh My Pi's forkFrom sets only
+// on a seance fork, the only fork a subagent gets (session-manager.ts at
+// v18.18.6-sami.20261127-055727). It tells a seance consult that no longer lies in its parent's
+// directory: under the session table, a consult whose parent session lost its lease follows it by
+// forking to a session of its own beside the parent's file (#runParentMoveFollow), whose header
+// keeps the consult's seanceSource. Neither a subagent's title nor its role claim tells it
+// from an agent's own session: a seance consult is a subagent's session forked from the session it
+// consults, and copies that session's title and entries, its envoy-role-claim among them. Nor does
+// its parentSession header, which Oh My Pi also sets on a fork, on a branch into a new file and on
+// a move to a sibling file of an agent's own session. Every other conversation is skipped with one
+// log line naming its path and why, a subagent's whatever its title and role claim say. A
+// conversation already recorded is never rewritten (store.Store.ScanConversation).
 type Backfill struct {
 	// Project is the Legion project token (claim.ProjectToken) every token is built with.
 	Project string
@@ -49,7 +58,9 @@ type Backfill struct {
 // skipped before its title is weighed; ompsessions.Titles lists every row, so the paths it lists
 // tell that. Each other session's title comes from the row's title column or its content's head
 // (ompsessions.Titles), and its role claim from its whole content, read only for a session whose
-// title and header qualify it.
+// title and header qualify it. A content whose header names a seanceSource is a subagent's session
+// too (Backfill), skipped before its role claim is weighed: a seance consult that followed its
+// parent session's lease loss lies beside the parent's file, in no session's directory.
 func (b Backfill) Table(ctx context.Context, conn *ompsessions.Conn) error {
 	titled, err := ompsessions.Titles(ctx, conn)
 	if err != nil {
@@ -82,6 +93,11 @@ func (b Backfill) Table(ctx context.Context, conn *ompsessions.Conn) error {
 			b.skip(session.Path, "the session table no longer holds it")
 			continue
 		}
+		source, _ := seanceSource(bytes.NewReader(content)) // A bytes.Reader fails never.
+		if source != "" {
+			b.skip(session.Path, seanceConsult(source))
+			continue
+		}
 		d := session.Description
 		d.RoleClaim = ompsessions.Describe(content).RoleClaim
 		if err := b.recordOMP(ctx, session.Path, d, role, issue); err != nil {
@@ -97,9 +113,12 @@ func (b Backfill) Table(ctx context.Context, conn *ompsessions.Conn) error {
 // where Oh My Pi lays out a subagent's session (resolveBreadcrumbToInteractiveRoot; pi-shared's
 // transcriptSaysSubagent reads the same layout), so it is a subagent's session (Backfill) and is
 // skipped before its title is read, whatever its title and role claim would say; a file for which
-// that could not be checked is skipped too. A fork or a move of an agent's session lies beside the
-// file it came from, in no session's directory, so its title and role claim decide it as they
-// decide any agent's own session. A dir that does not exist holds nothing.
+// that could not be checked is skipped too. A file whose title qualifies and whose header names a
+// seanceSource is a subagent's session too (Backfill), skipped before its role claim is read, and
+// so is one whose header could not be read. A fork or a move of an agent's session lies beside the
+// file it came from, in no session's directory, and its header names no seanceSource, so its title
+// and role claim decide it as they decide any agent's own session. A dir that does not exist holds
+// nothing.
 func (b Backfill) Files(ctx context.Context, dir string) error {
 	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -134,6 +153,14 @@ func (b Backfill) Files(ctx context.Context, dir string) error {
 			b.skip(path, why)
 			return nil
 		}
+		switch source, err := fileSeanceSource(path); {
+		case err != nil:
+			b.skip(path, fmt.Sprintf("it could not be read: %v", err))
+			return nil
+		case source != "":
+			b.skip(path, seanceConsult(source))
+			return nil
+		}
 		whole, err := ompsessions.DescribeFile(path, true)
 		if err != nil {
 			b.skip(path, fmt.Sprintf("it could not be read: %v", err))
@@ -154,6 +181,64 @@ func enclosingSession(path string) string { return filepath.Dir(path) + ".jsonl"
 // subagentSession is why a session lying in the directory of the session parent is skipped.
 func subagentSession(parent string) string {
 	return "it is a subagent's session: it lies in the directory of the session " + parent
+}
+
+// seanceConsult is why a session whose header names the seance source source is skipped.
+func seanceConsult(source string) string {
+	return "it is a subagent's session: its header names the seance source " + source
+}
+
+// headerBytes bounds what seanceSource reads of a session for its header, which is far smaller:
+// Oh My Pi's title slot is 256 bytes and its header one short record.
+const headerBytes = 1 << 20
+
+// fileSeanceSource is the seanceSource of the header of the session file at path (seanceSource).
+func fileSeanceSource(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	return seanceSource(file)
+}
+
+// seanceSource is the seanceSource an Oh My Pi session's header names: the path of the session it
+// is a seance consult of, which Oh My Pi's forkFrom sets only on a seance fork (Backfill). It reads
+// r's lines, headerBytes of r at most, and passes over each blank line, each line that is not JSON
+// and each title slot (a record of type title, which Oh My Pi may keep before the header). The
+// first other line decides: a session header answers its seanceSource ("" when it names none), and
+// any other record "". It answers "" too when r ends, or the bound cuts r's line short, before
+// such a line; its error is r's.
+func seanceSource(r io.Reader) (string, error) {
+	limited := &io.LimitedReader{R: r, N: headerBytes}
+	lines := bufio.NewReader(limited)
+	for {
+		line, err := lines.ReadBytes('\n')
+		ended := errors.Is(err, io.EOF)
+		switch {
+		case err != nil && !ended:
+			return "", err
+		case ended && limited.N == 0:
+			// The bound cut r short, so its last line is no whole record.
+			return "", nil
+		}
+		var record struct {
+			Type         string `json:"type"`
+			SeanceSource string `json:"seanceSource"`
+		}
+		var syntax *json.SyntaxError
+		switch err := json.Unmarshal(line, &record); {
+		case errors.As(err, &syntax), err == nil && record.Type == "title":
+			// A blank line, a line that is not JSON, or the title slot: the header is further on.
+		case err == nil && record.Type == "session":
+			return record.SeanceSource, nil
+		default:
+			return "", nil
+		}
+		if ended {
+			return "", nil
+		}
+	}
 }
 
 // qualify is what an Oh My Pi session's title and header say before its role claim is read: the
