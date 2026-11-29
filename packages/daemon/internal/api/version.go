@@ -8,13 +8,13 @@ package api
 // `pod_update_rounds_per_minute`. A pod recorded above this daemon's own contract, after a pin
 // moved back, gets no floor kind. The rule for raising it is the floor rule in this file's header
 // below.
-const DaemonAPIFloor = 292
+const DaemonAPIFloor = 293
 
 // DaemonAPIFirstFloor is the first floor, the contract of the change that began the record
 // (dispatch://INFRA-4754): a pod that records no contract was made by a daemon before that change
 // and counts as made here. It stands for every daemon before the record, so the move onto that
 // release replaced no pod, and a floor raised above it replaces every such pod. It never moves.
-const DaemonAPIFirstFloor = 292
+const DaemonAPIFirstFloor = 293
 
 // This file is the history of DaemonAPIVersion (contracts.go), the contract this daemon speaks
 // with the Legion plugin (@sjawhar/pi-legion): the claim, credential, workflow, controller and

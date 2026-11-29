@@ -399,7 +399,7 @@ func TestAPodWithNoRecordCountsAsMadeAtTheFirstFloor(t *testing.T) {
 // recorded at that number give no floor kind.
 func TestTheShippedFloorIsTheFirstFloor(t *testing.T) {
 	t.Parallel()
-	const first = 292
+	const first = 293
 	if api.DaemonAPIFloor != first || api.DaemonAPIFirstFloor != first {
 		t.Fatalf("the shipped floor is %d and the first floor %d, want both %d", api.DaemonAPIFloor, api.DaemonAPIFirstFloor, first)
 	}
