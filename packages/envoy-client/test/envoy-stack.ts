@@ -11,8 +11,8 @@ import { z } from "zod";
 // listener built from this checkout (`go build -o <dir>/ ./internal/testnats/cmd/natsd
 // ./cmd/listener` in packages/envoy): each stack starts those two and builds nothing. The
 // envoy-session-stall job links them once there before its harness pool starts and names the
-// directory on each step whose suite starts a stack, so no suite links them beside rows that read
-// real clocks.
+// directory on each step whose suite starts a stack of this file, so none of those suites links
+// them beside rows that read real clocks.
 const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN } = process.env;
 
 /**
@@ -426,8 +426,9 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
   // Left out when unset: claude-envoy compiles this file with exactOptionalPropertyTypes.
   const stopping = options.signal === undefined ? {} : { signal: options.signal };
   try {
-    const bin = LEGION_ENVOY_STACK_BIN || path.join(work, "bin");
+    let bin: string;
     if (LEGION_ENVOY_STACK_BIN) {
+      bin = LEGION_ENVOY_STACK_BIN;
       const setting = `LEGION_ENVOY_STACK_BIN=${JSON.stringify(bin)}`;
       if (!path.isAbsolute(bin)) throw new Error(`${setting} names no absolute directory`);
       const missing = ["natsd", "listener"].filter(
@@ -437,6 +438,7 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
         throw new Error(`${setting} holds no ${missing.join(" and no ")} as a regular file`);
       }
     } else {
+      bin = path.join(work, "bin");
       await buildGoBinaries({
         bin,
         packages: ["./internal/testnats/cmd/natsd", "./cmd/listener"],

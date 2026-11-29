@@ -11,9 +11,14 @@ const NATS_IMAGE =
   "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f";
 
 /**
- * How long the test server waits for client authentication, in seconds.
- * The 2 s default refused a client under CPU load before the reply-grant scenario began.
- * No row using these configurations asserts the server's authentication timeout.
+ * How long the test server waits for a client's authentication, in seconds: a hang guard, which
+ * decides no verdict, since no row using these configurations asserts it. nats-server's 2 s
+ * default refused a client under CPU load before the reply-grant scenario began. Under the
+ * calibrated load (the 96 rung: Job infra-6556-au-qc4zk of the cluster's `builds` namespace, two
+ * CPUs, 8 GiB, 69 busy loops, row A 38.4 s, at 536860ed, with the native nats-server v2.10.29 in
+ * the image's place), a connect to the reply-grant row's server as its session or its requester
+ * user, from the dial to the server's answer to the client's CONNECT, took at most 3 696.48 ms
+ * over 300 connects. 30 s is 8.1 times that.
  */
 const NATS_AUTH_TIMEOUT_SECONDS = 30;
 

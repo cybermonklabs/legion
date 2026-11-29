@@ -781,9 +781,11 @@ The real-binary tests skip unless `LEGION_TEST_CLAUDE` names a Claude Code binar
 repository root pins, against a stand-in Messages endpoint and Dispatch: the list reaches the model
 at startup, on `--resume`, after `/compact` and in a subagent. It skips without `LEGION_TEST_CLAUDE`,
 except on GitHub Actions, where `.github/actions/install-claude-code` installs the pin.
-`tests/envoy-channel-stall.test.ts` runs a real NATS server and Envoy listener, which it builds
-with Go, so it runs only with `LEGION_E2E_ENVOY_STACK=1` and `go` on `PATH`. Run it with
-`(cd packages/claude-envoy && LEGION_E2E_ENVOY_STACK=1 bun run test:stall)`: that script is the
+`tests/envoy-channel-stall.test.ts` runs a real NATS server and Envoy listener, so it runs only
+with `LEGION_E2E_ENVOY_STACK=1`, and then builds both with `go` on `PATH`, or starts them from the
+directory `LEGION_ENVOY_STACK_BIN` names (envoy-client's README says how). Run it with
+`(cd packages/claude-envoy && LEGION_E2E_ENVOY_STACK=1 bun run test:stall)`, with that variable
+set as the job sets it: that script is the
 command the `envoy-session-stall` job's step queues in that job's harness pool, with the one guard
 of that command, its `--timeout`, and the row-deadline preload, where a bare `bun test` of the file
 gets Bun's 5 s.
