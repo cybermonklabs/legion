@@ -141,6 +141,29 @@ export function issueOwnerWords(events: readonly HistoricalEvent[], person: stri
       ];
     });
 }
+export function issueTitleBefore(
+  events: readonly HistoricalEvent[],
+  before: string
+): string | null {
+  const cut = Date.parse(before);
+  let title: string | null = null,
+    newestAt = -Infinity,
+    newestSequence = -Infinity;
+  for (const event of events) {
+    if (
+      !/^(?:issue.created|issue.updated)$/.test(event.type) ||
+      typeof event.payload.title !== "string"
+    )
+      continue;
+    const at = Date.parse(event.created_at);
+    if (!(at < cut) || at < newestAt || (at === newestAt && event.seq <= newestSequence)) continue;
+    title = event.payload.title;
+    newestAt = at;
+    newestSequence = event.seq;
+  }
+  return title;
+}
+
 export function ownerWordEntries(words: readonly OwnerWords[]): PrincipleEntry[] {
   return words.map((word) => ({
     text: word.text,

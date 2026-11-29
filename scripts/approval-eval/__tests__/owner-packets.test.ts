@@ -51,7 +51,7 @@ test("C8 dating control uses the measured builder and catches a no-op dating swi
     text: "- Later decision: replace the cache. dispatch://ACME-2/comment/decision",
   });
   const broken = () => buildC8Packet(row, cache, [], history, true);
-  expect(c8DatingControl(row, cache, [], history, "owner@example.com", broken)).toBeNull();
+  expect(c8DatingControl(row, cache, [], history, "owner@example.com", [], broken)).toBeNull();
   expect(buildC8Packet(row, cache, [], history).packet).not.toContain("Later decision");
 });
 

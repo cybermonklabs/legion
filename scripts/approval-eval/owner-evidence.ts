@@ -6,6 +6,7 @@ import { isOwnerAct } from "./dispatch-read";
 import {
   compactRecord,
   issueOwnerWords,
+  issueTitleBefore,
   MAX_PACKET_TOKENS,
   ownerWordEntries,
   packetSize,
@@ -336,16 +337,9 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
   const neighbours = nearest.neighbours.map((value) => value.row);
   const principles = principlesAt(options.history, item.t, dated);
   const ownerWords = records.filter((event) => isOwnerAct(event.actor, options.person));
-  const issueTitle = [...events]
-    .reverse()
-    .find(
-      (event) =>
-        /^(?:issue.created|issue.updated)$/.test(event.type) &&
-        Date.parse(event.created_at) < Date.parse(item.t) &&
-        typeof event.payload.title === "string"
-    )?.payload.title;
+  const issueTitle = issueTitleBefore(events, item.t);
   const rendered = renderChecked(row, replayed.documents, "assert-no-leak", {
-    issueTitle: typeof issueTitle === "string" ? issueTitle : "",
+    issueTitle: issueTitle ?? "",
   }).text;
   const issueHistory = renderRecords(
     records.filter((event) => !isOwnerAct(event.actor, options.person))

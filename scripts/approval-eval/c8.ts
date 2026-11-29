@@ -15,8 +15,8 @@ import {
   proxyVerdict,
   type Vote,
 } from "./owner-eval";
-import { cachedCliSource, readIssueEvents } from "./owner-evidence";
-import { issueOwnerWords, ownerWordEntries, packetSize } from "./owner-history";
+import { cachedCliSource, type HistoricalEvent, readIssueEvents } from "./owner-evidence";
+import { issueOwnerWords, issueTitleBefore, ownerWordEntries, packetSize } from "./owner-history";
 import { laterOwnerDecision, PrinciplesHistory, principlesAt } from "./owner-principles";
 import {
   type OwnerArm,
@@ -83,7 +83,8 @@ export function buildC8Packet(
   cache: CachedEvidence,
   corpus: readonly CaseRow[],
   history: PrinciplesHistory,
-  datingRule = true
+  datingRule = true,
+  issueEvents: readonly HistoricalEvent[] = []
 ) {
   const principles = principlesAt(history, row.answeredAt, datingRule);
   const neighbours = (cache.nearest?.neighbours ?? []).map((neighbour) => {
@@ -97,7 +98,7 @@ export function buildC8Packet(
   const codeReferences = namedCode(row.question ?? "");
   const evidence =
     renderChecked(row, cache.documents, "assert-no-leak", {
-      issueTitle: cache.issueTitle,
+      issueTitle: issueTitleBefore(issueEvents, row.answeredAt) ?? "",
     }).text +
     "\n\nOwner's words on this issue:\n" +
     ownerWords.map((word) => `${word.at} ${word.source}\n${word.text}`).join("\n\n") +
@@ -121,10 +122,11 @@ export function c8DatingControl(
   corpus: readonly CaseRow[],
   history: PrinciplesHistory,
   person: string,
+  issueEvents: readonly HistoricalEvent[] = [],
   build = buildC8Packet
 ) {
-  const cut = build(row, cache, corpus, history, true);
-  const uncut = build(row, cache, corpus, history, false);
+  const cut = build(row, cache, corpus, history, true, issueEvents);
+  const uncut = build(row, cache, corpus, history, false, issueEvents);
   const later = laterOwnerDecision(
     [...uncut.principles.entries, ...ownerWordEntries(uncut.ownerWords)],
     row.answeredAt,
@@ -248,9 +250,10 @@ export async function runC8(argv: string[]): Promise<number> {
       )
         throw new Error(`Case ${row.caseId} has unreadable evidence`);
       if (!row.issueKey) throw new Error(`Case ${row.caseId} has no issue for owner-word replay`);
-      cache.ownerWords = issueOwnerWords(await readIssueEvents(source, row.issueKey), person);
-      const built = buildC8Packet(row, cache, corpus.rows, history);
-      const control = c8DatingControl(row, cache, corpus.rows, history, person);
+      const issueEvents = await readIssueEvents(source, row.issueKey);
+      cache.ownerWords = issueOwnerWords(issueEvents, person);
+      const built = buildC8Packet(row, cache, corpus.rows, history, true, issueEvents);
+      const control = c8DatingControl(row, cache, corpus.rows, history, person, issueEvents);
       console.log(
         `${row.caseId}: principles v${built.principles.version ?? "none"}, ${built.principles.entries.length} entries`
       );

@@ -87,7 +87,7 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'
         version: 1,
         caseId: row.caseId,
         builtAt: "2026-01-01T00:00:00Z",
-        issueTitle: null,
+        issueTitle: "POST_CUT_CACHED_OUTCOME",
         documents: [],
         examples: 0,
         nearest: null,
@@ -95,7 +95,28 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'
     );
   const source = async (path: string, value: unknown) =>
     Bun.write(join(out, "historical-source", `${digest(path)}.json`), JSON.stringify(value));
-  await source("/api/v1/issues/ACME-1/events?after=0&limit=200", []);
+  await source("/api/v1/issues/ACME-1/events?after=0&limit=200", [
+    {
+      id: 1,
+      seq: 1,
+      issue_key: "ACME-1",
+      project: "ACME",
+      type: "issue.created",
+      created_at: "2026-01-01T00:00:00Z",
+      actor: { kind: "user", id: "owner@example.com" },
+      payload: { title: "Pre-answer issue title" },
+    },
+    {
+      id: 2,
+      seq: 2,
+      issue_key: "ACME-1",
+      project: "ACME",
+      type: "issue.updated",
+      created_at: "2026-01-04T00:00:00Z",
+      actor: { kind: "user", id: "owner@example.com" },
+      payload: { title: "POST_CUT_EVENT_OUTCOME" },
+    },
+  ]);
   return {
     root,
     out,
@@ -128,6 +149,14 @@ test("C8 retries an UNKNOWN without a code notice and retains only request-valid
   ]);
   expect(await runC8(run.args)).toBe(1);
   const report = await Bun.file(join(run.out, "c8.json")).json();
+  const packets = await Bun.file(join(run.out, "packets.json")).json();
+  expect(packets).toHaveLength(2);
+  expect(
+    packets.every(
+      (one: { packet: string }) =>
+        one.packet.includes("Pre-answer issue title") && !one.packet.includes("POST_CUT_")
+    )
+  ).toBe(true);
   const plain = report.votes.filter((vote: { caseId: string }) => vote.caseId === "sealed:plain");
   expect(plain).toHaveLength(9);
   expect(plain.every((vote: { unknown?: boolean }) => !vote.unknown)).toBe(true);

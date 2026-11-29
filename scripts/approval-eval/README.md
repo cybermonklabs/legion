@@ -63,6 +63,7 @@ Supply principles history as a JSON array of `{number, createdAt, text, recordDa
 `recordDates` maps each cited record URL to its newest creation, update or answer timestamp; `recordActors` retains the comment author or the ask's answering user, including any delegated `act`.
 The packet builder selects the newest document version created before each answer and cuts its individual list entries by their newest source timestamp, including short month-day dates.
 Each entry uses only its own citations, not other entries' citations in the same section.
+Issue titles come only from the newest issue-created or issue-updated title event strictly before the answer; an unprovable title is omitted. A live cached title is not historical evidence.
 A cited entry whose record cannot be dated is excluded.
 An undated entry is available only once the selected document version existed.
 
@@ -110,9 +111,9 @@ Confidence is the winning answer group's counted share across independent judgem
 
 The fit slice selects a threshold with `stats.ts`'s one-sided 90% Clopper-Pearson bound at risk 0.05.
 The report prints counts on each side of the cut, share decided, report bound, anchor agreement, counted-confidence tables and baselines.
-Headline agreement compares the skill, previous version and no-guidance arms on their common scored report cases, with the number dropped from each arm's scored set printed beside it.
+Headline agreement compares the skill, previous version and no-guidance arms and their trivial baseline on the same common scored report cases, with the number dropped from each model arm's scored set printed beside it.
 The skill and previous arm also receive the exact paired McNemar test on that same common set.
-Questions with an absent or ambiguous recommendation count as no baseline answer, reported separately.
+Within that common set, questions with an absent or ambiguous recommendation count as no baseline answer, reported separately. Counted-confidence tables, UNKNOWN counts and share decided retain their own full-report populations.
 A kind with no report cases prints zero and fails.
 The report records each case's principles version and entry count and warns if all counts are zero.
 

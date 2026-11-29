@@ -279,28 +279,6 @@ export function agreementReading(
     const before = ofKind.filter((c) => Date.parse(c.answeredAt) < Date.parse(cut));
     const after = ofKind.filter((c) => Date.parse(c.answeredAt) >= Date.parse(cut));
     const report = after.filter((c) => !reportIds || reportIds.has(c.caseId));
-    const baseline = {
-      name: kind === "approval" ? "always-approve" : "recommended-option",
-      answered: 0,
-      noAnswer: 0,
-      agreed: 0,
-      agreement: 0,
-    };
-    for (const row of report) {
-      const recommendation = kind === "approval" ? ["approve"] : recommendedOptions(row);
-      if (recommendation.length === 0) {
-        baseline.noAnswer++;
-        continue;
-      }
-      baseline.answered++;
-      if (
-        kind === "approval"
-          ? row.verdict === "approve"
-          : optionKey(recommendation) === optionKey(row.selected)
-      )
-        baseline.agreed++;
-    }
-    baseline.agreement = baseline.answered === 0 ? 0 : baseline.agreed / baseline.answered;
     const readings: (typeof kinds)[string]["arms"] = {};
     for (const arm of arms) {
       const judged = (selected: readonly OwnerCase[]) =>
@@ -367,6 +345,29 @@ export function agreementReading(
         )
         .map((row) => row.caseId)
     );
+    const baseline = {
+      name: kind === "approval" ? "always-approve" : "recommended-option",
+      answered: 0,
+      noAnswer: 0,
+      agreed: 0,
+      agreement: 0,
+    };
+    for (const row of report) {
+      if (!commonIds.has(row.caseId)) continue;
+      const recommendation = kind === "approval" ? ["approve"] : recommendedOptions(row);
+      if (recommendation.length === 0) {
+        baseline.noAnswer++;
+        continue;
+      }
+      baseline.answered++;
+      if (
+        kind === "approval"
+          ? row.verdict === "approve"
+          : optionKey(recommendation) === optionKey(row.selected)
+      )
+        baseline.agreed++;
+    }
+    baseline.agreement = baseline.answered === 0 ? 0 : baseline.agreed / baseline.answered;
     for (const reading of Object.values(readings)) {
       const common = reading.confidence.filter((c) => commonIds.has(c.caseId));
       reading.dropped = reading.cases - common.length;
