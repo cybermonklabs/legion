@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +16,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -120,11 +120,16 @@ func paragraphsPrependedThroughADocument(client uint64, updates, items int) [][]
 	return encoded
 }
 
-// rebuildDocument rebuilds the way the route does: inside a transaction joined with Service.Join,
-// committed only when the rebuild succeeds.
+// rebuildDocument is rebuildDocumentWithin on context.Background().
 func rebuildDocument(t *testing.T, service *Service, artifactID string, markdown *string) (RebuildReport, VersionResult, error) {
 	t.Helper()
-	ctx := context.Background()
+	return rebuildDocumentWithin(t, context.Background(), service, artifactID, markdown)
+}
+
+// rebuildDocumentWithin rebuilds on ctx the way the route does: inside a transaction joined with
+// Service.Join, committed only when the rebuild succeeds.
+func rebuildDocumentWithin(t *testing.T, ctx context.Context, service *Service, artifactID string, markdown *string) (RebuildReport, VersionResult, error) {
+	t.Helper()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin rebuild: %v", err)
@@ -746,21 +751,17 @@ func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	taskA, _ := newTestServiceInstance(t, database)
-	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
+	// Both processes run on one fake nothing moves, so neither the bound on task B's send of its
+	// answer to task A's holds query (roomSyncSendTimeout) nor task A's wait for that answer
+	// (roomQueries) ends before the answer comes: the refusal is what this test reads, and an
+	// answer a loaded machine is slow to carry across Postgres must still reach it. The rebuild
+	// runs on the shared wait's context (testwait.Context), so an answer that never comes ends the
+	// holds query where the test gives up, and requireLiveRebuildRefusal fails the test by name.
+	serviceClock := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	taskA, _ := newTestServiceInstanceOnClock(t, database, nil, serviceClock)
+	taskB, _ := newTestServiceInstanceOnClock(t, storetest.SecondProcess(t, database), nil, serviceClock)
 	drainsToTheGiveUp(t, taskA)
 	drainsToTheGiveUp(t, taskB)
-	// Task A's holds query waits for task B's answer until the test would give up on it
-	// (testwait.GiveUpAt), read at each ask, not production's roomQueryWait: the refusal is what
-	// this test reads, and an answer a loaded machine is slow to carry across Postgres must still
-	// reach it.
-	giveUpAt, bounded := testwait.GiveUpAt(t)
-	taskA.roomQueries.waitEach = func() time.Duration {
-		if bounded {
-			return time.Until(giveUpAt)
-		}
-		return math.MaxInt64
-	}
 	seedServiceText(t, taskA, artifactID, "before\n")
 	listenForRoomSync(t, "task A", taskA)
 	listenForRoomSync(t, "task B", taskB)
@@ -774,7 +775,7 @@ func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 	head := storedHead(t, database, artifactID)
 	saved := savedVersion(t, database, artifactID)
 
-	_, _, err := rebuildDocument(t, taskA, artifactID, nil)
+	_, _, err := rebuildDocumentWithin(t, testwait.Context(t), taskA, artifactID, nil)
 	requireLiveRebuildRefusal(t, err, saved, "is open in another Dispatch process", "Stop. Ask a person whether to rebuild the document after two minutes")
 	if after := storedHead(t, database, artifactID); after != head {
 		t.Fatalf("the refused rebuild moved the head from %d to %d", head, after)

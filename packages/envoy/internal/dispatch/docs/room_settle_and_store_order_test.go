@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -223,24 +222,27 @@ func newGatedServiceInstance(t *testing.T, database *store.Store) (*Service, *ga
 	return newGatedServiceInstanceTo(t, database, nil)
 }
 
-// newGatedServiceInstanceTo is newGatedServiceInstance writing its lines, and its gated store's,
-// to logger (Deps.Logger); nil writes them where the default logger points as each is written.
+// newGatedServiceInstanceTo is newGatedServiceInstanceOnClock on the real clock.
+func newGatedServiceInstanceTo(t *testing.T, database *store.Store, logger *slog.Logger) (*Service, *gatedAppends) {
+	t.Helper()
+	return newGatedServiceInstanceOnClock(t, database, logger, nil)
+}
+
+// newGatedServiceInstanceOnClock is newGatedServiceInstance writing its lines, and its gated
+// store's, to logger (Deps.Logger) and running on serviceClock (Deps.Clock): a nil logger writes
+// them where the default logger points as each is written, and a nil clock is the real clock. It
+// shuts down through docstest.Shutdown as newTestServiceInstanceOnClock does.
 // Its cleanup's Shutdown fails the test on a drain cut short, so the drain ends where the test
 // gives up (Deps.ShutdownDrainDeadline, testwait.GiveUpAt), not at production's
 // ShutdownDrainBudget, a span on the wall clock that a loaded machine can outlast.
-func newGatedServiceInstanceTo(t *testing.T, database *store.Store, logger *slog.Logger) (*Service, *gatedAppends) {
+func newGatedServiceInstanceOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *gatedAppends) {
 	t.Helper()
 	gated := newGatedAppends(database, logger)
-	service := New(Deps{
-		Store:                 database,
-		Persistence:           gated,
-		Events:                events.NewBroker(),
-		Identity:              headerIdentity(database),
-		Origins:               testOrigins,
-		Settle:                time.Hour,
-		Logger:                logger,
-		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
-	})
+	deps := testServiceDeps(database)
+	deps.Persistence = gated
+	deps.Settle, deps.Logger, deps.Clock = time.Hour, logger, serviceClock
+	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
+	service := New(deps)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
