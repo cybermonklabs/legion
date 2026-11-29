@@ -882,6 +882,7 @@ def service_settings_reads(job, workflow="", step=SERVICE_SETTINGS_STEP):
 
 SCRAM_ONE_ITERATION = ".github/scripts/postgres-scram-one-iteration.sh"
 SCRAM_ONE_ITERATION_STEP = "Store the test login's password with one SCRAM iteration"
+SCRAM_ONE_ITERATION_STAT_STEP = "Store the pg_stat_statements login's password with one SCRAM iteration"
 
 
 def scram_one_iteration_reads(job, workflow="", step=SCRAM_ONE_ITERATION_STEP):

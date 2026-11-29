@@ -417,7 +417,7 @@ jobs:
       - name: Postgres service version
         run: |
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
-      # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-envoy-go-race-impossible-starts-a-second-postgres
+      # why: .github/ci-notes/ci-job-envoy-go.md#why-envoy-go-race-impossible-starts-a-second-postgres
       # Its 3 minutes bound the seconds a server takes to start.
       - name: Start a Postgres that preloads pg_stat_statements
         timeout-minutes: 3
