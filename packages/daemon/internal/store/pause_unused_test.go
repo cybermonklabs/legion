@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -121,6 +122,76 @@ func TestTheUnusedPodReadsAClaimThatMayRunAsClaimMayRunDoes(t *testing.T) {
 	if seen[true] == 0 || seen[false] == 0 {
 		t.Fatalf("claims read as may run / may not run = %d / %d, want both kinds read", seen[true], seen[false])
 	}
+}
+
+// A held pod of an ended pause that only claims of its issue still need, a claim that may run or a
+// role a pause still owes a launch, is read with those claims (PausePodHold.ClaimsOnly) from the
+// pause's end (ClaimsOnlySince), each once. That is what lets a round tell a pod that only its own
+// waiting launch keeps (internal/daemon's podHolds.awaited). Anything else that needs the pod
+// leaves both unset: a row a pause held, or a launch owed to a role with no claim. A pod nothing
+// needs reads unused, with neither set.
+func TestAHeldPodThatOnlyClaimsNeedIsReadWithThoseClaims(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	ended := heldAndResumedPod(t, st)
+	var pause int64
+	if err := st.Pool().QueryRow(ctx, `select id from project_pauses where project = 'LEGION'`).Scan(&pause); err != nil {
+		t.Fatal(err)
+	}
+	token := claim.Token("legion-legion-legion-208-implementer")
+	put := func(state supervise.ClaimState) {
+		t.Helper()
+		c := supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: state}
+		if state == supervise.StateSuspended {
+			c.SuspendedBy = supervise.SuspendedByReleased
+		}
+		if err := st.PutClaim(ctx, c); err != nil {
+			t.Fatalf("put the %s implementer: %v", state, err)
+		}
+	}
+	owe := func(role claim.Role) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, pause_id)
+			values (0, 'legion', $1, $2, $3, $4, $4, $5)`, rootIssue, string(role), pods.WakePause, ended, pause); err != nil {
+			t.Fatalf("owe the %s a launch: %v", role, err)
+		}
+	}
+	want := func(when string, unused bool, only []claim.Token) {
+		t.Helper()
+		h, _ := unusedHoldOf(t, st)
+		wantSince := time.Time{}
+		if only != nil {
+			wantSince = ended
+		}
+		if h.UnusedSince.IsZero() == unused || !h.ClaimsOnlySince.Equal(wantSince) || !slices.Equal(h.ClaimsOnly, only) {
+			t.Errorf("%s: unused since %s, claims only %v since %s; want unused %t and claims only %v since %s",
+				when, h.UnusedSince, h.ClaimsOnly, h.ClaimsOnlySince, unused, only, wantSince)
+		}
+	}
+
+	put(supervise.StateSuspended)
+	want("with a released implementer", true, nil)
+	put(supervise.StateLaunching)
+	want("with a launching implementer", false, []claim.Token{token})
+	var row int64
+	if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, held_by_pause)
+		values ('role_message', $1, '{"role":"legion-legion-legion-208-implementer","body":"held"}'::jsonb, 0, now(), '', '', $2) returning id`,
+		rootIssue, pause).Scan(&row); err != nil {
+		t.Fatal(err)
+	}
+	want("with a row the pause held", false, nil)
+	if _, err := st.Pool().Exec(ctx, `delete from outbox where id = $1`, row); err != nil {
+		t.Fatal(err)
+	}
+	put(supervise.StateSuspended)
+	owe(claim.RoleImplementer)
+	want("with a launch owed to the released implementer", false, []claim.Token{token})
+	put(supervise.StateLaunching)
+	want("with a launch owed to the launching implementer", false, []claim.Token{token})
+	owe(claim.RoleTester)
+	want("with a launch owed to a tester with no claim", false, nil)
 }
 
 func TestAnEarlierPauseHoldProtectsALaunchOwedByALaterPause(t *testing.T) {

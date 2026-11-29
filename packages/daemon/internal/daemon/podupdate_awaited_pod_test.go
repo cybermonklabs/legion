@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -223,6 +224,49 @@ func TestPodUpdateReplacesThePodItsOnlyClaimsLaunchWaitsOn(t *testing.T) {
 	}
 	if notices := rig.notices(); len(notices) > 0 {
 		t.Errorf("the controller was told %+v, want nothing: the round ended before its bound", notices)
+	}
+}
+
+// A launch refused for want of its pod's round leaves its claim launching with no process, which
+// the store reads as a claim that may still run in the pod (claimMayRun). After a project's pause,
+// a hold that stands only for such a claim, whose launch waits on the round over this very pod,
+// kept that round from opening, and the launch was refused every minute for ever: the hold waited
+// for the role to be ready, and the role for the round. The round reads such a hold as it reads one
+// over an unused pod (podHolds.awaited): it opens over the held pod, reads every head of the disk
+// through the pod's launcher, and replaces the pod through the waiting claim. The replacement ends
+// the pause's hold as `deleted`, and the claim's next try comes up in the pod that replaced it.
+func TestARoundOpensOverAHeldPodThatOnlyItsOwnWaitingLaunchKeeps(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+	token := rig.tokens[claim.RoleImplementer]
+	rig.drifts(podUpdateExchangeDrift)
+	rig.refuseUntilReplaced(claim.RoleImplementer)
+	pause := openLegionPause(t, rig.pool, podUpdateStart.Add(-time.Hour))
+	holdLegionPod(t, rig.st, pause, podUpdateIssue, podUpdateStart.Add(-time.Hour))
+	endLegionPause(t, rig.pool, pause, podUpdateStart.Add(-time.Minute))
+	rig.diesRefused(claim.RoleImplementer)
+
+	rig.tick()
+	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+	replaced := rig.awaitReplacement(1, "through the claim whose launch waits on it, over the pause's hold")
+	if got := replaced[0].Pod; got.Claim != token || got.Locator == nil || podOf(got.Locator) != podUpdatePod {
+		t.Fatalf("ReplacePod was asked %+v, want the waiting claim's own locator in pod %s", got, podUpdatePod)
+	}
+	if calls := rig.rt.CallsOf("PodWorkspaceWork"); len(calls) != 1 || !calls[0].AllHeads {
+		t.Fatalf("the held pod's disk was read %+v, want one read of every head through the pod's launcher", calls)
+	}
+	rig.awaitClaim(claim.RoleImplementer, "the round's end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	if end := podHoldEnd(t, rig.pool, podUpdateIssue); end != string(store.PausePodHoldDeleted) {
+		t.Fatalf("the pause's hold of the replaced pod ended %q, want %q", end, store.PausePodHoldDeleted)
+	}
+
+	rig.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, podUpdateReplacementPod)})
+	rig.workers[claim.RoleImplementer] = fake.NewConn()
+	rig.conns.Register(token, rig.workers[claim.RoleImplementer])
+	rig.retryLaunch()
+	if c := rig.claimOf(claim.RoleImplementer); podOf(c.Locator) != podUpdateReplacementPod || c.AwaitsPod != nil {
+		t.Fatalf("the try after the round is at %+v waiting on %+v, want it in the pod %s and waiting on none",
+			c.Locator, c.AwaitsPod, podUpdateReplacementPod)
 	}
 }
 

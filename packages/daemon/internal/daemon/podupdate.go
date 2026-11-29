@@ -197,7 +197,11 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 	turn <- struct{}{}
 	defer func() { <-turn }()
 	now := s.plan.clock.Now()
-	holds, err := s.podPauseHolds(ctx, claims, now)
+	grouped := make([]supervise.Claim, 0, len(claims))
+	for _, issue := range issues {
+		grouped = append(grouped, byIssue[issue]...)
+	}
+	holds, err := s.podPauseHolds(ctx, grouped, now)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Error("supervise: read the pods a project's pause holds; no update round is decided this sweep",
@@ -296,10 +300,10 @@ func (s *supervision) podUpdateGroups(claims []supervise.Claim) ([]string, map[s
 // (store.PausePodHold.Owed, decision 12 of dispatch://INFRA-3759).
 type podHolds []store.PausePodHold
 
-// held is whether a hold that stands on the pod still keeps it now: the store does not read the
-// pod as unused (store.PausePodHold.UnusedSince zero; the store's unusedPausePod says what still
-// needs a held pod). A round over such a pod waits, and no round opens over it. A hold that stands
-// over an unused pod (unused) is not held.
+// held is whether a hold that stands on the pod still keeps it now: the pod is not read as unused
+// (store.PausePodHold.UnusedSince zero; the store's unusedPausePod says what still needs a held pod,
+// and awaited reads more holds as unused). A round over such a pod waits, and no round opens over
+// it. A hold that stands over an unused pod (unused) is not held.
 func (h podHolds) held() bool {
 	for _, hold := range h {
 		if hold.EndedAt.IsZero() && hold.UnusedSince.IsZero() {
@@ -309,14 +313,44 @@ func (h podHolds) held() bool {
 	return false
 }
 
-// unused is whether a hold stands on the pod while the store reads the pod as unused
-// (store.PausePodHold.UnusedSince, from the store's unusedPausePod). Such a hold keeps no round
-// from opening or going on. The round's read before its replacement is then the read of every
-// head of the disk (readPodWorkspace's allHeads), which keeps the pod where it finds work or fails
-// (roundKeeps), and a last word replaces the pod only over that read's clean answer
+// unused is whether a hold stands on the pod while the pod is read as unused
+// (store.PausePodHold.UnusedSince, from the store's unusedPausePod or from awaited). Such a hold
+// keeps no round from opening or going on. The round's read before its replacement is then the
+// read of every head of the disk (readPodWorkspace's allHeads), which keeps the pod where it finds
+// work or fails (roundKeeps), and a last word replaces the pod only over that read's clean answer
 // (unusedDiskRefusal).
 func (h podHolds) unused() bool {
 	return slices.ContainsFunc(h, func(hold store.PausePodHold) bool { return !hold.UnusedSince.IsZero() })
+}
+
+// awaited is h as a round over the issue's pod reads it: a hold that stands only for claims of the
+// issue (store.PausePodHold.ClaimsOnly), each of which records no process and has a launch that
+// waits on the round over this very pod (awaitsRoundPod), reads as unused from its pause's end
+// (ClaimsOnlySince). Such a launch is refused until that round replaces the pod
+// (runtime.AwaitingPodRound), and the claim stays launching, which the store reads as a claim that
+// may run (claimMayRun): were the hold held for it, no round would open, and the launch would wait
+// for ever. Read as unused, the round opens, and its replacement still needs the launcher's read of
+// every head of the disk to find it clean (unusedDiskRefusal). A launch that a pause owes such a
+// claim's role keeps the pod until the round's bound (owes). group is the issue's claims, each
+// with the pod its launch waits on (supervise.Claim.AwaitsPod); a group that records no pod, or
+// two, leaves h as it is. podPauseHolds reads every hold through it.
+func (h podHolds) awaited(group []supervise.Claim) podHolds {
+	pod, split := groupPod(group)
+	if pod == "" || split {
+		return h
+	}
+	round := supervise.PodRound(pod)
+	waits := func(token claim.Token) bool {
+		return slices.ContainsFunc(group, func(c supervise.Claim) bool { return c.Token == token && awaitsRoundPod(c, round) })
+	}
+	read := slices.Clone(h)
+	for i, hold := range read {
+		if hold.EndedAt.IsZero() && hold.UnusedSince.IsZero() && !hold.ClaimsOnlySince.IsZero() &&
+			len(hold.ClaimsOnly) > 0 && !slices.ContainsFunc(hold.ClaimsOnly, func(token claim.Token) bool { return !waits(token) }) {
+			read[i].UnusedSince = hold.ClaimsOnlySince
+		}
+	}
+	return read
 }
 
 // since is how long the holds kept the pod from opened on, read at now: each hold's span after
@@ -387,8 +421,10 @@ func heldUntil(hold store.PausePodHold, now time.Time) time.Time {
 // root's exit, an unknown source, the operator or the controller) is gone and not released, and
 // so is a failed or a retired claim. None of them is the pause's, whatever another role of the
 // pod still waits for. A hold that keeps the pod needs no case here: a round waits over such a pod,
-// and no round opens over it (held). A hold over an unused pod (unused) owes no role a launch: the
-// store reads a pod as unused only where no pause owes a role of the issue one.
+// and no round opens over it (held). A hold the store reads as unused owes no role a launch: the
+// store reads a pod as unused only where no pause owes a role of the issue one. A hold read as
+// unused because only launches that wait on the round's own pod keep it (awaited) can owe one, and
+// this keeps the pod for it until the round's bound.
 func (h podHolds) owes(c supervise.Claim, round string) bool {
 	return h.owedLaunch(c.Role) && !answered(c, round) && (c.Released() || c.Locator == nil && !c.Gone())
 }
@@ -411,13 +447,17 @@ func (h podHolds) owedLaunch(role claim.Role) bool {
 // stands, every hold that ended, or whose pause let out a launch of its pod, since the oldest
 // round any of claims records opened, and every hold whose pause still owes a role of its pod a
 // launch, with each role it owes one. These are the holds a round's bound can move by
-// (podHolds.since) and the holds that can still keep a pod for a role (podHolds.owes).
+// (podHolds.since) and the holds that can still keep a pod for a role (podHolds.owes). Each
+// issue's holds are read through its claims of claims (podHolds.awaited), so claims carries the pod
+// each launch waits on (podUpdateGroups, roundGroup).
 func (s *supervision) podPauseHolds(ctx context.Context, claims []supervise.Claim, now time.Time) (map[string]podHolds, error) {
 	since := now
+	groups := map[string][]supervise.Claim{}
 	for _, c := range claims {
 		if c.UpdateOpenedAt != nil && c.UpdateOpenedAt.Before(since) {
 			since = *c.UpdateOpenedAt
 		}
+		groups[c.Issue] = append(groups[c.Issue], c)
 	}
 	read, err := s.supervisor.store.PausePodHoldsSince(ctx, s.cfg.Project, since, now)
 	if err != nil {
@@ -426,6 +466,9 @@ func (s *supervision) podPauseHolds(ctx context.Context, claims []supervise.Clai
 	holds := map[string]podHolds{}
 	for _, hold := range read {
 		holds[hold.Issue] = append(holds[hold.Issue], hold)
+	}
+	for issue, of := range holds {
+		holds[issue] = of.awaited(groups[issue])
 	}
 	return holds, nil
 }
