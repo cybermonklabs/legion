@@ -347,7 +347,7 @@ func TestTheBootBackfillHoldsNoPodsReadiness(t *testing.T) {
 	t.Logf("the process without the hold: %s", unheld.logLines(bootBackfillDoneMatch)[0])
 	// Its issue room step takes that run as its first backfill and runs none of its own, so the boot
 	// runs the backfill once. The step's two lines are written out, as the backfill's own are above
-	// (docs' IssueRoomStepBootBackfillLine and IssueRoomStepBackfillLine).
+	// (docs' issueRoomStepBootBackfillLine and issueRoomStepBackfillLine).
 	unheld.waitForLog(t, 60*time.Second, `msg="dispatch: the issue room step takes this boot's run of the backfill as its first"`)
 	if own := unheld.logLines(`msg="dispatch: the issue room step runs the backfill"`); len(own) > 0 {
 		t.Fatalf("the issue room step ran a backfill of its own after the boot's run logged done, so the boot ran the backfill twice: %s", own[0])

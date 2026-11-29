@@ -42,8 +42,17 @@ const diagnosisCleanupTimeout = 1 * time.Second
 // out.
 const lockNotAvailable = "55P03"
 
-// lockTimeoutSetting is LockTimeout as lock_timeout takes it.
-var lockTimeoutSetting = strconv.FormatInt(LockTimeout.Milliseconds(), 10) + "ms"
+// IsLockNotAvailable reports whether err is Postgres's cancellation of a statement whose
+// lock_timeout ran out (lockNotAvailable), so a caller that bounds a lock wait tells its timeout
+// from every other failure.
+func IsLockNotAvailable(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable
+}
+
+// LockTimeoutSetting is LockTimeout as lock_timeout takes it, for a statement of another package
+// whose lock wait is bounded as every migration's is.
+var LockTimeoutSetting = strconv.FormatInt(LockTimeout.Milliseconds(), 10) + "ms"
 
 // setting is a run-time parameter and the value given to it.
 type setting struct{ name, value string }
@@ -119,7 +128,7 @@ func resetText(set string) string {
 
 // pinSettings are the settings that Pin and PinSession give with set_config once resetSettings
 // have their reset values: lock_timeout at LockTimeout, then the text settings.
-var pinSettings = withTextSettings(setting{"lock_timeout", lockTimeoutSetting})
+var pinSettings = withTextSettings(setting{"lock_timeout", LockTimeoutSetting})
 
 // setConfig is a select that gives each of settings its value with set_config, for the current
 // transaction alone when local is true and for the session when it is false, and the select's
@@ -195,8 +204,7 @@ func RetryLockTimeouts(ctx context.Context, migration string, attempt func(conte
 func RetryVersionTableLockTimeouts(ctx context.Context, table string, attempt func(context.Context) error) error {
 	return retryLockTimeouts(ctx, "a runner's step on its version table", "table", table, func(err error) bool {
 		var lockTimeout *LockTimeoutError
-		var pgErr *pgconn.PgError
-		return errors.As(err, &lockTimeout) || errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable
+		return errors.As(err, &lockTimeout) || IsLockNotAvailable(err)
 	}, attempt)
 }
 
@@ -370,8 +378,7 @@ func execWatched(ctx context.Context, conn *pgx.Conn, migration Migration, signI
 	if err == nil {
 		return nil
 	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable {
+	if IsLockNotAvailable(err) {
 		timedOut := &LockTimeoutError{Migration: migration.Name, Wait: wait, WatchErr: watchErr, Err: err, NonTransactional: migration.NonTransactional}
 		if wait != nil {
 			timedOut.Diagnoses = diagnoseHolders(ctx, dial, wait.Holders)

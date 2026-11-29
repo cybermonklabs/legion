@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // The queries a write left owed (R7 of the issue-tree spec). A write that moves the record of a
@@ -316,7 +317,7 @@ func (s *Service) DrainOwedQueries(ctx context.Context, issueKey string) []model
 	appended, _, err := s.drainQueryMark(ctx, issueKey, requestDrain, wait)
 	switch {
 	case err == nil:
-	case lockWaitRanOut(err):
+	case pgmigrate.IsLockNotAvailable(err):
 		slog.Warn("dispatch: the drain of an issue's queries waited past its bound for a lock and left them owed to the block-index tick",
 			"issue", issueKey, "bound", wait, "error", err)
 	default:
@@ -369,10 +370,10 @@ func (s *Service) afterCommitWait() time.Duration {
 
 // boundLockWaits sets lock_timeout to wait for the rest of tx, local to it (set_config's local
 // flag, as SET LOCAL), so the transaction's every lock wait past wait fails its statement with
-// lock_not_available (55P03, lockWaitRanOut), and the transaction rolls back; the setting ends
-// with the transaction, so nothing of it reaches the pooled connection's next holder. A wait of
-// zero, the tick's, sets nothing. It runs before the owner lock, in the read phase, and is a read:
-// it gives tx no transaction id, so no transaction window grows by it.
+// lock_not_available (55P03, pgmigrate.IsLockNotAvailable), and the transaction rolls back; the
+// setting ends with the transaction, so nothing of it reaches the pooled connection's next holder.
+// A wait of zero, the tick's, sets nothing. It runs before the owner lock, in the read phase, and
+// is a read: it gives tx no transaction id, so no transaction window grows by it.
 func boundLockWaits(ctx context.Context, tx pgx.Tx, wait time.Duration) error {
 	if wait <= 0 {
 		return nil
@@ -381,13 +382,6 @@ func boundLockWaits(ctx context.Context, tx pgx.Tx, wait time.Duration) error {
 		return fmt.Errorf("bound the lock waits of the transaction at %s: %w", wait, err)
 	}
 	return nil
-}
-
-// lockWaitRanOut reports whether err is a lock wait that ran past the bound boundLockWaits set:
-// Postgres's lock_not_available (SQLSTATE 55P03). Every other error is a failure of its own.
-func lockWaitRanOut(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "55P03"
 }
 
 // HoldDrains sets hold to run at the start of every drain of an issue's query mark (drainMark),
@@ -562,7 +556,7 @@ var revisedDocumentsStatement = `
 	       exists (select 1 from refs_decisions_forms_owed o where o.kind = 'artifact' and o.id = d.id)
 	from issue_trees t
 	join artifacts d on d.issue_key = t.issue_key and d.kind = 'doc' and d.retired_at is null
-	join graph_nodes n on ` + refs.QueryNodeSQL("n", "d") + `
+	join graph_nodes n on ` + graphstore.QueryNodeSQL("n", "d") + `
 	join lateral (
 		select number, markdown from artifact_versions where artifact_id = d.id order by number desc limit 1
 	) v on true

@@ -64,7 +64,7 @@ var headLeftTo = map[string][]string{
 		"docs/settlement.go#appendEvents"},
 	"docs/mutation.go#WriteVersionNode": {"api/artifacts.go#storeArtifact", "api/artifacts.go#commitArtifactVersionEvent",
 		"api/issue_create.go#createIssue", "docs/settlement.go#appendEvents"},
-	"docs/issue_room_plan.go#Queue":              {"api/issue_create.go#createIssue", "docs/issue_conversion.go#writeTree", "docs/issue_conversion.go#writeDecisionsQuery"},
+	"docs/issue_room_plan.go#Queue":              {"api/issue_create.go#createIssue", "docs/issue_conversion.go#writeRoomArtifact"},
 	"api/artifacts.go#queueNewArtifact":          {"api/artifacts.go#storeArtifact"},
 	"api/comment_create.go#queueCommentRow":      {"api/comment_create.go#queueCommentCreated"},
 	"api/broadcasts.go#writeBroadcast":           {"api/server.go#appendCausingEvent"},

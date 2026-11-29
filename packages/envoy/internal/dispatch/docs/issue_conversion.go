@@ -849,21 +849,14 @@ func (c *issueConversion) ids() []string {
 
 // writeTree writes the tree artifact as the issue room's planner plans it (PlanIssueTree) - its
 // node with its part_of the issue, then its row and its issue_trees row - on the conversion's
-// transaction, with what its node write states caused at the sentinel and its head row written
-// once its artifacts row names it, as every other writer of a node of an issue's tree writes its
-// own; then the issue's row of issue_views.
+// transaction (writeRoomArtifact); then the issue's row of issue_views.
 func (c *issueConversion) writeTree(ctx context.Context) error {
 	tree, err := c.planRoomArtifact(ctx, c.tree, IssueTreeName, PlanIssueTree)
 	if err != nil {
 		return err
 	}
 	c.treeSlug, c.treeRef = tree.Slug, tree.RefKey
-	if err := write(ctx, c.tx, func(b *store.WriteBatch) error {
-		tree.Queue(b)
-		graphstore.QueueCaused(b, tree.Written, graphstore.NoEvent)
-		graphstore.QueueHeads(b, graphstore.HeldHeads(tree.Written))
-		return nil
-	}); err != nil {
+	if err := c.writeRoomArtifact(ctx, tree); err != nil {
 		return fmt.Errorf("write the tree of %s: %w", c.key, err)
 	}
 	// A child holding no requirement of its own is a view on its ancestor's spec (R23); the
@@ -945,12 +938,25 @@ func (c *issueConversion) planRoomArtifact(ctx context.Context, id, name string,
 	return plan(id, slug, c.key, c.issue.project, ConversionActor, at)
 }
 
+// writeRoomArtifact writes plan, an artifact the issue's room holds of its own (planRoomArtifact),
+// on the conversion's transaction in one batch: its rows as the room's planner planned them, what
+// its node write states caused at the sentinel, and its head row once its artifacts row names it,
+// as every other writer of a node of an issue's tree writes its own.
+func (c *issueConversion) writeRoomArtifact(ctx context.Context, plan IssueRoomArtifact) error {
+	return write(ctx, c.tx, func(b *store.WriteBatch) error {
+		plan.Queue(b)
+		graphstore.QueueCaused(b, plan.Written, graphstore.NoEvent)
+		graphstore.QueueHeads(b, graphstore.HeldHeads(plan.Written))
+		return nil
+	})
+}
+
 // writeDecisionsQuery writes the issue's decisions query as the issue room's planner plans it
 // (PlanDecisionsQuery) - its node, then its row, a doc no fragment holds - on the conversion's
-// transaction, with what its node write states caused at the sentinel; then its empty first
-// version with that version's node, and the version's index, clearing its re-index queue rows
-// (SettleDecisionsQueryQueues), caused at the sentinel: no event records the conversion's own
-// documents.
+// transaction (writeRoomArtifact); then its empty first version with that version's node, and the
+// version's index, clearing its re-index queue rows (SettleDecisionsQueryQueues), caused at the
+// sentinel: no event records the conversion's own documents. Caused writes the head rows of what
+// the version and its index state; the query's own stands from its write (writeRoomArtifact).
 func (c *issueConversion) writeDecisionsQuery(ctx context.Context) error {
 	var id string
 	if err := c.tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&id); err != nil {
@@ -960,12 +966,7 @@ func (c *issueConversion) writeDecisionsQuery(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := write(ctx, c.tx, func(b *store.WriteBatch) error {
-		query.Queue(b)
-		graphstore.QueueCaused(b, query.Written, graphstore.NoEvent)
-		graphstore.QueueHeads(b, graphstore.HeldHeads(query.Written))
-		return nil
-	}); err != nil {
+	if err := c.writeRoomArtifact(ctx, query); err != nil {
 		return fmt.Errorf("write the decisions query of %s: %w", c.key, err)
 	}
 	version, err := queueVersionInsert(ctx, c.tx, id, "", []model.Actor{ConversionActor}, false, nil, nil, RenderStamp{})
@@ -988,13 +989,7 @@ func (c *issueConversion) writeDecisionsQuery(ctx context.Context) error {
 	if err := SettleDecisionsQueryQueues(ctx, c.tx, id); err != nil {
 		return fmt.Errorf("clear the re-index queues of the decisions query of %s: %w", c.key, err)
 	}
-	stated := graphstore.Joined(versionNode, indexed)
-	if err := graphstore.Caused(ctx, c.tx, stated, graphstore.NoEvent); err != nil {
-		return err
-	}
-	// The query's head row again, once its version stands; Caused wrote those of what its version
-	// states.
-	return graphstore.WriteHeads(ctx, c.tx, graphstore.HeldHeads(query.Written))
+	return graphstore.Caused(ctx, c.tx, graphstore.Joined(versionNode, indexed), graphstore.NoEvent)
 }
 
 // writeSeed appends the room's first update, its version 1, under the tree's own key.
@@ -1720,12 +1715,12 @@ type IssueRoomStep struct {
 	deferred     map[string]string
 }
 
-// IssueRoomStepBootBackfillLine is the line the step logs where it takes this boot's own run of
+// issueRoomStepBootBackfillLine is the line the step logs where it takes this boot's own run of
 // the backfill, which logged done, as its first backfill and runs none of its own.
-const IssueRoomStepBootBackfillLine = "dispatch: the issue room step takes this boot's run of the backfill as its first"
+const issueRoomStepBootBackfillLine = "dispatch: the issue room step takes this boot's run of the backfill as its first"
 
-// IssueRoomStepBackfillLine is the line the step logs as it runs a backfill of its own.
-const IssueRoomStepBackfillLine = "dispatch: the issue room step runs the backfill"
+// issueRoomStepBackfillLine is the line the step logs as it runs a backfill of its own.
+const issueRoomStepBackfillLine = "dispatch: the issue room step runs the backfill"
 
 // NewIssueRoomStep is the step of a process over database, converting through service and logging
 // through logger (slog.Default when nil). bootBackfill, where it is not nil, answers once whether
@@ -1806,7 +1801,7 @@ func (s *IssueRoomStep) Tick(ctx context.Context) error {
 			s.bootBackfill = nil
 			if done {
 				s.backfillOwed = false
-				s.logger.Info(IssueRoomStepBootBackfillLine)
+				s.logger.Info(issueRoomStepBootBackfillLine)
 			}
 		case <-ctx.Done():
 			return ctx.Err()
@@ -1827,7 +1822,7 @@ func (s *IssueRoomStep) Tick(ctx context.Context) error {
 		return nil
 	}
 	if s.backfillOwed {
-		s.logger.Info(IssueRoomStepBackfillLine)
+		s.logger.Info(issueRoomStepBackfillLine)
 		run, err := graphcensus.StartBackfill(ctx, s.database, io.Discard, graphcensus.BackfillHorizonWaitBound)
 		if err == nil {
 			_, err = run.Passes(ctx, io.Discard)

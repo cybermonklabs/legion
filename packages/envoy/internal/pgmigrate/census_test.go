@@ -354,14 +354,14 @@ func TestAHolderRefusesOnlyWhatWouldHoldTheMigrationPastItsLockTimeout(t *testin
 func TestMigrationLockTimeoutsReadsEveryBoundAMigrationWaitsUnder(t *testing.T) {
 	t.Parallel()
 	for sql, want := range map[string][]string{
-		"alter table asks add column note text;":                                                       {lockTimeoutSetting},
+		"alter table asks add column note text;":                                                       {LockTimeoutSetting},
 		"-- why\nset local lock_timeout = '500ms';\n\nalter table asks add constraint c check (true);": {"500ms"},
 		"SET LOCK_TIMEOUT TO 750;\nalter table asks add column note text":                              {"750"},
-		"alter table a add column b text; set lock_timeout = '2s'; alter table c add column d text;":   {lockTimeoutSetting, "2s"},
+		"alter table a add column b text; set lock_timeout = '2s'; alter table c add column d text;":   {LockTimeoutSetting, "2s"},
 		"set session lock_timeout = 'it''s'; set local lock_timeout = default;":                        {"it's", "default"},
-		"/* set local lock_timeout = '1ms'; */ select 'set lock_timeout = ''1ms'''; ":                  {lockTimeoutSetting},
-		"set local statement_timeout = '1s'; alter table a add column b text":                          {lockTimeoutSetting},
-		"": {lockTimeoutSetting},
+		"/* set local lock_timeout = '1ms'; */ select 'set lock_timeout = ''1ms'''; ":                  {LockTimeoutSetting},
+		"set local statement_timeout = '1s'; alter table a add column b text":                          {LockTimeoutSetting},
+		"": {LockTimeoutSetting},
 	} {
 		if got := migrationLockTimeouts(sql); !slices.Equal(got, want) {
 			t.Errorf("migrationLockTimeouts(%q) = %q, want %q", sql, got, want)

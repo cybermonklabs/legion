@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // The fill of a record digest a write left owed (R15). A version write keeps main's window: its
@@ -70,7 +71,7 @@ var owedDigestSelect = `
 	select a.issue_key, r.artifact_id::text, a.name, r.number, r.at, r.read_seq, n.attributes->>'` + graphstore.AttributeQuery + `'
 	from artifacts a
 	join version_renders r on r.artifact_id = a.id and r.digest_owed
-	join graph_nodes n on ` + refs.QueryNodeSQL("n", "a")
+	join graph_nodes n on ` + graphstore.QueryNodeSQL("n", "a")
 
 // owedDigestsStatement is owedDigestSelect of every document of the issue $1, by document and
 // number.
@@ -450,7 +451,7 @@ func (s *Service) fillOwed(ctx context.Context, issues []string) []model.Event {
 		switch {
 		case err == nil:
 			appended = append(appended, filled...)
-		case lockWaitRanOut(err):
+		case pgmigrate.IsLockNotAvailable(err):
 			slog.Warn("dispatch: the fill of the record digests a write left owed waited past its bound for a lock and left them owed to the block-index tick",
 				"issue", issue, "bound", wait, "error", err)
 		default:

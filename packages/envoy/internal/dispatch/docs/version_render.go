@@ -976,17 +976,21 @@ func queueVersionRender(b *store.WriteBatch, artifactID string, number int, reco
 // as its time and its read_seq, and $6 as digest_owed, true where a query's record covers the
 // version, whose digest the fill after the COMMIT reads at that cut and records
 // (fillOwedDigests), false for a version of a document no query record covers, which holds no
-// digest for good. Beside the cut it records, in the same statement, the chain of the issues from
-// the version's issue $1 up as viewChainStatement reads it with $2 and $3 (view_chain,
-// viewChainJSON), which the fill's walk at the row's cut judges the view and the issues above by,
-// so a fill that runs after an ancestor closed still reads the record the version was written
-// with. It is queued after every step of the batch, so its cut holds every tuple the transaction's
-// passes appended and its chain every row the batch wrote of the issue - the issue's own rows, on
-// the create of an issue born converted. A row that holds a time already keeps it; one that holds
-// none and no tree_mismatch takes the cut and the chain.
+// digest for good. Where $6 says a query's record covers the version, it records beside the cut,
+// in the same statement, the chain of the issues from the version's issue $1 up as
+// viewChainStatement reads it with $2 and $3 (view_chain, viewChainJSON), which the fill's walk at
+// the row's cut judges the view and the issues above by, so a fill that runs after an ancestor
+// closed still reads the record the version was written with. A version no query's record covers
+// records no chain (null), and the statement runs no climb for it: no walk reads at its cut, since
+// every read of a recorded chain is of a query document's version (recordedChainStatement, which
+// reads a row that holds a chain alone). It is queued after every step of the batch, so its cut
+// holds every tuple the transaction's passes appended and its chain every row the batch wrote of
+// the issue - the issue's own rows, on the create of an issue born converted. A row that holds a
+// time already keeps it; one that holds none and no tree_mismatch takes the cut and the chain.
 var versionRenderCutStatement = `
 	insert into version_renders (artifact_id, number, at, read_seq, digest_owed, view_chain)
-	values ($4, $5, clock_timestamp(), coalesce((select seq from graph_tuples order by seq desc limit 1), 0), $6, ` + viewChainJSON + `)
+	values ($4, $5, clock_timestamp(), coalesce((select seq from graph_tuples order by seq desc limit 1), 0), $6,
+		case when $6 then ` + viewChainJSON + ` end)
 	on conflict (artifact_id, number) do update set at = excluded.at, read_seq = excluded.read_seq, digest_owed = excluded.digest_owed,
 		view_chain = excluded.view_chain
 		where version_renders.at is null and not version_renders.tree_mismatch`
@@ -1094,7 +1098,7 @@ func (l *Ledger) phaseTx() pgx.Tx {
 var statedDocumentsStatement = `
 	select s.id::text, s.number, coalesce(d.issue_key, ''), ` + refs.DocumentBandSQL("d") + `,
 	       coalesce((select q.attributes->>'` + graphstore.AttributeQuery + `' from graph_nodes q
-	                 where ` + refs.QueryNodeSQL("q", "d") + `), ''),
+	                 where ` + graphstore.QueryNodeSQL("q", "d") + `), ''),
 	       n.id is not null, coalesce(n.attributes ? '` + graphstore.AttributeDefinitionVersion + `', false),
 	       exists (select 1 from artifact_versions v where v.artifact_id = s.id and v.number = s.number),
 	       exists (select 1 from version_renders r where r.artifact_id = s.id and r.number = s.number),

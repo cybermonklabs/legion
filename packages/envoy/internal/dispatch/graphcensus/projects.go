@@ -177,7 +177,7 @@ var scopedRowsSQL = strings.NewReplacer(
 // reverse.
 func removableDocument(a string) string {
 	return `(` + a + `.issue_key is not null and not ` + a + `.is_primary and ` + a + `.role is null and ` + a + `.kind = 'doc'
-		and not exists (select 1 from graph_nodes query where ` + refs.QueryNodeSQL("query", a) + `))`
+		and not exists (select 1 from graph_nodes query where ` + graphstore.QueryNodeSQL("query", a) + `))`
 }
 
 // retiredDocument is, for the artifacts row a, whether the document is retired (docs'

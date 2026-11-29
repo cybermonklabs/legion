@@ -17,11 +17,20 @@
 --               from the record's walk, docs' versionRenderCutStatement in SQL), and a walk at the
 --               row's cut judges the view and the issues above from it (docs' readChainAt): the
 --               tree read of a version, a version's record read again, and the fill of an owed
---               digest. Null on a row that holds no cut.
+--               digest. Null on a row that holds no cut, and on a row of a version no query's
+--               record covers, which owes no digest and at whose cut no walk reads.
+--
+-- The partial index version_renders_cut serves the walk's read of a recorded chain (docs'
+-- recordedChainStatement): the row of a document of the issue that recorded a chain with the cut
+-- whose seq and time the walk reads at. Without it that read takes every version_renders row of
+-- every document of the issue, at every digest fill, every tree read at a version and every walk
+-- of the tree; with it, the rows of that one cut. Only a row that records a chain is in it.
 --
 -- Rolling deploy. The column is additive and nullable with no default, so the ALTER is a catalog
 -- change that rewrites no row. version_renders is created by a migration of this same release
 -- (20261120220000), and the release before names it nowhere, so no row holds a cut taken without
--- this column. Rolling back past this migration is an image rollback alone; the column left behind
--- is read by nothing that release runs.
+-- this column, and the index is built over a table no release before this one writes. Rolling back
+-- past this migration is an image rollback alone; the column and the index left behind are read by
+-- nothing that release runs.
 alter table version_renders add column view_chain jsonb;
+create index version_renders_cut on version_renders (read_seq, at) where view_chain is not null;

@@ -421,8 +421,8 @@ func externalDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		// gone, which block_gone counts; the room's blocks with their values, which block,
 		// block_values and block_text count; and the comment's anchored_in and part_of retracted at
 		// the paragraph's old address and stated at its node in the room, which anchor_block counts.
-		Name: "docs/issue_conversion.go#writeTree, the conversion of an issue holding an ask and an anchored comment", Database: r.database,
-		Sites: []string{"docs/issue_conversion.go#writeTree", "docs/issue_conversion.go#writeQueries",
+		Name: "docs/issue_conversion.go#writeRoomArtifact, the conversion of an issue holding an ask and an anchored comment", Database: r.database,
+		Sites: []string{"docs/issue_conversion.go#writeRoomArtifact", "docs/issue_conversion.go#writeQueries",
 			"docs/issue_conversion.go#writeDecisionsQuery", "docs/issue_conversion.go#writeMoves", "docs/issue_conversion.go#moveAsks",
 			"docs/issue_conversion.go#movePointers", "docs/issue_conversion.go#finish", "docs/mutation.go#WriteVersionNode",
 			"refs/blocks.go#Queue", "graphstore/write.go#Write", "graphstore/write.go#Caused"},

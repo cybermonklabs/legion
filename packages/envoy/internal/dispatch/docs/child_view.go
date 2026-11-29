@@ -61,10 +61,13 @@ var viewChainStatement = `
 	left join issue_views v on v.issue_key = c.key
 	order by c.depth`
 
-// chainIssue is what viewChainStatement reads of one issue of a chain.
+// chainIssue is what viewChainStatement reads of one issue of a chain, and one object of the chain
+// a version_renders row records (view_chain, encodeChain), under the keys viewChainJSON writes.
 type chainIssue struct {
-	key                         string
-	done, viewable, requirement bool
+	Key         string `json:"key"`
+	Done        bool   `json:"done"`
+	Viewable    bool   `json:"viewable"`
+	Requirement bool   `json:"requirement"`
 }
 
 // readViewChain is the chain viewChainStatement reads from the issue key up, through q, with
@@ -82,7 +85,7 @@ func readViewChain(ctx context.Context, q Queryer, key string, depth int) ([]cha
 func collectViewChain(rows pgx.Rows, key string) ([]chainIssue, error) {
 	chain, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (chainIssue, error) {
 		var issue chainIssue
-		return issue, row.Scan(&issue.key, &issue.done, &issue.viewable, &issue.requirement)
+		return issue, row.Scan(&issue.Key, &issue.Done, &issue.Viewable, &issue.Requirement)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the issues from %s up: %w", key, err)
@@ -97,7 +100,7 @@ func collectViewChain(rows pgx.Rows, key string) ([]chainIssue, error) {
 func chainAncestors(chain []chainIssue) []string {
 	ancestors := make([]string, 0, max(len(chain)-1, 0))
 	for index := 1; index < len(chain); index++ {
-		ancestors = append(ancestors, chain[index].key)
+		ancestors = append(ancestors, chain[index].Key)
 	}
 	return ancestors
 }
@@ -142,7 +145,7 @@ func QueueViewOf(batch *pgx.Batch, issueKey string, view *string) {
 // none of the issue's own requirement nodes: "" where the store holds no row of the issue or its
 // row of issue_views lets it be no view, and otherwise the judgement of the chain above it.
 func viewOfIssue(chain []chainIssue) string {
-	if len(chain) == 0 || !chain[0].viewable {
+	if len(chain) == 0 || !chain[0].Viewable {
 		return ""
 	}
 	return viewOfChain(chain[1:])
@@ -172,15 +175,15 @@ func viewOfChain(chain []chainIssue) string {
 	var nearest *chainIssue
 	for index := len(chain) - 1; index >= 0; index-- {
 		issue := &chain[index]
-		view := issue.viewable && nearest != nil && !nearest.done
-		if issue.requirement && !view {
+		view := issue.Viewable && nearest != nil && !nearest.Done
+		if issue.Requirement && !view {
 			nearest = issue
 		}
 	}
-	if nearest == nil || nearest.done {
+	if nearest == nil || nearest.Done {
 		return ""
 	}
-	return nearest.key
+	return nearest.Key
 }
 
 // QueueBornConverted queues on b the row of issue_views that says the issue issueKey was born

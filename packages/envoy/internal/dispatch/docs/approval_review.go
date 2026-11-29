@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -56,7 +55,7 @@ var ReviewStandJoin = `
 		       (select max(v.number) from artifact_versions v where v.artifact_id = a.id) as latest
 		from artifacts a
 		left join issue_trees t on t.issue_key = a.issue_key
-		left join graph_nodes n on ` + refs.QueryNodeSQL("n", "a") + `
+		left join graph_nodes n on ` + graphstore.QueryNodeSQL("n", "a") + `
 		where a.id = artifact_reviews.artifact_id
 	) stand on true`
 

@@ -3042,7 +3042,7 @@ const versionDigest = `artifact_version_text_sha256(v.artifact_id, v.number)`
 var versionDigestOwed = `(select coalesce(r.digest_owed, false)
 	from artifacts a
 	join issue_trees t on t.issue_key = a.issue_key
-	join graph_nodes n on ` + refs.QueryNodeSQL(`n`, `a`) + `
+	join graph_nodes n on ` + graphstore.QueryNodeSQL(`n`, `a`) + `
 	left join version_renders r on r.artifact_id = v.artifact_id and r.number = v.number
 	where a.id = v.artifact_id)`
 

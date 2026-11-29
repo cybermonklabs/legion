@@ -759,7 +759,7 @@ var indexPasses = map[string]string{
 	"docs/daemon_thread_step.go#queueDaemonThreadMoves": "the blocks that stand under a message of a daemon thread, each with the seq of its part_of, read again under its issue's owner lock",
 	// R6's conversion states the issue's tree, query nodes and moves from the rooms it read under
 	// their locks and the rows those rooms' blocks held, in one transaction an issue.
-	"docs/issue_conversion.go#writeTree":           "the issue the conversion converts and the tree it draws",
+	"docs/issue_conversion.go#writeRoomArtifact":   "the issue the conversion converts and the artifact of its room it plans, the tree it draws or the decisions query it creates",
 	"docs/issue_conversion.go#writeQueries":        "the issue's converted documents and whether it holds a decisions query",
 	"docs/issue_conversion.go#writeDecisionsQuery": "the issue the conversion converts and the decisions query it creates",
 	"docs/issue_conversion.go#writeMoves":          "each moved block's old and new address, and the authored_by, kept_by and kept_text_sum tuples its old node states, else the authors of the first version that held it",

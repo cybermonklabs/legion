@@ -241,7 +241,7 @@ var storeWriteCallSites = map[string]string{
 	// document_rooms row, then the decisions query's, and causes what both stated under
 	// issue.created through QueueCaused - the order of the write it shares with createIssue's spec
 	// (the node, then the row), which TestEveryStoreWriteTakesOneLockOrder proves of the node
-	// write; the conversion runs each in its own transaction (writeTree, writeDecisionsQuery).
+	// write; the conversion runs each in its own transaction (writeRoomArtifact).
 	// api's TestEveryObjectNodeWriterTakesTheStoreLockOrder runs createIssue born converted and
 	// holds it to those steps.
 	"api/artifact_removal.go#removeArtifact":       "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
@@ -408,9 +408,10 @@ var storeWriteCallSites = map[string]string{
 	"docs/daemon_thread_step.go#queueDaemonThreadMoves": "docs#TestANodeUnderADaemonThreadMovesUnderItsIssue",
 	// R6's conversion of an issue into its room (docs.ConvertIssue), one transaction an issue
 	// under its owner lock and then each room's lock in sorted order: the tree, the query nodes and
-	// the decisions query, the moves of the blocks, the asks and the pointers at the old addresses,
+	// the decisions query - the tree and the decisions query each as the room's planner plans it
+	// (writeRoomArtifact) - the moves of the blocks, the asks and the pointers at the old addresses,
 	// then the facts its passes stated, caused under each document's artifact.version.
-	"docs/issue_conversion.go#writeTree":           "graphstore#TestEveryStoreWriteTakesOneLockOrder",
+	"docs/issue_conversion.go#writeRoomArtifact":   "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 	"docs/issue_conversion.go#writeQueries":        "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 	"docs/issue_conversion.go#writeDecisionsQuery": "refs#TestCausedTakesTheStoreLockOrder",
 	"docs/issue_conversion.go#writeMoves":          "graphstore#TestEveryStoreWriteTakesOneLockOrder",

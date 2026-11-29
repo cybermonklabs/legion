@@ -7,12 +7,10 @@ import (
 	"log/slog"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -184,12 +182,11 @@ func RunViewArmsStep(ctx context.Context, database *store.Store, commit string, 
 	// wait. So the wait is bounded as every migration's is (pgmigrate.LockTimeout), from this
 	// statement on: the lock above and the census before it wait as they always have. A wait past
 	// the bound rolls the step back, leaves the arms, and leaves them to a later boot.
-	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, viewArmsLockTimeout); err != nil {
+	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, pgmigrate.LockTimeoutSetting); err != nil {
 		return false, fmt.Errorf("bound the wait for graph_edges' lock: %w", err)
 	}
 	if _, err := tx.Exec(ctx, store.GraphEdgesView(store.GraphEdgesFourArmsDeleted)); err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable {
+		if pgmigrate.IsLockNotAvailable(err) {
 			logger.Warn(ViewArmsKeptLine+": a transaction held graph_edges past the bound of the wait for its lock, so a later boot tries again",
 				"standing", standing, "lock_timeout", pgmigrate.LockTimeout)
 			return false, nil
@@ -202,13 +199,6 @@ func RunViewArmsStep(ctx context.Context, database *store.Store, commit string, 
 	logger.Info(ViewArmsDeletedLine, "was_standing", standing, "kinds_checked", viewArmsCensusKinds)
 	return true, nil
 }
-
-// viewArmsLockTimeout is pgmigrate.LockTimeout as lock_timeout takes it: the bound of the step's
-// wait for graph_edges' lock (RunViewArmsStep).
-var viewArmsLockTimeout = strconv.FormatInt(pgmigrate.LockTimeout.Milliseconds(), 10) + "ms"
-
-// lockNotAvailable is the SQLSTATE Postgres ends a statement with when its lock_timeout runs out.
-const lockNotAvailable = "55P03"
 
 // projectionNamed is the census's kind of that name.
 func projectionNamed(name string) (projection, bool) {

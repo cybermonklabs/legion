@@ -255,7 +255,7 @@ var queryDocumentStatement = `
 	select exists (
 		select 1 from artifacts a
 		join issue_trees t on t.issue_key = a.issue_key
-		join graph_nodes n on ` + refs.QueryNodeSQL("n", "a") + `
+		join graph_nodes n on ` + graphstore.QueryNodeSQL("n", "a") + `
 		where a.id = $1::uuid)`
 
 // textCarries reports whether an approval of artifactID carries to a later version by its text
@@ -382,7 +382,7 @@ func readVersionDefinitions(ctx context.Context, tx pgx.Tx, artifactID string, a
 				where v.kind = '`+graphstore.KindVersion+`' and v.id = a.ref_key || '@v' || $3::int::text)
 			else (select q.attributes->>'`+graphstore.AttributeDefinitionVersion+`'
 				from graph_nodes q
-				where `+refs.QueryNodeSQL("q", "a")+`)
+				where `+graphstore.QueryNodeSQL("q", "a")+`)
 			end
 		from artifacts a
 		where a.id = $1

@@ -337,24 +337,14 @@ func walkIssueTree(ctx context.Context, q Queryer, issueKey string, cut refs.Tre
 	return tree, nil
 }
 
-// chainRecord is one issue of a chain (chainIssue) as a version_renders row records it
-// (view_chain) and viewChainJSON answers it.
-type chainRecord struct {
-	Key         string `json:"key"`
-	Done        bool   `json:"done"`
-	Viewable    bool   `json:"viewable"`
-	Requirement bool   `json:"requirement"`
-}
-
 // encodeChain is chain as a version_renders row records it (view_chain): a JSON array of
-// chainRecord objects, the issue first, and the empty array, never null, for the chain of an issue
+// chainIssue objects, the issue first, and the empty array, never null, for the chain of an issue
 // the store holds no row of.
 func encodeChain(chain []chainIssue) ([]byte, error) {
-	records := make([]chainRecord, len(chain))
-	for index, issue := range chain {
-		records[index] = chainRecord{Key: issue.key, Done: issue.done, Viewable: issue.viewable, Requirement: issue.requirement}
+	if chain == nil {
+		chain = []chainIssue{}
 	}
-	encoded, err := json.Marshal(records)
+	encoded, err := json.Marshal(chain)
 	if err != nil {
 		return nil, fmt.Errorf("encode the issues above a version's issue: %w", err)
 	}
@@ -374,7 +364,8 @@ var viewChainJSON = `(select coalesce(jsonb_agg(jsonb_build_object('key', climbe
 // $5, read as viewChainStatement reads it with $2 and $3: the chain a version_renders row of a
 // document of the issue recorded with that cut (view_chain), where one did - every row a write
 // dated with one cut records the one chain the write read - and else the chain as it stands
-// (viewChainJSON).
+// (viewChainJSON). The row is found by its cut among the rows that record a chain, which the
+// partial index version_renders_cut holds, rather than among every row of the issue's documents.
 var recordedChainStatement = `select coalesce(
 	(select r.view_chain from artifacts a join version_renders r on r.artifact_id = a.id
 	 where a.issue_key = $1 and r.at = $4 and r.read_seq = $5 and r.view_chain is not null
@@ -394,13 +385,9 @@ func readChainAt(ctx context.Context, q Queryer, issueKey string, cut refs.TreeC
 	if err := q.QueryRow(ctx, recordedChainStatement, issueKey, refs.IssueDepthCap, 1, cut.At, cut.ReadSeq).Scan(&encoded); err != nil {
 		return nil, fmt.Errorf("read the issues from %s up at the cut of seq %d: %w", issueKey, cut.ReadSeq, err)
 	}
-	var records []chainRecord
-	if err := json.Unmarshal(encoded, &records); err != nil {
+	var chain []chainIssue
+	if err := json.Unmarshal(encoded, &chain); err != nil {
 		return nil, fmt.Errorf("decode the issues from %s up at the cut of seq %d: %w", issueKey, cut.ReadSeq, err)
-	}
-	chain := make([]chainIssue, len(records))
-	for index, record := range records {
-		chain[index] = chainIssue{key: record.Key, done: record.Done, viewable: record.Viewable, requirement: record.Requirement}
 	}
 	return chain, nil
 }
