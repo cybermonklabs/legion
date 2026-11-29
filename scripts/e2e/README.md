@@ -6873,9 +6873,11 @@ bash scripts/e2e/forward-count.sh --from <release day> --days 14 --readings <rea
 The script collects returns from the retro and the merge within a date window, across the projects a Legion daemon runs (checks `c-forward-count-history` and `v-forward-count`).
 `collect` reads Dispatch for the returns, GitHub for each pull request's timeline, and the roles' own transcripts in the transcript store through `tq`; with `--readings` it then runs `resolve`, which writes `resolved.jsonl`, `summary.txt` for the window and `summary-<PROJECT>.txt` for each project.
 Without `--readings` the run stops after `collect`, with `returns.jsonl` for the readers to read.
+The readers read each return by `packages/pi-legion/scripts/skill-scenarios/rubrics/forward-count.md`, the planted returns of `planted-for-readers.jsonl` first.
 Reader 2 reads only returns that reader 1 does not count against R23.
 
-Run `bun install` in the checkout. The script needs `bun`, `gh` signed in, `jq`, and `tq` on PATH for the transcript store.
+Run `bun install` in the checkout.
+The script needs `bun`, `gh` signed in, `jq`, and `tq` on PATH for the transcript store.
 The shared operator Dispatch helper resolves the server URL and bearer as the `dispatch` command does.
 It uses the same-server rule for file credentials and defaults to `${XDG_CONFIG_HOME:-$HOME/.config}/legion/envoy.json`.
 The run writes that bearer into a file of its own `mktemp -d`, mode 0600, and deletes that directory at its exit.

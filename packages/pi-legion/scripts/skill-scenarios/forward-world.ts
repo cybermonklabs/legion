@@ -20,7 +20,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { RigDaemonRequest, issueKey, nonEmpty, repository } from "./scored-runs-contracts";
+import { issueKey, nonEmpty, RigDaemonRequest, repository } from "./scored-runs-contracts";
 
 /** The scenarios whose agents are real panes of the label's daemon. */
 export const FORWARD_SCENARIOS = ["forward-only", "forward-owner"] as const;

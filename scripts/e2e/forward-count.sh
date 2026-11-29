@@ -9,7 +9,9 @@
 # request's timeline, and the roles' own transcripts in the transcript store through `tq`. With
 # `--readings` it then runs `resolve`, which writes `resolved.jsonl`, `summary.txt` for the window
 # and `summary-<PROJECT>.txt` for each project, and prints the window's summary. Without it the
-# run stops after `collect`, with `returns.jsonl` for the readers to read.
+# run stops after `collect`, with `returns.jsonl` for the readers to read. The readers read each
+# return by packages/pi-legion/scripts/skill-scenarios/rubrics/forward-count.md, the planted
+# returns of `planted-for-readers.jsonl` first.
 #
 # Options: `--from YYYY-MM-DD` (required), `--to YYYY-MM-DD` or `--days N` (default: `--to` is
 # `--from`), `--projects K1,K2,…` (default INFRA,OSSV,BET,LINUX, the projects a Legion daemon
@@ -129,7 +131,7 @@ bun "$program" collect \
 echo "ok collect ($out/returns.jsonl)"
 
 if [ -z "$readings" ]; then
-  echo "forward count: collected $(wc -l <"$out/returns.jsonl") returns into $out/returns.jsonl; give --readings <file> to resolve them"
+  echo "forward count: collected $(wc -l <"$out/returns.jsonl") returns into $out/returns.jsonl; the readers read them, and $out/planted-for-readers.jsonl first, by packages/pi-legion/scripts/skill-scenarios/rubrics/forward-count.md; give --readings <file> to resolve them"
   exit 0
 fi
 
