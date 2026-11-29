@@ -7,7 +7,8 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"regexp"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -141,27 +142,109 @@ func (r *statesProof) publishedSets(issue *statesIssue) []statesSetPublished {
 	return sets
 }
 
-// resultWrites is each request Dispatch's access log holds (accesslog.Message) that records or
-// retracts a result, its fields by name.
-func (r *statesProof) resultWrites() []map[string]string {
+// statesResultWriteRoutes is every route of Dispatch that records or retracts a result, as its
+// route table spells it (packages/envoy/internal/dispatch/api's route_*.go): a role's result in
+// either version, a CI job's result of a spec check, and a retraction in either version. A
+// record's dry run is none of them: it writes nothing.
+var statesResultWriteRoutes = []string{
+	"POST /api/v1/issues/{key}/results",
+	"POST /api/v2/issues/{key}/results",
+	"POST /api/v1/projects/{key}/results",
+	"POST /api/v1/results/{id}/retract",
+	"PUT /api/v2/results/{id}/state",
+}
+
+// statesResultWriteMux routes statesResultWriteRoutes as Dispatch's own router does, a net/http
+// ServeMux of the same patterns, so a request matches one here when Dispatch serves it from it.
+var statesResultWriteMux = func() *http.ServeMux {
+	mux := http.NewServeMux()
+	for _, route := range statesResultWriteRoutes {
+		mux.Handle(route, http.NotFoundHandler())
+	}
+	return mux
+}()
+
+// resultWriteRoute is the route of statesResultWriteRoutes that serves a request of method to path,
+// the escaped path a request line and Dispatch's access log carry; "" where none does. A path that
+// does not parse as a request's is one net/http answers 400 before any route.
+func resultWriteRoute(method, path string) string {
+	target, err := url.ParseRequestURI(path)
+	if err != nil {
+		return ""
+	}
+	_, route := statesResultWriteMux.Handler(&http.Request{Method: method, URL: target})
+	return route
+}
+
+// accessLog is each request Dispatch's access log holds (accesslog.Message), its fields by name,
+// in the order Dispatch wrote them.
+func (r *statesProof) accessLog() []map[string]string {
 	r.t.Helper()
-	routes := regexp.MustCompile(`^/api/v1/(issues/[^/]+/results|projects/[^/]+/results|results/[^/]+/retract)$`)
-	var writes []map[string]string
+	var requests []map[string]string
 	scanner := bufio.NewScanner(strings.NewReader(r.dispatch.output.String()))
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
-		if !strings.Contains(scanner.Text(), `msg="dispatch: request"`) {
-			continue
-		}
-		fields := logfmtFields(scanner.Text())
-		if fields["method"] == http.MethodPost && routes.MatchString(fields["path"]) {
-			writes = append(writes, fields)
+		if strings.Contains(scanner.Text(), `msg="dispatch: request"`) {
+			requests = append(requests, logfmtFields(scanner.Text()))
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		r.fail("access-log", "read Dispatch's access log: %v", err)
 	}
+	return requests
+}
+
+// resultWrites is each request Dispatch's access log holds that records or retracts a result
+// (resultWriteRoute), its fields by name.
+func (r *statesProof) resultWrites() []map[string]string {
+	r.t.Helper()
+	var writes []map[string]string
+	for _, request := range r.accessLog() {
+		if resultWriteRoute(request["method"], request["path"]) != "" {
+			writes = append(writes, request)
+		}
+	}
 	return writes
+}
+
+// statesDaemonAgent is how the User-Agent of each request of the daemon's Dispatch client begins
+// (dispatch.Release: legion-daemon/<release>, and legion-daemon/(devel) with none).
+const statesDaemonAgent = "legion-daemon/"
+
+// daemonThroughProxy holds that the log of the daemon's proxy (statesDaemonProxy) holds what the
+// daemon sent Dispatch, so a write it does not hold was not sent: the proxy logged the daemon's read
+// of each of issues' test records, the one read of Dispatch a tester's completion makes (api's
+// handoffRecord), and Dispatch's access log names the proxy's address (statesProxyPeer) as the
+// peer of every request it served with the daemon's User-Agent. A log that holds no such read, and
+// an access log that holds no request of the daemon's, is UNKNOWN: it cannot say what the daemon
+// sent.
+func (r *statesProof) daemonThroughProxy(issues []*statesIssue) {
+	r.t.Helper()
+	proxied := r.proxy.requests()
+	for _, issue := range issues {
+		read := "/api/v1/handoffs/" + url.PathEscape(issue.testRecord)
+		at := slices.IndexFunc(proxied, func(p statesProxied) bool { return p.method == http.MethodGet && p.path == read })
+		if issue.testRecord == "" || at < 0 {
+			r.fail("proxy", "UNKNOWN: the daemon's proxy logged no GET %s, the daemon's read of %s's test record %q at its tester's completion, among its %d requests, so its log cannot say what the daemon sent Dispatch",
+				read, issue.key, issue.testRecord, len(proxied))
+		}
+		r.note("read back: the daemon's proxy logged the daemon's read of %s's test record at its tester's completion: %s", issue.key, proxied[at])
+	}
+	daemon := 0
+	for _, request := range r.accessLog() {
+		if !strings.HasPrefix(request["user_agent"], statesDaemonAgent) {
+			continue
+		}
+		daemon++
+		if request["peer"] != statesProxyPeer {
+			r.fail("proxy", "Dispatch served %s %s with the daemon's User-Agent %q to the peer %s, not to the daemon's proxy at %s: the daemon reached Dispatch past its proxy, whose log misses that request",
+				request["method"], request["path"], request["user_agent"], request["peer"], statesProxyPeer)
+		}
+	}
+	if daemon == 0 {
+		r.fail("proxy", "UNKNOWN: Dispatch's access log holds no request whose User-Agent begins %q, so it cannot say the daemon reached Dispatch through its proxy alone", statesDaemonAgent)
+	}
+	r.note("read back: Dispatch's access log holds %d requests with the daemon's User-Agent, each from the proxy's address %s; the proxy logged %d requests of the daemon's", daemon, statesProxyPeer, len(proxied))
 }
 
 // logfmtFields is one line of slog's text handler, which cmd/dispatch logs through, as its fields

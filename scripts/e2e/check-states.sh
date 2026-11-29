@@ -17,10 +17,13 @@
 #     "Every check passes."; the issue goes back to implementing, the tester's phase-finished
 #     notice carrying the head and k2 as its failing check. A second run, its passes of both, goes
 #     to reviewing and gives the implementer no task;
-#   - daemon-records-nothing: the two runs of one-record, then every request of Dispatch's access log
-#     that records or retracts a result, and every row of check_results, ci_check_results and their
-#     retraction tables, names a tester's or an implementer's session of the run, and never the
-#     daemon's;
+#   - daemon-records-nothing: the two runs of one-record, the daemon reaching Dispatch only through
+#     a proxy the driver runs, which logs the method and the route of each request the daemon sends
+#     and forwards it (the driver's `dispatch` command and each pane reach Dispatch directly); then
+#     no request in the proxy's log is a write to a route that records or retracts a result,
+#     whatever token or session it names, and every request of Dispatch's access log that records
+#     or retracts a result, and every row of check_results, ci_check_results and their retraction
+#     tables, names a tester's or an implementer's session of the run, and never the daemon's;
 #   - dispatch-tells: the tester's fail of k1 puts `workflow: a check state is held` for the issue,
 #     k1, the head, no and fail in the daemon's log within 10 seconds of the write, by the record's
 #     own time; the issue stays in testing and the implementer is given no task;
@@ -32,8 +35,9 @@
 #     holds no result of it and publishes its head's set with no check;
 #   - fail-sends-back: a pass of k1 and a fail of k2 send the issue back, the tester's
 #     phase-finished notice carrying k2, no and fail as its one failing check and the implementer's
-#     task (read from the daemon's store) carrying that notice's reason; on a second issue a pass and
-#     a fail of k1 make the failing check k1 with the reason pass_and_fail;
+#     task (read from the daemon's store) carrying that notice's reason, naming k2, no and fail, and
+#     not naming k1; on a second issue a pass and a fail of k1 and a pass of k2 make the failing
+#     check k1 with the reason pass_and_fail, which the task names, and the task does not name k2;
 #   - ci-failure-tells: the issue's k3 is a check whose ci_check names the CI job acme-unit, and the
 #     run's Dispatch reads CI through a throwaway GitHub App from a stand-in of GitHub on a loopback
 #     host, which answers acme-unit completed, failure at the issue's head. The case publishes the
@@ -67,8 +71,9 @@
 # or the pinned one installed with `go install`, which Dispatch publishes its events on and the daemon
 # consumes them from. CHECK_STATES_EVIDENCE_DIR (default a fresh directory under TMPDIR, or /tmp when
 # it is unset, kept and printed) keeps the transcript, the nats-server's log, the daemon's own,
-# Dispatch's (dispatch.log), each pane's (panes/) and the driver's output. Nothing reaches github.com
-# or a deployed Dispatch. The run around the driver is lib/live-daemon-proof.sh's.
+# Dispatch's (dispatch.log), the log of the daemon's proxy to Dispatch (dispatch-proxy.log), each
+# pane's (panes/) and the driver's output. Nothing reaches github.com or a deployed Dispatch. The
+# run around the driver is lib/live-daemon-proof.sh's.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)

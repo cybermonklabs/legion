@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -35,15 +36,29 @@ func (r *statesProof) oneRecordRuns(failing, passing *statesIssue) {
 	r.resultsHeld(passing)
 }
 
-// daemon-records-nothing: the two runs of the case one-record, on issues of its own; then no
-// request Dispatch's access log holds of a result's record or retraction was made by anyone but a
-// tester or an implementer of the run, the daemon's own session above all, and every result and
+// daemon-records-nothing: the two runs of the case one-record, on issues of its own, with the
+// daemon reaching Dispatch through the driver's proxy alone (statesDaemonProxy); then the proxy's
+// log is shown to hold the daemon's requests (daemonThroughProxy), and none of them is a write to a
+// route that records or retracts a result, whatever token or session it names; no request
+// Dispatch's access log holds of a result's record or retraction was made by anyone but a tester
+// or an implementer of the run, the daemon's own session above all; and every result and
 // retraction Dispatch stores names such a session.
 func (r *statesProof) daemonRecordsNothing() {
 	issues := r.issues["daemon-records-nothing"]
 	r.oneRecordRuns(issues[0], issues[1])
 	allowed := r.roleSessions()
 	daemonSession := dispatch.DaemonSession(issues[0].key)
+
+	r.daemonThroughProxy(issues)
+	proxied := r.proxy.requests()
+	for _, request := range proxied {
+		if route := resultWriteRoute(request.method, request.path); route != "" {
+			r.fail("proxy", "the daemon's proxy logged %s, which Dispatch serves from %s: the daemon sent Dispatch a write that records or retracts a result",
+				request, route)
+		}
+	}
+	r.note("read back: none of the %d requests the daemon sent through its proxy writes to a route that records or retracts a result (%s)",
+		len(proxied), strings.Join(statesResultWriteRoutes, ", "))
 
 	writes := r.resultWrites()
 	r.note("read back: Dispatch's access log holds %d requests that record or retract a result", len(writes))
@@ -162,9 +177,10 @@ func (r *statesProof) noCheck() {
 // fail-sends-back: the tester records a pass of k1 and a fail of k2 and completes with no verdict;
 // the issue goes back to implementing, the tester's phase-finished notice the architect's topic
 // received carries the tested head and k2, the state no and the reason fail, as the one check that
-// does not pass, and the implementer has a task. On a second issue the tester records a pass and a
-// fail of k1 and a pass of k2, and the notice carries k1, unknown for pass_and_fail, alone. Each
-// run reads back the results Dispatch holds of its issue.
+// does not pass, and the implementer's task names k2, no and fail, and does not name k1. On a
+// second issue the tester records a pass and a fail of k1 and a pass of k2, and the notice carries
+// k1, unknown for pass_and_fail, alone, and the task names k1, unknown and pass_and_fail, and does
+// not name k2. Each run reads back the results Dispatch holds of its issue.
 func (r *statesProof) failSendsBack() {
 	issues := r.issues["fail-sends-back"]
 	r.sentBack(issues[0], []statesResult{{"k1", "pass"}, {"k2", "fail"}}, "implementing", record.FailingCheck{Check: "k2", State: "no", Reason: "fail"})
@@ -175,11 +191,13 @@ func (r *statesProof) failSendsBack() {
 // back to implementing within statesWithin of the completion (assertion names it), the tester's one
 // phase-finished notice the architect's topic received, whose head is the issue's head and whose
 // failing is failing, compared whole, the implementer's pending task, which carries the reason
-// that notice gives (the move writes both from one value; neither is compared with a literal), the
-// daemon's JSON line of the move, with move implementing, the issue's head and failing the ids of
-// failing, the states the daemon holds at the head, each check of failing in its state for its
-// reason, and the results Dispatch holds of issue. The implementers' stand-in holds every turn
-// while the task is read, so the task is still the claim's pending delivery.
+// that notice gives (the move writes both from one value; neither is compared with a literal),
+// names each check of failing with its state and its reason (statesNamesState), and names no other
+// check of results (statesNamesCheck), the daemon's JSON line of the move, with move implementing,
+// the issue's head and failing the ids of failing, the states the daemon holds at the head, each
+// check of failing in its state for its reason, and the results Dispatch holds of issue. The
+// implementers' stand-in holds every turn while the task is read, so the task is still the claim's
+// pending delivery.
 func (r *statesProof) sentBack(issue *statesIssue, results []statesResult, assertion string, failing ...record.FailingCheck) {
 	r.implementer.holdTurn()
 	defer r.implementer.releaseTurn()
@@ -198,6 +216,23 @@ func (r *statesProof) sentBack(issue *statesIssue, results []statesResult, asser
 	if told[0].Reason == "" || !strings.Contains(task, told[0].Reason) {
 		r.fail("task-carries-notice", "the implementer's task of %s does not carry the reason %q its tester's notice gives: %q", issue.key, told[0].Reason, task)
 	}
+	var passing []string
+	for _, result := range results {
+		if !slices.ContainsFunc(failing, func(check record.FailingCheck) bool { return check.Check == result.check }) && !slices.Contains(passing, result.check) {
+			passing = append(passing, result.check)
+		}
+	}
+	for _, check := range failing {
+		if !statesNamesState(check).MatchString(task) {
+			r.fail("task-names", "the implementer's task of %s does not name %s with the state %s and the reason %s: %q", issue.key, check.Check, check.State, check.Reason, task)
+		}
+	}
+	for _, check := range passing {
+		if statesNamesCheck(check).MatchString(task) {
+			r.fail("task-names", "the implementer's task of %s names %s, whose results pass at %s: %q", issue.key, check, issue.head, task)
+		}
+	}
+	r.note("read back: the implementer's task of %s names %+v and none of %v: %q", issue.key, failing, passing, task)
 	r.note("the tester's notice carries the head %s and failing %+v, and the implementer's task carries its reason", told[0].Head, told[0].Failing)
 	var ids []string
 	for _, check := range failing {
@@ -215,6 +250,20 @@ func (r *statesProof) sentBack(issue *statesIssue, results []statesResult, asser
 	}
 	r.note("read back: the daemon's line of the move names the head %s and failing %v, and it holds each of them at that head as the notice says", issue.head, ids)
 	r.resultsHeld(issue)
+}
+
+// statesNamesCheck matches a text that names check as a word of its own.
+func statesNamesCheck(check string) *regexp.Regexp {
+	return regexp.MustCompile(`\b` + regexp.QuoteMeta(check) + `\b`)
+}
+
+// statesNamesState matches a text that names check's id, then its state, then its reason, each a
+// word of its own, in one clause: no full stop or semicolon between them. A title that names the
+// check (the issues of fail-sends-back are titled by the checks they fail) ends its sentence
+// before the move's reason names a state, so it does not match in the reason's place.
+func statesNamesState(check record.FailingCheck) *regexp.Regexp {
+	return regexp.MustCompile(`\b` + regexp.QuoteMeta(check.Check) + `\b[^.;]*\b` + regexp.QuoteMeta(check.State) + `\b[^.;]*\b` +
+		regexp.QuoteMeta(check.Reason) + `\b`)
 }
 
 // completion-before-event: with the states from before the results held, the run's own
