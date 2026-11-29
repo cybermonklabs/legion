@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -33,7 +34,7 @@ func benchmarkReap(b *testing.B, n int) {
 	if err != nil {
 		b.Fatalf("connect bus: %v", err)
 	}
-	b.Cleanup(client.Close)
+	b.Cleanup(func() { bustest.Close(b, client) })
 	quiet := slog.New(slog.DiscardHandler)
 	registry, err := store.Open(b.Context(), client.Conn, store.WithReplicas(1), store.WithLogger(quiet))
 	if err != nil {
