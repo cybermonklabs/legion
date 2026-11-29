@@ -6,14 +6,13 @@
 # (daemon-release-gate-fixtures-clients.sh). Do not run this file on its own.
 # shellcheck disable=SC2154 # every variable read here is set by the harness or the test that sources this file
 
-# A path the gate hands python3 as an argument reaches it changed when its name is no UTF-8 and a
-# launcher that reads its arguments as text runs python3: mise's shims hand on each such byte as
-# U+FFFD, and the changed path, which is not there, reads as absent. The gate refuses such a name,
-# a profile's or a directory it reads under, by its bytes, whatever python3 and locale run it: here a
-# python3 that changes its arguments as the shim does, under C.UTF-8, and for a profile also
-# Python's strict writing of en_US.UTF-8. Each fixture holds an install that shuts or refuses the
-# gate when read. A profile whose name is UTF-8 is read as any other, though a Python whose locale
-# is ASCII reads its name as one that is no UTF-8.
+# The gate sends path questions and Python program arguments over the reader's pipe, so a launcher
+# such as a mise shim cannot change those arguments. jq still gets paths as command-line arguments.
+# A launcher can replace non-UTF-8 bytes in those paths or in the Python reader's startup path
+# with U+FFFD. The gate refuses non-UTF-8 names by their bytes. The cases use a python3 launcher
+# that changes arguments like the shim under C.UTF-8, and also test a profile under strict UTF-8
+# output. Each fixture holds an install that shuts or refuses the gate when read. A profile with
+# a UTF-8 name is read as any other, even when Python decodes the name in an ASCII locale.
 mangling_bin="${temporary_dir}/mangling-python"
 mkdir -p "$mangling_bin"
 quoted_python=$(printf %q "$(python3 -c 'import sys; print(sys.executable)')")

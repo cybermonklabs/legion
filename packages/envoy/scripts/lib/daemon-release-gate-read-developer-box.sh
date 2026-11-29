@@ -161,9 +161,9 @@ unresolved() {
 # plugin_trees <out>: the Oh My Pi plugin trees of this box, ~/.omp/plugins and each profile's, one
 # per NUL-terminated entry, into <out>; a profiles directory it cannot list, a link there whose
 # target is gone among them, fails, naming why, and so does a profile whose name is no UTF-8, which
-# entry_state may not get unchanged (dotfiles_clients says why). A failure still writes the trees
-# found before it, ~/.omp/plugins, so the caller reads that tree too and names every surface it
-# could not see in one line.
+# a jq given it as an argument may not get unchanged (dotfiles_clients says why). A failure still
+# writes the trees found before it, ~/.omp/plugins, so the caller reads that tree too and names
+# every surface it could not see in one line.
 plugin_trees() {
   local tree failed=0 trees=()
   : >"$1"
@@ -195,11 +195,11 @@ dotfiles_clients() {
     return
   fi
   local root=$dotfiles tree state own home outside="" unread="" pin installed label problem name path why
-  # The path reader and jq get each path read here as an argument or as a name on a pipe, and a
-  # launcher that reads its arguments as text (a mise shim) hands on each byte that is no UTF-8 as
-  # U+FFFD: the changed path is one where nothing is, which reads as absent. So a directory these
-  # paths start from whose name is no UTF-8 is UNKNOWN by name, and plugin_trees refuses such a
-  # profile.
+  # The path reader gets each path read here as a name on its pipe, unchanged, but jq gets paths
+  # under these directories as arguments, and a launcher that reads its arguments as text (a mise
+  # shim) hands on each byte that is no UTF-8 as U+FFFD: the changed path is one where nothing is,
+  # which reads as absent. So a directory these paths start from whose name is no UTF-8 is UNKNOWN
+  # by name, and plugin_trees refuses such a profile.
   for name in HOME "the dotfiles directory" CLAUDE_CONFIG_DIR; do
     case "$name" in
       HOME) path=$HOME ;;

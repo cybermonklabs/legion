@@ -1200,6 +1200,19 @@ for job in "$FAKE/created-job.json" "$FAKE/created-census-job.json"; do
 done
 done_case
 
+# Both readings read the oversized /metrics page. The old gate passed the page as one jq argument,
+# so Linux's 128 KiB argument limit stopped it before it wrote a record.
+new_case "an outside listener whose /metrics page is over 128 KiB is read, and the reading opens with its record"
+printf '# padding %0256d\n' {1..512} >>"$FAKE/outside/envoy-hub.example-tailnet.ts.net"
+first_reading_secs 200 reading
+reading --since "$FAKE/earlier.json"
+expect_status 0
+expect_last "GATE OPEN"
+expect_line "PASS: listener envoy-hub at https://envoy-hub.example-tailnet.ts.net:9020 counted no old-form name between the readings"
+jq -e '.verdict == "complete"' "$FAKE/record.json" >/dev/null ||
+  fail "the open reading did not write a record with verdict complete"
+done_case
+
 # The time a first reading names must open a clean fleet however old each listener's counter line
 # is at the second reading: the first reading read each line at or before its own end, and the
 # second takes a line up to three minutes old, so the time named is those three minutes after the
