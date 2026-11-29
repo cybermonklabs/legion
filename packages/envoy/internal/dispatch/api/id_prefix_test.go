@@ -806,11 +806,13 @@ func TestTheQuestionMapRouteAnswersEverySourceKind(t *testing.T) {
 	// `:::ask{#q1}` block: the question map is empty and every read in this test answers 200
 	// with no questions. The settlement runs on a timer of the document service's clock, a fake
 	// here, and that timer is the one the create arms on it (scheduleSettleAfterLocked): the test
-	// waits until it is armed, moves the fake past the test server's settle delay (20 ms,
-	// newRegisteredTestServer) to run it, and then waits until the document owes no settlement.
-	settle.AwaitArmed(t, fmt.Sprintf("the settlement timer of spec %s that the create path arms (Docs.ScheduleSettlement), "+
-		"the one timer the create arms on the document service's clock", issue.PrimaryArtifactID), 1)
-	settle.Advance(20 * time.Millisecond)
+	// waits until it is armed, moves the fake to the deadline that wait answers to run it, and then
+	// waits until the document owes no settlement. The move is to the timer's own deadline, not by
+	// the settle delay the server was built with; it is never back, since a held fake's Now follows
+	// the wall clock, which may already be past that deadline, and Advance refuses a negative span.
+	due := settle.AwaitArmed(t, fmt.Sprintf("the settlement timer of spec %s that the create path arms (Docs.ScheduleSettlement), "+
+		"the one timer the create arms on the document service's clock", issue.PrimaryArtifactID), 1)[0]
+	settle.Advance(max(0, due.Sub(settle.Now())))
 	awaitSettled(t, database, issue.PrimaryArtifactID)
 	seedExec(t, database, "a version declaring a question block", `
 		insert into artifact_versions (artifact_id, number, markdown)
@@ -902,10 +904,10 @@ func TestTheQuestionMapRouteReadsEveryUuidSpellingAsTheCanonicalID(t *testing.T)
 	// Wait for the settlement the create path queues for this spec, as the seed below writes a
 	// version over it; TestTheQuestionMapRouteAnswersEverySourceKind's comment above says why a
 	// settlement that commits later empties the question map this test reads, and why the test
-	// runs it by moving the document service's fake clock once the create has armed its timer.
-	settle.AwaitArmed(t, fmt.Sprintf("the settlement timer of spec %s that the create path arms (Docs.ScheduleSettlement), "+
-		"the one timer the create arms on the document service's clock", issue.PrimaryArtifactID), 1)
-	settle.Advance(20 * time.Millisecond)
+	// runs it by moving the document service's fake clock to the deadline the create armed.
+	due := settle.AwaitArmed(t, fmt.Sprintf("the settlement timer of spec %s that the create path arms (Docs.ScheduleSettlement), "+
+		"the one timer the create arms on the document service's clock", issue.PrimaryArtifactID), 1)[0]
+	settle.Advance(max(0, due.Sub(settle.Now())))
 	awaitSettled(t, database, issue.PrimaryArtifactID)
 	seedExec(t, database, "a version declaring a question block", `
 		insert into artifact_versions (artifact_id, number, markdown)
