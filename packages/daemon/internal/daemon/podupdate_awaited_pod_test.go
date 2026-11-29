@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -267,6 +268,92 @@ func TestARoundOpensOverAHeldPodThatOnlyItsOwnWaitingLaunchKeeps(t *testing.T) {
 	if c := rig.claimOf(claim.RoleImplementer); podOf(c.Locator) != podUpdateReplacementPod || c.AwaitsPod != nil {
 		t.Fatalf("the try after the round is at %+v waiting on %+v, want it in the pod %s and waiting on none",
 			c.Locator, c.AwaitsPod, podUpdateReplacementPod)
+	}
+}
+
+// The round over a held pod that only its own waiting launch keeps reads every head of the disk
+// first, as TestARoundOpensOverAHeldPodThatOnlyItsOwnWaitingLaunchKeeps shows, and a read that
+// finds work origin lacks, or fails, keeps the pod and its disk and ends the round. The launch still
+// waits for a round to replace the pod, and no role can run in the kept pod, so nothing ends the
+// keep by itself: the round tells the controller once, by an update-stalled notice that names the
+// pod, the waiting role and what the read found (recordPodKept), and the sweep opens no other round
+// over the pod while that read stands (podHolds.keptForWaitingLaunch), so the project's round
+// limits and the launcher are not spent on a read that finds the same. A read that failed is tried
+// again by the sweep once pods.DeclineUnreadRetry has passed, and that round's keep tells nobody
+// again. Without the hold-back, each sweep opened a round over the breaking drift again and read
+// the disk again; without the notice, nobody was told.
+func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		read  func(rig *podUpdateRig)
+		found string
+		retry bool
+	}{
+		{name: "the_read_finds_work", read: func(rig *podUpdateRig) { rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed) },
+			found: "The read found work that no branch or tag on origin holds."},
+		{name: "the_read_fails", read: func(rig *podUpdateRig) { rig.rt.FailWorkspaceWork(podUpdateIssue, errRoundRead) },
+			found: "The read could not be made.", retry: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+			tc.read(rig)
+			rig.drifts(podUpdateExchangeDrift)
+			rig.refuseUntilReplaced(claim.RoleImplementer)
+			pause := openLegionPause(t, rig.pool, podUpdateStart.Add(-time.Hour))
+			holdLegionPod(t, rig.st, pause, podUpdateIssue, podUpdateStart.Add(-time.Hour))
+			endLegionPause(t, rig.pool, pause, podUpdateStart.Add(-time.Minute))
+			rig.diesRefused(claim.RoleImplementer)
+			reads := func() int { return len(rig.rt.CallsOf("PodWorkspaceWork")) }
+
+			rig.tick()
+			rig.awaitSwept(claim.RoleImplementer, "the round to read the held pod's disk and keep it",
+				func(c supervise.Claim) bool { return reads() == 1 && c.UpdateRound == "" })
+			told := func(when string) {
+				t.Helper()
+				notices := rig.notices()
+				if len(notices) != 1 {
+					t.Fatalf("%s: the controller was told %d times, want once: %+v", when, len(notices), notices)
+				}
+				notice := notices[0]
+				if notice.Kind != record.UpdateStalledNotice || notice.Update == nil || notice.Update.Pod != podUpdatePod ||
+					notice.Update.Round != podUpdateRound || len(notice.Update.Waiting) != 1 ||
+					!strings.Contains(notice.Reason, "the launch of implementer waits for the pod's update round") ||
+					!strings.Contains(notice.Reason, tc.found) {
+					t.Fatalf("%s: the controller's notice = %+v, want an update-stalled notice of pod %s naming the waiting implementer and %q",
+						when, notice, podUpdatePod, tc.found)
+				}
+				if got := len(rig.replacements()) + len(rig.rt.CallsOf("ReplaceIssuePod")); got != 0 {
+					t.Fatalf("%s: the pod was replaced %d times, want it kept", when, got)
+				}
+				if end := podHoldEnd(t, rig.pool, podUpdateIssue); end != "" {
+					t.Fatalf("%s: the pause's hold of the kept pod ended %q, want it standing", when, end)
+				}
+			}
+			told("after the round's keep")
+
+			rig.tick()
+			rig.tick()
+			if got := reads(); got != 1 {
+				t.Fatalf("the disk was read %d times after two more sweeps, want once: the sweep opened a round over the kept pod again", got)
+			}
+			if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
+				t.Fatalf("a later sweep opened round %q over the kept pod, want none", c.UpdateRound)
+			}
+			if lines := loggedLines(t, rig.logs.String(), keptForWaitingLaunchLine); len(lines) == 0 || lines[0]["pod"] != podUpdatePod {
+				t.Fatalf("the sweep logged the hold-back %+v, want it naming pod %s", lines, podUpdatePod)
+			}
+			told("after two more sweeps")
+			if !tc.retry {
+				return
+			}
+
+			rig.clock.advance(pods.DeclineUnreadRetry)
+			rig.awaitSwept(claim.RoleImplementer, "the retry's round to read the disk again and keep it",
+				func(c supervise.Claim) bool { return reads() == 2 && c.UpdateRound == "" })
+			told("after the retry's keep")
+		})
 	}
 }
 

@@ -325,8 +325,8 @@ func (h podHolds) unused() bool {
 
 // awaited is h as a round over the issue's pod reads it: a hold that stands only for claims of the
 // issue (store.PausePodHold.ClaimsOnly), each of which records no process and has a launch that
-// waits on the round over this very pod (awaitsRoundPod), reads as unused from its pause's end
-// (ClaimsOnlySince). Such a launch is refused until that round replaces the pod
+// waits on the round over this very pod (awaitsRoundPod), reads as unused from the end of the
+// hold's latest pause (ClaimsOnlySince). Such a launch is refused until that round replaces the pod
 // (runtime.AwaitingPodRound), and the claim stays launching, which the store reads as a claim that
 // may run (claimMayRun): were the hold held for it, no round would open, and the launch would wait
 // for ever. Read as unused, the round opens, and its replacement still needs the launcher's read of
@@ -351,6 +351,29 @@ func (h podHolds) awaited(group []supervise.Claim) podHolds {
 		}
 	}
 	return read
+}
+
+// keptForWaitingLaunch is whether a hold awaited reads as unused stands on pod, and a read of the
+// pod's disk since that hold's pause ended keeps it: the issue's decline on record
+// (store.PausePodHold.Decline) was read in this pod, or in a pod the runtime could not name, at
+// or after the pause's end, and found work that origin lacks or failed; for a read that failed,
+// pods.DeclineUnreadRetry has not passed since (pods.IdleDecline.RetryDue). A round over such a
+// pod keeps it again (roundKeeps), and the launch still waits, so the sweep opens no round over it
+// while this holds (reconcileIssuePodUpdate): one round's keep told the controller once
+// (recordPodKept), and a round reopened at each sweep would spend the project's round limits and
+// a launcher's read for nothing. The controller's request still opens one (requestPodUpdate), and
+// a round open over the pod goes on.
+func (h podHolds) keptForWaitingLaunch(pod string, now time.Time) bool {
+	return slices.ContainsFunc(h, func(hold store.PausePodHold) bool {
+		decline := hold.Decline
+		checked := decline.CheckedAt
+		if checked.Before(decline.At) {
+			checked = decline.At
+		}
+		return hold.EndedAt.IsZero() && !hold.ClaimsOnlySince.IsZero() && hold.UnusedSince.Equal(hold.ClaimsOnlySince) &&
+			!decline.At.IsZero() && (decline.PodUID == "" || decline.PodUID == pod) &&
+			!checked.Before(hold.ClaimsOnlySince) && !decline.RetryDue(now)
+	})
 }
 
 // since is how long the holds kept the pod from opened on, read at now: each hold's span after
@@ -736,6 +759,12 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	// the project's limits may hold back, or this daemon's own opening still in flight, posted
 	// again (openPodUpdateUnderLimits). Its post carries the repository this tick read the pod
 	// built from (podDrift.repository). A new opening's line names each of its reasons by kind.
+	// The sweep opens none over a held pod whose waiting launch a read since the pause kept
+	// (podHolds.keptForWaitingLaunch).
+	if clock.holds.keptForWaitingLaunch(pod, clock.now) {
+		s.log.Info(keptForWaitingLaunchLine, "issue", issue, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
+		return nil
+	}
 	switch step := s.openPodUpdateUnderLimits(ctx, sweep, issue, told, pod, terms, drift.repository, clock); {
 	case step.pauseHeld:
 		s.log.Info("supervise: a project's pause holds this drifted issue's pod; no update round opens over it until the hold ends",
@@ -749,6 +778,11 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 // roundOpensLine is the line the sweep writes where it opens a round, naming each of the round's
 // reasons by kind (runtime.DriftKind) beside the reasons themselves.
 const roundOpensLine = "supervise: an update round opens over this issue's pod for drift that breaks it"
+
+// keptForWaitingLaunchLine is the line the sweep writes at each sweep in which it opens no round
+// over a held pod that a read since the pause kept for a launch that waits on that round
+// (podHolds.keptForWaitingLaunch).
+const keptForWaitingLaunchLine = "supervise: a read of this held pod's disk since its project's pause found work that origin lacks, or failed, and only a launch that waits for the pod's round keeps it; the sweep opens no round over the pod, and the controller was told when the round kept it"
 
 // roundEndsOverDrainingDriftLine is the line the sweep writes where a round open at the boot ends
 // with no replacement (endRoundOverDrainingDrift).

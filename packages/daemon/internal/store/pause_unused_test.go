@@ -194,6 +194,11 @@ func TestAHeldPodThatOnlyClaimsNeedIsReadWithThoseClaims(t *testing.T) {
 	want("with a launch owed to a tester with no claim", false, nil)
 }
 
+// A later pause opens no second hold over a hold that stands, so what the later pause does to the
+// pod is the standing hold's to read: the launch it owes the architect keeps the pod used, is named
+// among the hold's owed roles with its let-out, and keeps the claims-only read of the pod to the
+// architect; and the hold counts on to the later pause's end, from which the pod reads unused once
+// the architect is ready, not from the earlier pause's.
 func TestAnEarlierPauseHoldProtectsALaunchOwedByALaterPause(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -215,6 +220,7 @@ func TestAnEarlierPauseHoldProtectsALaunchOwedByALaterPause(t *testing.T) {
 		values (0, 'legion', $1, 'architect', $2, $3, $3, $4) returning id`, rootIssue, pods.WakePause, pausedAt.Add(3*time.Minute), later.ID).Scan(&resume); err != nil {
 		t.Fatal(err)
 	}
+	laterEnded := pausedAt.Add(3 * time.Minute)
 	check := func(wantUnused bool) {
 		t.Helper()
 		holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour))
@@ -224,6 +230,21 @@ func TestAnEarlierPauseHoldProtectsALaunchOwedByALaterPause(t *testing.T) {
 		h := holds[0]
 		if h.Pause != first.ID || h.End != "" || !h.EndedAt.IsZero() || (!h.UnusedSince.IsZero()) != wantUnused {
 			t.Fatalf("original hold = %+v, want unused=%t without a fabricated durable end", h, wantUnused)
+		}
+		if wantUnused && !h.UnusedSince.Equal(laterEnded) {
+			t.Errorf("the hold reads unused since %s, want the later pause's end %s", h.UnusedSince, laterEnded)
+		}
+		if !h.LetOut.Equal(laterEnded) {
+			t.Errorf("the hold's let-out = %s, want the later pause's launch at %s", h.LetOut, laterEnded)
+		}
+		wantOwed, wantOnly := []claim.Role{claim.RoleArchitect}, []claim.Token{"legion-legion-legion-208-architect"}
+		if wantUnused {
+			wantOwed, wantOnly = nil, nil
+		}
+		if !slices.Equal(h.Owed, wantOwed) || !slices.Equal(h.ClaimsOnly, wantOnly) ||
+			(wantOnly != nil && !h.ClaimsOnlySince.Equal(laterEnded)) {
+			t.Errorf("the hold owes %v and only claims %v since %s, want owed %v and claims only %v since %s",
+				h.Owed, h.ClaimsOnly, h.ClaimsOnlySince, wantOwed, wantOnly, laterEnded)
 		}
 		if view := idleViewOf(t, st, rootIssue); view.PauseUnused != wantUnused || !view.PauseHeld {
 			t.Fatalf("idle view unused=%t held=%t, want unused=%t held=true", view.PauseUnused, view.PauseHeld, wantUnused)

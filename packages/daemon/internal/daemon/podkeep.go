@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -80,10 +81,15 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 // has ended (pods.IdleDecline.TurnedSince). A turn that started after read.at owes that read
 // anyway (the Legion reviewer's point 1).
 //
-// An unused post-pause disk records a silent keep: no role is woken only to end
-// the hold. Otherwise a live open-phase worker is told by a role message when
-// the read succeeds; the architect receives a workspace-kept notice in every
-// other case. The store deduplicates each message by the work or pod it names.
+// An unused post-pause disk records a silent keep: no role is woken only to end the hold. Where a
+// launch waits on the round over this pod (awaitsRoundPod), which only the round's replacement lets
+// go into a pod, the keep tells the controller instead, by an update-stalled notice that names the
+// pod, the waiting claims and what the read found (waitingLaunchKept): the store queues it once for
+// each pod (store's recordDecline), and the sweep opens no other round over the pod while the read
+// stands (podHolds.keptForWaitingLaunch), so a person decides what becomes of the work. Otherwise a
+// live open-phase worker is told by a role message when the read succeeds; the architect receives a
+// workspace-kept notice in every other case. The store deduplicates each message by the work or pod
+// it names.
 func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reasons string, read workspaceRead, group []supervise.Claim, issuePhase phase.Phase) (bool, error) {
 	after, err := s.supervisor.Claims(ctx)
 	if err != nil {
@@ -91,7 +97,23 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 	}
 	at := keptMoment(read.at, append(slices.Clone(group), s.noticeGroup(claimsOf(after, issue))...))
 	if read.allHeads {
-		return s.supervisor.store.DeclinePodReplacement(ctx, s.plan.project, issue, silentKeptDecline(pod, at, read.work, read.err))
+		decline := silentKeptDecline(pod, at, read.work, read.err)
+		var waiting []supervise.Claim
+		for _, c := range group {
+			if awaitsRoundPod(c, round) {
+				waiting = append(waiting, c)
+			}
+		}
+		if len(waiting) > 0 {
+			message, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: record.UpdateStalledNotice,
+				Reason: waitingLaunchKept(issue, pod, waiting, read.work, read.err),
+				Update: &record.UpdateStalled{Round: round, Pod: pod, Reasons: reasons, Waiting: waitingOf(round, waiting)}}, at)
+			if err != nil {
+				return false, fmt.Errorf("encode the controller's notice of %s's kept pod: %w", issue, err)
+			}
+			decline.Message = &store.IdleReleaseRow{Kind: string(message.Kind), Payload: message.Payload}
+		}
+		return s.supervisor.store.DeclinePodReplacement(ctx, s.plan.project, issue, decline)
 	}
 	if worker, live := openPhaseWorker(group, round, issuePhase); live && read.err == nil {
 		message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(worker.Token), Body: podKeptMessage(issue, pod, reasons, read.work)}, at)
@@ -111,6 +133,24 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 		return false, err
 	}
 	return s.supervisor.store.DeclinePodReplacement(ctx, s.plan.project, issue, decline)
+}
+
+// waitingLaunchKept is the reason of the controller's update-stalled notice of a held pod that a
+// round kept while launches waited on that round (recordPodKept): the launch cannot start until the
+// round replaces the pod, and the read of every head of the pod's disk found work or failed, so the
+// pod stays and no round replaces it by itself. It says what the read found and what a person can
+// do. The controller reads it and tells a person, so it follows ASD-STE100. The read's error is the
+// far side's text as the daemon keeps it (readError).
+func waitingLaunchKept(issue, pod string, waiting []supervise.Claim, work runtime.WorkspaceWork, failed error) string {
+	found := "The read found work that no branch or tag on origin holds. " +
+		strings.Join(workSentences(work, "held", "that no branch or tag on origin holds"), " ") +
+		" The daemon opens no other round over this pod by itself."
+	if failed != nil {
+		found = fmt.Sprintf("The read could not be made. The error of the read, in quotes, is: %s. The daemon can open a round over this pod again %.0f minutes after this read, and that round reads the disk again.",
+			readError(failed), pods.DeclineUnreadRetry.Minutes())
+	}
+	return fmt.Sprintf("A project's pause held pod %s of %s, and the launch of %s waits for the pod's update round: the runtime starts it only in the pod that replaces this one. The round read every head of the pod's disk before the replacement. %s So the round kept the pod and its disk, and ended. The daemon pushes and saves nothing. A person decides what happens to the work: push it from the pod's disk, then ask for the pod's round again (replace_pod). That round reads the disk again and replaces the pod only where the read finds nothing that origin lacks.",
+		pod, issue, strings.Join(namesOf(waiting), ", "), found)
 }
 
 // keptMoment is the moment a round's keep records (recordPodKept): the read's own, readAt, or,
