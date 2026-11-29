@@ -53,6 +53,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -125,9 +126,10 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 
 // fillThroughStore runs fill, the Fill of the Filled whose key is key, on a store opened on the
 // template databaseURL names, closes every pool of that store, and answers the backend pid of each
-// connection those pools closed. Postgres ends a backend a moment after its client closes the
-// connection, so those backends can still be listed on the template as fill returns:
-// noSessionLeftOpen waits for them to end rather than take them for sessions fill left open.
+// connection those pools closed and of each connection fill took out of them and closed. Postgres
+// ends a backend a moment after its client closes the connection, so those backends can still be
+// listed on the template as fill returns: noSessionLeftOpen waits for them to end rather than take
+// them for sessions fill left open.
 //
 // Each pool records a connection as it closes it (pgxpool's BeforeClose). store.Open builds the
 // production configuration and takes no hook, so the store fill is given is a second pool opened
@@ -136,25 +138,38 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 // pool fill opens from database.Pool.Config(); a pool fill leaves open closes nothing, so its
 // connections are in no record. throughStore's own pool holds only the connection store.Open
 // pinged on, recorded before fill runs, and closes as throughStore returns. A connection no pool
-// closes is in no record either: one fill opens otherwise, or takes out of a pool
-// (store.Pool.Listener hijacks one), and closes itself.
+// closes and the count below does not see is in no record either: one fill opens otherwise and
+// closes itself.
 //
 // A store's Close returns only once every connection acquired from its pools is given back
 // (pgxpool's Close). Closed at once, the store of a fill that returned with a pgx.Rows it did not
 // close, or a pgxpool.Conn it did not release, held fillThroughStore for good: noSessionLeftOpen
 // never ran, and under MainEager the test binary hung in TestMain until cmd/go killed it, with no
-// word of key (TestAFillThatKeepsAConnectionOfItsStoreAcquiredFailsItsTemplateNamingTheKey). So
-// once fill returns, fillThroughStore reads how many connections the store's pools still have
-// acquired (store.Pool.AcquiredConns). Where none is, it closes the store before it returns, and
-// the record is whole. Where any is, it does not wait: it answers an error that names key and the
-// count, joined with fill's own error where fill had one, and closes the store on a goroutine of
-// its own, which returns once whatever holds those connections releases them, so the leak hangs no
-// test and Run can still drop the template. The record is then still being written, which matters
-// to no one: makeFilled checks no session of a Fill that failed. pgxpool counts a connection given
-// back broken as acquired for the moment it takes to close it, so a fill whose connection broke as
-// it returned fails here too.
+// word of key. So the configuration also carries a count (heldConnections, a tracer beside the
+// store's own) of the connections acquired from those pools and not yet released, which every
+// pool copied from it keeps too. pgxpool's own count would not do: it counts a connection given
+// back closed, busy or inside a transaction as acquired while it destroys it on a goroutine of its
+// own, after Release has returned, so a fill whose statement was cancelled, which closes that
+// statement's connection, failed though it had given every connection back
+// (TestAFillFailsItsTemplateForTheConnectionsItStillHoldsNotThoseItsPoolsAreStillClosing). A
+// connection store.Pool.Listener or Dedicated takes out of its pool (pgxpool's Hijack) is acquired
+// and never released: the count leaves it out once fill has closed it, and the record takes its
+// backend, since no pool closes it.
+//
+// Where a connection the count holds is still open as fill returns, fillThroughStore does not wait:
+// it answers an error that names key, how many are held and what holds one, joined with fill's own
+// error where fill had one, and closes the store on a goroutine of its own, which returns once
+// whatever holds those connections releases them, so the leak hangs no test. The record is then
+// still being written, which matters to no one: makeFilled checks no session of a Fill that
+// failed. Where none is, it closes the store and waits for the close through testwait
+// (ReceiveInHelper, whose one bound is the binary's deadline less testwait's margin). The close
+// waits for each connection given back that its pool is still destroying, which ends at once, and
+// for any connection no one gave back that the count does not hold open, such as one that broke
+// under a pgx.Rows fill did not close, which never ends: there the wait gives up and the error
+// names key. Once the close has returned the record is whole.
 func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, database *store.Store) error) ([]int32, error) {
 	var closed closedConnections
+	var held heldConnections
 	err := throughStore(databaseURL, func(ctx context.Context, opened *store.Store) (err error) {
 		for _, connection := range opened.Pool.AcquireAllIdle(ctx) {
 			closed.record(connection.Conn())
@@ -162,6 +177,9 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 		}
 		config := opened.Pool.Config()
 		config.BeforeClose = closed.record
+		// store.Open's configuration carries the store's own tracer (argumentReleaser), which the
+		// Fill's pools keep.
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, &held)
 		pool, err := pgxpool.NewWithConfig(ctx, config)
 		if err != nil {
 			return fmt.Errorf("open the Fill's pool: %w", err)
@@ -169,22 +187,34 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 		database := &store.Store{Pool: store.NewPool(pool)}
 		// Deferred, so the store is closed after a fill that ends its test (t.Fatal) too.
 		defer func() {
-			acquired := database.Pool.AcquiredConns()
-			if acquired == 0 {
-				database.Pool.Close()
+			open, takenOut := held.split()
+			if open > 0 {
+				go database.Pool.Close()
+				err = errors.Join(fmt.Errorf("the Fill of Filled %q returned with %d connection(s) of its store still held: a pgx.Rows not closed, a pgxpool.Conn not released, or a connection store.Pool.Listener or Dedicated took out of its pool and the Fill did not close holds one; a Fill gives back or closes each connection it takes before it returns, and the store's pools close once those it holds are given back", key, open), err)
 				return
 			}
-			go database.Pool.Close()
-			err = errors.Join(fmt.Errorf("the Fill of Filled %q returned with %d connection(s) of its store still acquired, which the store's Close waits for: a pgx.Rows not closed, or a pgxpool.Conn not released, holds one; a Fill gives back each connection it takes before it returns, and storetest closes the store once they are given back", key, acquired), err)
+			for _, connection := range takenOut {
+				closed.record(connection)
+			}
+			pools := make(chan struct{})
+			go func() {
+				defer close(pools)
+				database.Pool.Close()
+			}()
+			what := fmt.Sprintf("the pools of Filled %q's store to close once its Fill returned holding none of their connections open", key)
+			if _, waited := testwait.ReceiveInHelper("storetest", what, pools); waited != nil {
+				err = errors.Join(fmt.Errorf("the Fill of Filled %q returned holding no open connection of its store, and the store's pools still waited for one no one gave back, such as one that broke under a pgx.Rows the Fill did not close: %w", key, waited), err)
+			}
 		}()
 		return fill(ctx, database)
 	})
 	return closed.backends(), err
 }
 
-// closedConnections holds the backend pid of each connection a Fill's pools closed
-// (fillThroughStore). A pool closes its connections on goroutines of its own, and a pool the Fill
-// left open, which copied the record, can close one after the record was read, so it is locked.
+// closedConnections holds the backend pid of each connection a Fill's pools closed, and of each
+// the Fill took out of them and closed (fillThroughStore). A pool closes its connections on
+// goroutines of its own, and a pool the Fill left open, which copied the record, can close one
+// after the record was read, so it is locked.
 type closedConnections struct {
 	mu   sync.Mutex
 	pids []int32
@@ -203,6 +233,70 @@ func (c *closedConnections) backends() []int32 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.pids)
+}
+
+// heldConnections is the tracer fillThroughStore adds to the configuration of a Fill's pools: it
+// holds each connection acquired from one of them that has not been released. pgxpool calls
+// TraceAcquireEnd as each Acquire returns one (pgxpool/pool.go:629-636 at pgx v5.13.0), and
+// TraceRelease at the start of Release, before it destroys a connection given back closed, busy or
+// inside a transaction on a goroutine of its own (pgxpool/conn.go:28-40): so a connection given
+// back is forgotten whatever its pool still does with it. Hijack calls no tracer, so a connection
+// store.Pool.Listener or Dedicated takes out stays here; split tells it by whether it is closed.
+// Connections are acquired and released on whatever goroutines use them, so it is locked. pgx's
+// multitracer takes only a pgx.QueryTracer, so it is one, and traces no query.
+type heldConnections struct {
+	mu          sync.Mutex
+	connections map[*pgx.Conn]struct{}
+}
+
+// TraceQueryStart implements pgx.QueryTracer.
+func (*heldConnections) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+// TraceQueryEnd implements pgx.QueryTracer.
+func (*heldConnections) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TraceAcquireStart implements pgxpool.AcquireTracer.
+func (*heldConnections) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	return ctx
+}
+
+// TraceAcquireEnd implements pgxpool.AcquireTracer: it holds the connection acquired, where the
+// Acquire returned one.
+func (h *heldConnections) TraceAcquireEnd(_ context.Context, _ *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
+	if data.Conn == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.connections == nil {
+		h.connections = map[*pgx.Conn]struct{}{}
+	}
+	h.connections[data.Conn] = struct{}{}
+}
+
+// TraceRelease implements pgxpool.ReleaseTracer: it forgets the connection given back.
+func (h *heldConnections) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseData) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.connections, data.Conn)
+}
+
+// split answers how many of the connections held are still open, and those that are closed: each
+// one taken out of its pool (Hijack) and closed, which the Fill no longer holds and no pool will
+// close, or one whose connection broke while it was held, which its pool's Close still waits for.
+func (h *heldConnections) split() (open int, closed []*pgx.Conn) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for connection := range h.connections {
+		if connection.IsClosed() {
+			closed = append(closed, connection)
+		} else {
+			open++
+		}
+	}
+	return open, closed
 }
 
 // embeddingsStatistics turns autovacuum off for embeddings in Open's template, and so in every
@@ -425,24 +519,28 @@ func OpenFrom(t testing.TB, key string, migrate func(databaseURL string) error) 
 // none again, and it runs with JIT off (testdb.WithoutJIT). Fill writes through database, a store
 // opened on the template whose connects end by the maker's connect end (testdb.WithConnectEnd);
 // ctx has no deadline, as a migrate's context has none. Fill gives back each connection it takes
-// from database's pools before it returns, closing each pgx.Rows and releasing each pgxpool.Conn:
-// where a connection of database's pools is still acquired as Fill returns, the template is not
-// made, its error names Key and how many are acquired, and the store's pools close once those
-// connections are released, so the Fill hangs no test (fillThroughStore). Otherwise, once Fill
-// returns, the store's pools are closed, and the template is closed to connections. Fill closes
-// anything else it opens before it returns: Postgres refuses to clone a database another session
-// is connected to. So before the template is closed, storetest reads the sessions still connected
-// to it (noSessionLeftOpen), and where Fill left one open the template is not made: its error
-// names Key and each such session's application_name, state and query. storetest ends none of
-// them, since ending one would hide the leak. It first waits for Postgres to end the backends of
-// the connections that database's pools closed as Fill returned, and of any pool Fill opened from
-// database.Pool.Config() and closed: each of those pools records the connections it closes
-// (fillThroughStore). A connection Fill opens otherwise, or takes out of a pool
-// (store.Pool.Listener), and closes is in no record, and Postgres can still list it when storetest
-// reads, which fails the template as a session left open does; a Fill that needs a connection of
-// its own takes it from such a pool. A filled template whose Fill failed, kept a connection of
-// database's pools acquired or left a session open, or whose Open template could not be made,
-// fails every test that asks for it, with the error.
+// from database's pools before it returns, closing each pgx.Rows, releasing each pgxpool.Conn and
+// closing each connection store.Pool.Listener or Dedicated took out of its pool: where one of them
+// is still held as Fill returns, the template is not made, its error names Key, how many are held
+// and what holds one, and the store's pools close once those connections are released, so the
+// Fill hangs no test (fillThroughStore). A connection given back is no longer held, though its
+// pool may still be closing it. Otherwise, once Fill returns, the store's pools are closed, and
+// the template is closed to connections. Fill closes anything else it opens before it returns:
+// Postgres refuses to clone a database another session is connected to. So before the template is
+// closed, storetest reads the sessions still connected to it (noSessionLeftOpen), and where Fill
+// left one open the template is not made: its error names Key and each such session's
+// application_name, state and query. storetest ends none of them while it makes the template,
+// since ending one would hide the leak; Run's drop of the template ends them at the binary's end,
+// once the error has named Key. It first waits for Postgres to end the backends of the
+// connections that database's pools closed as Fill returned, of each connection Fill took out of
+// them and closed, and of any pool Fill opened from database.Pool.Config() and closed: each of
+// those pools records the connections it closes, and storetest the ones Fill took out
+// (fillThroughStore). A connection Fill opens otherwise and closes is in no record, and Postgres
+// can still list it when storetest reads, which fails the template as a session left open does; a
+// Fill that needs a connection of its own takes it from such a pool, or from store.Pool.Listener
+// or Dedicated. A filled template whose Fill failed, still held a connection of database's pools
+// or left a session open, or whose Open template could not be made, fails every test that asks for
+// it, with the error.
 type Filled struct {
 	// Key names the template in the test binary.
 	Key string
@@ -488,8 +586,8 @@ func makeOpen(end time.Time, bounded bool) (string, error) {
 // copy of Open's, which it makes first where no caller has. Where Open's could not be made it
 // answers Open's error, which is every later caller's too, since Open's is made once. Once the
 // Fill has returned, and before the template is closed to connections, the template fails where
-// the Fill kept a connection of its store's pools acquired (fillThroughStore) or left a session
-// connected to it (noSessionLeftOpen).
+// the Fill still held a connection of its store's pools, or those pools did not close
+// (fillThroughStore), or where it left a session connected to the template (noSessionLeftOpen).
 func makeFilled(filled Filled, end time.Time, bounded bool) (string, error) {
 	open, err := makeOpen(end, bounded)
 	if err != nil {
@@ -516,16 +614,18 @@ const leftOpenQueryShown = 200
 // then fails with an error that names only the template's random database ("is being accessed by
 // other users"), not the Filled whose Fill left the session. The error names key and each session
 // found, by its application_name, its state and its query (cut to leftOpenQueryShown). It ends
-// none of them: ending one would hide the Fill's leak.
+// none of them: ending one here would hide the Fill's leak. Run's drop of the template ends them
+// at the binary's end (dropThenForce), once this error has named key.
 //
 // It reads pg_stat_activity on an admin connection, whose wait is adminExecUntil's (bounded by end
 // where bounded). That connection is on the server's postgres database, so it is never among the
 // sessions read, and only client backends count: an autovacuum worker can be on the template, and
 // a clone ends one rather than fail. closed are the backends of the connections the Fill's pools
-// closed (fillThroughStore), which Postgres can still list for a moment. It waits through testwait
-// (InHelper, whose one bound is the binary's deadline less testwait's margin) until none of them is
-// listed, which comes true as soon as Postgres has ended them; any session listed then is one the
-// Fill left open, and it fails at once.
+// closed, and of those the Fill took out of them and closed (fillThroughStore), which Postgres can
+// still list for a moment. It waits through testwait (InHelper, whose one bound is the binary's
+// deadline less testwait's margin) until none of them is listed, which comes true as soon as
+// Postgres has ended them; any session listed then is one the Fill left open, and it fails at
+// once.
 //
 // Only a Fill is checked. A migrate, this tree's runner (migrateWithThisTree) or an OpenFrom
 // caller's, closes connections no pool records: the runner closes the ones it takes out of its
@@ -540,7 +640,7 @@ func noSessionLeftOpen(key, template string, closed []int32, end time.Time, boun
 	defer connection.Release()
 	var sessions []templateSession
 	var readErr error
-	what := fmt.Sprintf("Postgres to end the backends of the %d connections that the pools of Filled %q closed as its Fill returned, on its template %s", len(closed), key, template)
+	what := fmt.Sprintf("Postgres to end the backends of the %d connections that the pools of Filled %q closed, or its Fill took out of them and closed, as its Fill returned, on its template %s", len(closed), key, template)
 	if err := testwait.InHelper("storetest", what, func() bool {
 		sessions, readErr = templateSessions(connection, template)
 		return readErr != nil || !slices.ContainsFunc(sessions, func(session templateSession) bool {
@@ -559,7 +659,7 @@ func noSessionLeftOpen(key, template string, closed []int32, end time.Time, boun
 	for i, session := range sessions {
 		found[i] = fmt.Sprintf("application_name %q, state %q, query %q", session.application, session.state, session.query)
 	}
-	return fmt.Errorf("the Fill of Filled %q returned with %d session(s) still connected to its template %s, which Postgres refuses to clone; a Fill closes each connection it opens before it returns, and storetest ends none: %s",
+	return fmt.Errorf("the Fill of Filled %q returned with %d session(s) still connected to its template %s, which Postgres refuses to clone; a Fill closes each connection it opens before it returns, and storetest ends none before its teardown drops the template: %s",
 		key, len(sessions), template, strings.Join(found, "; "))
 }
 
@@ -763,11 +863,16 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // them all, so at the bound Run names every database whose drop is still in flight, templates
 // among them, with the statement it ran; a template's drop that could start only after the
 // clones' left every template unnamed and its drop unsent once a clone's drop reached the bound.
-// It then reads once what the server's backends wait on (testdb.WaitingOn), and returns the tests'
-// exit code with the failures of the drops that ended, since every test has reported by then. It
-// leaves the admin pool open, because closing it waits for the connections those drops hold; the
-// process's exit closes them, and a database whose drop the server never read stays on the server
-// under the name Run printed.
+// Each template is dropped as a test's database is, plainly and then with (force)
+// (dropThenForce): a template whose Fill left a session connected to it, or still held a
+// connection of its store, still has that session here, and Postgres refuses a plain drop while
+// one is connected, so a plain drop alone left such a template on the server. Ending the session
+// here, after the template's error named the Fill's key, hides no leak. It then reads once what
+// the server's backends wait on (testdb.WaitingOn), and returns the tests' exit code with the
+// failures of the drops that ended, since every test has reported by then. It leaves the admin
+// pool open, because closing it waits for the connections those drops hold; the process's exit
+// closes them, and a database whose drop the server never read stays on the server under the name
+// Run printed.
 func Run(run func() int) int {
 	shared.main = true
 	started := time.Now()
@@ -784,12 +889,7 @@ func Run(run func() int) int {
 	}
 	templates.Unlock()
 	for _, name := range names {
-		goDrop(name, func() string {
-			if err := teardownExec(name, "drop database "+name); err != nil {
-				return fmt.Sprintf("drop template database %s: %v", name, err)
-			}
-			return ""
-		})
+		goDrop(name, func() string { return dropThenForce(name, "template database") })
 	}
 	if awaitDrops(started, testdb.TeardownDeadline(started)) {
 		shared.admin.Close()
@@ -977,39 +1077,52 @@ func teardownExec(database, statement string) error {
 	return err
 }
 
-// dropDatabase drops name without waiting for it; Main waits for every drop, up to its bound.
-// Drops in flight together share one checkpoint.
+// dropDatabase drops name, a test's database, without waiting for it; Main waits for every drop,
+// up to its bound. Drops in flight together share one checkpoint. Run drops each template the
+// same way (dropThenForce).
+func dropDatabase(name string) {
+	goDrop(name, func() string { return dropThenForce(name, "isolated database") })
+}
+
+// dropThenForce drops name, a database of the kind what names ("isolated database", a test's, or
+// "template database", one of Run's templates), and answers the failure Run prints for it, "" where
+// the database was dropped.
 //
 // `with (force)` terminates whatever is still connected, which needs pg_signal_backend: a login
-// that is only the database's owner is refused `permission denied to terminate process`. The
-// test's own pool is closed before this runs (Open's cleanups are LIFO), but Postgres tears a
-// backend down after the client has closed its socket, so a drop that lands inside that window
+// that is only the database's owner is refused `permission denied to terminate process`. A test's
+// own pool is closed before its database is dropped (Open's cleanups are LIFO), but Postgres tears
+// a backend down after the client has closed its socket, so a drop that lands inside that window
 // finds a connection and, without that right, cannot clear it. So the drop is tried plainly
 // and tried again while Postgres answers SQLSTATE 55006 (object_in_use), the code it gives
 // whatever words it puts on the message, up to dropWindow; `force` is the last attempt, for a
 // connection that really is somebody else's.
-func dropDatabase(name string) {
-	goDrop(name, func() string {
-		deadline := time.Now().Add(dropWindow)
-		var err error
-		for {
-			if err = teardownExec(name, "drop database "+name); err == nil {
-				return ""
-			}
-			var pgError *pgconn.PgError
-			if !errors.As(err, &pgError) || pgError.Code != "55006" || time.Now().After(deadline) {
-				break
-			}
-			time.Sleep(dropPause)
-		}
-		forced := teardownExec(name, "drop database "+name+" with (force)")
-		if forced == nil {
+//
+// A template whose Fill left a session connected to it, or still held a connection of its store,
+// can still have that session when Run drops it, and a plain drop alone left such a template on
+// the server. The force ends the session. That hides no leak: the template failed as its Fill
+// returned, with an error that named the Filled's key (fillThroughStore, noSessionLeftOpen), and
+// every test that asked for it failed with that error. The Fill's sessions are the login's own,
+// which Postgres lets it end without pg_signal_backend.
+func dropThenForce(name, what string) string {
+	deadline := time.Now().Add(dropWindow)
+	var err error
+	for {
+		if err = teardownExec(name, "drop database "+name); err == nil {
 			return ""
 		}
-		// The forced drop is what ended the cleanup, so its error is the one reported; the
-		// plain drop's says what the force was for.
-		return fmt.Sprintf("drop isolated database %s: %v, after the plain drop answered: %v", name, forced, err)
-	})
+		var pgError *pgconn.PgError
+		if !errors.As(err, &pgError) || pgError.Code != "55006" || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(dropPause)
+	}
+	forced := teardownExec(name, "drop database "+name+" with (force)")
+	if forced == nil {
+		return ""
+	}
+	// The forced drop is the last attempt, so its error is the one reported; the plain drop's
+	// says what the force was for.
+	return fmt.Sprintf("drop %s %s: %v, after the plain drop answered: %v", what, name, forced, err)
 }
 
 // openAdmin opens the admin pool, on the server raw names, that every database and template is

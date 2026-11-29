@@ -931,28 +931,6 @@ func (p *Pool) RoomPoolStats() (rooms, roomAppends *pgxpool.Stat) {
 	return rooms, roomAppends
 }
 
-// AcquiredConns is how many connections are acquired, and not yet given back, from the shared pool
-// and from each separate pool it has opened: the document rooms', their appends', the listener's,
-// the leases', the outbox's, the compaction's, the display tree fill's, the event horizon's and the
-// health probe's. Close returns only once each of them is given back, so a caller that must not
-// wait for them reads it first: storetest's Fill (fillThroughStore), whose store a Fill can return
-// from with a pgx.Rows it did not close. pgxpool counts a connection given back closed, busy or
-// inside a transaction as acquired until it has closed it, a moment later, and Close waits for that
-// too. A connection Listener or Dedicated hands out is hijacked: it is no longer the pool's, Close
-// does not wait for it, and it is not counted.
-func (p *Pool) AcquiredConns() int32 {
-	p.mu.Lock()
-	separates := []*pgxpool.Pool{p.rooms, p.roomAppends, p.listen, p.leases, p.outbox, p.compaction, p.textTrees, p.horizon, p.health}
-	p.mu.Unlock()
-	acquired := p.pool.Stat().AcquiredConns()
-	for _, separate := range separates {
-		if separate != nil {
-			acquired += separate.Stat().AcquiredConns()
-		}
-	}
-	return acquired
-}
-
 func (p *Pool) guard(ctx context.Context) error {
 	if !holdsConnection(ctx) {
 		return nil
