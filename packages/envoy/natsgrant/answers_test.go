@@ -202,8 +202,8 @@ var (
 // for the measure job, the JetStream reader and the operator in each phase deny every JetStream
 // API call on that bucket's stream. Every answer of the auth service that denies the public form
 // of Dispatch's lane or GitHub's lane denies its private form too (R2), and every set a hub
-// renders names no private subject. The control rows put each fault the check names into a grant
-// and see the row that reads it find it.
+// renders names no private subject.
+// The control rows check that a grant with a fault gets the expected diagnosis.
 func TestTheGrantsReachAPrivateProjectOnlyByAnEntryThatNamesIt(t *testing.T) {
 	const priv = "PRIV"
 	kinds := []string{"dispatch", "merge-holds", "github", "wake", "private-dispatch", "private-merge-holds", "private-wake"}
@@ -405,6 +405,30 @@ func TestTheGrantsReachAPrivateProjectOnlyByAnEntryThatNamesIt(t *testing.T) {
 		require.GreaterOrEqual(t, at, 0)
 		held.Publish[at] = heldCreate + "*.notifications.legion.wake"
 		require.Equal(t, []string{`"` + held.Publish[at] + `" holds a wildcard in a consumer's place`}, heldFaults(t, held, priv))
+	})
+
+	t.Run("control: a deny entry added to the held grant", func(t *testing.T) {
+		held := heldGrant(t, priv)
+		held.PublishDeny = []string{"notifications.>"}
+		require.Equal(t, []string{`"notifications.>" is a deny entry`}, heldFaults(t, held, priv))
+	})
+
+	t.Run("control: a create with no filter added to the held grant", func(t *testing.T) {
+		held := heldGrant(t, priv)
+		held.Publish = append(held.Publish, heldCreate+"legion-go-PRIV-wake")
+		require.Equal(t, []string{`"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-PRIV-wake" creates a consumer with no filter`}, heldFaults(t, held, priv))
+	})
+
+	t.Run("control: a stream call added to the held grant", func(t *testing.T) {
+		held := heldGrant(t, priv)
+		held.Publish = append(held.Publish, "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS")
+		require.Equal(t, []string{`"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS" is a stream call ($JS.API.STREAM.>)`}, heldFaults(t, held, priv))
+	})
+
+	t.Run("control: all inboxes added to the held grant", func(t *testing.T) {
+		held := heldGrant(t, priv)
+		held.Subscribe = append(held.Subscribe, "_INBOX.>")
+		require.Equal(t, []string{`"_INBOX.>" admits another client's replies`}, heldFaults(t, held, priv))
 	})
 
 	t.Run("control: private.*.notifications.dispatch.> taken out of ListenerAnswer's deny", func(t *testing.T) {

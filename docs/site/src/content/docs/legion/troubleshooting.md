@@ -2415,13 +2415,11 @@ notice comes once per handoff commit, from whichever read finds it first.
   consumer it can also be a wake report held for a release, which is expected
   ([GitHub events wait](#github-events-wait)).
   Every event that consumer has not reached waits: on the GitHub consumer a pull request's opened
-  or push, on the Dispatch consumer a status change. `legion state`'s `consumer` lines
-  (`consumers` in `--json`) show how many wait and how old the oldest is now, and whether the
-  consumer has stalled ([GitHub events wait](#github-events-wait)). The daemon's read of an
-  issue's pull request, at its start and after every handoff, still records the pull request
-  GitHub lists, applies a lost head, review or approval-carrying push, and tells an architect
-  `pull-request-missing`, so an issue whose next handoff lands does not wait for the backlog to
-  drain.
+  or push, on the Dispatch consumer a status change.
+  `legion state` shows how many messages wait, how long ago the consumer's acknowledgement floor last moved, and whether the consumer has stalled ([GitHub events wait](#github-events-wait)).
+  The daemon still reads GitHub's current pull request at issue start and after each handoff.
+  That read can apply a missed head, review or push that carries an approval, and tell the architect `pull-request-missing`.
+  An issue whose next handoff arrives does not have to wait for the backlog to drain.
 - **A head got no `CI settled` message.** The Envoy listener and the daemon each write a line
   that says where the settlement stopped. Each line names the head and the generation, and the
   publish line and the drop lines also name the snapshot, so a drop line matches the publish line

@@ -133,7 +133,7 @@ var errProbeAnswer = errors.New("the probe's answer is not the consumer this cre
 // probeSubject is the create's API subject for row's probe: the stream, the probe's name and the
 // filter, which nats-server holds the body's filter to and a grant names.
 func probeSubject(row natsgrant.DaemonConsumer) string {
-	return "$JS.API.CONSUMER.CREATE." + notificationStream + "." + row.Probe + "." + row.Filter
+	return row.ProbeCreateSubject()
 }
 
 // last is last(row.Filter), read from row's probe created for this call alone, within probeBound.

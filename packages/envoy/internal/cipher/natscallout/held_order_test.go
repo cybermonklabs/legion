@@ -59,6 +59,10 @@ func TestADecisionNeverMixesTwoRefreshes(t *testing.T) {
 			deps := refreshedDeps(t, Deps{Exchange: exchangeOf(map[string][]string{pubDaemonAccount: {"PUB"}, otherDaemonAccount: {"OTHER"}}), Access: access, MemberKind: memberKind}, services)
 
 			stop, done := make(chan struct{}), make(chan struct{})
+			t.Cleanup(func() {
+				close(stop)
+				<-done
+			})
 			var refreshes atomic.Int64
 			go func() {
 				defer close(done)
@@ -83,8 +87,6 @@ func TestADecisionNeverMixesTwoRefreshes(t *testing.T) {
 					t.Fatalf("stuck: %d decisions and %d refreshes after %s", decisions, refreshes.Load(), stuck)
 				}
 			}
-			close(stop)
-			<-done
 			t.Logf("%d decisions over %d refreshes, %d admitted", decisions, refreshes.Load(), admitted)
 			require.Zero(t, admitted, "PUB's daemon was admitted %d times on answers from two different refreshes", admitted)
 		})

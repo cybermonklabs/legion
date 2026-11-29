@@ -66,6 +66,11 @@ func (c DaemonConsumer) Holds(subject string) bool {
 	return bus.SubjectContains(c.Filter, subject)
 }
 
+// ProbeCreateSubject names the subject that the held grant allows and the daemon sends its probe's create on.
+func (c DaemonConsumer) ProbeCreateSubject() string {
+	return consumerCreate + c.Probe + "." + c.Filter
+}
+
 // DaemonConsumers is the one table of the durable consumers a Legion daemon opens on the
 // notification stream for project, in the order it opens them. The held grant (WithinProjects)
 // and the daemon's intake both read it, so the grant holds exactly the consumers the daemon opens.
@@ -314,7 +319,7 @@ func (h heldScope) creates() []string {
 	creates := h.consumerCalls(func(c DaemonConsumer) string { return consumerCreate + c.Name + "." + c.Filter })
 	for _, consumer := range h.consumers {
 		if consumer.Probe != "" {
-			creates = append(creates, consumerCreate+consumer.Probe+"."+consumer.Filter)
+			creates = append(creates, consumer.ProbeCreateSubject())
 		}
 	}
 	return creates
@@ -374,7 +379,7 @@ func DaemonAnswer(account string) Permissions {
 		case inboxes:
 			subscribe = append(subscribe, InboxPrefix(account)+".>")
 		case roleExceptions:
-			subscribe = append(subscribe, entry, everyPrivateProject(entry))
+			subscribe = append(subscribe, bus.InEitherForm(entry)...)
 		default:
 			subscribe = append(subscribe, entry)
 		}

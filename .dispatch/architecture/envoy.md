@@ -37,7 +37,7 @@ The regular listener can publish neither.
 Only Dispatch and the listeners have grants on `envoy_private_projects`.
 The bucket records who can see each closing or private project and which projects limited members can see.
 
-A held daemon's `daemon/-/-` entry in `BROKER_NATS_SERVICES` takes its projects and person from the account's entry in `BROKER_EXCHANGE_ACCOUNTS`.
+A held daemon's `daemon/-/-` entry in `BROKER_NATS_SERVICES` takes its projects and person from the exchange list the broker uses for token trades (`exchange.Set.MappedForAccount`).
 The auth service checks the cached Dispatch answers at connect, without calling Dispatch in that decision.
 It refreshes them at startup and every 20 seconds.
 A failed read keeps the previous answer, but a refusal of the broker's token blocks admission until a fresh project answer confirms access.

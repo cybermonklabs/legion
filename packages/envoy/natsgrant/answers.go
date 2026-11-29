@@ -53,14 +53,10 @@ func DispatchAnswer(machineID string) Permissions {
 // in the public form it may not publish in the private form either (R2 of dispatch://INFRA-6180).
 func withPrivateForms(grant Permissions, machineID string, bucketCalls []string) Permissions {
 	roleLanes := everyPrivateProject(contracts.RoleTopicPrefix + ">")
-	deny := slices.Clone(grant.PublishDeny)
-	for _, entry := range grant.PublishDeny {
-		deny = append(deny, everyPrivateProject(entry))
-	}
 	return Permissions{
 		Publish:       slices.Concat(grant.Publish, []string{everyPrivateProject(bus.NotificationTopicPrefix + ">")}, bucketCalls),
 		Subscribe:     slices.Concat(grant.Subscribe, []string{roleLanes + " " + bus.ListenerQueue(machineID), roleLanes + " " + bus.RoleLaneQueue}),
-		PublishDeny:   deny,
+		PublishDeny:   bus.InEitherForm(grant.PublishDeny...),
 		SubscribeDeny: grant.SubscribeDeny,
 	}
 }

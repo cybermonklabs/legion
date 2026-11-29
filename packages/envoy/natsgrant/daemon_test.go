@@ -21,8 +21,7 @@ import (
 // acknowledgements.
 func tableEntries(t *testing.T, project string) (info, creates, next, acks []string) {
 	t.Helper()
-	consumers, err := natsgrant.DaemonConsumers(project)
-	require.NoError(t, err, project)
+	consumers := daemonTable(t, project)
 	var probes []string
 	for _, consumer := range consumers {
 		info = append(info, heldInfo+consumer.Name)
@@ -41,18 +40,13 @@ func tableEntries(t *testing.T, project string) (info, creates, next, acks []str
 // and one too long.
 var notProjectKeys = []string{"priv", "*", ">", "_", "PRIV.X", "PRIV X", "", "P", "ABCDEFGHIJK"}
 
-// The daemon's consumer table for PRIV is the seven rows of the plan of dispatch://INFRA-6180,
-// written out, so the test reads the names and filters rather than the code that builds them. For
-// every project key shape (PRIV, the shortest with a digit, the longest), each name is one subject
-// token (SessionToken) named for its project, each filter is one subject with no space, a probe is
-// named exactly for each consumer that reads Dispatch's events, and each private filter, and no
-// public one, begins private.<P>. (contracts.PrivateSubject); a consumer split from an earlier one
-// names a consumer before it. No two filters overlap, so each message is one consumer's to handle
-// (Holds), and a message of another project's private form or merge-holds document is none's. A
-// project that is no project key is refused, naming it.
+// The daemon's table names exactly seven consumers for PRIV, each with its own filter.
+// Each project key yields unique one-token consumer names and exactly one probe per Dispatch consumer.
+// Each private filter names its own project, and each split names a consumer listed before it.
+// No two filters overlap, and neither another project's private messages nor its merge holds match any filter.
+// The table rejects invalid project keys and names them in the error.
 func TestEveryDaemonConsumerHasOneFilterAndOneTokenName(t *testing.T) {
-	priv, err := natsgrant.DaemonConsumers("PRIV")
-	require.NoError(t, err)
+	priv := daemonTable(t, "PRIV")
 	require.Equal(t, []natsgrant.DaemonConsumer{
 		{Name: "legion-go-PRIV-dispatch", Filter: "notifications.dispatch.issue.>", Dispatch: true, Probe: "legion-go-PRIV-dispatch-probe"},
 		{Name: "legion-go-PRIV-merge-holds", Filter: "notifications.dispatch.document.PRIV.merge-holds-md.>", Dispatch: true, Probe: "legion-go-PRIV-merge-holds-probe", SplitFrom: "legion-go-PRIV-dispatch"},
@@ -66,8 +60,7 @@ func TestEveryDaemonConsumerHasOneFilterAndOneTokenName(t *testing.T) {
 	require.Equal(t, contracts.DeliveryDuplicateWindow, natsgrant.NotificationStreamMaxAge)
 
 	for _, project := range []string{"PRIV", "A0", "ABCDEFGHIJ"} {
-		consumers, err := natsgrant.DaemonConsumers(project)
-		require.NoError(t, err, project)
+		consumers := daemonTable(t, project)
 		require.Len(t, consumers, 7, project)
 		names := map[string]bool{}
 		for _, consumer := range consumers {
@@ -144,8 +137,7 @@ func TestEveryDaemonConsumerHasOneFilterAndOneTokenName(t *testing.T) {
 // the twin of no public one.
 func TestEachPublicDaemonConsumerHasItsPrivateTwin(t *testing.T) {
 	for _, project := range []string{"PRIV", "A0", "ABCDEFGHIJ"} {
-		consumers, err := natsgrant.DaemonConsumers(project)
-		require.NoError(t, err, project)
+		consumers := daemonTable(t, project)
 		var public, private []natsgrant.DaemonConsumer
 		for _, consumer := range consumers {
 			if consumer.Private {
@@ -235,15 +227,10 @@ func TestInboxPrefixIsOneTokenOfTheAccount(t *testing.T) {
 	}
 }
 
-// Each kind of entry WithinProjects meets beside the reply inboxes: held to the table's consumers
-// and to private.PRIV. (#4161's TestWithinProjectsRewritesOrRefusesEachEntryKind, re-aimed),
-// dropped, or refused naming the entry. A refusal is the whole answer, never a grant with the
-// entry left out. Refused: a KV bucket's call, a stored-message read of another stream and a
-// direct get of any, a consumer create that names no filter (CONSUMER.DURABLE.CREATE among them),
-// notifications.>, an entry that reaches the private subjects of more than one project, a deny
-// entry, and every entry the held grant does not hold, a family of the public lanes or one
-// project's private form among them. The reply inboxes keep each direction from coming out empty,
-// which is refused on its own (TestWithinProjectsRefusesAGrantHeldToNothingInADirection).
+// WithinProjects narrows entries to the table's consumers and the allowed projects' private subjects.
+// It drops unneeded calls and rejects an input grant if it cannot safely narrow an entry.
+// It names the offending entry in the refusal.
+// The test includes an inbox entry so that an empty permission direction does not cause a separate refusal.
 func TestWithinProjectsRefusesWhatItCannotHold(t *testing.T) {
 	info, creates, next, acks := tableEntries(t, "PRIV")
 	const lane = "notifications.envoy.exceptions.notifications.role.>"

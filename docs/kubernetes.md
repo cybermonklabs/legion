@@ -5565,7 +5565,7 @@ While the daemon has a seed, `provider_keys` may neither name `NATS_NKEY_SEED` (
 
 The daemon's own NATS seed is optional too, and no pod ever gets it:
 `nats_daemon_nkey_seed_file` (relative to `legion.yaml`'s directory), else `NATS_DAEMON_NKEY_SEED_FILE`, else `NATS_DAEMON_NKEY_SEED` in the daemon's environment, is the `legion-daemon` user the daemon's connection authenticates as.
-The daemon uses the following NATS permissions on `ENVOY_NOTIFICATIONS`:
+The daemon uses the following NATS permissions:
 
 | Direction | Subject | Use |
 | --- | --- | --- |
@@ -5575,6 +5575,7 @@ The daemon uses the following NATS permissions on `ENVOY_NOTIFICATIONS`:
 | Publish | `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.<name>` | Pull from a durable. |
 | Publish | `$JS.ACK.ENVOY_NOTIFICATIONS.<name>.>` | Acknowledge, retry or terminate a delivery. |
 | Subscribe | `notifications.envoy.exceptions.notifications.role.>` | Receive public role delivery exceptions. |
+| Subscribe | `private.<P>.notifications.envoy.exceptions.notifications.role.>` (service token only) | Receive private role delivery exceptions for project `<P>`. |
 | Subscribe | `_INBOX.>` for a seed, or the account's prefix for a service token | Receive JetStream replies. |
 
 There are seven durables with one filter each: Dispatch issues, merge holds, GitHub, wakes, and the private forms of Dispatch issues, merge holds and wakes.
@@ -5634,6 +5635,9 @@ Mount it into the daemon's pod as a projected ServiceAccount token whose `audien
 the auth service refuses a token that lives longer than an hour from its issue (`longestServiceToken`, `packages/envoy/internal/cipher/natscallout/decide.go`: a token login's hour, beside a minute of clock skew).
 The broker can list the account under `daemon/-/-=system:serviceaccount:<namespace>:<name>` to limit its grant to the account's projects in `BROKER_EXCHANGE_ACCOUNTS`.
 The exchange entry must name a person who is not a limited member and can see every listed project.
+Set `BROKER_PROJECT_ACCESS_URL` to the Dispatch URL on the broker.
+Set `BROKER_PROJECT_ACCESS_TOKEN_FILE` to the file containing the broker's projected ServiceAccount token for Dispatch's audience.
+With neither setting, the auth service refuses every `daemon/-/-` connection with `held_to_projects`.
 The held grant names only those projects' table consumers and probes, with one filter on each create.
 It allows private role exceptions only for those projects.
 The `daemon/-/*` entry instead grants all consumers of the notification stream and allows every project's private role exceptions.

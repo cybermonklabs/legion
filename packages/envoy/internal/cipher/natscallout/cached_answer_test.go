@@ -112,11 +112,9 @@ func newStandInDispatch(t *testing.T) *standInDispatch {
 	return d
 }
 
-// keepMemberKind has the client keep entryPerson's member kind, a full member's, as a person's
-// trade leaves it in the cache the held refresh shares (projectaccess.CacheTTL): a refusal of the
-// broker's token is read only once the person's member kind admits the daemon (scopeGrant), so
-// every row below holds it. A member kind carries no age the client reports, so it never clears a
-// refusal of the broker's token either, as each row also shows.
+// keepMemberKind caches entryPerson's full member kind as a person's trade does.
+// The cached kind lets the rows check project access even when Dispatch cannot answer a member-kind query.
+// The auth service checks a refusal of the broker's token first, and a cached kind does not clear that refusal.
 func (d *standInDispatch) keepMemberKind(t *testing.T) {
 	t.Helper()
 	mode := d.mode.Swap(dispatchAnswers200)

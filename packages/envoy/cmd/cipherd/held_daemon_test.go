@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -67,7 +68,7 @@ func TestTheBrokerBinaryHoldsADaemonToItsExchangeProjects(t *testing.T) {
 	}
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
-	hub := testnats.StartWithCallout(t, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
+	server, hub := testnats.StartWithCalloutServer(t, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
 	admin, err := testnats.ConnectSeed(t, hub, adminSeed)
 	if err != nil {
 		t.Fatal(err)
@@ -119,14 +120,14 @@ func TestTheBrokerBinaryHoldsADaemonToItsExchangeProjects(t *testing.T) {
 	}
 
 	t.Log("--- the held daemon is admitted once the service has read Dispatch's answers")
-	var conn *nats.Conn
-	var lastErr error
-	if !testwait.Holds(30*time.Second, 200*time.Millisecond, func() bool {
-		conn, lastErr = connect()
-		return lastErr == nil
-	}) {
-		t.Fatalf("the held daemon of PRIV was never admitted: %v\n%s", lastErr, broker.Log())
+	type connection struct {
+		conn *nats.Conn
+		err  error
 	}
+	conn := testwait.Until(t, "the held daemon of PRIV to be admitted", func() (connection, bool) {
+		nc, err := connect()
+		return connection{conn: nc, err: err}, err == nil
+	}).conn
 	defer conn.Close()
 	js, err := jetstream.New(conn)
 	if err != nil {
@@ -144,50 +145,53 @@ func TestTheBrokerBinaryHoldsADaemonToItsExchangeProjects(t *testing.T) {
 	}
 
 	t.Log("--- it is refused another project's consumer, by name")
-	short, cancel := context.WithTimeout(ctx, 3*time.Second)
+	createCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if _, err := js.CreateOrUpdateConsumer(short, bus.Stream, consumer(otherDispatch)); err == nil {
+	createdOther := make(chan error, 1)
+	go func() {
+		_, err := js.CreateOrUpdateConsumer(createCtx, bus.Stream, consumer(otherDispatch))
+		createdOther <- err
+	}()
+	subject := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + otherDispatch + "." + issueFilter
+	wantLog := `Publish Violation - Subject "` + subject + `"`
+	testwait.Until(t, "the server to log the refusal of "+subject, func() (string, bool) {
+		log := server.Log()
+		return log, strings.Contains(log, wantLog)
+	})
+	cancel()
+	if err := testwait.Receive(t, "the refused create of "+otherDispatch+" to return after cancellation", createdOther); err == nil {
 		t.Fatalf("the held daemon of PRIV created %s", otherDispatch)
 	}
-	want := `Permissions Violation for Publish to "$JS.API.CONSUMER.CREATE.` + bus.Stream + "." + otherDispatch
-	if !testwait.Holds(5*time.Second, 50*time.Millisecond, func() bool {
+	want := `Permissions Violation for Publish to "` + subject + `"`
+	testwait.Until(t, "the connection to receive a violation naming "+subject, func() ([]string, bool) {
 		violationsMu.Lock()
 		defer violationsMu.Unlock()
-		for _, violation := range violations {
-			if strings.Contains(violation, want) {
-				return true
-			}
+		if slices.ContainsFunc(violations, func(violation string) bool { return strings.Contains(violation, want) }) {
+			return nil, true
 		}
-		return false
-	}) {
-		violationsMu.Lock()
-		defer violationsMu.Unlock()
-		t.Fatalf("no violation names the create of %s; the connection was told %q", otherDispatch, violations)
-	}
+		return slices.Clone(violations), false
+	})
 	if _, err := adminJS.Consumer(ctx, bus.Stream, otherDispatch); !errors.Is(err, jetstream.ErrConsumerNotFound) {
 		t.Fatalf("the admin's read of %s = %v, want it not found", otherDispatch, err)
 	}
 
 	t.Log("--- once Dispatch answers that the person no longer sees PRIV, a new connection is refused")
 	dispatch.SetRow("PRIV", projectaccesstest.Row{Visibility: "private"})
-	if !testwait.Holds(90*time.Second, time.Second, func() bool {
+	testwait.Until(t, "a new connection to be refused after Dispatch revokes access to PRIV", func() (error, bool) {
 		next, err := connect()
 		if err == nil {
 			next.Close()
-			return false
 		}
-		lastErr = err
-		return errors.Is(err, nats.ErrAuthorization)
-	}) {
-		t.Fatalf("the held daemon is still admitted after Dispatch answered that its person does not see PRIV: %v", lastErr)
-	}
-	notVisible := 0.0
-	for labels, value := range scrapeMetric(t, broker.MetricsAddr(t), "broker_nats_callout_decisions_total") {
-		if strings.Contains(labels, `reason="project_not_visible"`) {
-			notVisible += value
+		return err, errors.Is(err, nats.ErrAuthorization)
+	})
+	metricsAddr := broker.MetricsAddr(t)
+	testwait.Until(t, "broker_nats_callout_decisions_total to count a project_not_visible refusal", func() (float64, bool) {
+		notVisible := 0.0
+		for labels, value := range scrapeMetric(t, metricsAddr, "broker_nats_callout_decisions_total") {
+			if strings.Contains(labels, `reason="project_not_visible"`) {
+				notVisible += value
+			}
 		}
-	}
-	if notVisible < 1 {
-		t.Fatalf("broker_nats_callout_decisions_total counts %v project_not_visible refusals after the refused connection, want at least 1", notVisible)
-	}
+		return notVisible, notVisible >= 1
+	})
 }

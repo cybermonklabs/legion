@@ -900,12 +900,12 @@ const (
 // Waiting is the messages the consumer has not handled, JetStream's NumPending (not yet delivered)
 // plus NumAckPending (delivered and not yet acknowledged); it counts the messages the daemon will
 // acknowledge without a transaction at decode too, and the GitHub consumer's counts every
-// repository's events, since its one filter hears them all. OldestAt is when the consumer's ack
-// floor last moved (its info's AckFloor.Last), the moment since which the oldest message still
-// waiting has waited at most, and OldestAge how long before the read that was; both are zero when
-// nothing waits, and when the server names no such moment (no acknowledgement since the server
-// started). They are read from the consumer's own info, not from a stored message, which a daemon
-// held to its projects may not read. LastHandledAt is when this daemon last handled a message of
+// repository's events, since its one filter hears them all.
+// OldestAt is when the consumer's ack floor last moved (its info's AckFloor.Last).
+// OldestAge is how long before the read that was.
+// Both are zero when nothing waits or when the server names no such moment (no acknowledgement since the server started).
+// They come from consumer info, not from a stored message, which a daemon held to its projects may not read.
+// LastHandledAt is when this daemon last handled a message of
 // the consumer — acknowledged it, or terminated it once a give-up record of it committed, with
 // JetStream taking either — and is zero before the first; a nak is not handled. Stalled is true
 // when messages wait and none was handled for consumerStallAfter, counted from the consumer's open
@@ -961,9 +961,9 @@ func (p *consumerProgress) since() (handled, since time.Time) {
 
 // Lag is the lag of every consumer of the project's table, in table order (ConsumerLag), read
 // fresh from JetStream: one CONSUMER.INFO for each consumer that is open, and none for a private
-// consumer that is not open yet, whose lag names its last create's error. It reads no stream state
-// and no stored message: how long the oldest waiting message has waited at most is the consumer's
-// own info's word of when its ack floor last moved. The consumers are read at the same time, each
+// consumer that is not open yet, whose lag names its last create's error.
+// It reads when each consumer's ack floor last moved from consumer info, not from stream state or a stored message.
+// The consumers are read at the same time, each
 // within consumerLagBound of its own, so a read that does not answer costs only its own consumer
 // its answer. Each consumer's info is read through a handle of its own, as DispatchPosition reads,
 // so nothing races Run's. A read that fails or runs out of its bound is that consumer's

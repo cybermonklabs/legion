@@ -938,6 +938,9 @@ What each part is for:
   The daemon presents the token as user `service` to the [Secrets Broker](/legion/broker/)'s NATS auth service.
   Mount a token for `BROKER_NATS_K8S_AUDIENCE` with a lifetime of at most 3600 seconds.
   To limit the grant to the daemon's exchange projects, list its account as `daemon/-/-` in `BROKER_NATS_SERVICES`.
+  Set the broker's `BROKER_PROJECT_ACCESS_URL` to the Dispatch URL.
+  Set `BROKER_PROJECT_ACCESS_TOKEN_FILE` to the file containing the broker's projected ServiceAccount token for Dispatch's audience.
+  With neither setting, the auth service refuses every `daemon/-/-` connection with `held_to_projects`.
   The `daemon/-/*` entry does not limit the projects.
   Both entries receive replies only under the account's inbox prefix.
   Upgrade the daemon before switching it to a service token.
@@ -1822,23 +1825,29 @@ Closing the terminal leaves the project without one, and the daemon logs
   It is 0 whenever no session is on an earlier plugin, which is every moment but the minutes
   after a boot onto a new plugin contract.
 
-  The `consumer` lines are the lag of the daemon's durable consumers on the
-  `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's issue events),
-  `legion-go-<project>-github` (the GitHub events of the project's
-  repositories) and `legion-go-<project>-wake` (the Envoy listener's wake reports). Each says how
-  many messages wait for the consumer, delivered and not yet handled or not yet delivered, the
-  events the daemon will acknowledge without acting on included, and how long ago the oldest of
-  them was stored (`oldest unknown` when that message could not be read). A message is handled
-  once the daemon acknowledged it, or terminated it once it gave the message up; a message put
-  back to retry is not.
-  `STALLED: none handled for <d>` ends the line when messages wait and the daemon has handled
-  none of that consumer's for 60 seconds, since the last it handled (named) or, before the first,
-  since the daemon started. `unavailable: <error>` names what NATS did not answer in time (two
-  seconds for the consumer, one of them for its oldest message), or refused: alone on the line
-  when the consumer's info could not be read, since nothing else is known then. A daemon with no
-  workflow prints `durable consumers: none`.
-  [GitHub events wait](/legion/legion/troubleshooting/#github-events-wait) says what each means
-  and what to check.
+  `legion state` reports lag for seven durable consumers on `ENVOY_NOTIFICATIONS`, in this order:
+
+  | Consumer | Events |
+  | --- | --- |
+  | `legion-go-<project>-dispatch` | Public Dispatch issue events |
+  | `legion-go-<project>-merge-holds` | The project's public merge-holds events |
+  | `legion-go-<project>-github` | Public GitHub events from every repository |
+  | `legion-go-<project>-wake` | Public Envoy listener wakes |
+  | `legion-go-<project>-private-dispatch` | The project's private Dispatch issue events |
+  | `legion-go-<project>-private-merge-holds` | The project's private merge-holds events |
+  | `legion-go-<project>-private-wake` | The project's private Envoy listener wakes |
+
+  Each `consumer` line counts messages not yet delivered or still waiting for acknowledgement.
+  The count includes messages the daemon will acknowledge without acting on them.
+  When messages wait, `ack floor moved <age> ago` reports how long ago JetStream last advanced the acknowledgement floor.
+  If JetStream reports no time, the line says `ack floor move unknown`.
+  A message counts as handled when the daemon acknowledges it or terminates it after giving up.
+  A retry does not count as handling the message.
+  `STALLED: none handled for <d>` appears when messages wait and the daemon has handled none for 60 seconds.
+  The timer starts at the last handled message or, before the first, when the daemon started.
+  `unavailable: <error>` reports that the consumer is not open or that the daemon could not read its info.
+  A daemon with no workflow prints `durable consumers: none`.
+  See [GitHub events wait](/legion/legion/troubleshooting/#github-events-wait) for what to check.
 
   The `intake give-ups` lines count, for each durable consumer, the messages the daemon gave up on
   that no replay or discard has closed, with the newest stream sequence among them: that sequence

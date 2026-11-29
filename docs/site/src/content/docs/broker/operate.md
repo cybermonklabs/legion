@@ -190,6 +190,8 @@ It rejects a malformed entry before it checks the kind or account.
 
 For a Legion daemon, `daemon/-/-` uses the account's exchange entry to limit the projects it can read.
 The entry must name a person who is not a limited member and who can see each listed project.
+Set `BROKER_PROJECT_ACCESS_URL` to the Dispatch URL and `BROKER_PROJECT_ACCESS_TOKEN_FILE` to the broker's projected token file as described in [Dispatch access answers](#dispatch-access-answers).
+With neither setting, the auth service refuses every `daemon/-/-` connection with `held_to_projects`.
 The auth service refreshes those answers outside connection decisions.
 The `daemon/-/*` entry keeps the unscoped grant.
 Both answers restrict replies to the daemon account's inbox prefix.
@@ -727,9 +729,9 @@ broker refuses to start, naming the entry or the account, on:
   and reaches the entry's projects;
 - a mapped account that a `BROKER_API_ACCOUNTS` entry names, since that caller's routes relay
   approvals in the name the caller gives;
-- a mapped account that a `BROKER_NATS_SERVICES` entry names, since the person's pod would then be
-  answered as that service: by the NATS auth service with that service's NATS grant, and, for an
-  edge-listener entry, also by `GET /v1/project-repositories`;
+- a mapped account that a `BROKER_NATS_SERVICES` entry names, because the person's pod could otherwise receive that service's NATS grant.
+  For an `edge-listener` entry, the auth service refuses NATS and the broker uses the entry for `GET /v1/project-repositories` instead.
+
 - a mapped account that either side of a `BROKER_SESSION_ACCOUNT_PAIRS` pair names, since a pair
   lets each account take the session names the other holds.
 

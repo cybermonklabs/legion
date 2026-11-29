@@ -449,15 +449,7 @@ func TestAnAdmissionNeverWaitsOnDispatch(t *testing.T) {
 		decision, err := Decide(t.Context(), deps, services, serviceRequest("pub-daemon-token"))
 		decided <- result{decision, err}
 	}()
-	var got result
-	testwait.Eventually(t, "PUB's daemon decided while Dispatch held its second asks", func() bool {
-		select {
-		case got = <-decided:
-			return true
-		default:
-			return false
-		}
-	})
+	got := testwait.Receive(t, "PUB's daemon decided while Dispatch held its second asks", decided)
 	project, kind := asked()
 	require.Equal(t, 2, project, "the decision asked Dispatch about PUB")
 	require.Equal(t, 2, kind, "the decision asked Dispatch the person's member kind")
@@ -602,16 +594,19 @@ func TestTheServiceAsksDispatchAgainOnItsOwn(t *testing.T) {
 	require.NoError(t, connect(), "the hub did not admit PUB's daemon on the first answers")
 
 	dispatch.hide("PUB", true)
-	testwait.WithinPolling(t, 5*time.Second, 50*time.Millisecond, "the service to ask Dispatch again and refuse PUB's daemon", func() bool {
-		return errors.Is(connect(), nats.ErrAuthorization)
+	testwait.Until(t, "the service to ask Dispatch again and refuse PUB's daemon", func() (error, bool) {
+		err := connect()
+		return err, errors.Is(err, nats.ErrAuthorization)
 	})
 	dispatch.hide("PUB", false)
-	testwait.WithinPolling(t, 5*time.Second, 50*time.Millisecond, "the service to ask Dispatch again and admit PUB's daemon", func() bool {
-		return connect() == nil
+	testwait.Until(t, "the service to ask Dispatch again and admit PUB's daemon", func() (error, bool) {
+		err := connect()
+		return err, err == nil
 	})
 	dispatch.setKind(entryPerson, projectaccess.MemberRestricted)
-	testwait.WithinPolling(t, 5*time.Second, 50*time.Millisecond, "the service to ask Dispatch the member kind again and refuse PUB's daemon", func() bool {
-		return errors.Is(connect(), nats.ErrAuthorization)
+	testwait.Until(t, "the service to ask Dispatch the member kind again and refuse PUB's daemon", func() (error, bool) {
+		err := connect()
+		return err, errors.Is(err, nats.ErrAuthorization)
 	})
 	service.Close()
 	require.Contains(t, log.String(), "project not visible to the account's person: PUB", "the refusal was not the changed answer's:\n%s", log.String())

@@ -22,8 +22,6 @@ package testnatscallout
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"log/slog"
 	"maps"
 	"os"
@@ -45,7 +43,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -132,7 +129,8 @@ func WithDispatch(dispatch Dispatch) Option {
 func WithStaticUser(publicKey string, grant natsgrant.Permissions) Option {
 	return func(o *options) {
 		o.static = append(o.static, staticUser{key: publicKey, grant: natsgrant.Permissions{
-			Publish: slices.Clone(grant.Publish), Subscribe: slices.Clone(grant.Subscribe), PublishDeny: slices.Clone(grant.PublishDeny),
+			Publish: slices.Clone(grant.Publish), Subscribe: slices.Clone(grant.Subscribe),
+			PublishDeny: slices.Clone(grant.PublishDeny), SubscribeDeny: slices.Clone(grant.SubscribeDeny),
 		}})
 	}
 }
@@ -252,8 +250,8 @@ func newRig(t testing.TB, services string, verify Verifier, given []Option) (*ri
 	static := []testnats.StaticUser{{NKey: adminKey, Publish: everything, Subscribe: everything}}
 	var staticKeys []string
 	for _, user := range o.static {
-		if len(user.grant.PublishDeny) > 0 {
-			t.Fatalf("testnatscallout: the static user %s's grant denies %q, and a static user of this rig holds allow lists alone", user.key, user.grant.PublishDeny)
+		if len(user.grant.PublishDeny) > 0 || len(user.grant.SubscribeDeny) > 0 {
+			t.Fatalf("testnatscallout: the static user %s's grant has publish denies %q and subscribe denies %q; this rig holds allow lists alone", user.key, user.grant.PublishDeny, user.grant.SubscribeDeny)
 		}
 		static = append(static, testnats.StaticUser{NKey: user.key, Publish: user.grant.Publish, Subscribe: user.grant.Subscribe})
 		staticKeys = append(staticKeys, user.key)
@@ -362,13 +360,9 @@ const (
 	adminReconnectWait  = 100 * time.Millisecond
 )
 
-// StaticKeys is the public key of each user the server admits by its own configuration, without
-// asking the auth service: the admin (Admin), the service's own user, which natscallout.Start
-// connects as, and each of WithStaticUser's. The monitoring endpoint's /connz?auth=true reports
-// such a connection's authorized_user as its key, and a connection the service admitted by the
-// name its decision gave (daemon/<account> for a daemon entry), so an inventory of the hub's
-// connections skips the static users' by these keys, and every other connection is one the service
-// decided.
+// StaticKeys lists the public keys of the admin, the auth service's own user, and each user added with WithStaticUser.
+// The server admits these users without asking the auth service and reports their keys as authorized_user in /connz?auth=true.
+// The list excludes the readiness user that StartCluster adds.
 func (r *rig) StaticKeys() []string {
 	return append([]string{r.adminKey, r.serviceKey}, r.staticKeys...)
 }
@@ -440,54 +434,11 @@ func (c *Cluster) StartMember(t testing.TB, i int) {
 	c.awaitRunning(t)
 }
 
-// MoveStreamLeader makes member i the leader of stream, a stream of more than one copy, and returns
-// once the stream reports member i as its leader with every copy current. It asks as the cluster's
-// admin, because a callout cluster refuses the credential-less connection
-// testnats.Cluster.MoveStreamLeader opens.
+// MoveStreamLeader makes member i the leader of stream and waits for every replica to become current.
+// It sends the step-down request on an authenticated admin connection.
 func (c *Cluster) MoveStreamLeader(t testing.TB, stream string, i int) {
 	t.Helper()
-	conn := c.Admin(t)
-	defer conn.Close()
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("testnatscallout: open JetStream as the cluster's admin: %v", err)
-	}
-	want := c.Name(i)
-	request, err := json.Marshal(map[string]any{"placement": map[string]string{"preferred": want}})
-	if err != nil {
-		t.Fatalf("testnatscallout: encode the step-down request for %s: %v", stream, err)
-	}
-	const readWait = 10 * time.Second
-	testwait.Until(t, fmt.Sprintf("stream %s to be led by %s with every copy current", stream, want), func() (string, bool) {
-		info, err := js.StreamInfo(stream, nats.MaxWait(readWait))
-		if err != nil {
-			return fmt.Sprintf("read stream %s info: %v", stream, err), false
-		}
-		if info.Cluster == nil {
-			return fmt.Sprintf("stream %s reported no cluster", stream), false
-		}
-		if info.Cluster.Leader == want && streamSettled(info.Cluster, info.Config.Replicas) {
-			return want, true
-		}
-		if info.Cluster.Leader != want && info.Cluster.Leader != "" {
-			if _, err := conn.Request("$JS.API.STREAM.LEADER.STEPDOWN."+stream, request, readWait); err != nil {
-				return fmt.Sprintf("leader %q, ask step-down to %s: %v", info.Cluster.Leader, want, err), false
-			}
-		}
-		return fmt.Sprintf("leader %q since %v, replicas %d of %d", info.Cluster.Leader, info.Cluster.LeaderSince, len(info.Cluster.Replicas), info.Config.Replicas-1), false
-	})
-}
-
-// streamSettled reports whether cluster shows n settled copies: a serving leader (LeaderSince set
-// for a replicated group) and n-1 current, online replicas.
-func streamSettled(cluster *nats.ClusterInfo, n int) bool {
-	if cluster == nil || cluster.Leader == "" || (n > 1 && cluster.LeaderSince == nil) {
-		return false
-	}
-	if len(cluster.Replicas) != n-1 {
-		return false
-	}
-	return !slices.ContainsFunc(cluster.Replicas, func(peer *nats.PeerInfo) bool { return peer == nil || !peer.Current || peer.Offline })
+	testnats.MoveStreamLeaderOn(t, c.Admin(t), stream, c.Name(i))
 }
 
 // ServerLog is everything member i has logged so far, as Hub.ServerLog reads a lone server's.

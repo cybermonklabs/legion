@@ -4,11 +4,10 @@ package api
 // `consumers` (api.ConsumerLagView, contract 43) lists each consumer of the daemon's consumer table
 // in table order (natsgrant.DaemonConsumers): seven, the Dispatch, merge holds, GitHub and wake
 // consumers and the private Dispatch, merge holds and wake consumers, in place of the fixed
-// consumers an earlier daemon listed. Each consumer's `oldestAt` is when its ack floor last moved
-// (its CONSUMER.INFO's `ack_floor.last_active`), the moment since which its oldest waiting message
-// has waited at most, and `oldestAgeSeconds` how many whole seconds before the read that was: no
-// longer the stored time of the oldest waiting message, which the daemon read with a stream call
-// (STREAM.INFO and STREAM.MSG.GET) that a grant holding the daemon to its projects does not allow.
+// consumers an earlier daemon listed.
+// Each consumer's `oldestAt` is when its ack floor last moved (its CONSUMER.INFO's `ack_floor.last_active`).
+// Its `oldestAgeSeconds` is the number of whole seconds since that move.
+// Neither field uses the stored time of the oldest waiting message, which previously required stream calls a held grant does not allow (STREAM.INFO and STREAM.MSG.GET).
 // Both are still null when nothing waits, and now also when the server names no such moment (no
 // acknowledgement of the consumer since the server started). The `unavailable` text `read the
 // oldest waiting message: <error>` no longer occurs, since the daemon reads no stored message;

@@ -1487,8 +1487,7 @@ const legionRepositories = z.object({
  * order, seven (`consumer-lag-from-the-ack-floor`): its `name`; `waiting`, the messages it has not
  * handled (JetStream's pending plus acknowledgement-pending), the GitHub consumer's counting every
  * repository's events; `oldestAt`, when its ack floor last moved (the consumer info's
- * `ack_floor.last_active`, no stored message read), the moment since which its oldest waiting
- * message has waited at most, and `oldestAgeSeconds` how long before the read that was, both null
+ * `ack_floor.last_active`, no stored message read), and `oldestAgeSeconds` how long before the read that was, both null
  * when nothing waits or the server names no such moment; `lastHandledAt`, when the daemon last
  * acknowledged one of its messages or terminated one it gave up, null before the first; `stalled`,
  * messages waiting and none handled for 60 seconds; and `unavailable`, what is not known and why

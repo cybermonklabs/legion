@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -81,6 +82,7 @@ const (
 const (
 	reachWait        = 10 * time.Second
 	reachRefusalWait = 3 * time.Second
+	reachQuietWait   = 500 * time.Millisecond
 )
 
 // reachAPI begins the subject of every JetStream API call.
@@ -303,7 +305,7 @@ func (h *reachHub) sessionRow(t *testing.T) {
 	publishCore(t, h.admin.conn, contracts.PrivateSubject(reachPrivate, contracts.RoleTopicPrefix+"reach"), "a role message of "+reachPrivate)
 	publishCore(t, h.admin.conn, bus.DeliverSubject(s.id), "for "+s.id)
 	client.requireReceived(t, own, "for "+s.id, "session %s on its own delivery channel", s.id)
-	client.requireNothing(t, private, "session %s on every private subject %s", s.id, privateSubjects)
+	client.requireNothing(t, time.Now().Add(reachQuietWait), private, "session %s on every private subject %s", s.id, privateSubjects)
 	client.requireRefused(t, since, "subscription", privateSubjects)
 
 	table := daemonTable(t, reachPrivate)
@@ -388,8 +390,9 @@ func (h *reachHub) heldDaemonRow(t *testing.T) {
 	publishCore(t, h.admin.conn, contracts.PrivateSubject(reachPrivate, exceptions+reachPrivate+".controller"), "PRIV's private role exception")
 	daemon.requireReceived(t, public, "PRIV's role exception", "the held daemon on the public role exceptions")
 	daemon.requireReceived(t, own, "PRIV's private role exception", "the held daemon on PRIV's private role exceptions")
+	deadline := time.Now().Add(reachQuietWait)
 	for i, subject := range refusedLanes {
-		daemon.requireNothing(t, refusedSubs[i], "the held daemon on %s", subject)
+		daemon.requireNothing(t, deadline, refusedSubs[i], "the held daemon on %s", subject)
 		daemon.requireRefused(t, since, "subscription", subject)
 	}
 
@@ -492,8 +495,9 @@ func (h *reachHub) allProjectsDaemonRow(t *testing.T) {
 	publishCore(t, h.admin.conn, natsgrant.InboxPrefix(heldAccount)+".reply", "the held daemon's reply")
 	publishCore(t, h.admin.conn, contracts.PrivateSubject(reachOther, exceptions+reachOther+".controller"), "OTHER's private role exception")
 	daemon.requireReceived(t, lane, "OTHER's private role exception", "the daemon of every project on OTHER's private role exceptions")
+	deadline := time.Now().Add(reachQuietWait)
 	for i, subject := range refused {
-		daemon.requireNothing(t, refusedSubs[i], "the daemon of every project on %s", subject)
+		daemon.requireNothing(t, deadline, refusedSubs[i], "the daemon of every project on %s", subject)
 		daemon.requireRefused(t, since, "subscription", subject)
 	}
 
@@ -545,7 +549,7 @@ func (h *reachHub) holdProbeRow(t *testing.T) {
 // edgeListenerRow: an edge listener's entry is answered no grant, so the hub refuses its
 // connection.
 func (h *reachHub) edgeListenerRow(t *testing.T) {
-	credential, _ := natscred.Service(fixedToken(h.tokens[reachEdgeAccount]))
+	credential, _ := natscred.Service(projectaccesstest.StaticAccount(h.tokens[reachEdgeAccount]))
 	conn, err := natsgo.Connect(h.url, credential, natsgo.Timeout(5*time.Second), natsgo.NoReconnect())
 	if err == nil {
 		conn.Close()
@@ -671,9 +675,10 @@ func (h *reachHub) requireListenerReach(t *testing.T, client *reachClient, watch
 	for _, subject := range served {
 		h.admin.requireReceived(t, reads[subject], subject, "the admin, on %s's publish of %s", client.who, subject)
 	}
+	deadline := time.Now().Add(reachQuietWait)
 	for _, subject := range refused {
 		client.requireRefused(t, since, "publish", subject)
-		h.admin.requireNothing(t, reads[subject], "the admin on %s's publish of %s", client.who, subject)
+		h.admin.requireNothing(t, deadline, reads[subject], "the admin on %s's publish of %s", client.who, subject)
 	}
 }
 
@@ -714,8 +719,9 @@ func (h *reachHub) requireNoBucketReach(t *testing.T, client *reachClient, reply
 		reachCall{subject: key, body: []byte("written by " + client.who)},
 	)
 	h.listenerWatch.requireWatched(t, h.writeKey(t, "acme/priv, written while "+client.who+" asks"))
+	deadline := time.Now().Add(reachQuietWait)
 	for i, subject := range subjects {
-		client.requireNothing(t, subs[i], "%s on %s while Dispatch writes %s and the listener watches it", client.who, subject, key)
+		client.requireNothing(t, deadline, subs[i], "%s on %s while Dispatch writes %s and the listener watches it", client.who, subject, key)
 	}
 }
 
@@ -811,16 +817,6 @@ func (h *reachHub) deleteConsumer(t *testing.T, name string) {
 	if err := h.adminJS.DeleteConsumer(ctx, bus.Stream, name); err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
 		t.Errorf("the admin could not delete %s: %v", name, err)
 	}
-}
-
-// daemonTable is natsgrant.DaemonConsumers(project), which must take project.
-func daemonTable(t *testing.T, project string) []natsgrant.DaemonConsumer {
-	t.Helper()
-	table, err := natsgrant.DaemonConsumers(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return table
 }
 
 // sampleOf is a subject c's filter holds, on which the test stores a message for c: the filter
@@ -1142,7 +1138,7 @@ func connectReachSession(t *testing.T, url string, s *reachSession) *reachClient
 // token as the password (natscred.Service), then options.
 func connectReachService(t *testing.T, url, who, token string, options ...natsgo.Option) *reachClient {
 	t.Helper()
-	credential, _ := natscred.Service(fixedToken(token))
+	credential, _ := natscred.Service(projectaccesstest.StaticAccount(token))
 	return connectReach(t, url, who, append([]natsgo.Option{credential}, options...)...)
 }
 
@@ -1167,11 +1163,6 @@ func newReachJetStream(t *testing.T, client *reachClient) jetstream.JetStream {
 	}
 	return js
 }
-
-// fixedToken is a natscred.TokenReader that always reads the one token.
-type fixedToken string
-
-func (f fixedToken) Read() (string, error) { return string(f), nil }
 
 // subscribe subscribes subject, unsubscribed when the test ends, and waits for the server to have
 // read the subscribe: a refused one's violation has reached c by then.
@@ -1206,11 +1197,11 @@ func (c *reachClient) requireReceived(t *testing.T, sub *natsgo.Subscription, wa
 	}
 }
 
-// requireNothing requires sub to hold no message: called once a later message has reached the
-// connection, by which time one served to sub would have too.
-func (c *reachClient) requireNothing(t *testing.T, sub *natsgo.Subscription, where string, args ...any) {
+// requireNothing checks for a message through the shared deadline for this batch of subscriptions.
+// Every subscription in the batch can collect messages during the same window.
+func (c *reachClient) requireNothing(t *testing.T, deadline time.Time, sub *natsgo.Subscription, where string, args ...any) {
 	t.Helper()
-	if msg, err := sub.NextMsg(500 * time.Millisecond); err == nil {
+	if msg, err := sub.NextMsg(max(time.Until(deadline), time.Millisecond)); err == nil {
 		t.Fatalf("the server served %s: it received %q", fmt.Sprintf(where, args...), msg.Data)
 	}
 }
@@ -1228,11 +1219,10 @@ func (c *reachClient) mark() int {
 func (c *reachClient) requireRefused(t *testing.T, since int, kind, subject string) {
 	t.Helper()
 	want := strings.ToLower(`permissions violation for ` + kind + ` to "` + subject + `"`)
-	if !testwait.Holds(reachWait, testwait.Poll, func() bool {
-		return slices.ContainsFunc(c.reported()[since:], func(violation string) bool { return strings.Contains(strings.ToLower(violation), want) })
-	}) {
-		t.Fatalf("the server reported to %s no %s violation naming %s; it reported %v", c.who, kind, subject, c.reported()[since:])
-	}
+	testwait.Until(t, fmt.Sprintf("a %s violation naming %s for %s", kind, subject, c.who), func() ([]string, bool) {
+		violations := c.reported()[since:]
+		return violations, slices.ContainsFunc(violations, func(violation string) bool { return strings.Contains(strings.ToLower(violation), want) })
+	})
 }
 
 // requireUnanswered sends each of calls with reply's subject as its reply subject, requires the

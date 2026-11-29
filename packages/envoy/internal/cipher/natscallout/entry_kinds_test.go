@@ -317,7 +317,11 @@ type bucketReach struct{ key, call, watch bool }
 
 func reachOf(grant natsgrant.Permissions) bucketReach {
 	watch := subscribes(grant, nats.NewInbox()+".x") || slices.ContainsFunc(grant.Subscribe, func(entry string) bool {
-		tokens := strings.Split(strings.Fields(entry + " ")[0], ".")
+		fields := strings.Fields(entry)
+		if len(fields) == 0 {
+			return false
+		}
+		tokens := strings.Split(fields[0], ".")
 		return len(tokens) >= 2 && (tokens[0] == "_INBOX" || tokens[0] == "*") && (tokens[1] == "*" || tokens[1] == ">")
 	})
 	return bucketReach{
@@ -390,5 +394,9 @@ func TestOnlyDispatchAndTheListenersReachThePrivateProjectsBucket(t *testing.T) 
 		require.Equal(t, bucketReach{}, reachOf(session), "the check finds a fault in the session's own answer")
 		require.Equal(t, bucketReach{}, reachOf(daemon), "the check finds a fault in the * daemon's own answer")
 		require.Equal(t, bucketReach{}, reachOf(held), "the check finds a fault in the held daemon's own answer")
+	})
+
+	t.Run("blank subscription entries do not reach the bucket", func(t *testing.T) {
+		require.Equal(t, bucketReach{}, reachOf(natsgrant.Permissions{Subscribe: []string{"", " \t "}}))
 	})
 }
