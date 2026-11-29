@@ -792,35 +792,35 @@ func TestPodUpdateTheControllerAsksForWaitsForASweepsWalkWhileItsRequestLivesAnd
 	}
 }
 
-// A request over a pod an earlier round kept for its disk opens a round, where the walk alone
-// opens none: the keep holds back the walk (podKeptForWork), and the controller's request reads no
-// keep. An earlier round over a drift the roles can keep working under finds one commit that
-// origin does not hold and keeps the pod, and the sweeps after it, over the same drift, open no
-// round over the kept pod. The request then answers the round opened. That round runs as any round
-// the controller asks for, and at its end its own read still finds the commit, so it keeps the pod
-// again (roundKeeps, keepPodForRound): no replacement reaches the runtime, no claim records the
-// round, and the keep record still names the pod. It is also the test of a round the controller
-// asked for whose read finds work.
+// A request over a pod an earlier round kept for its disk opens a round: the controller's request
+// reads no keep. An earlier round the controller asked for finds one commit that origin does not
+// hold and keeps the pod, and the sweeps after it open no round over the kept pod, whose drift
+// only drains (dispatch://INFRA-4754). The request then answers the round opened. That round runs
+// as any round the controller asks for, and at its end its own read still finds the commit, so it
+// keeps the pod again (roundKeeps, keepPodForRound): no replacement reaches the runtime, no claim
+// records the round, and the keep record still names the pod. It is also the test of a round the
+// controller asked for whose read finds work.
 //
 // The negative controls: with the controller's reasons marked as a drift that breaks the pod
 // (runtime.BreakingDrift opening requestedPodUpdateReasons), the round's end replaces the pod over
-// the read that found the commit, where this test wants the pod kept; and a request that read the
-// keep as the walk does (podKeptForWork in postRequestedPodUpdate, refusing a kept pod) opens no
-// round, where this test wants it opened.
+// the read that found the commit, where this test wants the pod kept; and a request that refused
+// a kept pod (reading the keep's row in postRequestedPodUpdate) opens no round, where this test
+// wants it opened.
 func TestPodUpdateTheControllerAsksForOverAKeptPodOpensARoundThatKeepsItAgain(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
 	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
 
-	rig.answerRound(podUpdateDrift, roles...)
+	rig.answerControllersRound(roles...)
 	rig.roundEndsKept("over a workspace that holds an unpushed commit", roles...)
 	if reason, pod := rig.keptReason(); reason != pods.DeclineUnpushedWork || pod != podUpdatePod {
 		t.Fatalf("the decline row reads %q of pod %q, want unpushed_work of the round's pod %s", reason, pod, podUpdatePod)
 	}
-	rig.noRoundOver("by the walk over the kept pod, which still drifts", roles...)
+	rig.driftsBy(runtime.DriftReason{Kind: runtime.DriftImage, Text: imageDrift})
+	rig.noRoundOver("by the walk over the kept pod, whose drift only drains", roles...)
 
+	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
 	route.answered(podUpdateIssue, requestedRound)
 	for _, role := range roles {
 		if c := rig.awaitAsked(role, podUpdateRound); c.UpdateReasons != requestedPodUpdateReasons {

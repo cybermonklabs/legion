@@ -384,9 +384,11 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	// issue's pod read by the issue alone. A round found open at the boot over drift that only
 	// drains ends with no replacement at its first reading (endRoundOverDrainingDrift), so a test
 	// of what such a round does once it goes on starts from drift that breaks; a test of that end
-	// scripts drift that drains over this (driftsBy, ScriptIssuePodDrift).
+	// scripts drift that drains over this (driftsBy, ScriptIssuePodDrift). A round the project's
+	// controller asked for (requestedPodUpdateReasons) was opened over no drift, so its pod has
+	// none.
 	for _, role := range roles {
-		if role.round == "" {
+		if role.round == "" || controllerAskedRound(role.reasons) {
 			continue
 		}
 		seeded := breaking(cmp.Or(role.reasons, podUpdateDrift))
@@ -1427,10 +1429,10 @@ func TestAPodGoneFromAKeptVolumeSaysTheWorkStays(t *testing.T) {
 		name string
 		// created is when the issue's kept Sandbox was made, zero for none.
 		created time.Time
-		// drifted is whether the runtime reads podUpdateDrift on the pod, and corrected whether
-		// Dispatch moved the issue to podUpdateCorrectedRepo, which adds
-		// podUpdateRepositoryReason, a drift that breaks the pod, so the round records it before
-		// the runtime's reasons (runtime.RoundReasons).
+		// drifted is whether the runtime reads podUpdateDrift on the pod, a drift that breaks it
+		// (drifts), which the round records opening on runtime.BreakingDrift; corrected is whether
+		// Dispatch moved the issue to podUpdateCorrectedRepo, which adds podUpdateRepositoryReason,
+		// a drift that breaks the pod too, after the runtime's reasons (groupDrift).
 		drifted, corrected bool
 		disk               string
 	}{
@@ -1447,7 +1449,7 @@ func TestAPodGoneFromAKeptVolumeSaysTheWorkStays(t *testing.T) {
 			var reasons []string
 			if tc.drifted {
 				rig.drifts(podUpdateDrift)
-				reasons = append(reasons, podUpdateDrift)
+				reasons = append(reasons, runtime.BreakingDrift+podUpdateDrift)
 			}
 			if tc.corrected {
 				rig.corrects(podUpdateCorrectedRepo, podUpdateCorrectedBranch)
@@ -2035,9 +2037,9 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	// A round still open at the restart was opened over drift that breaks the pod, which the pod
 	// still has, as the first daemon's rig scripts it (newPodUpdateRigWith): the new runtime answers
 	// it for the claim's pod and for the issue's pod read by the issue alone, until a test scripts
-	// other drift over it.
+	// other drift over it. A round the project's controller asked for was opened over no drift.
 	for _, c := range stored {
-		if c.UpdateRound == "" || c.Issue != podUpdateIssue {
+		if c.UpdateRound == "" || c.Issue != podUpdateIssue || controllerAskedRound(c.UpdateReasons) {
 			continue
 		}
 		seeded := breaking(cmp.Or(c.UpdateReasons, podUpdateDrift))

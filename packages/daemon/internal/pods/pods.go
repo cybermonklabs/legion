@@ -429,9 +429,7 @@ func (d IdleDecline) HoldsUnpushedWork(v IdleView) bool {
 
 // StartedSince is whether a claim whose newest start row is startRow had its process started again
 // after the decline's last check (a start row above StartedRow). It and TurnedSince are the two
-// tests of a claim that ends a decline: the idle rules read them (Stands, HoldsUnpushedWork), and
-// so does the read that may end an update round's keep of a pod (internal/daemon's
-// keptPodReadDue).
+// tests of a claim that ends a decline, which the idle rules read (Stands, HoldsUnpushedWork).
 func (d IdleDecline) StartedSince(startRow int64) bool { return startRow > d.StartedRow }
 
 // TurnedSince is whether a claim whose newest turn started at turnStart started that turn after the
@@ -439,8 +437,7 @@ func (d IdleDecline) StartedSince(startRow int64) bool { return startRow > d.Sta
 func (d IdleDecline) TurnedSince(turnStart time.Time) bool { return turnStart.After(d.checked()) }
 
 // RetryDue is whether the decline is of a read that failed (DeclineWorkspaceUnread) and
-// DeclineUnreadRetry has passed at now since its last check (Stands, and internal/daemon's
-// keptPodReadDue).
+// DeclineUnreadRetry has passed at now since its last check (Stands).
 func (d IdleDecline) RetryDue(now time.Time) bool {
 	return d.Reason == DeclineWorkspaceUnread && !now.Before(d.checked().Add(DeclineUnreadRetry))
 }

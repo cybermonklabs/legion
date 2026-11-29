@@ -590,7 +590,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		return nil
 	}
 	restated := ""
-	if open != "" && s.bootRoundUnread(open) {
+	if open != "" && s.bootRoundUnread(group, open) {
 		// The round's boot mark goes only once this reading's end or restatement is recorded
 		// (takeBootRound below): a launch reads the mark before the sweep's end
 		// (roundPodEndsAtLaunch), so at every moment it sees one or the other.
@@ -687,10 +687,12 @@ const roundOpensLine = "supervise: an update round opens over this issue's pod f
 // with no replacement (endRoundOverDrainingDrift).
 const roundEndsOverDrainingDriftLine = "supervise: the update round open at the daemon's boot is over drift its pod's roles keep working under; it ends with no replacement and the pod keeps working"
 
-// noteBootRounds records, at the daemon's first sweep, every pod round a claim of claims records:
-// the rounds found open at the boot, which an older daemon opened, whose pod's drift no sweep of
-// this daemon has read yet (podUpdateBootRounds). Every later sweep records nothing: a round this
-// daemon opens is opened on a reading of its own, and is never one of these.
+// noteBootRounds records, at the daemon's first sweep, every pod round a claim of claims records
+// that a reading of its pod's drift decides: the rounds found open at the boot, which an older
+// daemon opened over drift it recorded as text, whose pod's drift no sweep of this daemon has read
+// yet (podUpdateBootRounds). Every later sweep records nothing: a round this daemon opens is opened
+// on a reading of its own, and is never one of these. A round that keeps its terms at the boot
+// (keepsItsTermsAtBoot) is not one either.
 func (s *supervision) noteBootRounds(claims []supervise.Claim) {
 	s.podUpdateBootMu.Lock()
 	defer s.podUpdateBootMu.Unlock()
@@ -700,19 +702,41 @@ func (s *supervision) noteBootRounds(claims []supervise.Claim) {
 	s.podUpdateBootSwept = true
 	s.podUpdateBootRounds = map[string]bool{}
 	for _, c := range claims {
-		if supervise.IsPodRound(c.UpdateRound) {
+		if supervise.IsPodRound(c.UpdateRound) && !keepsItsTermsAtBoot(c.UpdateReasons) {
 			s.podUpdateBootRounds[c.UpdateRound] = true
 		}
 	}
 }
 
-// bootRoundUnread is whether round is a round found open at the boot whose pod's drift no sweep has
-// read yet: before the first sweep every round a claim records is one, since this daemon has opened
-// none.
-func (s *supervision) bootRoundUnread(round string) bool {
+// bootRoundUnread is whether round, which a claim of group records, is a round found open at the
+// boot whose pod's drift no sweep has read yet: before the first sweep every round a claim records
+// is one, since this daemon has opened none, but a round that keeps its terms at the boot
+// (keepsItsTermsAtBoot) never is.
+func (s *supervision) bootRoundUnread(group []supervise.Claim, round string) bool {
+	if keepsItsTermsAtBoot(roundReasons(group, round)) {
+		return false
+	}
 	s.podUpdateBootMu.Lock()
 	defer s.podUpdateBootMu.Unlock()
 	return !s.podUpdateBootSwept || s.podUpdateBootRounds[round]
+}
+
+// keepsItsTermsAtBoot is whether reasons, the reasons a round recorded at its open, fix what the
+// round is over whatever a reading of its pod's drift finds after a restart, so that no such
+// reading ends it or writes its reasons again: it goes on under those terms, as every round does
+// (dispatch://INFRA-2981 R9). Such are the reasons of a round the project's controller asked for
+// (controllerAskedRound), which no drift opened, and reasons that open on runtime.BreakingDrift
+// (runtime.Breaks), which a daemon recorded over drift that breaks the pod: every round this
+// release opens, and an older daemon's round over a drift it marked (R7 of #5285).
+func keepsItsTermsAtBoot(reasons string) bool {
+	return controllerAskedRound(reasons) || runtime.Breaks(reasons)
+}
+
+// controllerAskedRound is whether reasons, the reasons a round recorded at its open, are those of a
+// round the project's controller asked for (requestedPodUpdateReasons): the daemon writes them
+// itself (requestPodUpdate), and no drift's reason reads so.
+func controllerAskedRound(reasons string) bool {
+	return reasons == requestedPodUpdateReasons
 }
 
 // takeBootRound marks round's pod's drift read, and answers whether round was a round found open
@@ -2463,7 +2487,7 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	// The boot mark is read before the sweep's end: the sweep records a round's end before it drops
 	// the round's boot mark (endRoundOverDrainingDrift, then takeBootRound), so a launch at any
 	// moment of that end sees the mark or the end, and keeps the pod for either.
-	if s.bootRoundUnread(round) {
+	if s.bootRoundUnread(group, round) {
 		// A round found open at the boot whose pod's drift no sweep has read: the launch reads it
 		// first, since no start of a role replaces a pod whose drift only drains
 		// (dispatch://INFRA-4754 R1, R4).
@@ -2544,22 +2568,22 @@ func (s *supervision) keepAtLaunch(issue, round string, token claim.Token, why s
 }
 
 // bootReadingAtLaunch is a launch's reading of the pod of round, a round found open at the boot
-// whose pod's drift no sweep has read, made by the issue (runtime.IssuePodDriftReader) as the
-// boot's first sweep would make it, and whether the launch keeps the pod for it and why. A pod
-// whose drift only drains is kept, and the first sweep that reads it ends the round with no
-// replacement (endRoundOverDrainingDrift); a pod whose drift cannot be read is kept, since nobody
-// has read whether it drains. A pod with a kind that breaks has the round's reasons written again
-// with the marker (restateRoundReasons), before the first sweep too, so a launch that then replaces
-// the pod leaves the round naming the marked reasons; the launch then goes on to the rule every
-// launch into a round's pod reads. The reading is the round's first only once the first sweep has
-// recorded the round (takeBootRound); before that sweep, the sweep reads the round again, and
-// writes the same reasons.
+// whose pod's drift no sweep has read, made by the issue (bootIssuePodDrift) as the boot's first
+// sweep would make it, and whether the launch keeps the pod for it and why. A pod whose drift only
+// drains is kept, and the first sweep that reads it ends the round with no replacement
+// (endRoundOverDrainingDrift); a pod whose drift cannot be read is kept, since nobody has read
+// whether it drains. A pod with a kind that breaks has the round's reasons written again with the
+// marker (restateRoundReasons), before the first sweep too, so a launch that then replaces the pod
+// leaves the round naming the marked reasons; the launch then goes on to the rule every launch into
+// a round's pod reads. The reading is the round's first only once the first sweep has recorded the
+// round (takeBootRound); before that sweep, the sweep reads the round again, and writes the same
+// reasons.
 func (s *supervision) bootReadingAtLaunch(ctx context.Context, issue string, group []supervise.Claim, round, podUID string) (bool, string) {
 	reader, ok := s.runtime.(runtime.IssuePodDriftReader)
 	if !ok {
 		return true, "the round was open at the daemon's boot, and its pod's drift cannot be read at a launch"
 	}
-	reasons, err := reader.IssuePodDrift(ctx, issue, podUID, groupRoles(group))
+	reasons, err := s.bootIssuePodDrift(ctx, reader, issue, group, round, podUID)
 	switch {
 	case err != nil:
 		return true, "the round was open at the daemon's boot, and its pod's drift cannot be read: " + err.Error()
@@ -2569,6 +2593,27 @@ func (s *supervision) bootReadingAtLaunch(ctx context.Context, issue string, gro
 	s.restateRoundReasons(issue, group, round, reasons)
 	s.takeBootRound(round)
 	return false, ""
+}
+
+// bootIssuePodDrift is the first reading since the boot of pod, the pod of round, made by the issue
+// where no claim's process can be asked: the drift the runtime states of the pod
+// (runtime.IssuePodDriftReader), with the drift the daemon decides itself, the repository the pod
+// was built from read against the repository the issue's record holds now (repositoryReason, of
+// runtime.DriftRepository, which breaks), as the by-claim reading adds it (groupDrift). The
+// repository the pod was built from is the one the round recorded at its open (roundRepository),
+// since a reading by the issue has no process in the pod to ask it of (podRepository). A round that
+// recorded none, and a record that names the pod's repository or cannot be read, add no reason, as
+// in the by-claim reading (repositoryDrift).
+func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.IssuePodDriftReader, issue string, group []supervise.Claim, round, pod string) (runtime.DriftReasons, error) {
+	reasons, err := reader.IssuePodDrift(ctx, issue, pod, groupRoles(group))
+	if err != nil {
+		return nil, err
+	}
+	built := roundRepository(group, round)
+	if recorded, _ := s.recordedLeft(ctx, issue, built); !recorded.IsZero() {
+		reasons = reasons.Union(runtime.DriftReason{Kind: runtime.DriftRepository, Text: repositoryReason(built, recorded)})
+	}
+	return reasons, nil
 }
 
 // sweepEnded is whether round is the round of issue that the sweep has ended and a claim of the
@@ -3003,23 +3048,23 @@ func (s *supervision) podlessRound(ctx context.Context, issue string, group []su
 }
 
 // podlessBootReading is the first reading since the boot of the pod of a round found open at the
-// boot whose claims record no pod, made by the issue (runtime.IssuePodDriftReader) with the roles
-// of the group (dispatch://INFRA-4754 R1). It answers whether it decided the round this sweep, and
-// otherwise the round's terms where it wrote them again. A pod whose drift only drains ends the
-// round with no replacement, as a round read by claim ends (endRoundOverDrainingDrift); a pod the
-// read finds gone ends it as a gone pod's round (endRoundOverAGonePod); a read that fails decides
-// nothing, and the next sweep reads again, since nobody has read whether the drift drains — past
-// the round's bound the controller is told of it once, as of a pod the by-claim reading cannot
-// read (tellUnreadPod, lateRoundUntold). A pod with a kind that breaks has the round's reasons
-// written again with the marker (restateRoundReasons), and those terms go to the replacement by
-// issue this same sweep. A round this daemon opened, a round already read, and a runtime that
-// cannot read by issue decide nothing here.
+// boot whose claims record no pod, made by the issue (bootIssuePodDrift) with the roles of the group
+// (dispatch://INFRA-4754 R1). It answers whether it decided the round this sweep, and otherwise the
+// round's terms where it wrote them again. A pod whose drift only drains ends the round with no
+// replacement, as a round read by claim ends (endRoundOverDrainingDrift); a pod the read finds gone
+// ends it as a gone pod's round (endRoundOverAGonePod); a read that fails decides nothing, and the
+// next sweep reads again, since nobody has read whether the drift drains — past the round's bound
+// the controller is told of it once, as of a pod the by-claim reading cannot read (tellUnreadPod,
+// lateRoundUntold). A pod with a kind that breaks has the round's reasons written again with the
+// marker (restateRoundReasons), and those terms go to the replacement by issue this same sweep. A
+// round this daemon opened, a round already read, a round that keeps its terms at the boot
+// (keepsItsTermsAtBoot), and a runtime that cannot read by issue decide nothing here.
 func (s *supervision) podlessBootReading(ctx context.Context, issue string, group []supervise.Claim, round, pod string, clock roundClock) (string, bool) {
 	reader, ok := s.runtime.(runtime.IssuePodDriftReader)
-	if !ok || !s.bootRoundUnread(round) {
+	if !ok || !s.bootRoundUnread(group, round) {
 		return "", false
 	}
-	reasons, err := reader.IssuePodDrift(ctx, issue, pod, groupRoles(group))
+	reasons, err := s.bootIssuePodDrift(ctx, reader, issue, group, round, pod)
 	switch {
 	case errors.Is(err, runtime.ErrPodGone):
 		s.endRoundOverAGonePod(ctx, issue, group, round, pod)

@@ -357,7 +357,7 @@ func TestALaunchBeforeTheBootsFirstReadingKeepsTheRoundsPod(t *testing.T) {
 
 	token := rig.tokens[claim.RoleImplementer]
 	rig.intoPod(claim.RoleImplementer, podUpdatePod)
-	rig.sup.post(token, supervise.RequestResume{Claim: token})
+	rig.sup.post(token, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
 	c := rig.awaitClaim(claim.RoleImplementer, "its launch to record its process", func(c supervise.Claim) bool { return c.Locator != nil })
 	if pod := podOf(c.Locator); pod != podUpdatePod {
 		t.Fatalf("the implementer was launched into pod %s, want the round's pod %s kept: no sweep has read its drift since the boot", pod, podUpdatePod)
@@ -395,6 +395,63 @@ func TestAPodlessRoundGoingOnAtTheBootIsReplacedWithTheMarkedReasons(t *testing.
 	}
 	if want := recordedReasons(podUpdateDrift); replace.reasons != want {
 		t.Errorf("the replacement by issue names reasons %q, want the reasons written again with the marker, %q", replace.reasons, want)
+	}
+}
+
+// A round whose claims record no pod, found open at the boot, over a pod built from a repository
+// the issue's record has since left, goes on, though the runtime's own drift of the pod only
+// drains: the reading by the issue adds the repository drift the daemon decides itself, from the
+// repository the round recorded its pod was built from (bootIssuePodDrift), as the reading by claim
+// adds it (groupDrift), and that kind breaks. The replacement by issue names that reason with the
+// marker. Without the repository in the reading by the issue, the round would end as one over
+// drift that drains.
+func TestAPodlessBootRoundOverALeftRepositoryGoesOn(t *testing.T) {
+	t.Parallel()
+	tester := answeredThenSuspended(claim.RoleTester)
+	reviewer := podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByReleased, false)
+	tester.repository, reviewer.repository = podUpdateRepo, podUpdateRepo
+	rig := newPodUpdateRig(t, tester, reviewer)
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	image := driftOf(runtime.DriftImage)
+	rig.rt.ScriptIssuePodDrift(podUpdateIssue, image)
+	rig.corrects(podUpdateCorrectedRepo, podUpdateCorrectedBranch)
+	claims := rig.snapshot()
+	rig.s.noteBootRounds(claims)
+	group := claimsOf(claims, podUpdateIssue)
+	now := rig.clock.Now()
+	sweep := rig.s.beginPodUpdateSweep(now, map[string][]supervise.Claim{podUpdateIssue: group})
+	replace := rig.s.reconcileIssuePodUpdate(rig.ctx, podUpdateIssue, group, &sweep, rig.s.roundClockAt(now, nil))
+	if replace == nil {
+		t.Fatal("the first sweep since the boot decided no replacement by issue of a round over a repository the issue's record has left, a drift that breaks the pod")
+	}
+	repository := runtime.DriftReason{Kind: runtime.DriftRepository, Text: strings.TrimPrefix(podUpdateRepositoryReason, runtime.BreakingDrift)}
+	if want := (runtime.DriftReasons{image, repository}).String(); replace.reasons != want {
+		t.Errorf("the replacement by issue names reasons %q, want the repository's with the marker first, %q", replace.reasons, want)
+	}
+}
+
+// A round this release opened, over drift that breaks the pod, goes on after a restart however its
+// pod's drift reads then: its recorded reasons open on the marker, so it keeps its terms at the boot
+// (keepsItsTermsAtBoot), and no reading after the boot ends it, though the breaking drift was
+// mended before the restart and only drift that drains is left. TestPodUpdateTheControllerAsksFor
+// SurvivesARestartAndIsCarriedWithNoDrift holds the same of a round the controller asked for.
+func TestARoundThisReleaseOpenedGoesOnAfterARestartOverMendedDrift(t *testing.T) {
+	t.Parallel()
+	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	for _, role := range roles {
+		rig.awaitRound(role, podUpdateRound)
+	}
+	next := rig.restart()
+	next.driftsBy(driftOf(runtime.DriftImage))
+	next.sweepsSettled(3)
+	for _, role := range roles {
+		if c := next.claimOf(role); c.UpdateRound != podUpdateRound || c.UpdateReasons != recordedReasons(podUpdateDrift) {
+			t.Fatalf("the %s records round %q for %q after the restart, want round %s for %q, the terms it was opened with",
+				role, c.UpdateRound, c.UpdateReasons, podUpdateRound, recordedReasons(podUpdateDrift))
+		}
 	}
 }
 
@@ -499,7 +556,7 @@ func TestALaunchHeldWhileTheSweepEndsTheBootRoundKeepsThePod(t *testing.T) {
 
 	token := rig.tokens[claim.RoleImplementer]
 	holding, let := rig.holdNextResume(claim.RoleImplementer, podUpdatePod)
-	rig.sup.post(token, supervise.RequestResume{Claim: token})
+	rig.sup.post(token, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
 	select {
 	case <-holding:
 	case <-time.After(10 * time.Second):
@@ -554,7 +611,7 @@ func TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain(t *testing.
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	token := rig.tokens[claim.RoleImplementer]
 	rig.intoPod(claim.RoleImplementer, podUpdatePod)
-	rig.sup.post(token, supervise.RequestResume{Claim: token})
+	rig.sup.post(token, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
 	rig.awaitClaim(claim.RoleImplementer, "its launch to record its process", func(c supervise.Claim) bool { return c.Locator != nil })
 	want := recordedReasons(podUpdateDrift)
 	rig.awaitClaim(claim.RoleTester, "the round's reasons written again with the marker", func(c supervise.Claim) bool {
@@ -610,7 +667,7 @@ func TestALaunchDuringTheBootRoundsEndKeepsThePod(t *testing.T) {
 
 	token := rig.tokens[claim.RoleImplementer]
 	holding, letLaunch := rig.holdNextResume(claim.RoleImplementer, podUpdatePod)
-	rig.sup.post(token, supervise.RequestResume{Claim: token})
+	rig.sup.post(token, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
 	select {
 	case <-holding:
 	case <-time.After(10 * time.Second):
