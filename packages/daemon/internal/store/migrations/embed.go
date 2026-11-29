@@ -80,6 +80,7 @@ const StepRecordsRollForward = 20261117064152
 //   - 20261126164240_run_retros.up.sql
 //   - 20261127171352_production_check_look_id.up.sql
 //   - 20261127193428_claim_left.up.sql
+//   - 20261127204213_design_gate_verdict.up.sql
 //   - 20261128022325_done_by_checks.up.sql
 //   - 20261128022326_merged_new_work.up.sql
 //   - 20261128022327_branch_refusals.up.sql

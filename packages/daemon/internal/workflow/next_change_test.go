@@ -369,10 +369,11 @@ func TestAComputedFailStartsTheNextChangeOfAChild(t *testing.T) {
 // the outbox behind the branch row, writes its start in that start's place (record.Store.EnqueueStart).
 // The one start that stands carries the retry's task, still comes after the branch row, and still
 // moves the working copy to the branch first (record.StartAt): the start it replaced never ran, so
-// no other start of the generation would move it there, and the worker would work on whatever
-// working copy it held. The retry names that place itself (restart, owedStartAt), and the row it is
-// written over would hand it on in any case (record.Store.EnqueueStart, whose own test is record's
-// TestAStartThatReplacesAnOwedStartKeepsItsStartAtTheBranch).
+// no start at the branch has run in the change's generation, and the worker would work on whatever
+// working copy it held. The retry names that place itself (started reads the issue's mark of the
+// generation whose start at the branch ran, record.Issue.BranchStartedGeneration), and the row it
+// is written over would hand it on in any case (record.Store.EnqueueStart, whose own test is
+// record's TestAStartThatReplacesAnOwedStartKeepsItsStartAtTheBranch).
 func TestARetryWhileTheFirstStartWaitsKeepsItsStartAtTheBranch(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -395,6 +396,8 @@ func TestARetryWhileTheFirstStartWaitsKeepsItsStartAtTheBranch(t *testing.T) {
 		t.Fatalf("the operator's retry of %s's %s = %+v, want it applied", waitChild, start.Role, result.Refusal)
 	}
 
+	// The retry's start is the one start of a phase worker that hands the entry its row already
+	// names at a person's request (restart): marked a resend and decided.
 	var starts []int64
 	var retry record.SuperviseRequest
 	for _, row := range issueOutboxOf(t, rig.pool, waitChild, "supervise") {
@@ -403,8 +406,8 @@ func TestARetryWhileTheFirstStartWaitsKeepsItsStartAtTheBranch(t *testing.T) {
 			starts, retry = append(starts, row.id), request
 		}
 	}
-	if len(starts) != 1 || starts[0] <= first || !strings.Contains(retry.Task, "the operator retried this phase's worker") {
-		t.Fatalf("the worker starts of %s at generation %d = %v, the last %+v; want one, the retry's, written in place of the first start %d",
+	if len(starts) != 1 || starts[0] <= first || !retry.ResendEntry || !retry.Decided {
+		t.Fatalf("the worker starts of %s at generation %d = %v, the last %+v; want one, the retry's decided resend, written in place of the first start %d",
 			waitChild, changeGeneration, starts, retry, first)
 	}
 	if starts[0] < ids[0] {
