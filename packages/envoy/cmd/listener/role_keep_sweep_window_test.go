@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -79,9 +80,10 @@ func readableLaneHead(t *testing.T, client *bus.Client, role string) {
 // head and the cursor of each lane it found there and of no other. The first pass finds 500 lanes,
 // each holding one copy its cursor has passed, and reads every lane's head and cursor, the control
 // that the wire reading sees those reads; the next pass, after 5 of those lanes took one more copy
-// each and their cursors passed it too, sends 7 reads of the next kept copy of any role, which the
-// sweep alone sends - the read back of the copy the last walk ended at (walkStartStands), the 5 new
-// copies and the one read past them - and reads the head or the cursor of none of the 495 other lanes. A sweep that
+// each and their cursors passed it too, sends one read back of the newest message its start rests
+// on (readBackStands), 6 reads of the next kept copy of any role, which the walk alone sends - the 5
+// new copies and the one read past them - and reads the head or the cursor of none of the 495 other
+// lanes. A sweep that
 // lists every lane the stream holds a copy on and reads each one's head and cursor, as it did
 // before, sends no such read and reads all 500 lanes' heads and cursors again in that pass. The reads
 // are counted off the wire by what each asks for (takeoverWire). A handover's passes read a lane's
@@ -128,9 +130,12 @@ func TestASweepPassWalksOnlyTheKeptCopiesNoPassOfItsLoopFinished(t *testing.T) {
 	second := pass()
 	freshHeads, otherHeads := headsOf(second, roles[:fresh]), headsOf(second, roles[fresh:])
 	t.Logf("the pass after %d lanes took one more ended copy each sent %d walk reads, %d head and cursor reads of those lanes and %d of the other %d", fresh, second.walks, freshHeads, otherHeads, lanes-fresh)
-	if second.walks != fresh+2 || otherHeads != 0 {
-		t.Fatalf("the pass after %d lanes took one more copy each sent %d reads of the next kept copy and read the heads and cursors of the %d other lanes %d times, want the read back of the last walked copy, the %d copies and one read past them (%d), and none of the other lanes",
-			fresh, second.walks, lanes-fresh, otherHeads, fresh, fresh+2)
+	if second.walks != fresh+1 || second.readBacks != 1 || otherHeads != 0 {
+		t.Fatalf("the pass after %d lanes took one more copy each sent %d reads of the next kept copy, %d read backs, and read the heads and cursors of the %d other lanes %d times; want the %d copies and one read past them (%d), one read back, and none of the other lanes",
+			fresh, second.walks, second.readBacks, lanes-fresh, otherHeads, fresh, fresh+1)
+	}
+	if first.readBacks != 0 {
+		t.Fatalf("the first pass sent %d read backs, want none: it had no start to read back", first.readBacks)
 	}
 	if freshHeads < 2*fresh {
 		t.Fatalf("the pass after %d lanes took one more copy each read those lanes' heads and cursors %d times, want each lane's head and cursor at least once (%d)", fresh, freshHeads, 2*fresh)
@@ -430,7 +435,7 @@ func TestAWalkStartPastTheStreamsEndUnderTheSameIdentityWalksFromTheFirstCopy(t 
 
 // A stream whose sequences went back under the same identity and that stored past where the
 // sweep's last pass left its walk before the next pass: its last sequence is past that start, so
-// only the read back of the copy the walk ended at (walkStartStands) tells the pass that the stream
+// only the read back of the newest message the walk start rests on (readBackStands) tells the pass that the stream
 // is not the one it walked. The next pass walks it from its first copy, so a copy kept on it below
 // the old start is ended at the end of its hour, with a dead letter to its sender. Before the stream
 // goes, a pass walks ten copies their cursors have passed; after it, the stream stores the copy
@@ -465,6 +470,161 @@ func TestARestoredStreamThatGrewPastTheWalkStartIsWalkedFromItsFirstCopy(t *test
 	}
 	rig.waitDeadLetter(held)
 	rig.waitPassed(role, held.sequence)
+}
+
+// streamSnapshot is the notification stream as a snapshot holds it: its configuration and state,
+// and the data chunks the server sent.
+type streamSnapshot struct {
+	config, state json.RawMessage
+	chunks        [][]byte
+}
+
+// snapshotNotificationStream takes a snapshot of the notification stream through the raw
+// JetStream API ($JS.API.STREAM.SNAPSHOT), which nats.go does not wrap, acknowledging each chunk.
+func snapshotNotificationStream(t *testing.T, conn *natsgo.Conn) streamSnapshot {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	inbox := natsgo.NewInbox()
+	chunks, err := conn.SubscribeSync(inbox)
+	if err != nil {
+		t.Fatalf("snapshot the notification stream: subscribe: %v", err)
+	}
+	defer func() { _ = chunks.Unsubscribe() }()
+	request, _ := json.Marshal(map[string]any{"deliver_subject": inbox, "no_consumers": true})
+	answer, err := conn.RequestWithContext(ctx, "$JS.API.STREAM.SNAPSHOT."+bus.Stream, request)
+	if err != nil {
+		t.Fatalf("snapshot the notification stream: %v", err)
+	}
+	var started struct {
+		Config json.RawMessage `json:"config"`
+		State  json.RawMessage `json:"state"`
+		Error  *struct {
+			Description string `json:"description"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(answer.Data, &started); err != nil || started.Error != nil {
+		t.Fatalf("snapshot the notification stream: %v %s", err, answer.Data)
+	}
+	snap := streamSnapshot{config: started.Config, state: started.State}
+	for {
+		chunk, err := chunks.NextMsgWithContext(ctx)
+		if err != nil {
+			t.Fatalf("snapshot the notification stream: chunk %d: %v", len(snap.chunks), err)
+		}
+		if len(chunk.Data) == 0 {
+			return snap
+		}
+		snap.chunks = append(snap.chunks, append([]byte(nil), chunk.Data...))
+		if chunk.Reply != "" {
+			_ = conn.Publish(chunk.Reply, nil)
+		}
+	}
+}
+
+// restoreNotificationStream deletes the notification stream and restores snap in its place through
+// the raw JetStream API ($JS.API.STREAM.RESTORE): the stream as the snapshot held it, its identity
+// (bus.StreamIDMetadataKey) and its sequences among it, and none of the messages stored after the
+// snapshot. A start or a keeper that creates the stream between the delete and the restore makes
+// the restore refuse, so it deletes and asks again, up to five times. It waits until client reads
+// the stream again.
+func restoreNotificationStream(t *testing.T, client *bus.Client, snap streamSnapshot) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	var deliver string
+	for attempt := 1; deliver == ""; attempt++ {
+		_ = client.JS().DeleteStream(bus.Stream)
+		request, _ := json.Marshal(map[string]any{"config": snap.config, "state": snap.state})
+		answer, err := client.Conn.RequestWithContext(ctx, "$JS.API.STREAM.RESTORE."+bus.Stream, request)
+		if err != nil {
+			t.Fatalf("restore the notification stream: %v", err)
+		}
+		var started struct {
+			DeliverSubject string `json:"deliver_subject"`
+			Error          *struct {
+				Description string `json:"description"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(answer.Data, &started); err != nil || (started.Error != nil && attempt == 5) {
+			t.Fatalf("restore the notification stream: %v %s", err, answer.Data)
+		}
+		deliver = started.DeliverSubject
+	}
+	for i, chunk := range snap.chunks {
+		if _, err := client.Conn.RequestWithContext(ctx, deliver, chunk); err != nil {
+			t.Fatalf("restore the notification stream: chunk %d: %v", i, err)
+		}
+	}
+	end, err := client.Conn.RequestWithContext(ctx, deliver, nil)
+	if err != nil {
+		t.Fatalf("restore the notification stream: end of data: %v", err)
+	}
+	var done struct {
+		Error *struct {
+			Description string `json:"description"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(end.Data, &done); err != nil || done.Error != nil {
+		t.Fatalf("restore the notification stream: the server did not restore the snapshot: %v %s", err, end.Data)
+	}
+	waitFor(t, "the restored notification stream read again", func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := client.StreamID(ctx)
+		return err == nil
+	})
+}
+
+// A restore from a snapshot taken after the copy a walk start was set by, and before a cursor write
+// a pass rested on to call an older copy finished, drops that cursor write and the dead letter
+// before it, while the start's copy reads back the same: the next pass reads back the newest
+// message the start rests on - that cursor write - finds it gone, and walks from the first copy, so
+// the older copy gets its dead letter again. The row keeps the older copy, then a copy on a lane
+// whose cursor no read can decode, which holds the walk, and takes the snapshot. A pass past the
+// older copy's hour ends it with its dead letter (and holds the walk at it, its head read having
+// found it left), and the next pass reads its lane's cursor past it and holds the walk at the held
+// copy. The stream is then restored from the snapshot under the same identity.
+func TestARestoreThatDropsACursorWriteAPassRestedOnEndsTheCopyAgain(t *testing.T) {
+	t.Parallel()
+	rig := newHourRig(t)
+	const (
+		role     = "sweep-snapshot-ended"
+		sender   = "ses_sweep_snapshot_sender"
+		heldRole = "sweep-snapshot-held"
+	)
+	cfg := rig.listeners[0].cfg
+	ended := rig.keep(role, listenerCopy(role, sender, "a copy whose end the restore drops"))
+	held := rig.keep(heldRole, listenerCopy(heldRole, "", "a copy whose lane holds the walk"))
+	unreadableLaneHead(t, rig.client(), heldRole)
+	snap := snapshotNotificationStream(t, rig.client().Conn)
+
+	rig.moveClock(roleKeepWindow + time.Minute)
+	sweep := newKeptRoleSweep()
+	sweepAgain(t, cfg, sweep)
+	rig.waitDeadLetter(ended)
+	rig.waitPassed(role, ended.sequence)
+	sweepAgain(t, cfg, sweep)
+	walkedIn := sweep.stream
+	if sweep.from != held.sequence {
+		t.Fatalf("the walk starts at %d after the pass that read role %s's cursor past its copy, want %d, the held copy", sweep.from, role, held.sequence)
+	}
+
+	restoreNotificationStream(t, rig.client(), snap)
+	if letters := rig.deadLetters(sender, ended.item.EventID); len(letters) != 0 {
+		t.Fatalf("the restored stream holds the dead letter %+v, want none: it was stored after the snapshot", letters)
+	}
+	if cursor := rig.cursor(role); cursor.Kept >= ended.sequence {
+		t.Fatalf("role %s's cursor on the restored stream is %+v, want it short of the copy at %d: its end was written after the snapshot", role, cursor, ended.sequence)
+	}
+	for i := 0; i < 3 && len(rig.deadLetters(sender, ended.item.EventID)) == 0; i++ {
+		sweepAgain(t, cfg, sweep)
+	}
+	if sweep.stream != walkedIn {
+		t.Fatalf("the pass read the restored stream under identity %q, want %q", sweep.stream, walkedIn)
+	}
+	rig.waitDeadLetter(ended)
+	rig.waitPassed(role, ended.sequence)
 }
 
 // A lane head read answered from older state than the walk read - a stream leader that has not yet

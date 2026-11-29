@@ -162,10 +162,10 @@ type StreamEnd struct {
 // reads (readStreamState), within ctx's bound (storedMessageWait when ctx sets none). A stream that
 // carries no identity answers an empty ID and no error, for a caller that goes on without one; a
 // caller that must name a cursor by the identity reads StreamID, which refuses it. The listener's
-// kept-role sweep reads it before each walk of the kept copies, to tell where it left its walk in a
-// stream created again (another identity) or one whose sequences went back under the same identity
-// (a restore from an older snapshot, or a one-copy stream that lost its messages): a walk start past
-// the sequence after LastSeq is past the stream's end (cmd/listener, sweepKeptRoleLanes).
+// kept-role sweep reads it before each walk of the kept copies: another identity is a stream created
+// again, and a walk start past the sequence after LastSeq is past the stream's end. Neither tells a
+// stream that went back under the same identity and stored past the walk start again; the sweep's
+// read back of the newest message its walk start rests on does (cmd/listener, sweepKeptRoleLanes).
 func (c *Client) StreamEnd(ctx context.Context) (StreamEnd, error) {
 	state, err := c.readStreamState(ctx)
 	if err != nil {
