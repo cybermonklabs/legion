@@ -1,7 +1,7 @@
 package workflow
 
 // A merge forward that lands asks the reviewer for no new review, whatever the issue's task's steps
-// and wherever its reviewer step stands (mergeForwardLanded, dispatch://INFRA-6533 R6): the
+// and wherever its reviewer step stands (mergeForwardLanded): the
 // merger is told to merge the new head once the checks the repository requires pass, with no wait
 // for an approval, both by the landed message that reaches it in merging and by the task it is
 // started with when it enters merging after the landing.
@@ -23,7 +23,7 @@ import (
 )
 
 // mergeOnChecks is the words that send the merger to merge the head a merge forward left once the
-// checks the repository requires pass, with no new review (dispatch://INFRA-6533 R6), in the landed
+// checks the repository requires pass, with no new review, in the landed
 // message (record.MergeForwardMessage) and in its task (task).
 const mergeOnChecks = "once the checks that the repository requires pass"
 
@@ -76,8 +76,8 @@ func toldWho(messages []record.MergeForwardMessage) []string {
 	return told
 }
 
-// A landed merge forward asks the reviewer for no new review, whatever the task's steps
-// (dispatch://INFRA-6533 R6): on a plan with a reviewer step as on one with none, the landing in
+// A landed merge forward asks the reviewer for no new review, whatever the task's steps: on a plan
+// with a reviewer step as on one with none, the landing in
 // merging tells the merger alone, and tells it to merge the new head once the checks the repository
 // requires pass, with no wait for an approval; and a merger that enters merging at the head a
 // merge forward left is told the same in its task.
@@ -146,11 +146,11 @@ func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 	}
 }
 
-// A landed merge forward asks the reviewer for no review wherever the task's reviewer step stands
-// (dispatch://INFRA-6533 R6). A reviewer step that already ran stands on its approval, and a forward
+// A landed merge forward asks the reviewer for no review wherever the task's reviewer step stands.
+// A reviewer step that already ran stands on its approval, and a forward
 // merge after it needs no new review; a reviewer step still to come reviews the head the issue
 // stands at when it runs. So under `implementer reviewer tester` a landing in testing tells the
-// tester the landing as before and asks the reviewer nothing, and under `implementer reviewer
+// tester the landing and asks the reviewer nothing, and under `implementer reviewer
 // acceptance:owner` and `implementer acceptance:owner reviewer` a landing in accepting or retro
 // asks nobody. Where every step of the task has run - accepting as the last step, or the retro - a
 // conflict waits for the merger, so a merge that lands there is one the implementer was asked for

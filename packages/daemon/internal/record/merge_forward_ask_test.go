@@ -49,10 +49,8 @@ func TestAMergeForwardNamesTheRoleItAsks(t *testing.T) {
 }
 
 // The merger's ask tells it that the merge and its conflict are its own and that, once its merge
-// lands, the new head needs no new review and merges once the checks the repository requires pass
-// (cybermonklabs/legion#4979, dispatch://INFRA-6533 R6). The implementer's ask says none of that:
-// an ask of the implementer that a daemon before that change queued in merging still reads as it
-// did.
+// lands, the new head needs no new review and merges once the checks the repository requires pass.
+// The implementer's ask says none of that, including an ask stored without a role in merging.
 func TestTheMergersAskSaysTheMergeIsItsOwn(t *testing.T) {
 	merger := MergeForwardMessage{Role: claim.RoleMerger, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Merging,
 		PullRequest: 42, Why: ConflictMergeNext}
@@ -78,14 +76,13 @@ func TestTheMergersAskSaysTheMergeIsItsOwn(t *testing.T) {
 	}
 }
 
-// A landed merge forward that a release before dispatch://INFRA-6533 stored carries the key
-// reviewAsked, which this release no longer writes or reads: the record's merge forward still
+// A landed merge forward stored with the key reviewAsked, which no code writes or reads, still
 // decodes, with the head it landed at, since scanPullRequest decodes pull_requests.merge_forward
 // with no refusal of an unknown key.
 func TestALandedMergeForwardStoredWithReviewAskedStillReads(t *testing.T) {
 	var before MergeForward
 	if err := json.Unmarshal([]byte(`{"head":"c0de","base":"main","role":"merger","phase":"merging","why":"merge-next","askedAt":"2026-11-19T01:00:00Z","landed":"d00d","reviewAsked":true}`), &before); err != nil {
-		t.Fatalf("decode a landed ask a release before stored with reviewAsked: %v", err)
+		t.Fatalf("decode a landed ask stored with reviewAsked: %v", err)
 	}
 	if before.Landed != "d00d" || before.Asked() != claim.RoleMerger {
 		t.Fatalf("the stored ask reads %+v, want the merger's ask landed at d00d", before)

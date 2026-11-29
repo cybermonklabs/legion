@@ -394,6 +394,12 @@ Each item below names a script, then what it proves.
   GitHub's merge closes the issue, every move the daemon logged for it went from `accepting` to `retro`, `merging` and `done`, no read of the state ever showed it in `implementing`, nor did the daemon write `in_progress`;
   and the merger's launch names the role prompt parts the daemon composed for a merger, not the driver's own prompt, whose headings are printed beside the messages the daemon sent it
 
+- `conflict-accepting.sh` and `conflict-retro.sh`
+
+  an outstanding forward merge lands after the reviewer's approval while the issue stands in `accepting` or `retro`, driven through the live daemon's GitHub envelopes, HTTP routes and worker stream;
+  the reviewer first takes its conflict hold, proving its topic is reachable, then takes no message or task after the landing;
+  in `accepting`, CI's settlement tells the architect the merged head, and after `retro` the merger's start task names that head with no approval wait
+
 - `behind-entry-fence.sh`
 
   a completion behind its phase entry is decided by the head it names and by the move that raised the entry it is behind, driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names and a `nats-server` of the run's own, with the implementer's push and its synchronize as GitHub envelopes and each role's registration, turns, completions and backward moves over the daemon's own HTTP routes and worker stream:
@@ -4998,6 +5004,32 @@ The configuration, the store and its migrations, the HTTP API, the claim supervi
 The driver keeps the daemon's log in memory as the daemon writes it, and reads the daemon's decisions from the lines it logs for them.
 The store is read for what no route shows: the outbox's `conflict_confirm` and `merge_forward` rows, and the tester's `phases` row, which a refused completion must leave unwritten.
 `CONFLICT_NO_TAKEOVER_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log and the daemon's own, which the driver writes through `LEGION_E2E_DAEMON_LOG`.
+
+## conflict-accepting.sh and conflict-retro.sh
+
+```sh
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  bash scripts/e2e/conflict-accepting.sh
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  bash scripts/e2e/conflict-retro.sh
+```
+
+These proofs land an outstanding forward merge after the reviewer's approval, in `accepting` and in `retro` respectively.
+They use the same prerequisites, loopback database, private broker and external-service stand-ins as [`conflict-merger.sh`](#conflict-mergersh), through `lib/live-daemon-proof.sh`.
+Each runs one named test in `internal/daemon/conflict_after_review_live_test.go` with `-tags e2e`.
+The driver seeds an implementing issue, then drives the implementer's completion, the tester's pass and the reviewer's task through the daemon.
+A push onto the base confirms a conflict in two reads a minute apart while a required check is not green, asking the implementer for a forward merge and telling the reviewer to hold.
+The reviewer's approval moves the issue to `accepting` before that merge lands.
+The retro proof also drives the architect's sign-off before the landing.
+
+Both assert that the landing keeps the phase, records the merged head, sends nothing to the reviewer's role topic or live connection, and logs no review request.
+The earlier delivery of the hold to that reviewer is the observation's positive control.
+In `accepting`, a CI settlement tells the architect the merged head before it signs off.
+Both then complete retro and read a merger start task that names the merged head and waits for required checks, not a new approval.
+Running the same driver on code that still asks for a review at a landing fails at the reviewer-message assertion.
+
+`CONFLICT_ACCEPTING_EVIDENCE_DIR` and `CONFLICT_RETRO_EVIDENCE_DIR` keep each script's transcript, proof output, broker log and daemon log; each defaults to a fresh temporary directory that the script prints.
+`LEGION_E2E_NATS_BIN` can name an existing `nats-server`; otherwise the shared harness installs its pinned version.
 
 ## conflict-merger.sh
 

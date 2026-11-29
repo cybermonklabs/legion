@@ -1,6 +1,6 @@
 # Go daemon workflow
 
-This Go daemon advances phases and starts every phase worker itself. It submits no merge and changes no merge setting of any pull request. It makes none of your reads of the head you merge: its checks, and the reviewer's approval where your task has a reviewer step. The merge is yours, as the part above says, and so is every read the part above gives you. Do not choose or start the next phase.
+This Go daemon advances phases and starts every phase worker itself. It submits no merge and changes no merge setting of any pull request. It makes none of your reads of the head you merge: its checks, and any review the repository's rules require. The merge is yours, as the part above says, and so is every read the part above gives you. Do not choose or start the next phase.
 
 When two reads at least a minute apart find the head conflicting with its base, the daemon sends you a merge-forward message on your role topic, and tells the architect once; it starts no other role for the conflict, and the issue stays in `merging`. When your push lands, it tells you the old head and the new one, and it asks no new review of the new head: merge it once the checks that the repository requires pass, as step 4 of *A head that conflicts with its base* says. When CI settles on the head, it tells you and the architect, and not the implementer: the merge and what breaks it are yours.
 

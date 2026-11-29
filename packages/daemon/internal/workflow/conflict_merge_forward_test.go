@@ -970,7 +970,7 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtTheReplacedHead(t *testing.T)
 // The merge forward's completion fence is of the phase the issue stands in (dispatch://INFRA-4374
 // R1). The reviewer's approval moves the issue on past reviewing before the reviewer completes,
 // and in merging a conflict asks the merger for the merge forward (cybermonklabs/legion#4979), which
-// lands and asks the reviewer for no new review (dispatch://INFRA-6533 R6). The reviewer's
+// lands and asks the reviewer for no new review. The reviewer's
 // completion of reviewing that arrives after it, at the head the merge replaced, is the report of
 // the review it made of that head, which the next phase reads: it is recorded on the reviewer's own
 // row and moves nothing (engine's leftItsPhase), and
@@ -1013,8 +1013,8 @@ func TestAConflictKeepsPhaseAndRecordsALateCompletionOfALeftPhase(t *testing.T) 
 	}
 }
 
-// After the reviewer's approval a forward merge asks no new review (dispatch://INFRA-6533 R5 and
-// R6, its check c-no-gate). A merge forward that lands while the issue stands in accepting, retro
+// After the reviewer's approval a forward merge asks no new review. A merge forward that lands
+// while the issue stands in accepting, retro
 // or merging of the default steps, where the reviewer step already ran, queues no review for the
 // reviewer and records none asked. The architect in accepting and the implementer in retro are told
 // nothing, since the one asked for the merge and the other made it. In merging the merger made the
@@ -1593,8 +1593,7 @@ func TestAMergersMergeForwardMessageEndsWhenTheIssueMovesBack(t *testing.T) {
 
 // Sending a merged-forward head back to retro does not erase the old-head completion fence. Only
 // the merger's stale message ends, and when the head returns to merging the merger's task names it
-// as the head to merge once the checks the repository requires pass, with no new review
-// (dispatch://INFRA-6533 R6).
+// as the head to merge once the checks the repository requires pass, with no new review.
 func TestALandedMergeForwardKeepsItsFenceAfterABackwardMove(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))

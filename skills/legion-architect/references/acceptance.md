@@ -77,6 +77,10 @@ When the merger reports:
 - a required approving review that no reviewer step gave: open a `dispatch ask` naming the base rule.
   Do not wait for a reviewer phase the task does not have;
 
+- a required check that fails on the base too:
+  the change does not fail it, so send nothing back; the merger holds the merge with a `WAITING` line naming the check.
+  Once the base's fix lands, tell the merger on its role topic, so it merges the base forward and the check runs on the fixed base.
+
 - a squash into a base other than the default branch:
   tell the implementer of each open pull request of the tree built on that branch whose issue is yours and still in `implementing` to merge that base forward.
   Past `implementing`, the daemon asks for that merge itself (*A conflicting head*, below).

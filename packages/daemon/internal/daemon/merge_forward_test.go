@@ -181,10 +181,9 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		}
 	})
 
-	// A review the release before this one queued is still delivered as that release wrote it:
-	// a merger task that release composed in the same landing waits for that review's approval,
-	// though this release queues no review (record.MergeForwardReview).
-	t.Run("a review the release before queued is told to the reviewer", func(t *testing.T) {
+	// A stored review row is delivered as written: its paired merger task waits for that review's
+	// approval, though nothing queues a review (record.MergeForwardReview).
+	t.Run("a queued review is told to the reviewer", func(t *testing.T) {
 		publisher := &holderPublisher{}
 		runner, sup, pool, _ := mergeForwardRunner(t, publisher, landed)
 		launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleReviewer)
@@ -205,7 +204,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 
 	// The merger's landed in merging tells it to merge the new head once the checks the repository
 	// requires pass, and to wait for no approval: a forward merge after the reviewer's approval needs
-	// no new review (dispatch://INFRA-6533 R6).
+	// no new review.
 	t.Run("a landed to the merger in merging waits for no approval", func(t *testing.T) {
 		publisher := &holderPublisher{}
 		asked := *landed

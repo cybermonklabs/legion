@@ -697,11 +697,12 @@ sides keep their intent, adapts the change in that merge commit where the base c
 uses, runs again what the merge can reach, and pushes. The daemon asks it when two reads find the
 head conflicting, and asks no new review of the head the merge leaves: the merger merges that head
 once the checks the repository requires pass. It may ask the implementer, the tester or the
-reviewer what they know over Envoy, and it sends the issue back with `request_backward_move` only
-for a conflict it cannot resolve, or for a check the repository requires that the change itself
-fails, where the fix is a change to the change's own logic that no merge of the base resolves,
-saying why. A merge queue that takes the pull request out because its checks failed comes to the
-merger the same way, as a check that failed.
+reviewer what they know over Envoy. For the merge itself, it sends the issue back with
+`request_backward_move` only for a conflict it cannot resolve, or for a check the repository
+requires that the change itself fails, where the fix is a change to the change's own logic that
+no merge of the base resolves, saying why. A design change that makes the head stale still sends
+it back under the design gate's rule. A merge queue that takes the pull request out because its
+checks failed comes to the merger the same way, as a check that failed.
 
 A merge queue that takes the pull request out for a conflict says which conflict it was in the
 pull request's merge state, which GitHub computes once the entry is no longer queued. A head

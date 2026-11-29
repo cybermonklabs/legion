@@ -69,7 +69,7 @@ var requiresCurrent = &record.BaseRules{Required: []string{"ci"}, Strict: true}
 // in the same fact the approval of a head held in a confirmed conflict ends the round and starts the
 // tester (reviewRound). The tester starts while the implementer merges in the workspace they share,
 // so it is held too. Once the merge lands it is told the new head, the reviewer is asked for no new
-// review (dispatch://INFRA-6533 R6), and a completion of testing at the head the merge replaced is
+// review, and a completion of testing at the head the merge replaced is
 // refused.
 func TestATesterStartedAfterTheReviewWhileTheMergeIsOpenIsHeld(t *testing.T) {
 	t.Parallel()
@@ -450,12 +450,12 @@ func TestARefusalOnAClosedPullRequestTellsNoWorkerToWait(t *testing.T) {
 }
 
 // On the default steps, an issue whose reviewed head conflicts with a base that requires it to be
-// current goes on to merging as before: the read that confirms the conflict asks the implementer
+// current goes on to merging: the read that confirms the conflict asks the implementer
 // and holds the reviewer, with one checks-red notice; the approval moves the issue into accepting,
 // whose architect writes no workspace, the sign-off into the retro of the implementer it asked,
 // and the retro's completion into merging, where the merger waits for the implementer's merge.
 // Nothing else is sent, no move back is counted, and the landing in merging tells the merger and
-// asks the reviewer for no new review (dispatch://INFRA-6533 R6). One message more than main's is
+// asks the reviewer for no new review. One message more than main's is
 // sent, at the ready of a launch the daemon makes of the merger by itself while the merge is open:
 // the merger is held again (holdSentWorker), where main sends no message at a ready. Its checks use
 // t.Errorf, so the landing is still read on main, and after that ready too the checks-red notice is
@@ -515,10 +515,10 @@ func TestTheDefaultStepsSendWhatTheySentWhenAReviewedHeadConflicts(t *testing.T)
 // Who a merge forward tells, in each order a task's steps run in: the ask goes to the role asked,
 // and the hold and the landed to the worker of the phase the issue stands in (phase.RoleFor) where
 // it is a role that works the head - the planner, the tester, the reviewer or the merger. A
-// reviewer whose step already ran is asked for no new review of the head the merge left
-// (dispatch://INFRA-6533 R6). Each row is the recipients a confirmed conflict and the landing of
+// reviewer whose step already ran is asked for no new review of the head the merge left. Each row
+// is the recipients a confirmed conflict and the landing of
 // its merge queue, written out. The planner is held and told wherever its step follows the
-// implementer; every other recipient, and how many messages each gets, is as before.
+// implementer; each phase's worker takes its hold and landing.
 func TestAMergeForwardTellsTheWorkerOfThePhaseInEveryOrder(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}

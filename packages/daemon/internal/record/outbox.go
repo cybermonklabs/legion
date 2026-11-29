@@ -2546,7 +2546,7 @@ func (ConflictConfirm) OutboxKind() OutboxKind { return OutboxKindConflictConfir
 // MergeForwardStep is which message of a merge forward a MergeForwardMessage carries
 // (PullRequest.MergeForward): the two the act on a confirmed conflict writes, the withdrawal it
 // writes where the merger's ask ends the implementer's, the landed the landing of a new head
-// writes, and the review a release before this one wrote, which nothing writes now.
+// writes, and the review, which nothing writes.
 type MergeForwardStep string
 
 const (
@@ -2559,16 +2559,13 @@ const (
 	MergeForwardHold MergeForwardStep = "hold"
 	// MergeForwardLanded tells that same worker that the merge landed, and which head it left.
 	MergeForwardLanded MergeForwardStep = "landed"
-	// MergeForwardReview is written by nothing. It asked the reviewer to read a merge that landed
-	// after the reviewer step of the issue's task ran, and to approve the new head; a forward merge
-	// after the reviewer's approval needs no new review now (dispatch://INFRA-6533 R6).
-	//
-	// It is kept for one release because the outbox decodes and validates each row it runs
-	// (DecodeOutboxPayload, validateOutboxPayload), and a review row the release before this one
-	// queued may still be in the table when this one deploys: a payload the decode refuses is a row
-	// that retries for ever. Such a row is delivered as that release wrote it (Message), because a
-	// merger task that release composed in the same landing waits for that review's approval. The
-	// release after this one may delete it.
+	// MergeForwardReview is written by nothing: a forward merge after the reviewer's approval
+	// asks no new review. A stored review row, which asks the reviewer to approve the head a
+	// landed merge left, can still be in the table at deploy. The outbox
+	// decodes and validates each row it runs (DecodeOutboxPayload, validateOutboxPayload), and a
+	// payload the decode refuses is a row that retries for ever, so the step stays decodable; and
+	// such a row is delivered as written (Message), because a merger task composed with it waits
+	// for that review's approval.
 	MergeForwardReview MergeForwardStep = "review"
 	// MergeForwardWithdrawn tells the implementer that the merge forward it was asked for is no
 	// longer its work: the merger is asked for the same head (workflow's mergeForward), and one
@@ -2581,9 +2578,9 @@ const (
 // the merger); the hold to a worker of the phase the issue stays in that is neither the role
 // asked, whom the ask tells, nor the architect, whom the checks-red notice tells; the landed to the
 // worker of that phase, the merger included, which in merging made the merge and learns from it
-// to merge the new head once the checks the repository requires pass; the review a release before
-// this one queued to the reviewer; and the withdrawal to the implementer, whose ask the merger's
-// ends. The hold and the landed go to each role that works the head in the
+// to merge the new head once the checks the repository requires pass; the review, which nothing
+// writes, to the reviewer; and the withdrawal to the implementer, whose ask the merger's ends. The
+// hold and the landed go to each role that works the head in the
 // workspace every role of the issue shares: the planner, whose step may follow the implementer's,
 // the tester, the reviewer, and the merger, which is held in merging while another role's merge
 // forward of the head stands (MergeForwardHolds, which names the worker a hold told to wait).
@@ -2711,7 +2708,7 @@ func MergeForwardHolds(pr *PullRequest, at phase.Phase, role claim.Role) bool {
 // Head in the issue workspace and push (MergeForwardAsk), and tells the worker of the phase the
 // issue stays in, where that is another role, to stop writing that workspace while the merge runs
 // (MergeForwardHold). Once a new head lands it tells that worker so (MergeForwardLanded), and asks
-// the reviewer for no new review (dispatch://INFRA-6533 R6). Where the merger is asked for a head
+// the reviewer for no new review. Where the merger is asked for a head
 // the implementer was asked to merge forward, it tells the implementer that the merge is no longer
 // its work (MergeForwardWithdrawn).
 //
@@ -2777,8 +2774,7 @@ func mergeForwardReason(why ConflictWhy, base string) string {
 // no completion for the merge. In implementing it also says that the implementer's own
 // assignment and its completion stand: the act starts no phase entry there. To the merger it also
 // says that the merge is its own to resolve (cybermonklabs/legion#4979) and that, once it lands,
-// the new head needs no new review and merges once the checks the repository requires pass
-// (dispatch://INFRA-6533 R6).
+// the new head needs no new review and merges once the checks the repository requires pass.
 //
 // The hold gives why the daemon acted, and tells the worker that the implementer is asked to merge
 // the head forward in the workspace they share and that the issue stays in its phase, to stop
@@ -2792,10 +2788,10 @@ func mergeForwardReason(why ConflictWhy, base string) string {
 // the merge's first parent for the files the base brought in, and for any other new head `git
 // diff` from the old head to the new. Then the worker goes on at the new head. To the merger in
 // merging it also says to merge the pull request or put it in the merge queue at the new head once
-// the checks the repository requires pass, with no new review (dispatch://INFRA-6533 R6), and the
+// the checks the repository requires pass, with no new review, and the
 // merger's task says the same (workflow's task).
 //
-// The review, a row the release before this one queued (MergeForwardReview), names both heads and
+// The stored review row (MergeForwardReview) names both heads and
 // the phase, tells the reviewer to read the merge the same way and to approve the new head by its
 // SHA, with its review's Legion footer naming that head, or to request changes, with no handoff and
 // no completion, and then to tell what it decided, on their role topics, to the architect and to

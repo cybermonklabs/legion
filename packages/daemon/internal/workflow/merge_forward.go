@@ -625,7 +625,7 @@ func (e *Engine) clearMergeForward(ctx context.Context, tx pgx.Tx, issue string)
 // tester, the reviewer or the merger (record.MergeForwardWorker) - is told the old head and the new
 // one and to read what the merge changed before it goes on (record.MergeForwardLanded). The
 // reviewer is asked for no review of the new head: a forward merge after the reviewer's approval
-// needs none (dispatch://INFRA-6533 R6). Before the sign-off the architect reads the head the
+// needs none. Before the sign-off the architect reads the head the
 // merge left, and after it the merger merges that head once the checks the repository requires
 // pass, as the landed tells it in merging and its task says (task). A reviewer step still to come
 // reviews the head the issue stands at when it runs.
@@ -721,9 +721,9 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, key stri
 // to end (its deliverHeld), and the ready of the role's next launch asks again
 // (askAgainAtLaunch). The record keeps the ask and its earlier landings, so their completion
 // fences still stand. The landed is the landing's own message, and it still goes after it while
-// its role applies; so does a review the release before this one queued
-// (record.MergeForwardReview), since a merger task that release composed waits for that review's
-// approval; and so does the withdrawal while the record holds an ask of its head that the
+// its role applies; so does a queued review (record.MergeForwardReview), which nothing writes,
+// since a merger task composed with it waits for that review's approval; and so does the
+// withdrawal while the record holds an ask of its head that the
 // implementer does not owe again.
 func leftMergeForwardAt(issue record.Issue, lingers bool, pr *record.PullRequest, role claim.Role, step record.MergeForwardStep, head string) string {
 	switch {
@@ -756,7 +756,7 @@ func leftMergeForwardAt(issue record.Issue, lingers bool, pr *record.PullRequest
 // mergedForwardHead says whether pr stands at the head a landed merge forward left
 // (mergeForwardLanded): the record's ask landed, and the head is still the one the merge left. The
 // merger's task reads it (task), so a merger started at that head is told to merge it once the
-// checks the repository requires pass, with no new review (dispatch://INFRA-6533 R6).
+// checks the repository requires pass, with no new review.
 func mergedForwardHead(pr record.PullRequest) bool {
 	asked := pr.MergeForward
 	return asked != nil && asked.Landed != "" && asked.Landed == pr.HeadSHA

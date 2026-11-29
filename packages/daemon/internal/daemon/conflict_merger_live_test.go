@@ -13,7 +13,7 @@
 // checks-red notice naming merging and the merger. The merger's push of its merge lands, as a
 // synchronize to a new head made by the implement App, which the merger merges as: the merger is
 // told the merge landed and to merge the new head once the checks the repository requires pass,
-// and the reviewer is asked for no new review (dispatch://INFRA-6533 R6). A required check that
+// and the reviewer is asked for no new review. A required check that
 // settles red on the new head is told to the merger and the architect, and not to the implementer.
 // GitHub's merge of the pull request closes the issue. Throughout, the issue never enters
 // implementing: every move the daemon logs for it goes
@@ -383,7 +383,7 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 // sent by the implement App the merger pushes as: the merge forward landed (workflow's
 // mergeForwardLanded). The merger, the worker of merging, is told so on its role topic, with both
 // heads, how to read what the merge changed and to merge the new head once the checks the
-// repository requires pass, with no new review (dispatch://INFRA-6533 R6). The record holds the
+// repository requires pass, with no new review. The record holds the
 // merge forward asked of the merger, landed at the new head. The merger's connection is sent
 // nothing, and the issue stays in merging.
 func (r *conflictMergerLive) mergerMergeLands() {
