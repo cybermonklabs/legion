@@ -22,7 +22,7 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { openRefPicker, pickerRows, refPicker } from "./ref-picker";
+import { expectPickerArrowWalk, openRefPicker, pickerRows, refPicker } from "./ref-picker";
 import { sessionIds } from "./session-ids";
 
 /**
@@ -52,6 +52,9 @@ export const QUERY = "zephyr";
 
 /** A query nothing answers, which is how each box says it has no rows. */
 export const NO_MATCH = "zzqqxx";
+
+export const SCROLL_QUERY = "@release coordinator";
+export const SCROLL_ROWS = 30;
 
 /** The person who has signed in and is on no issue: the picker lists them in a box that writes
  *  on no issue, and nowhere else. `bob` is one of the two logins the database reset re-creates. */
@@ -123,7 +126,13 @@ export async function seedWritingBoxes(): Promise<BoxWorld> {
     AGENT
   );
   expect(document.artifact.slug).toBe("zephyr-md");
-  await setLiveSessions([SESSION]);
+  await setLiveSessions([
+    SESSION,
+    ...Array.from({ length: SCROLL_ROWS }, (_, index) => ({
+      session_id: `release-coordinator-${index}`,
+      title: `Release coordinator ${String(index).padStart(2, "0")}`,
+    })),
+  ]);
   // The session's own post on the host: it puts its Agents row in the open list, and it names
   // nothing the query finds.
   await createComment(host.key, { body: "Looking at it." }, AGENT);
@@ -187,13 +196,11 @@ export async function seedArchitecture(): Promise<void> {
   expect(source.last_error).toBeNull();
 }
 
-/** The rows every box lists for `QUERY`, in each door's own order: the kinds a door lifts come
- *  first, the rest in the base order (`kindOrder`). No party, person or component holds that
- *  word, so these three are every box's whole list. */
+/** The rows every box lists for `QUERY`, in match order within each trigger. */
 export const DOOR_ROWS: Record<"[[" | "@" | "#", readonly string[]> = {
   "[[": ["Documents: zephyr.md", "Issues: Zephyr rollout", `Agents: ${SESSION.title}`],
-  "@": [`Agents: ${SESSION.title}`, "Documents: zephyr.md", "Issues: Zephyr rollout"],
-  "#": ["Issues: Zephyr rollout", "Documents: zephyr.md", `Agents: ${SESSION.title}`],
+  "@": [`Agents: ${SESSION.title}`],
+  "#": ["Issues: Zephyr rollout"],
 };
 
 /** The covered rows of one box, in the list's own order. */
@@ -265,6 +272,8 @@ export async function expectDescription(
  *  the query answers nothing. */
 async function expectDoors(field: Locator): Promise<void> {
   await keyboardOnly(field);
+  await openRefPicker(field, SCROLL_QUERY);
+  await expectPickerArrowWalk(field, SCROLL_ROWS);
   for (const door of ["[[", "@", "#"] as const) {
     await field.fill("");
     const list = await openRefPicker(field, `${door}${QUERY}`);
@@ -284,27 +293,12 @@ async function expectDoors(field: Locator): Promise<void> {
   await field.fill("");
 }
 
-/** Whether this box lists the people of the issue it writes on, or everyone who has signed in:
- *  a person on no issue is listed by the second kind of box alone. */
-export async function expectIssueRows(field: Locator, issueRows: boolean): Promise<void> {
-  await field.fill("");
+/** Both issue and project boxes can find a person outside the issue. */
+export async function expectIssueRows(field: Locator, _issueRows: boolean): Promise<void> {
   const list = await openRefPicker(field, `@${OFF_ISSUE_PERSON}`);
-  const person = list.getByRole("option", { name: new RegExp(`^${OFF_ISSUE_PERSON}$`) });
-  if (issueRows) {
-    const own = await ownWordsOf(field);
-    if (own !== undefined) {
-      await expect(list.getByTestId("ref-picker-empty")).toHaveText(own.empty);
-      await expect(person, "a box that writes on an issue lists that issue's people").toHaveCount(
-        0
-      );
-      await field.fill("");
-      return;
-    }
-    await expect(list.getByTestId("ref-picker-empty")).toHaveText(REF_PICKER_WORDS.empty);
-    await expect(person, "a box that writes on an issue lists that issue's people").toHaveCount(0);
-  } else {
-    await expect(person, "a box that writes on no issue lists everyone signed in").toBeVisible();
-  }
+  await expect(
+    list.locator('[data-ref-kind="person"]').filter({ hasText: OFF_ISSUE_PERSON })
+  ).toBeVisible();
   await field.fill("");
 }
 

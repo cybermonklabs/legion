@@ -1,7 +1,7 @@
 import { agentFilter, openAgentFilter } from "./agents";
 import { baseUrl, createProjectDocument, userHeaders } from "./api";
 import { recordClipboard } from "./clipboard";
-import { commentField, highlightedRow, refPicker } from "./ref-picker";
+import { commentField, highlightedRow, refPicker, rowKinds } from "./ref-picker";
 import {
   COMPONENT_ID,
   COMPONENT_REFERENCE,
@@ -225,7 +225,7 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
     {
       kind: "component",
       opens: () => `/projects/CORE/architecture?component=${COMPONENT_ID}`,
-      query: `@${COMPONENT_TITLE}`,
+      query: `[[${COMPONENT_TITLE}`,
       reads: COMPONENT_TITLE,
       row: new RegExp(`^${COMPONENT_TITLE}\\b`),
       writes: COMPONENT_REFERENCE,
@@ -235,8 +235,7 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
     {
       kind: "agent session",
       opens: () => `/agents/${SESSION_ID}/live`,
-      // The session's name is two words and a door closes on a space, so one word finds it.
-      query: `@${SESSION_TITLE.split(" ")[0]}`,
+      query: `@${SESSION_TITLE}`,
       reads: `@${SESSION_TITLE}`,
       row: new RegExp(`^${SESSION_TITLE}\\b`),
       names: SESSION_REFERENCE,
@@ -257,7 +256,7 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
       opens: () => "",
       query: "@dana",
       reads: `@${PERSON_LOGIN}`,
-      row: new RegExp(`^${PERSON_LOGIN}$`),
+      row: new RegExp(`^${PERSON_LOGIN}\\b`),
       names: PERSON_REFERENCE,
       writes: `[@${PERSON_LOGIN}](${PERSON_REFERENCE})`,
     },
@@ -285,11 +284,10 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
           .getByRole("button", { name: kind.holder.control ?? "Blocks" })
           .click();
       }
-      // A part's row is read once the holder's parts answer, beside the holder's own row; only
-      // the part's group holds it, so a pick taken before the read lands cannot take the holder.
+      const named = list.getByRole("option", { name: kind.row });
       const rows =
-        kind.holder === undefined ? list : list.getByRole("group", { name: kind.holder.blocks });
-      await rows.getByRole("option", { name: kind.row }).first().click();
+        kind.holder === undefined ? named : rowsOfKind(list, kind.holder.blocks).and(named);
+      await rows.first().click();
       await expect(list).toBeHidden();
       await expect(field, `${kind.kind}: the pick wrote nothing`).not.toHaveValue(
         `${before}${kind.query}`
@@ -454,7 +452,7 @@ test("the live conversation offers an issue's message, and opens each holder's p
     // A message of an issue has its own address, as every node of the issue has: it is offered
     // here as in every other box, under its own heading, and a pick writes that address.
     await open("[[noon");
-    await liveRowsUnder(list, "Messages")
+    await rowsOfKind(list, "Messages")
       .and(list.getByRole("option", { name: /^The rollout finished at noon/ }))
       .first()
       .click();
@@ -466,9 +464,8 @@ test("the live conversation offers an issue's message, and opens each holder's p
         await open(holder.query);
         const holderRow = list.getByRole("option", { name: holder.row }).first();
         await expect(holderRow, `${what}: the holder is offered`).toBeVisible();
-        // The holder's own row can carry the part's words, so the part is taken from under its
-        // own heading alone.
-        const part = liveRowsUnder(list, holder.blocks)
+        // A parent's row can carry the same words as its part.
+        const part = rowsOfKind(list, holder.blocks)
           .and(list.getByRole("option", { name: holder.part }))
           .first();
         if (way === "its control") {
@@ -506,13 +503,10 @@ async function expandedComment(page: Page, id: string): Promise<Locator> {
   return card;
 }
 
-/** The live composer's rows under one kind's heading. Its popover draws each heading as the
- *  element just before that kind's first row, with no group around the kind's rows, so a row is
- *  under the heading that is the nearest element before it that is not a row. */
-function liveRowsUnder(list: Locator, heading: string): Locator {
-  return list.locator(
-    `xpath=.//*[@role="option"][preceding-sibling::*[not(@role="option")][1][normalize-space(.)="${heading}"]]`
-  );
+function rowsOfKind(list: Locator, name: string): Locator {
+  const kind = Object.entries(rowKinds).find(([, label]) => label === name)?.[0];
+  if (kind === undefined) throw new Error(`Unknown picker kind: ${name}`);
+  return list.locator(`[data-ref-kind="${kind}"]`);
 }
 
 /** Moves the live composer's highlight down with the arrow key until it rests on `row`, as a

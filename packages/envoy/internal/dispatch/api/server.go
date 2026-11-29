@@ -537,7 +537,8 @@ type server struct {
 	// logged or written, so no setting names it and no deploy can pin it, and a reader of the log
 	// cannot rebuild the hash of a guessed query. A server register did not build has none and
 	// hashes under the empty key, which only a test's server does.
-	searchLogKey []byte
+	searchLogKey    []byte
+	meaningSearches atomic.Int32
 	// specReads keeps the check runs, the spec files and the jobs of the workflow files the
 	// results route reads of GitHub for the life of the process (spec_results.go).
 	specReads specResultReads

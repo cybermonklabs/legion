@@ -1,18 +1,14 @@
-import {
-  kindOrder,
-  REF_PICKER_HEADINGS,
-  REF_PICKER_INSTRUCTION,
-  REF_PICKER_WORDS,
-  type RefPickerDoor,
-} from "../web/src/features/refs/ref-picker";
+import { searchResponse } from "../web/src/__tests__/search-fixture";
+import type { SearchResult } from "../web/src/api/types";
+import { REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";
 import { setLiveSessions } from "./agents";
-import { getArtifactText } from "./api";
+import { createIssue, createProjectDocument, getArtifactText } from "./api";
 import { documentEditor, openSpec, placeCaret } from "./editor";
 import {
   commentField,
+  expectPickerArrowWalk,
   highlightedRow,
   openRefPicker,
-  pickerHeadings,
   pickerRows,
   refPicker,
 } from "./ref-picker";
@@ -27,47 +23,16 @@ import {
   seedReferenceWorld,
 } from "./reference-surfaces";
 import { expect, test } from "./test";
-import { asUser } from "./users";
+import { asUser, signIn } from "./users";
 import { NO_MATCH } from "./writing-boxes";
 
-/**
- * The picker's three doors: one picker behind `[[`, `@` and `#`.
- *
- * All three doors open the same list over the same rows, grouped by kind, each ranking the
- * kinds its own door names first (`kindOrder`); the arrows move, Enter and Tab take the row,
- * and what a pick writes lands at the caret with the words after it untouched - in a link's
- * address too, where a door opens on a trigger typed there and a pick writes the address alone.
- * The rows the server searches for are reached through `GET /api/v1/search`, which finds a node
- * of another project and refuses a query under two characters - so at no characters at all the
- * picker lists the kinds whose sources need no query, the parties and the components, with one
- * row saying what the next two letters will add.
- *
- * One box carries every row but the last: the issue Conversation's comment composer, which
- * offers every kind. That each of the other boxes opens the same doors over the same rows is
- * `writing-surfaces.e2e.ts`.
- *
- * The check's negative controls are rows here too. In the same comment composer, a space typed
- * before any row is taken closes the list and leaves the typed words, Escape closes it and
- * leaves the trigger, a query nothing answers shows the empty state and inserts nothing, and
- * Ctrl+K opens the search palette and no reference dialog. The last row types a heading as `#`
- * and a space in the document body, the one box whose editor makes those two characters a
- * heading (the commonmark preset's heading input rule, which the live editor installs), and
- * holds that it stays one.
- */
-
-/** The headings this door ranks `present` in: the door's own kind order, restricted to the
- *  kinds the picker found rows for. */
-function headingsFor(door: RefPickerDoor, present: readonly string[]): string[] {
-  return kindOrder(door)
-    .map((kind) => REF_PICKER_HEADINGS[kind])
-    .filter((heading) => present.includes(heading));
-}
+/** The triggers select result kinds. All rows share one keyboard order. */
 
 // SLOW(>=2s): the one reference world - three projects, fifteen issues, the host's question
 // blocks settling into asks, the architecture source sync and the live session - and then the
 // picker opened at five queries, each open reading the registry, the issue's collaborators, the
 // project's components and the search route.
-test("the three doors open one list over the same rows, each ranking the kinds it names first", async ({
+test("the three triggers select their own kinds and keyword search answers first", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -90,66 +55,160 @@ test("the three doors open one list over the same rows, each ranking the kinds i
     await page.goto(`/issues/${world.host.key}/conversation`);
     const field = commentField(page);
 
-    // At no characters at all: the kinds whose sources take no query - the parties and the
-    // project's components - and one row for the kinds the search route answers for.
     const parties = await openRefPicker(field, "@");
-    await expect
-      .poll(() => pickerHeadings(parties))
-      .toEqual(["People", "Agents", "Roles", "Components"]);
-    await expect(parties.getByTestId("ref-picker-instruction")).toHaveText(REF_PICKER_INSTRUCTION);
-    // Each row is found by its own words: a role's line names the session holding it, so the
-    // session's name alone would match that row too.
-    for (const row of [
-      PERSON_LOGIN,
-      new RegExp(`^${SESSION_TITLE}\\b`),
-      new RegExp(`^${ROLE_TOKEN}\\b`),
-      new RegExp(`^${COMPONENT_TITLE}\\b`),
+    for (const label of [PERSON_LOGIN, SESSION_TITLE, ROLE_TOKEN]) {
+      await expect(parties.getByRole("option", { name: label }).first()).toBeVisible();
+    }
+    expect((await pickerRows(parties)).every((row) => /^(People|Agents|Roles): /u.test(row))).toBe(
+      true
+    );
+    await expect(parties.getByRole("option", { name: COMPONENT_TITLE })).toHaveCount(0);
+    await expect(parties.getByRole("group")).toHaveCount(0);
+    await field.fill("@release coordinator");
+    expect(searched).toEqual([]);
+    await field.fill("");
+    await field.fill(`@${SESSION_TITLE}`);
+    await expect(highlightedRow(parties)).toContainText(SESSION_TITLE);
+
+    // A text match beginning with the number cannot outrank the issue with that number.
+    const number = world.target.key.split("-")[1];
+    await createIssue({ project: "CORE", title: `${number} reasons to warm the cache` });
+    const numbered = await openRefPicker(field, `#${number}`);
+    await expect(highlightedRow(numbered)).toContainText(world.target.key);
+
+    for (let index = 0; index < 6; index++) {
+      await createProjectDocument("CORE", {
+        content: `Notes on ${world.target.key} and ${world.target.key}.`,
+        name: `Cache notes ${index}`,
+      });
+    }
+    const graph = await openRefPicker(field, `[[${world.target.key}`);
+    await expect(highlightedRow(graph)).toContainText(world.target.key);
+
+    for (const key of [
+      world.target.key.toLowerCase().replace("-", ""),
+      world.target.key,
+      world.target.key.replace("-", " "),
     ]) {
-      await expect(parties.getByRole("option", { name: row })).toBeVisible();
-    }
-    // `#` and `[[` rank the kinds they have rows for in the base order, which puts the
-    // components before the parties: `@` is the door that lifts the parties above them.
-    for (const door of ["#", "[["]) {
-      await field.fill("");
-      const list = await openRefPicker(field, door);
-      await expect
-        .poll(() => pickerHeadings(list))
-        .toEqual(["Components", "Agents", "Roles", "People"]);
+      const issues = await openRefPicker(field, `#${key}`);
+      await expect(highlightedRow(issues)).toContainText(world.target.key);
+      expect((await pickerRows(issues)).every((row) => row.startsWith("Issues: "))).toBe(true);
     }
 
-    // The search route refuses a query under two characters, so the picker asks it for none:
-    // one character after the door sends nothing and leaves the instruction row standing.
-    await field.fill("@c");
-    await expect(parties.getByTestId("ref-picker-instruction")).toBeVisible();
-    await field.fill("@ca");
-    await expect.poll(() => searched).toEqual(["ca"]);
-
-    // With a query every door lists the same rows, each in its own order: `#` lifts the issues
-    // above everything, and the other two keep the base order.
-    const opened: Record<string, { headings: string[]; rows: string[] }> = {};
-    for (const [door, name] of [
-      ["@", "parties"],
-      ["#", "issues"],
-      ["[[", "all"],
-    ] as const) {
-      await field.fill("");
-      const list = await openRefPicker(field, `${door}cache`);
-      await expect
-        .poll(() => pickerRows(list), { message: `the ${name} door found no issue for "cache"` })
-        .toContain(`Issues: ${world.target.title}`);
-      const headings = await pickerHeadings(list);
-      opened[name] = { headings, rows: await pickerRows(list) };
-      expect(headings, `the ${name} door's own ranking`).toEqual(headingsFor(name, headings));
-    }
-    expect(new Set(opened.issues?.rows)).toEqual(new Set(opened.parties?.rows));
-    expect(new Set(opened.all?.rows)).toEqual(new Set(opened.parties?.rows));
-    expect(opened.issues?.headings[0]).toBe("Issues");
+    const all = await openRefPicker(field, "[[cache");
+    await expect.poll(() => pickerRows(all)).toContain(`Issues: ${world.target.title}`);
+    await expect(all.getByRole("group")).toHaveCount(0);
 
     // A node of another project, found through the search route and written as its address.
     await field.fill("");
     const other = await openRefPicker(field, "#Cross-project");
     await other.getByRole("option", { name: world.other.title }).click();
     await expect(field).toHaveValue(`dispatch://${world.other.key}`);
+  } finally {
+    await alice.close();
+  }
+});
+
+test("the picker shows keyword hits before meaning and ignores an abandoned answer", async ({
+  browser,
+}) => {
+  const { host, target, other } = await seedReferenceWorld();
+  const context = await asUser(browser, "alice");
+  const earlier = Promise.withResolvers<void>();
+  const later = Promise.withResolvers<void>();
+  const hit = ({ key, title, status }: typeof target): SearchResult => ({
+    href: `/issues/${key}`,
+    id: key,
+    kind: "issue",
+    owner: { kind: "issue", key, title, status },
+    rank: 1,
+    snippet: title,
+  });
+  const first = hit(target);
+  const second = hit(other);
+  const queryOf = (url: string) => new URL(url).searchParams;
+  const isMeaning = (url: string, words: string) => {
+    const query = queryOf(url);
+    return query.get("q") === words && !query.has("keywords_only");
+  };
+
+  try {
+    const page = await context.newPage();
+    await page.route(/\/api\/v1\/search(?:\/results)?\?/, async (route) => {
+      const url = route.request().url();
+      if (isMeaning(url, "navigation")) {
+        await earlier.promise;
+        // The browser may have closed this request while its answer was held.
+        await route.fulfill({ json: searchResponse([first]) }).catch(() => undefined);
+      } else if (isMeaning(url, "release")) {
+        await later.promise;
+        await route.fulfill({ json: searchResponse([second, first]) });
+      } else {
+        await route.fulfill({ json: searchResponse([first, second]) });
+      }
+    });
+    await page.goto(`/issues/${host.key}/conversation`);
+    const field = commentField(page);
+    const olderRequest = page.waitForRequest((request) => isMeaning(request.url(), "navigation"));
+    const list = await openRefPicker(field, "[[navigation");
+    await olderRequest;
+    await expect(highlightedRow(list)).toContainText(target.title);
+
+    const aborted = page.waitForEvent("requestfailed", {
+      predicate: (request) => isMeaning(request.url(), "navigation"),
+    });
+    await field.fill("[[release");
+    await aborted;
+    await expect(list.getByRole("option").first()).toContainText(target.title);
+    await expect(highlightedRow(list)).toContainText(target.title);
+
+    later.resolve();
+    await expect(list.getByRole("option").first()).toContainText(other.title);
+    await expect(highlightedRow(list)).toContainText(target.title);
+    earlier.resolve();
+    await expect(list.getByRole("option")).toHaveCount(2);
+    await field.press("Enter");
+    await expect(field).toHaveValue(`dispatch://${target.key}`);
+  } finally {
+    earlier.resolve();
+    later.resolve();
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): visit both recent item types and change the signed-in reader in the same browser.
+test("empty pickers use only the signed-in reader's recent items", async ({ browser }) => {
+  const world = await seedReferenceWorld();
+  const { artifact } = await createProjectDocument("CORE", {
+    content: "# Release notes\n\nPrepare the release.\n",
+    name: "Release notes",
+  });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const field = commentField(page);
+    const target = `/issues/${world.target.key}/conversation`;
+    const host = `/issues/${world.host.key}/conversation`;
+    for (let visit = 0; visit < 2; visit++) {
+      await page.goto(target);
+      await expect(field).toBeVisible();
+    }
+    await page.goto(`/projects/CORE/documents/${artifact.slug}`);
+    await expect(documentEditor(page)).toContainText("Prepare the release.");
+    await page.goto(host);
+
+    const issue = `Issues: ${world.target.key} ${world.target.title}`;
+    const opened = `Issues: ${world.host.key} ${world.host.title}`;
+    const document = `Documents: ${artifact.name}`;
+    const hash = await openRefPicker(field, "#");
+    await expect.poll(() => pickerRows(hash)).toEqual([opened, issue]);
+    const graph = await openRefPicker(field, "[[");
+    await expect.poll(() => pickerRows(graph)).toEqual([opened, document, issue]);
+
+    await signIn(alice, "bob");
+    await page.reload();
+    const otherReader = await openRefPicker(field, "[[");
+    await expect.poll(() => pickerRows(otherReader)).toEqual([opened]);
   } finally {
     await alice.close();
   }
@@ -210,7 +269,7 @@ test("the arrows move, Enter and Tab take the row, and the pick lands at the car
 
 // SLOW(>=2s): the one reference world again, and the picker opened four times in the comment
 // composer, three of them over a query the search route answers before the row goes on.
-test("a space or Escape closes the picker over the typed words, a query nothing answers inserts nothing, and Ctrl+K opens the search palette", async ({
+test("spaces keep matching queries open, and Escape dismisses the current trigger", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -226,15 +285,17 @@ test("a space or Escape closes the picker over the typed words, a query nothing 
     const field = commentField(page);
     const list = refPicker(page);
 
-    // A space typed before any row is taken closes the list, and every word typed stays: the
-    // door, its query and the words after the space. The list has a row to take when the space
-    // is typed, so the space is what declines it. The unit row is useRefPicker.test.tsx's "a
-    // space typed before a row is taken closes the picker, leaving a heading a heading".
-    const answered = await openRefPicker(field, "@cache");
+    const answered = await openRefPicker(field, "#cache");
     await expect.poll(() => pickerRows(answered)).toContain(`Issues: ${world.target.title}`);
-    await field.pressSequentially(" is warm");
+    await field.pressSequentially(" ");
+    await expect(list).toBeVisible();
+    await expect(field).toHaveValue("#cache ");
+    await field.fill("#vvvnotfound otherunknown");
     await expect(list).toHaveCount(0);
-    await expect(field).toHaveValue("@cache is warm");
+    await expect(field).toHaveValue("#vvvnotfound otherunknown");
+    await field.fill("# Release notes");
+    await expect(list).toHaveCount(0);
+    await expect(field).toHaveValue("# Release notes");
 
     // Escape closes the list and leaves the trigger the reader typed, and the list stays shut
     // while the reader writes on after it. The unit rows are useRefPicker.test.tsx's "Escape
@@ -275,6 +336,28 @@ test("a space or Escape closes the picker over the typed words, a query nothing 
     await expect(page.getByRole("dialog")).toHaveCount(1);
     await expect(list).toHaveCount(0);
     await expect(field).toHaveValue("@ca");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): seed the issue and exercise the full keyboard traversal of a scrolling list.
+test("the keyboard keeps each option inside the scrollable picker", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const world = await seedReferenceWorld();
+  await setLiveSessions(
+    Array.from({ length: 30 }, (_, index) => ({
+      session_id: `release-coordinator-${index}`,
+      title: `Release coordinator ${String(index).padStart(2, "0")}`,
+    }))
+  );
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${world.host.key}/conversation`);
+    const field = commentField(page);
+    await openRefPicker(field, "@release coordinator");
+    await expectPickerArrowWalk(field, 30);
   } finally {
     await alice.close();
   }

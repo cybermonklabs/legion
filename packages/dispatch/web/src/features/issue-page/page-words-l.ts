@@ -291,21 +291,6 @@ export const COMPOSER_ANSWER_WORDS = freeze({
  * `BOX_PICKER_LINES`. `IssueComposer.tsx` hands both to the box (`OutlineLook.picker`).
  */
 export const BOX_PICKER_NAMES = freeze({
-  headings: {
-    agent: "Agents",
-    ask: "Questions",
-    "ask-part": "Question parts",
-    comment: "Comments",
-    "comment-block": "Comment parts",
-    component: "Components",
-    document: "Documents",
-    "document-block": "Document parts",
-    issue: "Issues",
-    message: "Messages",
-    "message-block": "Message parts",
-    person: "People",
-    role: "Roles",
-  },
   label: "References",
   parts: { blocks: "Parts", documents: "Documents" },
 } as const);

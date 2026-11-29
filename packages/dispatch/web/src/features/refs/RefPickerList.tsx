@@ -16,6 +16,7 @@ import { RefKindIcon } from "./kind-icons";
 import { PlainText } from "./plain-text";
 import {
   REF_PICKER_DEFAULT_WORDS,
+  REF_PICKER_KIND_NAMES,
   REF_PICKER_TEXT_MAX,
   type RefPickerAgent,
   type RefPickerInsertion,
@@ -82,13 +83,12 @@ export function RefPickerNotes({
   picker: RefPicker;
   words?: RefPickerWords;
 }): ReactNode {
-  // While the agent list refills or could not be read, the picker cannot know which agent and
-  // role rows match, so it never says that no row matches: the list's own line above stands in
-  // its place, as the mention suggestions it replaced drew that line alone. Every door lists the
-  // agent and role rows (`kindOrder`), so this holds behind each of them.
+  // A failed registry cannot answer whether a party matches.
   const partiesUnknown = picker.parties === "refilling" || picker.parties === "unreachable";
   const state =
-    picker.state === "rows" || (picker.state === "empty" && partiesUnknown)
+    picker.searchFailure !== undefined ||
+    picker.state === "rows" ||
+    (picker.state === "empty" && partiesUnknown)
       ? undefined
       : picker.state;
   return (
@@ -107,6 +107,11 @@ export function RefPickerNotes({
         </p>
       )}
       <RefPickerParties picker={picker} words={words} />
+      {picker.searchFailure === undefined ? null : (
+        <p className={`px-3 py-2 text-sm ${dangerText}`} role="status">
+          {picker.searchFailure}
+        </p>
+      )}
       {state === undefined ? null : state === "unreachable" ? (
         <p className={`px-3 py-2 text-sm ${dangerText}`} data-testid="ref-picker-unreachable">
           {words.states.unreachable}
@@ -237,10 +242,7 @@ export function RefRowDetail({
 }
 
 /**
- * The reference picker's rows, drawn for a host that has nowhere of its own to draw them: the
- * groups in the door's order, each under its kind's heading and wearing that kind's icon, with
- * the one instruction row and the words of whichever listing state holds, named and worded by
- * `words`. The host owns the field and the insertion; this owns nothing but the list.
+ * The reference picker's flat list. The host owns the field and applies each insertion.
  */
 export function RefPickerList({
   id,
@@ -311,6 +313,12 @@ export function RefPickerList({
       }}
       onMouseDown={(event) => event.preventDefault()}
       onMouseEnter={() => picker.highlight(one.id)}
+      ref={
+        one.id === picker.activeId
+          ? (element) => element?.scrollIntoView?.({ block: "nearest" })
+          : undefined
+      }
+      data-ref-kind={one.kind}
       role="option"
       tabIndex={-1}
       title={tooltips ? sessionOf(one) : undefined}
@@ -332,6 +340,7 @@ export function RefPickerList({
         {sessionLine(one)}
       </span>
       <RefPartsControl picker={picker} row={one} words={words} />
+      <span className="sr-only"> {REF_PICKER_KIND_NAMES[one.kind]}</span>
     </div>
   );
   return (
@@ -342,20 +351,7 @@ export function RefPickerList({
       id={id}
       role="listbox"
     >
-      {picker.groups.map((group) => (
-        // biome-ignore lint/a11y/useSemanticElements: a listbox owns only options and groups of options; a fieldset is neither.
-        <div aria-labelledby={`${headingPrefix}-${group.kind}`} key={group.kind} role="group">
-          <div
-            className={`px-3 pt-2 pb-1 text-xs font-semibold ${textMutedOnSurface}`}
-            id={`${headingPrefix}-${group.kind}`}
-            role="presentation"
-          >
-            {/* not stored prose: the picker's own name for a group of rows */}
-            {group.heading}
-          </div>
-          {group.rows.map(row)}
-        </div>
-      ))}
+      {picker.rows.map(row)}
       <RefPickerNotes picker={picker} words={words} />
     </div>
   );

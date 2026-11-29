@@ -3,21 +3,21 @@ import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
-import { api, isSourceNotFound } from "../../api/client";
-import { issueCollaboratorsQuery, usersQuery } from "../../api/queries";
+import { ApiError, api, isSourceNotFound } from "../../api/client";
+import { issueCollaboratorsQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
-import { useSettled } from "../../hooks/useSettled";
 import { useAgents } from "../conversation/useAgents";
+import { readRecents } from "../search/recents";
 import { searchResultKind, stepActive } from "../search/search-model";
+import { useTieredSearch } from "../search/useTieredSearch";
 import { useAgentText } from "./AgentName";
 import { withBlock } from "./block-reference";
 import { headRefs } from "./head-refs";
 import { type MentionOption, mentionOptions, stoppedRoleOptions } from "./party-options";
 import {
-  groupRows,
   insertionFor,
+  matchesPickerDoor,
   matchesQuery,
-  orderedRows,
   REF_PICKER_DEFAULT_WORDS,
   REF_PICKER_QUERY_MIN,
   REF_PICKER_SEARCH_LIMIT,
@@ -25,17 +25,16 @@ import {
   REF_PICKER_TEXT_MAX,
   type RefPickerAgent,
   type RefPickerDoor,
-  type RefPickerGroup,
   type RefPickerInsertion,
   type RefPickerKeyResult,
   type RefPickerKind,
   type RefPickerLinks,
   type RefPickerParties,
-  type RefPickerParts,
   type RefPickerRow,
   type RefPickerState,
   type RefPickerTrigger,
   type RefPickerWords,
+  rankPickerRows,
   readTrigger,
 } from "./ref-picker";
 import { agentArtifactsQuery, architectureQuery } from "./reference-target";
@@ -49,10 +48,8 @@ import {
 } from "./routes";
 import { textSourceKind, textSourceOf } from "./text-references";
 
-/** How long after the last keystroke the search goes out, here and in the search palette
- *  (`features/search/SearchPalette.tsx`), so the two surfaces put the same load on the route;
- *  and how long a draft's pills wait before they read it (`draft-pills.tsx`). */
-export const SEARCH_DEBOUNCE_MS = 150;
+/** The draft's reference pills share the picker's keystroke debounce. */
+export { KEYSTROKE_DEBOUNCE_MS as SEARCH_DEBOUNCE_MS } from "../search/useTieredSearch";
 
 /** What a host tells the picker: the draft it holds, where the caret is in it, and which issue
  *  and project the box belongs to. A ProseMirror or assistant-ui host passes the text of the
@@ -86,12 +83,14 @@ export interface RefPicker {
   /** Whether a door is open at the caret. */
   readonly open: boolean;
   readonly door: RefPickerDoor | undefined;
-  /** The rows to draw, grouped by kind, the groups in this door's order. */
-  readonly groups: readonly RefPickerGroup[];
+  /** The rows in display and keyboard order. */
+  readonly rows: readonly RefPickerRow[];
   /** The highlighted row's id, which a host puts in `aria-activedescendant`. */
   readonly activeId: string | undefined;
   /** What the list is while it holds no rows; `RefPickerWords.states` has each one's words. */
   readonly state: RefPickerState;
+  /** Why a meaning search was refused, while the keyword rows stay available. */
+  readonly searchFailure?: string;
   /** What the live registry read behind the agent and role rows is, so the reader is never
    *  left reading a missing Agents group as an absence. */
   readonly parties: RefPickerParties;
@@ -117,20 +116,12 @@ function oneLine(text: string): string {
   return headRefs(text.replace(/\s+/gu, " ").trim(), REF_PICKER_TEXT_MAX, "…");
 }
 
-/** What a hit's row is called: the thing's own name where it has one, else the words that
- *  matched, which is all an ask, a comment or a message is named by - and all a hit is named by
- *  when its owner answered no title or name at all. The server marks the matched words in a
- *  snippet; a row draws the text under those marks, as its plain words where the server sent the
- *  snippet's tree (`RefPickerRow.prose`): the snippet is the record's own text, cut, so the row
- *  names the record it is, as the search palette does. */
-function hitLabel(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> {
-  const named =
-    hit.kind === "issue" && hit.owner.kind === "issue"
-      ? hit.owner.title
-      : hit.kind === "document"
-        ? (hit.artifact?.name ?? (hit.owner.kind === "document" ? hit.owner.name : hit.owner.title))
-        : undefined;
-  if (named !== undefined) return { label: named };
+/** The words a hit matched, which are all an ask, a comment, a message or a block is named by -
+ *  and all a hit is named by when its owner answered no title or name at all. The server marks
+ *  the matched words in a snippet; a row draws the text under those marks, as its plain words
+ *  where the server sent the snippet's tree (`RefPickerRow.prose`): the snippet is the record's
+ *  own text, cut, so the row names the record it is, as the search palette does. */
+function matchedWords(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> {
   const markdown = snippetSegments(hit.snippet)
     .map((segment) => segment.text)
     .join("");
@@ -142,27 +133,75 @@ function hitLabel(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> {
     : { label, prose: { markdown, source, tree: hit.snippet_tree } };
 }
 
+/** What a hit's node row is called: the thing's own name where it has one - an issue's title, a
+ *  document's file name - else the words that matched (`matchedWords`). */
+function hitLabel(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> {
+  const named =
+    hit.kind === "issue" && hit.owner.kind === "issue"
+      ? hit.owner.title
+      : hit.kind === "document"
+        ? (hit.artifact?.name ?? (hit.owner.kind === "document" ? hit.owner.name : hit.owner.title))
+        : undefined;
+  return named === undefined ? matchedWords(hit) : { label: named };
+}
+
 /** The rows the search answered. A hit whose `href` names no address is left out, which is how
  *  a message with no issue - no address, and none for its blocks either - is never offered. An
- *  issue holds no blocks of its own; its spec document does. */
+ *  issue holds no blocks of its own; its spec document does.
+ *
+ *  Each hit is its node's row, under one id whichever half of the search answered it, so the
+ *  whole search's answer keeps the keyword half's highlight on it. The whole search also names
+ *  the block its meaning matched (`block_id`), which a document's `href` carries as its `#b-`
+ *  fragment: that block is a row of its own after its node's, of its block kind, named by the
+ *  words that matched and written as the block's address. Any other fragment is the node's own
+ *  name for itself - an ask typed in a document is named by its typed block - and is kept. */
 function searchRows(hits: readonly SearchResult[]): RefPickerRow[] {
   return hits.flatMap((hit) => {
     const route = nodeRouteFromHref(hit.href);
-    // The route table carries a hit's `kind` as a plain string; the five kinds the route ranks
-    // are all the picker asked for (`searchResultKind`, the one narrowing every surface reads
-    // a hit's kind through), so a hit of any other kind is no row of its.
     const kind = searchResultKind(hit.kind);
     if (route === undefined || kind === undefined) return [];
-    const reference = buildDispatchReference(route);
-    const parts: RefPickerParts = { address: reference, kind: "blocks" };
+    const matched = hit.block_id ?? undefined;
+    const holder =
+      kind === "document" &&
+      matched !== undefined &&
+      "block" in route &&
+      route.block?.id === matched
+        ? { ...route, block: undefined }
+        : route;
+    const ownBlock = "block" in holder && holder.block !== undefined;
+    const reference = buildDispatchReference(holder);
+    // An ask in a document links to its anchor there. Its parts belong to the ask,
+    // not to the document that holds that anchor.
+    let partsHolder = ownBlock ? undefined : holder;
+    if (kind === "ask" && ownBlock) {
+      if (hit.owner.kind === "issue" && hit.owner.key !== undefined) {
+        partsHolder = { id: hit.id, key: hit.owner.key, kind: "ask" };
+      } else if (holder.kind === "document") {
+        partsHolder = { ...holder, block: undefined, item: { id: hit.id, kind: "ask" } };
+      }
+    }
+    const node: RefPickerRow = {
+      detail: shortForm(holder),
+      id: `ref-picker-${kind}-${reference}`,
+      kind,
+      ...hitLabel(hit),
+      reference,
+      ...(kind === "issue" || partsHolder === undefined
+        ? {}
+        : { parts: { address: buildDispatchReference(partsHolder), kind: "blocks" } as const }),
+    };
+    const block = matched === undefined ? undefined : withBlock(partsHolder, matched);
+    if (block === undefined) return [node];
+    const blockReference = buildDispatchReference(block);
+    const blockKind = blockKindOf(kind);
     return [
+      node,
       {
-        detail: shortForm(route),
-        id: `ref-picker-${kind}-${hit.id}`,
-        kind,
-        ...hitLabel(hit),
-        reference,
-        ...(kind === "issue" ? {} : { parts }),
+        detail: shortForm(block),
+        id: `ref-picker-${blockKind}-${blockReference}`,
+        kind: blockKind,
+        ...matchedWords(hit),
+        reference: blockReference,
       },
     ];
   });
@@ -320,11 +359,20 @@ export function useRefPicker({
   // The trigger the reader dismissed with Escape stays shut while they type on after it: Escape
   // leaves the character they typed, and the picker must not open again on the next letter.
   const [dismissed, setDismissed] = useState<RefPickerTrigger | undefined>(undefined);
-  if (dismissed !== undefined && trigger?.start !== dismissed.start) setDismissed(undefined);
-  const open = trigger !== undefined && trigger.start !== dismissed?.start;
+  const dismissedHere =
+    dismissed !== undefined &&
+    trigger?.start === dismissed.start &&
+    trigger.chars === dismissed.chars;
+  if (dismissed !== undefined && !dismissedHere) setDismissed(undefined);
+  const open = trigger !== undefined && !dismissedHere;
   const query = open ? trigger.query : "";
-  const debounced = useSettled(query, SEARCH_DEBOUNCE_MS);
   const [activeId, setActiveId] = useState<string | undefined>(undefined);
+  const [selectionQuery, setSelectionQuery] = useState(query);
+  const sameQuery = selectionQuery === query;
+  if (!sameQuery) {
+    setSelectionQuery(query);
+    setActiveId(undefined);
+  }
   /** The row whose parts the reader opened - its id, so a row the query lists again is the
    *  same row - while they are open. */
   const [openedId, setOpenedId] = useState<string | undefined>(undefined);
@@ -333,34 +381,52 @@ export function useRefPicker({
   // takes.
   if (!open && activeId !== undefined) setActiveId(undefined);
   if (!open && openedId !== undefined) setOpenedId(undefined);
+  // Each trigger the reader opens is its own stretch of typing, counted again whenever the open
+  // trigger changes - closed, opened again, or another one at another place or door - so the
+  // search never holds an answer of an earlier trigger as this one's (`holdWithin`).
+  const standing = open ? `${trigger.chars}@${trigger.start}` : undefined;
+  const [stretch, setStretch] = useState({ count: 0, standing });
+  if (stretch.standing !== standing) setStretch({ count: stretch.count + 1, standing });
 
-  const typing = query !== debounced;
+  const door = trigger?.door;
+  const componentProject =
+    project ?? (issueKey === undefined ? undefined : issueKey.slice(0, issueKey.lastIndexOf("-")));
+  const wordsToFind = query.trim();
+  const minimumLength =
+    door === "issues" && /^[0-9]$/u.test(wordsToFind) ? 1 : REF_PICKER_QUERY_MIN;
   const searching =
     open &&
-    !typing &&
-    debounced.length >= REF_PICKER_QUERY_MIN &&
-    debounced.length <= SEARCH_QUERY_MAX;
-  const search = useQuery({
+    door !== "parties" &&
+    wordsToFind.length >= minimumLength &&
+    wordsToFind.length <= SEARCH_QUERY_MAX;
+  const {
+    search,
+    waiting: typing,
+    wholeError,
+  } = useTieredSearch({
     enabled: searching,
-    queryFn: () =>
-      api.search(debounced, {
-        kind: [...REF_PICKER_SEARCHED_KINDS],
-        limit: REF_PICKER_SEARCH_LIMIT,
-      }),
-    queryKey: ["search", debounced, REF_PICKER_SEARCHED_KINDS, REF_PICKER_SEARCH_LIMIT],
+    holdWithin: String(stretch.count),
+    minimumLength,
+    request: {
+      kind: door === "issues" ? ["issue"] : [...REF_PICKER_SEARCHED_KINDS],
+      limit: REF_PICKER_SEARCH_LIMIT,
+      number_project: componentProject,
+    },
+    words: wordsToFind,
   });
-  const live = useAgents(open, true);
+  const readsParties = open && (door === "parties" || (door === "all" && query !== ""));
+  const live = useAgents(readsParties, true);
   const agentText = useAgentText();
-  const readsCollaborators = open && issueKey !== undefined;
+  const readsCollaborators = readsParties && issueKey !== undefined;
   const collaborators = useQuery({
     ...issueCollaboratorsQuery(issueKey),
     enabled: readsCollaborators,
   });
-  const readsUsers = open && issueKey === undefined;
+  const readsUsers = readsParties;
   const users = useQuery({ ...usersQuery(), enabled: readsUsers });
-  const componentProject =
-    project ?? (issueKey === undefined ? undefined : issueKey.slice(0, issueKey.lastIndexOf("-")));
-  const readsComponents = open && componentProject !== undefined;
+  const showsRecents = open && door !== "parties" && query === "";
+  const viewer = useQuery({ ...whoAmIQuery(), enabled: false });
+  const readsComponents = open && door === "all" && query !== "" && componentProject !== undefined;
   const architecture = useQuery({
     ...architectureQuery(componentProject),
     enabled: readsComponents,
@@ -380,7 +446,8 @@ export function useRefPicker({
           words.stoppedRole
         )
       : [];
-    const parties: RefPickerRow[] = [];
+    const agents: RefPickerRow[] = [];
+    const roles: RefPickerRow[] = [];
     for (const option of [...mentionOptions(live.agents, agentText), ...stopped]) {
       const row = partyRow(
         option,
@@ -389,14 +456,14 @@ export function useRefPicker({
           ? agentText.sessionShown(option.sessionId, option.sessionTitle)
           : option.holder
       );
-      if (row !== undefined) parties.push(row);
+      if (row !== undefined) (row.kind === "agent" ? agents : roles).push(row);
     }
-    const logins =
-      issueKey === undefined
-        ? (users.data ?? []).map((user) => user.login)
-        : (collaborators.data?.people ?? []).map((person) => person.login);
+    const logins = new Set([
+      ...(collaborators.data?.people ?? []).map((person) => person.login),
+      ...(users.data ?? []).map((user) => user.login),
+    ]);
     // A person's reference costs no read to draw: their login is inside the address.
-    const people = logins.map(
+    const people = [...logins].map(
       (login): RefPickerRow => ({
         detail: "",
         id: `ref-picker-person-${login}`,
@@ -418,14 +485,13 @@ export function useRefPicker({
         }),
       })
     );
-    return [...parties, ...people, ...components];
+    return [...agents, ...roles, ...people, ...components];
   }, [
     agentText,
     architecture.data,
     collaborators.data,
     componentProject,
     delivers,
-    issueKey,
     live.agents,
     live.current,
     open,
@@ -436,19 +502,45 @@ export function useRefPicker({
 
   // The parties, the people and the components are listed whole and filtered here; the hits the
   // server ranked for this query are not filtered again (`matchesQuery`).
-  const drawn = useMemo(
-    () =>
-      open
-        ? [
-            ...listed.filter((row) => matchesQuery(row, query)),
-            ...searchRows(search.data?.results ?? []),
-          ]
-        : [],
-    [listed, open, query, search.data]
-  );
-  // The row whose parts the reader opened, while the list still draws it. What its parts are
-  // says what to read - a node's blocks, or an agent's documents - and each read runs only for
-  // the row it serves.
+  const drawn = useMemo(() => {
+    if (!open || door === undefined) return [];
+    if (showsRecents) {
+      return readRecents(viewer.data?.login).flatMap((item): RefPickerRow[] => {
+        const route = nodeRouteFromHref(item.path);
+        if (route === undefined) return [];
+        const kind = route.kind === "issue" ? "issue" : "document";
+        if (!matchesPickerDoor(kind, door)) return [];
+        const reference = buildDispatchReference(route);
+        return [
+          {
+            detail: shortForm(route),
+            id: `ref-picker-recent-${reference}`,
+            kind,
+            label: item.label,
+            reference,
+          },
+        ];
+      });
+    }
+    return rankPickerRows(
+      [
+        ...(searching ? searchRows(search.data?.results ?? []) : []),
+        ...listed.filter((row) => matchesQuery(row, query)),
+      ].filter((row) => matchesPickerDoor(row.kind, door)),
+      query,
+      componentProject
+    );
+  }, [
+    componentProject,
+    door,
+    listed,
+    open,
+    query,
+    search.data,
+    searching,
+    showsRecents,
+    viewer.data?.login,
+  ]);
   const opened = openedId === undefined ? undefined : drawn.find((row) => row.id === openedId);
   const openedParts = opened?.parts;
   const openedNode = openedParts?.kind === "blocks" ? openedParts.address : undefined;
@@ -485,21 +577,23 @@ export function useRefPicker({
     };
   }, [documents.data, drawn, opened, openedParts, parts.data, words.parts]);
 
-  const groups = useMemo(
-    () => (trigger === undefined || !open ? [] : groupRows(rows, trigger.door, words.headings)),
-    [open, rows, trigger, words.headings]
-  );
-  const ordered = useMemo(() => orderedRows(groups), [groups]);
-  const active = ordered.find((row) => row.id === activeId) ?? ordered[0];
-  // Each Dispatch read the open depends on, with whether this open asked for it: a read nobody
-  // asked for is neither pending nor failed, whatever its own query says while it is disabled.
-  // The agent list is not one of them. It is Envoy's list, and its failure - refilling, or the
-  // listener unreachable - is said by its own line alone (`parties` below, drawn where its rows
-  // would be), never as Dispatch unreachable; a Dispatch that is down fails the reads here as
-  // well, since every open asks for its people. While the list is on its way, the picker waits
-  // for it as for any read.
+  const ordered = rows;
+  const active = (sameQuery ? ordered.find((row) => row.id === activeId) : undefined) ?? ordered[0];
+  const hasAnswer = searching && !typing && !search.isPlaceholderData && search.data !== undefined;
+  if (
+    sameQuery &&
+    active !== undefined &&
+    active.id !== activeId &&
+    (activeId !== undefined || hasAnswer)
+  ) {
+    setActiveId(active.id);
+  }
   const reads = [
-    { asked: searching, failed: search.isError, pending: search.isPending },
+    {
+      asked: searching,
+      failed: search.isError,
+      pending: search.isPending || search.isPlaceholderData,
+    },
     { asked: readsCollaborators, failed: collaborators.isError, pending: collaborators.isPending },
     { asked: readsUsers, failed: users.isError, pending: users.isPending },
     {
@@ -517,19 +611,27 @@ export function useRefPicker({
     },
   ];
   const waiting =
-    (open && typing && query.length >= REF_PICKER_QUERY_MIN) ||
-    (open && live.isPending) ||
-    reads.some((read) => read.asked && read.pending);
-  const failed = reads.some((read) => read.asked && read.failed);
+    typing || (readsParties && live.isPending) || reads.some((read) => read.asked && read.pending);
+  const busyError =
+    wholeError instanceof ApiError && wholeError.code === "SEARCH_BUSY" ? wholeError : undefined;
+  const failed = busyError !== undefined || reads.some((read) => read.asked && read.failed);
   const state: RefPickerState =
     ordered.length > 0 ? "rows" : waiting ? "loading" : failed ? "unreachable" : "empty";
-  const parties = partiesState(live);
+  const parties = readsParties ? partiesState(live) : "listed";
+  const closeEmptyQuery =
+    open &&
+    query.includes(" ") &&
+    state === "empty" &&
+    parties === "listed" &&
+    (door === "parties" || hasAnswer);
+  if (closeEmptyQuery && trigger !== undefined) setDismissed(trigger);
+  const visible = open && !closeEmptyQuery;
 
   const insertion = (row: RefPickerRow | undefined): RefPickerInsertion | undefined =>
     row === undefined || trigger === undefined ? undefined : insertionFor(row, trigger, caret);
 
   const pressKey = (key: string): RefPickerKeyResult => {
-    if (!open || trigger === undefined) return { action: "ignored" };
+    if (!visible || trigger === undefined) return { action: "ignored" };
     if (key === "Escape") {
       setDismissed(trigger);
       return { action: "closed" };
@@ -558,16 +660,20 @@ export function useRefPicker({
   };
 
   return {
-    activeId: active?.id,
-    door: open && trigger !== undefined ? trigger.door : undefined,
-    groups,
+    activeId: visible ? active?.id : undefined,
+    door: visible ? door : undefined,
     highlight: setActiveId,
-    instruction: open && query.length < REF_PICKER_QUERY_MIN ? words.instruction : undefined,
-    open,
+    instruction:
+      visible && door !== "parties" && rows.length === 0 && query.length < minimumLength
+        ? words.instruction
+        : undefined,
+    open: visible,
+    searchFailure: busyError?.message,
     openParts: (id: string) => {
       const row = ordered.find((candidate) => candidate.id === id);
       if (row?.parts !== undefined) setOpenedId(row.id);
     },
+    rows,
     parties,
     partsNote,
     pressKey,

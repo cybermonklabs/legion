@@ -740,6 +740,10 @@ func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []mo
 func (s *server) relatedMeaningSearch(
 	ctx context.Context, project string, picked relatedTerms, vector []float32, excluded []string,
 ) (model.SearchResponse, error) {
+	if refusal := s.admitMeaningSearch(); refusal != nil {
+		return model.SearchResponse{}, refusal
+	}
+	defer s.meaningSearches.Add(-1)
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
 		return model.SearchResponse{}, err

@@ -129,9 +129,8 @@ export interface DispatchWritingBoxRow {
    *  answer, a spec, a reason and a setting tell nobody they name. A person is never told, and a
    *  person's reference is their name with no link until a person has a page (R5). */
   readonly delivers: boolean;
-  /** Whether the picker here lists the rows that need an issue - the issue's people. A box that
-   *  writes on no issue lists everyone who has signed in instead. For a box whose surface is
-   *  sometimes a project document, this says what it does on an issue. */
+  /** Whether the picker uses an issue's context for its collaborators and bare issue numbers.
+   *  Both issue and project boxes can list all people. */
   readonly issueRows: boolean;
   /** Why the box is not covered. Only a row whose `covered` is false carries one. */
   readonly reason?: string;

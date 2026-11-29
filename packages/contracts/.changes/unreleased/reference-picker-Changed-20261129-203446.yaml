@@ -1,0 +1,5 @@
+kind: Changed
+body: |-
+  The Dispatch writing box catalog distinguishes boxes with issue context. All covered boxes can
+  show people outside the issue in the reference picker.
+time: 2026-11-29T20:34:46Z
