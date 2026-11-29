@@ -111,6 +111,43 @@ test("Retry keeps the focus while the references are read again", async () => {
   }
 });
 
+// R1 of the spec: a held control "says that it is busy". Every other read button this change
+// holds says so in its own words while its read is out ("Loading…", "Retrying…"); Retry here is
+// held with nothing that says the references are being read again: its text, name and
+// description stay "Retry".
+test("Retry says it is busy while the references are read again", async () => {
+  const unavailable = new Error("References unavailable.");
+  const answer = Promise.withResolvers<GraphReferences>();
+  const getReferences = spyOn(api, "getReferences")
+    .mockRejectedValueOnce(unavailable)
+    .mockImplementation(() => answer.promise);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ReferencedBy reference="dispatch://CORE-1" />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    await userEvent.setup().click(retry);
+    await waitFor(() => expect(getReferences).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
+    const said = [
+      retry.textContent,
+      retry.getAttribute("aria-label"),
+      retry.getAttribute("aria-description"),
+    ].join(" ");
+    expect(said).toContain("…");
+  } finally {
+    await act(async () => answer.reject(unavailable));
+    view.unmount();
+    client.clear();
+    getReferences.mockRestore();
+  }
+});
+
 test("an answers edge is labelled Answer", async () => {
   const { getReferences, view } = renderPanel({
     edges: [
