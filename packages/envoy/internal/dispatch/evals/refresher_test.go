@@ -1085,6 +1085,52 @@ func TestAWalkStopsBetweenDaysWhenAWakeIsOwed(t *testing.T) {
 	}
 }
 
+// TestAWalkFoldsTheFiguresOfTheDaysItWroteBeforeThePassReadsTheChangeLog: a pass's walks write
+// each day in a transaction of its own and fold the stored figures of the days they wrote at their
+// end (foldWalked), before the pass reads the change log (figureChanges), so a view recomputed
+// after the walks' commits reads the figures of the rows they wrote. Over the delivery and Legion
+// histories, settled, so every project's figures are folded through two days after today, a pass
+// of the next UTC day runs its walks alone (walk), which write the next day's rows of the delivery
+// walk and of the history's Legion walk, a day the stored ranges ending on the last end day hold;
+// right after them, before any read of the change log, the stored figures are the fold of the rows
+// that stand (expectTruth). Red where the walks leave the figures of their days to the read of the
+// change log: until it, the stored figures hold no figure of the new day.
+func TestAWalkFoldsTheFiguresOfTheDaysItWroteBeforeThePassReadsTheChangeLog(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	ctx := t.Context()
+	_, legion := r.seedHistories(t)
+	r.settle(t)
+	before := r.storedFigures(t)
+	expectTruth(t, "once the refresher settled", before, r.truthFigures(t))
+	next := refresherToday.AddDate(0, 0, 1)
+	pass := r.registry.newRefresh(r.build, r.now.Add(24*time.Hour), r.batch)
+	if err := pass.load(ctx, r.seeds); err != nil {
+		t.Fatalf("load the refresher's pass of %s: %v", next.Format(time.DateOnly), err)
+	}
+	pass.beginPage()
+	if _, _, err := pass.walk(ctx); err != nil {
+		t.Fatalf("walk %s: %v", next.Format(time.DateOnly), err)
+	}
+	delivered, legioned := false, false
+	for day := range pass.report.days {
+		if day.day.Equal(next) {
+			delivered = delivered || day.family == walkDelivery
+			legioned = legioned || day.family == walkLegion && day.project == legion.Project
+		}
+	}
+	if !delivered || !legioned {
+		t.Fatalf("the walks wrote %v, and the check needs the delivery walk's rows of %s and %s's Legion rows among them", pass.report.sorted(), next.Format(time.DateOnly), legion.Project)
+	}
+	truth := r.truthFigures(t)
+	moved := staleFiguresOf(t, before, truth)
+	if len(moved) == 0 {
+		t.Fatalf("the walks of %s moved no stored figure, and the check needs them to move some", next.Format(time.DateOnly))
+	}
+	expectTruth(t, "right after the walks of the next day, before the pass reads the change log", r.storedFigures(t), truth)
+	t.Logf("the walks of %s wrote %v and moved the stored figures of %d cuts", next.Format(time.DateOnly), pass.report.sorted(), len(moved))
+}
+
 // TestAWalkBatchThatStopsForAWakeKeepsItsDaysForTheNextPass: woken as the server wakes it, by a hub
 // on the change log's channel, the refresher is woken by its own day writes too, and a batch of the
 // walks stops between two days whenever a wake is owed; the owed pass, which starts at once, does
