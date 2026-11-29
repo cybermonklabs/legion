@@ -399,10 +399,10 @@ type figureGroup struct {
 // the row's sample keys beside them (sortSamples), so every range of the series reads its ranks
 // across them (measures.MergedSamples, which finds them sorted); a series with a -0 or a NaN keeps
 // its rows' samples in the order they were stored, which the merge and sort of each range reads as
-// a read of the rows does, in the same order. Its parts are the rows' with each pull request two
-// kinds of row time counted once (shippedOnce), which answers the same parts in any order of the
-// samples: the rows of a union cut share their samples with the rows of each deploy repository's
-// cut (readFoldGroups), which another group may have sorted already. A repository cut's zero parts
+// a read of the rows does, in the same order. Its parts are the rows' with each pull request
+// counted once (shippedOnce), which answers the same parts in any order of the samples: the rows
+// of a union cut share their samples with the rows of each deploy repository's cut
+// (readFoldGroups), which another group may have sorted already. A repository cut's zero parts
 // (cutZeros) are added once, here, for every range and day of the group: each is a part of one
 // day alone, so the parts of a range's days are those a read of that range folds.
 func newFigureGroup(entry Entry, key int64, rows []WindowRow) *figureGroup {

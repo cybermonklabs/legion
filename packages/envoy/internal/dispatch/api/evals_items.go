@@ -181,7 +181,7 @@ type evalRequestReads struct {
 // pr-ci's jobs and its day rows both read, and the record's rows behind a failure measure, which
 // its deploys and its failures both read.
 type evalRangeReads struct {
-	counted      map[string]map[string][]evals.Member
+	counted      map[string]map[string][]string
 	days         []evals.DayRow
 	read         bool
 	failures     []evals.FailureItem
@@ -725,11 +725,10 @@ func (s *server) unownedItemRows(ctx context.Context, read evalItemsRead) ([]eva
 // counted is the items family's day rows of the project counted on the days of days, under the
 // deploy repositories the eval's read reads (evals.DeployRepoOf), those of the repositories the
 // request names where it names any: each item's row key, with each member that counts it, which
-// names the deploy repository it counts under and the deploy that ships it (evals.Member.ShippedBy,
-// "" for a member that names none), so a key the rows count holds an entry and any other key none.
-// Those of the range's own days are read once a range (evalRangeReads), for every reader of the
-// range that reads them.
-func (s *server) counted(ctx context.Context, read evalItemsRead, family string, days evals.Range) (map[string][]evals.Member, error) {
+// names the deploy that ships it (evals.Member.ShippedBy, "" for a member that names none), so a
+// key the rows count holds an entry and any other key none. Those of the range's own days are read
+// once a range (evalRangeReads), for every reader of the range that reads them.
+func (s *server) counted(ctx context.Context, read evalItemsRead, family string, days evals.Range) (map[string][]string, error) {
 	ranged := days == read.rng.days
 	if keys, held := read.shared.counted[family]; ranged && held {
 		return keys, nil
@@ -738,13 +737,13 @@ func (s *server) counted(ctx context.Context, read evalItemsRead, family string,
 	if err != nil {
 		return nil, err
 	}
-	keys := make(map[string][]evals.Member, len(items))
+	keys := make(map[string][]string, len(items))
 	for _, item := range items {
-		keys[item.RowKey] = append(keys[item.RowKey], item.Member)
+		keys[item.RowKey] = append(keys[item.RowKey], item.ShippedBy)
 	}
 	if ranged {
 		if read.shared.counted == nil {
-			read.shared.counted = map[string]map[string][]evals.Member{}
+			read.shared.counted = map[string]map[string][]string{}
 		}
 		read.shared.counted[family] = keys
 	}
@@ -815,7 +814,7 @@ func (s *server) pullRequestItemRows(ctx context.Context, read evalItemsRead) ([
 	}
 	anchored := false
 	for _, ships := range members {
-		anchored = anchored || slices.ContainsFunc(ships, func(member evals.Member) bool { return evals.IsPostedMember(member.ShippedBy) })
+		anchored = anchored || slices.ContainsFunc(ships, evals.IsPostedMember)
 	}
 	if anchored {
 		posted, err := prodevents.PostedDeploysFrom(ctx, read.tx, read.project, read.rng.days.From)
@@ -852,7 +851,7 @@ func (s *server) pullRequestItemRows(ctx context.Context, read evalItemsRead) ([
 		// first is the first of the deploys its members name, and github the first GitHub one.
 		var first, github *shipping
 		for _, by := range ships {
-			candidate, named := deploys[by.ShippedBy]
+			candidate, named := deploys[by]
 			if !named {
 				continue
 			}
