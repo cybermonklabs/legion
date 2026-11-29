@@ -25,10 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// listenerRelay lets this test hold one NATS request from the listener, then drop the live link so
-// nats.go reconnects through the same relay. New connections forward normally, unless cut has
-// severed the relay: from then on every connection it accepts is refused, which is how a bus that
-// has gone away under the listener looks.
+// listenerRelay can withhold client traffic after a trigger, drop the links so the clients
+// reconnect through the same relay, and replay the held request through a test connection.
+// cut instead refuses new connections for the rest of the test.
 type listenerRelay struct {
 	listener net.Listener
 	target   string
@@ -48,13 +47,14 @@ type listenerRelay struct {
 	hookTrigger []byte
 	hookAfter   int
 	links       []*listenerRelayLink
+	heldBy      *listenerRelayLink // first link to swallow traffic in this arm
 
 	swallowed chan struct{}
 }
 
 type listenerRelayLink struct {
 	client, server net.Conn
-	swallow        atomic.Bool
+	held           []byte // bytes from the triggering occurrence on
 	seen           []byte
 }
 
@@ -119,14 +119,8 @@ func (r *listenerRelay) relay(client net.Conn) {
 	buffer := make([]byte, 32*1024)
 	for {
 		n, err := client.Read(buffer)
-		if n > 0 && !link.swallow.Load() {
-			if r.shouldSwallow(link, buffer[:n]) {
-				link.swallow.Store(true)
-				select {
-				case r.swallowed <- struct{}{}:
-				default:
-				}
-			} else if _, writeErr := server.Write(buffer[:n]); writeErr != nil {
+		if n > 0 && !r.shouldSwallow(link, buffer[:n]) {
+			if _, writeErr := server.Write(buffer[:n]); writeErr != nil {
 				return
 			}
 		}
@@ -136,26 +130,80 @@ func (r *listenerRelay) relay(client net.Conn) {
 	}
 }
 
+// shouldSwallow stops forwarding at the read that completes the trigger. It keeps the
+// bytes from the triggering occurrence and appends later reads. release uses the first such link.
 func (r *listenerRelay) shouldSwallow(link *listenerRelayLink, data []byte) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if link.held != nil {
+		link.held = append(link.held, data...)
+		return true
+	}
+	if r.trigger == nil && r.hook == nil {
+		return false
+	}
 	link.seen = append(link.seen, data...)
 	if r.hook != nil && bytes.Count(link.seen, r.hookTrigger) >= r.hookAfter {
 		hook := r.hook
 		r.hook = nil
 		hook()
 	}
-	return r.holdAfter > 0 && bytes.Count(link.seen, r.trigger) >= r.holdAfter
+	if r.holdAfter == 0 || bytes.Count(link.seen, r.trigger) < r.holdAfter {
+		return false
+	}
+	end := 0
+	for range r.holdAfter {
+		end += bytes.Index(link.seen[end:], r.trigger) + len(r.trigger)
+	}
+	link.held = link.seen[end-len(r.trigger):]
+	link.seen = nil
+	if r.heldBy == nil {
+		r.heldBy = link
+	}
+	select {
+	case r.swallowed <- struct{}{}:
+	default:
+	}
+	return true
 }
 
+// arm starts a new trigger count on each link. A link that reaches occurrence stops
+// forwarding client traffic. An occurrence of zero disarms the hold on links still forwarding.
 func (r *listenerRelay) arm(trigger string, occurrence int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.trigger = []byte(trigger)
 	r.holdAfter = occurrence
+	if occurrence == 0 {
+		r.trigger = nil
+	}
+	r.heldBy = nil
 	for _, link := range r.links {
 		link.seen = nil
 	}
+}
+
+// watchDurable counts the listener's durable lookups from startup without holding any.
+func (r *listenerRelay) watchDurable(consumer string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.trigger = []byte("PUB $JS.API.CONSUMER.INFO." + bus.Stream + "." + consumer + " ")
+}
+
+// holdNextBind arms the second lookup of a bind. The startup check is lookup 1, then each
+// attempt checks the durable before registering its bind and looking it up again. Counting
+// from startup keeps the pair aligned even if the first lookup of a retry has already passed.
+func (r *listenerRelay) holdNextBind(t *testing.T) {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, link := range r.links {
+		if seen := bytes.Count(link.seen, r.trigger); seen >= 3 {
+			r.holdAfter = seen + 1 + seen%2 // next odd-numbered lookup
+			return
+		}
+	}
+	t.Fatal("relay did not see the startup lookup and the first durable bind's two lookups")
 }
 
 // pause holds the protocol line completing the occurrence'th match of trigger, runs hook, and
@@ -175,9 +223,13 @@ func (r *listenerRelay) pause(trigger string, occurrence int, hook func()) {
 	}
 }
 
+// drop closes the live links and disarms the hold so reconnects forward normally. It keeps
+// the already held bytes for release.
 func (r *listenerRelay) drop() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.trigger = nil
+	r.holdAfter = 0
 	for _, link := range r.links {
 		_ = link.client.Close()
 		if link.server != nil {
@@ -185,6 +237,43 @@ func (r *listenerRelay) drop() {
 		}
 	}
 	r.links = nil
+}
+
+// heldRequest reads the complete PUB request at the start of the held bytes, if present.
+func (r *listenerRelay) heldRequest() (natsgo.Msg, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.heldBy == nil {
+		return natsgo.Msg{}, false
+	}
+	header, rest, complete := bytes.Cut(r.heldBy.held, []byte("\r\n"))
+	fields := strings.Fields(string(header))
+	if !complete || len(fields) != 4 || fields[0] != "PUB" {
+		return natsgo.Msg{}, false
+	}
+	size, err := strconv.Atoi(fields[3])
+	if err != nil || size < 0 || size > len(rest)-2 || !bytes.HasPrefix(rest[size:], []byte("\r\n")) {
+		return natsgo.Msg{}, false
+	}
+	return natsgo.Msg{Subject: fields[1], Reply: fields[2], Data: rest[:size]}, true
+}
+
+// release replays just the held request over the test's direct connection to the server.
+// The server replies to the listener's original inbox, resubscribed on reconnect.
+func (r *listenerRelay) release(t *testing.T, publisher *natsgo.Conn) {
+	t.Helper()
+	request, ok := r.heldRequest()
+	if !ok {
+		t.Fatal("relay did not capture a complete NATS PUB request with a reply inbox")
+	}
+	if err := publisher.PublishRequest(request.Subject, request.Reply, request.Data); err != nil {
+		t.Fatalf("replay held request for %s: %v", request.Subject, err)
+	}
+	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
+	defer cancel()
+	if err := publisher.FlushWithContext(ctx); err != nil {
+		t.Fatalf("flush the replay of the held request for %s: %v", request.Subject, err)
+	}
 }
 
 // cut drops every live link as drop does and refuses every connection accepted after it, so the
@@ -196,13 +285,15 @@ func (r *listenerRelay) cut() {
 	r.drop()
 }
 
+// close stops accepting clients and cuts the remaining links.
 func (r *listenerRelay) close() {
 	_ = r.listener.Close()
 	r.cut()
 }
 
-// During a deploy, a reconnect can interrupt the replacement's durable bind. The reconnect must
-// leave that bind to finish, keep the role lane forwarding, then make SIGTERM an ordered shutdown.
+// During a deploy, the replacement reconnects while its durable lookup is held. Recovery
+// must leave the bind in flight while the role lane forwards messages. After a recovery
+// attempt leaves the bind alone, SIGTERM and the released lookup let startup shut down in order.
 func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testing.T) {
 	t.Parallel()
 	const (
@@ -231,7 +322,8 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 		}
 		return "consumer is not push-bound", info.PushBound
 	})
-	listener := startListenerProcess(t, jetStreamWaitListenerBinary(t), relay.relayed, machineID)
+	relay.watchDurable(consumer)
+	listener := startListenerProcess(t, promptListenerBinary(t), relay.relayed, machineID)
 	listener.WaitForOutput(t, "subscribe failed, retrying")
 
 	holder, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -259,8 +351,13 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 		t.Fatalf("flush the subscription as %s: %v", holderID, err)
 	}
 
-	relay.arm("$JS.API.CONSUMER.INFO.", 2)
+	relay.holdNextBind(t)
 	testwait.Receive(t, "the listener's durable bind to reach the controlled relay", relay.swallowed)
+	// The trigger can arrive before the rest of the request on a split TCP read.
+	testwait.Until(t, "the relay to capture the complete durable lookup", func() (string, bool) {
+		_, ok := relay.heldRequest()
+		return "incomplete NATS PUB request", ok
+	})
 	relay.drop()
 	// The role lane holds a connection of its own (bus.ConnectRoleLane), which reconnects, and sends
 	// its subscription again, beside the main client's.
@@ -318,8 +415,22 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 		}
 	}
 
+	// Wait for a new recovery attempt to leave the bind in flight. Sending SIGTERM and
+	// releasing just after that restore gives shutdown the full backoff before recovery can
+	// try to bind the durable itself in the gap between the lookup returning and client close.
+	const recoveryAttempt = "envoy nats recovery attempt name=envoy attempt="
+	attempts := strings.Count(listener.Output.String(), recoveryAttempt)
+	testwait.Until(t, "the next main client recovery attempt to finish its restore", func() (string, bool) {
+		out := listener.Output.String()
+		if strings.Count(out, recoveryAttempt) <= attempts {
+			return out, false
+		}
+		tail := out[strings.LastIndex(out, recoveryAttempt):]
+		return out, strings.Contains(tail, leftToBind+" name=envoy ") || firstErrorLine(out) != ""
+	})
 	listener.Terminate(t)
-	listener.WaitExit(t, "SIGTERM during the bind in flight")
+	relay.release(t, publisher)
+	listener.WaitExit(t, "SIGTERM with the bind held until after the signal")
 	output = listener.Output.String()
 	for _, line := range []string{"received signal, shutting down", "envoy-listener shutdown complete"} {
 		if !strings.Contains(output, line) {
