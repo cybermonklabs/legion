@@ -363,7 +363,7 @@ function focusedRow(): string | undefined {
 
 /** The rows `drawn` holds beside `named`, the rows whose `focused` prop the press changed: the
  *  row that lost the focus and the row that took it, each drawn again for its own prop, as it
- *  always was (dispatch://INFRA-5939/comment/5883e47d-b955-4a09-8950-14a04768e56d). */
+ *  always was. */
 function besideTheFocus(
   drawn: readonly (string | undefined)[],
   named: readonly (string | undefined)[]

@@ -287,8 +287,8 @@ export function MarginSheet({
   // `styles.css` docks the bar by: an attribute, not `body:has()`. Chromium checks a `:has()`
   // anchored at `<body>` against every element under it, and then every row the new issue page
   // added or took away at 390 px restyled each button, paragraph and text of the page, 3,103
-  // elements of a fold of INFRA-1196's size (INFRA-5939, decision 601). Set in the commit that
-  // expands the sheet, before it paints, as the `:has()` read the sheet's own `data-expanded`.
+  // elements of a fold of the root issue's size (the root's decision 601). Set in the commit
+  // that expands the sheet, before it paints, as the `:has()` read the sheet's own `data-expanded`.
   useLayoutEffect(() => {
     if (!sheet.expanded) return;
     expandedSheets += 1;

@@ -338,7 +338,7 @@ async function holdMoves(
  *   row whose node Graph indents and which has a sibling above it, then `Tab`, which draws the
  *   node as a child of that sibling within 200 ms (`AFTER_LOAD_INDENT`), read once, since the
  *   page draws it before the server answers; `Shift+Tab` puts it back after the reading, and the
- *   row waits for that write's answer. It is owed while dispatch://INFRA-6327 is not under this
+ *   row waits for that write's answer. It is owed while the fast-changes part is not under this
  *   branch's head (`fastChangesGate`).
  *
  * The rows of one worker share its seed (`test` of `e2e/issue-page-load.ts`), so they run in the
@@ -438,7 +438,7 @@ for (const view of LOAD_VIEWS) {
     });
     printShifts(`${prefix}.layout-shift`, loads);
     // Whether the typeface landed before the first screen was painted: a swap after it moves
-    // the rows it wraps again (dispatch://INFRA-5939/comment/82020255-8eaf-4d3d-841e-bdb51d0bf410).
+    // the rows it wraps again.
     // Beside it, the font file's request and the new page's lazy chunk, each `start-end`, and the
     // end of the last script before the paint, so a later paint shows whether the font's fetch
     // stood in the chunks' way.
@@ -752,7 +752,7 @@ const INDENT_ROW_MS = 600_000;
 const MOVE_ANSWER_MS = 30_000;
 
 /** The path of the write of a node's place that Graph sends for an Indent or an Outdent: the
- *  `PATCH` of a move (`PATCH /api/v1/issues/{key}/nodes/{id}`, dispatch://INFRA-6327's R3 and
+ *  `PATCH` of a move (`PATCH /api/v1/issues/{key}/nodes/{id}`, the fast-changes part's R3 and
  *  R6). */
 const NODE_MOVE_PATH = /^\/api\/v1\/issues\/[^/]+\/nodes\/[^/]+$/;
 

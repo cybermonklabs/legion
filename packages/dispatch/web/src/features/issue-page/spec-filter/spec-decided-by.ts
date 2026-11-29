@@ -240,7 +240,7 @@ export function specDecidedBy({
   /** The asks read's rows, given only while Conversation's outline read is still out or building
    *  `root` (`SpecFilterBody.tsx`), so a statement under an answered ask draws its heading,
    *  decision cell and `because` line from the first drawing rather than growing once `root`
-   *  arrives (dispatch://INFRA-5939/comment/90452577-dd0c-419a-b7cb-cc29a65016a8, item 1). */
+   *  arrives. */
   readonly asks?: readonly IssueAskThreadRow[];
   /** Whether the asks read holds an answer. A person's decision is drawn by the answer they
    *  gave, whose question the tree holds once that read is in; until it is, the decision is

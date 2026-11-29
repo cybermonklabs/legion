@@ -205,8 +205,7 @@ function boxClasses(element: Element | null): string[] {
 // decision waits on the reader too and the "+" goes, "(2)", and the count keeps its place and its
 // box, the "+"'s width included (the count holds the
 // "+"'s place, `data-plus-held`), so the approval control after it - "Not requested" - is the same
-// element at the same place in the line before and after
-// (dispatch://INFRA-5939/comment/4dd365f7-6a58-4cca-ac93-b64298f71d02).
+// element at the same place in the line before and after.
 test("the count's + goes as the tree read answers, and the count keeps its place and box, the +'s width included", async () => {
   // An agent's decision that shaped the spec's statement `r1`, which the coverage read holds, so
   // the decision waits on the reader's review once the tree read says no Change stands on it.
@@ -266,8 +265,7 @@ test("the count's + goes as the tree read answers, and the count keeps its place
   ).toBe(glyphsBefore);
   expect(plusHeld?.className, "the held + is seen").toContain("after:invisible");
   expect(plusHeld?.getAttribute("aria-hidden"), "the held + is heard").toBe("true");
-  // The held "+" stands after the brackets, so nothing but the number stands between them
-  // (dispatch://INFRA-5939/comment/44dc3103-b601-4856-8aae-b6d849889b4e).
+  // The held "+" stands after the brackets, so nothing but the number stands between them.
   const number = chip?.querySelector(`[${AUTHOR_TEXT_ATTRIBUTE}]`) ?? null;
   expect(number?.textContent, "the brackets hold more than the number").toBe("2");
   expect(

@@ -27,7 +27,7 @@ export function IssuePage(): ReactNode {
  * the new page, before its chunk loads. Only the new page's stack names it, so the browser would
  * otherwise request it only once that page first draws text, and on a slow machine the swap then
  * came after the first screen and moved its rows (Row 1 at 390 px, 0.131 in five loads,
- * dispatch://INFRA-5939/comment/82020255-8eaf-4d3d-841e-bdb51d0bf410). The file is one variable
+ * before this request). The file is one variable
  * face that holds every weight the page draws, so one load requests it, and a load already asked
  * is answered from the one the browser holds. It runs in the render, since the page's effects run
  * only once the lazy chunk has loaded. Today's page requests nothing.

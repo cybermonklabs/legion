@@ -1,6 +1,6 @@
 /** `bun packages/dispatch/e2e/tools/today-page-modules.ts`, from any directory: prints each module
  *  that today's issue page loads, one path to a line from the repository's root, sorted and
- *  unique. Verification v4's `c-today-added-lines` of dispatch://INFRA-5939 reads it: a file it
+ *  unique. Verification v4's `c-today-added-lines` of the load-time part reads it: a file it
  *  prints may change only by added lines, so that a reader who has not turned the new issue page
  *  on is served the page as it was.
  *

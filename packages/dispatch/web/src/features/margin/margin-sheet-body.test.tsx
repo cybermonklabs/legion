@@ -12,9 +12,9 @@ import { MarginSheet } from "./MarginSheet";
  * `body:has()` of the sheet's own `data-expanded`. Chromium checks a `:has()` anchored at `<body>`
  * against every element under it, and the rule's `:has()` held at every width below 1280 px, so on
  * the new issue page at 390 px each row a fold took away, or an unfold added, restyled each
- * button, paragraph and text of the page: 3,103 elements of a fold of INFRA-1196's size, where the
- * same fold restyles 12 at 1440 px (INFRA-5939, decision 601). Each case reads `<body>` as the
- * docking rule reads it.
+ * button, paragraph and text of the page: 3,103 elements of a fold of the root issue's size,
+ * where the same fold restyles 12 at 1440 px (the root's decision 601). Each case reads `<body>`
+ * as the docking rule reads it.
  */
 
 // The sheet's cards draw through the shared renderer, whose Markdown engine loads lazily.

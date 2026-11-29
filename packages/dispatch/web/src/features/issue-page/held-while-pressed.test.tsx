@@ -29,8 +29,7 @@ import type { TreeAnswer } from "./tree-read/tree-read";
 
 /**
  * The header's count of what waits on the reader while a press on the view row waits on its
- * view's reads (`view-press.tsx`'s `useHeldWhilePressed`, load cut 2 of INFRA-5939,
- * dispatch://INFRA-5939/comment/58823816-4624-44ab-90b0-cf7cd63bff7f). A read the count is worked
+ * view's reads (`view-press.tsx`'s `useHeldWhilePressed`, load cut 2). A read the count is worked
  * out from that answers while the press waits draws the view pressed first: every commit until
  * the one that draws the view's rows shows the count as it was when the press was made, and the
  * count that answer makes comes after, in the task that lets the hold go. While the count is held

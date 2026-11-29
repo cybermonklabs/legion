@@ -1206,7 +1206,7 @@ test("each row of each view and of the children's section has one elementtiming 
 // The element that paints a row's first line is chosen from what the paint built and what the
 // row's host says of its words, with no read of computed style or of layout: a read of either
 // after a paint makes the engine recalculate style or lay the page out in that task, once for
-// each row the page draws (INFRA-5939's profile of the load at the base).
+// each row the page draws (the load-time part's profile of the load at the base).
 test("choosing the element that paints a row's first line reads no computed style and no layout", async () => {
   await markingReadsNoStyle();
 });

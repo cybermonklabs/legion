@@ -572,8 +572,8 @@ const VIEW_ACTS = new Map(PRESET_ORDER.map((preset) => [viewActName(preset), pre
 
 /** Whether a request is the read the named step draws its result from. An unfold or a paging
  *  press may read a page of the tree. A view press may read that view's tree or its filter.
- *  Other reads, including reference titles and replies, do not measure the act
- *  (dispatch://INFRA-5939/comment/97bce61c-cfa9-459c-b4ee-428de69eeb36). */
+ *  Other reads, including reference titles and replies, do not measure the act: its result
+ *  waits for none of them. */
 function isActRead(address: string, view: Preset | undefined, page: boolean): boolean {
   const url = new URL(address);
   const route = url.pathname.match(/^\/api\/v1\/issues\/[^/]+\/(tree|decisions)$/)?.[1];
@@ -588,8 +588,7 @@ function isActRead(address: string, view: Preset | undefined, page: boolean): bo
 
 /** Reads the step's time from its event to the frame showing its result. Where the act needs a
  *  read whose answer the page does not hold at the event - either sent after the event, or sent
- *  before it and still in flight at it (Verification v31,
- *  dispatch://INFRA-5939/comment/90452577-dd0c-419a-b7cb-cc29a65016a8) - each matching request
+ *  before it and still in flight at it (Verification v31) - each matching request
  *  answered by the callback of the frame that found the result counts toward the three read
  *  bounds, with `sent` equal to 0 where a matching read was already out at the event. Only a read
  *  answered before the event leaves the act read once, from the event to the result. Only a

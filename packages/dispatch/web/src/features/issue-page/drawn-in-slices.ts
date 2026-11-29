@@ -14,9 +14,9 @@ import { abortOnReaderAct } from "./useNodeEditing";
  * that fill one screen above it and one below, or from the first row the rows that fill the window
  * below it alone - and every other row is drawn in slices after it.
  * Every word of every row is in the document once the slices have run, and no row is hidden or
- * taken out of the document again (R4: no row is windowed out; the architect's ruling of
- * dispatch://INFRA-5939/comment/42f48939-b821-43d5-b30a-2ac645a1cbf6 took out the
- * `content-visibility` rule that once skipped rows far from the screen).
+ * taken out of the document again (R4: no row is windowed out; the architect took out the
+ * `content-visibility` rule that once skipped rows far from the screen, since its 96 px stand-in
+ * changed each row's height as the browser painted it).
  *
  * Each slice is a task of its own, asked of `scheduler.postTask` where the browser has it and of
  * `setTimeout(0)` where it does not, and it commits its rows with `flushSync` inside that task,

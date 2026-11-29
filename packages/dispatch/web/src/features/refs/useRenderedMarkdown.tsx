@@ -311,7 +311,7 @@ const markedLines = new WeakMap<HTMLElement, Element>();
  *
  * It reads no computed style and no layout: a read of either after a paint makes the engine
  * recalculate style or lay the page out in the task that paints, for every row of a page that
- * marks them (INFRA-5939's profile of the issue page's load).
+ * marks them (the load-time part's profile of the issue page's load).
  */
 function firstLineElement(body: HTMLElement): Element | undefined {
   const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);

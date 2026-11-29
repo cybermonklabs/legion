@@ -902,7 +902,7 @@ export interface LoadBounds {
 
 /** The bound of every wait of a load, so that no page can hold the run: a load that waits past
  *  one stops there, prints the bound it stopped at, reads `none` for whatever it had not read, and
- *  the run goes on with the next load. Each is far past what a load of INFRA-1196 takes, and past
+ *  the run goes on with the next load. Each is far past what the root issue's load takes, and past
  *  the waits of `e2e/load-instruments.ts` inside it (90 s for a load's end, 60 s for a step's
  *  target, 10 s for its result), which end a wait the page answers; these end one it does not,
  *  such as a read the page's main thread never runs. */
@@ -913,7 +913,7 @@ export const LOAD_BOUNDS: LoadBounds = {
   /** The close of the load's browser context, and of the browser after the last load. */
   close: { ms: 30_000, name: "close-wait" },
   /** From the navigation to the first frame that holds a row of the view or its empty line: past
-   *  the 165 s after which a cold load of INFRA-663 (9,252 comments) on part N's base had drawn no
+   *  the 165 s after which a cold load of a 9,252-comment issue on part N's base had drawn no
    *  page (Verification v7, `c-real-data`). */
   firstScreen: { ms: 180_000, name: "first-screen-wait" },
   /** The load's end (`waitForLoadEnd`), as the load ends and again after its acts. */

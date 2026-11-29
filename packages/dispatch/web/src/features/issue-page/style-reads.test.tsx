@@ -13,7 +13,7 @@ import { wordsScrollSheet } from "./words-scroll-fixtures";
 /**
  * What a row's tab-stop pass reads (decision 503 (b)). `useOutOfTabOrder` takes every element
  * that scrolls its own content out of the tab order, and whether one scrolls is its computed
- * style (`scrolls`). On INFRA-1196 the pass read the computed style of every element of every
+ * style (`scrolls`). On the root issue the pass read the computed style of every element of every
  * row's words, 2.1 s of one load (decision 500 (3)). An element that no rule, class or style
  * gives an overflow cannot scroll, so the pass reads the style of none of them.
  */

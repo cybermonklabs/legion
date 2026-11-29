@@ -11,7 +11,7 @@
  *
  * `splitSyncInWorker` runs the cut in `sync-parts.worker.ts`, off the page's thread: on the largest
  * seed it took 24 ms at 1440 px and 29 ms at 390 px, each the fourth smallest of five loads
- * (dispatch://INFRA-5939/comment/6dc882f3-5a0d-44d6-9ff8-591f2ace4f2b). Where no worker can be
+ * (the load-time part's measures for decisions 544 and 547). Where no worker can be
  * made or the worker fails, the page cuts the update itself, in a task of its own.
  */
 import { writeVarUint } from "lib0/encoding";

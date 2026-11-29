@@ -42,9 +42,9 @@ import { readOut } from "./tree-read/tree-read";
  * answer meanwhile - the header's count of what waits on the reader - is held as it was when the
  * press was made (`useHeldWhilePressed`), and let go in one task at background priority once the
  * stage says the view the address moved to has drawn from its reads, painted (`drawn`): so the
- * view pressed is drawn first, and the work of those answers comes after it (load cut 2,
- * dispatch://INFRA-5939/comment/58823816-4624-44ab-90b0-cf7cd63bff7f). The hold is a store of its
- * own too, and a holder is drawn again only as a hold is let go, so a press's commit draws none.
+ * view pressed is drawn first, and the work of those answers comes after it (load cut 2). The
+ * hold is a store of its own too, and a holder is drawn again only as a hold is let go, so a
+ * press's commit draws none.
  */
 export interface ViewPress {
   /** Turns `to` on by `move`, which moves the address: at once where none of `sent`, the reads the

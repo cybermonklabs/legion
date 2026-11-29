@@ -39,11 +39,11 @@ const ROOT_VIEWS = [
   "graph",
 ];
 
-/** The three views a later part adds to the view row's list, each by the issue of that part. */
+/** The three views a later part adds to the view row's list, each by the name of that part. */
 const LATER_VIEWS: Readonly<Record<string, string>> = {
-  dashboard: "INFRA-5702",
-  documents: "INFRA-3940",
-  threads: "INFRA-5704",
+  dashboard: "Dashboard's part",
+  documents: "part N",
+  threads: "the Threads part",
 };
 
 test("the load rows read every view the view row draws and owe the three later views", () => {

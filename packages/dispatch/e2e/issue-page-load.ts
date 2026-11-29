@@ -124,9 +124,9 @@ const ROOT_VIEWS = [
 
 /** The three views a later part adds to the view row's list, each with its word and its part. */
 const LATER_VIEWS: Readonly<Record<string, { readonly name: string; readonly part: string }>> = {
-  dashboard: { name: "Dashboard", part: "INFRA-5702, Dashboard's part," },
-  documents: { name: "Documents", part: "INFRA-3940, part N, which adds Documents to the row," },
-  threads: { name: "Threads", part: "INFRA-5704, the Threads part," },
+  dashboard: { name: "Dashboard", part: "Dashboard's part" },
+  documents: { name: "Documents", part: "part N, which adds Documents to the row," },
+  threads: { name: "Threads", part: "the Threads part" },
 };
 
 /** Every view a load row reads: each the view row's list holds at this head, and Dashboard,
@@ -431,8 +431,7 @@ export const AFTER_LOAD_INDENT: LoadAct = {
 };
 
 /** The store of each change of Graph from its press to its answer, which the fast-changes part
- *  brings, by its path in this package: the module INFRA-1196's architect fixed for it
- *  (dispatch://INFRA-6327/comment/f221c026-f3ca-4252-a4dd-24c486864e04). */
+ *  brings, by its path in this package: the module the root's architect fixed for it. */
 const PENDING_CHANGES_MODULE = "web/src/features/issue-page/graph-edit/pending-changes.ts";
 
 /** Whether a file of the page, by its path under `packages/dispatch`, holds `pattern`: a copy of
@@ -444,7 +443,7 @@ function pageSourceHolds(path: string, pattern: RegExp): boolean {
 }
 
 /**
- * The fast-changes part (dispatch://INFRA-6327), which draws an Indent in Graph before the server
+ * The fast-changes part, which draws an Indent in Graph before the server
  * answers, under this branch's head: the tree under test holds `PENDING_CHANGES_MODULE`, and it
  * exports something. It reads the files the build is made from, as `partUGate` of
  * `e2e/issue-page-t-tree.ts` reads its module, so the Indent's row turns on by itself at the head
@@ -454,7 +453,7 @@ function pageSourceHolds(path: string, pattern: RegExp): boolean {
 export const fastChangesGate: Gate = {
   met: pageSourceHolds(PENDING_CHANGES_MODULE, /^export /m),
   owed:
-    "owed until dispatch://INFRA-6327, the fast-changes part that draws an Indent in Graph " +
+    "owed until the fast-changes part, which draws an Indent in Graph " +
     `before the server answers, is under this branch's head: ${PENDING_CHANGES_MODULE} is not ` +
     `in this tree or exports nothing here; ${OWED_BY}`,
 };

@@ -824,13 +824,13 @@ every wall-clock file, and each of the two load projects has a machine of this j
 
 Both are values of the matrix's one key, `project`, and not rows an `include:` adds: GitHub
 names a matrix leg by all of its values, so a field added to these two would rename them, and
-the checks of dispatch://INFRA-5939 that read their rows name them `alone (chromium-load)` and
+the load-time part's checks that read their rows name them `alone (chromium-load)` and
 `alone (iphone-load)`. Nothing else of the workflow names the projects of this job: the merge
 job reads each leg's name from the run's jobs, and its blob report and row count from the
 artifacts that leg uploaded, so it reads these two as it reads the other three.
 
 Their limits are temporary: 45 minutes for the job and 40 for the browser step, the limits
-dispatch://INFRA-5939 gives the first full-lane run that runs them, since no run had measured
+the load-time part gives the first full-lane run that runs them, since no run had measured
 either leg when they joined the matrix. The three `-alone` legs keep the 15 and 3 minutes the
 section above derives: the job's and the browser step's `timeout-minutes` are each an
 expression on `matrix.project` that gives the two load legs their limit and every other leg the

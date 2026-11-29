@@ -119,9 +119,8 @@ export function IssuePropertiesRow({
   // While a press on the view row waits on its view's reads, the count is worked out from what
   // these reads held as the press was made, and from what they hold once that view has drawn
   // (`useHeldWhilePressed`): a read that answers meanwhile draws the view pressed first, and the
-  // count after it, in a task of its own at background priority (load cut 2,
-  // dispatch://INFRA-5939/comment/58823816-4624-44ab-90b0-cf7cd63bff7f). The count's box holds its
-  // place throughout (`WaitingSlot`, `countHeldGlyphs`).
+  // count after it, in a task of its own at background priority (load cut 2). The count's box
+  // holds its place throughout (`WaitingSlot`, `countHeldGlyphs`).
   const held = useHeldWhilePressed(reads);
   // A count held behind a read that answered while the press waits may be low, so it is not shown
   // as final: it takes the "+" of a count with more to read until the hold is let go (decision
@@ -143,11 +142,10 @@ export function IssuePropertiesRow({
   // another width can wrap the line anew, and the header's height with it, moving the stage
   // under it; at 1440 px, where the line stands on one line, it moves the approval control after
   // the count along the line. Rule 2 forbids both once the view pressed has drawn (row 5 of the
-  // plan's "The count held while a press waits", load cut 2;
-  // dispatch://INFRA-5939/comment/15b7bf25-bcfc-40c9-9024-70025ce633d7). To know that, the count
-  // of the reads as they stand is worked out in that commit, as today, wherever the held count is
-  // behind them: so during a press the hold saves none of the count's work at any width, and
-  // keeps only the count drawn, where its box stays the same.
+  // plan's "The count held while a press waits", load cut 2). To know that, the count of the
+  // reads as they stand is worked out in that commit, as today, wherever the held count is behind
+  // them: so during a press the hold saves none of the count's work at any width, and keeps only
+  // the count drawn, where its box stays the same.
   const letGoAtOnce = useRef(false);
   if (held === reads) letGoAtOnce.current = false;
   const liveWaiting = useWaitingOnReader(issue, nodeIdOf, behind ? reads : undefined);
@@ -173,8 +171,7 @@ export function IssuePropertiesRow({
   useReadUnloadedPages(issue, () => waiting.unread > 0);
   // The count holds the width of "(00+)" whether it draws a "+" or not, as the place held before
   // its reads answer does, so the count's box, and every control after it in the line, keeps its
-  // place as those reads and the tree read answer (decision 583 (1), amended;
-  // dispatch://INFRA-5939/comment/4dd365f7-6a58-4cca-ac93-b64298f71d02).
+  // place as those reads and the tree read answer (decision 583 (1), amended).
   const heldGlyphs = countHeldGlyphs(waiting.total, more);
   // The one shared read of the projects, under the key the shell's sidebar and the search
   // palette already hold, kept fresh by the feed's events as the count's reads are
@@ -406,8 +403,7 @@ const HELD_COUNT_DIGITS = 2;
 
 /**
  * The glyphs the count of what waits on the reader holds past its own, so its box keeps its
- * width while the count may still change (decision 583 (1), amended;
- * dispatch://INFRA-5939/comment/4dd365f7-6a58-4cca-ac93-b64298f71d02): a "0" for each digit the
+ * width while the count may still change (decision 583 (1), amended): a "0" for each digit the
  * number lacks of two, and a "+" where the count draws none. So the place held while the reads
  * are out ("(00)+", `WaitingSlot`), a count drawn as "(9+)" while the tree read is out, which
  * holds "0", and the "(20)" its answer brings, which holds "+", are each as wide as "(00+)", in

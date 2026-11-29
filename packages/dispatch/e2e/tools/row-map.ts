@@ -90,7 +90,7 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
 //
 // The second names the wall-clock projects (`clockProjectNames`, e2e/configurations.ts), the
 // three `-alone` projects and the two load projects. They carry `default: false` since
-// dispatch://INFRA-1280, so a listing that names no project holds no row of
+// that field replaced their `dependencies`, so a listing that names no project holds no row of
 // `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts`, `nested-directive.e2e.ts` or
 // `issue-page-load.e2e.ts` - 51 rows of the first three files in the wall-clock listing before
 // the load projects were added -

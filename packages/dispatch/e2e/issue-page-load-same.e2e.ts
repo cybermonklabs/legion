@@ -691,7 +691,7 @@ test(`${LATE_ROW_TITLE}, and by the filter by words @owed`, async ({ browser, lo
   owedUnless({
     met: opened.filters > 0,
     owed:
-      "owed until INFRA-3940, part N, puts its filter by words in the view row: the view row " +
+      "owed until part N puts its filter by words in the view row: the view row " +
       `holds no ${WORDS_FILTER} here; ${OWED_BY}`,
   });
   const target = lastDrawnOnce(

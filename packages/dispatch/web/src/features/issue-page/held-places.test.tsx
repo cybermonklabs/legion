@@ -27,10 +27,10 @@ import { ViewReadProvider } from "./tree-read/view-read";
  * The places the page holds before their reads answer (R3, "The places held" of the plan), row
  * 1: each view control's count. The view row draws its controls at once and each count only once
  * the reads it is counted from have answered (`slots/view-row.tsx`), so a count drawn into no
- * place held for it widens its control and moves every control after it: on INFRA-1196 a press
- * on Decisions during the load opened Plan (decision 500 (1)). Each filter control holds a room
- * for its signal from its first drawing, empty and of the width the signal will need, and draws
- * the signal into that room (`IssuePresets.tsx`'s `Signal`); Conversation and Graph draw no
+ * place held for it widens its control and moves every control after it: on the root issue a
+ * press on Decisions during the load opened Plan (decision 500 (1)). Each filter control holds a
+ * room for its signal from its first drawing, empty and of the width the signal will need, and
+ * draws the signal into that room (`IssuePresets.tsx`'s `Signal`); Conversation and Graph draw no
  * signal, so they hold no room (R10).
  *
  * A unit test's DOM lays nothing out, so here a control's box is what decides it: the control

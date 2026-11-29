@@ -93,7 +93,7 @@ a {
    `features/issue-page/IssuePage.tsx`), so a load that fetches it in time draws in Inter from its
    first text. A load whose file is not there by then stays in the fallback below for as long as
    that page stays open, with no swap, so nothing the page drew moves when the file arrives
-   (dispatch://INFRA-5939/comment/294feceb-88eb-465a-b585-60bedb61665b). `swap` redrew the text in
+   (the root's decision 609). `swap` redrew the text in
    Inter when the file came, and moved each row whose words it wrapped again; `block` would hide
    the text for up to 3 s. */
 @font-face {
@@ -1022,7 +1022,7 @@ html:has([data-issue-page]) {
    Chromium checks a `:has()` anchored at `<body>` against every element under it, and the new
    issue page's kept block editor draws a selection bar from its load, so at 390 px each row a fold
    took away, or an unfold added, restyled each button, paragraph and text of the page: 3,103
-   elements of a fold of INFRA-1196's size (INFRA-5939, decision 601). */
+   elements of a fold of the root issue's size (the root's decision 601). */
 @media (max-width: 1279px) {
   body[data-margin-sheet-expanded] .dispatch-action-bar {
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `top` inline beside a selection, and only this beats it. */
