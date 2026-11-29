@@ -100,9 +100,12 @@ const otherWriterMaxBytes = 7 << 20
 // until ctx ends, and the step then ends naming the update and ctx's cause: only the caller's
 // context, which every caller bounds by a hang guard, ends it, and no send's own wait does. The
 // caller's context here is a deadline on a clocktest.Fake that the row moves past once the update
-// has been sent twice, so nothing but that move can end the step: a step that went on sending past
-// the end of its context never returns, and the row's receive of its error gives up naming that,
-// and a step that returned before the fake moved fails the row at that return.
+// has been sent a third time and the step is still running, so nothing but that move can end the
+// step: a step that went on sending past the end of its context never returns, and the row's
+// receive of its error gives up naming that. A step that sends again goes on sending, one pause
+// (bucketAppliedInterval) of the wall clock apart, so its third send comes at once, and a step
+// that ended before the fake moved, after however many sends and with whatever error, fails the
+// row at that end.
 func TestAnUpdateTheServerNeverAnswersIsSentAgainUntilTheWaitEnds(t *testing.T) {
 	t.Parallel()
 	js := &scriptedUpdateJetStream{config: nats.StreamConfig{Name: Stream, Replicas: 1}, neverAnswers: true}
@@ -115,10 +118,10 @@ func TestAnUpdateTheServerNeverAnswersIsSentAgainUntilTheWaitEnds(t *testing.T) 
 		return updateStream(ctx, slog.Default(), js, info, raisedToThree, func(again *nats.StreamInfo) bool { return again.Config.Replicas >= 3 })
 	})
 
-	if !untilOrEnded(t, "the update to be sent again while its wait lasts", updated.ended, func() bool {
+	if !untilOrEnded(t, "the update to be sent a third time while its wait lasts", updated.ended, func() bool {
 		sent, _ := js.counts()
-		return len(sent) >= 2
-	}) {
+		return len(sent) >= 3
+	}) || updated.ended() {
 		_, err := updated.await(t, "the update that ended before the fake moved")
 		sent, _ := js.counts()
 		t.Fatalf("an update the server never answers = %v after %d sends, before its wait ended: want it sent again for as long as the wait lasts", err, len(sent))

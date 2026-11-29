@@ -147,17 +147,18 @@ func TestARefusedCreateIsSentOnce(t *testing.T) {
 // A request the server never answers is given up on when the start's wait ends, and the start
 // ends with an error naming the request and that end rather than sending for ever while its port
 // answers /healthz "starting". The wait here is the caller's, a deadline on a clocktest.Fake that
-// the row moves past once the start has sent the read again; with none, it is the start's hang
-// guard (startHangGuard). The start's hang guard and read limits run on the same fake
-// (withWaitClock), as a client's do on its own clock (ensureStream), and the row never moves the
-// fake as far as the guard, so nothing but the caller's deadline can end the start.
+// the row moves past once the start has sent the read a third time and is still running; with
+// none, it is the start's hang guard (startHangGuard). The start's hang guard and read limits run
+// on the same fake (withWaitClock), as a client's do on its own clock (ensureStream), and the row
+// never moves the fake as far as the guard, so nothing but the caller's deadline can end the start.
 //
 // The three rows above lose one send each and so pass however long the wait is. This row is the
 // one that holds the giving up itself: a start that kept sending past the end of its context never
 // returns, and the row's receive of its error gives up naming that. It holds the sending again
-// too: a start that waited on its one read sends no second one, and the row's wait for it gives up
-// naming that, and a start that returned after one read fails the row at that return, before the
-// fake moves.
+// too: a start that waited on its one read sends no second one, and the row's wait for the third
+// gives up naming that. A start that sends again goes on sending, one pause (bucketAppliedInterval)
+// of the wall clock apart, so its third read comes at once, and a start that ended before the fake
+// moved, after however many reads and with whatever error, fails the row at that end.
 func TestAStreamReadTheServerNeverAnswersIsGivenUpOn(t *testing.T) {
 	t.Parallel()
 	js := streamTestJetStream(t)
@@ -171,10 +172,10 @@ func TestAStreamReadTheServerNeverAnswersIsGivenUpOn(t *testing.T) {
 		return ensureStreamWithConfig(ctx, slog.Default(), lost, &cfg, capsAnUnsetStream, atStart)
 	})
 
-	if !untilOrEnded(t, "the start to send the stream read again while its wait lasts", ensured.ended, func() bool {
+	if !untilOrEnded(t, "the start to send the stream read a third time while its wait lasts", ensured.ended, func() bool {
 		reads, _ := lost.sent()
-		return reads >= 2
-	}) {
+		return reads >= 3
+	}) || ensured.ended() {
 		_, err := ensured.await(t, "the start that ended before the fake moved")
 		reads, _ := lost.sent()
 		t.Fatalf("a start whose stream read is never answered = %v after %d reads, before its wait ended: want the read sent again for as long as the wait lasts", err, reads)
