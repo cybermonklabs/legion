@@ -7,7 +7,7 @@ in the workflow file, or, for a value the proof job's matrix carries, in the com
 
 ## The proof step's own limit
 
-`Run the proof` runs `bash "scripts/e2e/$SCRIPT"`, and twenty-three of the thirty hosted scripts
+`Run the proof` runs `bash "scripts/e2e/$SCRIPT"`, and twenty-four of the thirty-one hosted scripts
 source `scripts/e2e/lib/live-daemon-proof.sh`, whose `live_daemon_proof` installs nats-server with
 `go install` through `.github/scripts/ci-retry.sh` at the 180 s module bound,
 5 x 180 + 150 = 1050 s; `scripts/e2e/dispatch-session-settings.sh` retries the same install the
@@ -30,8 +30,9 @@ Each row's measured figure is the one its `timeout_minutes` starts from (the com
   child-adoption.sh, claim-compaction.sh, conflict-merger.sh, conflict-no-takeover.sh,
   experiment.sh, handoff-records.sh, late-completion.sh, left-session-claims.sh,
   merge-wait-readable.sh, owner-steps.sh,
-  parent-waits.sh, plan-ratings.sh, provider-error-retry.sh, register-gate-basis.sh,
-  retro-after-close.sh, review-range.sh, role-prompt-rule.sh, step-records.sh and sub-architect.sh
+  parent-waits.sh, plan-ratings.sh, production-check-look-id.sh, provider-error-retry.sh,
+  register-gate-basis.sh, retro-after-close.sh, review-range.sh, role-prompt-rule.sh,
+  step-records.sh and sub-architect.sh
   at 25 minutes, 1500 + 1050 = 2550 s -> 43 min,
   owner-steps-client.sh and look-names-its-check.sh at 30 minutes, 1800 + 1050 = 2850 s -> 48 min,
   and phase-entry-converge.sh at 20 minutes, 1200 + 1050 = 2250 s -> 38 min.
@@ -99,7 +100,14 @@ run. It sources `lib/live-daemon-proof.sh` and calls `live_daemon_proof` once, s
 carries 1500 + 1050 = 2550 s -> 43 min, and the job carries install-jj's 1500 + 3866 = 5366 s ->
 90 min, where main's 25 minutes sat under both install-jj's 65-minute step and this step's 43.
 Its second sum is the smaller: the steps before install-jj took 28 s, 36 s and 29 s in those
-jobs, and 36 + 3900 = 3936 s (dispatch://INFRA-1545).
+jobs, and 36 + 3900 = 3936 s (dispatch://INFRA-1545). Main's #5894's production-check-look-id.sh
+row came the same way, with its `jj` true, its `bun` false and 25 minutes: its proof step took
+512 s, 500 s and 435 s in jobs 141209086864, 141120753631 and 141114774466 of the dispatched
+e2e.yaml runs 46218721769, 46190541803 and 46188746025 (2026-11-28 and 2026-11-29), so the
+1500 s is 2.9 times its slowest run. The hosted run calls `live_daemon_proof` once, since its
+second call is the `--base-commit` control's, so the step carries 1500 + 1050 = 2550 s -> 43 min
+and the job install-jj's 1500 + 3866 = 5366 s -> 90 min. Its second sum is the smaller: the
+steps before install-jj took 29 s, 29 s and 33 s, and 33 + 3900 = 3933 s (dispatch://INFRA-1545).
 
 Every figure here is derived by hand. What holds them is
 `.github/scripts/select-e2e-proofs.sh`, which refuses a row whose `run_timeout_minutes` is
