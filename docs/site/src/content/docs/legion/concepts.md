@@ -769,8 +769,9 @@ Legion tells the owning architect at once, and no role reports them.
 A defect that a role finds after the task's last step passed starts one too: the role reports it
 with the `legion` tool's `report_defect`.
 A gap found before that goes back as any gap does, and in `accepting` by the owner's return.
-The retro moves no work back, for any cause: a `before_merge` check with no pass at the head, a
-requirement it finds unmet and a stale design each go to `report_defect` too.
+The retro moves no work back, for any cause: a `before_merge` check with no pass at the head (but a
+failed `ci_check`, which is the merger's), a requirement it finds unmet and a stale design each go
+to `report_defect` too.
 The next change is a new pull request of the same issue, on the same branch `legion/<KEY>`, which
 Legion first moves to the head of the base that the last pull request merged into.
 It runs the default steps, or the steps of a plan that its owning architect gives for it before its
