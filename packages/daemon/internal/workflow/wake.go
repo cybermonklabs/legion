@@ -134,6 +134,11 @@ type Pods interface {
 	// CancelPodBackstops drops every open backstop of issue, of each of its claims: a parent that
 	// moves into awaiting_children has no phase for one to wake a claim of it into (awaitChildren).
 	CancelPodBackstops(ctx context.Context, tx pgx.Tx, issue string) error
+	// ArmPodBackstop arms the backstop of issue's claim token, which holds role, to come due at due,
+	// armed at armed, in tx: the fire of an owner's backstop that told nothing, because the owner
+	// was not silent yet, arms it again where that silence would begin (ownerBackstopFired). A
+	// claim with an open backstop keeps the one it has.
+	ArmPodBackstop(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, role claim.Role, armed, due time.Time) error
 }
 
 // wakeRow is the outbox row a wake writes: a `start` of the claim it woke, token, in the woken
@@ -734,6 +739,10 @@ func settlementDetail(fact intake.PullRequestChecks) string {
 // row whose issue left the workflow or whose tree lingers, and one a retired claim's stop outlived:
 // the wake refuses the first two itself (wakeReleased reads pods.InWorkflowNotLingering), and a
 // retired claim is never the released claim the backstop wakes.
+//
+// The backstop of an architect is an owner's: the release of its pod armed it while its
+// acceptance waits (internal/daemon's armBackstops), and its fire tells the owner its acceptance
+// and wakes it only where the owner is silent (ownerBackstopFired).
 func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodBackstopDue) (intake.Result, error) {
 	if e.cfg.Pods == nil {
 		return intake.Result{}, nil
@@ -764,6 +773,9 @@ func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodB
 		e.logOnCommit(ctx, "wake: the backstop of an issue that waits for its admission slot wakes no one; the slot's start brings the role back",
 			"issue", fact.Issue, "role", fact.Role)
 		return intake.Result{}, nil
+	}
+	if fact.Role == claim.RoleArchitect {
+		return intake.Result{}, e.ownerBackstopFired(ctx, tx, issue, released)
 	}
 	detail := fmt.Sprintf("the backstop armed for %s's %s came due", fact.Issue, fact.Role)
 	_, err = e.wakeReleased(ctx, tx, issue, released, pods.WakeBackstop, detail)

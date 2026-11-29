@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -218,8 +219,9 @@ func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row 
 // first, left them KEPT for the next start or catch-up of each one's own tree to name.
 //
 // A row neither says reached no claim — an earlier generation, a phase left, a lingering tree, a
-// claim that never took the task — and hands what it claimed over (workflow.HandOverKept), so no
-// release leaves a decision unclaimed while the tree it is owed to has an architect to tell.
+// claim that never took the task — and hands what it claimed over
+// (workflow.Engine.HandOverKept), so no release leaves a decision unclaimed while the tree it is
+// owed to has an architect to tell.
 //
 // Every supervise row is settled after its work (the outbox's execute), and the one step that
 // names decisions inside a start's own run — the ClaimReady a start applies when it finds the root
@@ -247,11 +249,26 @@ func (r *outbox) settleKept(ctx context.Context, row record.OutboxRow, payload r
 
 // handOverKept hands the decisions outbox row claims to a fresh catch-up of the architect of each
 // tree they are owed to now, and leaves KEPT what is owed to a tree with no architect to tell
-// (workflow.HandOverKept). root names the row's own tree in the error the settlement reports.
+// (workflow.Engine.HandOverKept). root names the row's own tree in the error the settlement reports.
 func (r *outbox) handOverKept(ctx context.Context, root string, row int64) error {
 	return r.writeSettlement(ctx, root, row, func(ctx context.Context, tx pgx.Tx) error {
-		return workflow.HandOverKept(ctx, tx, r.records, r.gatedSteps, row, r.now().UTC())
+		engine, err := r.workflowEngine()
+		if err != nil {
+			return err
+		}
+		return engine.HandOverKept(ctx, tx, row, r.now().UTC())
 	})
+}
+
+// workflowEngine is the workflow engine attach set, which a hand-over of what a tree keeps writes
+// its catch-up through, and which tells the owner its owed acceptance after it
+// (workflow.Engine.CatchUpTheTreesOwed). An outbox with none refuses the hand-over, since the
+// catch-up would go out without the telling the ready's rule owes.
+func (r *outbox) workflowEngine() (*workflow.Engine, error) {
+	if r.engine == nil {
+		return nil, errors.New("the outbox holds no workflow engine, so it writes no hand-over's catch-up")
+	}
+	return r.engine, nil
 }
 
 // writeSettlement runs one settlement of what outbox row named of what root keeps
@@ -348,16 +365,21 @@ func (r *outbox) treeOfIssue(ctx context.Context, tx pgx.Tx, issue string) (stri
 
 // supersededKept hands what outbox row's catch-up named over to a fresh catch-up once a newer one
 // has superseded it, so that it will never publish: the newer catch-up was composed from what
-// nothing claimed and left this row's decisions out (workflow.HandOverKept). A row that published
-// before — its telling failed, or the daemon died between the two — told what it named and hands
-// nothing over: settleTold tells it when the row finishes here.
+// nothing claimed and left this row's decisions out (workflow.Engine.HandOverKept). Only a
+// catch-up that names kept decisions comes here (record.CatchUp.Kept). A row that published before
+// — its telling failed, or the daemon died between the two — told what it named and hands nothing
+// over: settleTold tells it when the row finishes here.
 func (r *outbox) supersededKept(ctx context.Context, root string, row int64, key string) error {
 	return r.writeSettlement(ctx, root, row, func(ctx context.Context, tx pgx.Tx) error {
 		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
 		if err != nil || told {
 			return err
 		}
-		return workflow.HandOverKept(ctx, tx, r.records, r.gatedSteps, row, r.now().UTC())
+		engine, err := r.workflowEngine()
+		if err != nil {
+			return err
+		}
+		return engine.HandOverKept(ctx, tx, row, r.now().UTC())
 	})
 }
 
@@ -365,10 +387,11 @@ func (r *outbox) supersededKept(ctx context.Context, root string, row int64, key
 // no copy is queued to carry its claims on, and the architect it went to still holds its launch,
 // so nothing else would name those decisions until that architect's next launch. claims is the
 // row still running that claims them (the receipt timeout the notice executor answers), whose
-// claims go to a fresh catch-up of the launch the architect stands at (workflow.HandOverKept); 0
-// is an earlier listener's report after the row finished and its deletion released them, and then
-// a fresh catch-up names what the tree is owed and nothing claims, when there is any. A telling
-// one of the catch-up's rows already made hands nothing over: settleTold tells it.
+// claims go to a fresh catch-up of the launch the architect stands at
+// (workflow.Engine.HandOverKept); 0 is an earlier listener's report after the row finished and its
+// deletion released them, and then a fresh catch-up names what the tree is owed and nothing
+// claims, when there is any. A telling one of the catch-up's rows already made hands nothing over:
+// settleTold tells it.
 func (r *outbox) spentKept(ctx context.Context, root string, claims int64, key string) error {
 	return r.writeSettlement(ctx, root, claims, func(ctx context.Context, tx pgx.Tx) error {
 		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
@@ -376,7 +399,11 @@ func (r *outbox) spentKept(ctx context.Context, root string, claims int64, key s
 			return err
 		}
 		if claims != 0 {
-			return workflow.HandOverKept(ctx, tx, r.records, r.gatedSteps, claims, r.now().UTC())
+			engine, err := r.workflowEngine()
+			if err != nil {
+				return err
+			}
+			return engine.HandOverKept(ctx, tx, claims, r.now().UTC())
 		}
 		tree, err := r.treeOfIssue(ctx, tx, root)
 		if err != nil {
@@ -386,6 +413,10 @@ func (r *outbox) spentKept(ctx context.Context, root string, claims int64, key s
 		if err != nil || len(decisions) == 0 && approval.Approved == 0 {
 			return err
 		}
-		return workflow.CatchUpTheTreesOwed(ctx, tx, r.records, r.gatedSteps, []string{tree}, r.now().UTC())
+		engine, err := r.workflowEngine()
+		if err != nil {
+			return err
+		}
+		return engine.CatchUpTheTreesOwed(ctx, tx, []string{tree}, r.now().UTC())
 	})
 }
