@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  A routine autovacuum no longer stops a deploy of a migration that waits 500 ms for its locks.
+  Before a transactional migration's own statements, the migration runner (`pgmigrate.Exec`) now
+  takes `SHARE UPDATE EXCLUSIVE` on each table the migration locks in a mode an autovacuum blocks
+  (each table that a statement other than an insert, an update or a delete names), one by one in
+  sorted order, under a `lock_timeout` of two seconds (`pgmigrate.FirstLockTimeout`). Two seconds
+  is longer than `deadlock_timeout` (1 s), so Postgres cancels a routine autovacuum that holds one
+  of those tables, and once the runner holds the lock no autovacuum starts on them. The lock
+  conflicts with no plain read or write, so no read or write waits for it or can be in a deadlock
+  with it; while the migration runs it holds up an `ANALYZE`, a `CREATE INDEX [CONCURRENTLY]` or a
+  manual `VACUUM` of those tables. The pre-deploy census (`pgmigrate.Census`) judges an autovacuum
+  on those tables against the two seconds, so it refuses one there only where it is, or may be,
+  anti-wraparound, which Postgres does not cancel. A non-transactional migration takes no first
+  lock. The runner's pause between attempts after a lock timeout now doubles: 2 s, then 4 s.
+time: 2026-11-29T14:26:28Z
+custom:
+    Issue: INFRA-3786

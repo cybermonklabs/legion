@@ -29,10 +29,11 @@ import (
 var lockTimeoutSetting = Locking{}.timeoutSetting()
 
 // The zero Locking is production's discipline: Postgres's lock_timeout at LockTimeout, five
-// seconds, which Pin, PinSession and Census set as 5000ms, the runner's timers on the wall clock,
-// and the lock watch reading every 200 ms, a 25th of that timeout, a ratio a Locking of its own
-// keeps (20 ms at 500 ms). The attempts and the pause between them are the same for every Locking:
-// three attempts, two seconds apart.
+// seconds, which Pin, PinSession and Census set as 5000ms, the first lock's timeout at
+// FirstLockTimeout, two seconds (2000ms), the runner's timers on the wall clock, and the lock
+// watch reading every 200 ms, a 25th of LockTimeout, a ratio a Locking of its own keeps (20 ms at
+// 500 ms). The attempts and the base pause between them are the same for every Locking: three
+// attempts, pausing 2 s after the first and 4 s after the second (LockTimeoutRetryPause << (n-1)).
 func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 	t.Parallel()
 	var zero Locking
@@ -42,6 +43,12 @@ func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 	if got := zero.timeoutSetting(); got != "5000ms" {
 		t.Errorf("the zero Locking's lock_timeout setting is %q, want 5000ms", got)
 	}
+	if got := zero.firstLockTimeout(); got != FirstLockTimeout || FirstLockTimeout != 2*time.Second {
+		t.Errorf("the zero Locking's first-lock timeout is %v and FirstLockTimeout is %v, want both 2s", got, FirstLockTimeout)
+	}
+	if got := zero.firstLockTimeoutSetting(); got != "2000ms" {
+		t.Errorf("the zero Locking's first-lock lock_timeout setting is %q, want 2000ms", got)
+	}
 	for name, settings := range map[string][]setting{"Pin's and PinSession's": zero.pinSettings(), "Census's": zero.censusSettings()} {
 		if !slices.Contains(settings, setting{"lock_timeout", "5000ms"}) {
 			t.Errorf("the zero Locking's %s settings %v hold no lock_timeout of 5000ms", name, settings)
@@ -50,7 +57,7 @@ func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 	if got := zero.clock(); got != clock.Real() {
 		t.Errorf("the zero Locking's clock is %#v, want clock.Real()", got)
 	}
-	if got := zero.watchInterval(); got != 200*time.Millisecond {
+	if got := watchInterval(zero.timeout()); got != 200*time.Millisecond {
 		t.Errorf("the zero Locking's watch reads every %v, want 200ms", got)
 	}
 	fake := clocktest.New(time.Unix(0, 0).UTC())
@@ -58,7 +65,10 @@ func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 	if got := own.timeoutSetting(); got != "500ms" {
 		t.Errorf("a Locking of 500ms has the lock_timeout setting %q, want 500ms", got)
 	}
-	if got := own.watchInterval(); got != 20*time.Millisecond {
+	if got := own.firstLockTimeout(); got != 500*time.Millisecond || own.firstLockTimeoutSetting() != "500ms" {
+		t.Errorf("a Locking of 500ms has first-lock timeout %v (%q), want 500ms", got, own.firstLockTimeoutSetting())
+	}
+	if got := watchInterval(own.timeout()); got != 20*time.Millisecond {
 		t.Errorf("a Locking of 500ms has its watch read every %v, want 20ms", got)
 	}
 	if got := own.clock(); got != clock.Clock(fake) {
@@ -244,12 +254,14 @@ func TestALockingOfAnyTimeoutBoundsTheMigrationsLockWaits(t *testing.T) {
 	}
 }
 
-// RetryLockTimeouts and RetryVersionTableLockTimeouts pause LockTimeoutRetryPause on their
-// Locking's Clock between attempts: after each timed-out attempt but the last, the fake holds a
-// pause armed two seconds past its moment, and the next attempt runs only once the test moves the
-// fake past it. An attempt that always times out runs LockTimeoutAttempts times, and the error that
-// comes back says so and still holds the attempt's timeout. The version table's retry also takes
-// Postgres's own SQLSTATE 55P03, which a runner's step on that table meets outside Exec.
+// RetryLockTimeouts and RetryVersionTableLockTimeouts pause on their Locking's Clock between
+// attempts, doubling from LockTimeoutRetryPause (2 s after the first attempt, 4 s after the
+// second: LockTimeoutRetryPause << (n-1)): after each timed-out attempt but the last, the fake
+// holds a pause armed for that doubling span past its moment, and the next attempt runs only once
+// the test moves the fake past it. An attempt that always times out runs LockTimeoutAttempts
+// times, and the error that comes back says so and still holds the attempt's timeout. The version
+// table's retry also takes Postgres's own SQLSTATE 55P03, which a runner's step on that table
+// meets outside Exec.
 func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 	t.Parallel()
 	lockTimeout := &LockTimeoutError{Migration: "0001_held.up.sql", Timeout: LockTimeout, Err: &pgconn.PgError{Code: lockNotAvailable}}
@@ -285,11 +297,12 @@ func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 				})
 			}()
 			for n := int32(1); n < LockTimeoutAttempts; n++ {
-				awaitRetryPause(t, fake, done, fmt.Sprintf("the pause after attempt %d", n), fake.Now().Add(LockTimeoutRetryPause))
+				pause := LockTimeoutRetryPause << (n - 1)
+				awaitRetryPause(t, fake, done, fmt.Sprintf("the pause after attempt %d", n), fake.Now().Add(pause))
 				if got := attempts.Load(); got != n {
 					t.Fatalf("%d attempts ran before pause %d, want %d", got, n, n)
 				}
-				fake.Advance(LockTimeoutRetryPause)
+				fake.Advance(pause)
 			}
 			err := testwait.Receive(t, "the retry to give up after its last attempt", done)
 			if got := attempts.Load(); got != LockTimeoutAttempts {
@@ -1065,6 +1078,349 @@ func TestExecResolvesNamesUnderTheValuesResetGives(t *testing.T) {
 				t.Errorf("the migration ran under %+v, want %+v, the values that RESET gives", seen, reset)
 			}
 		})
+	}
+}
+
+// triggerMigration is a transactional migration that creates a no-op trigger on table under its
+// own lock_timeout of 500 ms, shorter than deadlock_timeout, as 0066's statements wait: create
+// trigger takes SHARE ROW EXCLUSIVE on table, which an autovacuum blocks, so the runner
+// first-locks table.
+func triggerMigration(table string) Migration {
+	return Migration{
+		Version: 1,
+		Name:    "0001_" + table + "_trigger.up.sql",
+		SQL: fmt.Sprintf(`set local lock_timeout = '500ms';
+create or replace function %[1]s_noop() returns trigger language plpgsql as $$ begin return new; end $$;
+create trigger %[1]s_noop_trg after insert on %[1]s for each statement execute function %[1]s_noop();`, table),
+	}
+}
+
+// retryExec applies migration on runner through locking's RetryLockTimeouts on a goroutine, each
+// attempt in a transaction of its own. done carries what RetryLockTimeouts returns, and
+// attemptEnded receives once for each attempt that failed, once that attempt has returned, its
+// lock watch's stop and its holders' diagnoses included.
+func retryExec(ctx context.Context, locking Locking, runner *pgx.Conn, migration Migration) (done <-chan error, attemptEnded <-chan struct{}) {
+	returned := make(chan error, 1)
+	failed := make(chan struct{}, LockTimeoutAttempts)
+	go func() {
+		returned <- locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
+			err := pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
+				return locking.Exec(ctx, tx, migration, nil)
+			})
+			if err != nil {
+				failed <- struct{}{}
+			}
+			return err
+		})
+	}()
+	return returned, failed
+}
+
+// An autovacuum-like holder (SHARE UPDATE EXCLUSIVE, the lock a routine autovacuum takes) on a
+// table a migration touches that releases within the runner's first-lock retry budget is
+// outwaited even when the migration sets its own 500 ms lock_timeout for its statements. With the
+// retry pauses advanced immediately on a fake clock, three 500 ms waits (the behaviour without a
+// first lock) end about 1.5 s of real time after the start, whereas three 2 s first-lock waits run
+// about 6 s. Holding the autovacuum-like lock for 3 s therefore outlasts every attempt without a
+// first lock (all three 500 ms attempts time out) and is outwaited by the first lock during the
+// second attempt, so the migration applies its trigger and commits.
+func TestAFirstLockOutwaitsAHolderThatEndsWithinItsRetries(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	url := testpg.URL(t)
+	runner := connect(t, ctx, url)
+	if _, err := runner.Exec(ctx, "create table held (id integer)"); err != nil {
+		t.Fatal(err)
+	}
+	holderConn := connect(t, ctx, url)
+	holder, err := holderConn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holderReleased := make(chan struct{})
+	t.Cleanup(func() {
+		<-holderReleased
+		_ = holder.Rollback(context.Background())
+	})
+	if _, err := holder.Exec(ctx, "lock table held in share update exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	done, attemptEnded := retryExec(ctx, Locking{Clock: fake}, runner, triggerMigration("held"))
+	// Release the autovacuum-like holder after 3 s of real time: past three 500 ms waits (~1.5 s)
+	// and well inside three 2 s first-lock waits (~6 s).
+	go func() {
+		defer close(holderReleased)
+		time.Sleep(3 * time.Second)
+		_ = holder.Rollback(context.Background())
+	}()
+	// Advance each retry pause armed on the fake clock once its attempt (and any holder diagnosis)
+	// has returned, leaving the real Postgres lock_timeout waits as the only wall-clock time spent.
+	// Every failed attempt but the last arms its pause.
+	var runErr error
+	for n := 1; ; n++ {
+		select {
+		case runErr = <-done:
+		case <-attemptEnded:
+			if n < LockTimeoutAttempts {
+				pause := LockTimeoutRetryPause << (n - 1)
+				awaitRetryPause(t, fake, done, fmt.Sprintf("the pause after attempt %d", n), fake.Now().Add(pause))
+				fake.Advance(pause)
+				continue
+			}
+			runErr = testwait.Receive(t, "RetryLockTimeouts to return after its last attempt", done)
+		}
+		break
+	}
+	if runErr != nil {
+		t.Fatalf("RetryLockTimeouts + Exec = %v, want nil once the autovacuum-like holder released at 3 s", runErr)
+	}
+	var triggerExists bool
+	if err := runner.QueryRow(ctx, `select exists(select 1 from pg_trigger where tgname = 'held_noop_trg' and tgrelid = 'held'::regclass)`).Scan(&triggerExists); err != nil {
+		t.Fatal(err)
+	}
+	if !triggerExists {
+		t.Error("held_noop_trg does not exist after RetryLockTimeouts returned nil")
+	}
+}
+
+// An autovacuum-like holder (SHARE UPDATE EXCLUSIVE) that outlasts every attempt fails
+// RetryLockTimeouts with a *LockTimeoutError after LockTimeoutAttempts attempts, pausing with
+// doubling pauses on the Locking's Clock, and its error names the table the first lock waited for,
+// the holder (pid and session metadata, with its diagnosis) and the first lock's timeout (2 s, not
+// the runner's 5 s LockTimeout).
+func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	url := testpg.URL(t)
+	runner := connect(t, ctx, url)
+	observer := connect(t, ctx, url)
+	if _, err := runner.Exec(ctx, "create table held (id integer)"); err != nil {
+		t.Fatal(err)
+	}
+	holderConfig, err := pgx.ParseConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holderConfig.RuntimeParams["application_name"] = "autovacuum_like_holder"
+	holderConn, err := pgx.ConnectConfig(ctx, holderConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { holderConn.Close(context.Background()) })
+	holder, err := holderConn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, "lock table held in share update exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	migration := triggerMigration("held")
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	done, attemptEnded := retryExec(ctx, Locking{Clock: fake}, runner, migration)
+	runnerPID := runner.PgConn().PID()
+	tick := watchInterval(FirstLockTimeout)
+	for n := 1; n <= LockTimeoutAttempts; n++ {
+		// Wait until Postgres shows the runner queued on held, then move the fake clock to the
+		// first lock's watch tick so the lock watch reads pg_locks and records the table, mode and
+		// holder.
+		testwait.Until(t, fmt.Sprintf("attempt %d to wait for a lock on held", n), func() (bool, bool) {
+			select {
+			case err := <-done:
+				t.Fatalf("the retry returned before attempt %d waited: %v", n, err)
+			default:
+			}
+			var waiting bool
+			if err := observer.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = $1 and not granted and relation = 'held'::regclass)`, runnerPID).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			return waiting, waiting
+		})
+		next := fake.Now().Add(tick)
+		testwait.Until(t, fmt.Sprintf("attempt %d's lock watch to arm its tick for %s", n, next.Format(time.RFC3339Nano)), func() ([]time.Time, bool) {
+			armed := fake.Armed()
+			return armed, slices.ContainsFunc(armed, next.Equal)
+		})
+		fake.Advance(tick)
+		// Wait until attempt n (including its lock watch stop and holder diagnosis) has returned,
+		// so the next timer armed on fake is retryLockTimeouts' pause.
+		testwait.Receive(t, fmt.Sprintf("attempt %d to return", n), attemptEnded)
+		if n < LockTimeoutAttempts {
+			pause := LockTimeoutRetryPause << (n - 1)
+			awaitRetryPause(t, fake, done, fmt.Sprintf("the pause after attempt %d", n), fake.Now().Add(pause))
+			fake.Advance(pause)
+		}
+	}
+	err = testwait.Receive(t, "RetryLockTimeouts to give up after its last attempt", done)
+	var timedOut *LockTimeoutError
+	if !errors.As(err, &timedOut) {
+		t.Fatalf("RetryLockTimeouts = %v, want a *LockTimeoutError", err)
+	}
+	if want := fmt.Sprintf("after %d attempts: ", LockTimeoutAttempts); !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("error %q does not start with %q", err, want)
+	}
+	if timedOut.Timeout != FirstLockTimeout {
+		t.Errorf("timedOut.Timeout = %v, want FirstLockTimeout (%v), not LockTimeout", timedOut.Timeout, FirstLockTimeout)
+	}
+	if !timedOut.FirstLock {
+		t.Errorf("timedOut.FirstLock = false, want true")
+	}
+	holderPID := fmt.Sprintf("pid %d", holderConn.PgConn().PID())
+	for _, want := range []string{
+		migration.Name,
+		"ShareUpdateExclusiveLock on held ",
+		"(the first lock's " + FirstLockTimeout.String() + ")",
+		holderPID,
+		`application "autovacuum_like_holder"`,
+		"diagnosis of " + holderPID,
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q lacks %q", err, want)
+		}
+	}
+}
+
+// A concurrent user write is never blocked or cancelled by the runner's first lock: SHARE UPDATE
+// EXCLUSIVE does not conflict with ROW EXCLUSIVE. Here a user write inserts into a_written and
+// stays open while an autovacuum-like holder holds b_held, which keeps the runner in its first
+// lock right after it took a_written's (firstLockNames' sorted order). (a) pg_locks shows both
+// locks granted on a_written at once. (b) A new write on another connection, in a transaction of
+// its own under a lock_timeout of 1 s, inserts into a_written and commits while the runner holds
+// its first lock, so that lock neither held it up for a second nor cancelled it, as a first lock
+// that conflicted with ROW EXCLUSIVE would. The first write then commits, and once b_held is
+// released (c) the migration applies, both triggers exist and both writes' rows are committed.
+func TestAUserWriteIsNeverCancelledByTheFirstLock(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	url := testpg.URL(t)
+	runner := connect(t, ctx, url)
+	observer := connect(t, ctx, url)
+	if _, err := runner.Exec(ctx, "create table a_written (id integer); create table b_held (id integer)"); err != nil {
+		t.Fatal(err)
+	}
+	writerConn := connect(t, ctx, url)
+	writer, err := writerConn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Rollback(context.Background()) })
+	if _, err := writer.Exec(ctx, "insert into a_written (id) values (1)"); err != nil {
+		t.Fatal(err)
+	}
+	holderConn := connect(t, ctx, url)
+	holder, err := holderConn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, "lock table b_held in share update exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	migration := Migration{
+		Version: 1,
+		Name:    "0001_two_triggers.up.sql",
+		SQL: `set local lock_timeout = '500ms';
+create or replace function touched_noop() returns trigger language plpgsql as $$ begin return new; end $$;
+create trigger a_written_noop after insert on a_written for each statement execute function touched_noop();
+create trigger b_held_noop after insert on b_held for each statement execute function touched_noop();`,
+	}
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	done, attemptEnded := retryExec(ctx, Locking{Clock: fake}, runner, migration)
+	// Advance any retry pause once its attempt has returned, so a run whose first lock times out
+	// fails quickly instead of waiting on the fake clock.
+	stopAdvancing := make(chan struct{})
+	advancerDone := make(chan struct{})
+	go func() {
+		defer close(advancerDone)
+		for failed := 0; failed < LockTimeoutAttempts-1; {
+			select {
+			case <-stopAdvancing:
+				return
+			case <-attemptEnded:
+				failed++
+				for {
+					select {
+					case <-stopAdvancing:
+						return
+					default:
+					}
+					now := fake.Now()
+					if armed := fake.Armed(); len(armed) > 0 {
+						fake.Advance(armed[0].Sub(now))
+						break
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		close(stopAdvancing)
+		<-advancerDone
+	})
+	runnerPID := runner.PgConn().PID()
+	writerPID := writerConn.PgConn().PID()
+	// (a) The runner's SHARE UPDATE EXCLUSIVE on a_written is granted while the writer's ROW
+	// EXCLUSIVE on a_written is still granted.
+	testwait.Until(t, "the runner's SHARE UPDATE EXCLUSIVE and the writer's ROW EXCLUSIVE both granted on a_written", func() (bool, bool) {
+		select {
+		case err := <-done:
+			t.Fatalf("the runner returned before its SHARE UPDATE EXCLUSIVE first lock was granted alongside the writer's ROW EXCLUSIVE: %v", err)
+		default:
+		}
+		var bothGranted bool
+		err := observer.QueryRow(ctx, `select
+			exists(select 1 from pg_locks where pid = $1 and relation = 'a_written'::regclass and mode = 'ShareUpdateExclusiveLock' and granted)
+			and exists(select 1 from pg_locks where pid = $2 and relation = 'a_written'::regclass and mode = 'RowExclusiveLock' and granted)`,
+			runnerPID, writerPID).Scan(&bothGranted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bothGranted, bothGranted
+	})
+	// (b) A write that arrives after the first lock was granted, on another connection and in a
+	// transaction of its own, inserts and commits within a lock_timeout of 1 s.
+	newWriterConn := connect(t, ctx, url)
+	newWriter, err := newWriterConn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = newWriter.Rollback(context.Background()) })
+	if _, err := newWriter.Exec(ctx, "set local lock_timeout = '1s'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newWriter.Exec(ctx, "insert into a_written (id) values (2)"); err != nil {
+		t.Fatalf("a new user write while the runner holds its first lock failed: %v", err)
+	}
+	if err := newWriter.Commit(ctx); err != nil {
+		t.Fatalf("a new user write's commit while the runner holds its first lock failed: %v", err)
+	}
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatalf("user write commit failed: %v", err)
+	}
+	// Release the autovacuum-like holder on b_held so the runner's first lock finishes and the
+	// migration applies.
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release b_held holder: %v", err)
+	}
+	// (c) The migration applies and its effect exists.
+	if err := testwait.Receive(t, "RetryLockTimeouts + Exec to apply the migration", done); err != nil {
+		t.Fatalf("RetryLockTimeouts + Exec = %v, want nil", err)
+	}
+	var triggerCount int
+	if err := observer.QueryRow(ctx, `select count(*) from pg_trigger where tgname in ('a_written_noop', 'b_held_noop')`).Scan(&triggerCount); err != nil {
+		t.Fatal(err)
+	}
+	if triggerCount != 2 {
+		t.Errorf("found %d of 2 triggers after migration applied", triggerCount)
+	}
+	var writtenCount int
+	if err := observer.QueryRow(ctx, `select count(*) from a_written`).Scan(&writtenCount); err != nil {
+		t.Fatal(err)
+	}
+	if writtenCount != 2 {
+		t.Errorf("a_written has %d rows, want 2, one committed by each user write", writtenCount)
 	}
 }
 

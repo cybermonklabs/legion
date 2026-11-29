@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testpg"
 )
 
 // Every statement form the repository's migrations take a lock with names its table, once, with
@@ -378,5 +380,82 @@ func TestHolderDiagnosisSaysAQueryItMayNotSeeIsNotVisible(t *testing.T) {
 		if got := visibleQuery(tc.query); got != tc.want {
 			t.Errorf("%s: visibleQuery() = %q, want %q", name, got, tc.want)
 		}
+	}
+}
+
+// The census judges a lock holder on a table that a transactional migration first-locks against
+// the first lock's bound (FirstLockTimeout, 2 s in production): where deadlock_timeout (1 s on the
+// test server) is shorter than that bound, a routine autovacuum on that table is admitted even
+// when the migration's own statements set a 500 ms lock_timeout. A routine autovacuum on a table
+// the runner does not first-lock, a routine autovacuum on a non-transactional migration (which
+// takes no first lock) whose bound is not longer than deadlock_timeout, and a routine autovacuum
+// on a first-locked table when the Locking's own Timeout shortens the first lock below
+// deadlock_timeout (whose refusal names the first lock) are all refused. An anti-wraparound
+// autovacuum is refused whatever the bound
+// (TestAHolderRefusesOnlyWhatWouldHoldTheMigrationPastItsLockTimeout).
+func TestCensusAdmitsRoutineAutovacuumOnAFirstLockedTable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	if _, err := conn.Exec(ctx, "create table things (id integer, kind text); create table other (id integer)"); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	var thingsOID, otherOID uint32
+	if err := tx.QueryRow(ctx, "select 'things'::regclass::oid, 'other'::regclass::oid").Scan(&thingsOID, &otherOID); err != nil {
+		t.Fatal(err)
+	}
+
+	old, no := 3*time.Hour, false
+	routine := lockHolder{Session: Session{PID: 799, Autovacuum: true, XactAge: &old}, antiWraparound: &no}
+
+	txMigration := triggerMigration("things")
+	txTouches := matchedTouches(readMigration(txMigration.SQL).code)
+	nonTxMigration := Migration{
+		Version:          2,
+		Name:             "0002_things_kind.up.sql",
+		NonTransactional: true,
+		SQL:              "-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);",
+	}
+
+	entry := MigrationCensus{Migration: txMigration}
+	bounds, err := (Locking{}).lockBoundsOf(ctx, tx, &entry, txTouches)
+	if err != nil {
+		t.Fatalf("lockBoundsOf (transactional): %v", err)
+	}
+	if got := holderRefusal(routine, "things", false, bounds.forTable(thingsOID), time.Minute); got != "" {
+		t.Errorf("routine autovacuum on first-locked table of 500ms transactional migration: holderRefusal = %q, want admitted (\"\")", got)
+	}
+	// A table the runner does not first-lock (e.g. reached only by a foreign key) is still judged
+	// against the migration's own 500 ms statement bound.
+	otherBound := bounds.forTable(otherOID)
+	if got := holderRefusal(routine, "other", false, otherBound, time.Minute); !strings.Contains(got, "migration's lock_timeout of 500ms") {
+		t.Errorf("routine autovacuum on non-first-locked table: holderRefusal = %q, want migration lock_timeout refusal", got)
+	}
+
+	// A shorter Locking.Timeout shortens the first lock too; below deadlock_timeout the refusal
+	// names the first lock.
+	shortEntry := MigrationCensus{Migration: txMigration}
+	shortBounds, err := (Locking{Timeout: 500 * time.Millisecond}).lockBoundsOf(ctx, tx, &shortEntry, txTouches)
+	if err != nil {
+		t.Fatalf("lockBoundsOf (short Locking): %v", err)
+	}
+	if got := holderRefusal(routine, "things", false, shortBounds.forTable(thingsOID), time.Minute); !strings.Contains(got, "first-lock lock_timeout of 500ms") {
+		t.Errorf("routine autovacuum on first-locked table under 500ms Locking: holderRefusal = %q, want first-lock refusal", got)
+	}
+
+	// A non-transactional migration takes no first lock, so a routine autovacuum under a 500 ms
+	// Locking is judged against the migration's own bound and refused.
+	nonTxEntry := MigrationCensus{Migration: nonTxMigration}
+	nonTxBounds, err := (Locking{Timeout: 500 * time.Millisecond}).lockBoundsOf(ctx, tx, &nonTxEntry, matchedTouches(readMigration(nonTxMigration.SQL).code))
+	if err != nil {
+		t.Fatalf("lockBoundsOf (non-transactional): %v", err)
+	}
+	if got := holderRefusal(routine, "things", false, nonTxBounds.forTable(thingsOID), time.Minute); !strings.Contains(got, "migration's lock_timeout of 500ms") {
+		t.Errorf("routine autovacuum on non-transactional migration under 500ms Locking: holderRefusal = %q, want deadlock_timeout refusal", got)
 	}
 }

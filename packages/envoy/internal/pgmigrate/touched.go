@@ -83,8 +83,13 @@ func TouchedTables(sql string) []string {
 
 // touchedNames names, sorted and once each, the tables a migration's code names (touches).
 func touchedNames(code string) []string {
+	return sortedNames(touches(code))
+}
+
+// sortedNames names, sorted and once each, the tables of matches.
+func sortedNames(matches []touch) []string {
 	var names []string
-	for _, touch := range touches(code) {
+	for _, touch := range matches {
 		names = append(names, touch.name)
 	}
 	slices.Sort(names)
@@ -432,4 +437,76 @@ func readMigration(sql string) migrationText {
 		return nil
 	})
 	return migrationText{code: code.String(), conditional: conditional}
+}
+
+// firstLockTable is one existing table a transactional migration's first lock acquires
+// SHARE UPDATE EXCLUSIVE on before the migration's own statements run (firstLockTables): its
+// catalog OID, and its schema-qualified identifier for LOCK TABLE.
+type firstLockTable struct {
+	OID       uint32
+	Qualified string
+}
+
+// firstLockNames names, sorted and once each, the tables of matches, a migration's touches
+// (matchedTouches), that its statements lock in a mode that conflicts with an autovacuum's SHARE
+// UPDATE EXCLUSIVE: every touch (touchedTablePatterns) but an insert, an update or a delete.
+// Those three take ROW EXCLUSIVE, which an autovacuum never blocks, so a table the migration only
+// writes rows of needs no first lock, and taking one would only hold up a concurrent ANALYZE or
+// index build of it. It leaves matches as it found them.
+func firstLockNames(matches []touch) []string {
+	var locked []touch
+	for _, touch := range matches {
+		if touch.writes&(insertsRows|updatesRows|deletesRows) == 0 {
+			locked = append(locked, touch)
+		}
+	}
+	return sortedNames(locked)
+}
+
+// firstLockTables returns, in firstLockNames' sorted order, every existing ordinary or partitioned
+// table (pg_class.relkind in ('r', 'p')) that Locking.Exec takes SHARE UPDATE EXCLUSIVE on before
+// a transactional migration's own statements run, given matches, the migration's touches
+// (matchedTouches), resolved in one catalog read under q's search_path (the reset search_path
+// that Pin and Census both set). Non-transactional migrations take no first lock, because a
+// concurrent index build cannot run inside a transaction that holds one, so they return nil. A
+// name is skipped where it resolves to no ordinary or partitioned table (a table the migration
+// itself creates, or a view), and where q's role holds none of UPDATE, DELETE or TRUNCATE on it,
+// which LOCK TABLE asks for that mode: such a table, which a runner that owns its tables never
+// meets, gets no first lock, so the census judges its holders, and the runner waits for it, under
+// the statements' bound. Two names of one table give it once, at the first. Both Locking.Exec and
+// Locking.Census call this one function, so the runner's first-locked table set and the census's
+// cannot drift.
+func firstLockTables(ctx context.Context, q Querier, migration Migration, matches []touch) ([]firstLockTable, error) {
+	if migration.NonTransactional || nonTransactionalHeader(migration.SQL) {
+		return nil, nil
+	}
+	names := firstLockNames(matches)
+	if len(names) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `
+		select c.oid, n.nspname, c.relname
+		from unnest($1::text[]) with ordinality as t(name, ord)
+			join pg_class c on c.oid = to_regclass(t.name)
+			join pg_namespace n on n.oid = c.relnamespace
+		where c.relkind in ('r', 'p') and has_table_privilege(c.oid, 'UPDATE, DELETE, TRUNCATE')
+		order by t.ord`, names)
+	if err != nil {
+		return nil, fmt.Errorf("resolve first-lock tables %s: %w", strings.Join(names, ", "), err)
+	}
+	tables := make([]firstLockTable, 0, len(names))
+	seen := make(map[uint32]bool, len(names))
+	var oid uint32
+	var schema, relname string
+	_, err = pgx.ForEachRow(rows, []any{&oid, &schema, &relname}, func() error {
+		if !seen[oid] {
+			seen[oid] = true
+			tables = append(tables, firstLockTable{OID: oid, Qualified: pgx.Identifier{schema, relname}.Sanitize()})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("resolve first-lock tables %s: %w", strings.Join(names, ", "), err)
+	}
+	return tables, nil
 }

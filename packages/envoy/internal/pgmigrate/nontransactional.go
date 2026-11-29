@@ -70,6 +70,8 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 }
 
 // ExecNonTransactional runs a marked, single concurrent index build on an idle connection.
+// It takes no first lock: a concurrent index build cannot run inside a transaction that holds one,
+// and its own lock waits run directly under l's Timeout (PinSession).
 // Its caller must hold the runner's session-level advisory lock until the version is recorded,
 // then close the connection: the build and that record cannot be one transaction. A build that
 // failed, or one still running, leaves an INVALID index of the migration's own name on the

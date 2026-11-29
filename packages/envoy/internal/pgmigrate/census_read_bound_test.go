@@ -162,7 +162,7 @@ func TestCensusTableRunsOnlyTheTablesReadsUnderTheReadBound(t *testing.T) {
 				writes = &writeReading{c: &classifier{ctx: ctx, census: spy, catalog: spy}, statements: classified.statements, changedBy: map[string]string{}, reviewed: reviewedTriggers}
 			}
 			entry := &MigrationCensus{}
-			if err := (Locking{}).censusTable(ctx, spy, row.touched, readBoundOptions(row.tableLimit, row.readTimeout), lockBound{setting: lockTimeoutSetting}, entry, writes); err != nil {
+			if err := (Locking{}).censusTable(ctx, spy, row.touched, readBoundOptions(row.tableLimit, row.readTimeout), lockBounds{statements: lockBound{setting: lockTimeoutSetting}}, entry, writes); err != nil {
 				t.Fatalf("censusTable: %v", err)
 			}
 			if len(spy.savepoints) == 0 {
@@ -241,7 +241,7 @@ func TestCensusTableFailsByNameWhenTheEndOfItsReadsOutlastsTheReadBound(t *testi
 			entry := &MigrationCensus{}
 			done := make(chan error, 1)
 			go func() {
-				done <- locking.censusTable(ctx, spy, TouchedTable{Name: "things"}, readBoundOptions(CensusTableLimit, row.readTimeout), lockBound{setting: lockTimeoutSetting}, entry, &writeReading{})
+				done <- locking.censusTable(ctx, spy, TouchedTable{Name: "things"}, readBoundOptions(CensusTableLimit, row.readTimeout), lockBounds{statements: lockBound{setting: lockTimeoutSetting}}, entry, &writeReading{})
 			}()
 			if !row.fails {
 				testwait.Until(t, "the plant to wait for the advisory lock the test holds", func() (bool, bool) {

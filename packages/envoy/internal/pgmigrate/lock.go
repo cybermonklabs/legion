@@ -32,6 +32,26 @@ import (
 // for the runner's own statements after them, such as its insert of the migration's version.
 const LockTimeout = 5 * time.Second
 
+// FirstLockTimeout bounds the runner's SHARE UPDATE EXCLUSIVE first lock on each existing table a
+// transactional migration locks in a mode an autovacuum blocks (firstLockTables), which
+// Locking.Exec takes before the migration's own statements run, under its Locking's
+// firstLockTimeout, min(Locking.Timeout, FirstLockTimeout): 2 s in production, shorter only under a
+// test's shorter Timeout. Two seconds is longer than production's deadlock_timeout (1 s), so
+// Postgres cancels a routine autovacuum that holds one of those tables, even when the migration's
+// own statements set a 500 ms lock_timeout.
+//
+// Why the first lock is safe: SHARE UPDATE EXCLUSIVE conflicts with autovacuum's lock (and with
+// VACUUM, ANALYZE, CREATE INDEX [CONCURRENTLY], some ALTER TABLE forms and another migration),
+// never with ACCESS SHARE, ROW SHARE or ROW EXCLUSIVE, so a plain read or write never waits for
+// the first lock and can never be in a deadlock cycle with it. Once held, no autovacuum can start
+// on those tables (autovacuum skips a table whose lock it cannot take), so the migration's own
+// statements, even under a lock_timeout shorter than deadlock_timeout, such as 0066's 500 ms, are
+// not blocked by one. The cost: while the migration runs, the first lock blocks Dispatch's own
+// ANALYZE and create index concurrently in internal/dispatch/graphcensus/backfill.go, and a manual
+// VACUUM. An anti-wraparound autovacuum is not cancelled by Postgres: the first wait times out on
+// it, as any wait does.
+const FirstLockTimeout = 2 * time.Second
+
 // diagnosisCleanupTimeout bounds the rollback and the close that end a diagnosis's connection,
 // which run together on a context of their own once the diagnosis is done: the diagnosis's own
 // context may have run out, and the one left by taking its cancellation off (context.WithoutCancel
@@ -117,7 +137,23 @@ func (l Locking) clock() clock.Clock { return cmp.Or[clock.Clock](l.Clock, clock
 // exact for each Timeout that timeoutRefusal takes, a whole number of milliseconds from 1 to
 // 2147483647, and Postgres takes each such setting.
 func (l Locking) timeoutSetting() string {
-	return strconv.FormatInt(l.timeout().Milliseconds(), 10) + "ms"
+	return millisecondsSetting(l.timeout())
+}
+
+// firstLockTimeout is the lock_timeout Locking.Exec sets for its first lock (FirstLockTimeout says
+// why): min(l.timeout(), FirstLockTimeout), so a test's shorter Locking.Timeout shortens it.
+func (l Locking) firstLockTimeout() time.Duration { return min(l.timeout(), FirstLockTimeout) }
+
+// firstLockTimeoutSetting is l's firstLockTimeout as lock_timeout takes it, 2000ms for the zero
+// Locking.
+func (l Locking) firstLockTimeoutSetting() string {
+	return millisecondsSetting(l.firstLockTimeout())
+}
+
+// millisecondsSetting is d as a setting in milliseconds takes it, such as 5000ms: exact for a
+// whole number of milliseconds, which is what timeoutRefusal takes for a Timeout.
+func millisecondsSetting(d time.Duration) string {
+	return strconv.FormatInt(d.Milliseconds(), 10) + "ms"
 }
 
 // setting is a run-time parameter and the value given to it.
@@ -235,13 +271,15 @@ func currentSettings(ctx context.Context, conn *pgx.Conn, names []string) ([]set
 }
 
 // LockTimeoutAttempts is how many times RetryLockTimeouts applies a migration whose lock wait
-// outlasts its lock_timeout before the runner gives up and fails. LockTimeoutRetryPause is how long
-// it waits between attempts, on its Locking's Clock, holding nothing: the attempt's transaction has
-// rolled back, so the reads and writes that queued behind the migration's lock request run. A
-// holder that ends within the pause, or soon after, lets the next attempt through; one that
-// outlives every attempt fails the runner, as one outliving LockTimeout did before, after at most
-// LockTimeoutAttempts waits of the Locking's Timeout (LockTimeout in production), each of which is
-// all the time the migration can hold up those reads and writes.
+// outlasts its lock_timeout before the runner gives up and fails. LockTimeoutRetryPause is the
+// base pause between attempts, on its Locking's Clock, holding nothing: the attempt's transaction
+// has rolled back, so the reads and writes that queued behind the migration's lock request run.
+// The pause doubles after each timed-out attempt: LockTimeoutRetryPause (2 s) after the first
+// attempt, 4 s after the second (pause n = LockTimeoutRetryPause << (n-1)). A holder that ends
+// within a pause, or soon after, lets the next attempt through; one that outlives every attempt
+// fails the runner, after at most LockTimeoutAttempts waits of the Locking's Timeout (LockTimeout
+// in production, or FirstLockTimeout for the first lock), each of which is all the time the
+// migration can hold up those reads and writes.
 const (
 	LockTimeoutAttempts   = 3
 	LockTimeoutRetryPause = 2 * time.Second
@@ -256,12 +294,12 @@ func RetryLockTimeouts(ctx context.Context, migration string, attempt func(conte
 // RetryLockTimeouts runs attempt, which applies the migration named migration in a transaction of
 // its own, until it succeeds, fails with anything but a *LockTimeoutError, or has timed out
 // LockTimeoutAttempts times. It logs each timed-out attempt at WARN with its error, which names the
-// lock, the sessions holding it and their diagnoses (LockTimeoutError), and pauses
-// LockTimeoutRetryPause on l's Clock before the next. The last attempt's error comes back, wrapped
-// with the number of attempts, so errors.As still finds the *LockTimeoutError. A runner that
-// applies every migration in one transaction cannot use it: rolling back an attempt there would
-// roll back the earlier migrations too, and retrying inside it would hold their locks across the
-// pause.
+// lock, the sessions holding it and their diagnoses (LockTimeoutError), and pauses on l's Clock
+// before the next, doubling from LockTimeoutRetryPause (2 s after the first attempt, 4 s after the
+// second: LockTimeoutRetryPause << (n-1)). The last attempt's error comes back, wrapped with the
+// number of attempts, so errors.As still finds the *LockTimeoutError. A runner that applies every
+// migration in one transaction cannot use it: rolling back an attempt there would roll back the
+// earlier migrations too, and retrying inside it would hold their locks across the pause.
 func (l Locking) RetryLockTimeouts(ctx context.Context, migration string, attempt func(context.Context) error) error {
 	return l.retryLockTimeouts(ctx, "a migration", "migration", migration, func(err error) bool {
 		var lockTimeout *LockTimeoutError
@@ -277,12 +315,13 @@ func RetryVersionTableLockTimeouts(ctx context.Context, table string, attempt fu
 
 // RetryVersionTableLockTimeouts runs attempt, which readies a runner's version table table in a
 // transaction of its own (the one-time ALTER TABLE that adds the identity columns, and the reads
-// around it), as RetryLockTimeouts runs a migration: again after LockTimeoutRetryPause on l's
-// Clock, while it fails with a lock timeout (SQLSTATE 55P03), up to LockTimeoutAttempts times. A
-// boot that starts while a pg_dump or a census holds a lock on the table then waits the holder out,
-// within the same bound a migration has, rather than fail on its first wait. The last attempt's
-// error comes back, wrapped with the number of attempts, so a timeout that persists still reads as
-// one and not as a refusal.
+// around it), as RetryLockTimeouts runs a migration: again after a doubling pause starting at
+// LockTimeoutRetryPause (2 s then 4 s: LockTimeoutRetryPause << (n-1)) on l's Clock, while it
+// fails with a lock timeout (SQLSTATE 55P03), up to LockTimeoutAttempts times. A boot that starts
+// while a pg_dump or a census holds a lock on the table then waits the holder out, within the same
+// bound a migration has, rather than fail on its first wait. The last attempt's error comes back,
+// wrapped with the number of attempts, so a timeout that persists still reads as one and not as a
+// refusal.
 func (l Locking) RetryVersionTableLockTimeouts(ctx context.Context, table string, attempt func(context.Context) error) error {
 	return l.retryLockTimeouts(ctx, "a runner's step on its version table", "table", table, func(err error) bool {
 		var lockTimeout *LockTimeoutError
@@ -292,10 +331,11 @@ func (l Locking) RetryVersionTableLockTimeouts(ctx context.Context, table string
 }
 
 // retryLockTimeouts is RetryLockTimeouts' loop for what, named name under the log key key, retried
-// while timedOut says its error is a lock timeout. Each WARN it writes names the lock_timeout the
-// runner set for the attempt (Pin's, l's timeoutSetting), which a migration that sets its own
-// replaces for its statements. Its pause runs on l's Clock, so a test moves a fake clock past it
-// once it is armed rather than waiting it out.
+// while timedOut says its error is a lock timeout. Each WARN it writes names Pin's lock_timeout
+// (l's timeoutSetting), which the first lock and a migration that sets its own replace for their
+// waits, and the doubling pause (LockTimeoutRetryPause << (n-1)) before the next attempt. Its
+// pause runs on l's Clock, so a test moves a fake clock past it once it is armed rather than
+// waiting it out.
 func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, timedOut func(error) bool, attempt func(context.Context) error) error {
 	for n := 1; ; n++ {
 		err := attempt(ctx)
@@ -306,8 +346,9 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 			slog.Warn("pgmigrate: "+what+" gave up waiting for a lock on its last attempt; the runner fails", key, name, "attempt", n, "attempts", LockTimeoutAttempts, "lock_timeout", l.timeoutSetting(), "reason", err.Error())
 			return fmt.Errorf("after %d attempts: %w", n, err)
 		}
-		slog.Warn("pgmigrate: "+what+" gave up waiting for a lock; the runner tries it again", key, name, "attempt", n, "attempts", LockTimeoutAttempts, "lock_timeout", l.timeoutSetting(), "pause", LockTimeoutRetryPause, "reason", err.Error())
-		if l.clock().Sleep(ctx, LockTimeoutRetryPause) != nil {
+		pause := LockTimeoutRetryPause << (n - 1)
+		slog.Warn("pgmigrate: "+what+" gave up waiting for a lock; the runner tries it again", key, name, "attempt", n, "attempts", LockTimeoutAttempts, "lock_timeout", l.timeoutSetting(), "pause", pause, "reason", err.Error())
+		if l.clock().Sleep(ctx, pause) != nil {
 			return fmt.Errorf("after %d attempts: %w", n, err)
 		}
 	}
@@ -416,14 +457,20 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // connection by a SET or through stored code that called set_config, a connection option or a
 // database default. A setting the migration's own statements change takes effect only after
 // Postgres has read the text, since Postgres reads a migration's whole text before it runs the
-// first statement. Exec then runs the statements while a watch reads what tx's backend waits for,
-// at the ticks of l's Clock (watch). Once they have run without an error, Exec pins tx again.
-// Stored code that the migration ran can change a setting for the rest of tx, as
-// set_config(name, value, true) does, and the runner's next statements in tx, its insert of the
-// migration's version among them, must resolve the version table's name under the values that
-// RESET gives. A runner calls Exec once it holds its own advisory lock, never before: a second
-// process's runner waiting for that lock is waiting for the first to finish, which queues no read
-// or write behind it, since nothing but a runner takes that lock.
+// first statement.
+//
+// Before running the migration's own statements, Exec takes a first lock (takeFirstLocks): SHARE
+// UPDATE EXCLUSIVE on each table of firstLockTables, under l's firstLockTimeout. Why that wait
+// outwaits a routine autovacuum, why no plain read or write can wait for it or deadlock with it,
+// and what it costs are FirstLockTimeout's doc. Exec then sets lock_timeout back to l's Timeout
+// and runs the migration's statements while a watch reads what tx's backend waits for, at the
+// ticks of l's Clock (watch). Once they have run without an error, Exec pins tx again. Stored code
+// that the migration ran can change a setting for the rest of tx, as set_config(name, value, true)
+// does, and the runner's next statements in tx, its insert of the migration's version among them,
+// must resolve the version table's name under the values that RESET gives. A runner calls Exec
+// once it holds its own advisory lock, never before: a second process's runner waiting for that
+// lock is waiting for the first to finish, which queues no read or write behind it, since nothing
+// but a runner takes that lock.
 //
 // signIn is the BeforeConnect of the pool tx came from, nil when the pool has none: the watch's
 // own connection signs in as the pool's new connections do. A pool that signs in with a token
@@ -434,16 +481,21 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 //
 // Postgres cancels a statement whose lock wait outlasts lock_timeout saying only "canceling
 // statement due to lock timeout", so Exec reports that cancellation as a *LockTimeoutError naming
-// the migration, l's Timeout, the lock it wanted and the sessions holding it, as the watch last
-// saw them. Any other error comes back prefixed with the migration's file name, the refusal of a
-// Timeout that Postgres cannot take among them: the first Pin returns it before it sets anything,
-// so Exec runs no statement of the migration and starts no watch under such a Timeout.
+// the migration, the bound that ran out (the first lock's timeout for the first lock, or l's
+// Timeout for the migration's statements), the lock it wanted and the sessions holding it, as the
+// watch last saw them. Any other error comes back prefixed with the migration's file name, the
+// refusal of a Timeout that Postgres cannot take among them: the first Pin returns it before it
+// sets anything, so Exec runs no statement of the migration and starts no watch under such a
+// Timeout.
 func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	if migration.NonTransactional || nonTransactionalHeader(migration.SQL) {
 		return fmt.Errorf("migration %s is non-transactional; this transactional runner cannot apply it", migration.Name)
 	}
 	if err := l.Pin(ctx, tx); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
+	}
+	if err := l.takeFirstLocks(ctx, tx, migration, signIn); err != nil {
+		return err
 	}
 	if err := l.execWatched(ctx, tx.Conn(), migration, signIn); err != nil {
 		return err
@@ -454,10 +506,72 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 	return nil
 }
 
+// takeFirstLocks takes SHARE UPDATE EXCLUSIVE on each table of firstLockTables, in their order, in
+// one LOCK TABLE, which Postgres takes table by table in the order given, each wait bounded by
+// lock_timeout on its own. It waits under l's firstLockTimeout (FirstLockTimeout says why),
+// watched and diagnosed by watchExec as the migration's own statements are, and sets tx's
+// lock_timeout back to l's Timeout before returning.
+func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
+	tables, err := firstLockTables(ctx, tx, migration, matchedTouches(readMigration(migration.SQL).code))
+	if err != nil {
+		return fmt.Errorf("migration %s: %w", migration.Name, err)
+	}
+	if len(tables) == 0 {
+		return nil
+	}
+	firstTimeout := l.firstLockTimeout()
+	changedTimeout := firstTimeout != l.timeout()
+	if changedTimeout {
+		set, args := setConfig(true, []setting{{"lock_timeout", l.firstLockTimeoutSetting()}})
+		if _, err := tx.Exec(ctx, set, args...); err != nil {
+			return fmt.Errorf("migration %s: set first-lock lock_timeout: %w", migration.Name, err)
+		}
+	}
+	qualified := make([]string, len(tables))
+	for i, table := range tables {
+		qualified[i] = table.Qualified
+	}
+	lock := "lock table " + strings.Join(qualified, ", ") + " in share update exclusive mode"
+	err = l.watchExec(ctx, tx.Conn(), LockTimeoutError{Migration: migration.Name, FirstLock: true, Timeout: firstTimeout}, signIn, func(ctx context.Context) error {
+		_, err := tx.Exec(ctx, lock)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if changedTimeout {
+		restore, args := setConfig(true, []setting{{"lock_timeout", l.timeoutSetting()}})
+		if _, err := tx.Exec(ctx, restore, args...); err != nil {
+			return fmt.Errorf("migration %s: restore lock_timeout after first lock: %w", migration.Name, err)
+		}
+	}
+	return nil
+}
+
 // execWatched executes on the connection's current transaction, explicit or implicit. Both
 // execution modes set their lock bound, l's Timeout, before starting the same diagnostic watch on
 // l's Clock, and a lock timeout's error names that bound.
 func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
+	return l.watchExec(ctx, conn, LockTimeoutError{Migration: migration.Name, NonTransactional: migration.NonTransactional, Timeout: l.timeout()}, signIn, func(ctx context.Context) error {
+		var err error
+		if migration.NonTransactional {
+			// The extended protocol independently refuses a second statement, even if the server's
+			// parser ever differs from the loader's reading.
+			_, err = conn.Exec(ctx, migration.SQL, pgx.QueryExecModeExec)
+		} else {
+			_, err = conn.Exec(ctx, migration.SQL)
+		}
+		return err
+	})
+}
+
+// watchExec runs fn on conn while a diagnostic watch reads what conn's backend waits for, every
+// watchInterval of bound's Timeout on l's Clock. bound names the wait: its Migration, whether it
+// is NonTransactional, whether it is the FirstLock, and its Timeout. A cancellation with SQLSTATE
+// 55P03 returns bound as a *LockTimeoutError, with the last LockWait the watch observed, the
+// watch's last error, Postgres's cancellation and each holder's diagnosis (diagnoseHolders); any
+// other error comes back prefixed with bound's Migration.
+func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeoutError, signIn func(context.Context, *pgx.ConnConfig) error, fn func(context.Context) error) error {
 	// The watch's own copy of the configuration (pgx.Conn.Config), which signIn may give a fresh
 	// password before each dial.
 	config := conn.Config()
@@ -473,28 +587,22 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 		}
 		return dialed, nil
 	}
-	watch := startWatch(ctx, l.clock(), l.watchInterval(), dial, conn.PgConn().PID())
-	var err error
-	if migration.NonTransactional {
-		// The extended protocol independently refuses a second statement, even if the server's
-		// parser ever differs from the loader's reading.
-		_, err = conn.Exec(ctx, migration.SQL, pgx.QueryExecModeExec)
-	} else {
-		_, err = conn.Exec(ctx, migration.SQL)
-	}
+	watch := startWatch(ctx, l.clock(), watchInterval(bound.Timeout), dial, conn.PgConn().PID())
+	err := fn(ctx)
 	wait, watchErr := watch.stop()
 	if err == nil {
 		return nil
 	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable {
-		timedOut := &LockTimeoutError{Migration: migration.Name, Timeout: l.timeout(), Wait: wait, WatchErr: watchErr, Err: err, NonTransactional: migration.NonTransactional}
+		timedOut := &bound
+		timedOut.Wait, timedOut.WatchErr, timedOut.Err = wait, watchErr, err
 		if wait != nil {
 			timedOut.Diagnoses = diagnoseHolders(ctx, l.clock(), dial, wait.Holders)
 		}
 		return timedOut
 	}
-	return fmt.Errorf("migration %s: %w", migration.Name, err)
+	return fmt.Errorf("migration %s: %w", bound.Migration, err)
 }
 
 // diagnoseHolders reads holderDiagnosis for each of holders on a connection of its own, in a
@@ -625,8 +733,12 @@ func sessionList(sessions []Session) string {
 type LockTimeoutError struct {
 	Migration        string
 	NonTransactional bool
-	// Timeout is the lock_timeout the runner set for the migration, its Locking's Timeout, which
-	// bounded each of the migration's lock waits unless the migration set its own.
+	// FirstLock reports that the timeout ended the runner's SHARE UPDATE EXCLUSIVE first lock
+	// (FirstLockTimeout) rather than one of the migration's own statements.
+	FirstLock bool
+	// Timeout is the lock_timeout the runner set for the timed-out wait: the first lock's
+	// (FirstLockTimeout) when FirstLock is true, or else its Locking's Timeout, which bounded each
+	// of the migration's lock waits unless the migration set its own.
 	Timeout time.Duration
 	// Wait is the lock the watch last saw the migration waiting for, nil when it saw none.
 	Wait *LockWait
@@ -645,14 +757,18 @@ func (e *LockTimeoutError) Error() string {
 	if e.NonTransactional {
 		effect = "; a concurrent build may have left an INVALID index of its own name; the next attempt drops that leftover and builds the index again"
 	}
+	bound := fmt.Sprintf("%s unless the migration sets its own", e.Timeout)
+	if e.FirstLock {
+		bound = fmt.Sprintf("the first lock's %s", e.Timeout)
+	}
 	if e.Wait == nil {
-		fmt.Fprintf(&b, "migration %s gave up waiting for a lock when its lock_timeout ran out (%s unless the migration sets its own)%s; the lock watch did not see which lock", e.Migration, e.Timeout, effect)
+		fmt.Fprintf(&b, "migration %s gave up waiting for a lock when its lock_timeout ran out (%s)%s; the lock watch did not see which lock", e.Migration, bound, effect)
 		if e.WatchErr != nil {
 			fmt.Fprintf(&b, " (%v)", e.WatchErr)
 		}
 		fmt.Fprintf(&b, ". Find the transactions open longer than that: select pid, usename, application_name, state, xact_start, query from pg_stat_activity where xact_start < now() - interval '%d milliseconds' order by xact_start", e.Timeout.Milliseconds())
 	} else {
-		fmt.Fprintf(&b, "migration %s gave up waiting for %s on %s when its lock_timeout ran out (%s unless the migration sets its own)%s", e.Migration, e.Wait.Mode, e.Wait.Object, e.Timeout, effect)
+		fmt.Fprintf(&b, "migration %s gave up waiting for %s on %s when its lock_timeout ran out (%s)%s", e.Migration, e.Wait.Mode, e.Wait.Object, bound, effect)
 		if len(e.Wait.Holders) > 0 {
 			fmt.Fprintf(&b, "; it was queued behind %s", sessionList(e.Wait.Holders))
 		}
@@ -678,15 +794,18 @@ func (e *LockTimeoutError) Error() string {
 
 func (e *LockTimeoutError) Unwrap() error { return e.Err }
 
-// watchReadings is how many times a watch reads inside its Locking's Timeout (watchInterval).
+// watchReadings is how many times a watch reads inside the lock_timeout of the wait it watches: it
+// reads every watchInterval, a 25th of the wait's lock_timeout: 200 ms for the statements at
+// LockTimeout, 80 ms for the first lock at FirstLockTimeout.
 const watchReadings = 25
 
-// watchInterval is how often a watch reads what the migration waits for: many times inside l's
-// Timeout, a 25th of it (200 ms at LockTimeout), so the last reading before Postgres gives up
-// names the wait. The shortest Timeout a Locking takes (timeoutRefusal) is a millisecond, so the
-// interval is at least 40 µs, never the zero or negative interval that clock.NewTicker refuses
-// with a panic.
-func (l Locking) watchInterval() time.Duration { return l.timeout() / watchReadings }
+// watchInterval is how often a watch reads what the migration waits for under the lock_timeout
+// timeout: a 25th of the wait's lock_timeout: 200 ms for the statements at LockTimeout, 80 ms for
+// the first lock at FirstLockTimeout, so the last reading before Postgres gives up names the wait.
+// The shortest Timeout a Locking takes (timeoutRefusal), and so the shortest first-lock timeout,
+// is a millisecond, so the interval is at least 40 µs, never the zero or negative interval that
+// clock.NewTicker refuses with a panic.
+func watchInterval(timeout time.Duration) time.Duration { return timeout / watchReadings }
 
 // lockWaitQuery reads the lock backend $1 is waiting for, if any, and the sessions ahead of it, each
 // transaction's age in nanoseconds, as Session's time.Duration decodes it.
@@ -705,8 +824,9 @@ const lockWaitQuery = `
 	limit 1`
 
 // watch reads what one backend is waiting for at each tick of a clock.Ticker on the runner's
-// Locking's Clock, a watchInterval apart, until stopped: on the real clock every 200 ms at
-// LockTimeout, and on a clocktest.Fake only at a tick the test moves the fake to. The ticker arms
+// Locking's Clock until stopped, a watchInterval apart: on the real clock a 25th of the wait's
+// lock_timeout: 200 ms for the statements at LockTimeout, 80 ms for the first lock at
+// FirstLockTimeout; on a clocktest.Fake only at a tick the test moves the fake to. The ticker arms
 // each tick only once the reading before it is done, so a test that sees the next tick armed
 // knows that reading has returned. It reads on a connection of its own, since the backend's own
 // connection is busy with the statement that waits: one dial opens, at the first reading, so a
