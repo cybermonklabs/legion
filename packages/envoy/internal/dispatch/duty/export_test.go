@@ -3,6 +3,8 @@ package duty
 import (
 	"context"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // duty's tests live in package duty_test, because internal/dispatch/store imports duty - it gives
@@ -33,9 +35,10 @@ var JitterN = &jitterN
 
 // RunLeasedUnderGate is RunLeased with exclusive in place of Exclusive and no lease pool, for a
 // test of the schedule alone: its ticks and the period each falls in, with no statement of a real
-// lease between them (ExclusiveFunc).
+// lease between them (ExclusiveFunc). Its ticks are on clock.Real, which a testing/synctest
+// bubble's fake time drives.
 func RunLeasedUnderGate(ctx context.Context, name string, interval time.Duration, first FirstTick, exclusive ExclusiveFunc, pass func(context.Context)) {
-	runLeased(ctx, nil, name, interval, first, exclusive, pass)
+	runLeased(ctx, clock.Real(), nil, name, interval, first, exclusive, pass)
 }
 
 // Run is WokenLoop.run, the loop with an Exclusive of the test's own in place of the real one.

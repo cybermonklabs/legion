@@ -16,6 +16,8 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // jitterN draws a duration in [0, n), and zero for an n of zero or less. Every jittered wait in this
@@ -104,19 +106,24 @@ const (
 // served the tick's period, which is always interval. first says whether the first tick is at
 // start or one interval after.
 //
-// The ticks are a ticker's, time.NewTicker(interval): TickAfterInterval starts at the ticker's
-// first tick, and TickAtStart makes one tick at the moment the loop starts before it. A tick's due
-// time, the moment it hands Exclusive, is the value the ticker delivered, the clock read at that
-// tick and not a moment worked out from a reading taken at start, so a step of the wall clock
-// while the loop runs moves the due times after it with it. The ticker's ticks are one interval
-// apart while each pass takes less than the interval, so a lone loop's due times fall in
-// consecutive periods on this process's clock (periodBoundary) and no period is lost. A tick armed
-// only once the pass before it returned would be due one interval plus that pass's time after it,
-// and as those delays add up its due times would drift across the period boundaries and jump over
-// a period no pass serves. A pass that overruns the interval gets what a ticker gives a slow
-// receiver (Go's runtime, time.go): the first tick it overran comes at once, with the moment it
-// was due, and only the ticks after it are dropped, so due times stay whole intervals apart and
-// overrun ticks are not run late one after another.
+// The ticks are a clock.Ticker's on the real clock (RunLeasedOn takes another), whose doc gives
+// the grid, the moment each tick hands and what a pass that overruns the interval gets.
+// TickAtStart makes one tick at the moment the loop starts, with that moment, and
+// TickAfterInterval makes the first one interval after it; the ticks after either fall on the
+// grid one interval apart from the start. A tick's due time, the moment it hands Exclusive, is the
+// moment it fired, read on the wall clock as it fired, and not a moment worked out from a reading
+// taken at start, so a step of the wall clock while the loop runs moves the due times after it
+// with it; it does not move the grid, which the real clock's monotonic readings keep. The grid's
+// ticks are one interval apart while each pass takes less than the interval, so a lone loop's due
+// times fall in consecutive periods on this process's clock (periodBoundary) and no period is
+// lost. A tick armed one interval after the pass before it returned would be due one interval
+// plus that pass's time after it, and as those delays add up its due times would drift across the
+// period boundaries and jump over a period no pass serves. A pass that overruns the interval gets
+// what a time.Ticker gives a slow receiver (Go's runtime, time.go): the first tick it overran
+// comes at once, with the moment it was due, and only the ticks after it are dropped, so due times
+// stay whole intervals apart and overrun ticks are not run late one after another. Each next tick
+// is armed once the tick's Exclusive call has returned, so a test that sees it armed on a
+// clocktest.Fake knows that call has given the lease back.
 //
 // ctx ending returns at once from a wait, and from a tick once its pass returns. Exclusive's lines
 // go to the default logger as it is when each is written; RunLeasedTo sends them elsewhere.
@@ -128,11 +135,17 @@ func RunLeased(ctx context.Context, leases Leases, name string, interval time.Du
 // cut short, a failure to take, read, record or give back the lease - going to logger. A nil
 // logger is the default logger as it is when the line is written (logTo).
 func RunLeasedTo(ctx context.Context, logger *slog.Logger, leases Leases, name string, interval time.Duration, first FirstTick, pass func(context.Context)) {
-	runLeased(ctx, leases, name, interval, first, exclusiveTo(logger), pass)
+	RunLeasedOn(ctx, clock.Real(), logger, leases, name, interval, first, pass)
+}
+
+// RunLeasedOn is RunLeasedTo with its ticks on c: clock.Real from RunLeased and RunLeasedTo, and
+// a test's clocktest.Fake, which brings each tick only when the test moves the fake to it.
+func RunLeasedOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, interval time.Duration, first FirstTick, pass func(context.Context)) {
+	runLeased(ctx, c, leases, name, interval, first, exclusiveTo(logger), pass)
 }
 
 // exclusiveTo is Exclusive with its lines going to logger, whatever logger its caller hands it:
-// runLeased hands its gate none, so a test of the schedule needs no logger, and RunLeasedTo's
+// runLeased hands its gate none, so a test of the schedule needs no logger, and RunLeasedOn's
 // logger reaches Exclusive through the gate instead.
 func exclusiveTo(logger *slog.Logger) ExclusiveFunc {
 	return func(ctx context.Context, _ *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool {
@@ -140,24 +153,21 @@ func exclusiveTo(logger *slog.Logger) ExclusiveFunc {
 	}
 }
 
-// runLeased is RunLeased with the gate handed in (ExclusiveFunc), so the schedule above - the
+// runLeased is RunLeasedOn with the gate handed in (ExclusiveFunc), so the schedule above - the
 // tick at start, the ticker's ticks after it, and the period each one is due in - can be tested
 // on a fake clock against a gate of the test's own, with no Postgres a synctest bubble would
 // have to wait on (ExclusiveFunc; redeliver.Sweeper.run is the same seam).
-func runLeased(ctx context.Context, leases Leases, name string, interval time.Duration, first FirstTick, exclusive ExclusiveFunc, pass func(context.Context)) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	if first == TickAtStart {
-		// Read after the ticker started, so the ticker's first tick is no more than one interval
-		// after this one: in the next period, or in this one and refused, but never one beyond.
-		exclusive(ctx, nil, leases, name, time.Now(), interval, pass)
-	}
+func runLeased(ctx context.Context, c clock.Clock, leases Leases, name string, interval time.Duration, first FirstTick, exclusive ExclusiveFunc, pass func(context.Context)) {
+	ticks := clock.NewTicker(c, interval, first == TickAtStart)
+	defer ticks.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case due := <-ticker.C:
-			exclusive(ctx, nil, leases, name, due, interval, pass)
+		case fired := <-ticks.C():
+			ticks.Took()
+			exclusive(ctx, nil, leases, name, fired, interval, pass)
+			ticks.Next()
 		}
 	}
 }
