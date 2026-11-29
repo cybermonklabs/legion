@@ -160,8 +160,7 @@ func assertOwnersRetroAfterClose(t *testing.T, r *retroRig, key string, run uint
 }
 
 // assertOwnersReportTaken fails unless the owner's rated report of key's retro after its close, of
-// run, is taken: the run's record ends passed by the report, the retro's step row ends, the rating
-// is written on it, and the owner's claim the close kept is closed.
+// run, is taken: the run's record ends passed by the report, the retro's step row ends, and the
 // rating is written on it.
 func assertOwnersReportTaken(t *testing.T, r *retroRig, key string, run uint64) {
 	t.Helper()
