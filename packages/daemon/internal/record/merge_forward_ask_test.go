@@ -50,7 +50,7 @@ func TestAMergeForwardNamesTheRoleItAsks(t *testing.T) {
 
 // The merger's ask tells it that the merge and its conflict are its own and that, once its merge
 // lands, the new head needs no new review and merges once the checks the repository requires pass.
-// The implementer's ask says none of that, including an ask stored without a role in merging.
+// The implementer's ask in merging says none of that.
 func TestTheMergersAskSaysTheMergeIsItsOwn(t *testing.T) {
 	merger := MergeForwardMessage{Role: claim.RoleMerger, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Merging,
 		PullRequest: 42, Why: ConflictMergeNext}
