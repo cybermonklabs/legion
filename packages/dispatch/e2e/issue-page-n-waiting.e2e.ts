@@ -368,3 +368,70 @@ test("the count of what waits on the reader opens the first thing that waits @ph
     await expect(page).toHaveURL(new RegExp(`/issues/${lone.key}$`));
   });
 });
+
+/** How many Shift+Tab presses the walk back from an item of Dashboard's list to the header's
+ *  count may take: every control of the six items and of the header between them, with room. */
+const BACK_TO_THE_COUNT = 120;
+
+// R5: the count is a control for Enter too, so each item the count counts is reached by presses
+// alone from the keyboard as well. A keyboard reader gets back to the count from the item a press
+// left the focus on with Shift+Tab, which passes through the controls of the items above it; the
+// next Enter still goes on to the item after the one the last press landed on, and the press after
+// the last item comes round to the first.
+// SLOW(>=2s): the seed of six items over five kinds, each polled until the server reads it; one
+// load, and seven presses of the count by Enter, each after the Shift+Tab walk back to it.
+test("the count of what waits walks every item by keyboard and comes round", async ({
+  browser,
+}) => {
+  test.setTimeout(170_000);
+  await phase(browser, seedWaitingWalk, async (page, seeded) => {
+    const waiting = waitingOf(issuePage(page));
+    const focused = () =>
+      page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? "");
+    const settling = watchApiRequests(page);
+    await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectLoadSettled(settling);
+    await expect(waitingCount(page)).toHaveText(`Waiting on you (${seeded.items})`);
+    const count = await waitingCount(page).getAttribute("data-testid");
+
+    // Press 1: Enter on the count, which opens Dashboard with the focus on its first item.
+    await waitingCount(page).focus();
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(focused, { message: "press 1 of the count by Enter did not reach an item at 1440 px" })
+      .toMatch(/^dashboard-item-/);
+    const first = (await drawnItems(waiting))[0];
+    expect(await focused(), "press 1 of the count by Enter is not on item 1 at 1440 px").toBe(
+      first
+    );
+
+    // Each next press, from the count reached by Shift+Tab alone, goes on to the next item, and
+    // the press after the last comes round to the first.
+    for (let press = 2; press <= seeded.items + 1; press += 1) {
+      const from = await focused();
+      let back = 0;
+      while ((await focused()) !== count) {
+        expect(
+          back,
+          `Shift+Tab did not reach the count from ${from} before press ${press} at 1440 px`
+        ).toBeLessThan(BACK_TO_THE_COUNT);
+        await page.keyboard.press("Shift+Tab");
+        back += 1;
+      }
+      await page.keyboard.press("Enter");
+      await expect
+        .poll(focused, {
+          message: `press ${press} of the count by Enter did not reach an item at 1440 px`,
+        })
+        .toMatch(/^dashboard-item-/);
+      const drawn = await drawnItems(waiting);
+      const wanted = press <= seeded.items ? press : 1;
+      const landed = await focused();
+      expect(
+        landed,
+        `press ${press} of the count by Enter, after ${back} Shift+Tab presses back to it, landed on item ${drawn.indexOf(landed) + 1} (${landed}) and not on item ${wanted} (${drawn[wanted - 1]}) at 1440 px`
+      ).toBe(drawn[wanted - 1]);
+    }
+  });
+});
