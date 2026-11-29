@@ -7,6 +7,14 @@ import "time"
 // the package that holds a span past the moment such a send is woken at the latest.
 const ReconnectRecheck = reconnectRecheck
 
+// PublishBound is publishBound, the bound of a publish that names no deadline of its own, and
+// ConnectRetryWait is connectRetryWait, the wait after each failed dial of a connect, for a test
+// outside the package that moves a client's clock (WithClock) past each of them.
+const (
+	PublishBound     = publishBound
+	ConnectRetryWait = connectRetryWait
+)
+
 // WithReconnectWaitTick runs tick at each pass of the client's wait for a reconnect
 // (ensureConnWithContext), before the pass blocks, and reads a connection event tick causes before
 // the wait looks at its context, so a test outside the package can tell a publish is inside that
