@@ -63,17 +63,11 @@ type recoveryStep struct {
 // step's writes, and commits are the run's commit rows (joinDelivery's committed rule).
 // refP99 is -recovery-ref-p99, nil to use the last three recovery windows.
 func computeRecovery(s schedule, winStart, winEnd time.Time, reqs []reqRec, writes []writeRec, commits []commitRow, refP99 *float64) *recoverySummary {
-	var offset, dropOffset time.Duration
-	dropIndex := 0 // The first segment has no preceding factor.
-	for i := 1; i < len(s); i++ {
-		offset += s[i-1].duration()
-		if s[i].Factor < s[i-1].Factor {
-			dropIndex, dropOffset = i, offset
-		}
-	}
+	dropIndex := s.lastDrop()
 	if dropIndex == 0 {
 		return nil
 	}
+	dropOffset := s[:dropIndex].total()
 	drop := winStart.Add(dropOffset)
 	n := int(min(s[dropIndex].duration(), winEnd.Sub(drop)) / recoveryWindow)
 	out := &recoverySummary{

@@ -82,6 +82,17 @@ func (s schedule) total() time.Duration {
 	return t
 }
 
+// lastDrop returns the index of the last segment with a lower factor than its predecessor,
+// or 0 if no factor drops.
+func (s schedule) lastDrop() int {
+	for i := len(s) - 1; i > 0; i-- {
+		if s[i].Factor < s[i-1].Factor {
+			return i
+		}
+	}
+	return 0
+}
+
 // meanFactor is the time-weighted mean factor over the window; 1 with no schedule.
 func (s schedule) meanFactor() float64 {
 	var sum, total float64

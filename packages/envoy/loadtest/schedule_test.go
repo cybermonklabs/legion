@@ -99,6 +99,34 @@ func TestScheduleWindowAndRecoveryReference(t *testing.T) {
 	}
 }
 
+func TestRecoveryReferenceRequiresAScheduleDrop(t *testing.T) {
+	const rising = "1x:60s,5x:60s"
+	noDrop, err := parseSchedule(rising)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ref, err := recoveryReference(noDrop, 90, true); ref != nil || err == nil ||
+		!strings.Contains(err.Error(), "-recovery-ref-p99") || !strings.Contains(err.Error(), rising+" has none") {
+		t.Errorf("with %s and -recovery-ref-p99 90: got (%v, %v); want a refusal naming the flag and schedule", rising, ref != nil, err)
+	}
+	if ref, err := recoveryReference(noDrop, 0, false); ref != nil || err != nil {
+		t.Errorf("with %s and no -recovery-ref-p99: got (%v, %v); want (nil, nil)", rising, ref, err)
+	}
+
+	const falling = "2x:60s,1x:60s"
+	withDrop, err := parseSchedule(falling)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := recoveryReference(withDrop, 90, true)
+	if err != nil || ref == nil {
+		t.Fatalf("with %s and -recovery-ref-p99 90: got (%v, %v); want a reference of 90 ms", falling, ref, err)
+	}
+	if *ref != 90 {
+		t.Errorf("reference = %g ms; want 90 ms", *ref)
+	}
+}
+
 // legacyOpenLoop is openLoop as it was before -schedule, at one rate: the reference that a step
 // without a schedule must still draw.
 func legacyOpenLoop(rngSeed, stream uint64, rate float64, start, winStart, winEnd time.Time, fire func(r *rand.Rand, at time.Time, in bool)) {

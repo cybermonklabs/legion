@@ -180,7 +180,7 @@ func runLoad(args []string) error {
 	mentionFrac := fs.Float64("mention-frac", 0, "share of comment writes that mention -mentions live sessions")
 	mentions := fs.Int("mentions", 3, "sessions each mentioning comment mentions")
 	scheduleFlag := fs.String("schedule", "", "load factors over the window, <factor>x:<duration>,... (such as 1x:60s,5x:60s,1x:120s); each factor multiplies -events and -requests, and the window is their total")
-	recoveryRefP99 := fs.Float64("recovery-ref-p99", 0, "with -schedule: the reference request p99 in ms of the recovery criterion (default: the last three 10 s recovery windows)")
+	recoveryRefP99 := fs.Float64("recovery-ref-p99", 0, "with a -schedule that has a drop: the reference request p99 in ms of the recovery criterion (default: the last three 10 s recovery windows)")
 	rngSeed := fs.Uint64("rng-seed", 1, "seed of the event and request schedules")
 	natsConns := fs.Int("nats-conns", 50, "NATS connections the sessions share")
 	heapSamples := fs.Bool("heap-samples", false, "read Dispatch's heap profile (/debug/pprof/heap) every 15 s inside the window; off by default, since Dispatch writes the profile itself and the write is charged to the CPU this harness measures")
@@ -483,14 +483,16 @@ func scheduleWindow(s schedule, duration time.Duration, durationSet bool) (time.
 	return total, nil
 }
 
-// recoveryReference is -recovery-ref-p99 when given (set), nil otherwise. It is refused without a
-// schedule, and when it is not a number of ms more than 0.
+// recoveryReference is -recovery-ref-p99 when given (set), nil otherwise. The flag requires
+// a schedule with a drop and a finite reference p99 greater than 0 ms.
 func recoveryReference(s schedule, ms float64, set bool) (*float64, error) {
 	switch {
 	case !set:
 		return nil, nil
 	case len(s) == 0:
 		return nil, fmt.Errorf("-recovery-ref-p99 applies only with -schedule: a step without one has no drop to recover from")
+	case s.lastDrop() == 0:
+		return nil, fmt.Errorf("-recovery-ref-p99 requires a -schedule with a drop: %s has none. A drop starts when a segment's factor is lower than the previous segment's factor", s)
 	case !finite(ms) || ms <= 0:
 		return nil, fmt.Errorf("-recovery-ref-p99 must be a number of ms more than 0")
 	}
