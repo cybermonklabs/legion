@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -445,6 +446,46 @@ func TestAShutdownRightAfterTheLeaseTookTheTermOverHandsTheTermBack(t *testing.T
 	})
 	if record, found := leaseRecordOf(t, rig); !found || record.Holder != "pod-a" || !record.Released {
 		t.Fatalf("the lease record after the stop is %+v (found %t), want pod-a's, released", record.leaseFields, found)
+	}
+}
+
+// A pod that delivered without a lease and then joins its machine's lease, taking the record and
+// holding it (joinTerm), bounds its session relays by the joined lease's loss deadline at the
+// take, before the adopt serves the term again (adopt). So the relays stop acting on a session's
+// consumer once the lease may be lost from the join on, not only once the adopt sets the term:
+// currentTerm, which termContext and pullBound read, reports a bounded term, not math.MaxInt64.
+// The row gives the receiver its own session relays, holds the receive loop on the join's holder
+// line (leaseJoinedHolderLine), which it logs once it has bounded the relays, reads the relays'
+// current term there, and only then lets the loop go on to the adopt.
+// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
+func TestALeaseTakeBoundsTheRelaysBeforeTheAdopt(t *testing.T) {
+	uri := testnats.URL(t)
+	held := &heldLogLine{line: []byte(leaseJoinedHolderLine), at: make(chan struct{}), release: make(chan struct{})}
+	relays := &sessionRelays{logger: logging.NewWithWriter("box-join-bound-relays", io.Discard)}
+	rig := startJoiningReceiverRig(t, uri, "box-join-bound", func(rig *receiverRig, options *durableReceiverOptions) {
+		held.w = rig.logs
+		options.logger = logging.NewWithWriter("box-join-bound", held)
+		options.relays = relays
+	})
+	rig.awaitState(t, receiveActive, 10*time.Second)
+	if _, left := relays.currentTerm(); left != math.MaxInt64 {
+		close(held.release)
+		t.Fatalf("the relays' term before the join is bounded (left %v), want the unbounded term a pod without a lease follows", left)
+	}
+	joinRigLease(rig)
+	select {
+	case <-held.at:
+	case <-time.After(5 * time.Second):
+		close(held.release)
+		t.Fatal("the joined lease never took the term over")
+	}
+	term, left := relays.currentTerm()
+	close(held.release)
+	if term == nil {
+		t.Fatal("the relays had no current term once the join took the lease")
+	}
+	if term.untilLoss == nil || left == math.MaxInt64 {
+		t.Fatalf("once the join took the lease the relays' term is unbounded (left %v), want it bounded by the lease's loss deadline before the adopt", left)
 	}
 }
 
