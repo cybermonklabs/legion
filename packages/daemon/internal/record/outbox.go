@@ -227,8 +227,8 @@ type HeldRow struct {
 }
 
 // WaitingStart is a supervise start row that waits for its issue's live pod
-// (Store.StartsWaitingForPod): the pod was built before the deployment defined the slot of the
-// start's claim or the role of its step, the start gives its claim another role in a slot whose
+// (Store.StartsWaitingForPod): the pod was built without the slot of the start's claim or before
+// the deployment defined the role of its step, the start gives its claim another role in a slot whose
 // launcher was built before the credential wait, or the pod refused the launch of the start's claim.
 // Role is the role of its step. Claim is the claim the start reaches when it runs: the claim the
 // row names, else the claim of the worker on Role's step (WorkerClaim), as the outbox's start
@@ -1193,8 +1193,8 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // architect is the role that would be, and each arm is a reading that it did not take, cannot be
 // reached, or has not moved (dispatch://INFRA-2614).
 //
-// A pod-wait-held notice names an issue whose pod a start waits for: one that lacks the slot of
-// the start's claim or the role of its step, built before the deployment defined that name (the
+// A pod-wait-held notice names an issue whose pod a start waits for: one built without the slot
+// of the start's claim or before the deployment defined the role of its step (the
 // outbox's roleWaitsForItsPod), or one whose launcher of a re-roled claim's slot starts a child
 // before its gh files hold the new role's credential (reroleWaitsForCredential). The workflow
 // also tells it of a claim whose launch that pod refused, at the first refusal and hourly while

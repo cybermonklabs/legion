@@ -3657,9 +3657,9 @@ func (m *Machine) stoppingProcess() func() {
 // goroutines and changes none of them. The sections that defer it are Handle, which every event
 // and every timer of this package comes through, ReleaseUncertainLaunch, markRound
 // (PodUpdateTold), PublishUpdateAsk, StartedBy, EntryGiven, RetireStoppedTask, ReleaseNames,
-// ReadProcess, Retree and the refresh gate's reclaimCredit; the sections that take mu without it
-// are Claim, OnDurableState, Wait, compaction and the two goroutine tails in delivery.go and
-// secrets.go. It is that rule a section added later has to keep, rather than this list of the
+// ReadProcess, Retree, Rerole and the refresh gate's reclaimCredit; the sections that take mu
+// without it are Claim, OnDurableState, Wait, compaction and the two goroutine tails in delivery.go
+// and secrets.go. It is that rule a section added later has to keep, rather than this list of the
 // sections there are now.
 func (m *Machine) unlock() {
 	if m.refusal != nil {
@@ -4464,9 +4464,9 @@ const podRefusedReport = time.Hour
 // raised, the machine's own relaunch or an operator's resume.
 func (m *Machine) podRefused(ctx context.Context, cause error) error {
 	err := errors.Join(cause, m.stopPrevious(ctx))
-	var awaits runtime.PodRefusal
-	if errors.As(cause, &awaits) {
-		m.setRefusedPod(awaits.Pod)
+	var refusal runtime.PodRefusal
+	if errors.As(cause, &refusal) {
+		m.setRefusedPod(refusal.Pod)
 	}
 	m.logFarSideError(ctx, slog.LevelWarn, "supervise: the claim's pod cannot run this launch until its update round or its release replaces it; the claim is suspended, charged nothing, until another pod stands",
 		err, "generation", m.claim.Generation, "pod", m.refusedPod)
@@ -4760,7 +4760,7 @@ const podRoundWaitLine = "supervise: this start waits for its pod's update round
 // startWaitsForPodRound is a start the runtime refused because the live pod it would keep waits
 // for its update round (runtime.ErrAwaitingPodRound): the pod carries no exchange identity, under
 // dispatch_token_broker, and the deployment names no transition token for such a pod; or the pod
-// was built before the deployment defined the slot the claim runs in or the role of its step, so
+// was built without the slot the claim runs in, or before the deployment defined the role of its step, so
 // it has no launcher, Secret or volume of that slot, or none of that role's own resources
 // (runtime.AwaitsPodUpdate, which names the pod by the claim's own locator in it), which is how an
 // operator's spawn, a resume or a retry of such a claim, launched with no start row, meets that

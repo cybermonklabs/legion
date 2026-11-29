@@ -31,7 +31,7 @@ var checkerWaits = pods.StartWaitsForPodPrefix + "checker of " + podUpdateIssue 
 // a keyed agent that runs in the checker's slot (keyedToken), which the rig's pod lacks, as the
 // outbox's roleWaitsForItsPod writes it.
 var keyedTesterWaits = pods.StartWaitsForPodPrefix + "tester of " + podUpdateIssue + ": the pod " + podUpdatePod +
-	" was built before the deployment defined checker, the slot of the claim's agent; its update round or its release replaces it"
+	" was built without checker, the slot of the claim's agent; its update round or its release replaces it"
 
 // testerCredentialWaits is the last error of a start of the tester's step whose row names the
 // implementer's claim, re-roled onto it, in a pod whose launchers predate the credential wait, as

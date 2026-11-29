@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// The operator texts say what the runtime does. A role's bundle, its Secret, holds a token for
-// every owner its App is installed on, and an issue pod projects only the directories every role of
+// The operator texts say what the runtime does. A role's bundle, its Secret, holds at most one token
+// per owner its App is installed on, and an issue pod projects only the directories every role of
 // the pod holds (runtime/sandbox's ghDirsShared), so the reach of the whole bundle is said of the
 // Secret and not of a role in an issue pod. The worker image carries Claude Code's pin and the
 // claude-envoy plugin, never Claude Code, which a pod installs at each launch of a Claude role
@@ -21,7 +21,7 @@ func TestTheOperatorTextsSayWhereARoleWritesWhatTheImageCarriesAndWhereARoleRela
 		{
 			path: "docs/kubernetes.md",
 			want: []string{
-				"A role's Secret therefore holds tokens to push to, open a pull request in and review a pull request of every repository its App reaches.",
+				"A role's Secret therefore holds tokens to push to, open a pull request in and review a pull request of every repository its App reaches on an owner whose directory the bundle holds, as far as that owner's installation grants: a token is read-only where it grants reads alone, and an owner the bundle leaves out is minted no new token, so any token it held expires within the hour.",
 				"In an issue pod a role sees only the directories every role of the pod holds, as the projection below says.",
 			},
 			gone: []string{
@@ -34,7 +34,7 @@ func TestTheOperatorTextsSayWhereARoleWritesWhatTheImageCarriesAndWhereARoleRela
 		},
 		{
 			path: "docs/site/src/content/docs/legion/concepts.md",
-			want: []string{"No directory holds a read-only token, so the role's whole bundle can write in every repository its App reaches, whichever owner holds it."},
+			want: []string{"The role's whole bundle reaches every repository its App reaches, whichever owner holds it, but none of an owner whose directory is left out once any token it held has expired, and writes in each as far as that owner's installation grants: a token is read-only where it grants reads alone."},
 			gone: []string{"so a role writes in every repository its App reaches"},
 		},
 		{
