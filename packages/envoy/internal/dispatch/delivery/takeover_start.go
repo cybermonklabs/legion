@@ -73,15 +73,12 @@ func takeOverConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig,
 	return startingAt(config, start)
 }
 
-// keptConfig is the config a take-over that keeps the durable deployed (takeOver) updates it
-// to: takeOverConfig's choice between the deployed config, when a newer build stamped it with a
-// higher generation, and this build's (wanted), on a fresh deliver subject, with the deployed
-// durable's own DeliverPolicy, OptStartSeq and OptStartTime, which nats-server refuses to change in
-// an update (checkNewConsumerConfig, server/consumer.go v2.15.1). ok is false unless deployed is a
-// push durable and the config agrees with it on every other field an update cannot change --
-// AckPolicy, ReplayPolicy, Heartbeat, FlowControl, MaxWaiting, MemoryStorage -- and on the ones
-// that change what the durable delivers: DeliverGroup, FilterSubject and FilterSubjects. A durable
-// for which it is false is created again at its floor (takeOver).
+// keptConfig is the config a take-over that keeps the durable deployed (takeOver) updates it to:
+// takeOverConfig's, with the deployed durable's own DeliverPolicy, OptStartSeq and OptStartTime,
+// which nats-server refuses to change in an update (checkNewConsumerConfig, server/consumer.go
+// v2.15.1). ok is false unless deployed is a push durable and the config agrees with it on every
+// other natsgo.ConsumerConfig field an update cannot change, and on those that select what the
+// durable delivers. A durable for which it is false is created again at its floor (takeOver).
 func keptConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig) (natsgo.ConsumerConfig, bool) {
 	was := deployed.Config
 	config := takeOverConfig(deployed, wanted, 0)
@@ -99,10 +96,9 @@ func keptConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig) (na
 // for a durable that does not exist, it is where the intakes' start rules are written.
 //
 // A durable created again at its floor delivers again what it had been delivered past that floor,
-// acknowledged or not; one kept delivers again only what it had not had acknowledged (keepDurable,
-// TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindowAgain). So keep asks
-// for a durable to be kept only where it was delivered more than intakeMaxAckPending stream
-// sequences past its floor, and start is then still the sequence after its floor: where the
+// acknowledged or not; one kept delivers again only what it had not had acknowledged (keepDurable).
+// So keep asks for a durable to be kept only where it was delivered more than intakeMaxAckPending
+// stream sequences past its floor, and start is then still the sequence after its floor: where the
 // durable is created again if the take-over does not keep it (takeOver, keptConfig) or if it is
 // lost (heldDurable.resumeAt). The bound this keeps: on a stream that still holds what the durable
 // was delivered, a durable this rule creates again delivers again at most intakeMaxAckPending

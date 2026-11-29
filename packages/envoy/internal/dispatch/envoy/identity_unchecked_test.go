@@ -169,8 +169,7 @@ func TestARetryAfterTooLongForTheWindowEndsTheCallAfterOneTry(t *testing.T) {
 }
 
 // A 503 whose body read fails asks for no paced try, whatever of the body was read, and the body
-// identityUnchecked puts back gives what was read and then the read's error, so the caller that
-// ends with this answer sees why it ended.
+// identityUnchecked puts back gives what was read and then the read's error.
 func TestA503WhoseBodyReadFailsAsksForNoRetryAndKeepsTheError(t *testing.T) {
 	for _, row := range []struct{ name, read string }{
 		{"cut short", `{"code":"identity_un`},

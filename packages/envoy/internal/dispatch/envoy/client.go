@@ -568,7 +568,7 @@ const identityUncheckedBodyLimit = 64 << 10
 // and a Retry-After that strconv.Atoi reads as one second or more, and that wait, capped at the
 // longest time.Duration so it cannot wrap round to a short one. It reads the body of a 503 with
 // such a Retry-After, up to identityUncheckedBodyLimit, and puts back what it read; when that read
-// fails it reports false, and the body put back ends in the read's error, so the caller sees it.
+// fails it reports false, and the body put back ends in the read's error, as the one it replaced did.
 func identityUnchecked(response *http.Response, err error) (time.Duration, bool) {
 	if err != nil || response.StatusCode != http.StatusServiceUnavailable {
 		return 0, false
@@ -595,7 +595,7 @@ func identityUnchecked(response *http.Response, err error) (time.Duration, bool)
 }
 
 // failedRead is a reader whose every read fails with err: identityUnchecked puts it back after
-// the bytes of a body whose read failed, so the caller reads that failure too.
+// the bytes of a body whose read failed.
 type failedRead struct{ err error }
 
 func (r failedRead) Read([]byte) (int, error) { return 0, r.err }

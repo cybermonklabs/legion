@@ -74,10 +74,6 @@ const retiredIdentity = "azure:retired.example/embed-v-4-0"
 //     vectors as its pass exists to, so those are not read;
 //   - a process whose pass names the other identity active dropped nothing;
 //   - both passes name one active identity, and embedder_active records it.
-//
-// Against main.go with the queue started before joinRegistry, all but the third fail: each
-// process logs its pass before its registration, each pass names its own identity active, and
-// each dropped the three vectors of the other's, which the failure names.
 func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVectors(t *testing.T) {
 	database := storetest.Open(t)
 	fake := startAzureEmbeddingsFake(t)

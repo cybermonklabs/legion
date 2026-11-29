@@ -727,12 +727,11 @@ const listenerConnections = 5
 const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + LeasePoolSize + outboxPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + listenerConnections
 
 // PoolSizes is how many connections each of a Dispatch process's own pools may hold: the shared
-// pool and the separate pools Pool opens on demand. Every deployment runs productionPoolSizes, the
-// constants above. Only a test process given a connection budget runs smaller ones (OpenWithin,
-// ScaledPoolSizes), so that the Dispatch processes a test suite starts fit a test server too small
-// for production's. The health probe's and the registry's pools, one connection each, and the
-// listener connections (listenerConnections) are the same in every process, so none of them is
-// here.
+// pool and the separate pools Pool opens on demand. Only a test process given a connection budget
+// runs smaller sizes than productionPoolSizes (OpenWithin, ScaledPoolSizes), so that the Dispatch
+// processes a test suite starts fit a test server too small for production's. The health probe's
+// and the registry's pools and the listener connections are the same whatever the budget
+// (unscaledConnections), so none of them is here.
 type PoolSizes struct {
 	Shared      int32
 	Rooms       int32
@@ -752,8 +751,7 @@ var productionPoolSizes = PoolSizes{
 }
 
 // minimumPoolSizes is the smallest size at which each pool still serves every caller without a
-// deadlock, the floor ScaledPoolSizes keeps it at. Each is the argument the pool's own constant
-// makes:
+// deadlock, the floor ScaledPoolSizes keeps it at:
 //
 //   - Shared, 1: no caller asks for a second connection while it holds one (ErrNestedAcquire), so
 //     one connection serves every caller in turn.

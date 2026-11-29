@@ -4168,8 +4168,8 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	// Four passes are held inside their leases at once, each on a lease connection of whichever
 	// process took it, and the other process's tries for the same leases, and both processes'
 	// intakes, need lease connections beside them: production's lease pool has one per caller
-	// (store.LeasePoolSize), and one scaled to a small server's budget leaves a try waiting for a
-	// connection rather than finding the lease held.
+	// (store.LeasePoolSize), and one scaled below that can leave a try waiting for a connection
+	// rather than finding the lease held.
 	requireProductionPools(t, serverPoolBudget(t, pair.databaseURL(t)),
 		"this row holds four leased passes inside their leases at once while the other process tries for each lease")
 	waitOutABucketBoundary(t, time.Hour)

@@ -27,16 +27,15 @@ import (
 // it, says when the holder's last renewal landed.
 //
 // The holder handles and acknowledges pull requests 1 to 3, so the floor reaches pull request 3.
-// Its GitHub holds the fetch of pull request 4, stored right after pull request 3, for its whole
-// term, and it handles and acknowledges every pull request after it, up to
-// 4 + 3*intakeMaxAckPending, in the in-flight slots pull request 4 leaves free. The server moves
-// the floor only in delivery order, so the floor stays at pull request 3 while the durable's
-// delivered sequence runs on to the last pull request. Nothing acknowledges after the cut, so the
-// floor the row reads right after it is the floor the take-over reads. The row fails on a pull
-// request at or below the floor that the standby fetched, on one above it that the standby never
-// fetched, and when the standby's first fetch came later than the bound after the holder's last
-// renewal. The pull requests above the floor that the standby fetched again are logged and counted
-// against no window.
+// Its GitHub holds the fetch of pull request 4, stored right after pull request 3, and it handles
+// and acknowledges every pull request after it, up to 4 + 3*intakeMaxAckPending, in the in-flight
+// slots pull request 4 leaves free. The server moves the floor only in delivery order, so the floor
+// stays at pull request 3 while the durable's delivered sequence runs on to the last pull request.
+// Nothing acknowledges after the cut, so the floor the row reads right after it is the floor the
+// take-over reads. The row fails on a pull request at or below the floor that the standby fetched,
+// on one above it that the standby never fetched, and when the standby's first fetch came later
+// than the bound after the holder's last renewal. The pull requests above the floor that the
+// standby fetched again are logged and counted against no window.
 //
 // The negative controls are applied by go test -overlay to takeOverStart's start in
 // takeover_start.go, withinStream(floor+1, ends): withinStream(floor, ends) creates the durable at
@@ -139,7 +138,7 @@ func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testi
 	}
 	if testwait.Holds(30*time.Second, 50*time.Millisecond, func() bool { return len(neverFetched()) == 0 }) {
 		awaitEverythingAcknowledged(t, publisher)
-		// A redelivery still on its way once the durable reads settled would arrive within this.
+		// Room for a redelivery still on its way once the durable reads settled.
 		time.Sleep(2 * time.Second)
 	}
 

@@ -69,9 +69,7 @@ const connectionsArgs = ["run", "./internal/dispatch/store/cmd/connections"];
  *  stack's server keeps this many slots for superusers, and the suite's connections get none. */
 const superuserReserved = 3;
 /** A stack's connection limit: `testlimits.FullSizeServerConnections` plus `superuserReserved`.
- *  It comes from the Go code, so the harness holds no count of a Dispatch process's pool. A
- *  server that allows fewer does not fail where the size is wrong. It fails later, as a 53300
- *  refusal inside a room, a lease or a socket, and nothing in that failure names the cause. The
+ *  It comes from the Go code, so the harness holds no count of a Dispatch process's pool. The
  *  first stack that starts reads it, once per run.
  *
  *  `DISPATCH_E2E_PG_CONNECTIONS`, when set, is that number. Every CI job that starts stacks here

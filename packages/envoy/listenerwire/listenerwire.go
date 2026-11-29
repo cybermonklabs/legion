@@ -123,10 +123,10 @@ type APIError struct {
 const CodeMaybeStored = "maybe_stored"
 
 // CodeIdentityUnchecked is the code of the 503 a /v1 request gets when the listener could not check
-// its identity token: it has not read the token's issuer's discovery document or key set within the
-// check's budget, from its start while that issuer cannot be read or during a key rotation. The
-// answer carries Retry-After: 1, and it is given before any route runs, so the request did nothing
-// and the same request made again after that wait is no repeat.
+// its identity token: it has not read the discovery document or key set of the issuer it checks the
+// token against within the check's budget, from its start while that issuer cannot be read or
+// during a key rotation. The answer carries Retry-After: 1, and it is given before any route runs,
+// so the request did nothing and the same request made again after that wait is no repeat.
 const CodeIdentityUnchecked = "identity_unchecked"
 
 // CodeHandoverUnrecorded is the code of POST /v1/roles/set's 503 for a claim that landed and

@@ -52,9 +52,7 @@ const lapseSlack = 250 * time.Millisecond
 // timer's read finds the time that one renewal gave the hold. The standby's next poll would read
 // the renewed hold before the timer fires and arm to it (armedLeft), so the row fails that poll's
 // read (holdReads), and the timer keeps the lapse the read before it found, as run says a failed
-// read does. The row fails rather than prove nothing when any of that missed: the read found
-// other than armedLeft, the renewal landed outside the window, no read failed between, or the
-// first read after the failed one is the next poll's and not the timer's.
+// read does. The row fails rather than prove nothing when any of that missed.
 //
 // What keeps the holder is the attempt's own read of the hold, and behind it the take's condition
 // in Postgres (duty.TryHold): a standby whose timer path ignores what its read found still takes
@@ -256,8 +254,7 @@ func TestAStandbyThatStopsLeavesNoLapseTimerToFire(t *testing.T) {
 //
 // The other process's hold lapses an odd number of seconds after the standby's first read, so the
 // lapse falls halfway between two of the standby's polls after the take. The row fails rather than
-// prove nothing when the take is not its next poll's, when the lapse is not between two polls, or
-// when no poll came after the lapse.
+// prove nothing when its arrangement missed.
 func TestAStandbyWhosePollTakesTheHoldLeavesNoLapseTimerToFire(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)

@@ -1,13 +1,6 @@
 // Package testlimits states, once, how many connections a Dispatch test suite needs from the
 // Postgres it runs against, so that no CI lane, no pod's test server and no test holds a number of
 // its own.
-//
-// Three places read it. .github/scripts/pg-connection-ceiling.sh checks a CI lane's server against
-// FullSizeServerConnections plus that server's superuser reserve, through
-// internal/dispatch/store/cmd/connections. packages/daemon/docker/legion-testpg starts a pod's test
-// server at ServerConnections plus the reserve, as a literal that testlimits_test.go holds to
-// ServerConnections. And requireConnectionCeiling (cmd/dispatch/connection_ceiling_test.go) checks
-// a start of a Dispatch process in cmd/dispatch's tests against the server it meets.
 package testlimits
 
 import (

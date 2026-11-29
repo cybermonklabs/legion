@@ -18,8 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// lostReplyPoll is how often a row polls what it waits for: fine enough that what it measures is
-// not its own polling.
+// lostReplyPoll is fine enough that what a row measures with it is not its own polling.
 const lostReplyPoll = 5 * time.Millisecond
 
 // A holder that dies is replaced within the bound held_durable.go states, intakeHoldTTL plus one
@@ -100,15 +99,12 @@ func awaitHalfwayThroughARenewal(t *testing.T, ctx context.Context, pool *store.
 }
 
 // takenOverSlack is how long before the dead holder's hold lapses awaitTakenOver starts reading
-// the durable: far more than a read of the hold's row errs by, so no take-over finishes before its
-// first read.
+// the durable: a margin for the error of the lapse the row read off the hold's row.
 const takenOverSlack = 250 * time.Millisecond
 
 // awaitTakenOver waits for the durable to be push-bound to a deliver subject other than held's,
-// and answers when it first read it so: the take-over's completion, which a holder that died at
-// abandoned has not seen within 40 s fails. No take-over finishes before lapse, when the dead
-// holder's hold lapses, so it reads nothing until takenOverSlack before then, and reads the
-// durable every lostReplyPoll from there.
+// and answers when it first read it so. No take-over binds the durable before lapse, when the dead
+// holder's hold lapses, so it reads nothing until takenOverSlack before then.
 func awaitTakenOver(t *testing.T, publisher *bus.Client, held *natsgo.ConsumerInfo, abandoned, lapse time.Time) time.Time {
 	t.Helper()
 	time.Sleep(time.Until(lapse.Add(-takenOverSlack)))
@@ -134,10 +130,10 @@ const worstPhaseLead = 10 * time.Millisecond
 
 // worstPhaseEarly is how long before the moment the worst-phase row lets the standby's poll go
 // out (worstPhaseLead ahead of the lapse) it puts that poll's tick, by when it starts the
-// standby's run. It is far more than a loaded machine delays a tick, so the poll comes before that
-// moment and waits there, rather than going out past the lapse and taking the hold at once; and far
-// less than the standby's read of the hold may wait for its answer (intakeHoldRenew,
-// heldDurable.takeHold), so the wait costs that read nothing.
+// standby's run, so that the poll comes before that moment and waits there rather than going out
+// past the lapse and taking the hold at once. It is far less than the standby's read of the hold
+// may wait for its answer (intakeHoldRenew, heldDurable.takeHold), so the wait costs that read
+// nothing.
 const worstPhaseEarly = 100 * time.Millisecond
 
 // worstPhasePoll is how often the worst-phase row's standby polls (heldDurable.bindEvery): three
@@ -305,12 +301,10 @@ func readsFrom(reads []holdRead, at time.Time) string {
 }
 
 // holdReads is a standby's lease pool that notes each of its reads of its durable's hold, the one
-// statement it sends through QueryRow (duty.HoldToken): when the standby sent it, when it went to
-// Postgres, when its answer was scanned, how long it found the hold had left, and its error. A
-// read that goes out while fail reports true fails as a cut-off process's read does (cutOffRow). A
-// read sent inside the window holdUntil sets waits until that window ends, and goes to Postgres
-// then. It notes each statement it sends through Exec too, which while it holds no hold is its
-// take (duty.TryHold).
+// statement it sends through QueryRow (duty.HoldToken), as a holdRead. A read that goes out while
+// fail reports true fails as a cut-off process's read does (cutOffRow). A read sent inside the
+// window holdUntil sets waits until that window ends, and goes to Postgres then. It notes each
+// statement it sends through Exec too, which while it holds no hold is its take (duty.TryHold).
 type holdReads struct {
 	DurableLeases
 
@@ -322,17 +316,17 @@ type holdReads struct {
 	heldFrom, heldUntil time.Time
 }
 
-// holdRead is one read of the hold as holdReads noted it: forwarded is when it went to Postgres,
-// which is sent unless holdUntil held it, left is how long it found the hold had left, on the
-// database's clock, and answered is zero until its answer is scanned.
+// holdRead is one read of the hold as holdReads noted it: forwarded is sent, or when holdUntil let
+// it go if it held it; left is how long it found the hold had left, on the database's clock; and
+// answered is zero until its answer or its failure is noted (holdReads.answer).
 type holdRead struct {
 	sent, forwarded, answered time.Time
 	left                      time.Duration
 	err                       error
 }
 
-// leaseExec is one statement a process sent through its lease pool's Exec: when the process sent
-// it, when it left for Postgres, when Postgres answered it, the rows it affected, and its error.
+// leaseExec is one statement a process sent through its lease pool's Exec, as that pool notes it
+// (holdReads.Exec, heldRenewals.Exec).
 type leaseExec struct {
 	sent, forwarded, answered time.Time
 	rows                      int64

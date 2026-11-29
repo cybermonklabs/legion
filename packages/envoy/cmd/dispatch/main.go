@@ -792,9 +792,8 @@ func main() {
 	//     that died left owed - keeps a timer of its own below, because no wake announces either:
 	//     a death commits nothing.
 	//   - boot passes, which run at start: the embedding coverage pass, which embedqueue.Run starts
-	//     on a process with an embedder once it has registered and repeats for as long as the
-	//     process runs (embedqueue's runCoverage), and the task progress reconciliation (retrying,
-	//     briefly, rows another writer held).
+	//     on a process with an embedder once it has registered (embedqueue's runCoverage), and the
+	//     task progress reconciliation (retrying, briefly, rows another writer held).
 	//   - timers that stay, because GitHub has no feed of what they would miss - a webhook that
 	//     never arrived, a delivery that failed: the delivery reconcile and the architecture
 	//     import every 5 minutes, each starting after a random delay within one interval
@@ -1582,8 +1581,9 @@ func main() {
 	// refused would exit having dropped them. Registered, every process that looks is a live
 	// carrier of its own identity, so all of them keep the identity a live process carries or
 	// take the same earliest-started carrier's. Nothing written while this process waited for
-	// admission is missed: the queue's first scan, at start, reads every pending row, and a
-	// notification that arrived meanwhile waits in the wake's buffer of one (pglisten.Hub.Wake).
+	// admission is missed: the rows those writes made pending stay so until a queue's scan claims
+	// them, and a notification that arrived meanwhile waits in the wake's buffer of one
+	// (pglisten.Hub.Wake).
 	//
 	// embedqueue.Run no-ops when its own Deps.Embedder is nil, so main always starts it here: the
 	// server's embedding queue keeps coverage itself, so a later deploy that gives meaning search a
