@@ -59,8 +59,8 @@ const roleKeepWakeAge = roleKeepWindow - 20*time.Minute
 // completed pass of this loop left off and hands over every lane among them with copies left
 // (sweepKeptRoleLanes), at most roleKeepSweepHandovers at a time across the passes of this one
 // loop. The loop's state (keptRoleSweep) is its own, made here, so a process's first pass walks
-// every kept copy the stream holds. The loop reads the time and waits for each pass on the
-// listener's clock (cfg.clk).
+// every kept copy the stream holds. The loop reads the time and waits for each pass on the clock
+// cfg's bounds and pauses run on (cfg.clk), not on the clock a copy's age is measured by (cfg.now).
 //
 // An edge listener runs none (cfg.edge) and returns a channel closed already: it hands no lane
 // over (drainKeptRole). The shared listeners' sweeps hand over every lane, the lane of a role held

@@ -70,12 +70,16 @@ const (
 // however long the row takes (heldSessionHarness says why). A row that needs a registration of
 // another age sets that clock back for it and moves it on again.
 //
-// No sweep runs on its own: a row makes each pass of the listeners' kept-lane sweeps itself
-// (sweep, sweepTogether), and a pass returns once every handover it started has ended, so what a
-// row reads after a pass is what the passes did, and nothing it reads moves after it. The handovers
-// the routes and the role lane start themselves (claim, kept, the role lane's keep, register) run
-// on goroutines of their own, as in the listener, and a row waits for them by the role's guards
-// (settle, awaitKeptHandoversIdle) or by what they write.
+// A row makes each pass of the listeners' kept-lane sweeps itself (sweep, startPass,
+// sweepTogether), each the next pass of its listener's one loop (hourListener.sweep), and a pass
+// returns once every handover it started has ended, so what a row reads after a pass is what the
+// passes did, and nothing it reads moves after it. Two rows start a sweep loop of their own
+// (startKeptRoleSweep) instead: row v of TestAKeptRoleCopyIsForwardedOrReturned, at
+// roleWakeInterval on the fake clock its listener's bounds and pauses run on (driveClock), and
+// TestANewListenersFirstSweepPassEndsACopyWhoseHourEndedHoursBefore, at hourSweepInterval on the
+// real clock. The handovers the routes and the role lane start themselves (claim, kept, the role
+// lane's keep, register) run on goroutines of their own, as in the listener, and a row waits for
+// them by the role's guards (settle, awaitKeptHandoversIdle) or by what they write.
 type hourRig struct {
 	t   *testing.T
 	uri string
@@ -103,6 +107,11 @@ type hourListener struct {
 	lane natsgo.MsgHandler
 	// clock is the fake clock cfg runs on (driveClock), nil while cfg runs on the real one.
 	clock *clocktest.Fake
+	// sweep is the state of the listener's one sweep loop (newKeptRoleSweep), which every pass a
+	// row makes (sweep, startPass, sweepTogether) carries on, as main.go's loop carries its own
+	// across its passes (startKeptRoleSweep): a pass after the first walks on from where the last
+	// completed pass left off (keptRoleSweep.from). A row makes one pass of a listener at a time.
+	sweep *keptRoleSweep
 }
 
 func newHourRig(t *testing.T) *hourRig {
@@ -110,7 +119,7 @@ func newHourRig(t *testing.T) *hourRig {
 	rig := &hourRig{t: t, uri: testnats.URL(t), ctx: testwait.Context(t), sessionClock: clocktest.New(time.Now())}
 	for i := range rig.listeners {
 		harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t), session.WithSessionClock(rig.sessionClock.Now))
-		l := &hourListener{harness: harness, cfg: harness.config}
+		l := &hourListener{harness: harness, cfg: harness.config, sweep: newKeptRoleSweep()}
 		l.cfg.now = rig.now
 		l.route = harness.publishDeps(t)
 		l.route.delivery = &l.cfg
@@ -189,36 +198,38 @@ func (r *hourRig) holdClock(at time.Time) { r.setting.Store(&hourClock{held: tru
 // client is the first listener's connection, which the tests read the stream through.
 func (r *hourRig) client() *bus.Client { return r.listeners[0].harness.client }
 
-// hourSweepInterval is how often a sweep loop a row starts itself (startKeptRoleSweep) makes a
-// pass, where main.go sweeps every roleWakeInterval. It is short so that such a row waits for the
-// pass it needs, not for an interval.
+// hourSweepInterval is the interval of the sweep loop that
+// TestANewListenersFirstSweepPassEndsACopyWhoseHourEndedHoursBefore starts on this rig
+// (startKeptRoleSweep), where main.go's loop passes every roleWakeInterval: the loop's first pass
+// comes within one interval of its start (untilPhase), so that row waits at most that long for it.
 const hourSweepInterval = 200 * time.Millisecond
 
 // sweep makes one pass of each listener's sweep of the kept lanes, the first listener's and then
-// the second's, each as main.go's loop makes one (startKeptRoleSweep), and returns once each pass
-// has ended with every handover it started and the wake report behind it (sweepOnce). A pass
-// passes over a role whose guard is held on its listener (roleKeepGuards.tryHold) - by the row
-// itself, or by a handover a route or the role lane started - and nothing walks that lane after
-// it, so a row whose pass must walk a lane waits for such handovers first (settle).
+// the second's, each the next pass of that listener's loop (hourListener.sweep), as main.go's loop
+// makes one (startKeptRoleSweep), and returns once each pass has ended with every handover it
+// started and the wake report behind it (sweepPassEnded). A pass passes over a role whose guard is
+// held on its listener (roleKeepGuards.tryHold) - by the row itself, or by a handover a route or
+// the role lane started - and nothing walks that lane after it, so a row whose pass must walk a
+// lane waits for such handovers first (settle).
 func (r *hourRig) sweep() {
 	r.t.Helper()
 	for i, l := range r.listeners {
-		cfg := l.cfg
+		cfg, state := l.cfg, l.sweep
 		testwait.Returns(r.t, fmt.Sprintf("listener %d's pass of its kept-lane sweep, with every handover it started", i), func() {
-			sweepOnce(r.ctx, cfg)
+			sweepPassEnded(r.ctx, cfg, state)
 		})
 	}
 }
 
-// startPass starts one pass of listener i's kept-lane sweep (sweepOnce) on a goroutine of its own,
-// for a row that drives a pause the pass's handover waits on the listener's fake clock
-// (driveClock) while the pass runs, and returns the channel that receives nil once the pass has
-// ended with every handover it started.
+// startPass starts the next pass of listener i's kept-lane sweep (hourListener.sweep,
+// sweepPassEnded) on a goroutine of its own, for a row that drives a pause the pass's handover
+// waits on the listener's fake clock (driveClock) while the pass runs, and returns the channel that
+// receives nil once the pass has ended with every handover it started.
 func (r *hourRig) startPass(i int) <-chan error {
 	ended := make(chan error, 1)
-	cfg := r.listeners[i].cfg
+	cfg, state := r.listeners[i].cfg, r.listeners[i].sweep
 	go func() {
-		sweepOnce(r.ctx, cfg)
+		sweepPassEnded(r.ctx, cfg, state)
 		ended <- nil
 	}()
 	return ended
