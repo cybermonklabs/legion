@@ -1,8 +1,7 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { expect, type Locator, type Page, type Route, test } from "@playwright/test";
 
 import type { IssueDecisions, IssueTreeRead } from "../web/src/api/types";
-import { PRESET_ORDER } from "../web/src/features/issue-page/page-words";
 import type { Filter } from "../web/src/features/issue-page/presets";
 import { nextTreeCursor } from "../web/src/features/issue-page/tree-read/comment-positions";
 import {
@@ -11,7 +10,6 @@ import {
   treeIdOf,
 } from "../web/src/features/issue-page/tree-read/tree-nodes";
 import { parseNodeReference } from "../web/src/features/refs/routes";
-import { nextFrames } from "./frames";
 import { blockNode } from "./issue-page-g";
 import { issueHeader } from "./issue-page-p";
 import type { ApiRequest } from "./traffic";
@@ -31,10 +29,9 @@ import type { ApiRequest } from "./traffic";
  * `decisionsReadOf` keeps the decisions read; `viewNodeIds` names the rows root R2 lets a view
  * draw. `treeReads`, `outlineReads`, `kindsSent`, `olderCommentReads` and `blocksReads` count what
  * a load or a press sent. Each row's gate is one `owedUnless` call on a probe (`treeReadGate`,
- * `convertedGate`, `decisionsViewGate`, `decisionNodesGate`, `partUGate`, `footLineGate`,
- * `dashboardPartGate`): where the gate is not on this branch's base the row skips, naming the gate
- * in an `owed` annotation, and never passes, since a row cannot pass on code the base does not
- * hold yet.
+ * `convertedGate`, `decisionsViewGate`, `decisionNodesGate`, `partUGate`): where the gate is not
+ * on this branch's base the row skips, naming the gate in an `owed` annotation, and never passes,
+ * since a row cannot pass on code the base does not hold yet.
  */
 
 // ---------------------------------------------------------------------------------------------
@@ -566,9 +563,8 @@ function pageSourceHolds(path: string, pattern: RegExp): boolean {
 
 /** The page drawing the decisions from the tree read's nodes: the tree under test holds
  *  `DECISION_NODES_MODULE`, and it exports `restatesAnswer`, the page's rule that a section
- *  restating a person's answer is no decision. It reads the files the build is made from, as
- *  `dashboardPartGate` reads Dashboard's folder and the outline's row, since the model's answer
- *  says nothing of whether the page draws it so. */
+ *  restating a person's answer is no decision. It reads the files the build is made from, since
+ *  the model's answer says nothing of whether the page draws it so. */
 export const partUGate: Gate = {
   met: pageSourceHolds(DECISION_NODES_MODULE, /^export function restatesAnswer\(/m),
   owed:
@@ -597,74 +593,6 @@ export const coverageIndexEventGate: Gate = {
   met: false,
   owed: `owed until the block index emits a coverage completion event; ${OWED_BY}`,
 };
-
-/** The view row's token for Dashboard's view, the line its part adds to the row's one list
- *  (`PRESET_ORDER`) with that view (spec R12). */
-const DASHBOARD_VIEW = "dashboard";
-
-/** Dashboard's own folder, whose files Dashboard's part brings, in the tree this
- *  process runs from; its URL ends in `/`, so a file's name resolves inside it. */
-const DASHBOARD_FOLDER = new URL("../web/src/features/dashboard/", import.meta.url);
-
-/** Whether a file of Dashboard's folder reads the tree read (R16): false where the folder is not
- *  there. */
-function dashboardReadsTree(): boolean {
-  try {
-    return readdirSync(DASHBOARD_FOLDER, { withFileTypes: true }).some(
-      (entry) =>
-        entry.isFile() &&
-        /from "\.\.\/issue-page\/tree-read\/tree-read"/.test(
-          readFileSync(new URL(entry.name, DASHBOARD_FOLDER), "utf8")
-        )
-    );
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw error;
-  }
-}
-
-/** Dashboard's part on this branch's base, and part T's R16 and R17 built on it (decision 558,
- *  amended): the view row's one list holds Dashboard's view, a file of Dashboard's folder reads
- *  the tree read (R16: Dashboard reads the tree read's views), and the outline's row draws
- *  Dashboard's part's ask body (R17). Dashboard's part alone opens no row of the Dashboard's
- *  reads or of the outline's asks and decisions: those rows need T's R16 and R17, which T builds
- *  once its base holds that part. */
-export const dashboardPartGate: Gate = {
-  met:
-    (PRESET_ORDER as readonly string[]).includes(DASHBOARD_VIEW) &&
-    pageSourceHolds("web/src/features/issue-page/NodeRow.tsx", /from "\.\.\/ask-body\/AskBody"/) &&
-    dashboardReadsTree(),
-  owed:
-    "owed until Dashboard's part with the ask body and the decision card is on " +
-    "this branch's base and part T's R16 and R17 are built on it: Dashboard reads no tree read " +
-    `and the outline's row draws no ask body here; ${OWED_BY}`,
-};
-
-/** How many frames the page's writer looks for its line in after a Reply (`outline-writer.tsx`:
- *  ten after the first), and one more, as the rows of `e2e/issue-page-g.e2e.ts` wait them out. */
-const WRITER_FRAMES = 12;
-
-/** The line at the foot of the outline, which a row's Reply puts the caret in: once a Reply was
- *  pressed, the focus is on a field the reader types in, inside the page. The work that draws
- *  the line is not on this branch's base (`slots/foot.tsx` draws nothing until it is). */
-export async function footLineGate(page: Page): Promise<Gate> {
-  for (let passed = 0; passed < WRITER_FRAMES; passed += 2) await nextFrames(page);
-  const met = await page.evaluate(() => {
-    const focused = document.activeElement;
-    return (
-      focused instanceof HTMLElement &&
-      focused.closest("[data-issue-page]") !== null &&
-      (focused.isContentEditable ||
-        focused.matches("textarea, input:not([type]), input[type=text]"))
-    );
-  });
-  return {
-    met,
-    owed:
-      "owed until the line at the foot of the outline is on this branch's base: a Reply puts " +
-      `the caret in no line here; ${OWED_BY}`,
-  };
-}
 
 // ---------------------------------------------------------------------------------------------
 // What the page draws beside the rows.

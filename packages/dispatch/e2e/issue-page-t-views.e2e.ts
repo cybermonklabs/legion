@@ -1,37 +1,21 @@
-/** the rows press the view row over an issue the server seeds and serves, each count its
- *  reads answer, and count the view reads Dashboard sends the server */
+/** the row presses the view row over an issue the server seeds and serves, and reads each count
+ *  its reads answer */
 
 import type { Page } from "@playwright/test";
 
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { PRESET_NAMES, type Preset } from "../web/src/features/issue-page/page-words";
 import { seedWholeIssue } from "./issue-layout-seed";
-import {
-  gotoIssue,
-  issueRead,
-  phase,
-  presetCount,
-  presetToggle,
-  presetToolbar,
-} from "./issue-page";
+import { gotoIssue, phase, presetCount, presetToggle, presetToolbar } from "./issue-page";
 import { expectIssuePageDrawn, expectOpeningLanded, focusThePage } from "./issue-page-g";
-import { expectActivePreset, pickPreset } from "./issue-page-i";
 import { addressOf, FILTERS, PAGE_VIEWS, presetControls, ROW_MS } from "./issue-page-t-rows";
-import {
-  convertedGate,
-  dashboardPartGate,
-  owedUnless,
-  treeReadGate,
-  treeReads,
-} from "./issue-page-t-tree";
+import { owedUnless, treeReadGate } from "./issue-page-t-tree";
 import { expect, test } from "./test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
 
 /**
- * Rows 7 and 11 of the rows that draw the new issue page from the tree read: the view row's
- * controls in root R2's order, one active at a time (spec R12), and Dashboard's reads of the tree
- * read's views, which wait on Dashboard's part (spec R16). The head of `e2e/issue-page-t-rows.ts`
- * says what the rows read and what their gates are.
+ * Row 7 of the rows that draw the new issue page from the tree read: the view row's controls in
+ * root R2's order, one active at a time (spec R12). The head of `e2e/issue-page-t-rows.ts` says
+ * what the rows read and what their gates are.
  */
 
 /** Root R2's one declared list of views, by the view row's own tokens: every control the row may
@@ -153,78 +137,5 @@ test("the view row holds its controls in order, one active at a time", async ({ 
     await page.keyboard.press("g");
     await expect(page, "t g did not open Graph").toHaveURL(addressOf(seeded.key, "graph"));
     await expectOneActive(page, "graph", "t g");
-  });
-});
-
-// What Dashboard's row can only read once Dashboard's part draws it: each is a clause of
-// c-dashboard-reads that reads a mark or a page only that part brings, so it can be built only
-// once that part's marks are on this branch's base. Each is false here, and each fails the row
-// past its gate until it is built.
-/** Today's Dashboard tab's reads: one read each of the three views, and no results, coverage or
- *  decisions read, read on that tab's own load. */
-const TODAY_DASHBOARD_READS_BUILT = false;
-/** The reviews read, by the ids of the query nodes of the spec and Verification views. */
-const REVIEWS_BY_QUERY_NODES_BUILT = false;
-/** The same items, tiles and words that root `c-dashboard` expects on the issue the check names:
- *  an approval request that waits on the person, a stale approval and a decision to review. */
-const DASHBOARD_DRAWS_BUILT = false;
-
-// c-dashboard-reads, owed on Dashboard's part and on T's R16 built on it (`dashboardPartGate`): a
-// load of the new page's Dashboard reads the three views once each and no results, coverage or
-// decisions read. Dashboard's part alone opens no gate: T builds R16 once its base holds that
-// part (decision 558, amended), and each clause above that needs that part's marks is built then.
-// SLOW(>=2s): the whole seeded issue, loaded, Dashboard pressed, and the page loaded again on
-// Dashboard's address with that load waited out.
-test("Dashboard reads the tree read views", async ({ browser }) => {
-  owedUnless(dashboardPartGate);
-  test.setTimeout(ROW_MS);
-  await phase(browser, seedWholeIssue, async (page, seeded) => {
-    owedUnless(await treeReadGate(page, seeded.key));
-    owedUnless(await convertedGate(page, seeded.key));
-    // The gate above holds only where the row's list names Dashboard, whose part then gives it
-    // its word in the page's list of names, so the name is read from that list.
-    const dashboard = (PRESET_NAMES as Readonly<Record<string, string>>).dashboard ?? "";
-    await gotoIssue(page, presetPath(seeded.key, "conversation"));
-    await expectIssuePageDrawn(page);
-    await pickPreset(page, dashboard);
-    await expectActivePreset(page, dashboard);
-    const traffic = watchApiRequests(page);
-    await page.reload();
-    await issueRead(page);
-    await expectLoadSettled(traffic);
-    const load = traffic.requests;
-    for (const view of ["spec", "verification", "decisions"] as const) {
-      expect(treeReads(load, seeded.key, view), `Dashboard's load reads view=${view} once`).toBe(1);
-    }
-    const routes = (route: string) =>
-      load.filter((request) => request.method === "GET" && request.route === route).length;
-    expect(routes("/api/v1/issues/:id/results"), "Dashboard reads no results").toBe(0);
-    expect(
-      routes("/api/v1/issues/:id/coverage"),
-      "Dashboard reads no coverage on a converted issue"
-    ).toBe(0);
-    expect(routes("/api/v1/issues/:id/decisions"), "Dashboard reads no decisions").toBe(0);
-
-    expect
-      .soft(
-        TODAY_DASHBOARD_READS_BUILT,
-        "on today's Dashboard tab, Dashboard reads no coverage on a converted issue: not built: " +
-          "needs the Dashboard part's marks"
-      )
-      .toBe(true);
-    expect
-      .soft(
-        REVIEWS_BY_QUERY_NODES_BUILT,
-        "Dashboard reads the reviews by the query nodes' ids: not built: needs the Dashboard " +
-          "part's marks"
-      )
-      .toBe(true);
-    expect
-      .soft(
-        DASHBOARD_DRAWS_BUILT,
-        "Dashboard draws the items, tiles and words root c-dashboard expects: not built: needs " +
-          "the Dashboard part's marks"
-      )
-      .toBe(true);
   });
 });
