@@ -3587,18 +3587,16 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		// The work this start brings its claim back for: the phase and run it was queued for,
 		// whether it brings its role back and hands it nothing (record.SuperviseRequest.BringsBack),
-		// the agent of its step, and the session it leaves (supervise.StartWork).
-		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, BringsBack: payload.BringsBack(), Agent: agent,
-			LeaveSession: payload.LeaveSession}
+		// and the agent of its step (supervise.StartWork).
+		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, BringsBack: payload.BringsBack(), Agent: agent}
 		// The claim is readied for the start before anything brings it back (prepareClaimForStep):
 		// it takes the role of the step or the production check's look the start is for where it
-		// holds another, and its process stops where its session is another agent's or one the
-		// start leaves, so the steps of one key, one claim, can follow one another across roles and
-		// agents. A step the issue left, or a look that ended, after the fences above read it and
-		// before the first of those acts is no work to ready a claim for: the machine refuses it
-		// under its lock, and the row finishes without acting, since the start of the step the
-		// issue stands in now readies the claim for that one, and the check answers a look that
-		// ended.
+		// holds another, and its process stops where its session is another agent's, so the steps
+		// of one key, one claim, can follow one another across roles and agents. A step the issue
+		// left, or a look that ended, after the fences above read it and before the first of those
+		// acts is no work to ready a claim for: the machine refuses it under its lock, and the row
+		// finishes without acting, since the start of the step the issue stands in now readies the
+		// claim for that one, and the check answers a look that ended.
 		if found {
 			if err := r.prepareClaimForStep(standing, machine, row, issue, token, payload, work); errors.Is(err, supervise.ErrStepLeft) {
 				r.log.Info("outbox start serves a step its issue left, or a look that ended, before its claim was readied for it; finished without acting", "row", row.ID,

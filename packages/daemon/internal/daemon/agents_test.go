@@ -352,14 +352,15 @@ func (r *ownerStepsRig) entryRose(c *stepClaimant, entered, before claim.Role) {
 // An issue that ran under the release before keeps its claims (R20). The plan `implementer
 // reviewer` reaches reviewing on this release; the daemon stops, and the store is taken back to the
 // schema the release before leaves by the way backs its migrations' headers give, newest first: the
+// drop of the session a step's agent leaves, whose way back adds plan_steps.leave_session again, the
 // agent of a claim's session, the key of a phases row by its step, whose way back writes the key
 // (issue, role) that release writes its phases rows by (docs/kubernetes.md, "Rolling back the
 // release that keys a phases row by its step"), the claim of each backstop, the claim of each
 // resume, whose way back also puts back one open resume per role, and the name of each step's
 // agent, so its plan rows name no agent, as that release wrote them. This release then boots,
 // migrates the key, the columns and the indexes again, the column naming each step for its role
-// (20261128145833), and the issue reaches done with the claims `…-implementer` and `…-reviewer` of
-// its steps and no other.
+// (20261128145833), and drops leave_session again, and the issue reaches done with the claims
+// `…-implementer` and `…-reviewer` of its steps and no other.
 func TestAnIssueThatRanUnderTheReleaseBeforeKeepsItsClaims(t *testing.T) {
 	t.Parallel()
 	r := newAgentsRig(t)
@@ -369,8 +370,8 @@ func TestAnIssueThatRanUnderTheReleaseBeforeKeepsItsClaims(t *testing.T) {
 	r.work(claim.RoleImplementer, "implement", implementCompletion, phase.Reviewing)
 	r.worker(claim.RoleReviewer)
 	r.restartWith(func() {
-		for _, migration := range []string{"_claim_session_agent.up.sql", phaseStepKeyMigration, "_pod_wake_backstop_claim.up.sql",
-			"_pod_resume_claim.up.sql", planStepAgentMigration} {
+		for _, migration := range []string{planStepLeaveSessionDroppedMigration, "_claim_session_agent.up.sql", phaseStepKeyMigration,
+			"_pod_wake_backstop_claim.up.sql", "_pod_resume_claim.up.sql", planStepAgentMigration} {
 			r.exec(strings.ReplaceAll(r.headerTransaction(migration), "<PROJECT>", r.cfg.Project))
 		}
 		if key := r.phasesKey(); key != releaseBeforesPhasesKey {
@@ -382,6 +383,9 @@ func TestAnIssueThatRanUnderTheReleaseBeforeKeepsItsClaims(t *testing.T) {
 			t.Fatalf("plan_steps holds an agent column after the way back = %t, %v; want the schema the release before leaves", agent, err)
 		}
 	})
+	if r.holdsLeaveSession() {
+		t.Fatal("plan_steps holds leave_session after the roll forward, want it dropped again: the way back of its drop deleted that migration's version row")
+	}
 	r.review("APPROVED", phase.Retro)
 	r.retro()
 	r.merge()

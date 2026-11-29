@@ -33,12 +33,6 @@ import (
 // start of neither a phase entry nor a look — a wake, a resume, a role admission brings back — are
 // left as they stand.
 //
-// A start that leaves the session the claim records (work, supervise.Machine.Leaves), the session
-// of a key's agent that the start's agent took the name of, asks the suspension too, where the
-// claim still runs (suspendToLeave): the decision that brings the claim back then leaves that
-// session (supervise's revive). Where the claim is suspended for the re-role or for another
-// agent's session already, that suspension serves it.
-//
 // A start that gives the claim another role waits first for a launcher of the claim's slot that
 // takes the new role's credential (reroleWaitsForCredential).
 //
@@ -62,7 +56,7 @@ func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Mac
 	step := phaseEntry(payload)
 	rerole := (step || lookStart(payload)) && held.Role != payload.Role
 	if !rerole && !(step && held.SessionOfAnotherAgent(work.Agent)) {
-		return suspendToLeave(ctx, machine, token, row.Issue, payload.Role, work)
+		return nil
 	}
 	if rerole {
 		if err := r.reroleWaitsForCredential(ctx, row, issue, token, payload.Role); err != nil {
@@ -125,9 +119,9 @@ func (r *outbox) stepStanding(ctx context.Context, row record.OutboxRow, payload
 // rows), so the step before is not cut off mid-turn, and the start waits on the row's backoff. A
 // suspension the machine holds (supervise.ErrSuspendHeld) or refuses for the state it is in is no
 // failure: the claim's state answers. ctx carries the start's standing where it has one
-// (supervise.Standing), which the suspension judges under the machine's lock. Its callers are the
-// two suspensions a start asks of a claim that runs: the re-role (prepareClaimForStep) and the leave of a
-// key's session (suspendToLeave).
+// (supervise.Standing), which the suspension judges under the machine's lock. Its one caller is
+// the suspension a start asks of a claim that runs, for a re-role or for another agent's session
+// (prepareClaimForStep).
 func suspendUntilIdle(ctx context.Context, machine *supervise.Machine, token claim.Token, reason string, waiting func(held supervise.Claim) error) error {
 	err := machine.Handle(ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon, Reason: reason})
 	var refused *supervise.RefusedError

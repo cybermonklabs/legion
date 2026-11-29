@@ -535,7 +535,7 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, issue record.Issue, w Wal
 	if err != nil {
 		return err
 	}
-	return e.started(ctx, tx, issue, role, in.to, in.task, in.entry, startMarks{stored: true, walk: &w})
+	return e.started(ctx, tx, issue, role, in.to, in.task, in.entry, startMarks{stored: true})
 }
 
 // startStandingStep starts the step issue stands in on w, the walk of its run (standingStep),
@@ -702,7 +702,7 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, issue record.Issue, rol
 	if err != nil {
 		return err
 	}
-	return e.started(ctx, tx, issue, role, to, sent, row.Entry, startMarks{resend: true, decided: true, freshSession: freshSession, walk: &w})
+	return e.started(ctx, tx, issue, role, to, sent, row.Entry, startMarks{resend: true, decided: true, freshSession: freshSession})
 }
 
 // SendOwedEntry sends role the work the entry of its phases row names, at that entry, for token,
@@ -769,7 +769,6 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	marks.stored = row.EntryTask != ""
 	marks.reasserts = true
-	marks.walk = &w
 	work := row.EntryTask
 	if work == "" {
 		if work, err = e.sentResumeTaskOn(ctx, tx, issue, w); err != nil {
@@ -852,7 +851,7 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, issue recor
 	if err != nil {
 		return false, err
 	}
-	return false, e.started(ctx, tx, issue, role, in.to, in.task, in.entry, startMarks{resumeTask: true, stored: true, walk: &w})
+	return false, e.started(ctx, tx, issue, role, in.to, in.task, in.entry, startMarks{resumeTask: true, stored: true})
 }
 
 // startMarks are the marks a start's request carries beside its entry, which tell the outbox and
@@ -914,9 +913,6 @@ type startMarks struct {
 	// (record.SuperviseRequest.RefusedPod), which the send of an owed entry queueRefusedStart makes
 	// sets. Every other door leaves it empty.
 	refusedPod string
-	// walk is the walk of the issue's run the caller read for this start, which leaveSession reads
-	// the step from rather than reading the plan again; nil where the caller read none.
-	walk *Walk
 	// reasserts says the start sends work the record already owes the role rather than carrying
 	// a fact new to the record, so it marks no movement of the issue (reassertion, startOrOwe). It
 	// rides on no request: started reads it to tell startOrOwe which movement the start is, and
@@ -972,39 +968,10 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, issue record.Issue, rol
 	if marks.reasserts {
 		move = reassertion
 	}
-	leave, err := e.leaveSession(ctx, tx, issue, role, marks.walk)
-	if err != nil {
-		return err
-	}
 	return startOrOwe(ctx, tx, e.store, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: to.claim, Task: task,
 		Generation: issue.Generation, Phase: issue.Phase, Entry: entry, ResendEntry: marks.resend, Decided: marks.decided,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.stored && NamesTheRound(role), RuleResume: marks.ruleResume,
-		FreshSession: marks.freshSession, Agent: to.agent, RefusedPod: marks.refusedPod, LeaveSession: leave}, e.now(), move)
-}
-
-// leaveSession is the session a start of role's worker leaves (record.PlanStep.LeaveSession): the
-// one the stored step the issue stands at names, where that step is role's, and "" for every
-// other start. It reads the step from w, the walk its caller read, and reads the walk itself only
-// where the caller read none.
-func (e *Engine) leaveSession(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, w *Walk) (string, error) {
-	if !recordsSteps(issue) {
-		return "", nil
-	}
-	if w == nil {
-		read, err := e.walk(ctx, tx, issue)
-		if err != nil {
-			return "", err
-		}
-		w = &read
-	}
-	place, ok := w.placeIn(record.StandsAt(issue))
-	if !ok {
-		return "", nil
-	}
-	if step, ok := w.stepAt(place); ok && step.Role == string(role) {
-		return step.LeaveSession, nil
-	}
-	return "", nil
+		FreshSession: marks.freshSession, Agent: to.agent, RefusedPod: marks.refusedPod}, e.now(), move)
 }
 
 // reach is whom a start of a phase worker reaches, the one rule that decides both the claim a start

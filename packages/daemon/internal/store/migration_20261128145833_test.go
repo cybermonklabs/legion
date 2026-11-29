@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -59,6 +60,23 @@ func seedPlanSteps(t *testing.T, store *Store, issue string, generation int, ste
 		if _, err := store.Pool().Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key)
 			values ($1, $2, 'a', $3, $4, 'implementation', $5)`, issue, generation, i+1, step[0], step[1]); err != nil {
 			t.Fatalf("seed step %d of %s at generation %d: %v", i+1, issue, generation, err)
+		}
+	}
+}
+
+// rollBackAbove runs on store the way back of each embedded migration above version, newest first,
+// as docs/kubernetes.md orders a rollback past version: the last paragraph of each one's header
+// (wayBackOf), so each version row above version goes and the roll forward runs each migration
+// again. A later migration whose header carries no way back stops the test by name.
+func rollBackAbove(t *testing.T, store *Store, version int) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for i := len(all) - 1; i >= 0 && all[i].Version > version; i-- {
+		if _, err := store.Pool().Exec(t.Context(), wayBackOf(t, all[i].Version, all[i].Name)); err != nil {
+			t.Fatalf("run the way back of %s: %v", all[i].Name, err)
 		}
 	}
 }
@@ -157,8 +175,11 @@ func TestThePlanStepAgentMigrationNamesEveryStepItFinds(t *testing.T) {
 // and keeps that role too: its numbered name is no role. A claim of a key's agent with a numbered
 // name, which a step of another role moved, goes back to the role of its agent's first step on its
 // issue, which the plan's rows still name when the update runs. The fault: the way back set such a
-// claim's role to its numbered name. The roll forward then names the steps of every plan again, so
-// a key whose name the drop took is named for the role of its first step.
+// claim's role to its numbered name. The way back of each migration above it runs first, newest
+// first (rollBackAbove), as a rollback past it runs them: among them the way back of the drop of
+// plan_steps.leave_session, which adds that column again, and this way back drops it. The roll
+// forward then names the steps of every plan again, so a key whose name the drop took is named for
+// the role of its first step, and drops leave_session again.
 func TestThePlanStepAgentWayBackPutsEachClaimInItsTokensRole(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -226,6 +247,7 @@ func TestThePlanStepAgentWayBackPutsEachClaimInItsTokensRole(t *testing.T) {
 		t.Fatalf("end the task of LEGION-210: %v", err)
 	}
 
+	rollBackAbove(t, store, planStepAgentVersion)
 	if _, err := store.Pool().Exec(ctx, headerWayBackOf(t, planStepAgentMigrationFile), pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("run the way back as one transaction: %v", err)
 	}
@@ -249,6 +271,10 @@ func TestThePlanStepAgentWayBackPutsEachClaimInItsTokensRole(t *testing.T) {
 
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward after the way back: %v", err)
+	}
+	if got := rowsAsText(t, store, `select column_name::text from information_schema.columns where table_schema = 'public' and table_name = 'plan_steps'
+		and column_name = 'leave_session'`); len(got) != 0 {
+		t.Fatalf("plan_steps holds %v after the roll forward, want no leave_session: the roll forward drops it again", got)
 	}
 	// LEGION-210's key a is named again for the role of its first row, as the implementer with no key
 	// is: the fill keeps no numbered name.

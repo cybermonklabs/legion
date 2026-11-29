@@ -67,10 +67,9 @@ func headerWayBackOf(t *testing.T, file string) string {
 
 // addedFields are the fields this release added to the outbox payloads the release before decodes:
 // the claim a row acts on (record.SuperviseRequest.Claim and its kin), the pod whose refusal queued
-// a start (record.SuperviseRequest.RefusedPod), the session a start leaves
-// (record.SuperviseRequest.LeaveSession) and the mark of a merge-forward review whose reviewer's
-// agent works the step of the worker it would tell (record.MergeForwardMessage.OneAgent).
-var addedFields = []string{"Claim", "RefusedPod", "LeaveSession", "OneAgent"}
+// a start (record.SuperviseRequest.RefusedPod) and the mark of a merge-forward review whose
+// reviewer's agent works the step of the worker it would tell (record.MergeForwardMessage.OneAgent).
+var addedFields = []string{"Claim", "RefusedPod", "OneAgent"}
 
 // decodeAsTheReleaseBefore decodes payload as the release before this one decodes a row of its
 // kind: strictly (record.DecodeOutboxPayload's DisallowUnknownFields), into the payload's type as
@@ -199,12 +198,12 @@ func TestTheWayBackTakesTheClaimOffEachRowTheReleaseBeforeDecodes(t *testing.T) 
 }
 
 // A start a refused launch queues names the pod whose refusal queued it
-// (record.SuperviseRequest.RefusedPod), and a start of a step whose agent took a name a key held
-// names the session to leave (record.SuperviseRequest.LeaveSession): keys the release before does
+// (record.SuperviseRequest.RefusedPod), and a start an earlier build of this release queued could
+// name a session to leave, `leaveSession`, a key no build writes now: keys the release before does
 // not know and decodes strictly, so such a start left queued at a rollback would fail its decode at
 // every attempt. The way back the migration's header gives takes each key off each queued supervise
-// row, as it takes `claim`, and keeps every other key: the release before then decodes the row, and
-// this release still decodes it after the roll forward, naming neither.
+// row, as it takes `claim`, and keeps every other key, which the raw payload shows (keptAllBut): the
+// release before then decodes the row, and this release still decodes it after the roll forward.
 func TestTheWayBackTakesTheRefusedPodAndTheSessionToLeaveOffAQueuedStart(t *testing.T) {
 	t.Parallel()
 	for _, key := range []string{"refusedPod", "leaveSession"} {
@@ -228,7 +227,7 @@ func TestTheWayBackTakesTheRefusedPodAndTheSessionToLeaveOffAQueuedStart(t *test
 			if err != nil {
 				t.Fatalf("this release decoding the start after the way back: %v", err)
 			}
-			if start, ok := decoded.(record.SuperviseRequest); !ok || start.RefusedPod != "" || start.LeaveSession != "" {
+			if start, ok := decoded.(record.SuperviseRequest); !ok || start.RefusedPod != "" {
 				t.Fatalf("this release reads the start after the way back as %+v, want a start naming neither key", decoded)
 			}
 		})
