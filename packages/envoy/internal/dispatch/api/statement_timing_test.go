@@ -783,9 +783,7 @@ func TestRelatedTermsRefreshTiming(t *testing.T) {
 	// no change, and a reading taken beside another test's work is that test's reading too. It runs
 	// only where DISPATCH_BENCH_TIMING is set, which CI never sets, and the marker holds all the
 	// same: the rule is about what the test does when it runs, not how often it does.
-	if os.Getenv("DISPATCH_BENCH_TIMING") == "" {
-		t.Skip("DISPATCH_BENCH_TIMING is unset: protocol 3's times are read on a quiet machine, never in CI")
-	}
+	benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))
 	runner := benchtime.Open(t, os.Getenv(benchtime.DatabaseURLEnv))
 	project := runner.Subjects().Project
 	// The refresh runs each project of a pass in a transaction of its own, so it takes a pool
