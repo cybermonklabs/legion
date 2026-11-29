@@ -4,7 +4,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -73,25 +72,16 @@ func unstorableForm(values map[string][]string) *apiError {
 	return nil
 }
 
-// patternWildcard is a ServeMux pattern's {name} or {name...}.
-var patternWildcard = regexp.MustCompile(`\{([^}.$]+)(?:\.\.\.)?\}`)
+var patternWildcardCache sync.Map // pattern -> []string
 
-// unstorablePathWildcards reads only the declared pattern, no Deps or options. Nothing writes a
-// wildcard slice after it is built, and the parameter check only iterates it.
-var unstorablePathWildcards sync.Map // pattern -> func() []string
-
-func storableWildcardNames(pattern string) []string {
-	names, ok := unstorablePathWildcards.Load(pattern)
-	if !ok {
-		names, _ = unstorablePathWildcards.LoadOrStore(pattern, sync.OnceValue(func() []string {
-			var wildcards []string
-			for _, match := range patternWildcard.FindAllStringSubmatch(pattern, -1) {
-				wildcards = append(wildcards, match[1])
-			}
-			return wildcards
-		}))
+// cachedPatternWildcards reads only the pattern, no Deps or options. Nothing writes a slice after
+// it is stored.
+func cachedPatternWildcards(pattern string) []string {
+	if names, ok := patternWildcardCache.Load(pattern); ok {
+		return names.([]string)
 	}
-	return names.(func() []string)()
+	names, _ := patternWildcardCache.LoadOrStore(pattern, patternWildcards(pattern))
+	return names.([]string)
 }
 
 // refuseUnstorableParameters serves handler only when none of the request's path or query
@@ -99,7 +89,7 @@ func storableWildcardNames(pattern string) []string {
 // PostgreSQL refuses it on a read as on a write. pattern is the route's ServeMux pattern, whose
 // wildcards name the path parameters.
 func (s *server) refuseUnstorableParameters(pattern string, handler http.HandlerFunc) http.HandlerFunc {
-	wildcards := storableWildcardNames(pattern)
+	wildcards := cachedPatternWildcards(pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if refusal := unstorableParameter(r, wildcards); refusal != nil {
 			s.writeHandlerError(w, r, refusal)

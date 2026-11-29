@@ -263,8 +263,8 @@ const asOfThreadPageAtACut = "At a cut, from as_of or from a token, order is 400
 // which describes the caller now as GET /api/v1/whoami does (asOfCaller). The INFRA-979 rows hold
 // no history at both paths, as their /api/v1 route files said on main before they became rows.
 func v2ReadClasses() map[string]readEntry {
-	if len(routeRegistry) == len(readClassDeclarations) &&
-		(len(routeRegistry) == 0 || &routeRegistry[0] == &readClassDeclarations[0]) {
+	if len(routeRegistry) == len(initialRouteRegistry) &&
+		(len(routeRegistry) == 0 || &routeRegistry[0] == &initialRouteRegistry[0]) {
 		return declaredV2ReadClasses()
 	}
 	// A test that plants its own registry (read_only_token_test.go) reads the classes that
@@ -272,11 +272,14 @@ func v2ReadClasses() map[string]readEntry {
 	return buildV2ReadClasses()
 }
 
-// readClassDeclarations is the registry installed by the route files at package initialization.
-var readClassDeclarations []routeDecl
+// initialRouteRegistry is routeRegistry as the route files' package-level declareRoute calls left it.
+// It is set in init, after every package variable, since an initializer could run before a later
+// file's declarations. v2ReadClasses serves its cached classes only while routeRegistry is still
+// this slice.
+var initialRouteRegistry []routeDecl
 
 func init() {
-	readClassDeclarations = routeRegistry
+	initialRouteRegistry = routeRegistry
 }
 
 // declaredV2ReadClasses reads the route file declarations, no Deps or options. Nothing writes

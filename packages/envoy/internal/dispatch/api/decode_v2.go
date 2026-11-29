@@ -314,7 +314,9 @@ type v2DecoderKey struct {
 	bodyLimit   routeBodyLimit
 }
 
-// v2Decoder holds only the declarations needed to decode a request, not a bound route.
+// v2Decoder is the query and body declarations a request is decoded by. One is shared by
+// every route with an equal v2DecoderKey and equal arm types (cachedV2Decoder), so it holds
+// nothing else of a route.
 type v2Decoder struct {
 	v2DecoderKey
 	arms  map[string]reflect.Type
@@ -322,64 +324,41 @@ type v2Decoder struct {
 }
 
 // v2Decoders reads no Deps or options: each entry is built from the query and body declarations
-// and their bounds. Nothing writes a published decoder, its arm map or its cache bucket.
-var v2Decoders sync.Map // v2DecoderKey -> []*v2Decoder
-
-var v2DecoderBuildMu sync.Mutex
+// and their bounds. Nothing writes a published decoder or its arm map.
+var (
+	v2DecodersMu sync.Mutex
+	v2Decoders   = map[v2DecoderKey][]*v2Decoder{}
+)
 
 func cachedV2Decoder(key v2DecoderKey, body requestBody) (*v2Decoder, error) {
-	find := func() (*v2Decoder, []*v2Decoder) {
-		cached, ok := v2Decoders.Load(key)
-		if !ok {
-			return nil, nil
+	v2DecodersMu.Lock()
+	defer v2DecodersMu.Unlock()
+	for _, decoder := range v2Decoders[key] {
+		if maps.EqualFunc(decoder.arms, body.Arms, func(typ reflect.Type, arm any) bool {
+			return typ == reflect.TypeOf(arm)
+		}) {
+			return decoder, nil
 		}
-		bucket := cached.([]*v2Decoder)
-		for _, decoder := range bucket {
-			if maps.EqualFunc(decoder.arms, body.Arms, func(typ reflect.Type, arm any) bool {
-				return typ == reflect.TypeOf(arm)
-			}) {
-				return decoder, bucket
-			}
-		}
-		return nil, bucket
-	}
-	if decoder, _ := find(); decoder != nil {
-		return decoder, nil
-	}
-	v2DecoderBuildMu.Lock()
-	defer v2DecoderBuildMu.Unlock()
-	decoder, bucket := find()
-	if decoder != nil {
-		return decoder, nil
 	}
 	decoder, err := buildV2Decoder(key, body)
 	if err != nil {
 		return nil, err
 	}
-	v2Decoders.Store(key, append(slices.Clone(bucket), decoder))
+	v2Decoders[key] = append(v2Decoders[key], decoder)
 	return decoder, nil
-}
-
-// v2RouteDecoder pairs the shared decoder with this mount's authority validation inputs.
-type v2RouteDecoder struct {
-	*v2Decoder
-	body        requestBody
-	authorities []authorityRule
 }
 
 // newV2Decoder reads route's declarations, and refuses one the decoder cannot read: the error
 // names the field or the arm and what is wrong with it. A route built with no body bound - a
 // test's hand-made apiRoute - is held to the bound its Body takes (routeRow.bodyLimit), as
 // mountRow holds every mounted row.
-func newV2Decoder(route apiRoute) (v2RouteDecoder, error) {
-	key := v2DecoderKey{
+func newV2Decoder(route apiRoute) (*v2Decoder, error) {
+	return cachedV2Decoder(v2DecoderKey{
 		pattern: route.Pattern, queryType: reflect.TypeOf(route.Query),
 		bodyType: reflect.TypeOf(route.Body.Type), bodyKind: route.Body.Kind,
 		optional: route.Body.Optional, textChecked: route.Body.TextChecked,
 		list: route.List, bodyLimit: route.bodyLimit(),
-	}
-	decoder, err := cachedV2Decoder(key, route.Body)
-	return v2RouteDecoder{v2Decoder: decoder, body: route.Body, authorities: route.Authorities}, err
+	}, route.Body)
 }
 
 func buildV2Decoder(key v2DecoderKey, body requestBody) (*v2Decoder, error) {
@@ -412,7 +391,7 @@ func mustV2Decoder(route apiRoute) *v2Decoder {
 	if err != nil {
 		panic(fmt.Sprintf("%s %s: %v", route.Method, route.Pattern, err))
 	}
-	return decoder.v2Decoder
+	return decoder
 }
 
 // decodeV2Request reads r as route's row declares it - its query, then its body, a JSON body, a
@@ -1322,7 +1301,7 @@ func undecodableRoutes(routes []apiRoute) []string {
 				faults = append(faults, name+": "+err.Error())
 				continue
 			}
-			for _, fault := range decoder.authorityFaults() {
+			for _, fault := range decoder.authorityFaults(route) {
 				faults = append(faults, name+": "+fault)
 			}
 		case len(route.Authorities) > 0:
