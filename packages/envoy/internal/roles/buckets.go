@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 )
@@ -44,6 +45,10 @@ type Buckets struct {
 	Windows
 
 	client JetStream
+	// clock is the clock each read's bound (readTimeout, within) is armed on: nil, which every
+	// caller leaves it, is clock.Real(), and a test of this package sets a clocktest.Fake that it
+	// moves to the bound of a read it holds.
+	clock clock.Clock
 
 	mu       sync.Mutex
 	js       nats.JetStreamContext
@@ -107,7 +112,7 @@ func (b *Buckets) bucket(ctx context.Context, name string) (bus.KeyValue, error)
 	return kv, nil
 }
 
-// within runs read, waiting for it no longer than ctx and at most readTimeout (bus.Bounded). A
+// within runs read, waiting for it no longer than ctx and at most readTimeout on c (bus.Bounded). A
 // read that did not answer in time is named by what.
 //
 // read starts at once: within passes bus.Bounded no connection to wait for. With the connection
@@ -116,8 +121,8 @@ func (b *Buckets) bucket(ctx context.Context, name string) (bus.KeyValue, error)
 // Started at once, a read while nats.go reconnects begins its bucket's open with b.mu released
 // (bucket) and answers at its bound, and a request nats.go refuses meanwhile fails as
 // bus.ErrReconnecting.
-func within[T any](ctx context.Context, what string, read func() (T, error)) (T, error) {
-	ctx, cancel := context.WithTimeout(ctx, readTimeout)
+func within[T any](ctx context.Context, c clock.Clock, what string, read func() (T, error)) (T, error) {
+	ctx, cancel := c.WithTimeout(ctx, readTimeout)
 	defer cancel()
 	value, answered, err := bus.Bounded(ctx, nil, read)
 	if !answered {
@@ -126,12 +131,20 @@ func within[T any](ctx context.Context, what string, read func() (T, error)) (T,
 	return value, err
 }
 
+// timeouts is the clock each read's bound runs on: clock, or clock.Real() where that is nil.
+func (b *Buckets) timeouts() clock.Clock {
+	if b.clock == nil {
+		return clock.Real()
+	}
+	return b.clock
+}
+
 // RoleClaim reads role's claim from the role bucket within ctx, decoded as store.Registry decodes
 // one and stamped with the entry's revision as store.Registry stamps the claims it reads: a zero
 // claim without an error when there is no role bucket and when the bucket holds no claim for the
 // role.
 func (b *Buckets) RoleClaim(ctx context.Context, role string) (store.RoleClaim, error) {
-	return within(ctx, "read role "+role+"'s claim", func() (store.RoleClaim, error) {
+	return within(ctx, b.timeouts(), "read role "+role+"'s claim", func() (store.RoleClaim, error) {
 		kv, err := b.bucket(ctx, bus.RoleClaimBucket)
 		if errors.Is(err, nats.ErrBucketNotFound) {
 			return store.RoleClaim{}, nil
@@ -164,7 +177,7 @@ func (b *Buckets) RoleClaim(ctx context.Context, role string) (store.RoleClaim, 
 // wrote, naming no key, is read as sessionID's, as every listener but the edge reads it. Any
 // other error is a read that did not answer.
 func (b *Buckets) Holder(ctx context.Context, sessionID string) (session.SessionEntry, error) {
-	entry, err := within(ctx, "read session "+sessionID, func() (nats.KeyValueEntry, error) {
+	entry, err := within(ctx, b.timeouts(), "read session "+sessionID, func() (nats.KeyValueEntry, error) {
 		kv, err := b.bucket(ctx, bus.SessionBucket)
 		if err != nil {
 			return nil, err
