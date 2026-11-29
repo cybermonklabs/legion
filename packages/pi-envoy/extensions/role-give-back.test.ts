@@ -98,9 +98,9 @@ describe("envoy OMP extension", () => {
 
   // A clean stop gives back the role claim this process holds before it deletes the session's
   // record, so the session's next process claims the role at once rather than being refused it
-  // for the stopped process's live window (R16 of dispatch://INFRA-3589). The release names this
-  // process, so the listener frees only the claim this process made. The SIGTERM rows, in which
-  // Oh My Pi's RPC mode emits no `session_shutdown`, are `stopping-session.test.ts`.
+  // for the stopped process's live window. The release names this process, so the listener frees
+  // only the claim this process made. The SIGTERM rows, in which Oh My Pi's RPC mode emits no
+  // `session_shutdown`, are `stopping-session.test.ts`.
   test(
     "session_shutdown gives back the role this process holds before it deletes the session's record",
     inRow(async () => {

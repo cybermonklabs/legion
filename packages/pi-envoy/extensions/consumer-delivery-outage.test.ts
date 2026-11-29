@@ -92,11 +92,11 @@ describe("consumer delivery", () => {
     );
   }
 
-  // At a pod's start the first NATS dial can fail, and a later try opens the relay (R24 of
-  // dispatch://INFRA-3589). Until the session's first accepted registration, an outage with no
-  // relay subject is held for the start race's bound (`INBOUND_FIRST_OPEN_BOUND_MS`, two
-  // minutes): a session whose relay opens inside it is told nothing, and one whose relay is still
-  // closed past it is told once, then once that it receives again. A refusal is told at once.
+  // At a pod's start the first NATS dial can fail, and a later try opens the relay. Until the
+  // session's first accepted registration, an outage with no relay subject is held for the start
+  // race's bound (`INBOUND_FIRST_OPEN_BOUND_MS`, two minutes): a session whose relay opens inside
+  // it is told nothing, and one whose relay is still closed past it is told once, then once that
+  // it receives again. A refusal is told at once.
   test(
     "a session whose NATS connection opens a few seconds after its start shows no inbound-unavailable notice and receives a message sent to it",
     inRow(async () => {
@@ -271,14 +271,13 @@ describe("consumer delivery", () => {
     })
   );
 
-  // R24 of dispatch://INFRA-3589, after main's #4810: an edge listener that could not read the
-  // repositories of the session's projects refuses the registration 503 `repositories_unknown`,
-  // and it withholds the GitHub messages. Where it already held the session's registration, it
-  // kept that registration and the consumer; where it held none, the session receives nothing.
-  // The client cannot tell which, so the card, the pane note and the log line say both, at once,
-  // and none says outright that the session receives nothing. The accepted registration after it
-  // says that the listener follows the GitHub topics again, and none says that the session
-  // receives again or that its inbound messages are back.
+  // An edge listener that could not read the repositories of the session's projects refuses the
+  // registration 503 `repositories_unknown`, and it withholds the GitHub messages. Where it already
+  // held the session's registration, it kept that registration and the consumer; where it held
+  // none, the session receives nothing. The client cannot tell which, so the card, the pane note
+  // and the log line say both, at once, and none says outright that the session receives nothing.
+  // The accepted registration after it says that the listener follows the GitHub topics again,
+  // and none says that the session receives again or that its inbound messages are back.
   test(
     "a 503 repositories_unknown is told at once as GitHub topics withheld in the card, the pane and the log, each with what the session receives where the listener held its registration and where it held none, and the accepted registration after it as GitHub topics followed again",
     inRow(async () => {
@@ -332,12 +331,12 @@ describe("consumer delivery", () => {
     })
   );
 
-  // Row (e) of check l23, for this plugin (R24 of dispatch://INFRA-3589, against R26): the
-  // listener answers its bus-outage 503 to a registration whose known-session record did not
-  // land, after it made the session's consumer, so what the stream stores still reaches the
-  // session. Such a refusal is held as the start race is: no notice inside the bound, and a
-  // registration accepted inside it clears it with none. Past the bound the session is told once
-  // that its registration is not recorded for certain, and never that it has no consumer.
+  // The rows named (e): the listener answers its bus-outage 503 to a registration whose
+  // known-session record did not land, after it made the session's consumer, so what the stream
+  // stores still reaches the session. Such a refusal is held as the start race is: no notice
+  // inside the bound, and a registration accepted inside it clears it with none. Past the bound
+  // the session is told once that its registration is not recorded for certain, and never that it
+  // has no consumer.
   const UNRECORDED = `${BUS_UNANSWERED_PREFIX}: write the known-session record of ${SESSION}: context deadline exceeded`;
 
   /** One heartbeat tick whose registration the listener refuses: envoy-client's transport sends
@@ -505,11 +504,11 @@ describe("consumer delivery", () => {
     return { session, navigating };
   }
 
-  // Row (d) of check l23, for this plugin (R24 of dispatch://INFRA-3589): a session that stops
-  // while a heartbeat's pass waits behind a registration on the wire is told nothing. Its stop
-  // closes the relay on purpose and deletes the record next, so no registration runs once the
-  // stop began (`sendRegistration`), and the pass that waited decides nothing and says nothing.
-  // The control row after it is the same wait with no stop begun.
+  // The row named (d): a session that stops while a heartbeat's pass waits behind a registration
+  // on the wire is told nothing. Its stop closes the relay on purpose and deletes the record next,
+  // so no registration runs once the stop began (`sendRegistration`), and the pass that waited
+  // decides nothing and says nothing. The control row after it is the same wait with no stop
+  // begun.
   test(
     "(d) a session that stops while a heartbeat's registration waits behind one on the wire sends no registration after the stop began and is told nothing",
     inRow(async () => {
@@ -523,8 +522,8 @@ describe("consumer delivery", () => {
       const stopping = session.stop();
       const sent = session.registrations.length;
       session.release();
-      await stopping;
-      await navigating;
+      await settled("the session's stop to end", stopping);
+      await settled("the session event's pass to end", Promise.resolve(navigating));
       // The heartbeat's pass runs once the held one has ended.
       await settle();
 

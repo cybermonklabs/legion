@@ -51,7 +51,7 @@ const requestOf = (input: string | URL | Request, init?: RequestInit): Request =
   input instanceof Request ? new Request(input, init) : new Request(input.toString(), init);
 
 describe("envoy OMP extension", () => {
-  // The acceptance's row for #4140 (AcceptE2-2): a broker that answers no trade. Run it alone with
+  // The row of a broker that answers no trade. Run it alone with
   // `bun test extensions/nats-broker-trade.test.ts -t 'a broker that answers no trade'` in
   // packages/pi-envoy.
   // The broker trade is one retry loop per session: a broker that answers 503 is traded again at
@@ -552,7 +552,7 @@ describe("envoy OMP extension", () => {
     "the keeper's warning of a refused token reaches the session as a notice, once",
     inRow(async () => {
       // A token the server refuses though it is live is a session that stops receiving, which the
-      // session is told of as every other inbound outage is (the review of 2fa6fbf7cf, M2).
+      // session is told of as every other inbound outage is.
       const { minted } = brokerPod(() => "grant");
       const { context, notifications } = noticeContext("ses_keeper_notice");
       const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?keeper-notice");
@@ -956,7 +956,7 @@ describe("envoy OMP extension", () => {
 
   // A process that resumes a session (a pod's restart, `omp --continue`) recorded none of its
   // turns, and a viewer who opened the session was replayed none of what its terminal still
-  // showed (dispatch://INFRA-5990, R1).
+  // showed.
   test(
     "a session the host resumes at its start replays the turns its transcript holds",
     inRow(async () => {
@@ -1066,7 +1066,7 @@ describe("envoy OMP extension", () => {
     })
   );
 
-  // R2: a session with no earlier turns replays what it records, and nothing else.
+  // A session with no earlier turns replays what it records, and nothing else.
   test(
     "a session that starts fresh replays only the turns it records",
     inRow(async () => {

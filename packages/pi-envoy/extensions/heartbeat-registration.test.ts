@@ -105,7 +105,10 @@ describe("envoy OMP extension", () => {
 
       // The hook is still pending. The next tick must still register.
       intervals[0]?.();
-      await thirdRegistration.promise;
+      await settled(
+        "the next tick's registration to reach the listener",
+        thirdRegistration.promise
+      );
       expect(registrations).toBe(3);
       expect(hookCalls).toBe(1);
       expect(notifications).toEqual([]);
@@ -445,10 +448,9 @@ describe("envoy OMP extension", () => {
      *  The cache also reads tmux on a refresh timer of its own, armed by the session's first
      *  registration at the lifetime, until the session shuts down, which each case does at its
      *  end: on the real clock that timer read tmux once more whenever a slow run took a lifetime,
-     *  and a case counted three readings where it starts two
-     *  (dispatch://INFRA-49/comment/1e3be641-e6e4-4620-a415-c751bfd1c4db). So every case that
-     *  crosses the lifetime runs on the test's clock (`atPlaceLifetime`), where that timer stands
-     *  still unless the case advances it, which none does. */
+     *  and a case counted three readings where it starts two. So every case that crosses the
+     *  lifetime runs on the test's clock (`atPlaceLifetime`), where that timer stands still unless
+     *  the case advances it, which none does. */
     const PLACE_LIFETIME_MS = 30_000;
 
     /** Runs `body` with the place cache at `PLACE_LIFETIME_MS` and on the test's clock
@@ -520,8 +522,8 @@ describe("envoy OMP extension", () => {
         try {
           // The first registration starts the reading and goes out without it: a cold reading is a
           // tmux call of up to a second, and a registration that waited one out could reach the
-          // listener behind its own session's shutdown (dispatch://INFRA-392). The reading answers
-          // between registrations, and the next one carries it.
+          // listener behind its own session's shutdown. The reading answers between registrations,
+          // and the next one carries it.
           expect(session.places).toEqual([undefined]);
           expect(tmuxPlaceState.calls).toHaveLength(1);
           await session.heartbeat();

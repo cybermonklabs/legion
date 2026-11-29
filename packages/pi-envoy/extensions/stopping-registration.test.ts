@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { LISTENER_CALL_RETRY_DELAY_MS } from "@legion/contracts";
 import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { onEnvoyRoleRegained } from "@legion/pi-shared/role-claim-bridge";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
@@ -17,14 +17,14 @@ import {
 import { claimGranted, inRow, response, responseWithRegistration } from "../test/listener-stand-in";
 import type { SessionContext } from "../test/stand-in-host";
 
-// A stopping session registers nothing and is told nothing (R24 of dispatch://INFRA-3589), also
-// where a registration it sent before its stop is answered only after the stop began
-// (`registerWithRelay`'s `stopping`), and it makes no role move once its stop began: a move that
-// runs or waits its turn when the stop begins claims nothing after that and tells nothing, and
-// `envoy_role_set` is refused. The rows drive the extension through the harness that
-// `envoy.test.ts` uses. They live in a file of their own, which holds the rows of this subject
-// and stays under 1,000 lines. Each row of a path the stop overtakes has a control row after it:
-// the same stand-in with no stop begun, which shows what the row finds absent.
+// A stopping session registers nothing and is told nothing, also where a registration it sent
+// before its stop is answered only after the stop began (`registerWithRelay`'s `stopping`), and it
+// makes no role move once its stop began: a move that runs or waits its turn when the stop begins
+// claims nothing after that and tells nothing, and `envoy_role_set` is refused. The rows drive the
+// extension through the harness that `envoy.test.ts` uses. They live in a file of their own, which
+// holds the rows of this subject and stays under 1,000 lines. Each row of a path the stop
+// overtakes has a control row after it: the same stand-in with no stop begun, which shows what the
+// row finds absent.
 
 useExtensionHarness();
 
@@ -154,7 +154,7 @@ test(
 
       const stopping = run.fixture.handlers.get("session_shutdown")?.({}, run.context);
       for (const answer of run.held.splice(0)) answer();
-      await stopping;
+      await settled("the session's stop to end", Promise.resolve(stopping));
       await settle();
 
       expect(run.registrations.slice(heldAt)).toEqual([]);
@@ -337,7 +337,7 @@ test(
       const stopping = run.stop();
       await until("the stop's hand-back of the role", rowProbe(run.handedBack));
       for (const answer of run.held.registrations.splice(0)) answer();
-      await stopping;
+      await settled("the session's stop to end", Promise.resolve(stopping));
       await settle();
 
       expect(
@@ -650,7 +650,7 @@ test(
       expect(run.regained).toEqual([]);
       expect(run.notifications.slice(notified)).toEqual([]);
       for (const answer of run.held.deletes.splice(0)) answer();
-      await stopping;
+      await settled("the session's stop to end", Promise.resolve(stopping));
     } finally {
       await run.end();
     }
@@ -726,7 +726,7 @@ test(
         rowProbe(() => run.held.deletes.length === 1)
       );
       for (const answer of run.held.claims.splice(0)) answer();
-      const claimed = await claiming;
+      const claimed = await settled("the tool's claim to end", claiming);
       await settle();
 
       expect(run.claims.slice(claimsBeforeStop)).toEqual([]);
@@ -742,7 +742,7 @@ test(
         ],
       });
       for (const answer of run.held.deletes.splice(0)) answer();
-      await stopping;
+      await settled("the session's stop to end", Promise.resolve(stopping));
     } finally {
       await run.end();
     }
@@ -776,7 +776,7 @@ test(
       const claimsBefore = run.claims.length;
       run.loseClaim();
       for (const answer of run.held.claims.splice(0)) answer();
-      const claimed = await claiming;
+      const claimed = await settled("the tool's claim to end", claiming);
       await until(
         "the regain hook",
         rowProbe(() => run.regained.length > 0)
@@ -841,7 +841,7 @@ test(
         ],
       });
       for (const answer of heldDeletes.splice(0)) answer();
-      await stopping;
+      await settled("the session's stop to end", Promise.resolve(stopping));
     } finally {
       for (const answer of heldDeletes.splice(0)) answer();
       await fixture.handlers.get("session_shutdown")?.({}, context);

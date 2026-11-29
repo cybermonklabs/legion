@@ -228,14 +228,12 @@ describe("consumer delivery", () => {
     })
   );
 
-  // What main's INFRA-812 row proved of the replay engine's state, carried onto the ledger that
-  // replaced it: a state entry carries the whole of this session's state - the topics it follows
-  // - and a session restores the newest state its file holds as its own, whatever session wrote
-  // it. So an entry appended once the host has moved would make the conversation the host moved
-  // to follow this session's topics. The guard is the ledger's own bind (`transcriptSessionID`,
-  // which answers nothing once the host's session is not this one), and the first follow below
-  // is the control: it shows the ledger does write its state here when the host is on this
-  // session (dispatch://INFRA-812).
+  // A state entry carries the whole of this session's state - the topics it follows - and a
+  // session restores the newest state its file holds as its own, whatever session wrote it. So an
+  // entry appended once the host has moved would make the conversation the host moved to follow
+  // this session's topics. The guard is the ledger's own bind (`transcriptSessionID`, which
+  // answers nothing once the host's session is not this one), and the first follow below is the
+  // control: it shows the ledger does write its state here when the host is on this session.
   test(
     "appends no ledger state of this session to the conversation the host moved to",
     inRow(async () => {
@@ -268,9 +266,8 @@ describe("consumer delivery", () => {
     })
   );
 
-  // The acceptance line of dispatch://INFRA-771: no Envoy session receives from a plain NATS
-  // subscription. The whole set is asserted, never the presence of the two, so a core
-  // subscription added back on any followed topic fails here.
+  // No Envoy session receives from a plain NATS subscription. The whole set is asserted, never the
+  // presence of the two, so a core subscription added back on any followed topic fails here.
   test(
     "holds exactly its relay subject and its agent-stream control subject, and no other",
     inRow(async () => {
@@ -285,11 +282,11 @@ describe("consumer delivery", () => {
     })
   );
 
-  // The listener's connection check (INFRA-626) is a core request on the session's own relay
-  // subject that carries `Envoy-Probe: 1` and nothing else: an answer, or a second of silence,
-  // reads connected, and the no-responders a server gives a subject nothing subscribes reads
-  // stopped. The probe is no frame, so it reaches no card and moves no resume point, and the
-  // session holds no subscription for it beyond the relay subject the set above pins.
+  // The listener's connection check is a core request on the session's own relay subject that
+  // carries `Envoy-Probe: 1` and nothing else: an answer, or a second of silence, reads connected,
+  // and the no-responders a server gives a subject nothing subscribes reads stopped. The probe is
+  // no frame, so it reaches no card and moves no resume point, and the session holds no
+  // subscription for it beyond the relay subject the set above pins.
   test(
     "a connection probe on the relay subject is answered, follows a session-id change, and the relay subscription closes when the session moves or shuts down",
     inRow(async () => {

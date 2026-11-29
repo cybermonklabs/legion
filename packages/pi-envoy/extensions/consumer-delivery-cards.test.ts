@@ -101,22 +101,26 @@ describe("consumer delivery", () => {
           );
         };
 
-        const inbox = session.relay(
-          9,
-          targetedDispatchEnvelope("btw", "late-btw-moved", { bodyTruncated: true }),
-          { delivered: 2 }
-        );
-        await until(
-          "the late BTW's nak",
-          rowProbe(() => session.replies(inbox).includes("nak"))
-        );
+        // The frame is held from its relay to its nak, so it is relayed on the test's clock
+        // (`onPassClock`), as the header of `consumer-delivery.test.ts` says. Beside what it lists,
+        // the read of the body and the host's move inside it are answered in process, and each
+        // bound they run under (the read's `WHOLE_BODY_TIMEOUT_MS` among them) ends only once the
+        // clock moves.
+        await onPassClock(async (clock) => {
+          const inbox = session.relay(
+            9,
+            targetedDispatchEnvelope("btw", "late-btw-moved", { bodyTruncated: true }),
+            { delivered: 2 }
+          );
+          await clock.hold("the late BTW's nak", () => session.replies(inbox).includes("nak"));
 
-        expect(moved).toBe(true);
-        expect(session.cards("dispatch-late-btw-moved")).toHaveLength(0);
-        expect(warnings).toContain(
-          "envoy: a card was not shown here; the session it names is closed"
-        );
-        expect(session.replies(inbox)).toEqual(["received", "nak"]);
+          expect(moved).toBe(true);
+          expect(session.cards("dispatch-late-btw-moved")).toHaveLength(0);
+          expect(warnings).toContain(
+            "envoy: a card was not shown here; the session it names is closed"
+          );
+          expect(session.replies(inbox)).toEqual(["received", "nak"]);
+        });
       } finally {
         stopSink();
       }
@@ -130,7 +134,7 @@ describe("consumer delivery", () => {
   // part company, the ledger having bound the give-up to that session before it called - and the
   // notice is still held to the session it names: it is handed to nobody, the conversation the
   // host moved to is shown nothing of the frame, and the frame goes back to the stream for
-  // whoever takes ses_delivery next (dispatch://INFRA-771).
+  // whoever takes ses_delivery next.
   test(
     "holds a give-up's notice to the session its frame was relayed to, showing the conversation the host moved to nothing of it",
     inRow(async () => {
@@ -150,58 +154,65 @@ describe("consumer delivery", () => {
             String(message.details?.event_id ?? "").startsWith("evt-notice-") &&
             !message.content.includes("message not shown"),
         });
-        // One frame's three deliveries: the third is given up on, and what comes back is what the
-        // session answered the listener on that delivery's inbox.
-        const givenUp = async (seq: number, label: string): Promise<string[]> => {
-          let inbox = "";
-          for (const delivered of [1, 2, 3]) {
-            inbox = session.relay(seq, peer(label), { delivered });
-            await until(
-              `the answer to delivery ${delivered} of ${label}`,
-              rowProbe(() => session.replies(inbox).length > 1)
+        // Each delivery is held from its relay to its answer, so the frames are relayed on the
+        // test's clock (`onPassClock`), as the header of `consumer-delivery.test.ts` says. Beside
+        // what it lists, the notice the ledger tells and the host's move inside it run in process,
+        // and each bound they run under ends only once the clock moves.
+        await onPassClock(async (clock) => {
+          // One frame's three deliveries: the third is given up on, and what comes back is what
+          // the session answered the listener on that delivery's inbox.
+          const givenUp = async (seq: number, label: string): Promise<string[]> => {
+            let inbox = "";
+            for (const delivered of [1, 2, 3]) {
+              inbox = session.relay(seq, peer(label), { delivered });
+              await clock.hold(
+                `the answer to delivery ${delivered} of ${label}`,
+                () => session.replies(inbox).length > 1
+              );
+            }
+            return session.replies(inbox);
+          };
+
+          // The host stays on the session the frame was relayed to: the notice is carded there,
+          // and the frame is settled on it.
+          expect(await givenUp(9, "notice-shown")).toEqual(["received", "done"]);
+          const shown = session.cards("evt-notice-shown");
+          expect(shown).toHaveLength(1);
+          expect(shown[0]?.content).toContain("notice: message not shown");
+
+          // The host moves to another conversation while the next frame's notice is in flight.
+          ledgerSeam.beforeFailureNotice = async () => {
+            ledgerSeam.beforeFailureNotice = undefined;
+            await session.fixture.handlers.get("session_switch")?.(
+              { reason: "new" },
+              { ...sessionContext(moved), hasPendingMessages: () => false, isIdle: () => true }
             );
-          }
-          return session.replies(inbox);
-        };
+          };
+          expect(await givenUp(10, "notice-moved")).toEqual(["received", "nak"]);
 
-        // The host stays on the session the frame was relayed to: the notice is carded there, and
-        // the frame is settled on it.
-        expect(await givenUp(9, "notice-shown")).toEqual(["received", "done"]);
-        const shown = session.cards("evt-notice-shown");
-        expect(shown).toHaveLength(1);
-        expect(shown[0]?.content).toContain("notice: message not shown");
-
-        // The host moves to another conversation while the next frame's notice is in flight.
-        ledgerSeam.beforeFailureNotice = async () => {
-          ledgerSeam.beforeFailureNotice = undefined;
-          await session.fixture.handlers.get("session_switch")?.(
-            { reason: "new" },
-            { ...sessionContext(moved), hasPendingMessages: () => false, isIdle: () => true }
-          );
-        };
-        expect(await givenUp(10, "notice-moved")).toEqual(["received", "nak"]);
-
-        // The conversation the host moved to was shown nothing of that frame: no card of it, and
-        // no notice naming it.
-        expect(session.cards("evt-notice-moved")).toHaveLength(0);
-        expect(
-          session.fixture.deliveries.filter((delivery) =>
-            JSON.stringify(delivery).includes("evt-notice-moved")
-          )
-        ).toEqual([]);
-        // Which is because the notice was addressed to the session the frame was relayed to, with
-        // another conversation open here: the one card not shown is that notice.
-        expect(
-          warnings
-            .filter(
-              (entry) =>
-                entry.message === "envoy: a card was not shown here; the session it names is closed"
+          // The conversation the host moved to was shown nothing of that frame: no card of it,
+          // and no notice naming it.
+          expect(session.cards("evt-notice-moved")).toHaveLength(0);
+          expect(
+            session.fixture.deliveries.filter((delivery) =>
+              JSON.stringify(delivery).includes("evt-notice-moved")
             )
-            .map((entry) => entry.context)
-        ).toEqual([{ addressed: SESSION, eventID: "evt-notice-moved", open: moved }]);
-        // The first frame's notice is still there, so the row above reads a session that is shown
-        // notices, not one that is shown nothing at all.
-        expect(session.cards("evt-notice-shown")).toHaveLength(1);
+          ).toEqual([]);
+          // Which is because the notice was addressed to the session the frame was relayed to,
+          // with another conversation open here: the one card not shown is that notice.
+          expect(
+            warnings
+              .filter(
+                (entry) =>
+                  entry.message ===
+                  "envoy: a card was not shown here; the session it names is closed"
+              )
+              .map((entry) => entry.context)
+          ).toEqual([{ addressed: SESSION, eventID: "evt-notice-moved", open: moved }]);
+          // The first frame's notice is still there, so the row above reads a session that is
+          // shown notices, not one that is shown nothing at all.
+          expect(session.cards("evt-notice-shown")).toHaveLength(1);
+        });
       } finally {
         if (ownRow()) ledgerSeam.beforeFailureNotice = undefined;
         stopSink();
@@ -295,39 +306,43 @@ describe("consumer delivery", () => {
       const session = await bootConsumer("consumer-deep-payload");
       try {
         const nested = `${'{"a":'.repeat(9_999)}1${"}".repeat(9_999)}`;
-        const inbox = session.relay(
-          1,
-          JSON.stringify({ event_id: "evt-deep", source: "agent", topic: AGENT, payload: nested })
-        );
-        // The answer that settles the frame: `done` once it is taken, `nak` once it failed. The wait
-        // ends at the row's deadline.
-        await until(
-          "the frame's settling answer",
-          rowProbe(
+        // The frame is held from its relay to its answer, so it is relayed on the test's clock
+        // (`onPassClock`), as the header of `consumer-delivery.test.ts` says.
+        await onPassClock(async (clock) => {
+          const inbox = session.relay(
+            1,
+            JSON.stringify({ event_id: "evt-deep", source: "agent", topic: AGENT, payload: nested })
+          );
+          // The answer that settles the frame: `done` once it is taken, `nak` once it failed.
+          await clock.hold(
+            "the frame's settling answer",
             () => session.replies(inbox).includes("done") || session.replies(inbox).includes("nak")
-          )
-        );
+          );
 
-        expect(session.replies(inbox)).toEqual(["received", "done"]);
-        // TOON quotes the text as JSON quotes a string, so the card holds the sender's text whole.
-        expect(session.cards("evt-deep").map((card) => card.content)).toEqual([
-          expect.stringContaining(`\n  message: ${JSON.stringify(nested)}`),
-        ]);
-        expect(warnings.filter(({ message }) => message.includes("shown as its text"))).toEqual([
-          {
-            message:
-              "envoy: a message's payload is shown as its text; the card could not lay it out",
-            context: {
-              event_id: "evt-deep",
-              error: "its layout is larger than the 1048576 bytes a card holds",
+          expect(session.replies(inbox)).toEqual(["received", "done"]);
+          // TOON quotes the text as JSON quotes a string, so the card holds the sender's text
+          // whole.
+          expect(session.cards("evt-deep").map((card) => card.content)).toEqual([
+            expect.stringContaining(`\n  message: ${JSON.stringify(nested)}`),
+          ]);
+          expect(warnings.filter(({ message }) => message.includes("shown as its text"))).toEqual([
+            {
+              message:
+                "envoy: a message's payload is shown as its text; the card could not lay it out",
+              context: {
+                event_id: "evt-deep",
+                error: "its layout is larger than the 1048576 bytes a card holds",
+              },
             },
-          },
-        ]);
+          ]);
+        });
       } finally {
         stopSink();
         await session.stop();
       }
-      // What can hang is the consumer's boot or its delivery of the frame.
+      // What can hang is the boot's wait for its first registration (`bootConsumer`), which ends at
+      // the row's deadline; the wait for the frame's answer, on the test's clock, ends by its own
+      // count of turns (`onPassClock`).
     })
   );
 

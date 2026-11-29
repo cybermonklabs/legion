@@ -6,7 +6,7 @@ import {
   subscribeLegionNotice,
 } from "@legion/pi-shared/role-claim-bridge";
 import { claimRefusedForStop } from "@legion/pi-shared/role-claim-stopping";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { logger } from "@oh-my-pi/pi-utils";
 import { REPLAY_STATE_ENTRY } from "../src/missed-messages";
 import type { EnvoyModule } from "../test/envoy-module";
@@ -21,11 +21,10 @@ import { claimGranted, inRow, response, responseWithRegistration } from "../test
 import type { SessionContext } from "../test/stand-in-host";
 
 // A session whose stop has begun registers, unsubscribes and claims nothing, writes no ledger
-// entry and tells its pane nothing (R24 of dispatch://INFRA-3589), whichever path is still
-// running when the stop begins: the stop gates of `../src/stop-gates` and the client's, and the
-// guards of the paths no gate covers. The rows drive the extension through the harness that
-// `envoy.test.ts` uses, in a file of their own, which holds the rows of this subject and stays
-// under 1,000 lines.
+// entry and tells its pane nothing, whichever path is still running when the stop begins: the
+// stop gates of `../src/stop-gates` and the client's, and the guards of the paths no gate covers.
+// The rows drive the extension through the harness that `envoy.test.ts` uses, in a file of their
+// own, which holds the rows of this subject and stays under 1,000 lines.
 
 useExtensionHarness();
 
@@ -108,14 +107,14 @@ test(
 
       await fixture.handlers.get("session_shutdown")?.({}, context);
       for (const answer of heldReads.splice(0)) answer();
-      await starting;
+      await settled("the session's start to end", Promise.resolve(starting));
       await settle();
 
       expect(notifications.slice(notified)).toEqual([]);
       expect(intervals.length).toBe(armed);
     } finally {
       for (const answer of heldReads.splice(0)) answer();
-      await starting;
+      await settled("the session's start to end", Promise.resolve(starting));
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }
   })
@@ -160,7 +159,7 @@ test(
       const armed = intervals.length;
 
       for (const answer of heldReads.splice(0)) answer();
-      await starting;
+      await settled("the session's start to end", Promise.resolve(starting));
       await settle();
 
       expect(
@@ -171,7 +170,7 @@ test(
       expect(intervals.length).toBe(armed + 1);
     } finally {
       for (const answer of heldReads.splice(0)) answer();
-      await starting;
+      await settled("the session's start to end", Promise.resolve(starting));
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }
   })
@@ -189,7 +188,7 @@ async function stopAnsweringDelete(
     rowProbe(() => heldDeletes.length > 0)
   );
   for (const answer of heldDeletes.splice(0)) answer();
-  await stopping;
+  await settled("the session's stop to end", Promise.resolve(stopping));
 }
 
 /**
@@ -265,7 +264,7 @@ test(
       expect(run.fetched.slice(beforeStop)).toEqual([`DELETE /v1/sessions/${session}`]);
       expect(run.ledgerEntries()).toBe(ledgerWritten);
       for (const answer of run.heldDeletes.splice(0)) answer();
-      await stopping;
+      await settled("the session's stop to end", Promise.resolve(stopping));
     } finally {
       for (const answer of run.heldDeletes.splice(0)) answer();
       await run.fixture.handlers.get("session_shutdown")?.({}, run.context);
@@ -348,13 +347,13 @@ test(
 
       await fixture.handlers.get("session_shutdown")?.({}, after);
       for (const answer of heldReads.splice(0)) answer();
-      await switching;
+      await settled("the switch to end", Promise.resolve(switching));
       await settle();
 
       expect(notifications.slice(notified)).toEqual([]);
     } finally {
       for (const answer of heldReads.splice(0)) answer();
-      await switching;
+      await settled("the switch to end", Promise.resolve(switching));
       await fixture.handlers.get("session_shutdown")?.({}, after);
     }
   })
@@ -401,7 +400,7 @@ test(
       const notified = notifications.length;
 
       for (const answer of heldReads.splice(0)) answer();
-      await switching;
+      await settled("the switch to end", Promise.resolve(switching));
       await settle();
 
       expect(
@@ -411,7 +410,7 @@ test(
       ).toHaveLength(1);
     } finally {
       for (const answer of heldReads.splice(0)) answer();
-      await switching;
+      await settled("the switch to end", Promise.resolve(switching));
       await fixture.handlers.get("session_shutdown")?.({}, after);
     }
   })
@@ -588,7 +587,7 @@ test(
       expect(claimRefusedForStop(refused)).toBe(true);
       expect(run.registrations(beforeStop)).toEqual([]);
       for (const answer of run.heldDeletes.splice(0)) answer();
-      await stopping;
+      await settled("the session's stop to end", Promise.resolve(stopping));
     } finally {
       for (const answer of run.heldDeletes.splice(0)) answer();
       await run.fixture.handlers.get("session_shutdown")?.({}, run.context);
@@ -682,10 +681,10 @@ function logLines(logging: () => boolean): { readonly lines: string[]; readonly 
   return { lines, stop };
 }
 
-// The stop's own lines are written while the stop runs (R24 of dispatch://INFRA-3589): the stop
-// writes them to the host's logger, which no tell gate holds (`releaseRoleClaims`,
-// `HandBackLedger.handBackAll`), and every line of the extension's own goes through the gate,
-// which drops it then. So a stop whose hand-back the listener refuses logs that line and no other.
+// The stop's own lines are written while the stop runs: the stop writes them to the host's logger,
+// which no tell gate holds (`releaseRoleClaims`, `HandBackLedger.handBackAll`), and every line of
+// the extension's own goes through the gate, which drops it then. So a stop whose hand-back the
+// listener refuses logs that line and no other.
 test(
   "a stop whose hand-back the listener refuses logs the stop's own line, and no other line",
   inRow(async () => {
