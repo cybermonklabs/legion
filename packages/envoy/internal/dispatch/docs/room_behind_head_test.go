@@ -1117,12 +1117,12 @@ func TestAWriteOpenedAsASettlementStartsArmsItWhenItEnds(t *testing.T) {
 		name string
 		// fire starts the settlement the write meets, its timer due a nanosecond after the moment
 		// the fake stands at.
-		fire func(t *testing.T, fake *clocktest.Fake, browser *docstest.Peer)
+		fire func(fake *clocktest.Fake, browser *docstest.Peer)
 	}{
-		{"its timer fired", func(t *testing.T, fake *clocktest.Fake, _ *docstest.Peer) {
+		{"its timer fired", func(fake *clocktest.Fake, _ *docstest.Peer) {
 			fake.Advance(time.Nanosecond)
 		}},
-		{"the last browser left", func(t *testing.T, _ *clocktest.Fake, browser *docstest.Peer) {
+		{"the last browser left", func(_ *clocktest.Fake, browser *docstest.Peer) {
 			browser.Close()
 		}},
 	} {
@@ -1173,7 +1173,7 @@ func TestAWriteOpenedAsASettlementStartsArmsItWhenItEnds(t *testing.T) {
 			}
 			requireDueAt(t, fake, "the edit's settlement", fake.Now().Add(DefaultSettle))
 
-			start.fire(t, fake, browser)
+			start.fire(fake, browser)
 			// The write ended at the moment the fake stands at, the edit's settlement having
 			// started there, and arms the settlement it took over a settle delay on.
 			tookOver := fake.Now().Add(DefaultSettle)

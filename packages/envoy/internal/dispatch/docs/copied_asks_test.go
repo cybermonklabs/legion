@@ -345,10 +345,12 @@ func runSettlementsArmedSoFar(fake *clocktest.Fake) {
 
 // settleArmedCopies requires the settlement of each of copies armed on service, as a retraction's
 // settlement arms every copy it marked owed once it commits, a settle delay from that settlement on
-// fake, and moves fake there. The move runs every settlement armed for that moment, each on its
-// timer's goroutine, one after another in the order they were armed, and returns once the last
-// has. The copies' earlier settlements have run (runSettlementsArmedSoFar), so a copy settles at
-// this move only by the arming the retraction made.
+// fake, and moves fake there. The source's own edit (editLiveTree, before the retraction's
+// settlement) armed the source's settlement for that same moment, so the wait counts it beside the
+// copies'. The move runs every settlement armed for that moment, each on its timer's goroutine, one
+// after another in the order they were armed, and returns once the last has. The copies' earlier
+// settlements have run (runSettlementsArmedSoFar), so a copy settles at this move only by the
+// arming the retraction made.
 func settleArmedCopies(t *testing.T, service *Service, fake *clocktest.Fake, copies ...string) {
 	t.Helper()
 	due := fake.Now().Add(DefaultSettle)
@@ -361,13 +363,13 @@ func settleArmedCopies(t *testing.T, service *Service, fake *clocktest.Fake, cop
 			t.Fatalf("the retraction armed no settlement of the copy %s", copy)
 		}
 	}
-	fake.AwaitArmedCountAt(t, "the copies' settlements, which the retraction arms a settle delay on,", due, len(copies))
+	fake.AwaitArmedCountAt(t, "the copies' settlements, which the retraction arms a settle delay on, and the source edit's own,", due, len(copies)+1)
 	fake.Set(due)
 }
 
-// requireOneOpenAskOn waits for what the settlement a retraction armed on document leaves, once the
-// test has run it (settleArmedCopies): exactly one open ask under blockID on the issue, on
-// document. It fails naming the asks it read last.
+// requireOneOpenAskOn waits for what the settlement a retraction armed on document leaves once that
+// settlement has run (on a fake clock the test runs it with settleArmedCopies): exactly one open
+// ask under blockID on the issue, on document. It fails naming the asks it read last.
 func requireOneOpenAskOn(t *testing.T, service *Service, blockID, document string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("one open ask under %s, on the copy %s", blockID, document), func() ([]string, bool) {
