@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Two envoy-dispatch processes run on hosts whose clocks need not agree, so every time a write
@@ -84,7 +85,9 @@ func databaseClockAhead(t *testing.T, database *store.Store, ahead time.Duration
 		t.Fatalf("open a pool reading the clock ahead: %v", err)
 	}
 	pool := store.NewPool(opened)
-	t.Cleanup(pool.Close)
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of the pool reading the clock ahead to come back, so the pool closes", pool.Close)
+	})
 	// Without this check a search_path the server ignored would leave the test judging against
 	// the true clock and passing for the wrong reason.
 	var skew int64
@@ -180,7 +183,9 @@ func TestACarriedApprovalAnswerTakesItsTimeFromTheDatabase(t *testing.T) {
 
 // "In the future" is the database's future: with the database's clock a day ahead of this host's,
 // a snooze an hour out by this host is already past and refused 400, one two days out is stored,
-// and an ask that does not exist is still 404 rather than either.
+// and an ask that does not exist is still 404 rather than either. This host's clock is the
+// database's true one, read where now() is not shadowed, which stands for this host's in the row's
+// story, so every moment of the row comes from the clock the product reads.
 func TestASnoozeIsInTheFutureByTheDatabasesClock(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -192,8 +197,9 @@ func TestASnoozeIsInTheFutureByTheDatabasesClock(t *testing.T) {
 	snoozes := http.NewServeMux()
 	snoozes.HandleFunc("PUT /api/v1/me/asks/{id}/snooze", directServer(ahead).putAskSnooze)
 
-	// Microseconds, as Postgres stores a timestamp, so the stored snooze reads back equal.
-	hostNow := time.Now().UTC().Truncate(time.Microsecond)
+	// This host's moment off the database's true clock, in microseconds, as Postgres stores a
+	// timestamp, so the stored snooze reads back equal.
+	hostNow := databaseNow(t, database.Pool).UTC().Truncate(time.Microsecond)
 	for _, probe := range []struct {
 		name   string
 		askID  string

@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -146,6 +147,17 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 			return breakingWrite{http.MethodPost, "/api/v1/issues/" + parent + "/status-change", map[string]any{"status": "done"}, child}
 		}},
 	}
+	// The cases run at once, and the one caller signs every broker-token case's proof: its signer
+	// answers the request it signed last (ciphertokentest.Caller.Signed), so two proofs signed
+	// together could each answer the other's. Each case signs alone and is then served beside the
+	// rest.
+	var signing sync.Mutex
+	signedOneAtATime := func(t *testing.T, method, path string, body map[string]any) *http.Request {
+		t.Helper()
+		signing.Lock()
+		defer signing.Unlock()
+		return agent.presenting(t, method, path, brokerToken, body)
+	}
 	callers := []struct {
 		name string
 		send func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder
@@ -158,13 +170,15 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 			return rig.serve(brokerRequest(t, method, path, body, "Bearer "+personal, ""))
 		}},
 		{"a broker token", func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
-			return rig.serve(agent.presenting(t, method, path, brokerToken, body))
+			return rig.serve(signedOneAtATime(t, method, path, body))
 		}},
 	}
 	for w, writer := range writers {
 		t.Run(writer.name, func(t *testing.T) {
+			t.Parallel()
 			for c, caller := range callers {
 				t.Run(caller.name, func(t *testing.T) {
+					t.Parallel()
 					write := writer.write(t, fmt.Sprintf("Rule case %d.%d", w+1, c+1))
 					requireParentStatusConflict(t, write.method+" "+write.path, caller.send(t, write.method, write.path, write.body), write.holds)
 				})
@@ -394,6 +408,7 @@ func requireRuleRefusals(t *testing.T, rig ruleRig, breaches []ruleBreach) {
 	t.Helper()
 	for _, breach := range breaches {
 		t.Run(breach.name, func(t *testing.T) {
+			t.Parallel()
 			write, holders := breach.seed(t, rig)
 			requireRuleRefusal(t, write.String(), rig.send(t, write), holders)
 		})
@@ -591,16 +606,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 		if err := hold.Commit(ctx); err != nil {
 			t.Fatalf("commit the test's transaction: %v", err)
 		}
-		var response *httptest.ResponseRecorder
-		testwait.Eventually(t, write.String()+" to answer", func() bool {
-			select {
-			case response = <-answered:
-				return true
-			default:
-				return false
-			}
-		})
-		return response
+		return testwait.Receive(t, write.String()+" to answer", answered)
 	}
 
 	t.Run("the close's update first", func(t *testing.T) {
@@ -682,6 +688,7 @@ func TestTheParentStatusRuleWaitsForItsSetting(t *testing.T) {
 	for _, breaches := range [][]ruleBreach{parentDoneBreaches, childInWorkBreaches, reparentAndCreateBreaches} {
 		for _, breach := range breaches {
 			t.Run(breach.name, func(t *testing.T) {
+				t.Parallel()
 				write, _ := breach.seed(t, rig)
 				want := http.StatusOK
 				if write.method == http.MethodPost {
@@ -694,6 +701,7 @@ func TestTheParentStatusRuleWaitsForItsSetting(t *testing.T) {
 		}
 	}
 	t.Run("the status-change route: a parent to done over a child in todo with no option", func(t *testing.T) {
+		t.Parallel()
 		parent := rig.file(t, "Parent closed through the route", "in_progress", "")
 		child := rig.file(t, "Child left in todo", "todo", parent)
 		write := statusChangeOf(parent, map[string]any{"status": "done"})

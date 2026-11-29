@@ -622,7 +622,7 @@ func (s *server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 			writeError(w, "INVALID_STATE", http.StatusBadRequest, "dismiss_through is required")
 			return
 		}
-		if _, err := parseAgentStateCutoff("dismiss_through", input.DismissThrough); err != nil {
+		if _, err := parseAgentStateCutoff(s.clock().Now(), "dismiss_through", input.DismissThrough); err != nil {
 			s.writeHandlerError(w, err)
 			return
 		}

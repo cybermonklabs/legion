@@ -314,8 +314,9 @@ func (s *server) getUserAgentState(w http.ResponseWriter, r *http.Request) {
 }
 
 // parseAgentStateCutoff reads one optional cutoff of a PUT: absent is nil, anything else must
-// be an RFC3339 timestamp no further ahead of the server clock than agentStateCutoffSkew.
-func parseAgentStateCutoff(name string, value *string) (*time.Time, error) {
+// be an RFC3339 timestamp no further ahead of now than agentStateCutoffSkew. now is the server
+// clock's reading (server.clock()), which a test can move.
+func parseAgentStateCutoff(now time.Time, name string, value *string) (*time.Time, error) {
 	if value == nil {
 		return nil, nil
 	}
@@ -323,7 +324,7 @@ func parseAgentStateCutoff(name string, value *string) (*time.Time, error) {
 	if err != nil {
 		return nil, errorf(http.StatusBadRequest, "INVALID_STATE", "%s must be an RFC3339 timestamp", name)
 	}
-	if parsed.After(time.Now().Add(agentStateCutoffSkew)) {
+	if parsed.After(now.Add(agentStateCutoffSkew)) {
 		return nil, errorf(http.StatusBadRequest, "INVALID_STATE", "%s must not be in the future", name)
 	}
 	return &parsed, nil
@@ -373,12 +374,13 @@ func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 			"cleared_before, read_through, read_replies or pinned is required")
 		return
 	}
-	clearedBefore, err := parseAgentStateCutoff("cleared_before", input.ClearedBefore)
+	now := s.clock().Now()
+	clearedBefore, err := parseAgentStateCutoff(now, "cleared_before", input.ClearedBefore)
 	if err != nil {
 		s.writeHandlerError(w, err)
 		return
 	}
-	readThrough, err := parseAgentStateCutoff("read_through", input.ReadThrough)
+	readThrough, err := parseAgentStateCutoff(now, "read_through", input.ReadThrough)
 	if err != nil {
 		s.writeHandlerError(w, err)
 		return

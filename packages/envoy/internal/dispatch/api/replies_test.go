@@ -399,7 +399,7 @@ func TestMarkThreadReadClearsTheRowUntilTheNextReply(t *testing.T) {
 	if closed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
 		t.Fatalf("close: status=%d body=%s", closed.Code, closed.Body.String())
 	}
-	if response := markThreadRead(t, handler, "alice", root.ID, time.Now()); response.Code != http.StatusNoContent {
+	if response := markThreadRead(t, handler, "alice", root.ID, databaseNow(t, database.Pool)); response.Code != http.StatusNoContent {
 		t.Fatalf("mark on a closed issue: status=%d body=%s", response.Code, response.Body.String())
 	}
 	if listsThread(getMyReplies(t, handler, "alice", ""), root.ID) {
@@ -421,7 +421,7 @@ func TestMarkThreadReadRefusesWhatItCannotStore(t *testing.T) {
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Refusals", "A spec")
 	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Root"}, "alice")
-	if response := markThreadRead(t, handler, "alice", root.ID, time.Now().Add(2*time.Minute)); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_STATE"`) {
+	if response := markThreadRead(t, handler, "alice", root.ID, time.Now().Add(pastTheRun)); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_STATE"`) {
 		t.Fatalf("future mark: status=%d body=%s", response.Code, response.Body.String())
 	}
 	if response := markThreadRead(t, handler, "alice", "not-a-uuid", time.Now()); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"THREAD_ID_INPUT"`) {
@@ -476,11 +476,12 @@ func readThrough(t *testing.T, database *store.Store, threadID string) (time.Tim
 func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 	t.Parallel()
 	t.Run("comment thread", func(t *testing.T) {
+		t.Parallel()
 		handler, database := newTestHandlerWithStore(t)
 		issue := createInteractionIssue(t, handler, "TEST", "Race", "A spec")
 		root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Racing"}, "alice")
 		for round := range raceRounds {
-			mark := time.Now()
+			mark := databaseNow(t, database.Pool)
 			marked, replied := race(t, round,
 				func() *httptest.ResponseRecorder { return markThreadRead(t, handler, "alice", root.ID, mark) },
 				func() *httptest.ResponseRecorder {
@@ -502,6 +503,7 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 		}
 	})
 	t.Run("message thread", func(t *testing.T) {
+		t.Parallel()
 		live := true
 		sent := []map[string]any{}
 		listener := sessionListener(t, &live, &sent)
@@ -512,7 +514,7 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 			"body": "Racing", "target": "session:s1", "delivery": "btw",
 		}, "alice")
 		for round := range raceRounds {
-			mark := time.Now()
+			mark := databaseNow(t, database.Pool)
 			body := "Reply " + time.Now().Format(time.RFC3339Nano)
 			marked, replied := race(t, round,
 				func() *httptest.ResponseRecorder { return markThreadRead(t, handler, "alice", root.ID, mark) },
@@ -563,7 +565,7 @@ func TestMarkThreadReadRacingABlockAskAnswerThatRefreshesAnAnchor(t *testing.T) 
 		}
 		sessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Reply", "ask_id": askID})
 		selected := []string{"REST", "gRPC"}[round%2]
-		mark := time.Now()
+		mark := databaseNow(t, database.Pool)
 		marked, answered := race(t, round,
 			func() *httptest.ResponseRecorder { return markThreadRead(t, handler, "alice", askID, mark) },
 			func() *httptest.ResponseRecorder {

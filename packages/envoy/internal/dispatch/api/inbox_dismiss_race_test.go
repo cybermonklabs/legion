@@ -16,6 +16,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -340,7 +341,7 @@ func TestDismissLeavesAThreadRepliedToWhileItRan(t *testing.T) {
 	named.dismissed = 1
 	filtered.body = func(t *testing.T, seed inboxReadSeed) map[string]any {
 		return map[string]any{
-			"dismiss_through": time.Now().UTC().Format(time.RFC3339Nano),
+			"dismiss_through": databaseNow(t, seed.database.Pool).UTC().Format(time.RFC3339Nano),
 			"kind":            []string{myReplyKindReply},
 		}
 	}
@@ -370,6 +371,7 @@ func TestDismissLeavesAThreadRepliedToWhileItRan(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			seed := seedHeldInboxRead(t)
 			database := seed.database
 			// The body is built here rather than in the goroutine below: it reads what the page
@@ -471,9 +473,23 @@ func TestADismissHoldingTheAgentRootGivesTheThreadBackOnTheReply(t *testing.T) {
 	storetest.WaitForStatementBehind(t, database, held.tx, inboxReadLockThreads)
 	replied := make(chan *httptest.ResponseRecorder, 1)
 	go func() { replied <- replyTo(t, handler, seed.agent, "And another thing.") }()
-	// The reply's queue is waited for until the binary's deadline, the one bound the held dismiss
-	// has too (seedHeldInboxRead), so a reply that never queues fails the row by this wait's name.
-	storetest.WaitForLockWaiters(t, held.tx, 2)
+	// The reply's queue is waited for until the shared wait gives up, near the binary's deadline,
+	// the only bound the held dismiss has too (seedHeldInboxRead's inboxStatementBound is past any
+	// run): an answer from either before both queue is this row's red, named by what answered.
+	testwait.Until(t, "the dismiss and the reply to queue behind the gate row", func() (string, bool) {
+		select {
+		case response := <-answered:
+			t.Fatalf("the dismiss answered %d %s before the reply queued behind it", response.Code, response.Body.String())
+		case reply := <-replied:
+			t.Fatalf("the reply answered %d %s without queuing at the root the dismiss holds", reply.Code, reply.Body.String())
+		default:
+		}
+		waiters, err := storetest.LockWaiters(context.Background(), held.tx)
+		if err != nil {
+			t.Fatalf("count the backends queued behind the gate row: %v", err)
+		}
+		return fmt.Sprintf("%d backends queued behind the gate row", waiters), waiters >= 2
+	})
 	held.release()
 
 	response := testwait.Receive(t, "the dismiss to answer", answered)
@@ -552,9 +568,23 @@ func TestADismissHoldingTheAgentRootGivesTheThreadBackOnAnOlderReply(t *testing.
 	go func() { answered <- postInboxDismiss(t, handler, "alice", body) }()
 	storetest.WaitForStatementBehind(t, database, held.tx, inboxReadLockThreads)
 	written := writeAgentReplyBehind(replying.tx, seed.agentReply, "session", "s1", stamp)
-	// The reply's queue is waited for until the binary's deadline, the one bound the held dismiss
-	// has too (seedHeldInboxRead), so a reply that never queues fails the row by this wait's name.
-	storetest.WaitForLockWaiters(t, held.tx, 2)
+	// The reply's queue is waited for until the shared wait gives up, near the binary's deadline,
+	// the only bound the held dismiss has too (seedHeldInboxRead's inboxStatementBound is past any
+	// run): an answer from either before both queue is this row's red, named by what answered.
+	testwait.Until(t, "the dismiss and the reply to queue behind the gate row", func() (string, bool) {
+		select {
+		case response := <-answered:
+			t.Fatalf("the dismiss answered %d %s before the reply queued behind it", response.Code, response.Body.String())
+		case err := <-written:
+			t.Fatalf("the reply's write ended (%v) without queuing at the root the dismiss holds", err)
+		default:
+		}
+		waiters, err := storetest.LockWaiters(context.Background(), held.tx)
+		if err != nil {
+			t.Fatalf("count the backends queued behind the gate row: %v", err)
+		}
+		return fmt.Sprintf("%d backends queued behind the gate row", waiters), waiters >= 2
+	})
 	held.release()
 
 	response := testwait.Receive(t, "the dismiss to answer", answered)

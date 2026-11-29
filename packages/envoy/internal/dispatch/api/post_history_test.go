@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // readPostHistory is one history read as an authenticated person makes it.
@@ -60,7 +61,7 @@ func TestPostHistoryOfAPostNobodyEditedIsEmptyAndNotAnError(t *testing.T) {
 // RFC 3339 time is refused.
 func TestCommentHistoryListsEachReplacedBodyNewestFirst(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Edited twice", "before")
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "first body", "actor": sessionActor(),
@@ -73,6 +74,9 @@ func TestCommentHistoryListsEachReplacedBodyNewestFirst(t *testing.T) {
 			t.Fatalf("edit to %q: status=%d body=%s", body, edited.Code, edited.Body.String())
 		}
 	}
+	// edited_at is the database's clock_timestamp() as the edit writes the row (post_history.go),
+	// so no edit's stamp is later than the database's clock read once both edits have answered.
+	afterEdits := databaseNow(t, database.Pool)
 
 	history := readPostHistory(t, handler, "/api/v1/comments/"+comment.ID+"/history")
 	if len(history.Entries) != 2 {
@@ -87,8 +91,9 @@ func TestCommentHistoryListsEachReplacedBodyNewestFirst(t *testing.T) {
 		if !entry.EditedBy.SameAs(author) {
 			t.Fatalf("entry %d was replaced by %#v, want the editing session %#v", index, entry.EditedBy, author)
 		}
-		if entry.EditedAt.IsZero() || entry.EditedAt.After(time.Now().UTC().Add(time.Second)) {
-			t.Fatalf("entry %d edited_at = %s, want the time of the edit", index, entry.EditedAt)
+		if entry.EditedAt.IsZero() || entry.EditedAt.After(afterEdits) {
+			t.Fatalf("entry %d edited_at = %s, want the time of the edit, no later than the database's clock after both edits, %s",
+				index, entry.EditedAt, afterEdits)
 		}
 	}
 	if !history.Entries[0].EditedAt.After(history.Entries[1].EditedAt) {
@@ -447,12 +452,25 @@ func TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended(t *testing.
 
 			deleted := make(chan *httptest.ResponseRecorder, 1)
 			go func() { deleted <- dispatchRequest(t, handler, http.MethodDelete, kind.route+id, nil, "alice") }()
-			storetest.WaitForLockWaiters(t, holder, 1)
+			// The delete's queue behind the sender's write is waited for until the shared wait gives
+			// up: a delete that answers before it queues is this row's red, named by its answer.
+			testwait.Until(t, "the delete to queue behind the sender's write", func() (string, bool) {
+				select {
+				case early := <-deleted:
+					t.Fatalf("the delete answered %d %s before it queued behind the sender's write", early.Code, early.Body.String())
+				default:
+				}
+				waiters, err := storetest.LockWaiters(context.Background(), holder)
+				if err != nil {
+					t.Fatalf("count the backends queued behind the sender's write: %v", err)
+				}
+				return fmt.Sprintf("%d backends queued behind the sender's write", waiters), waiters >= 1
+			})
 			if err := holder.Commit(ctx); err != nil {
 				t.Fatalf("commit the sender's write: %v", err)
 			}
 
-			refused := <-deleted
+			refused := testwait.Receive(t, "the delete's answer once the sender's write committed", deleted)
 			if code, text := refusalOf(t, refused); refused.Code != http.StatusConflict || code != deleteContended ||
 				text != "a send of this post moved while the delete was being written; nothing was written, and the same delete can be sent again" {
 				t.Fatalf("a delete whose send moved under it: status=%d body=%s, want 409 DELETE_CONTENDED",
