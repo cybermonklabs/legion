@@ -762,14 +762,15 @@ func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item co
 // runKeptRoleDrain hands role's kept lane over to whoever holds the role, under a context of its
 // own (roleKeepHandoverWindow), and logs a handover that failed. It is what the starts of a
 // handover run in a goroutine of their own (startHandover) - the claim route's for each role of a
-// claimant its refresh makes live again (roleSetHandler; the claimed role's own, when the claim
-// lands, runs runTakenRoleDrain, which runs the role's takeover passes first), the
-// registration's that makes a holder live again (subscribeHandler), the keep's (keepForNextHolder),
-// the session relay's once it copied a frame of a role another session holds
-// (sessionRelays.takeOverFrame) and a takeover pass's for each other role it copied a message of
-// (runTakeoverPass) - since no route's answer, keep's caller, relay or pass waits for a stream read
-// or a forward. The sweep starts its handovers itself, under the guard it already took
-// (sweepKeptRoleLanes). A copy's age is measured by the listener's clock (cfg.now).
+// claimant its refresh makes live again, those of its token's projects alone at the edge
+// (roleSetHandler; the claimed role's own, when the claim lands, runs runTakenRoleDrain, which runs
+// the role's takeover passes first), the registration's that makes a holder live again
+// (subscribeHandler), the keep's (keepForNextHolder), the session relay's once it copied a frame of
+// a role whose claim names another session, or none (sessionRelays.takeOverFrame), and a takeover
+// pass's for each other role it copied a message of (runTakeoverPass) - since no route's answer,
+// keep's caller, relay or pass waits for a stream read or a forward. The sweep starts its handovers
+// itself, under the guard it already took (sweepKeptRoleLanes). A copy's age is measured by the
+// listener's clock (cfg.now).
 func runKeptRoleDrain(cfg listenerDeliveryHandlerConfig, role string) {
 	ctx, cancel := context.WithTimeout(context.Background(), roleKeepHandoverWindow)
 	defer cancel()
@@ -790,11 +791,11 @@ func startHandover(cfg listenerDeliveryHandlerConfig, role string, run func(list
 }
 
 // reportKeptRoleDrain logs a handover that failed: the one line every start of a handover writes,
-// the claim route's (runKeptRoleDrain for each role the role claim copy names for a claimant its
-// refresh makes live again, but the role its claim took when that claim lands, which
-// runTakenRoleDrain hands over), the registration's, the keep's, the session relay's
-// (sessionRelays.takeOverFrame) and a takeover pass's (runTakeoverPass), each runKeptRoleDrain, and
-// the sweep's (sweepKeptRoleLanes).
+// the claim route's (runTakenRoleDrain for the role any claim that lands took, and runKeptRoleDrain
+// for each role the role claim copy names for a claimant its refresh makes live again, those of its
+// token's projects alone at the edge (edgeScope.roles), but that role when its claim lands), the
+// registration's, the keep's, the session relay's (sessionRelays.takeOverFrame) and a takeover
+// pass's (runTakeoverPass), each runKeptRoleDrain, and the sweep's (sweepKeptRoleLanes).
 func reportKeptRoleDrain(cfg listenerDeliveryHandlerConfig, role string, err error) {
 	if err == nil {
 		return
@@ -863,12 +864,12 @@ func roleKeepDrainBackoff(last time.Duration) time.Duration {
 // drainKeptRole hands role's kept lane to the session that holds the role. It is the whole of a
 // handover under role's own guard, and runKeptRoleDrain is the goroutine its starts run it in (the
 // claim route's, for each role the role claim copy names for a claimant its refresh makes live
-// again but the role its claim took when that claim lands; the registration route's; the keep's;
-// the session relay's; and a takeover pass's); tests call it directly for one role's lane.
-// runTakenRoleDrain, the claim route's start for the role a claim that lands took, does not call
-// it: it takes the role's guard itself and runs the role's takeover passes and then
-// handOverKeptRole under it (handOverTakenRole). How the handover ended is the sweep's to read
-// (keptRoleHandover), and no caller of this one reads it.
+// again, those of its token's projects alone at the edge, but the role its claim took when that
+// claim lands; the registration route's; the keep's; the session relay's; and a takeover pass's);
+// tests call it directly for one role's lane. runTakenRoleDrain, the claim route's start for the
+// role a claim that lands took, does not call it: it takes the role's guard itself and runs the
+// role's takeover passes and then handOverKeptRole under it (handOverTakenRole). How the handover
+// ended is the sweep's to read (keptRoleHandover), and no caller of this one reads it.
 //
 // The guard is held for the handover rather than for each of its walks, so two handovers of one
 // role inside this listener run one after the other and the sweep can tell that a role's lane is

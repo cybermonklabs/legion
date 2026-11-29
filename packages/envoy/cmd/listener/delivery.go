@@ -191,9 +191,10 @@ type listenerDeliveryHandlerConfig struct {
 	// interval of (raiseKeptRoleWake). It is required: main.go sets it to time.Now, and so does
 	// every test whose config reaches a read of it; a config a test builds only for a call that
 	// takes its clock as an argument (judgeKeptRoleCopy) or reads none (handOverDirectFrame) leaves
-	// it unset. A test that must cross a copy's hour moves this clock, or hands drainKeptRole a
-	// clock of its own, rather than waiting the hour out, since the store time is the stream's own
-	// and no caller chooses it.
+	// it unset. A test that must cross a copy's hour moves this clock, or hands a clock of its own
+	// to the call it makes (drainKeptRole, handOverKeptRole, walkKeptRole, judgeKeptRoleCopy),
+	// rather than waiting the hour out, since the store time is the stream's own and no caller
+	// chooses it.
 	now func() time.Time
 }
 
