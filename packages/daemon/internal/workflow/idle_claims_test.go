@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -27,7 +28,7 @@ func TestAReleaseSuspendsEachLiveClaimByItsToken(t *testing.T) {
 	view.Claims[2].Token, view.Claims[2].State = "legion-legion-legion-209-reviewer", supervise.StateSuspended
 	view.Claims[2].Role, view.Claims[2].UpdatedAt = claim.RoleReviewer, idleNow.Add(-40*time.Minute)
 
-	decision := IdleRelease(view, idleNow, idlePeriod, true, false, idleContract)
+	decision := IdleRelease(view, idleNow, idlePeriod, runtime.PodImageConfigured, false)
 	if !decision.Release {
 		t.Fatalf("the pod of two idle claims = %+v, want it released", decision)
 	}
