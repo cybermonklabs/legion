@@ -158,7 +158,8 @@ func quietWaitMentionSend(t *testing.T) {
 	release, releaseOnce := heldUntilReleased(t)
 	sending := make(chan struct{})
 	var sendOnce sync.Once
-	listener, _ := newBroadcastListener(t, sessions, func(_ http.ResponseWriter, r *http.Request) bool {
+	clock := clocktest.Held()
+	listener, _ := newBroadcastListenerOn(t, sessions, clock.Now, func(_ http.ResponseWriter, r *http.Request) bool {
 		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
 			sendOnce.Do(func() { close(sending) })
 			<-release
@@ -169,7 +170,7 @@ func quietWaitMentionSend(t *testing.T) {
 	// receipt - ends while the listener holds its answer, and its settlements are armed past any
 	// test's deadline (xidFixtureSettlesNothing), so the spec's settlement is no work the wait meets.
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, clock: clocktest.Held(), settle: xidFixtureSettlesNothing,
+		envoyURL: listener.URL, clock: clock, settle: xidFixtureSettlesNothing,
 	})
 	issue := createInteractionIssue(t, handler, "QWM", "A held mention", "A spec.\n")
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{

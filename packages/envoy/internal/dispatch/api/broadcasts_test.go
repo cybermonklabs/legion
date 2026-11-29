@@ -35,6 +35,16 @@ func newBroadcastListener(
 	t *testing.T, sessionsJSON string, intercepts ...func(http.ResponseWriter, *http.Request) bool,
 ) (*httptest.Server, *broadcastListener) {
 	t.Helper()
+	return newBroadcastListenerOn(t, sessionsJSON, nil, intercepts...)
+}
+
+func newBroadcastListenerOn(
+	t *testing.T, sessionsJSON string, now func() time.Time, intercepts ...func(http.ResponseWriter, *http.Request) bool,
+) (*httptest.Server, *broadcastListener) {
+	t.Helper()
+	if now == nil {
+		now = time.Now
+	}
 	state := &broadcastListener{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		for _, intercept := range intercepts {
@@ -44,7 +54,7 @@ func newBroadcastListener(
 		}
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			writeSessionRecord(t, w, sessionsJSON, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
+			writeSessionRecordAt(t, w, sessionsJSON, strings.TrimPrefix(r.URL.Path, "/v1/registry/"), now())
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 			_, _ = w.Write([]byte(sessionsJSON))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":

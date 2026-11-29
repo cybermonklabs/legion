@@ -565,25 +565,24 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	return mux, database, deps, served
 }
 
-// waitBackgroundOf waits out served's background work at a test's end. A handler may be held on a
-// release only a later cleanup runs - one its test's heldUntilReleased registered before this
-// server, as a test that failed while the handler waited leaves it - so the test's releases run
-// first (releaseHeld): the test is over, and they would run next anyway. A test's wait has one
-// bound, the test binary's deadline less testwait's margin; a benchmark's waits as long as the
-// work runs.
+// waitBackgroundOf waits for served's background work through the shared wait. A handler may
+// still be held when the test ends, so run the test's releases before waiting.
 func waitBackgroundOf(t testing.TB, served *server) {
+	t.Helper()
 	releaseHeld(t)
-	test, ok := t.(*testing.T)
-	if !ok {
-		served.waitBackground()
-		return
-	}
-	waited := make(chan struct{})
-	go func() {
-		served.waitBackground()
-		close(waited)
-	}()
-	testwait.Receive(test, "the server's background work to end", waited)
+	testwait.Returns(t, "the server's background work to end", served.waitBackground)
+}
+
+// registerJoined registers a server on mux with deps for the rest of the test, as Register does on
+// the test's context, and waits out its background work at the test's end (waitBackgroundOf). The
+// cleanup marks itself a helper too, so a give-up names the line that called registerJoined.
+func registerJoined(t testing.TB, mux RouteMux, deps Deps) {
+	t.Helper()
+	served := register(mux, t.Context(), deps)
+	t.Cleanup(func() {
+		t.Helper()
+		waitBackgroundOf(t, served)
+	})
 }
 
 // directServer is a server a test calls a handler or a delivery step on directly, without the
@@ -636,6 +635,12 @@ func awaitArmedCountAt(t *testing.T, fake *clocktest.Fake, what string, at time.
 // names them keeps what it names, which is how a test stands up a stalled session.
 func writeSessionRecord(t *testing.T, w http.ResponseWriter, sessionsJSON, sessionID string) {
 	t.Helper()
+	writeSessionRecordAt(t, w, sessionsJSON, sessionID, time.Now())
+}
+
+// writeSessionRecordAt uses the server's clock for any missing last_seen.
+func writeSessionRecordAt(t *testing.T, w http.ResponseWriter, sessionsJSON, sessionID string, now time.Time) {
+	t.Helper()
 	var rows []map[string]any
 	if err := json.Unmarshal([]byte(sessionsJSON), &rows); err != nil {
 		t.Errorf("decode the stub listener's sessions: %v", err)
@@ -650,7 +655,7 @@ func writeSessionRecord(t *testing.T, w http.ResponseWriter, sessionsJSON, sessi
 			row["state"] = envoy.StateLive
 		}
 		if _, named := row["last_seen"]; !named {
-			row["last_seen"] = time.Now().UnixMilli()
+			row["last_seen"] = now.UnixMilli()
 		}
 		_ = json.NewEncoder(w).Encode(row)
 		return
@@ -1121,7 +1126,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	registerJoined(t, mux, deps)
 
 	if response := dispatchRequest(t, mux, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -2142,9 +2147,9 @@ func TestArtifactSlugsDisambiguateNormalizedNameCollisions(t *testing.T) {
 
 func TestConcurrentStatusPatchesUseCommittedPreimage(t *testing.T) {
 	t.Parallel()
-	// The seeded specs' settlement would lock the child row this test holds; keep it
-	// out of the lock queue so only the two status patches are counted as waiters.
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	// The seeded specs' settlement would lock the child row this test holds. The test never
+	// moves the fake document clock, so no settlement runs and only the status patches queue.
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -2452,8 +2457,9 @@ func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Durat
 	sessions := store.NewPgSessionStore(database.Pool)
 	cookieIdentity := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
 	broker := events.NewBroker()
+	// These tests never move the fake document clock, so no settlement runs during the test.
 	documentService := docs.New(docs.Deps{
-		Store: database, Events: broker, Identity: cookieIdentity, Settle: time.Hour,
+		Store: database, Events: broker, Identity: cookieIdentity, Clock: clocktest.New(time.Now()),
 	})
 	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 	deps, err := NewDeps(DepsInput{
@@ -2466,7 +2472,7 @@ func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Durat
 	handler := http.NewServeMux()
 	// Every server mounts GET /ws/live, the event feed's socket, which a revoked cookie is refused
 	// too.
-	t.Cleanup(Register(handler, t.Context(), deps).Wait)
+	registerJoined(t, handler, deps)
 	generation, err := sessions.EnsureSession(context.Background(), "alice@d.example")
 	if err != nil {
 		t.Fatalf("establish alice's session: %v", err)
