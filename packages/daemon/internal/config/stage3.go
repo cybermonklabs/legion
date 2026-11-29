@@ -704,12 +704,13 @@ func resolveGitHubApp(app GitHubApp, field string) (GitHubApp, error) {
 // executePrivateKeyCommand runs command and returns its trimmed stdout. Its stderr goes to the
 // daemon's own stderr a line at a time as it is written, so an operator sees what `agent-secrets`
 // prints while it waits for a person's grant (that a request waits, and whose grant it waits for;
-// the request's id, whose hex groups are token's runs, prints as keyCommandRunShown), and is kept
-// for the failure's message. Both print it by keyCommandShown: a word of the command that can be a
-// secret's name, or the secret pasted in its place, stands as keyCommandWordShown; a line, or the
-// whole stderr in the refusal, that still holds part of one, or a PEM block's first line, is not
-// printed, its length printed instead; and every token's run left in what is printed, wherever it
-// stands and in any case, stands as keyCommandRunShown.
+// of the request's id, a UUID, the 8-digit and 12-digit groups print as keyCommandRunShown and the
+// three 4-digit groups as written), and is kept for the failure's message. Both print it by
+// keyCommandShown: a word of the command that can be a secret's name, or the secret pasted in its
+// place, stands as keyCommandWordShown; a line, or the whole stderr in the refusal, that still
+// holds part of one, or a PEM block's first line, is not printed, its length printed instead; and
+// every token's run left in what is printed, wherever it stands and in any case, stands as
+// keyCommandRunShown.
 func executePrivateKeyCommand(command, field string) (string, error) {
 	keyCommand := exec.Command("sh", "-c", command)
 	keyCommand.Env = runtime.WithoutNATSSeeds(os.Environ())
