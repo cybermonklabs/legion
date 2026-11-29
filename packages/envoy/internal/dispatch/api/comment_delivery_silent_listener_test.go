@@ -314,11 +314,11 @@ func TestAMentionInFlightAtAKillReachesItsSessionOnceAfterTheClaimLapses(t *test
 // The outbox holds s1's fallback copy back while the mention is owed, releasing its row to be
 // read again mentionPendingDelay later on the database's clock, and arms its one retry timer for
 // that due time (nextRetry). Its timers run on a fake of their own (outbox.Deps.Clock), which only
-// this test moves, so nothing but that timer brings the outbox back to the copy. The test reads
-// that the timer was armed for the copy's due time, and that the due time is the hold's moment
-// plus mentionPendingDelay. Once the resend has failed, it writes the copy's due time passed and
-// moves the fake to the armed deadline, so the outbox's own retry timer, not a notification,
-// reads the copy again.
+// this test moves. The test reads that the timer was armed for the copy's due time, and that the
+// due time is the hold's moment plus mentionPendingDelay. Once the resend has failed, it writes
+// the copy's due time passed, with no notification, and moves the fake to the earliest deadline
+// armed on it less than mentionPendingDelay away, so the outbox's own retry timer reads the copy
+// again, or a pass that another event's notification started reaches it first.
 func TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now())
@@ -370,31 +370,44 @@ func TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails
 	// A pass that failed, or a failed read of the next retry, arms the retry timer for exactly
 	// retry.BaseDelay instead, and the outbox arms the copy's wait only after its next pass. So a
 	// poll whose earliest armed wait is exactly retry.BaseDelay moves the fake to that deadline, and
-	// the condition takes no wait of that length. When that deadline is a failed pass's retry, the
-	// move starts the outbox's next pass. A wait nextRetry reads for the copy, to the microsecond
-	// from two database times, is all but never exactly retry.BaseDelay, and if it is, the move
-	// brings the outbox back to the copy, which arms its wait again. The expiry pass's probe runs on
-	// this clock too, due probeTimeout after its pass began or its last probe was sent: its wait is
-	// probeTimeout, or, once a poll has moved the fake, exactly retry.BaseDelay, and a poll then
-	// fires it early, which is harmless: the test's publisher answers every probe at once
-	// (acceptingPublisher.Probe). The condition leaves a wait of probeTimeout out only because
-	// probeTimeout is not shorter than heldCopyDelay, so the exclusion assumes that probeTimeout is
-	// not shorter than mentionPendingDelay.
+	// the condition takes no wait of that length. When that deadline is a failed pass's retry and no
+	// pass is running, the move starts the outbox's next pass. A notification (the outbox's wake) can
+	// start that pass first, while the failed pass's retry is still armed. The first poll to move
+	// the fake in that window fires the retry, but the running pass drops the timer before it arms
+	// the next one, so that move starts no pass. The pass the notification started then arms the
+	// next retry itself: for the copy's wait, or for retry.BaseDelay on either failure above. A wait
+	// nextRetry reads for the copy, to the microsecond from two database times, is all but never
+	// exactly retry.BaseDelay, and if it is, the move brings the outbox back to the copy, which arms
+	// its wait again.
+	//
+	// The expiry pass's probe runs on this clock too, due probeTimeout after its pass began or its
+	// last probe was sent, both read on this clock. Nothing moves the fake before this wait, and a
+	// poll here moves it only by retry.BaseDelay, so each of its moments here is a whole number of
+	// retry.BaseDelay after its start. probeTimeout is twice retry.BaseDelay, so each wait the probe
+	// has pending here is a whole number of retry.BaseDelay: probeTimeout, or retry.BaseDelay once a
+	// poll has moved the fake past the moment the probe's timer counts from. heldCopyDelay
+	// (mentionPendingDelay) is at most twice retry.BaseDelay, so the only such wait shorter than
+	// heldCopyDelay is retry.BaseDelay itself, which the condition leaves out. A wait of probeTimeout
+	// is left out because it is not shorter than heldCopyDelay. A poll whose earliest wait is the
+	// probe's retry.BaseDelay fires the probe early, which is harmless: the test's publisher answers
+	// every probe at once (acceptingPublisher.Probe).
 	destination := contracts.LegacyAgentSubject("s1")
-	testwait.Until(t, "the outbox to hold s1's copy back with its retry timer armed for the copy's due time (the copy, and the waits armed on the outbox's clock)",
+	testwait.Until(t, "the outbox to hold s1's copy back with its retry timer armed for the copy's due time (the copy, and the waits armed on the outbox's clock as the last poll began)",
 		func() (heldCopyReading, bool) {
 			var waits []time.Duration
+			var fired time.Duration
 			outboxClock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 				for _, deadline := range armed {
 					waits = append(waits, deadline.Sub(now))
 				}
 				if len(waits) > 0 && waits[0] == retry.BaseDelay {
+					fired = waits[0]
 					return armed[0], true
 				}
 				return time.Time{}, false
 			})
 			reading := readHeldCopy(t, database, claimed.ID, destination)
-			reading.armed = waits
+			reading.armed, reading.fired = waits, fired
 			holding := reading.found && !reading.settled && !reading.due.Before(before.Add(heldCopyDelay))
 			return reading, holding && reading.sooner == 0 && slices.ContainsFunc(reading.armed, func(wait time.Duration) bool {
 				return wait >= reading.due.Sub(reading.read) && wait < heldCopyDelay && wait != retry.BaseDelay
@@ -411,12 +424,16 @@ func TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails
 	// The resend has failed, so s1's copy is the route's to send. A copy the settle's own wake found
 	// due is already settled; otherwise each poll of this wait writes a copy still held for its
 	// mentionPendingDelay due now, with no notification, and moves the outbox's clock to the
-	// earliest deadline armed on it when that deadline is less than heldCopyDelay away. That is the
-	// copy's retry timer or a failed pass's retry, either of which brings the outbox back to the
-	// copy. In some orders of events it is the expiry pass's probe instead, and the move fires that
-	// probe early, which is harmless: the test's publisher answers every probe at once
-	// (acceptingPublisher.Probe). A row a pass has claimed is due fallbackClaim (a minute) out and
-	// is that pass's to record, so the write leaves alone any row due more than heldCopyDelay out.
+	// earliest deadline armed on it when that deadline is less than heldCopyDelay away. That
+	// deadline is the copy's retry timer or a failed pass's retry. In some orders of events it is the
+	// expiry pass's probe instead, and the move fires that probe early, which is harmless: the
+	// test's publisher answers every probe at once (acceptingPublisher.Probe). A move to the
+	// outbox's retry when no pass is running starts a pass, which finds the copy due. A notification
+	// can start a pass while that retry is still armed, and a move then fires the retry but starts
+	// no pass: the running pass drops the timer before it arms the next one. That running pass
+	// brings the outbox back to the copy instead, in its fallback pass or through the retry it arms.
+	// A row a pass has claimed is due fallbackClaim (a minute) out and is that pass's to record, so
+	// the write leaves alone any row due more than heldCopyDelay out.
 	copies := 0
 	testwait.Until(t, fmt.Sprintf("the outbox to publish every event of %s and settle every held copy", issue.Key), func() (string, bool) {
 		if _, err := database.Pool.Exec(context.Background(), `
@@ -465,7 +482,7 @@ func TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails
 const heldCopyDelay = 2 * time.Second
 
 // heldCopyReading is what readHeldCopy read of one fallback copy, on the database's clock, and the
-// waits armed on the outbox's clock beside it.
+// waits armed on the outbox's clock as the poll that read it began, with the one that poll fired.
 type heldCopyReading struct {
 	// found and settled say whether the copy's row exists and whether the outbox has settled it.
 	found, settled bool
@@ -475,8 +492,13 @@ type heldCopyReading struct {
 	// the unpublished events that nextRetry reads (pending subscription commands aside) and the
 	// other unsettled fallback copies whose next_attempt_at is before the copy's.
 	sooner int
-	// armed is each wait pending on the outbox's clock, from the clock's present moment.
+	// armed is each wait pending on the outbox's clock as the poll began, measured from the clock's
+	// moment then, before any move the poll made: after a move the list still holds the wait the
+	// move fired.
 	armed []time.Duration
+	// fired is the wait in armed that the poll moved the outbox's clock to, firing every timer
+	// armed for it, and zero when the poll moved nothing.
+	fired time.Duration
 }
 
 // String says the reading in the words a failed wait prints it in.
@@ -485,8 +507,12 @@ func (r heldCopyReading) String() string {
 	if !r.due.IsZero() {
 		due = r.due.Sub(r.read).String() + " from the database's now()"
 	}
-	return fmt.Sprintf("found %v, settled %v, due %s, %d back-offs due before it, waits armed on the outbox's clock %v",
-		r.found, r.settled, due, r.sooner, r.armed)
+	fired := "none"
+	if r.fired != 0 {
+		fired = r.fired.String()
+	}
+	return fmt.Sprintf("found %v, settled %v, due %s, %d back-offs due before it, waits armed on the outbox's clock as this poll began %v, of which it fired %s",
+		r.found, r.settled, due, r.sooner, r.armed, fired)
 }
 
 // readHeldCopy reads the fallback copy of commentID for destination, with the database's now() and
