@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The live proof that register_plan reads a converted issue's plan.md from its tree and
-# legion-plan.md from its document version. The driver (TestPlanTreeReadLive, built with
+# The live proof that register_plan reads a converted issue's plan.md from its tree and a
+# second issue's legion-plan.md from its document version. The driver (TestPlanTreeReadLive, built with
 # -tags e2e) boots the whole daemon from this checkout, a real Dispatch server and a real
 # dispatch CLI. It prints what each check observed between `== <name>` and `ok <name>` or
 # `FAIL <name>`:
@@ -14,12 +14,15 @@
 #   - tree-needs-refused: plan.md v3 is refused with 409 PLAN_REFUSED because b needs a.
 #   - tree-parent-heading-refused: plan.md v4 is refused with 409 PLAN_REFUSED. A reason names
 #     a and its parent reference to the heading written in v3.
+#   - tree-parent-other-document: register_plan takes the first issue's prose-only plan.md v5
+#     from the tree. The store holds only task t from legion-plan.md v1, with its body and
+#     the written parent reference to r1. Task t is top-level.
 #   - document-read: legion-plan.md v1 produces only task a, with the same steps and stored text.
 #   - document-needs-refused: legion-plan.md v2 has the task text of plan.md v3. Its 409 PLAN_REFUSED
 #     gives the same reasons in the same order.
 #
-# The daemon logs read=tree for each plan.md version and read=document for each legion-plan.md
-# version, even when it refuses a plan. For tree reads, QUERY_VERSION_NOT_RECORDED permits
+# The daemon logs read=tree for each given plan.md version and read=document for each given
+# legion-plan.md version, even when it refuses a plan. For tree reads, QUERY_VERSION_NOT_RECORDED permits
 # retries once per second for 30 seconds.
 #
 # Run on Linux with Go, Git, jj (0.38 or later), Bun, awk, Python 3 and libpq, as:

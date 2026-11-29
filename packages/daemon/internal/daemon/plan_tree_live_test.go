@@ -71,7 +71,7 @@ func TestPlanTreeReadLive(t *testing.T) {
 	})
 	l.check("tree-read", func() {
 		const version = 1
-		generation := l.takePlanTreeFixture(treeRef, treeID, version, "tree")
+		generation := l.takePlanTreeFixture(treeRef, treeID, version, "tree", "a")
 		client := dispatch.New(l.dispatch.base, dispatch.BearerTransport(l.dispatch.token, nil))
 		read, err := client.PlanDocument(t.Context(), treeID, version)
 		if err != nil {
@@ -92,13 +92,13 @@ func TestPlanTreeReadLive(t *testing.T) {
 			t.Fatalf("document read of %s version %d = %+v, want task a and its child block a1 on %s", treeRef, version, read, first)
 		}
 		l.note("document version %d of %s has block a with body %q and child a1 with parent %s", version, treeRef, a.Text, child.Attributes["parent"])
-		treeText = l.checkPlanTreeRows(generation, treeID, version, a.Text).BlockText
+		treeText = l.checkPlanTreeRows(generation, treeID, version, "a", a.Text).BlockText
 	})
 	l.check("tree-parent-requirement", func() {
 		const version = 2
 		l.writePlanTreeFixture(treeName, treeSlug, planTreeFixture(treeRef, requirement), version, l.live(treeID).Token)
-		generation := l.takePlanTreeFixture(treeRef, treeID, version, "tree")
-		task := l.checkPlanTreeRows(generation, treeID, version, treeText)
+		generation := l.takePlanTreeFixture(treeRef, treeID, version, "tree", "a")
+		task := l.checkPlanTreeRows(generation, treeID, version, "a", treeText)
 		if task.PartOf != "" || task.ParentRef != requirement {
 			t.Fatalf("%s v%d task a has part_of %q and parent_ref %q, want a top-level task with parent_ref %q", treeRef, version, task.PartOf, task.ParentRef, requirement)
 		}
@@ -134,6 +134,20 @@ func TestPlanTreeReadLive(t *testing.T) {
 			t.Fatalf("%s v%d refusal reasons = %+v, want a reason naming task a's parent %s", treeRef, version, reasons, parent)
 		}
 	})
+	l.check("tree-parent-other-document", func() {
+		const taskID, taskText = "t", "Do task t."
+		markdown := fmt.Sprintf(":::plan_task{#%s steps=%q parent=%q}\n%s\n:::\n", taskID, strings.Join(ownerStepsPlan, " "), requirement, taskText)
+		l.writePlanTreeFixture(documentName, documentSlug, markdown, 1, "")
+
+		const version = 5
+		l.writePlanTreeFixture(treeName, treeSlug, planTreeHeading+"The task is in legion-plan.md.\n", version, l.live(treeID).Token)
+		generation := l.takePlanTreeFixture(treeRef, treeID, version, "tree", taskID)
+		task := l.checkPlanTreeRows(generation, treeID, version, taskID, taskText)
+		if task.PartOf != "" || task.ParentRef != requirement {
+			t.Fatalf("%s v%d task %s has part_of %q and parent_ref %q, want a top-level task with parent_ref %q", treeRef, version, taskID, task.PartOf, task.ParentRef, requirement)
+		}
+		l.note("%s v%d holds only task %s from %s, with part_of %q and parent_ref %s", treeRef, version, taskID, documentName, task.PartOf, task.ParentRef)
+	})
 	documentRef := dispatch.DocumentRef(second, false, documentSlug)
 	var documentID string
 	l.check("document-read", func() {
@@ -141,8 +155,8 @@ func TestPlanTreeReadLive(t *testing.T) {
 		const version = 1
 		l.writePlanTreeFixture(documentName, documentSlug, planTreeFixture(documentRef, ""), version, "")
 		documentID = l.planTreeDocumentID(documentSlug)
-		generation := l.takePlanTreeFixture(documentRef, documentID, version, "document")
-		l.checkPlanTreeRows(generation, documentID, version, treeText)
+		generation := l.takePlanTreeFixture(documentRef, documentID, version, "document", "a")
+		l.checkPlanTreeRows(generation, documentID, version, "a", treeText)
 	})
 	l.check("document-needs-refused", func() {
 		// This document has not had a requirement-parent version. The text of
@@ -241,14 +255,14 @@ func (l *ownerStepsLive) planTreeDocumentID(slug string) string {
 	return ""
 }
 
-func (l *ownerStepsLive) takePlanTreeFixture(ref, id string, version int, wantRead string) uint64 {
+func (l *ownerStepsLive) takePlanTreeFixture(ref, id string, version int, wantRead, wantTask string) uint64 {
 	t := l.t
 	t.Helper()
 	generation, body := l.givePlanTreeFixture(ref, id, version, wantRead, http.StatusOK)
 	var taken api.PlanRegisterResponse
 	decodeInto(t, "register_plan answer", body, &taken)
-	if taken.Plan.Version != version || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != "a" || !slices.Equal(taken.Plan.Tasks[0].Steps, ownerStepsPlan) {
-		t.Fatalf("register_plan answered %s, want version %d with task a alone and steps %v", body, version, ownerStepsPlan)
+	if taken.Plan.Version != version || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != wantTask || !slices.Equal(taken.Plan.Tasks[0].Steps, ownerStepsPlan) {
+		t.Fatalf("register_plan answered %s, want version %d with task %s alone and steps %v", body, version, wantTask, ownerStepsPlan)
 	}
 	return generation
 }
@@ -329,15 +343,15 @@ func (l *ownerStepsLive) checkPlanTreeReadLog(log *os.File, ref, id string, vers
 	l.note("%s", last)
 }
 
-func (l *ownerStepsLive) checkPlanTreeRows(generation uint64, id string, version int, wantText string) record.PlanTask {
+func (l *ownerStepsLive) checkPlanTreeRows(generation uint64, id string, version int, wantTask, wantText string) record.PlanTask {
 	l.t.Helper()
 	stored := l.storedPlan(l.key, generation)
 	if stored == nil || stored.Version.Source != record.PlanSourceOwner || stored.Version.ArtifactID != id || stored.Version.Version != version {
 		l.t.Fatalf("%s's stored plan = %+v, want the owner's plan for artifact %s version %d", l.key, stored, id, version)
 	}
-	if len(stored.Tasks) != 1 || stored.Tasks[0].Task != "a" || stored.Tasks[0].PlanVersion != version || stored.Tasks[0].BlockText != wantText {
-		l.t.Fatalf("%s's plan_tasks = %+v, want only a at version %d with block_text %q", l.key, stored.Tasks, version, wantText)
+	if len(stored.Tasks) != 1 || stored.Tasks[0].Task != wantTask || stored.Tasks[0].PlanVersion != version || stored.Tasks[0].BlockText != wantText {
+		l.t.Fatalf("%s's plan_tasks = %+v, want only %s at version %d with block_text %q", l.key, stored.Tasks, wantTask, version, wantText)
 	}
-	l.note("%s's issue_plans holds artifact %s version %d, plan_tasks holds only a with block_text %q", l.key, id, version, stored.Tasks[0].BlockText)
+	l.note("%s's issue_plans holds artifact %s version %d, plan_tasks holds only %s with block_text %q", l.key, id, version, stored.Tasks[0].Task, stored.Tasks[0].BlockText)
 	return stored.Tasks[0]
 }
