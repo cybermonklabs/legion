@@ -432,6 +432,8 @@ var DispatchEventTypes = []string{
 	"subscription.removed",
 	"suggestion.accepted",
 	"suggestion.rejected",
+	"thread.follower_added",
+	"thread.follower_removed",
 	"user_agent_state.updated",
 	"user_state.updated",
 	"user_thread_state.updated",
@@ -457,6 +459,12 @@ const BrokerRequestReasonMax = 400
 // packages/contracts so the server's 413 and the `dispatch handoff-write` command's pre-send
 // refusal cannot drift apart.
 const DispatchHandoffBodyMax = 262144
+
+// JSONRequestMaxBytes is the most bytes of a request's JSON body Dispatch reads on every route
+// whose body has no limit of its own; a body past it is 413 REQUEST_TOO_LARGE. Generated from
+// JSON_REQUEST_MAX_BYTES in packages/contracts so the server's refusal and the dashboard's bound
+// on a write of a priority's text cannot drift apart.
+const JSONRequestMaxBytes = 1048576
 
 // MarkdownDocumentMaxBytes is the most bytes of markdown one document may hold, and
 // MarkdownDocumentTooLarge what the 413 CAP_EXCEEDED of an upload past it says. Generated from
@@ -538,6 +546,11 @@ const StepAgentTextPattern = "^[!-~]{1,128}$"
 // StepAgentTextRule says StepAgentTextPattern's rule in words, which Dispatch's refusal gives.
 // Generated from STEP_AGENT_TEXT_RULE_WORDS in packages/contracts.
 const StepAgentTextRule = "printable ASCII with no space, from 1 to 128 characters"
+
+// StepAnswersMax is the most models a step record's answers names, each with its count of calls.
+// Generated from STEP_ANSWERS_MAX in packages/contracts: Dispatch's step write refuses more, and the
+// Legion daemon, through github.com/sjawhar/envoy/steprecord, writes no more.
+const StepAnswersMax = 16
 
 // StepTaskPattern is the form of the id of a task a step record names, which is also the id of a
 // plan_task block of an owner's plan: lowercase letters, digits and hyphens, the first a letter or

@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -189,6 +190,11 @@ type Config struct {
 	// reads nothing, so a record names no session and no model, which is the API-only daemon and
 	// every test that reads no agent.
 	StepAgent func(ctx context.Context, tx pgx.Tx, agent claim.Token) StepAgent
+	// ReadTotals reads the totals of each live launch of agents, before a fact's transaction
+	// (ReadFact), each read bounded by 5 s. It answers each read that gave totals. A step's start
+	// and end use these reads (keepStartTotals, writeCounts). Nil reads nothing, and an end then
+	// writes neither a set model nor answers.
+	ReadTotals func(ctx context.Context, agents []claim.Token) FactReads
 	// WorkspaceDir is the directory the runtime starts the role processes of the issue key in, when
 	// they work repo, the issue's working copy: the working copy line each start and resume of a
 	// phase's worker opens its task with (WorkingCopy, task, resumeText) names it for the repository
@@ -394,6 +400,10 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.checkWakeDue(ctx, tx, fact)
 	case intake.CheckBound:
 		return e.checkBound(ctx, tx, fact)
+	case intake.RetroReport:
+		return e.retroReported(ctx, tx, fact)
+	case intake.RetroBoundEnded:
+		return e.retroBoundEnded(ctx, tx, fact)
 	case intake.ListenerWake:
 		return e.listenerWake(ctx, tx, fact)
 	case intake.PodBackstopDue:
@@ -917,8 +927,10 @@ func recordedResolution(issue record.Issue) Resolution {
 // for that caller too: one re-entry, not two.
 //
 // A done child's open production check closes as not run before the new run starts
-// (markCheckClosed). The run's generation fences a completion left by an interrupted phase, and
-// the closed check refuses an old look's report, so both claims stay live.
+// (markCheckClosed), and its open retro after the close ends as stopped by the todo, with no rating
+// (EndOpenRetro). The run's generation fences a completion left by an interrupted phase, and the
+// closed check and the ended retro refuse an old look's or the retro's report, so every claim stays
+// live.
 func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue) error {
 	root, err := e.store.Issue(ctx, tx, child.Tree)
 	if err != nil || root == nil {
@@ -949,6 +961,9 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 		if err := e.markCheckClosed(ctx, tx, check, record.CheckNotRun); err != nil {
 			return err
 		}
+	}
+	if err := e.EndOpenRetro(ctx, tx, child); err != nil {
+		return err
 	}
 	if err := e.ClearGeneration(ctx, tx, child, e.now()); err != nil {
 		return err
@@ -1087,8 +1102,11 @@ func (e *Engine) pastCompletion(ctx context.Context, tx pgx.Tx, issue record.Iss
 
 // returnToOf is the phase of the earlier step a failed step's report names as the one its task
 // returns to (fact.ReturnTo), "" where it names none, or the refusal of the step it names
-// (returnStep). It is judged before anything is written, so a refusal records nothing, its
-// handoff record among it, and the agent reports again.
+// (returnStep). It is judged before anything is written, so a refusal moves nothing and leaves
+// the handoff record the report names unused (record.PhaseRow.LastHandoff), and the agent reports
+// again naming it. The workflow keeps the refusal under the report's key (intake.ApplyFact): the
+// same report again is answered HANDOFF_ALREADY_RECORDED, and a report naming another step or
+// none is a new key.
 func (e *Engine) returnToOf(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete, reported phase.Phase) (phase.Phase, *intake.Refusal, error) {
 	if fact.ReturnTo <= 0 {
 		return "", nil, nil
@@ -1140,7 +1158,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		}
 	}
 	// A worker still in its turn when its tree's root closed can yet complete; linger holds the
-	// member where it stood (record.TreeLingers), so the completion records nothing.
+	// member where it stood (record.TreeLingers), so the completion moves nothing.
 	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
 	if err != nil {
 		return intake.Result{}, err
@@ -1168,8 +1186,8 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	}
 	// A completion of the phase the issue stands in that is at the head a merge forward replaced
 	// reports code the pull request no longer stands on, and one that names no head once such a
-	// merge landed says nothing about which head it judged: each is refused before anything of it
-	// is recorded (mergedForwardRefusal). A completion of a phase the issue has left is not
+	// merge landed says nothing about which head it judged: each is refused and moves nothing
+	// (mergedForwardRefusal). A completion of a phase the issue has left is not
 	// fenced: it moves nothing, and its handoff is the report of the work the role did before the
 	// move, which the next phase reads (leftItsPhase) and no later completion can make again,
 	// since the review a landed merge forward asks of the reviewer is made with none
@@ -3022,8 +3040,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// closeMergedTelling's rather than a second transition's because a merged issue's close waits
 	// for the issues beneath it still in the workflow (for a root, the rest of its tree), and an
 	// issue that arrives there and waits must be told why: the notice its architect got at the
-	// merge could not say it, since the issue was elsewhere then.
-	mergedAlready := row.To == phase.Merging && pr != nil && pr.State == record.PullRequestMerged
+	// merge could not say it, since the issue was elsewhere then. The move reads that fact by the
+	// one statement of merging's rule (record.MergedInMerging), at the phase it enters.
+	mergedAlready := record.MergedInMerging(pr, row.To)
 	// A merge GitHub has already made is one of two moves that start a step no phase worker's
 	// start begins: no merger runs it, so it starts here under the agent its step names
 	// (startStandingStep), and its close ends it. Every other move starts what a move into its
@@ -3113,8 +3132,39 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, issue *record.Issue, w *
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return "", err
 	}
+	// The move out of admitted is where the run starts, for the issue and each issue above it
+	// (markRunStarted).
+	if from == phase.Admitted && issue.CarriesRun() {
+		if err := e.markRunStarted(ctx, tx, *issue); err != nil {
+			return "", err
+		}
+	}
 	e.logOnCommit(ctx, "workflow: phase changed", "issue", issue.Key, "tree", issue.Tree, "from", from, "to", to, "trigger", trigger, "status", issue.Status)
 	return from, nil
+}
+
+// markRunStarted records that issue's run started now, at its own first phase: the run of issue
+// and the run each issue above it in its tree stands in (record.Above), since a run is started by
+// its own first phase or by the first phase of an issue beneath it. A tree's root has none above
+// it, so its tree's members are not read. A run the record already holds as started keeps its
+// first moment (record.Store.MarkRunStarted), so a parent started by its child keeps that start at
+// its own first phase. It is what the close reads to decide that the run owes its retro
+// (retroAtClose).
+func (e *Engine) markRunStarted(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	now := e.now()
+	if err := e.store.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, now); err != nil || claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return err
+	}
+	members, err := e.treeMembers(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	for _, above := range record.Above(issue, members) {
+		if err := e.store.MarkRunStarted(ctx, tx, above.Key, above.Generation, above.Tree, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // holdBeforeRetro is the move of a parent into to, its retro, by the pass of its task's last step
@@ -3306,12 +3356,13 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // admission starts with a root's tree and a child's first phase start starts for a child
 // (StartFirstPhase), and each phase worker, whether or not it ever reported a handoff. The phase
 // rows record only handoffs, so they cannot list the claims; the executor treats a request for a
-// claim that does not exist as done. except is the one role left out, "" for none: a merged
-// child's close leaves out the role that works its production check (Engine.checkRole), whose
-// claim the check's own close retires (closeCheck).
-func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, op record.SuperviseOp, reason string, except claim.Role) error {
+// claim that does not exist as done. except is the roles left out, none for none: the roles whose
+// work goes on after a close, a merged child's checking role (Engine.checkRole), whose claim the
+// check's own close retires (closeCheck), and the agent of a retro after the close, whose end
+// retires it (finishRetroAfterClose).
+func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, op record.SuperviseOp, reason string, except ...claim.Role) error {
 	for _, role := range claim.Roles {
-		if role == except {
+		if slices.Contains(except, role) {
 			continue
 		}
 		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: op, Tree: issue.Tree, Role: role, Generation: issue.Generation, Reason: reason}); err != nil {

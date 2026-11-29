@@ -111,41 +111,35 @@ func windowSpent(ctx context.Context, deadline time.Time) error {
 	return nil
 }
 
-// confirmFlushed uses the window clock, if configured, for the remaining flush time. deadline
-// comes from a context and is a wall timestamp, including deadlines shown by WithShownDeadline.
+// confirmFlushed computes the remaining time from a wall deadline. The deadline may come from a
+// context (including one shown by WithShownDeadline) or from the request itself. The flush uses
+// the window clock for that remaining duration if the client has one.
 func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
-	if c.windowClock == nil {
-		return confirmFlushed(ctx, conn, subject, before, deadline)
-	}
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
 		return errWindowElapsed(subject)
 	}
-	flushing, cancel := clock.WithShownTimeout(c.windowClock, ctx, remaining)
-	defer cancel()
-	return confirmedAfterFlush(ctx, conn, subject, before, conn.FlushWithContext(flushing))
-}
-
-// confirmFlushed flushes conn with what is left until deadline as the flush's timeout, and confirms
-// that the server accepted the core publish to subject made on it after before was observed
-// (confirmPublished), reading conn's state within ctx. nats.go's FlushTimeout starts that timeout
-// only once it holds the connection lock, and then sends its PING and waits for the server's PONG.
-// So the timeout bounds what follows the lock, from the moment nats.go lets the flush take it, as
-// for every call that readWithin lists: a flush that waited X for the lock waits for the server's
-// answer until X after deadline.
-func confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
-	remaining := time.Until(deadline)
-	if remaining <= 0 {
-		return errWindowElapsed(subject)
-	}
-	return confirmedAfterFlush(ctx, conn, subject, before, conn.FlushTimeout(remaining))
-}
-
-func confirmedAfterFlush(ctx context.Context, conn *nats.Conn, subject string, before connState, err error) error {
-	if err != nil {
+	if err := c.flushWithin(ctx, conn, remaining); err != nil {
 		return fmt.Errorf("bus: flush publish to %q: %w", subject, err)
 	}
 	return confirmPublished(ctx, conn, subject, before)
+}
+
+// confirmFlushed confirms a core publish without a configured window clock.
+func confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
+	return (&Client{}).confirmFlushed(ctx, conn, subject, before, deadline)
+}
+
+// flushWithin uses FlushTimeout in production. Its timeout starts once the flush
+// holds nats.go's connection lock. With a window clock, the timeout starts before
+// waiting for the lock and ends when that clock's timer fires or ctx ends.
+func (c *Client) flushWithin(ctx context.Context, conn *nats.Conn, timeout time.Duration) error {
+	if c.windowClock == nil {
+		return conn.FlushTimeout(timeout)
+	}
+	flushing, cancel := clock.WithShownTimeout(c.windowClock, ctx, timeout)
+	defer cancel()
+	return conn.FlushWithContext(flushing)
 }
 
 // errWindowElapsed is the error of a core publish to subject whose window ran out before it could
@@ -209,10 +203,12 @@ func observeWithin(ctx context.Context, conn *nats.Conn) (connState, bool) {
 // The reads after the flush are made within ctx (observeWithin). Reads that have not answered when
 // ctx ends were made while nats.go holds its connection lock through a reconnect's handshake, and
 // fail the publish as unconfirmed, as a read that finds the connection not connected does. A
-// window's request passes context.Background(): its flush runs beside the wait for the answer.
-// Only the request's timeout waits for the flush's reads, when it fires before the flush has
-// returned (window.request). In production that timeout fires at the flush's own deadline; under a
-// test's expiry (requestExpiry) it can fire at once.
+// window's request runs its flush beside the wait for the answer. It passes context.Background()
+// unless the client has a window clock, in which case the context carries the request's wall
+// deadline. If the request times out before the flush returns, it waits for the flush's result,
+// unless a reply already settled the request or the window's connection is lost (window.request).
+// In production the request's wall deadline sets the flush's time budget.
+// A test's requestExpiry or acknowledgement clock can end the answer wait before that deadline.
 //
 // One change goes unseen: the last error set to a shared nats.go value (ErrSlowConsumer,
 // ErrMaxSubscriptionsExceeded), then this publish's violation, then that same value again, all
