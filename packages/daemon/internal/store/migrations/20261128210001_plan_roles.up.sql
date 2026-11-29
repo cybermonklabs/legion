@@ -27,7 +27,7 @@
 -- with the daemon stopped, before the earlier image is pinned. A rollback that also goes past the
 -- issue plans' tables runs it first, since this table's foreign key stands on issue_plans:
 --
---   psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'
+--   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
 --   begin;
 --   drop table if exists plan_roles;
 --   delete from schema_version where version = 20261128210001;

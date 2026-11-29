@@ -23,10 +23,11 @@
 -- reads skip them. There is no down file. This directory keeps none — migrations here are
 -- forward-only and no .down.sql file exists — so the way back is the one transaction that closes
 -- this header, its last paragraph (migrations.WayBack), run before the release before starts,
--- through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. It drops both columns and deletes this
--- migration's version row, so the roll-forward adds them again with '' and 0 on every row: a
--- process the release before launched in between is read as running no plan's definition, and the
--- start of its role's next step relaunches it where the plan in force defines that role.
+-- through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1. It drops both
+-- columns and deletes this migration's version row, so the roll-forward adds them again with '' and
+-- 0 on every row: a process the release before launched in between is read as running no plan's
+-- definition, and the start of its role's next step relaunches it where the plan in force defines
+-- that role.
 --
 -- begin;
 -- alter table claims drop column launched_definition, drop column launched_generation;

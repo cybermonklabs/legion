@@ -19,10 +19,10 @@
 -- so it reads a marked ask as it wrote it, and its next write of an ask leaves the mark out. There
 -- is no down file. This directory keeps none — migrations here are forward-only and no .down.sql
 -- file exists — so the way back is the one transaction that closes this header, its last paragraph
--- (migrations.WayBack), run before the release before starts, through psql '<postgres_dsn>' -X -v
--- ON_ERROR_STOP=1. It deletes this migration's version row alone, which is owed to the
--- roll-forward: that runs this file again and marks each ask the release before recorded in
--- implementing in between.
+-- (migrations.WayBack), run before the release before starts, through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1. It deletes this migration's
+-- version row alone, which is owed to the roll-forward: that runs this file again and marks each
+-- ask the release before recorded in implementing in between.
 --
 -- begin;
 -- delete from schema_version where version = 20261128210002;
