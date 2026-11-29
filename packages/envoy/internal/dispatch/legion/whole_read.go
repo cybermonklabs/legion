@@ -222,7 +222,9 @@ func ReadWhole(ctx context.Context, pool *store.Pool, setting Settings, reason s
 // It keeps the read it fetched in pending until it is recorded, so an attempt made again after a
 // refused record records that read rather than reading the daemon again. It answers the read as it
 // was recorded, failed or good, and nil where it was not recorded: when the setting moved or went
-// meanwhile (recordWhole). It answers an error only for a write the database refused, the record
+// meanwhile, or when the cursor already holds past its snapshot (recordWhole, cursor.holdsPast),
+// either of which its caller takes as a read not made. It answers an error only for a write the
+// database refused, the record
 // or the write of the read's start, which empties the skipped sequences, and for a stop that cut
 // the read short.
 func (in *Intake) readWhole(ctx context.Context, owed owedRead, pending **wholeRead) (*wholeRead, error) {
@@ -265,25 +267,31 @@ func (in *Intake) reads(project string, started *time.Time) {
 // finishWhole records read, made for owed (recordWhole, which announces it on StateChannel), then
 // logs it on the intake's logger (wholeReadLine), naming owed's recorded reason as its reason and
 // every reason it joined as its reasons, comma-separated, and answers the read as it was recorded.
-// A read it does not record, its setting moved or gone, it logs with a line of its own and answers
-// as nil. A record Postgres refused is recorded as a failed read instead, its failure
+// A read it does not record, its setting moved or gone or its snapshot older than what the cursor
+// holds (staleReadLine), it logs with a line of its own and answers as nil. A record Postgres
+// refused is recorded as a failed read instead, its failure
 // `record: <why>` and none of its observations, so the last good observations stand and the read
 // is owed rather than its project's runner held on a value the database will never take. An error
 // is answered only when that record is refused too: the database itself is failing, and the caller
 // tries the record again in place.
 func (in *Intake) finishWhole(ctx context.Context, owed owedRead, read *wholeRead) (*wholeRead, error) {
 	project := owed.setting.Project
-	recorded, written, err := recordWhole(ctx, in.pool, owed, read)
+	recorded, stale, written, err := recordWhole(ctx, in.pool, owed, read)
 	if err != nil && ctx.Err() == nil {
 		in.logger().Warn("legion intake: record a whole read; recording it as a failed read", "project", project, "reason", owed.reason, "error", err)
 		refused := *read
 		refused.failure, refused.observed = fmt.Errorf("record: %w", err), false
-		if recorded, written, err = recordWhole(ctx, in.pool, owed, &refused); err == nil {
+		if recorded, stale, written, err = recordWhole(ctx, in.pool, owed, &refused); err == nil {
 			read = &refused
 		}
 	}
 	if err != nil || !recorded {
-		if err == nil {
+		switch {
+		case err != nil:
+		case stale:
+			in.logger().Info(staleReadLine, "project", project, "reason", owed.reason, "stateSeq", logValue(read.stateSeq),
+				"stateId", logValue(read.stateID), "stateRun", logValue(read.stateRun), "started", read.started)
+		default:
 			in.logger().Info("legion intake: the Legion setting changed during a whole read; it is not recorded", "project", project, "reason", owed.reason)
 		}
 		return nil, err
@@ -297,6 +305,12 @@ func (in *Intake) finishWhole(ctx context.Context, owed owedRead, read *wholeRea
 	in.logger().Info(wholeReadLine, attributes...)
 	return read, nil
 }
+
+// staleReadLine is the line of a whole read that the cursor already holds past when its record
+// finds it (cursor.holdsPast), at INFO: it records nothing of the read, names the project, the
+// reason, the snapshot's stateSeq, store and run and the read's start, and the read rule takes the
+// read as not made.
+const staleReadLine = "legion intake: a whole read's snapshot is older than what the project's cursor already holds, so it is not recorded"
 
 // recordWhole writes read, made for owed, in one transaction that holds the project's position
 // (lockCursor): the step every whole read's record takes (recordRead: its observations where it
@@ -313,47 +327,48 @@ func (in *Intake) finishWhole(ctx context.Context, owed owedRead, read *wholeRea
 // failed read of the daemon the cursor follows keeps them: the read holds none of the events, and
 // a part held is applied whole when its transaction's last part arrives.
 //
-// recorded is false when the project has no setting any more, and when its setting names another
-// URL than the daemon read. Where it has no setting, nothing is written here. Where the setting
-// names another URL, nothing of the read is written but its start (last_read_started_at), which
-// readWhole wrote before the call already and which this writes again, the later of the two kept:
-// the daemon was read all the same, so the read that the setting's change calls for waits
-// ReadRetryAfter after it.
-func recordWhole(ctx context.Context, pool *store.Pool, owed owedRead, read *wholeRead) (recorded bool, written int64, err error) {
+// recorded is false when the project has no setting any more, when its setting names another URL
+// than the daemon read, and when the cursor already holds past the read's snapshot (stale,
+// cursor.holdsPast). Where it has no setting, nothing is written here. Where the setting names
+// another URL, or the read is stale, nothing of the read is written but its start
+// (last_read_started_at), which readWhole wrote before the call already and which this writes
+// again, the later of the two kept: the daemon was read all the same, so the next read waits
+// ReadRetryAfter after it, and a stale read leaves every reason the cursor owes owed.
+func recordWhole(ctx context.Context, pool *store.Pool, owed owedRead, read *wholeRead) (recorded, stale bool, written int64, err error) {
 	project := owed.setting.Project
 	tx, err := pool.Begin(ctx)
 	if err != nil {
-		return false, 0, fmt.Errorf("open the transaction of the Legion state read of %s: %w", project, err)
+		return false, false, 0, fmt.Errorf("open the transaction of the Legion state read of %s: %w", project, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	stateURL, current, found, err := lockCursor(ctx, tx, project)
 	if err != nil || !found {
-		return false, 0, err
+		return false, false, 0, err
 	}
-	if stateURL != read.stateURL {
+	if stale = current.holdsPast(owed, read); stateURL != read.stateURL || stale {
 		if _, err := tx.Exec(ctx, `
 			update legion_event_cursors set last_read_started_at = greatest(last_read_started_at, $2) where project = $1
 		`, project, read.started); err != nil {
-			return false, 0, fmt.Errorf("record the start of a whole read of %s whose setting moved: %w", project, err)
+			return false, false, 0, fmt.Errorf("record the start of a whole read of %s that is not recorded: %w", project, err)
 		}
 		if err := tx.Commit(ctx); err != nil {
-			return false, 0, fmt.Errorf("commit the start of a whole read of %s whose setting moved: %w", project, err)
+			return false, false, 0, fmt.Errorf("commit the start of a whole read of %s that is not recorded: %w", project, err)
 		}
-		return false, 0, nil
+		return false, stale && stateURL == read.stateURL, 0, nil
 	}
 	if written, err = recordRead(ctx, tx, project, owed.reason, read); err != nil {
-		return false, 0, err
+		return false, false, 0, err
 	}
 	if err := writeCursor(ctx, tx, project, current.afterRead(owed, read)); err != nil {
-		return false, 0, fmt.Errorf("set where the Legion events of %s stand: %w", project, err)
+		return false, false, 0, fmt.Errorf("set where the Legion events of %s stand: %w", project, err)
 	}
 	if read.failure == nil || !current.follows(stateURL) {
 		if _, err := tx.Exec(ctx, `delete from legion_event_parts where project = $1`, project); err != nil {
-			return false, 0, fmt.Errorf("delete the held state events of %s: %w", project, err)
+			return false, false, 0, fmt.Errorf("delete the held state events of %s: %w", project, err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return false, 0, fmt.Errorf("commit the Legion state read of %s: %w", project, err)
+		return false, false, 0, fmt.Errorf("commit the Legion state read of %s: %w", project, err)
 	}
-	return true, written, nil
+	return true, false, written, nil
 }

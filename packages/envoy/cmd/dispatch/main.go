@@ -951,8 +951,9 @@ func main() {
 		slog.Error("dispatch delivery: reserve the lease pool for the intakes", "error", err)
 		os.Exit(1)
 	}
-	// The Legion state intake's three callers - its durable's consumer lease, its hold and the
-	// hold's renewal - whether or not this configuration starts it (legion.ReserveLeases).
+	// The Legion state intake's six callers - for each of its two durables, the public form's and
+	// the private form's, the consumer lease, the hold and the hold's renewal - whether or not this
+	// configuration starts it (legion.ReserveLeases).
 	legionIntakeLeases, err := legion.ReserveLeases(leaseCallers)
 	if err != nil {
 		slog.Error("dispatch: reserve the lease pool for the Legion state intake", "error", err)
@@ -1374,8 +1375,9 @@ func main() {
 	waitIntakes := func() {}
 	if natsClient != nil {
 		// The intake and the job intake (LEGION-690) each bind a durable, and the Legion state
-		// intake a third, so each takes a client of its own (delivery.StartIntakes,
-		// legion.StartIntake). Their Runs begin stopping at the signal beside the HTTP drain and
+		// intake two more, its public form's and its private form's, so each durable takes a client
+		// of its own (delivery.StartIntakes, legion.StartIntake). Their Runs begin stopping at the
+		// signal beside the HTTP drain and
 		// document shutdown, and return once a message in a handler has been acknowledged or given
 		// up at its stop budget and handed back. StartIntakes and legion.StartIntake then close
 		// their clients, wait for each pending hand-back's finalizer to release the hold through

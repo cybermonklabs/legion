@@ -186,6 +186,14 @@ const DispatchJobDurable = "delivery-jobs"
 // (internal/dispatch/legion, intake.go).
 const DispatchLegionStateDurable = "legion-state-events"
 
+// DispatchLegionStatePrivateDurable is the stream's durable consumer Dispatch's Legion state
+// intake binds beside DispatchLegionStateDurable, over every Legion daemon's state lane in a
+// private project's form, private.*.notifications.legion.*.state (internal/dispatch/legion,
+// intake.go; dispatch://INFRA-6179, D14). It is a durable of its own because a second filter on
+// DispatchLegionStateDurable would change that durable's create subject, which a grant that
+// predates this durable does not hold.
+const DispatchLegionStatePrivateDurable = "legion-state-private-events"
+
 // ListenerDurable is the durable consumer of the stream that the listener of machine machineID
 // binds: listener-<machineID> in the listener's spelling (listenerName).
 func ListenerDurable(machineID string) string {

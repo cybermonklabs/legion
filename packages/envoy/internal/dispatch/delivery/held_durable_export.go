@@ -43,16 +43,39 @@ type HeldMessage struct {
 // should only queue work (Queue), since the run loop waits for it. The durable is timed by
 // production's tuning (newIntakeTuning): its stop's budget and its calls' waits. config names the
 // durable's whole config, its ack wait included, so the tuning's messageTimeout and maxAckPending,
-// which only the two intakes here read, play no part.
+// which only the two intakes here read, play no part. options change how it meets a refusal of
+// its grant (WithRefusalWait); with none it is the held durable the two intakes here are.
 func NewHeldDurable(natsClient *bus.Client, leases DurableLeases, config func() natsgo.ConsumerConfig,
 	key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(HeldMessage), bound func(),
+	options ...HeldDurableOption,
 ) *HeldDurable {
 	consumer := func(*intakeTuning) natsgo.ConsumerConfig { return config() }
 	held := &HeldDurable{heldDurable: newHeldDurable(newIntakeTuning(), natsClient, leases, consumer, key, func(delivery *intakeDelivery, message intakeMessage) {
 		handle(HeldMessage{Msg: message.msg, Envelope: message.envelope, Key: message.key, delivery: delivery})
 	})}
 	held.bound = bound
+	for _, option := range options {
+		option(&held.heldDurable)
+	}
 	return held
+}
+
+// HeldDurableOption is an option of NewHeldDurable.
+type HeldDurableOption func(*heldDurable)
+
+// WithRefusalWait is the option of a held durable whose grant may refuse it: Dispatch's private
+// Legion state durable (bus.DispatchLegionStatePrivateDurable), which a hub whose Dispatch user
+// holds the grant of a build before that durable refuses (dispatch://INFRA-6179, D14). Under it, a
+// take-over call the grant refuses (bus.ErrPublishDenied) - the durable's lookup, its delete or
+// its create - is logged at WARN as RefusedDurableLine, at once and then at most once per
+// refusalWaitFor (a minute), in place of the ERROR the held durable logs for a failed call, and
+// the durable's next attempt waits refusalWaitFor on now rather than durableBindInterval: so each
+// refused call, and the line the bus logs for the server's refusal of it (internal/bus's async
+// error), comes at most once a minute. The hold the attempt took stays this process's
+// meanwhile. now is the clock the wait is read on, the owner's (legion.Intake's now). Any other
+// failure keeps the held durable's own lines and its durableBindInterval.
+func WithRefusalWait(now func() time.Time) HeldDurableOption {
+	return func(d *heldDurable) { d.refusals = &refusalWait{now: now} }
 }
 
 // Run delivers from the durable while this process holds its hold, and stands by for the hold

@@ -322,7 +322,7 @@ func TestABootOfADroppedStorePastTheCapFindsTheSettingsDaemonAgain(t *testing.T)
 			release := make(chan struct{})
 			let := sync.OnceFunc(func() { close(release) })
 			t.Cleanup(let)
-			if !rig.intake.durable.Queue("INFRA", func(ctx context.Context) {
+			if !rig.intake.public.durable.Queue("INFRA", func(ctx context.Context) {
 				select {
 				case <-release:
 				case <-ctx.Done():

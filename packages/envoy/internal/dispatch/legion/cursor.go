@@ -829,10 +829,34 @@ func lockCursor(ctx context.Context, tx pgx.Tx, project string) (stateURL string
 	return lockPosition(ctx, tx, project)
 }
 
+// holdsPast reports whether read is a snapshot older than what c already holds, at the moment its
+// record finds c under the cursor's row lock (recordWhole): c follows the daemon read (its URL),
+// the read serves c's store (stateID) and c's run (stateRun), and its stateSeq is below c's
+// lastSeq. A message of that store and run carried c past the snapshot after the read began - the
+// project's messages and the read ran on two runners, which happens for a moment around a switch
+// of the project's form, or on two processes holding one durable each (Intake.formLane) - so the
+// read's values are older than values already applied. The read rule then takes it as a read not
+// made: recordWhole records nothing of it (no observation, no legion_reads row, no change of the
+// cursor but the read's start, last_read_started_at, the later of the two kept), every reason c
+// owes stays owed, and readFor decides the next read as for any call, ReadRetryAfter after this
+// read began. Two reads are never past c, whatever their sequence. A read made for a boot that does
+// not follow (ReadReasonBoot, among the reasons it joined) is made because the daemon's counter may
+// have gone back - a database restore, a boot at or below c's sequence under another run
+// (stateMessage.unfollowed) - and afterRead takes c back to it as it always did. A read of another
+// run at or below c's sequence is such a daemon too. And a read that names no store, no run or no
+// sequence holds nothing to compare.
+func (c cursor) holdsPast(owed owedRead, read *wholeRead) bool {
+	return !slices.Contains(owed.joined, ReadReasonBoot) && c.follows(read.stateURL) &&
+		c.lastSeq != nil && c.stateID != nil && c.run != nil &&
+		read.stateSeq != nil && read.stateID != nil && read.stateRun != nil &&
+		*read.stateID == *c.stateID && *read.stateRun == *c.run && *read.stateSeq < *c.lastSeq
+}
+
 // afterRead is the cursor that read, made for owed, leaves (recordWhole). c is the cursor as the
 // read's record finds it, and read.stateURL is the setting's URL: the cursor left follows the
 // setting's daemon. Every column that the rules below do not name keeps c's value,
-// released_holders among them.
+// released_holders among them. recordWhole asks it of no read that c already holds past
+// (holdsPast), which leaves c as it is.
 //
 // Every read clears the reasons the cursor owed when it was decided (owed.clears). A failed one
 // owes the read for retry (ReadReasonRetry), and after it each reason that a message added while
