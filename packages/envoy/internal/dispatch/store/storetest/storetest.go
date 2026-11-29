@@ -6,10 +6,11 @@
 // Open clones each database from a template this test process migrates once. Running every
 // migration in its declared execution mode is most of the Postgres work a test would
 // otherwise do, so a package's wall time would scale with its test count times the speed of the
-// Postgres it runs against; a clone costs one create database. Open's template is one of the
-// templates made once per key, as OpenFrom's are (makeTemplate): Open's key is openKey, and this
-// tree's runner migrates it. A filled template (Filled) is a copy of Open's into which a Fill
-// writes rows once, for tests that each need the same rows; OpenFilled clones it.
+// Postgres it runs against. A clone creates the database and disables JIT on one admin
+// connection. Open's template is one of the templates made once per key, as OpenFrom's are
+// (makeTemplate): Open's key is openKey, and this tree's runner migrates it. A filled template
+// (Filled) is a copy of Open's into which a Fill writes rows once, for tests that each need the
+// same rows; OpenFilled clones it.
 //
 // Under Main, the default, each template is made by the first test that asks for it, and that test
 // pays for it: Open's took 3.8 to 8.5 s in CI's envoy-go job. A package whose TestMain is MainEager
@@ -369,18 +370,19 @@ func serverFromEnv() (raw string, set bool, err error) {
 	return raw, true, nil
 }
 
-// clone returns a store on a new database cloned from template, dropped after t ends. The store's
-// pool closes before the drop runs (closeThroughTheSharedWait), and the drop, which runs after it,
-// ends the connections still held (dropDatabase's forced drop).
+// clone returns a store on a new database cloned from template. It releases the admin connection
+// used to create the database and disable JIT before opening the store's pool. After t ends,
+// the pool closes before the drop runs (closeThroughTheSharedWait). The forced drop ends any
+// connections still held (dropDatabase).
 func clone(t testing.TB, template string) *store.Store {
 	t.Helper()
 	name := randomName(t, "dispatch_test_")
-	if err := adminExec(t, cloneStatement(name, template)); err != nil {
-		t.Fatalf("clone isolated database from template %s: %v", template, err)
+	createErr, jitErr := adminExec(t, name, template)
+	if createErr != nil {
+		t.Fatalf("clone isolated database from template %s: %v", template, createErr)
 	}
-	testcleanup.Add(t, func() { dropDatabase(name) })
-	if err := adminExec(t, testdb.WithoutJIT(name)); err != nil {
-		t.Fatalf("turn JIT off on the clone %s: %v", name, err)
+	if jitErr != nil {
+		t.Fatalf("turn JIT off on the clone %s: %v", name, jitErr)
 	}
 	database, err := store.Open(context.Background(), testdb.WithConnectDeadline(t, databaseURL(shared.server, name)))
 	if err != nil {
@@ -452,18 +454,19 @@ func untilHangGuard(end time.Time, holds func() bool) bool {
 }
 
 // Empty returns the connection string of a new database that holds nothing, not even the
-// version table, dropped after t ends: for a test that migrates it itself, as the two-build
-// suite has the builds it runs migrate theirs, in production's order. It makes no template.
+// version table. It makes no template. It creates the database and disables JIT on one admin
+// connection, then returns that connection to the pool. It drops the database after t ends.
+// Tests such as the two-build suite can then run their own migrations in production's order.
 func Empty(t testing.TB) string {
 	t.Helper()
 	ready(t)
 	name := randomName(t, "dispatch_test_")
-	if err := adminExec(t, cloneStatement(name, emptyTemplate)); err != nil {
-		t.Fatalf("create empty database: %v", err)
+	createErr, jitErr := adminExec(t, name, emptyTemplate)
+	if createErr != nil {
+		t.Fatalf("create empty database: %v", createErr)
 	}
-	testcleanup.Add(t, func() { dropDatabase(name) })
-	if err := adminExec(t, testdb.WithoutJIT(name)); err != nil {
-		t.Fatalf("turn JIT off on %s: %v", name, err)
+	if jitErr != nil {
+		t.Fatalf("turn JIT off on %s: %v", name, jitErr)
 	}
 	return testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 }
@@ -754,16 +757,28 @@ func cloneStatement(name, template string) string {
 	return "create database " + name + " template " + template + " strategy file_copy"
 }
 
-// adminExec runs statement, one a test makes (clone, Empty), on the admin pool, its wait for one of
-// the pool's connections bounded by t's connect end (testdb.ConnectEnd): adminExecUntil, which
-// says why.
-func adminExec(t testing.TB, statement string) error {
+// adminExec creates name from template and disables JIT with separate statements outside a
+// transaction. It waits for one admin connection using t's connect end, as in adminExecUntil.
+// It registers the drop after creation succeeds, even if the JIT statement later fails.
+// It returns the connection before reporting errors. An acquisition failure is a create error.
+func adminExec(t testing.TB, name, template string) (createErr, jitErr error) {
 	end, bounded := testdb.ConnectEnd(t)
-	return adminExecUntil(end, bounded, statement)
+	connection, err := acquireAdminUntil(end, bounded)
+	if err != nil {
+		return err, nil
+	}
+	defer connection.Release()
+
+	ctx := context.Background()
+	if _, err := connection.Exec(ctx, cloneStatement(name, template)); err != nil {
+		return err, nil
+	}
+	testcleanup.Add(t, func() { dropDatabase(name) })
+	_, err = connection.Exec(ctx, testdb.WithoutJIT(name))
+	return nil, err
 }
 
-// adminExecUntil runs statement on the admin pool: one a test makes (adminExec, and makeTemplate
-// for the test that asks for a template), or one RunEager makes in TestMain (makeTemplate). Its
+// adminExecUntil runs one of makeTemplate's statements on the admin pool. Its
 // wait for one of the pool's connections ends by end, the connect end of the test
 // (testdb.ConnectEnd) or of TestMain (testwait.MainGiveUpAt), or a second from now where less than
 // one is left: testdb.TimeoutUntil, the rule each new connection's connect bound follows
@@ -799,9 +814,8 @@ func adminExecUntil(end time.Time, bounded bool, statement string) error {
 	return err
 }
 
-// acquireAdminUntil is adminExecUntil's wait for one of the admin pool's connections, with its
-// bound and its error, for a caller that runs more than one statement on the connection
-// (noSessionLeftOpen). The caller releases it.
+// acquireAdminUntil waits for a connection from the admin pool. The caller releases it.
+// The same wait bound applies to one statement (adminExecUntil) or several (adminExec).
 func acquireAdminUntil(end time.Time, bounded bool) (*pgxpool.Conn, error) {
 	began := time.Now()
 	ctx, cancel := context.Background(), func() {}
