@@ -255,12 +255,11 @@ func (c *ttlCache[K, V]) remember(key K, value V) {
 // others still wait on the same answer, and one caller's cancellation must not fail them. It runs
 // under a deadline of its own instead (bound), the outer bound on the whole fetch. Each step has a
 // bound of its own too (the rate-limit read's limitWait, the request's callTimeout), so the outer
-// one is met only by a step that outlives its own: without it, such a step, as the rate-limit read
-// was before it had a bound, would hold the key for every later caller until the process
-// restarted. At that deadline, or within LimitRecordTimeout of it where a write of a limit GitHub
-// answered is under way, the fetch ends and fails the callers still waiting, with an error that
-// says so, and the next caller of the key starts a fresh fetch. Each caller stops waiting when its
-// own ctx ends, with ctx's error.
+// one is met only by a step that outlives its own: without it, such a step would hold the key for
+// every later caller until the process restarted. At that deadline, or within LimitRecordTimeout
+// of it where a write of a limit GitHub answered is under way, the fetch ends and fails the
+// callers still waiting, with an error that says so, and the next caller of the key starts a fresh
+// fetch. Each caller stops waiting when its own ctx ends, with ctx's error.
 func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(context.Context) (V, error)) (V, error) {
 	var zero V
 	if value, ok := c.fresh(key); ok {
