@@ -25,8 +25,7 @@ GO_TEST_READS = '.github/scripts/go-test-reads.sh'
 GLOBAL_PATHS = (MANIFEST, 'tests/models/models.py', 'tests/models/models_test.py', TOOL_ROWS, FETCH_HELPER,
                 '.github/actions/install-model-tools', '.github/actions/install-elan',
                 '.github/actions/go-test-events-upload', '.github/ci-gates/formal-models.py',
-                '.github/workflows/ci.yaml', '.github/workflows/ci-job-formal-models.yaml',
-                '.github/workflows/formal-models-deep.yaml', GO_TEST_READS)
+                '.github/workflows/ci.yaml', '.github/workflows/ci-job-formal-models.yaml', GO_TEST_READS)
 STAGES = {'quint': ('typecheck', 'test', 'simulate', 'exhaustive', 'go-tests'),
           'lean': ('build', 'axioms', 'go-tests', 'fuzz')}
 IDENT = r'[A-Za-z_][A-Za-z0-9_]*'

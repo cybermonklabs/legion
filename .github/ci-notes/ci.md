@@ -1582,11 +1582,12 @@ runs only on a merge group and an approval, so the run skips it.
 
 ## A dispatch can run the formal models at deep depth
 
-To verify the deep run before its scheduled workflow exists on main, dispatch `ci.yaml` on the branch with `formal-models-deep=true`.
+The scheduled deep run is `ci-results.yaml`'s job `formal-models`, which runs every model at deep depth on main once a day.
+To run the deep bounds on a branch, before a change to them reaches main, dispatch `ci.yaml` on the branch with `formal-models-deep=true`.
 The scope step refuses this mode on main or a tag, or together with `every-job` or `two-builds-previous`.
 It skips the paths-filter step and selects `formal_models` alone among the filtered outputs.
 The router's always-run jobs and its final checks still run, as on the two-build-only dispatch.
-The job runs every model at deep depth and uses the same concurrency group as the scheduled caller.
+The job runs every model at deep depth, and every such dispatch's job shares one concurrency group, `formal-models-deep`.
 A newer router dispatch does not cancel a deep run.
 
 ## The commit a change is measured against
@@ -3614,10 +3615,16 @@ Quint models run their simulations and exhaustive TLC checks, and Lean models bu
 The job also checks witnesses, planted faults one at a time, and each model's Go comparisons.
 The event artifact retains the individual verdicts and the summary lists failures.
 
-At CI depth, the airlock fuzzes for 120 seconds to limit how long the required check holds the merge queue.
-The separate deep run fuzzes for 1,800 seconds and is the only caller mode that restores and saves the fuzz corpus.
+At CI depth, the airlock fuzzes for 120 seconds to limit how long the required check holds the merge queue, and no CI-depth run restores or saves the fuzz corpus.
+The deep runs fuzz for 1,800 seconds, and each restores the corpus the last one of its kind saved and saves it again:
+`ci-results.yaml`'s scheduled job `formal-models` under `models-fuzz-corpus-`, and a deep dispatch of `ci.yaml` under `formal-models-fuzz-`.
 At both CI and deep bounds, the command installs the pinned Java runtime on the runner only when the selection includes an exhaustive Quint check.
 The fixture simulation also runs without Java and is the same command people can run in a pod.
+
+`ci-results.yaml`'s job `formal-models` runs the same command for the program checks of `.dispatch/spec` that name it, and writes each check's result to Dispatch.
+On a push of a branch it runs the models those checks name at CI depth, and on its daily schedule every model at deep depth.
+The command's `--report` is the job's report, each property's verdict a test of package `models:<model id>`, and rule 26 of `.github/scripts/check-ci-filters.sh` takes that command, run with `--report`, as a job's report as it takes a `go test -json`.
+Its runner is ubuntu-24.04, as rule 27 holds every job of that file, and ci-caches.yaml fills the Lean toolchain's cache for ci.yaml's formal-models job, on arm64: the restore of ci-results.yaml's job misses, and install-elan installs the toolchain.
 
 ## Why the container smoke test is a job of its own
 

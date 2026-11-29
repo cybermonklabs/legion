@@ -480,8 +480,14 @@
 #      name the program that runs it, as xargs, or be an option's value ("$RUNNER" go test,
 #      $(command -v xargs) go test, timeout "$T" go test); or that holds no `go test -json` command
 #      in a run: script of its own, since the flags of a report made elsewhere, in a script or in
-#      another job, are flags this rule cannot read. It reads go's -C in each spelling go takes off
-#      the command line (-C dir, --C dir, -C=dir, --C=dir, before test or after it), and a command
+#      another job, are flags this rule cannot read, and no run of the models command either: a
+#      run: script of its own that runs `python3 tests/models/models.py run` as the program of its
+#      command, with --report and its file or --report=<file> before the command's end, makes the
+#      job's report, since that command writes its go test -json lines itself, each Go check's
+#      from a go test -json of its own with no -v, a line the formal_models gate holds (the same
+#      command with no --report makes none, and is refused as a job with no report is). It reads
+#      go's -C in each spelling go takes off the command line (-C dir, --C dir, -C=dir, --C=dir,
+#      before test or after it), and a command
 #      to its end, a pipe, a list operator or the ) that closes it, since go test reads its flags
 #      after the package list too, and passes over each redirection and its target, a process or
 #      command substitution in its place to its ), whose words run apart from go test (go test -json

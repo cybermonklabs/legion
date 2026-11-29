@@ -1,6 +1,7 @@
 """Rule 26 of check-ci-filters.sh: a job of any workflow that runs the results action makes its go
 test -json report with no -v but -json's own test2json, with the reader of a run: script's bash that
-it reads each go test command with. ci_filter_coverage.main() runs it over the workflows of the
+it reads each go test command with, or runs the models command's run with --report, which writes
+those lines itself (MODELS_COMMAND). ci_filter_coverage.main() runs it over the workflows of the
 directory, as ci_workflow_rules.directory_workflows read them once for every rule that walks it.
 """
 
@@ -43,6 +44,13 @@ RESULTS_ACTION = "./.github/actions/dispatch-results"
 VERBOSE = re.compile(r"--?(test\.)?v(?:=(.*))?")
 JSON = re.compile(r"--?json(?:=(?:1|t|T|TRUE|true|True))?")
 TEST_BINARY_ARGUMENTS = {"-args", "--args"}
+# The models command's run (tests/models/README.md, "Command"), whose --report it writes itself as
+# go test -json lines: each property's verdict as a test of package models:<model id>, with frame
+# lines of its own, and each Go check's events from a go test -json of its own with no -v (the
+# formal_models gate of .github/ci-gates holds that line). A run: step that runs it as the program
+# of its command, with --report and its file or --report=<file>, makes the job's report.
+MODELS_COMMAND = ("python3", "tests/models/models.py", "run")
+MODELS_REPORT = "--report"
 # The characters bash reads as operators outside quotes.
 OPERATOR_CHARACTERS = set("();<>|&")
 # The operators bash reads in a run of those characters, longest first, as its lexer takes them
@@ -1014,6 +1022,40 @@ def go_test_commands(script: str) -> list[GoTest]:
     return commands
 
 
+def models_reports(script: str) -> bool:
+    """Whether a run: script runs MODELS_COMMAND with MODELS_REPORT, read over command_lines: its
+    three words as words of the line, the first where the program of its command can stand
+    (program_words, so `echo python3 tests/models/models.py run --report r` runs none), then, before
+    the command's end - a pipe, a list operator or the ")" that closes it - MODELS_REPORT and a word
+    after it, or MODELS_REPORT joined to its file by an =. A redirection's target is no word of it."""
+    width = len(MODELS_COMMAND)
+    for line in command_lines(script):
+        tokens = shell_tokens(line)
+        if tokens is None:
+            continue
+        for i in range(len(tokens) - width + 1):
+            if not all(not token.operator and not token.expands and token.text == word
+                       for token, word in zip(tokens[i:i + width], MODELS_COMMAND)):
+                continue
+            if all(k != i for k, _ in program_words(tokens, command_start(tokens, i), i)):
+                continue
+            j = i + width
+            while j < len(tokens):
+                token = tokens[j]
+                if token.operator and (token.text in COMMAND_ENDS or token.text == ")"):
+                    break
+                if token.operator and REDIRECTION.fullmatch(token.text):
+                    j += 2
+                    continue
+                following = tokens[j + 1] if j + 1 < len(tokens) else None
+                if not token.operator and not token.expands and (
+                        token.text.startswith(MODELS_REPORT + "=") and token.text != MODELS_REPORT + "="
+                        or token.text == MODELS_REPORT and following is not None and not following.operator):
+                    return True
+                j += 1
+    return False
+
+
 def refusal_words(refusal: Refusal) -> str:
     """What a refusal of a go test command says after the command's line: why this check cannot
     read its flags, and what to write instead."""
@@ -1055,10 +1097,13 @@ def check_report_steps(workflows: dict, problems: list) -> list:
     word this check cannot read, a word bash fills in or a substitution, which can name the program
     that runs it or be an option's value. A go test in a text a shell runs as commands of its own
     (scripts_of) is held to the same. A job with no `go test -json` command where this rule reads it
-    is refused too. The rule does not tie a command to the report path the action is given: a job
-    that makes its report in a script or another job's artifact, and holds an unrelated `go test
-    -json` of its own, passes, so the report is made in a run: step of the job. Returns its one
-    report line, which says how many jobs and commands it read, so a run that read none says so."""
+    is refused too, but one whose run: step runs the models command's run with --report
+    (models_reports): that command writes the report's go test -json lines itself, each Go check's
+    from a go test -json of its own with no -v. The rule does not tie a command to the report path
+    the action is given: a job that makes its report in a script or another job's artifact, and
+    holds an unrelated `go test -json` of its own, passes, so the report is made in a run: step of
+    the job. Returns its one report line, which says how many jobs and go test commands it read, so
+    a run that read none says so."""
     jobs = commands = 0
     for path, document in workflows.items():
         for job_id, job in ((document or {}).get("jobs") or {}).items():
@@ -1068,7 +1113,9 @@ def check_report_steps(workflows: dict, problems: list) -> list:
             jobs += 1
             reports = False
             for step in steps:
-                for test in go_test_commands(str(step.get("run", ""))):
+                script = str(step.get("run", ""))
+                reports = reports or models_reports(script)
+                for test in go_test_commands(script):
                     commands += 1
                     where = f"{path} job {job_id} step \"{step_label(step)}\" runs `{test.line}`"
                     if test.refusal is not None:
@@ -1087,7 +1134,9 @@ def check_report_steps(workflows: dict, problems: list) -> list:
                                                     f"from one made without -v. Remove the flag"))
             if not reports:
                 problems.append(error(path, f"{path} job {job_id} runs {RESULTS_ACTION}, and no run: step of it runs "
-                                            f"`go test -json` where this check reads it: the report the action reads "
-                                            f"is held to no -v but -json's own test2json, so the go test -json "
-                                            f"command that makes it is a line of a run: step of the same job"))
+                                            f"`go test -json` where this check reads it, nor `{' '.join(MODELS_COMMAND)}` "
+                                            f"with {MODELS_REPORT}: the report the action reads is held to no -v but "
+                                            f"-json's own test2json, so the go test -json command that makes it, or "
+                                            f"the models command that writes its lines, is a line of a run: step of "
+                                            f"the same job"))
     return [f"{RESULTS_ACTION}: run by {jobs} job(s), which hold {commands} go test command(s)"]

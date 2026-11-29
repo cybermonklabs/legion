@@ -25,7 +25,6 @@ GATE = gate("formal_models", job, runs=[
     (".github/scripts/go-test-reads.sh", f"{model_run} reads the Go test closures for change selection"),
     (".github/scripts/edited-migrations-base.sh", f"{model_run} finds the router's base commit through it"),
     (".github/scripts/fetch-depth-if-shallow.sh", "`.github/scripts/edited-migrations-base.sh` uses it to fetch the base commit"),
-    (".github/workflows/formal-models-deep.yaml", "the scheduled caller selects this job's deeper bounds"),
     (".github/ci-tools.yaml", "`.github/actions/install-model-tools/install.sh#ci_tools_fetch` reads the pinned model tool rows"),
     (".github/scripts/ci-tools.sh", "`.github/actions/install-model-tools/install.sh#ci_tools_fetch` uses the shared fetch helper"),
     (f"{ENVOY}/internal/cipher/proxyrules/lean/lean-toolchain",

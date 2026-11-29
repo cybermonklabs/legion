@@ -1,14 +1,18 @@
 name: CI job formal-models
 
-# ci.yaml selects this job. formal-models-deep.yaml calls it with the same checks at larger bounds.
+# ci.yaml selects this job, and a dispatch of ci.yaml with formal-models-deep=true runs it at the
+# deep bounds. The scheduled deep run is ci-results.yaml's job formal-models, which runs the same
+# command and writes each check's result to Dispatch.
 # why: .github/ci-notes/ci.md#what-formal-models-runs
 on:
   workflow_call:
     inputs:
       ci-ok-changes:
-        description: The router's changes result. The standalone deep workflow passes the default.
+        description: >-
+          `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
+          (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
-        default: '{}'
+        required: true
       depth:
         description: Run all selected checks at the ci or deep bounds.
         type: string
@@ -30,7 +34,7 @@ jobs:
     timeout-minutes: ${{ inputs.depth == 'deep' && 90 || 25 }}
     env:
       JOB_TIMEOUT_MINUTES: ${{ inputs.depth == 'deep' && 90 || 25 }}
-    # The scheduled, standalone manual and router manual deep runs share one group.
+    # Every deep run, a dispatch of ci.yaml with formal-models-deep=true, shares one group.
     concurrency:
       group: ${{ inputs.depth == 'deep' && 'formal-models-deep' || format('formal-models-ci-{0}', github.run_id) }}
       cancel-in-progress: false

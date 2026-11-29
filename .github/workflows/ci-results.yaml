@@ -4,7 +4,9 @@ name: CI results
 # result for each check whose test ran to Dispatch, through the secrets broker
 # (.github/actions/dispatch-results). A check names its job in its test part, and Dispatch takes a
 # result of a check only from a check run of that job, so each job here reports the checks that
-# name it. Its one job today, go-checks, runs the Go tests those checks name on a push of a branch.
+# name it. go-checks runs the Go tests those checks name on a push of a branch, and formal-models
+# runs the checks of model properties (tests/models) on a push at the manifest's ci depth and on
+# the schedule at its deep depth.
 #
 # The private values the report needs (the tailnet identities, the broker's and Dispatch's
 # addresses, the project) come from one repository secret, CI_RESULTS_CONFIG, a JSON object of nine
@@ -19,8 +21,8 @@ name: CI results
 # A push of any branch but main, the merge queue's and Dependabot's: the broker grants a result to a
 # run of refs/heads/* and main matches that too, so branches-ignore is what keeps a push of main
 # out, and a branch of a fork never reaches this repository's push. The schedule runs once a day,
-# on main's newest commit, for the jobs whose checks run too long for every push; go-checks runs on
-# a push alone.
+# on main's newest commit, for the jobs whose checks run too long for every push: formal-models
+# runs every model there at the deep depth. go-checks runs on a push alone.
 on:
   push:
     branches-ignore: [main, 'gh-readonly-queue/**', 'dependabot/**']
@@ -83,7 +85,8 @@ jobs:
           token: ''
           cache: false
       # go-envoy-test, the envoy module's test binaries, which ci-caches.yaml fills on main. Restore
-      # only: a cache entry is not masked, so no step of this file saves one.
+      # only: a cache entry is not masked, so no step of this file saves one but formal-models' step
+      # corpus-save, on the schedule alone.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -180,6 +183,172 @@ jobs:
           use-cache: 'false'
           log-mode: 'quiet'
       # One result for each check whose test ran. Its failure fails the job, as a failed test does.
+      - id: report
+        if: ${{ !cancelled() && steps.tailnet.outcome == 'success' }}
+        uses: ./.github/actions/dispatch-results
+        env:
+          DISPATCH_URL: ${{ steps.mask.outputs.dispatch_url }}
+          AGENT_SECRETS_URL: ${{ steps.mask.outputs.broker_url }}
+          AGENT_SECRETS_MACHINE_AUDIENCE: ${{ steps.mask.outputs.broker_audience }}
+        with:
+          report: ${{ runner.temp }}/spec-report/report.jsonl
+          project: ${{ steps.mask.outputs.project }}
+      # The node leaves the tailnet whatever the report did.
+      - id: leave
+        if: ${{ always() && steps.tailnet.outcome == 'success' }}
+        run: sudo tailscale logout
+
+  # The checks of model properties (`<model id> <property>`, runner models): on a push, the models
+  # they name at the manifest's ci depth; on the schedule, every model at its deep depth, the run
+  # that once had a workflow of its own. Its steps are ci-job-formal-models.yaml's, which runs the
+  # same command for ci.yaml, with the steps of rule 27 around them. The job has no name and holds
+  # id-token: write for the reasons go-checks gives; it has no if:, since it runs on both events.
+  # why: .github/ci-notes/ci.md#what-formal-models-runs
+  formal-models:
+    runs-on: ubuntu-24.04
+    # First values, to be measured: the push value from the push run of the pull request that adds
+    # this job, the schedule value from the deep probe run made for that pull request, each as
+    # twice the measured time rounded up to the next 10 minutes, and at most 360. Measure a depth
+    # again when the manifest's models or their bounds at that depth change, or when a run takes
+    # more than half its timeout: step tests writes the time the command took beside the timeout,
+    # JOB_TIMEOUT_MINUTES, which is the same expression.
+    timeout-minutes: ${{ github.event_name == 'schedule' && 90 || 30 }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      JOB_TIMEOUT_MINUTES: ${{ github.event_name == 'schedule' && 90 || 30 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The Go the envoy module names, which builds spec-check, the models' Go checks and the
+      # results action's two commands.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # The Lean toolchain the airlock's model builds with, restored and installed as
+      # ci-job-formal-models.yaml does. The key names the runner's architecture, and ci-caches.yaml
+      # fills it for that job's ubuntu-24.04-arm runner alone: on this one, ubuntu-24.04 as rule 27
+      # (i) holds every job here, the restore misses and install-elan installs the toolchain. Restore
+      # only: a cache entry is not masked, so the one save of this file is step corpus-save's.
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - id: elan-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/elan
+          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
+      - uses: ./.github/actions/install-elan
+      - uses: ./.github/actions/install-model-tools
+      # The results action runs the dispatch command under Bun.
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      # On the schedule alone, the fuzz corpus of the airlock's deep fuzz stage, which the last
+      # scheduled run saved into Go's fuzz cache, as ci-job-formal-models.yaml restores it at its deep
+      # depth alone: step corpus-save saves it on the schedule alone, as rule 27 (c) holds it. It is
+      # restored before any step runs go.
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - id: fuzz-cache
+        if: github.event_name == 'schedule'
+        run: printf 'path=%s/fuzz\n' "$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+      - if: github.event_name == 'schedule'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.fuzz-cache.outputs.path }}
+          key: models-fuzz-corpus-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: models-fuzz-corpus-${{ runner.os }}-${{ runner.arch }}-
+      # The program checks that name this job, as one JSON array. With none, every later step but
+      # corpus-save is skipped: no model, no secret, no join and no report.
+      - id: checks
+        run: |
+          go run ./packages/envoy/cmd/spec-check checks --dir .dispatch/spec --job formal-models > "$RUNNER_TEMP/checks.json"
+          count=$(jq length "$RUNNER_TEMP/checks.json")
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          if [ "$count" = 0 ]; then
+            echo "0 checks of .dispatch/spec at $(git rev-parse HEAD) name job formal-models"
+          fi
+      # On a push, each model a check's selector names at the ci depth; on the schedule, every model
+      # at the deep depth. The models command (tests/models/README.md, "Command") writes the report
+      # as go test -json lines itself, a property as test <property> of package models:<model id>,
+      # which is the report rule 26 of check-ci-filters.sh takes from this step. Exit 1 (a check
+      # failed or gave no result) and exit 3 (a check did not run) both fail the step, since a check
+      # with no result is no pass. The step summary gets the command's summary, and the time the
+      # command took beside the job's timeout, which the timeout's comment measures against.
+      - id: tests
+        if: ${{ steps.checks.outputs.count != '0' }}
+        env:
+          MODELS_JAVA: '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/spec-report"
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            args=(--all --depth deep)
+          else
+            mapfile -t models < <(jq -r 'map(select(.runner == "models") | .selector | split(" ")[0]) | unique | .[]' "$RUNNER_TEMP/checks.json")
+            args=("${models[@]}" --depth ci)
+          fi
+          SECONDS=0
+          status=0
+          python3 tests/models/models.py run "${args[@]}" --report "$RUNNER_TEMP/spec-report/report.jsonl" --summary "$RUNNER_TEMP/models-summary.md" || status=$?
+          took=$SECONDS
+          {
+            if [ -f "$RUNNER_TEMP/models-summary.md" ]; then cat "$RUNNER_TEMP/models-summary.md"; fi
+            printf '\nThe models command exited %s after %s seconds. The job times out after %s minutes.\n' "$status" "$took" "$JOB_TIMEOUT_MINUTES"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      # The report, the one file report.jsonl of artifact spec-report--formal-models. An artifact
+      # is not masked, and this one holds only what the models command wrote, before any step held
+      # a value of the secret.
+      - id: upload
+        if: ${{ always() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: spec-report--formal-models
+          path: ${{ runner.temp }}/spec-report/report.jsonl
+          retention-days: 1
+      # The fuzz corpus the deep fuzz stage grew, saved for the next scheduled run: the one save
+      # rule 27 (c) admits. It saves on the schedule alone, which runs main's commit, and before any
+      # step holds a value of the secret, under a key of its own run that the restore above takes
+      # by its prefix.
+      - id: corpus-save
+        if: ${{ !cancelled() && github.event_name == 'schedule' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.fuzz-cache.outputs.path }}
+          key: models-fuzz-corpus-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+      # The secret's check, as in go-checks. It also runs after a failed tests step: a failed check
+      # is a result to write.
+      - id: secrets
+        if: ${{ !cancelled() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}
+        shell: bash
+        env:
+          CI_RESULTS_CONFIG: ${{ secrets.CI_RESULTS_CONFIG }}
+        run: |
+          if ! why=$(.github/scripts/ci-results-private-forms.sh --check); then printf '::error::the repository secret %s: an administrator sets it (AGENTS.md, ci-results.yaml)\n' "$why"; exit 1; fi
+      # Hides each form of each member before any output holds it, as in go-checks.
+      - id: mask
+        if: ${{ !cancelled() && steps.secrets.outcome == 'success' }}
+        shell: bash
+        env:
+          CI_RESULTS_CONFIG: ${{ secrets.CI_RESULTS_CONFIG }}
+        run: |
+          .github/scripts/ci-results-private-forms.sh --masks
+          .github/scripts/ci-results-private-forms.sh --outputs >> "$GITHUB_OUTPUT"
+      # The join to the tailnet, as in go-checks: the schedule's identity on a scheduled run and the
+      # push's on a push run.
+      - id: tailnet
+        if: ${{ !cancelled() && steps.mask.outcome == 'success' }}
+        uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf # v4.3.0
+        with:
+          oauth-client-id: ${{ github.event_name == 'schedule' && steps.mask.outputs.tailnet_schedule_client_id || steps.mask.outputs.tailnet_client_id }}
+          audience: ${{ github.event_name == 'schedule' && steps.mask.outputs.tailnet_schedule_audience || steps.mask.outputs.tailnet_audience }}
+          tags: ${{ steps.mask.outputs.tailnet_tag }}
+          use-cache: 'false'
+          log-mode: 'quiet'
+      # One result for each check whose property the report holds a verdict of. Its failure fails
+      # the job, as a failed check does.
       - id: report
         if: ${{ !cancelled() && steps.tailnet.outcome == 'success' }}
         uses: ./.github/actions/dispatch-results

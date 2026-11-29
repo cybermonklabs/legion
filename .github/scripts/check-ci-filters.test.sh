@@ -6246,7 +6246,8 @@ echo "case: ci-results.yaml holds rule 27, letter by letter, and each program ch
 # after upload), a stand-in for the results action, which saves no cache, and a spec file with one
 # program check naming go-checks. Each refusal below starts from a fresh copy of that file, makes
 # one change, and asserts the check fails naming the rule's letter, the file and the job or step.
-# Each tests step runs a go test -json with no -v, so rule 26 passes over the jobs that report.
+# go-checks' tests step runs a go test -json with no -v, and formal-models' the models command with
+# --report, as ci-results.yaml's does, so rule 26 passes over the jobs that report.
 root=$(fixture ci-results)
 results="$root/.github/workflows/ci-results.yaml"
 refused_at="::error file=.github/workflows/ci-results.yaml::.github/workflows/ci-results.yaml"
@@ -6339,7 +6340,7 @@ jobs:
         run: echo count=1 >> "$GITHUB_OUTPUT"
       - id: tests
         if: ${{ steps.checks.outputs.count != '0' }}
-        run: go test -json ./... > "$RUNNER_TEMP/report.jsonl"
+        run: python3 tests/models/models.py run fixture --depth ci --report "$RUNNER_TEMP/report.jsonl"
       - id: upload
         if: ${{ always() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -7033,6 +7034,18 @@ run_check "$root"
 check "fails when the job's one go test makes no -json report" \
   "$(contains "$out" "and no run: step of it runs \`go test -json\` where this check reads it")"
 replace "$root/.github/workflows/results.yaml" $'go run ./tools/make-report\n          go test -c -o probe.test ./mod/...' "go run ./tools/make-report"
+# The models command's run writes its --report as go test -json lines itself, each Go check's from a
+# go test -json of its own with no -v, so a step that runs it with --report makes the job's report;
+# the same step with no --report makes none, and is refused as a job with no report is.
+replace "$root/.github/workflows/results.yaml" "go run ./tools/make-report" "python3 tests/models/models.py run fixture --depth ci --report x"
+run_check "$root"
+check "passes when a step runs the models command with --report" "$(is "$status" 0)"
+replace "$root/.github/workflows/results.yaml" "--depth ci --report x" "--depth ci"
+run_check "$root"
+check "fails when the models command has no --report" "$(is "$status" 1)"
+check "  naming the job, which holds no report" \
+  "$(contains "$out" "::error file=.github/workflows/results.yaml::.github/workflows/results.yaml job go-checks runs ./.github/actions/dispatch-results, and no run: step of it runs \`go test -json\` where this check reads it, nor \`python3 tests/models/models.py run\` with --report")"
+replace "$root/.github/workflows/results.yaml" "python3 tests/models/models.py run fixture --depth ci" "go run ./tools/make-report"
 replace "$root/.github/workflows/results.yaml" "go run ./tools/make-report" "go test -json -v ./mod/..."
 replace "$root/.github/workflows/results.yaml" "      - uses: ./.github/actions/dispatch-results" "      - uses: ./.github/actions/other"
 run_check "$root"
