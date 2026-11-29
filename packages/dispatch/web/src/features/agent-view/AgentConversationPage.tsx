@@ -220,6 +220,14 @@ function deliveryModes(capabilities: readonly string[]): MessageDeliveryMode[] {
   return advertised.length === 0 ? ["aside"] : advertised;
 }
 
+/** What the composer's placeholder says the `/` list holds. It always holds the delivery modes
+ *  (`deliveryModes` answers with at least one, so there is no list without them), and they lead
+ *  it, so a session that published commands of its own has those below them
+ *  (`AgentThread.tsx`'s `matchingModes` and the adapter that joins the two lists). */
+function slashHint(hasCommands: boolean): string {
+  return hasCommands ? ", / for commands" : ", / for send modes";
+}
+
 /**
  * One session's live view: its thread, its message box, and the one row under the message box
  * (R6), which says what a message is delivered as, where the session runs, what it runs on, how
@@ -505,14 +513,16 @@ export function AgentConversationPage({
           conversation={conversation}
           empty={texts?.empty ?? NOTHING_YET_TEXT}
           front={front}
+          modes={modes}
           notice={texts?.notice}
+          onPickMode={setPicked}
           onSend={onSend}
           ownSendCount={ownSendCount}
           sends={sends}
           placeholder={
             switchPending
               ? "Waiting for the session to answer the switch…"
-              : `Message ${label} — delivered as ${MODE_LABELS[mode]}${commands === undefined ? "" : ", / for commands"}…`
+              : `Message ${label} — delivered as ${MODE_LABELS[mode]}${slashHint(commands !== undefined)}…`
           }
           replayCount={replays}
           resetKey={sessionId}
