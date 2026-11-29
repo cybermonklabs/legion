@@ -346,16 +346,12 @@ const mergerAskedAtEntryLine = "workflow: a merge forward still owed is asked ag
 // launch 0, as the executor reads them (the daemon's claimEnded), so nothing is sent and the ready
 // of the next launch asks; a released claim reads as its launch, and the row wakes it.
 //
-// The exception is R1's (dispatch://INFRA-5792): a delivery whose listener answer names no holder
-// credits no launch the listener stored it for, so the record can name a launch earlier than one a
-// row reached, and a later send tells that launch a second time. It happens in two cases. Where the
-// launch read is behind a relaunch in flight, the delivery is credited to the launch the row was
-// sent at, and the row's end sends the later launch a second row. And a first ask's row carries no
-// launch (record.MergeForwardMessage.SentLaunch), so its delivery records none (recordAskEnd), and
-// each later send at the launch it reached tells that launch again: the row's end
-// (MergeForwardAskEnded), and, where the row that end queued itself ends while the issue stands
-// outside merging, this send at the move back. So a launch can be told twice, never zero times, as
-// with every row of a merge-forward ask (the daemon's deliverHeld).
+// As with every row of a merge-forward ask (the daemon's deliverHeld), a launch may be told
+// twice, never zero times. For example, where the launch read before the publish is behind a
+// relaunch in flight and the listener names no holder, the delivery credits the launch it read,
+// and the row's end sends the later launch another row. The first ask's row carries no launch
+// (record.MergeForwardMessage.SentLaunch), but its delivery also credits the launch read
+// before the publish.
 func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	token, err := stepClaim(issue, issue.Key, claim.RoleMerger)
 	if err != nil {
@@ -464,10 +460,11 @@ func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 // Where the record's ask is the row's own - of its head, naming its role, not landed - a delivered
 // row records on it (record.MergeForward.SentLaunch) the latest of the launch it names, told, and
 // the launch the row was sent at (record.MergeForwardMessage.SentLaunch), so the ready of told,
-// which can come after the delivery, sends nothing again, and a row the listener named no holder of
-// is still taken as told to the launch it was sent at, or the ask would be sent to that launch at
-// every end. A row that ends undelivered records nothing: no launch is recorded before a row
-// reaches it, so the record never names a launch nothing told and an end has nothing to take back.
+// which can come after the delivery, sends nothing again. A delivered row whose end names no
+// launch told is still taken as told to the launch it was sent at, or the ask would be sent to
+// that launch at every end. A row that ends undelivered records nothing: no launch is recorded
+// before a row reaches it, so the record never names a launch nothing told and an end has nothing
+// to take back.
 // A newer ask, of another head or to another role, is not the row's own and is left as it is; one
 // of the same head and role takes the row's delivery as its own, since the row tells the same merge
 // of the same head.
@@ -475,12 +472,13 @@ func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 // Then, delivered or not, the ask is sent again at launch (askAgain): a launch whose ready came
 // while the row was still queued sent nothing and left the ask to the row, which reached an earlier
 // launch or none. So each launch is told the ask once, whichever of the row's end and the launch's
-// ready comes first. told is a launch whose own session the listener stored the message for, read
-// before the publish, and 0 where the listener named no holder: the executor publishes the ask
-// only once the launch it reads has registered its session, and does not end the row as delivered
-// where the listener stored it for another session (the daemon's deliverHeld), so a copy an
-// earlier launch's session took credits no later launch, and a launch that came up and took the
-// publish between that read and the publish is told the ask again here. No launch is left untold.
+// ready comes first. told is the launch the executor read before the publish: the listener stored
+// the message for that launch's own session, or named no holder, which names no other session
+// either. The executor publishes the ask only once the launch it reads has registered its session,
+// and does not end the row as delivered where the listener stored it for another session (the
+// daemon's deliverHeld), so a copy an earlier launch's session took credits no later launch, and a
+// launch that came up and took the publish between that read and the publish is told the ask again
+// here. No launch is left untold.
 func MergeForwardAskEnded(ctx context.Context, store record.Store, tx pgx.Tx, key string, ask record.MergeForwardMessage, delivered bool, told, launch uint64, now time.Time) (bool, error) {
 	issue, err := store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {

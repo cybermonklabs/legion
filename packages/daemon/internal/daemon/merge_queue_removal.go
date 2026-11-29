@@ -170,19 +170,25 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 // register its session, whatever the listener would answer. It is delivered unless the listener
 // names a session other than the one the claim records (deliverHeld). end, where set, is the row's
 // end itself, which deletes the row: end's delivered argument says whether the row was delivered,
-// and told is the launch whose session the listener stored the message for, 0 for the end at a
-// claim that failed or retired, and for a delivery where the listener named no holder (a
-// merge-forward ask's, endMergeForwardAsk). nil leaves the row's end to its settle.
+// and told is the launch the delivery reached: the launch whose session the listener stored the
+// message for, or the launch the publish went to where the listener named no holder. It is 0
+// when the row ends undelivered (endUndelivered). nil leaves the row's end to its settle.
+// toldThrough, where m has an end, is the last launch of the claim that was told the message
+// already (the launch before the one a merge-forward ask's row was sent at,
+// record.MergeForwardMessage.SentLaunch), 0 for none: at or below that launch the row ends
+// undelivered without publishing, logging toldAlready.
 type heldMessage struct {
-	issue      record.Issue
-	token      claim.Token
-	role       claim.Role
-	what       string
-	message    string
-	attributes []any
-	claimEnded string
-	delivered  string
-	end        func(ctx context.Context, delivered bool, told uint64) error
+	issue       record.Issue
+	token       claim.Token
+	role        claim.Role
+	what        string
+	message     string
+	attributes  []any
+	claimEnded  string
+	delivered   string
+	end         func(ctx context.Context, delivered bool, told uint64) error
+	toldThrough uint64
+	toldAlready string
 }
 
 // deliverHeld publishes m's message to the Envoy topic of m's role, and to nothing else, and holds
@@ -224,13 +230,19 @@ type heldMessage struct {
 // forwarded to this launch's session once it claims the role (the listener's
 // settledBeforeForward).
 //
-// Where m has an end, both ends of the row are it: at a claim that failed or retired, undelivered,
-// before the line is logged, and after the publish, delivered, with told the launch read before
-// the publish where the listener stored the message for the session that launch registered, and 0
-// where it named no holder. A launch's session is fixed once it registered, and a later launch is
-// a later generation, so told is a launch whose session took the message. An end that fails fails
-// the attempt: undelivered, the row is read again at its retry; delivered, it is published again
-// and ends again, so a launch may be told twice and none is told nothing.
+// Where m has an end, the row ends undelivered at a claim that failed or retired, before the line
+// is logged, or delivered after the publish, with told the launch read before the publish, whose
+// session the listener stored the message for or which the listener named no holder for. A launch's
+// session is fixed once it registered, and a later launch is a later generation, so told is a
+// launch whose session took the message where the listener names one. Where it names none, nothing
+// names another session either: the publish waits until the launch it reads has registered its
+// session, and a second publish to the same role topic would go where the first went, so that
+// launch is taken as told, and a later launch is still told at the end
+// (workflow.MergeForwardAskEnded). An end that fails fails the attempt: undelivered, the row is
+// read again at its retry; delivered, it is published again and ends again, so a launch may be
+// told twice and none is told nothing. A registered launch at or below m.toldThrough, read where
+// the publish would go, was told the message already: nothing is published, and the row ends
+// undelivered there (endUndelivered).
 func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMessage) error {
 	held := r.supervisedClaim(m.token)
 	if supervise.FailedOrRetired(held.State) {
@@ -272,6 +284,13 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		return wait.Errorf("%s waits for its %s's launch %d, which is %s, to register its session: a publish now would reach an earlier launch's session or none",
 			m.what, m.role, launch.Generation, launch.State)
 	}
+	if m.end != nil && launch.Generation != 0 && launch.Generation <= m.toldThrough {
+		if err := r.endUndelivered(ctx, row, m.end); err != nil {
+			return err
+		}
+		r.log.Info(m.toldAlready, append(m.attributes, "launch", launch.Generation, "toldThrough", m.toldThrough)...)
+		return nil
+	}
 	holder, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(m.token), m.message, m.message, record.OutboxKey(row.ID))
 	switch {
 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
@@ -281,7 +300,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		r.log.Info(m.delivered, m.attributes...)
 		if m.end != nil {
 			var told uint64
-			if holder != "" && launch.HoldsSession(holder) {
+			if holder == "" || launch.HoldsSession(holder) {
 				told = launch.Generation
 			}
 			return m.end(ctx, true, told)
@@ -297,9 +316,9 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 
 // endUndelivered is the end of row, a held message's, undelivered: the test's hook between the read
 // that ends it and the end (beforeUndeliveredEnd), then end, where the message has one (a
-// merge-forward ask's, endMergeForwardAsk), as undelivered to no launch. Both ways a held message
-// ends undelivered take it: the workflow's rule of a merge-forward message (mergeForwardMessage)
-// and a claim that failed or retired (deliverHeld).
+// merge-forward ask's, endMergeForwardAsk), as undelivered to no launch. Every way a held message
+// ends undelivered takes it: the workflow's rule of a merge-forward message (mergeForwardMessage),
+// a claim that failed or retired, and a launch that was told the message already (deliverHeld).
 func (r *outbox) endUndelivered(ctx context.Context, row record.OutboxRow, end func(context.Context, bool, uint64) error) error {
 	if r.beforeUndeliveredEnd != nil {
 		r.beforeUndeliveredEnd(row)
