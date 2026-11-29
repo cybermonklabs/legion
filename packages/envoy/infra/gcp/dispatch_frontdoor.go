@@ -702,7 +702,7 @@ func newDispatchFrontDoor(ctx *pulumi.Context, s dispatchSettings, service *tail
 	// waitFor holds nothing for it. With identity it waits for the ServiceAccount too: GKE gives a
 	// pod the Google account's token only once the account carries the annotation, so a pod started
 	// before it, on the update that moves a front door from the key to the identity, could not log
-	// in. Without identity it does not wait for the account, so the key mode renders as it did.
+	// in.
 	deps := []pulumi.Resource{serve, tlsSecret, service}
 	if identity != nil {
 		deps = append(deps, account)

@@ -50,9 +50,8 @@ const (
 // clusteredHubTailnetHost is the tailnet hosts' Tailscale Service host: svc:<tailnet.serviceName>,
 // joined with the component's auth key or federated identity and the tags, serving the TCP serve
 // config mounted from ConfigMap <name>-tailnet, and advertised on the host's own readiness alone.
-// It names no health URL: the session listener is a workload of its own now, so a listener fault
-// no longer takes NATS off the tailnet, which it did while every host's advertisement hung on a
-// listener beside it.
+// It names no health URL, so a fault in the separate session listener workload leaves NATS
+// on the tailnet.
 func clusteredHubTailnetHost(s clusteredHubSettings) tailnetServiceHost {
 	host := tailnetServiceHost{
 		paths:        tailnetServicePaths{mount: clusteredHubTailnetStateMount},

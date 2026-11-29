@@ -188,11 +188,7 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 		return err
 	}
 	if s.tailnet != nil {
-		var authKey pulumi.StringInput
-		if s.tailnet.identity == nil {
-			authKey = args.TailnetAuthKey
-		}
-		if err := newClusteredHubTailnetHosts(ctx, name, authKey, s, classRead, child...); err != nil {
+		if err := newClusteredHubTailnetHosts(ctx, name, args.TailnetAuthKey, s, classRead, child...); err != nil {
 			return err
 		}
 	}

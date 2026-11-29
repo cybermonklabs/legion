@@ -221,11 +221,7 @@ func TestDispatchSandboxRefusesWhatItDoesNotBuild(t *testing.T) {
 	for _, row := range dispatchSandboxSignInGroup {
 		rows = append(rows, refusal{row.input, row.input, row.set})
 	}
-	for _, row := range dispatchSandboxTailnetGroup {
-		if row.input == "tailnetIdentity" {
-			rows = append(rows, refusal{row.input, "tailnetDnsName", row.set})
-		}
-	}
+	rows = append(rows, refusal{"tailnetIdentity", "tailnetDnsName", func(a *gcp.DispatchArgs) { a.TailnetIdentity = dispatchTailnetIdentity() }})
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchSandboxArgs()

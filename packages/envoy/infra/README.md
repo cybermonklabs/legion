@@ -699,6 +699,10 @@ creates neither the Google IAM binding nor the Tailscale federated identity.
 - The Google service account `googleServiceAccount` exists and grants
   `roles/iam.workloadIdentityUser` to
   `serviceAccount:<cluster project>.svc.id.goog[<namespace>/<n>-tailnet]`.
+  GKE gives the account's tokens to every container in the pod: `tailscale`, `advertiser`, and
+  the `tailscale-state` init container. Each container could mint auth keys for `tailnet.tags`
+  and get an access token for any IAM role the account holds. Use an account made only for this
+  federation, with no IAM roles.
 - A Tailscale federated identity with client ID `clientId` and audience `audience` trusts the issuer
   `https://accounts.google.com` and uses the Google service account's unique ID as the subject.
   It holds the `auth_keys` scope and may mint an auth key for every tag in `tailnet.tags`.
@@ -2504,6 +2508,10 @@ neither the Google IAM binding nor the Tailscale federated identity.
 - The Google service account `googleServiceAccount` exists and grants
   `roles/iam.workloadIdentityUser` to
   `serviceAccount:<cluster project>.svc.id.goog[<namespace>/<hostname>-tailnet]`.
+  GKE gives the account's tokens to every container in the pod: `cert-seed`, `tailscale`,
+  `cert-publish`, and `advertiser`. Each container could mint auth keys for `tags` and get an
+  access token for any IAM role the account holds. Use an account made only for this federation,
+  with no IAM roles.
 - A Tailscale federated identity with client ID `clientId` and audience `audience` trusts the issuer
   `https://accounts.google.com` and uses the Google service account's unique ID as the subject.
   It holds the `auth_keys` scope and may mint an auth key for every tag in `tags`.
