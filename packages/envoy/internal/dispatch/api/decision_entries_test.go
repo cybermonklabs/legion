@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1009,7 +1010,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	}](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+spec.id, nil, "alice"))
 	if got := read.Approval; got == nil || got.State != "approved" || got.Version == nil || *got.Version != approval.Version ||
 		got.LatestVersion != approval.Version+1 || got.DigestOwed == nil || *got.DigestOwed ||
-		got.ContentSHA256 == nil || got.CurrentSHA256 == nil || *got.CurrentSHA256 != *got.ContentSHA256 {
+		got.ContentSHA256 == nil || string(got.CurrentSHA256) != strconv.Quote(*got.ContentSHA256) {
 		t.Errorf("GET /api/v1/artifacts/%s answers the approval %s after the CLI's insert, want it approved at version %d, the one alice approved, with latest_version %d, digest_owed false and current_sha256 the content_sha256 she approved",
 			spec.id, entryJSON(t, got), approval.Version, approval.Version+1)
 	}

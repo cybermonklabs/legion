@@ -16331,7 +16331,15 @@
             "type": "string"
           },
           "current_sha256": {
-            "type": "string"
+            "anyOf": [
+              {
+                "description": "the digest of the document's latest version in lower-case hex, the one an approval stands against; null while digest_owed is true",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "digest_owed": {
             "type": "boolean"
@@ -16397,7 +16405,15 @@
             "type": "string"
           },
           "current_sha256": {
-            "type": "string"
+            "anyOf": [
+              {
+                "description": "the digest of the document's latest version in lower-case hex, the one an approval stands against; null while digest_owed is true",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "digest_owed": {
             "type": "boolean"

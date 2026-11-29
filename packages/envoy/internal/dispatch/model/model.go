@@ -1847,15 +1847,20 @@ type ArtifactApproval struct {
 	// CurrentSHA256 is the digest of the document's latest version, the value
 	// artifact_version_text_sha256 answers for it (Version.Digest), which an approval stands
 	// against (R14's hash gate), and DigestOwed whether that version's version_renders row still
-	// owes its record's digest, which the fill after its write's COMMIT records: while it does,
-	// CurrentSHA256 is the digest of the version's stored markdown, and the approval of a query
-	// document whose record moved reads stale until the fill. The artifact read answers both (GET
+	// owes its record's digest, which the fill after its write's COMMIT records. While it does,
+	// CurrentSHA256 is the JSON null, and State is what ApprovalStand.Approves gives against the
+	// newest version whose digest is known: approved where the approval pins that version's
+	// digest, stale where it pins none that matches. DigestOwed true says the latest version is
+	// not judged yet, so nothing decides on that State: each route that acts on an approval fills
+	// the owed digest first, or reads Approves at the latest version itself. Once the digest is
+	// filled, CurrentSHA256 is that digest as a JSON string. The artifact read answers both (GET
 	// /api/v1/artifacts/{id}); every other read of an approval, and a Dispatch before the hash
-	// gate, answers neither.
-	CurrentSHA256 *string `json:"current_sha256,omitempty"`
-	DigestOwed    *bool   `json:"digest_owed,omitempty"`
-	RequestedBy   *Actor  `json:"requested_by,omitempty"`
-	WaitingOn     string  `json:"waiting_on,omitempty"`
+	// gate, answers neither, so CurrentSHA256 holds its bytes for its three states (absent, null,
+	// a digest), which api's rawFieldSchemas names.
+	CurrentSHA256 json.RawMessage `json:"current_sha256,omitempty"`
+	DigestOwed    *bool           `json:"digest_owed,omitempty"`
+	RequestedBy   *Actor          `json:"requested_by,omitempty"`
+	WaitingOn     string          `json:"waiting_on,omitempty"`
 	// Kind is the latest review's Kind, so a reader can say an approval is a plan review's
 	// rather than a person's; empty while no review stands.
 	Kind string `json:"kind,omitempty"`

@@ -109,8 +109,8 @@ export const ArtifactApprovalSchema = z
      *  tells the carry from the person's own act. */
     carried_from_version: z.number().int().nullable().optional(),
     /** The digest of the document's latest version, the one an approval stands against (the
-     *  version's `digest`, R14's hash gate): the record's digest of the query that covers it, or its
-     *  stored markdown's while that record's digest is owed (`digest_owed`). The artifact read
+     *  version's `digest`, R14's hash gate): the record's digest of the query that covers it, and
+     *  `null` while that record's digest is owed (`digest_owed`). The artifact read
      *  (`GET /api/v1/artifacts/{id}`) answers it for converted query documents. An unconverted
      *  or non-query document omits the hash-gate fields. */
     current_sha256: z
@@ -120,7 +120,10 @@ export const ArtifactApprovalSchema = z
       .optional(),
     /** Whether the latest version still owes its record's digest, which Dispatch fills right after
      *  that version's write commits and announces in an `artifact.digest`: while it does, no gate
-     *  reads the version approved. Answered beside `current_sha256`. */
+     *  reads the version approved, `current_sha256` is `null`, and `state` is the verdict on the
+     *  newest version whose digest is known (`approved` where the approval pins that version's
+     *  digest, `stale` where it pins none that matches), so the latest version is not judged yet.
+     *  Answered beside `current_sha256`. */
     digest_owed: z.boolean().optional(),
     /** Every document the open request covers, each at the version the request names, this one
      *  included; absent when it covers this document alone. It is the request's own list

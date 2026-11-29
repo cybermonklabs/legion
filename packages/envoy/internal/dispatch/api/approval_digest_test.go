@@ -1068,11 +1068,15 @@ const pinnedDigest = "3a9e0148761490e37d1e31ebd7166196392a8f1dec3f1ac79b972e400f
 // The record's layout is pinned byte for byte: a tree of one requirement whose every field is
 // written straight into the store reads back as pinnedRecord, with pinnedDigest as its digest. A
 // change to the layout - a field's order, its prefix, a value left in or out, the order of the
-// values or the relations - fails it.
+// values or the relations - fails it. Two walks that differ only in the requirement's text_parent
+// digest apart: moving its text_parent from the document to the criterion's block leaves every
+// node of the walk where it stood, and the record differs only in that relation's far end.
 func TestTheRecordOfOneNodeIsItsLayoutByteForByte(t *testing.T) {
+	ctx := context.Background()
 	database := storetest.Open(t)
+	rig := &digestRig{database: database}
 	const requirement = "PIN-1/spec#r1"
-	(&digestRig{database: database}).state(t,
+	rig.state(t,
 		blockTuple(requirement, graphstore.TuplePartOf, graphstore.KindIssue, "PIN-1", true),
 		blockValue(requirement, refs.AttributeRank, "1V"),
 		blockValue(requirement, graphstore.AttributeText, ":::requirement{#r1}\nThe words.\n:::\n"),
@@ -1085,7 +1089,7 @@ func TestTheRecordOfOneNodeIsItsLayoutByteForByte(t *testing.T) {
 		blockTuple(requirement, "serves", refs.BlockNodeKind, "PIN-1/spec#k1", true),
 		blockTuple(requirement, refs.TupleTextParent, graphstore.KindArtifact, "PIN-1/spec", true),
 	)
-	record, err := docs.ReadQueryRecord(context.Background(), database.Pool, "PIN-1", graphstore.QuerySpec, refs.TreeCut{})
+	record, err := docs.ReadQueryRecord(ctx, database.Pool, "PIN-1", graphstore.QuerySpec, refs.TreeCut{})
 	if err != nil {
 		t.Fatalf("read the spec record of PIN-1: %v", err)
 	}
@@ -1094,6 +1098,36 @@ func TestTheRecordOfOneNodeIsItsLayoutByteForByte(t *testing.T) {
 	}
 	if record.Digest != pinnedDigest {
 		t.Errorf("the spec record of PIN-1 digests to %s, want %s", record.Digest, pinnedDigest)
+	}
+
+	walk := func() docs.IssueTree {
+		t.Helper()
+		tree, err := docs.WalkIssueTree(ctx, database.Pool, "PIN-1", refs.TreeCut{})
+		if err != nil {
+			t.Fatalf("walk the tree of PIN-1: %v", err)
+		}
+		return tree
+	}
+	before := walk()
+	rig.state(t,
+		blockTuple(requirement, refs.TupleTextParent, graphstore.KindArtifact, "PIN-1/spec", false),
+		blockTuple(requirement, refs.TupleTextParent, refs.BlockNodeKind, "PIN-1/spec#k1", true),
+	)
+	if after := walk(); !slices.EqualFunc(before.Nodes, after.Nodes, func(was, now docs.TreeNode) bool {
+		return was.Address() == now.Address() && was.Parent == now.Parent && was.Type == now.Type && was.Rank == now.Rank
+	}) {
+		t.Fatalf("the move of the text_parent of %s moved the walk of PIN-1 from %+v to %+v, want every node where it stood", requirement, before.Nodes, after.Nodes)
+	}
+	moved, err := docs.ReadQueryRecord(ctx, database.Pool, "PIN-1", graphstore.QuerySpec, refs.TreeCut{})
+	if err != nil {
+		t.Fatalf("read the spec record of PIN-1 after the move of its text_parent: %v", err)
+	}
+	if want := strings.Replace(pinnedRecord, "11 text_parent19 artifact:PIN-1/spec", "11 text_parent19 block:PIN-1/spec#k1", 1); string(moved.Record) != want {
+		t.Errorf("the spec record of PIN-1 reads\n%q\nafter the move of the text_parent of %s, want\n%q", moved.Record, requirement, want)
+	}
+	if moved.Digest == record.Digest {
+		t.Errorf("two walks of PIN-1 that differ only in the text_parent of %s, the document and then the criterion's block, digest alike to %s, want two digests: the record leaves the text_parent out of what it hashes",
+			requirement, moved.Digest)
 	}
 }
 

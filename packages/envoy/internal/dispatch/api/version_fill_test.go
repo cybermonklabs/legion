@@ -228,8 +228,8 @@ func versionFillApprovalsAfter(t *testing.T, database *store.Store, artifactID s
 //
 //   - An ordinary fill: the committed version_renders row holds its time and its read_seq, no
 //     digest and digest_owed true, and artifact_version_text_sha256 answers the sha256 of the
-//     version's stored markdown; GET /api/v1/artifacts/{id} answers digest_owed true and the
-//     markdown's digest as current_sha256; the server has published no artifact.version of it yet.
+//     version's stored markdown; GET /api/v1/artifacts/{id} answers digest_owed true and
+//     current_sha256 null; the server has published no artifact.version of it yet.
 //     The case then moves the head record of the spec query, stating a placement value on the
 //     spec's requirement by SQL, and lets the fill go: the fill records the digest of the record at
 //     the cut the row saved, not the head's, clears digest_owed, and the function and the artifact
@@ -300,8 +300,8 @@ func TestVersionRecordDigestFillsAfterCommit(t *testing.T) {
 			if got, want := versionFillDigest(t, database, spec, number), contentHash(stored); got != want {
 				t.Errorf("artifact_version_text_sha256 answers %s for version %d before the fill, want the stored markdown's %s", got, number, want)
 			}
-			if read := artifactDigestApproval(t, handler, spec).Approval; read == nil || read.DigestOwed == nil || !*read.DigestOwed || read.CurrentSHA256 == nil || *read.CurrentSHA256 != contentHash(stored) {
-				t.Errorf("GET /api/v1/artifacts/%s answers %s while version %d's fill is held, want digest_owed true and current_sha256 the stored markdown's, %s", spec, valueWords(read), number, contentHash(stored))
+			if read := artifactDigestApproval(t, handler, spec).Approval; read == nil || read.DigestOwed == nil || !*read.DigestOwed || read.CurrentSHA256 != nil {
+				t.Errorf("GET /api/v1/artifacts/%s answers %s while version %d's fill is held, want digest_owed true and current_sha256 null, not the stored markdown's %s", spec, valueWords(read), number, contentHash(stored))
 			}
 			if early := versionFillEvents(published, issue.Key)["artifact.version"]; early > 0 {
 				t.Errorf("artifact.version published locally while its row still owes its digest: version %d of %s, %d events of %s before the fill, want none", number, refKeyOf(t, database, spec), early, issue.Key)

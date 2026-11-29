@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `schemas/dispatch-openapi.json` marks `current_sha256` on `ArtifactApproval` and `ArtifactApprovalWithTrees` nullable, so the type rendered from it reads `string | null`, as `ArtifactApprovalSchema` already does: Dispatch answers `null` while `digest_owed` is true. The doc comments of `current_sha256` and `digest_owed` say so, and say that `state` is then the verdict on the newest version whose digest is known.
+time: 2026-11-29T08:21:41Z
+custom:
+    Issue: INFRA-1253
