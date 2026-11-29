@@ -21,14 +21,11 @@ import (
 // and counts them.
 func closedIssueListener(t *testing.T) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
-	return closedIssueListenerOn(t, nil)
+	return closedIssueListenerOn(t, time.Now)
 }
 
 func closedIssueListenerOn(t *testing.T, now func() time.Time) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
-	if now == nil {
-		now = time.Now
-	}
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["aside","btw","steer"]}]`
 	var sends atomic.Int32
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

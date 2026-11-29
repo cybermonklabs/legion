@@ -377,7 +377,7 @@ func serverFromEnv() (raw string, set bool, err error) {
 func clone(t testing.TB, template string) *store.Store {
 	t.Helper()
 	name := randomName(t, "dispatch_test_")
-	createErr, jitErr := adminExec(t, name, template)
+	createErr, jitErr := createDatabase(t, name, template)
 	if createErr != nil {
 		t.Fatalf("clone isolated database from template %s: %v", template, createErr)
 	}
@@ -461,7 +461,7 @@ func Empty(t testing.TB) string {
 	t.Helper()
 	ready(t)
 	name := randomName(t, "dispatch_test_")
-	createErr, jitErr := adminExec(t, name, emptyTemplate)
+	createErr, jitErr := createDatabase(t, name, emptyTemplate)
 	if createErr != nil {
 		t.Fatalf("create empty database: %v", createErr)
 	}
@@ -757,11 +757,11 @@ func cloneStatement(name, template string) string {
 	return "create database " + name + " template " + template + " strategy file_copy"
 }
 
-// adminExec creates name from template and disables JIT with separate statements outside a
+// createDatabase creates name from template and disables JIT with separate statements outside a
 // transaction. It waits for one admin connection using t's connect end, as in adminExecUntil.
 // It registers the drop after creation succeeds, even if the JIT statement later fails.
 // It returns the connection before reporting errors. An acquisition failure is a create error.
-func adminExec(t testing.TB, name, template string) (createErr, jitErr error) {
+func createDatabase(t testing.TB, name, template string) (createErr, jitErr error) {
 	end, bounded := testdb.ConnectEnd(t)
 	connection, err := acquireAdminUntil(end, bounded)
 	if err != nil {
@@ -815,7 +815,7 @@ func adminExecUntil(end time.Time, bounded bool, statement string) error {
 }
 
 // acquireAdminUntil waits for a connection from the admin pool. The caller releases it.
-// The same wait bound applies to one statement (adminExecUntil) or several (adminExec).
+// The same wait bound applies to one statement (adminExecUntil) or several (createDatabase).
 func acquireAdminUntil(end time.Time, bounded bool) (*pgxpool.Conn, error) {
 	began := time.Now()
 	ctx, cancel := context.Background(), func() {}
@@ -1152,7 +1152,7 @@ func dropThenForce(name, what string) string {
 // outlasts, failing the run and leaving the database and its template on the server. Two costs
 // follow. A drop holds a pool connection for up to two minutes while its login is held, so drops
 // a test's cleanups start can fill the pool's four; a test's own statement then fails by name at
-// end (adminExec), as it did when the drops had the tests' bound, and no drop leaks. And a drop
+// end (createDatabase), as it did when the drops had the tests' bound, and no drop leaks. And a drop
 // that starts late, where the tests end near -timeout, can take longer than Run waits: Run's wait
 // ends at its bound, testdb.TeardownGrace past -timeout from the tests' start, before cmd/go's
 // kill (testdb.TeardownGrace says when that comes), and names each drop still in flight, so a

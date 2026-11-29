@@ -160,13 +160,10 @@ type testServerOptions struct {
 	// settlement passes a delay that cannot fire before it finishes, since settlement takes
 	// that same lock.
 	settle time.Duration
-	// documentClock is the document service's docs.Deps.Clock. Nil uses the real clock.
-	// It runs the settle timer, a room query's wait (500 ms), a mark's wait (1 s), a cold read's
-	// fold (60 s), the published-loss check (10 s), the compaction queue's checks (first after
-	// 2 min, backoff from 1 s), an issue close's settlement budget (3 s) and retry pause (20 ms),
-	// a room sync's send (2 s), and Shutdown's drain budget (9 s). Timers owned by ygo, such
-	// as its idle room sweep, stay on the real clock.
-	// When documentClock is set, settle must be zero: the service runs docs.DefaultSettle (2 s).
+	// documentClock is the document service's clock; see docs.Deps.Clock for what runs on it.
+	// Nil uses the real clock. Timers owned by ygo, such as its idle room sweep, stay on the
+	// real clock.
+	// When documentClock is set, settle must be zero: the service runs production's docs.DefaultSettle.
 	// A test passes its own clocktest.Fake, for example clocktest.New(time.Now()), and moves it
 	// through awaitSettledOn, awaitSettledDocuments or awaitQuietDatabase. To keep the settle
 	// timer from firing, pass a fake and never move it.
@@ -776,21 +773,14 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	if err != nil {
 		t.Fatalf("query table fingerprints: %v", err)
 	}
-	type tableDigest struct {
-		table  string
-		digest string
-	}
-	digests, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (tableDigest, error) {
-		var digest tableDigest
-		err := row.Scan(&digest.table, &digest.digest)
-		return digest, err
+	fingerprint := make(map[string]string, len(tables))
+	var table, digest string
+	_, err = pgx.ForEachRow(rows, []any{&table, &digest}, func() error {
+		fingerprint[table] = digest
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("read table fingerprints: %v", err)
-	}
-	fingerprint := make(map[string]string, len(tables))
-	for _, digest := range digests {
-		fingerprint[digest.table] = digest.digest
 	}
 	return fingerprint
 }

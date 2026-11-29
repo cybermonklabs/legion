@@ -54,7 +54,7 @@
   - TestAConfigurationWarningIsLoggedOnceAcrossServers  # 0.2 s
   - TestACreateRacingItsParentsCloseIsRefusedEitherWay  # 0.5 s
   - TestACreateThatWaitedOnARemovalDatesItsDocumentAfterIt  # 1.0 s
-  - TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart  # new (INFRA-6408): no CI time yet
+  - TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart
   - TestADecisionAfterAQuotedHeadingOfItsNameStaysKeptAcrossARendererChange  # 0.4 s
   - TestADecisionKeptBeforeARendererChangeWaitsOnceItsContentChanges  # 0.4 s
   - TestADecisionKeptInsideOrOutsideATypedBlockStaysKeptAcrossARendererChange  # 1.1 s
@@ -868,7 +868,7 @@
   - TestTheEventFeedSaysWhenItsReplayCoversTheGap  # 0.7 s
   - TestTheEventsRouteIsGone  # 0.1 s
   - TestTheFactsOfAnEdgesOtherEndAreTheNodesOwn  # 1.6 s
-  - TestTheFakeDocumentClock  # new (INFRA-6408): no CI time yet
+  - TestTheFakeDocumentClock
   - TestTheFillCoversEveryDocumentOverMoreThanOneBatch  # 1.0 s
   - TestTheFirstPassOfAJustStartedProcessStartsAtTheNewestEvent  # 0.6 s
   - TestTheFixWritesEventsTheDaemonReads  # 0.4 s

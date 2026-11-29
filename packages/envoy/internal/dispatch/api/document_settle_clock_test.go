@@ -57,8 +57,9 @@ func TestTheFakeDocumentClock(t *testing.T) {
 		handler, database, _ := newTestServer(t, testServerOptions{documentClock: fake})
 		artifact := create(t, handler, fake)
 		requireFakeDocumentState(t, readFakeDocumentState(t, database, artifact), true, seed)
-		if now := fake.Now(); !now.Equal(start) || !slices.ContainsFunc(fake.Armed(), now.Add(docs.DefaultSettle).Equal) {
-			t.Errorf("clock = %s with %v armed, want %s with a deadline exactly %v ahead", now, fake.Armed(), start, docs.DefaultSettle)
+		requireFakeDocumentTime(t, fake, start)
+		if armed := fake.Armed(); !slices.ContainsFunc(armed, due.Equal) {
+			t.Errorf("armed deadlines = %v, want settlement due at %s", armed, due)
 		}
 	})
 

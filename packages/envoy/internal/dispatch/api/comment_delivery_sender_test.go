@@ -79,14 +79,11 @@ func (s mentionListenerSend) is(session, body string) bool {
 
 func newMentionListener(t *testing.T) (*httptest.Server, *mentionListener) {
 	t.Helper()
-	return newMentionListenerOn(t, nil)
+	return newMentionListenerOn(t, time.Now)
 }
 
 func newMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server, *mentionListener) {
 	t.Helper()
-	if now == nil {
-		now = time.Now
-	}
 	state := &mentionListener{
 		held: map[string]chan struct{}{}, heldLookups: map[string]chan struct{}{},
 		refused:   map[string]struct{}{},

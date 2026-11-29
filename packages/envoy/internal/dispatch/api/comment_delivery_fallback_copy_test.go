@@ -518,7 +518,7 @@ func aMentionQueuedOnClock(t *testing.T, route string, clock *clocktest.Fake) qu
 // from options, with the stand-in listener's URL set on them.
 func aMentionQueuedOn(t *testing.T, route string, options testServerOptions) queuedMention {
 	t.Helper()
-	var now func() time.Time
+	now := time.Now
 	if options.clock != nil {
 		now = options.clock.Now
 	}
