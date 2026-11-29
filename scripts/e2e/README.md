@@ -149,18 +149,6 @@ Each item below names a script, then what it proves.
 
   Legion pod only
 
-- `dispatch-session-settings.sh`
-
-  Dispatch's live view shows a real Oh My Pi session's current model and thinking level and switches them (INFRA-195), run in an issue pod:
-  Oh My Pi in `--mode rpc` with this checkout's Envoy plugin, a real listener, `nats-server`, Postgres and Dispatch, and one held-open Chromium page.
-  Each value the header shows matches the session's own RPC answers, its `/effort` output and its session file:
-  before any turn; within 20 s of a change at the terminal, by a message or by a fallback;
-  after a pick from either picker, including `auto` kept across a model pick, the level a model pick leaves (compared with a twin session), a pick during a turn, a refusal, and a pick to a stopped session that ends in the no-answer line and is refused `ACCEPT_STALE` once it resumes.
-  A forged switch, an Envoy message and an agent's bearer change nothing.
-  Another session, a resumed session and a new session each keep their own values.
-  A session on the released pi-envoy shows the restart notice.
-  A switch is stored under the person who sent it
-
 - `envoy-session-states.sh`
 
   a session is live, unresponsive or gone by its registration record's age alone (INFRA-392), run in a Legion pod against a listener and a NATS of its own and real sessions of both plugin hosts
@@ -271,18 +259,6 @@ Each item below names a script, then what it proves.
   It keeps every other value of a text flag byte for byte.
   Run against a base binary (`DISPATCH_BIN`) or against the command of another tree (`VERIFICATION_RESULTS_E2E_DISPATCH_CLI`), it is the change's negative control
 
-
-- `refusal-fallback-omp.sh`
-
-  a Legion worker a provider refused stays off that model for the plugin's cooldown and returns when it ends, measured on four real panes of the pinned Oh My Pi:
-  two panes get content-filter refusals, before and after streamed text, and two get HTTP 429 with `retry-after: 60`, one retried by the transport and one with `x-should-retry: false`;
-  each pane's first request goes to the refused model and the next to the chain's next one;
-  the arming the pane recorded carries the cause and the due time that fallback calls for;
-  no request at all reaches the refused model between the fifth minute and the cooldown's end at the tenth, which is the window a restore of Oh My Pi's own would show in;
-  the first request after the cooldown goes to that model again;
-  the retried 429 ends as a timeout after ten minutes, and its return waits on the host's five-minute suppression;
-  the final 429 returns after its sixty-second suppression, with requests ten seconds apart so an early return is observable.
-  Needs an Oh My Pi (`LEGION_OMP_PATH`), `go` for its NATS server, `bun` with the checkout's dependencies and twenty-one minutes of driving time; no cluster, no PostgreSQL and no tmux, so a Legion pod and a devbox both run it.
 
 - `approved-version-news.sh`
 
@@ -2362,254 +2338,6 @@ Each item below names a checkpoint, then what it holds; an item that names no ch
   no write by the run outside LEGSMOKE and no interest outside it;
   the verdict refuses a synthetic outside issue, and the collector finds a real outside writer's events
 
-## dispatch-session-settings.sh
-
-INFRA-195's local-stack proof.
-Dispatch's live view shows a real Oh My Pi session's current model and thinking level and switches them from its header.
-The stack is real: Oh My Pi with this checkout's Envoy plugin, an Envoy listener, NATS, Postgres, Dispatch built from the checkout, and its page driven in Chromium.
-The rig never takes the page as its own oracle.
-Each value the header shows is compared with what the session reports without the page:
-RPC `get_state` (the model) and `get_available_models`, the `Thinking:` and `Available:` lines an `/effort` prompt prints (RPC `command_output`), the session file's `model_change`, `thinking_level_change`, card and user-message entries, and Dispatch's stored messages, read with the person's header.
-
-```bash
-LEGION_TEST_PG_DSN='postgres://postgres@127.0.0.1:5433/postgres?sslmode=disable' \
-  bash scripts/e2e/dispatch-session-settings.sh     # → "dispatch session settings e2e: PASS in <n>s", exit 0
-```
-
-The script does only the setup and the cleanup.
-The driver, [`lib/dispatch-session-settings.ts`](lib/dispatch-session-settings.ts), owns every Oh My Pi process and one held-open page, signed in as `alice`, and runs the checks in order, each its own function.
-The parts it drives are its siblings in `lib/`:
-[`session-settings-omp.ts`](lib/session-settings-omp.ts) (Oh My Pi in `--mode rpc`), [`session-settings-services.ts`](lib/session-settings-services.ts) (Dispatch, the listener and the bus), [`session-settings-browser.ts`](lib/session-settings-browser.ts) (the held-open page), [`session-settings-session-file.ts`](lib/session-settings-session-file.ts) (the session file's entries) and [`session-settings-common.ts`](lib/session-settings-common.ts) (the rig's setup, the transcript and the waits).
-
-It differs from [`dispatch-user-turns.sh`](#dispatch-user-turnssh) in these ways:
-
-- **It runs in an issue pod.**
-  It needs no docker, tmux, mise or root.
-  It uses `go`, `bun`, `jq`, `curl`, `psql`, `tar` and `python3`.
-
-- **Oh My Pi runs in `--mode rpc`, as a Legion pane runs it, not as the TUI in tmux.**
-  The command is `omp --extension <pi-envoy> --mode rpc`, with the plugin packed by [`lib/pack-plugin.sh`](#libpack-pluginsh) and unpacked as the worker image unpacks `/opt/legion/pi-envoy`.
-  The driver reads and writes the RPC protocol on the process's stdin and stdout.
-  The profile is an isolated `PI_CODING_AGENT_DIR` under a `HOME` of the run's own.
-  That `HOME` links `.omp/natives` to the caller's cache, as [`lib/omp-home.sh`](#libomp-homesh) does.
-  The Oh My Pi is `LEGION_TEST_OMP`, not a mise tool spec.
-
-- **The model turns use the caller's own provider keys, not the Hawk gateway.**
-  The script takes `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` out of its environment before it starts anything, so no build, install, service or log of the run inherits them, and gives them back to the driver alone, which takes them off its own environment at once and passes them to each Oh My Pi it starts and to no other process (Chromium included).
-  It sets no key of its own, and prints only each key's length.
-  A key is needed only for a model of its provider.
-
-- **Postgres is a loopback server the caller names**, in `LEGION_TEST_PG_DSN`.
-  The script creates a database of its own in it with `psql` and force-drops it with `psql` on any exit.
-  It takes the DSN only when [`lib/loopback-dsn.py`](#libloopback-dsnpy) takes it, through [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s `run_database_url`, which it calls in `setup`, before it builds or starts anything.
-  Dispatch's `DATABASE_URL` is the connection string `run_database_url` rebuilds from the keywords libpq reads of the DSN, with that database as its `dbname`, so no client of the run is handed the DSN's own text, and `setup` refuses a DSN the rebuild cannot carry.
-  psql is libpq, and Dispatch reads that rebuilt string with pgx (`pgxpool.ParseConfig`), which reads the keyword/value form as libpq does: the pinned `github.com/jackc/pgx/v5 v5.11.0` carries a port of libpq's parser, and `lib/loopback-dsn.sh` says what a raise of that pin moves.
-  In a pod, start one without root as `docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md` says.
-
-- **NATS is a pinned `nats-server`**: `LEGION_E2E_NATS_BIN`, or v2.15.1, which the rig installs once with `go install`.
-  In an issue pod it installs into `/legion/scratch/bin`, on the issue's volume, and otherwise into the run's own directory.
-  The server starts with JetStream on a port the kernel picks (`-p -1`).
-
-- **No variable of the caller's shell named `DISPATCH_*`, `ENVOY_*`, `NATS_*`, `OMP*`, `PI_*`, `PGHOSTADDR`, `PGSERVICE` or `PGSERVICEFILE` reaches any process of the run.**
-  A Legion pane's own Dispatch, Envoy and profile stay out of it, and the three `PG` variables stay out of every psql and every client the run starts.
-
-**The model list `picker-refusal` picks from is injected, not reported by the session.**
-The check makes the session refuse a model because it has no key for that model's provider.
-Under the run's keys, the session lists no such model, so its header cannot offer one.
-A bare NATS client publishes a `settings` frame on `agentstream.<session>.frames`.
-The frame's `seq` is above the session's own, and it lists the session's own models plus `google/gemini-2.5-flash`, a catalog model of a provider the run has no key for.
-The person picks that model.
-The refusal comes from the real session, and the page shows it.
-The check then reloads the page, so that the session's next replay puts its real frame back.
-Any process that can reach NATS can publish this frame.
-That is the frames subject's existing exposure, the one `dispatch-user-turns.sh`'s `a-forged-command-list-changes-nothing-on-the-page` drives.
-
-The default models are the cheapest reasoning models of each provider that the pinned host's `get_available_models` lists under a pod's keys:
-`anthropic/claude-haiku-5-5` and `openai/gpt-5-nano`.
-Their `/effort` lists differ, and the preflight refuses two models whose lists are the same.
-`anthropic/claude-haiku-5-5` offers `off, auto, low, medium, high, xhigh, max`, and `openai/gpt-5-nano` offers `off, auto, minimal, low, medium, high`.
-Before any check, the preflight runs a one-word prompt on each model, in a session with no plugin.
-
-The rig serves the checkout's built `packages/dispatch/web/dist` live.
-Do not run `bun run build:web` or `bun run e2e` in this checkout while a run is live, for the reason `dispatch-user-turns.sh` gives.
-
-Each item below names an input and its default, then what it means.
-
-- `LEGION_TEST_PG_DSN` — required
-
-  a loopback PostgreSQL with pgvector; the run makes and drops its own database there, and takes the DSN only when [`lib/loopback-dsn.py`](#libloopback-dsnpy) takes it
-
-- `LEGION_E2E_NATS_BIN` — the pinned `nats-server` v2.15.1, installed as above
-
-  another `nats-server`
-
-- `LEGION_TEST_OMP` — the `omp` on `PATH`, else the worker image's `/opt/omp/bin/omp`
-
-  the Oh My Pi to run.
-  The rig refuses a host whose first replay has no `commands` frame, because that host cannot run typed input from Dispatch
-
-- `SESSION_SETTINGS_MODELS` — `anthropic/claude-haiku-5-5 openai/gpt-5-nano`
-
-  two `provider/id` models the caller's keys serve.
-  The first is the profile's default model (every `modelRoles` entry) and the fallback target.
-  Two Anthropic models run every check but `fallback`:
-  Oh My Pi skips a same-provider fallback candidate after a turn with another Anthropic model's signed thinking, and only retries (dispatch://INFRA-309)
-
-- `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` — required for a model of that provider
-
-  passed through to Oh My Pi only
-
-- `SESSION_SETTINGS_CHROMIUM` — `/usr/bin/chromium`
-
-  the Chromium Playwright launches (`executablePath`); a pod has no Playwright browser of its own
-
-- `SESSION_SETTINGS_EVIDENCE_DIR` — a fresh directory under `TMPDIR`
-
-  kept and printed: `transcript.log`; `checks/`, one screenshot per check;
-  `logs/`, with the builds, the services, each Oh My Pi's stderr and RPC events (`omp-<label>.rpc.jsonl`), the Oh My Pi logs (`logs/omp/`) and the profile's `config.yml` and `models.yml`; and `sessions/`, each session file
-
-The profile's `config.yml` sets `defaultThinkingLevel: low` and every `modelRoles` entry to the first model, so no side request (a title, a summary) goes to another model.
-It also sets `retry.fallbackChains` (the key the fork's `session/retry-fallback-chains.ts` reads) from `rig-broken/broken-model` to the first model.
-`models.yml` adds the provider `rig-broken`:
-a literal key and one model, `broken-model`, whose `baseUrl` is a loopback port that a `python3` process of the run binds and never listens on.
-Every connection to that port is refused.
-
-Each check prints `== <name>`, what it observed, and `ok <name>`.
-The first check that fails ends the run non-zero and names itself.
-Check 2 of the plan is three checks here, so a passing run prints 20 `ok` lines.
-On any exit, the script stops what it started by the pid it started:
-the `nats-server`, the listener, Dispatch, the port holder and every Oh My Pi in `$work/omp.pids`.
-It stops an Oh My Pi only while that pid's command line still names the run's work directory.
-It also drops the database and removes the work directory.
-
-Each item below names a check, then what it holds.
-
-- `header-before-any-turn`
-
-  before any prompt, the header shows `get_state`'s model and the level on `/effort`'s `Thinking:` line.
-  The model picker offers exactly what `get_available_models` lists, and the thinking picker offers `/effort`'s `Available:` list, in its order.
-  No turn has run in the session file or on the page
-
-- `terminal-set-model`
-
-  RPC `set_model` to the second model, then back to the first.
-  The same open page shows each within 20 s of the RPC answer, `get_state` agrees, and the session file gains no user message
-
-- `terminal-set-thinking`
-
-  RPC `set_thinking_level medium`.
-  The page shows it within 20 s, `/effort` reports it, and no user message is added
-
-- `terminal-typed-effort`
-
-  an RPC `prompt` of `/effort high`, the host's own typed route.
-  It prints `Thinking set to high.`, the page shows `high` within 20 s, and no user message is added
-
-- `message-switch`
-
-  the composer sends `/model <second>` as a Send.
-  The header shows it within 20 s, and the session replies `Model set to <second>.`
-
-- `picker-model`
-
-  a pick of the first model.
-  Dispatch stores `/model <first>` authored by `alice`, the thread shows it as hers, and the session's reply `Model set to <first>.` shows on the switch line and in the thread.
-  `get_state` and the header agree, and the header shows the level `/effort` reports.
-  A composer prompt then runs, and its turn's `model` is the first model in the session file and on the page's turn label
-
-- `picker-auto-kept`
-
-  a pick of `auto`, then a pick of the second model.
-  `/effort` still reports `auto`, and the header shows `auto`
-
-- `picker-level-after-model`
-
-  a concrete level of the second model that the first model lacks (`minimal` by default), then a pick of the first model.
-  The level the header shows, and the one `/effort` reports, equals what `/effort` reports in a twin session after a person's `/model <first>` Send.
-  The twin is a second session of the same profile, brought to the same model and level through RPC
-
-- `picker-effort`
-
-  a pick of a concrete level (`medium`).
-  `/effort` reports it, and the header shows it
-
-- `picker-during-turn`
-
-  while a prompt runs `sleep 45` in the bash tool, a pick of the second model.
-  The session answers within 30 s, while `get_state` still says the turn is streaming.
-  The run's request that was already running is on the first model, and each request started after the answer is on the second.
-  The next composer prompt runs on the second model
-
-- `picker-refusal`
-
-  the injected list described above, then a pick of `google/gemini-2.5-flash`.
-  The switch line reads `The session answered: Failed to set model: No API key for google/gemini-2.5-flash`.
-  `get_state`, `/effort` and the header are unchanged.
-  A reload brings back the session's own list
-
-- `forged-switch-changes-nothing`
-
-  two sends to the session.
-  First, a frame forged with the listener token, in `dispatch-user-turns.sh`'s forged-frame shape:
-  a person-shaped steer naming a message Dispatch never stored, with the body `/model <the other model>`.
-  Second, an Envoy message `/effort <another level>` from a second client registered with the listener.
-  The session file records the forged attempt as handled (`envoy-dispatch-handled-attempt`), and both arrive as cards.
-  `get_state` and `/effort` are unchanged.
-  The check prints the values before, the values after, and what each would read had a switch been applied, which is its negative control
-
-- `agent-token-refused`
-
-  `POST /api/v1/agents/<id>/messages` with the body `/model <the other model>` and the session's Dispatch bearer gets 403 `OAUTH_SCOPE_REQUIRED`: that bearer holds no `person` scope.
-  Dispatch stores nothing new, and the session is unchanged
-
-- `other-session-unchanged`
-
-  a second session of the same profile, started before every switch, still reports the model and level it started with (`get_state`, `/effort`)
-
-- `no-answer`
-
-  the session's Oh My Pi gets `SIGSTOP`, and then a model is picked.
-  Dispatch's send does not fail: its attempt stays `pending` or `sent`.
-  After 30 s the switch line reads the no-answer text, the header keeps the values it had, and the pickers come back.
-  The process gets `SIGCONT` 65 s after the message was stored, so the late frame arrives as a card and a handled attempt.
-  The session's log records Dispatch's refusal (`attempt 1 was requested more than a minute ago`).
-  The same accept, asked again with the session's bearer, answers 409 `ACCEPT_STALE`.
-  `get_state` is unchanged, and Dispatch records no acceptance
-
-- `resume-keeps-switch`
-
-  one page, held open from before the first relaunch to the last step, and three steps.
-  **The switch stays (A2):** the process ends and is started again with `--resume <session file>`, which opens the same session;
-  `get_state` and `/effort` show the model and level picked last.
-  **Numbering:** once the resumed process has registered, a bare NATS client subscribes to `agentstream.<session>.control` and waits up to 30 s for the first control message the relay sends there (its `watch`, about every 10 s while a page is open), then 1 s more;
-  RPC `set_thinking_level` to another level then shows on the held page within 20 s with no reload, and the level set back shows too.
-  **Arming:** the process ends again and is started with `--resume <session file> --model <the other model>`;
-  `get_state` shows that model, and with no RPC change and no reload the held page shows it within 20 s of the registration.
-  The screenshot is the held page then.
-  RPC `set_model` (and `set_thinking_level`, when the level moved) puts the session back on the model and level picked last, and the reloaded header shows them.
-  A held-page step that times out reloads the page, to tell a report the page missed from one never made, and fails naming its step
-
-- `new-session-defaults`
-
-  a new session of the same profile reports the profile's default model and `low`, through RPC and on its own live view
-
-- `fallback`
-
-  a pick of `rig-broken/broken-model`, then a composer prompt.
-  That request fails, and the session file gains a `model_change` with role `fallback` to the first model.
-  The header shows the first model within 20 s of that entry, with no further user message.
-  The check prints how each request of the run ended, including the retry on the fallback model
-
-- `older-plugin-notice`
-
-  a session on `@sjawhar/pi-envoy` 10.24.0, a release before the settings frame (pinned in the script, since the newest release reports its settings once this one ships), installed with `bun add` into the run's directory, runs one prompt.
-  Its live view shows that turn's model, no picker, and the restart notice
-
-- `attribution`
-
-  `bob` sends a switch with `X-Dispatch-User: bob`, the header's own body (`/model <id>` as a steer).
-  Dispatch stores it as `bob`'s, the session answers it, and `alice`'s held-open page shows `bob` beside it in the thread
-
 ## verifiers-staging-token.sh
 
 ```sh
@@ -3384,61 +3112,6 @@ git -C <checkout> worktree remove --force "$TMPDIR/<head tree>"
 ```
 
 
-## refusal-fallback-omp.sh
-
-```sh
-LEGION_OMP_PATH=/opt/omp/bin/omp bash scripts/e2e/refusal-fallback-omp.sh     # → "refusal fallback e2e: PASS in <n>s", exit 0
-```
-
-A content-filter refusal must move the same session to the next model until the plugin's cooldown ends, so this proof measures both switches in a long turn.
-A rate limit instead waits only for the host's suppression.
-Its four panes run together for twenty-one minutes, outside the plugin's unit-test suite.
-The retried-429 pane needs the transport's ten-minute first-event budget, the host's five-minute suppression and the request after the return within that span.
-It runs on any Linux host with `bash`, `bun` (after `bun install` at the checkout's root) and `go`, which builds the one server it starts — no PostgreSQL, no Docker, no kube context and no tmux, so a Legion pod, a devbox and a runner holding the pinned binary all run it.
-`LEGION_OMP_PATH` is required and names the Oh My Pi every pane runs, an absolute executable, and the script prints which build it ran.
-It reaches no network:
-each pane's model gateway, the stand-in daemon and the stand-in Envoy listener are loopback servers of the driver's, and the NATS server the Envoy extension connects to is one the run builds and starts itself (`packages/envoy/internal/testnats/cmd/natsd`, on a port the kernel picks, logged to the evidence directory), since a session a listener can give no consumer receives nothing and its claim boot ends it.
-A pane that does not settle is bounded by the driving span and two allowances of 150 seconds for its last return and shutdown.
-The inventory allows thirty minutes, including setup, so the proof can report those failures itself.
-
-| check | what it holds |
-| :--- | :--- |
-| `prerequisites` | `bun` on PATH, the driver and the two packages' `node_modules`, and the Oh My Pi `LEGION_OMP_PATH` names, whose version is printed with the run's cooldown and drive times |
-| `nats` | the JetStream server the run builds and starts (`packages/envoy/internal/testnats/cmd/natsd`), whose URL the driver is given as `REFUSAL_FALLBACK_NATS_URL` |
-| `runs` | the driver (`packages/pi-legion/scripts/refusal-fallback-pane.ts`, run with `bun`), which prints one section per expectation of its own |
-
-Four Legion panes run together, each the root architect of its own issue, each one real `omp --mode rpc` child with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` loaded and its own OpenAI-shaped stand-in.
-The profile walks from `standin/strong-model` to `standin/weak-model`, with `retry.fallbackRevertPolicy: never` and `retry.rateLimitWalksChain: true`.
-The stand-in answers each request with a `bash sleep`, which keeps the turn running and makes the next request another reading of the model.
-The final-429 pane sleeps ten seconds; the other panes keep their 58-second sleeps even when the driving span grows.
-The panes differ in the answer that refuses:
-
-- `filtered-clean`: `finish_reason: content_filter` with no content, which Oh My Pi may replay, so the host walks its own chain and the plugin arms the return from the host's own reason;
-
-- `filtered-after-text`: the same after streamed text, which is replay-unsafe, so the host leaves the session where it is and the plugin walks the chain itself;
-
-- `rate-limited`: HTTP 429 with `retry-after: 60`, retried inside the transport until its first-event budget ends.
-  The host then sees a timeout with no retry-after, walks the chain and suppresses the model for its five-minute floor.
-  The plugin returns within one request's cadence after that suppression, before the ten-minute plugin cooldown would end.
-
-- `rate-limited-final`: the same 429 with `x-should-retry: false`, which the transport surfaces.
-  The host walks the chain and suppresses the model for sixty seconds.
-  This pane requests every ten seconds, so a plugin that ignores suppression produces a request before it ends.
-
-What the run holds each pane to:
-the first request goes to the refused model and the next to the chain's next one (`<pane>-walks-the-chain`);
-the arming the pane recorded in its own transcript has the cause and the due time that fallback calls for (`<pane>-arms-the-return`);
-no request at all goes to the refused model between the fifth minute and the end of the ten-minute cooldown (`<pane>-quiet-between-five-and-ten`), which is the window a restore of Oh My Pi's own would show in, since five minutes is its own floor for a suppression it cannot time;
-the first request after the cooldown goes to that model again (`<pane>-comes-back-after-ten`);
-and each rate-limited pane returns after its host suppression, with the transcript's `model_change` timestamp within one request's cadence after that suppression (`<pane>-comes-back-on-the-suppression`).
-The first request on the strong model must also precede the plugin cooldown's end.
-The transcript is needed because the host chooses a request's model before the plugin's context hook switches it: a request alone reads the switch one request late.
-Unlike a stage proof, a failed expectation does not stop the driver:
-every measurement is reported and any failed expectation makes the run exit non-zero.
-`REFUSAL_FALLBACK_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, or `/tmp` when it is unset, kept and printed) holds the transcript, `logs/nats.log` of the JetStream server the run starts, and a copy of every pane's Oh My Pi transcript;
-each pane's scratch root is under `TMPDIR` too, since a pod's own disk is small and its `TMPDIR` names the issue's volume.
-The run's own scratch directory, which holds the natsd it built and that server's JetStream store, is removed at the end with the server, however the run ended; the evidence directory is never touched.
-
 ## approved-version-news.sh
 
 ```sh
@@ -4072,22 +3745,22 @@ Exit status: 0 every check passed; 1 a check failed (`CHECK <check>: FAIL: …`)
 
 Prints what libpq reads from a PostgreSQL DSN, rewrites that DSN to name a run's own database, or refuses the DSN in one line.
 Python 3.9 or later, the standard library, and libpq itself, which it loads with `ctypes`.
-Nine call sites read a DSN with it before they start anything, each of which creates, resets or drops something on the server its caller's DSN names.
-Six are proofs of their own:
-[`verification-results.sh`](#verification-resultssh), [`dispatch-claimant-delivery.sh`](#dispatch-claimant-deliverysh), `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, [`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh).
-Each of those six call sites calls it in one line, through [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s `require_loopback_dsn` or through its `run_database_url`, which begins with the same check.
-Five of them source that file through [`lib/rig.sh`](#librigsh), and [`envoy-session-delivery.sh`](#envoy-session-deliverysh) sources it on its own:
+Eight call sites read a DSN with it before they start anything, each of which creates, resets or drops something on the server its caller's DSN names.
+Five are proofs of their own:
+[`verification-results.sh`](#verification-resultssh), [`dispatch-claimant-delivery.sh`](#dispatch-claimant-deliverysh), `clean-session-stop-tmux.sh`, `envoy-session-states.sh` and [`envoy-session-delivery.sh`](#envoy-session-deliverysh).
+Each of those five call sites calls it in one line, through [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s `require_loopback_dsn` or through its `run_database_url`, which begins with the same check.
+Four of them source that file through [`lib/rig.sh`](#librigsh), and [`envoy-session-delivery.sh`](#envoy-session-deliverysh) sources it on its own:
 
 ```sh
 require_loopback_dsn db_host DATABASE_URL "$database_url" "this run resets the database" || fail "$db_host"
 ```
 
-The seventh is [`approved-version-news.sh`](#approved-version-newssh)'s `arguments` check, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it builds or extracts anything, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself.
-The eighth is the skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`, which reads a batch's `SKILL_SCENARIOS_POSTGRES_URL` with `require_loopback_env` in `services_up`, checks there with `run_database_url_env` that a run's connection string can carry it, and gives each run's Dispatch the string `run_database_url` rebuilds, in `own_dispatch`, through the copy [`lib/rig.sh`](#librigsh) sources.
-The ninth is `hook-prompt-two-builds.sh`'s `prerequisites` check, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it takes the base commit's tree, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself.
+The sixth is [`approved-version-news.sh`](#approved-version-newssh)'s `arguments` check, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it builds or extracts anything, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself.
+The seventh is the skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`, which reads a batch's `SKILL_SCENARIOS_POSTGRES_URL` with `require_loopback_env` in `services_up`, checks there with `run_database_url_env` that a run's connection string can carry it, and gives each run's Dispatch the string `run_database_url` rebuilds, in `own_dispatch`, through the copy [`lib/rig.sh`](#librigsh) sources.
+The eighth is `hook-prompt-two-builds.sh`'s `prerequisites` check, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it takes the base commit's tree, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself.
 `require_loopback_env` takes the variable's name rather than its value and hands the value to `require_loopback_dsn` with the shell's xtrace off, so a run under `bash -x` traces no DSN, where a caller's own line that passed the DSN would trace it.
-[`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh) read their DSN with `run_database_url` alone, in the step that names the run's own database, through `run_database_url_env`, which takes the variable's name in the same way.
-They create and drop that database with `psql_env`, which takes the name in the same way too, and hand Dispatch the connection string `run_database_url_env` rebuilt from a subshell that turns xtrace off before it expands that string, so a run of either under `bash -x` traces no part of the DSN.
+[`envoy-session-delivery.sh`](#envoy-session-deliverysh) reads its DSN with `run_database_url` alone, in the step that names the run's own database, through `run_database_url_env`, which takes the variable's name in the same way.
+It creates and drops that database with `psql_env`, which takes the name in the same way too, and hands Dispatch the connection string `run_database_url_env` rebuilt from a subshell that turns xtrace off before it expands that string, so a run of it under `bash -x` traces no part of the DSN.
 Every proof that writes a server its caller's DSN names reads that DSN with this guard before it starts anything.
 That is the first of two frames for the whole-daemon proofs: this guard reads the caller's DSN with libpq in the shell, and the test binary each of them runs reads every DSN it builds from that one back with pgx inside itself (`DatabaseURL`, `packages/daemon/internal/testpg/testdb/testdb.go`).
 The rationale is written once, above `require_loopback_dsn` in [`lib/loopback-dsn.sh`](#libloopback-dsnsh): the client the run then writes that server with must be libpq too, because libpq and a URL parser read different text as the host.
@@ -4167,17 +3840,17 @@ The ninth, `hook-prompt-two-builds.sh`, sources it on its own, and calls `requir
   For a DSN the helper refuses it assigns VAR that refusal line and returns 1, the contract `require_loopback_dsn` has, so the caller chooses how the run ends.
   [`lib/loopback-dsn.py`](#libloopback-dsnpy) rebuilds that string from the keywords libpq reads and reads it back before it prints it, and NAME, the variable the caller read DSN from, starts the refusal a DSN it will not take earns.
   WHAT is what the run does on that server, in a few words.
-  This mode refuses every DSN the guard refuses, and a value the rebuilt string cannot carry as well, so [`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh) call it in their setup step as their one read of the DSN, before any build or service
+  This mode refuses every DSN the guard refuses, and a value the rebuilt string cannot carry as well, so [`envoy-session-delivery.sh`](#envoy-session-deliverysh) calls it in its setup step as its one read of the DSN, before any build or service
 
 - `run_database_url_env VAR NAME DATABASE WHAT`
 
   is `run_database_url` on the DSN the variable NAME holds, read inside the function rather than passed by its caller, as `require_loopback_env` reads it.
-  [`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh) call it, and so does the skill-scenario rig's `services_up`, for the placeholder database it checks a batch's URL against.
+  [`envoy-session-delivery.sh`](#envoy-session-deliverysh) calls it, and so does the skill-scenario rig's `services_up`, for the placeholder database it checks a batch's URL against.
 
 - `psql_env NAME ARG…`
 
   runs `psql` on the DSN the variable NAME holds, with ARG… after it, and returns `psql`'s status; the DSN is read inside the function rather than passed by its caller, as `require_loopback_env` reads it.
-  [`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh) create and drop their run's database through it.
+  [`envoy-session-delivery.sh`](#envoy-session-deliverysh) creates and drops its run's database through it.
 
 - `empty_public_schema URL`
 
@@ -4190,7 +3863,7 @@ The ninth, `hook-prompt-two-builds.sh`, sources it on its own, and calls `requir
 
 `require_loopback_dsn` and `run_database_url` share one call to `lib/loopback-dsn.py`, which takes the DSN from the environment of a command substitution's own subshell, so no process list holds the password.
 Every helper here turns the shell's xtrace off for itself (`local -`), so a run under `bash -x` traces no DSN and no connection string from inside one.
-A caller whose DSN is the value of NAME itself passes NAME alone, to `require_loopback_env`, `run_database_url_env` or `psql_env`; a caller that keeps the DSN or a connection string in a variable of its own traces it wherever it expands that variable with xtrace on, which is why [`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh) start Dispatch on theirs from a subshell that turns xtrace off first.
+A caller whose DSN is the value of NAME itself passes NAME alone, to `require_loopback_env`, `run_database_url_env` or `psql_env`; a caller that keeps the DSN or a connection string in a variable of its own traces it wherever it expands that variable with xtrace on, which is why [`envoy-session-delivery.sh`](#envoy-session-deliverysh) starts Dispatch on its own from a subshell that turns xtrace off first.
 
 ## lib/held-port.py
 
@@ -4709,7 +4382,7 @@ a file it can open takes both, which still reach the reader, and a file whose di
 A proof's last line, and the mark it rests on: the one rule for every script here whose `EXIT` trap prints PASS.
 Sourced by each of them, never run.
 Every other `EXIT` trap here that prints a verdict prints FAIL only, from a mark of its own, and its script does not source the lib.
-`burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `issue-pod-start-kind.sh`, `dispatch-claimant-delivery.sh`, `dispatch-served-addresses.sh`, `verification-results.sh`, `refusal-fallback-omp.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `hook-prompt-two-builds.sh` and [`approved-version-news.sh`](#approved-version-newssh) source it.
+`burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `issue-pod-start-kind.sh`, `dispatch-claimant-delivery.sh`, `dispatch-served-addresses.sh`, `verification-results.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `hook-prompt-two-builds.sh` and [`approved-version-news.sh`](#approved-version-newssh) source it.
 
 ```sh
 . "$root/scripts/e2e/lib/run-verdict.sh"     # sourced, never run
@@ -4734,8 +4407,8 @@ A run a signal ends never reaches that statement, so the mark alone keeps it fro
 The lib sets no signal trap, and a script needs none for this rule.
 bash runs a trapped signal's handler only once the foreground command returns, and a proof runs its driver in the foreground for up to an hour, so a trap would make a killed proof wait for its driver:
 measured in a Legion pod, a `TERM` trap held a shell's exit for 6069 ms behind a 6 s `sleep`, against 1217 ms with no trap.
-`dispatch-claimant-delivery.sh`, `verification-results.sh`, `refusal-fallback-omp.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh` and `dispatch-session-settings.sh` trap `INT` and `TERM` for their own teardown, and pass the signal's status (130, 143) to `run_verdict`:
-`dispatch-session-settings.sh` traps each to an `exit` with that status, which its `EXIT` trap reads, and the other five trap each to their teardown with it.
+`dispatch-claimant-delivery.sh`, `verification-results.sh`, `clean-session-stop-tmux.sh` and `envoy-session-states.sh` trap `INT` and `TERM` for their own teardown, and pass the signal's status (130, 143) to `run_verdict`:
+each traps them to its teardown with that status.
 A `HUP`, which none of them traps, reaches their `EXIT` trap as status 0 and reads FAIL by the mark.
 
 Each item below names a function, then what it does.
@@ -5122,7 +4795,7 @@ the daemon, and through the pane allow-list every pane, the controller, and each
 
 `make_omp_home DIR` creates `DIR/.omp` and links `DIR/.omp/natives` to the operator's native module cache ([The natives download](#the-natives-download)), so the run downloads nothing and removing `DIR` removes the link, never the cache.
 `omp_natives_dir` prints that cache's path: `$XDG_CACHE_HOME/omp/natives` when `XDG_CACHE_HOME` is set and `$XDG_CACHE_HOME/omp` exists, else `$HOME/.omp/natives`.
-`make_omp_home` and the four scripts that link a home of their own (`clean-session-stop-tmux.sh`, `dispatch-session-settings.sh`, `envoy-session-delivery.sh` and `envoy-session-states.sh`) all link to what it prints, and `lib/omp-home.test.ts` holds its rows.
+`make_omp_home` and the three scripts that link a home of their own (`clean-session-stop-tmux.sh`, `envoy-session-delivery.sh` and `envoy-session-states.sh`) all link to what it prints, and `lib/omp-home.test.ts` holds its rows.
 A second call on the same `DIR` replaces the link rather than writing one inside the cache through it (`ln -sfT`), and a real directory at `DIR/.omp/natives` fails the call.
 It first exports `MISE_DATA_DIR` and `XDG_CONFIG_HOME` as the operator's own, the paths each already resolves to, so what the daemon itself runs under `DIR` finds what it did under the operator's `HOME`:
 `mise` the same pinned Oh My Pi, `secrets` its secretsd config (the daemon resolves `provider_keys` with it), gh and jj their config.

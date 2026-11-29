@@ -15,9 +15,8 @@
 # still carries it into the trace. So a caller whose DSN is the value of NAME itself, `"$NAME"` at
 # the call, passes NAME alone, to require_loopback_env, run_database_url_env or psql_env. A caller
 # that keeps the DSN or a connection string in a variable of its own traces it wherever it expands
-# that variable, unless the shell's xtrace is off there: envoy-session-delivery.sh and
-# dispatch-session-settings.sh hand Dispatch the string run_database_url_env gave them from a
-# subshell that turns xtrace off first.
+# that variable, unless the shell's xtrace is off there: envoy-session-delivery.sh hands Dispatch
+# the string run_database_url_env gave it from a subshell that turns xtrace off first.
 
 # require_loopback_dsn VAR NAME DSN WHAT assigns VAR the host libpq reads from DSN, which is
 # 127.0.0.1, localhost or ::1, and returns 0. For a DSN the guard refuses it assigns VAR the
@@ -29,19 +28,19 @@
 # NAME is the environment variable the caller read DSN from, and it starts that line. WHAT is
 # what the run does on that server, in a few words.
 #
-# Eleven call sites read a DSN with this guard before they start anything, because the server
-# must be this machine's. Six are proofs of their own: verification-results.sh,
-# dispatch-claimant-delivery.sh, clean-session-stop-tmux.sh, envoy-session-states.sh,
-# envoy-session-delivery.sh and dispatch-session-settings.sh. The seventh is
+# Ten call sites read a DSN with this guard before they start anything, because the server
+# must be this machine's. Five are proofs of their own: verification-results.sh,
+# dispatch-claimant-delivery.sh, clean-session-stop-tmux.sh, envoy-session-states.sh and
+# envoy-session-delivery.sh. The sixth is
 # approved-version-news.sh's arguments check, which reads LEGION_TEST_PG_DSN with this guard,
-# through require_loopback_env, before it builds or extracts anything. The eighth is
+# through require_loopback_env, before it builds or extracts anything. The seventh is
 # packages/pi-legion/scripts/skill-scenarios/rig.sh, which reads a batch's
 # SKILL_SCENARIOS_POSTGRES_URL with this guard in services_up, through require_loopback_env and
 # run_database_url_env, and gives each run's Dispatch the string run_database_url rebuilds, in
-# own_dispatch. The ninth is hook-prompt-two-builds.sh, which sources this file itself and reads
+# own_dispatch. The eighth is hook-prompt-two-builds.sh, which sources this file itself and reads
 # LEGION_TEST_PG_DSN with this guard, through require_loopback_env, before it takes the base
-# commit's tree. Seven of the nine call sites call this function. envoy-session-delivery.sh and
-# dispatch-session-settings.sh read their DSN with run_database_url alone, through
+# commit's tree. Seven of the eight call sites call this function. envoy-session-delivery.sh
+# reads its DSN with run_database_url alone, through
 # run_database_url_env, which begins with this guard's own check. Every proof that writes a server
 # its caller's DSN names reads that DSN with this guard before it starts anything.
 #
@@ -122,10 +121,10 @@ require_loopback_env() {
 # what the run does on that server, in a few words.
 #
 # This mode refuses every DSN the guard refuses, and a value the rebuilt string cannot carry as
-# well. envoy-session-delivery.sh and dispatch-session-settings.sh therefore call it in their
-# setup step as their one read of the DSN, before the builds, the services and the `create
+# well. envoy-session-delivery.sh therefore calls it in its
+# setup step as its one read of the DSN, before the builds, the services and the `create
 # database`, so a refused input ends the run where the run's other refusals are. The database's
-# name is only the shell's pid and random bytes, so each has it that early. The four other
+# name is only the shell's pid and random bytes, so it has it that early. The four other
 # callers name a database per run or per attempt, and call this where that name is made.
 #
 # lib/loopback-dsn.py does the work: it rebuilds the connection string from the keywords libpq
@@ -146,7 +145,7 @@ run_database_url() {
 
 # run_database_url_env VAR NAME DATABASE WHAT is run_database_url on the DSN the variable NAME
 # holds, read here rather than at the call, for the reason require_loopback_env above gives.
-# envoy-session-delivery.sh and dispatch-session-settings.sh read LEGION_TEST_PG_DSN through it.
+# envoy-session-delivery.sh reads LEGION_TEST_PG_DSN through it.
 run_database_url_env() {
   local -
   set +x
@@ -155,8 +154,8 @@ run_database_url_env() {
 
 # psql_env NAME ARG… runs psql on the DSN the variable NAME holds, with ARG… after it, and
 # returns psql's status. The DSN is read here rather than at the call, for the reason
-# require_loopback_env above gives. envoy-session-delivery.sh and dispatch-session-settings.sh
-# create and drop their run's database through it.
+# require_loopback_env above gives. envoy-session-delivery.sh creates and drops its run's
+# database through it.
 psql_env() {
   local -
   set +x

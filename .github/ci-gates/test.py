@@ -26,13 +26,13 @@ GATE = gate("test", "test", runs=[
     ("scripts/semantic-line-breaks.test.ts", at("test", "Test the semantic line-break checker")),
     ("scripts/semantic-line-breaks.ts", "`scripts/semantic-line-breaks.test.ts#Bun.spawnSync` spawns it as `scripts/semantic-line-breaks.test.ts#SCRIPT`"),
     ("scripts/e2e/**", f"{at('test', E2E_LIB_TESTS)} (`scripts/e2e/lib/script-functions.test.ts#readers` scans scripts/e2e/*.sh and lib/*)"),
-    (CONTRACTS_SRC, "`scripts/e2e/lib/session-settings-services.ts#agentStreamControlSubject`; `scripts/dispatch/ask-census.ts#ArtifactReviewEventPayload`, "
+    (CONTRACTS_SRC, "`scripts/e2e/lib/dispatch-live-events.ts#LIVE_SOCKET_MAX_AGE_CLOSE`; `scripts/dispatch/ask-census.ts#ArtifactReviewEventPayload`, "
                     f"which {at('test', 'Test the Dispatch census script')} loads"),
     (TEST_FIXTURES_SRC, f"{at('test', E2E_LIB_TESTS)} and the other bun test steps import @legion/test-fixtures"),
     # The envoy-client sources, and cipher-client's with them, are the shared read below:
     # `scripts/e2e/lib/nats-stream.ts#natsAuthOptions` and `scripts/dispatch/ask-census.ts#DispatchClient`
     # import @legion/envoy-client/*.
-    ("packages/envoy-client/test/fake-dispatch.ts", "`scripts/e2e/lib/agent-replay.test.ts#startFakeDispatch` imports it by path"),
+    ("packages/envoy-client/test/fake-dispatch.ts", "`scripts/e2e/lib/step-records-read.test.ts#fakeDispatchFetch` imports it by path"),
     ("packages/envoy-client/test/route-answers.ts", "`scripts/dispatch/__tests__/moved-approval-production-check.test.ts#routeAnswer` and "
                                                     "`scripts/e2e/lib/dispatch-keyed-comment.test.ts#routeAnswer` import it by path"),
     ("packages/envoy-client/test/keyed-layer.ts", "`scripts/dispatch/__tests__/moved-approval-production-check.test.ts#keyedLayer` and "

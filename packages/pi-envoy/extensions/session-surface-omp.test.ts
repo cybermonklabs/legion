@@ -12,6 +12,7 @@ import {
   ompRoot,
   type Request,
   type Rpc,
+  type StandinProvider,
   sendRelayFrame,
   serveStandin,
   spawnRpc,
@@ -24,16 +25,18 @@ import { z } from "zod";
 import { SHELL_OUTPUT_MAX, SHELL_RECORD_FILE, type ShellCommandRecord } from "../src/typed-shell";
 import { NO_WINDOW_MODEL } from "../test/no-window-provider";
 
-// What the live view's three session-side surfaces do on the real Oh My Pi (dispatch://INFRA-812,
-// R3 and R4, and dispatch://INFRA-5271, R1): the `context` frame the session publishes about how
-// full its context window is (extensions/envoy.ts's `refreshAgentStreamContext` over
-// `@legion/pi-shared/agent-stream`'s `setContext`), with the `context-cleared` frame that takes it
-// away once the session reports no window (dispatch://INFRA-4325); a person's `!command`, which
-// the session runs itself before the host is handed the line (src/typed-shell.ts, read in
-// `runTypedInput`); and the Envoy card the session displays, which the stream carries as the
-// terminal shows it. All are read off the wire: the frames over a real NATS server, as the
-// Dispatch relay reads them, and the reply over the stand-in Dispatch. What reached the model is
-// read off the requests the binary sends the stand-in gateway, each held until the test answers it.
+// What the live view's session-side surfaces do on the real Oh My Pi (dispatch://INFRA-812, R3 and
+// R4, dispatch://INFRA-5271, R1, and dispatch://INFRA-195): the `context` frame the session
+// publishes about how full its context window is (extensions/envoy.ts's
+// `refreshAgentStreamContext` over `@legion/pi-shared/agent-stream`'s `setContext`), with the
+// `context-cleared` frame that takes it away once the session reports no window
+// (dispatch://INFRA-4325); a person's `!command`, which the session runs itself before the host
+// is handed the line (src/typed-shell.ts, read in `runTypedInput`); a person's `/model` and
+// `/effort`, which the host runs on the session, and the `settings` frame the header shows them
+// by; and the Envoy card the session displays, which the stream carries as the terminal shows it.
+// All are read off the wire: the frames over a real NATS server, as the Dispatch relay reads
+// them, and the reply over the stand-in Dispatch. What reached the model is read off the requests
+// the binary sends the stand-in gateway, each held until the test answers it.
 // LEGION_TEST_OMP names the binary, as in card-delivery-omp.test.ts, and LEGION_TEST_NATS_URL the
 // NATS server. A run without both skips, except on GitHub Actions, where the pi-envoy job
 // supplies both.
@@ -222,13 +225,14 @@ async function startSession(
     readonly config?: readonly string[];
     readonly env?: Record<string, string>;
     readonly noWindowModel?: boolean;
+    readonly providers?: readonly StandinProvider[];
     readonly prepare?: (paths: {
       readonly home: string;
       readonly workspace: string;
     }) => Promise<void>;
   } = {}
 ): Promise<SurfaceSession> {
-  const { config = [], env = {}, noWindowModel = false, prepare } = options;
+  const { config = [], env = {}, noWindowModel = false, providers, prepare } = options;
   const { binary, nats } = setup();
   const { home, workspace, sessions, root } = await ompRoot(
     binary,
@@ -299,6 +303,7 @@ async function startSession(
     for (const turn of turns) turn.reply([text("Case over.")]);
   });
   await writeStandinProfile(home, base, config, {
+    ...(providers !== undefined && { providers }),
     registered: noWindowModel ? [NO_WINDOW_MODEL.provider] : [],
   });
 
@@ -1068,6 +1073,109 @@ test.skipIf(skip)(
     expect(kinds.slice(-3)).toEqual(["settings", "context-cleared", "commands"]);
     expect(kinds).not.toContain("context");
     expect(replayed.frames.at(-2)?.seq).toBe(cleared.seq);
+  }
+);
+
+/** The models the settings session lists: two on the stand-in, each taking a thinking level, so
+ *  a `/model` has a model to move to and an `/effort` a level each request carries. */
+const SETTINGS_PROVIDERS: readonly StandinProvider[] = [
+  { provider: "standin", models: ["standin-model", "standin-other"], reasoning: true },
+];
+
+/** The settings session, booted once on `SETTINGS_PROVIDERS`, with a viewer attached: the model
+ *  and thinking level a viewer's header shows are the live view's `settings` frame. */
+let settingsSessionPromise: Promise<SurfaceSession> | undefined;
+async function settingsSession(): Promise<SurfaceSession> {
+  settingsSessionPromise ??= (async () => {
+    const session = await startSession({ providers: SETTINGS_PROVIDERS });
+    await session.arm();
+    return session;
+  })();
+  return settingsSessionPromise;
+}
+
+/** Runs one turn of `session` from an RPC prompt of `message`, answers it, and resolves with its
+ *  Messages request once the session has settled. */
+async function promptedTurn(session: SurfaceSession, message: string): Promise<Request> {
+  await session.command({ type: "prompt", message });
+  const turn = await session.nextTurn(`the model request of "${message}"`);
+  expect(conversation(turn.request)).toContain(message);
+  turn.reply([text("Answered.")]);
+  await session.settled();
+  return turn.request;
+}
+
+/** The newest `settings` frame the session published, once every frame it published so far is
+ *  read. */
+async function newestSettings(
+  session: SurfaceSession
+): Promise<Record<string, unknown> | undefined> {
+  await session.flushed();
+  return session.frames.filter((each) => each.frame.kind === "settings").at(-1)?.frame;
+}
+
+/** The thinking a Messages request asks for on a model that takes a budget, as the pin writes it. */
+const BudgetThinkingSchema = z.object({ type: z.literal("enabled"), budget_tokens: z.number() });
+
+/**
+ * Sends `line` as a person's Send, which the session hands the real host as typed input
+ * (`runTypedInput`, `pi.sendUserInput`), and resolves with the reply it posted once the session
+ * has settled. The host's own command ran it: no turn started for it.
+ */
+async function typedSwitch(session: SurfaceSession, line: string): Promise<string> {
+  const turns = session.turns.length;
+  const sent = await session.send(line);
+  const reply = await session.reply(sent, `the reply to \`${line}\``);
+  await session.settled();
+  expect(session.turns.length).toBe(turns);
+  return reply;
+}
+
+// The live view's model switch (dispatch://INFRA-195) on the real Oh My Pi: a person's Send of
+// `/model <provider/id>` reaches the host's own `/model`, which switches the running session. The
+// session answers with what the command printed, the header's next `settings` frame names the
+// model, and the next turn's request asks the model the person picked.
+test.skipIf(skip)(
+  "a Send of `/model standin/standin-other` switches the running session, and its next request names that model",
+  async () => {
+    const session = await settingsSession();
+    const before = await promptedTurn(session, "Which model answers?");
+    expect(before.body.model).toBe("standin-model");
+
+    expect(await typedSwitch(session, "/model standin/standin-other")).toBe(
+      "Model set to standin/standin-other."
+    );
+    expect(await newestSettings(session)).toMatchObject({
+      reported: true,
+      model: "standin/standin-other",
+    });
+    const after = await promptedTurn(session, "Which model answers now?");
+    expect(after.body.model).toBe("standin-other");
+  }
+);
+
+// The live view's thinking-level switch on the real Oh My Pi: a Send of `/effort low` reaches the
+// host's own `/effort`, and the level is what every later request asks the model to think with.
+// Measured on the pinned binary, the stand-in's models take a budget: a request at the session's
+// starting level (`high`) asks for 4000 tokens, half the models' 8000-token limit, and one at
+// `low` for 2048.
+test.skipIf(skip)(
+  "a Send of `/effort low` sets the running session's thinking level, and its next request asks for less thinking",
+  async () => {
+    const session = await settingsSession();
+    const before = BudgetThinkingSchema.parse(
+      (await promptedTurn(session, "How hard does it think?")).body.thinking
+    );
+
+    expect(await typedSwitch(session, "/effort low")).toBe("Thinking set to low.");
+    expect(await newestSettings(session)).toMatchObject({
+      reported: true,
+      thinking: { level: "low" },
+    });
+    const after = BudgetThinkingSchema.parse(
+      (await promptedTurn(session, "How hard does it think now?")).body.thinking
+    );
+    expect(after.budget_tokens).toBeLessThan(before.budget_tokens);
   }
 );
 

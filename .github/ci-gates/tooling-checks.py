@@ -5,7 +5,7 @@
 # here is what a step reads outside any program.
 GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
     (CONTRACTS_SRC, f"`scripts/dispatch/ask-census.ts#ArtifactReviewEventPayload` ({at(TOOLING_JOB, 'Typecheck the Dispatch census script')}); "
-                    f"`scripts/e2e/lib/session-settings-services.ts#agentStreamControlSubject` ({at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')})"),
+                    f"`scripts/e2e/lib/dispatch-live-events.ts#LIVE_SOCKET_MAX_AGE_CLOSE` ({at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')})"),
     (TEST_FIXTURES_SRC, f"{at(TOOLING_JOB, 'Typecheck the Dispatch census script')} and "
                         f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compile tests that import "
                         "@legion/test-fixtures"),
@@ -15,7 +15,7 @@ GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
                             f"itself is {SESSIONS_JOB}'s"),
     ("scripts/approval-eval/**", f"{at(TOOLING_JOB, 'Lint the approval-eval statistics')} and typecheck"),
     ("scripts/e2e/lib/**", f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')}: scripts/e2e/lib/tsconfig.json"),
-    ("packages/envoy-client/test/fake-dispatch.ts", f"`scripts/e2e/lib/agent-replay.test.ts#startFakeDispatch` imports it by path, and "
+    ("packages/envoy-client/test/fake-dispatch.ts", f"`scripts/e2e/lib/step-records-read.test.ts#fakeDispatchFetch` imports it by path, and "
                                                     f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles that test"),
     ("packages/pi-shared/test/omp-harness.ts", f"`scripts/e2e/lib/messages-standin.ts#messageStream` imports it by path, and "
                                                f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles that file"),
