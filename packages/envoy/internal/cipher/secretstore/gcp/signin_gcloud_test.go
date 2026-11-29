@@ -53,12 +53,12 @@ func TestTheGcloudLoginIsTheOneGcloudUses(t *testing.T) {
 			gcptest.UseNoADC(t, &opts)
 			gcloud := gcptest.UseGcloud(t, &opts, row.accounts...)
 			t.Setenv("CLOUDSDK_CORE_ACCOUNT", row.named)
-			w, err := gcptest.OpenWriter(t, opts)
+			w, err := openWriter(t, opts)
 			if err != nil {
 				t.Fatalf("OpenWriter: %v", err)
 			}
-			gcptest.Create(t, w, gcptest.SettingsPrefix+"scratch-test", "shh", map[string]string{policy.TagOwner: policy.OwnerShared, policy.TagTier: policy.TierHuman})
-			gcptest.RequireRunUnder(t, fake, gcloud, row.want)
+			create(t, w, gcptest.SettingsPrefix+"scratch-test", "shh", map[string]string{policy.TagOwner: policy.OwnerShared, policy.TagTier: policy.TierHuman})
+			requireRunUnder(t, fake, gcloud, row.want)
 		})
 	}
 }
@@ -78,7 +78,7 @@ func TestACoreAccountGcloudHoldsNoLoginForIsRefused(t *testing.T) {
 			gcptest.UseNoADC(t, &opts)
 			gcloud := gcptest.UseGcloud(t, &opts, accounts...)
 			t.Setenv("CLOUDSDK_CORE_ACCOUNT", "linus@example.com")
-			_, err := gcptest.OpenWriter(t, opts)
+			_, err := openWriter(t, opts)
 			if err == nil || !strings.Contains(err.Error(), "CLOUDSDK_CORE_ACCOUNT names an account gcloud holds no login for (not printed;") || strings.Contains(err.Error(), "linus@example.com") {
 				t.Fatalf("OpenWriter = %v; want a refusal naming CLOUDSDK_CORE_ACCOUNT, never the account it names", err)
 			}
@@ -114,14 +114,14 @@ func TestGcloudRunsWithTheCallersSettingsAndNoLogs(t *testing.T) {
 	t.Setenv("CLOUDSDK_CORE_DISABLE_FILE_LOGGING", "false")
 	t.Setenv("CLOUDSDK_CORE_LOG_HTTP", "true")
 	t.Setenv("CLOUDSDK_CORE_LOG_HTTP_REDACT_TOKEN", "false")
-	w, err := gcptest.OpenWriter(t, opts)
+	w, err := openWriter(t, opts)
 	if err != nil {
 		t.Fatalf("OpenWriter: %v", err)
 	}
 	if got, want := w.Identity(), "the active gcloud account (gcloud configuration default): ada@example.com impersonating robot@example.iam.gserviceaccount.com"; got != want {
 		t.Fatalf("Identity() = %q, want %q", got, want)
 	}
-	gcptest.Create(t, w, gcptest.SettingsPrefix+"scratch-test", "shh", map[string]string{policy.TagOwner: policy.OwnerShared, policy.TagTier: policy.TierAgent})
+	create(t, w, gcptest.SettingsPrefix+"scratch-test", "shh", map[string]string{policy.TagOwner: policy.OwnerShared, policy.TagTier: policy.TierAgent})
 	runs, commands := gcloud.Environments(t), gcloud.Commands(t)
 	if len(runs) == 0 || len(runs) != len(commands) {
 		t.Fatalf("gcloud ran %q with %d environments recorded; want at least one run, each recorded", commands, len(runs))
@@ -182,7 +182,7 @@ func TestRerunPrefixKeepsTheGcloudAccountChoice(t *testing.T) {
 			gcptest.UseNoADC(t, &opts)
 			gcptest.UseGcloud(t, &opts, row.accounts...)
 			t.Setenv("CLOUDSDK_CORE_ACCOUNT", row.named)
-			w, err := gcptest.OpenWriter(t, opts)
+			w, err := openWriter(t, opts)
 			if err != nil {
 				t.Fatalf("OpenWriter: %v", err)
 			}
@@ -215,7 +215,7 @@ func TestGcloudSettingsReadIsBestEffort(t *testing.T) {
 			}
 			meter := testwait.StartStallMeter(t)
 			started := time.Now()
-			w, err := gcptest.OpenWriter(t, opts)
+			w, err := openWriter(t, opts)
 			took := testwait.OnTimeWithin(t, meter, "the sign-in whose gcloud settings read "+mode+"s", started, waits, testwait.LateSlack)
 			if err != nil {
 				t.Fatalf("OpenWriter after %s: %v", took, err)
@@ -245,7 +245,7 @@ func TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline(t *testing.T) {
 	gcptest.UseGcloudThatAnswers(t, &opts, "ada@example.com", "hang", "")
 	meter := testwait.StartStallMeter(t)
 	started := time.Now()
-	_, err := gcptest.OpenWriterWithin(t, opts, secretstore.CallDeadline(300*time.Millisecond))
+	_, err := openWriterWithin(t, opts, secretstore.CallDeadline(300*time.Millisecond))
 	took := testwait.OnTimeWithin(t, meter, "the sign-in whose `gcloud auth list` never answers", started, 300*time.Millisecond, testwait.LateSlack)
 	if err == nil || !strings.Contains(err.Error(), "`gcloud auth list` did not answer within 300ms") {
 		t.Fatalf("OpenWriter after %s = %v; want a refusal naming the 300ms deadline", took, err)
@@ -267,16 +267,16 @@ func TestWithNoApplicationDefaultCredentialsEveryCallRunsUnderTheGcloudLogin(t *
 	gcptest.UseFake(t, &opts, fake)
 	gcptest.UseNoADC(t, &opts)
 	gcloud := gcptest.UseGcloud(t, &opts, "ada@example.com", "robot@acme-deployment.iam.gserviceaccount.com")
-	w, err := gcptest.OpenWriter(t, opts)
+	w, err := openWriter(t, opts)
 	if err != nil {
 		t.Fatalf("OpenWriter: %v", err)
 	}
 	if _, err := w.List(context.Background(), gcptest.SettingsPrefix, secretstore.ReadOptions{IncludeDeleted: true}); err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	gcptest.RequireRunUnder(t, fake, gcloud, "ada@example.com")
-	gcptest.Create(t, w, gcptest.SettingsPrefix+"scratch-test", "shh", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent})
-	gcptest.RequireRunUnder(t, fake, gcloud, "ada@example.com")
+	requireRunUnder(t, fake, gcloud, "ada@example.com")
+	create(t, w, gcptest.SettingsPrefix+"scratch-test", "shh", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent})
+	requireRunUnder(t, fake, gcloud, "ada@example.com")
 }
 
 // TestAReadUnderTheGcloudLoginMakesNoUserinfoCall: a sign-in and a list make no userinfo call, so a
@@ -295,15 +295,28 @@ func TestAReadUnderTheGcloudLoginMakesNoUserinfoCall(t *testing.T) {
 		userinfoCalls++
 		return "", errors.New("insufficient authentication scopes")
 	}
-	w, err := gcptest.OpenWriter(t, opts)
+	w, err := openWriter(t, opts)
 	if err != nil {
 		t.Fatalf("OpenWriter: %v", err)
 	}
 	if _, err := w.List(context.Background(), gcptest.SettingsPrefix, secretstore.ReadOptions{IncludeDeleted: true}); err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	gcptest.RequireRunUnder(t, fake, gcloud, "ada@example.com")
+	requireRunUnder(t, fake, gcloud, "ada@example.com")
 	if userinfoCalls != 0 {
 		t.Fatalf("the sign-in and the list made %d userinfo calls, want none", userinfoCalls)
+	}
+}
+
+// requireRunUnder fails t unless every Secret Manager call fake took so far, and at least one,
+// carried the token the stub gcloud lends account, and gcloud lent tokens for account alone.
+func requireRunUnder(t *testing.T, fake *gcptest.FakeSecretManager, gcloud gcptest.GcloudStub, account string) {
+	t.Helper()
+	if got, calls := fake.CalledUnder(); got != "Bearer "+gcptest.StubTokenPrefix+account || calls == 0 {
+		t.Fatalf("Secret Manager calls ran under %q (%d calls), want only %s's gcloud token", got, calls, account)
+	}
+	lent := gcloud.Lent(t)
+	if len(lent) == 0 || slices.ContainsFunc(lent, func(a string) bool { return a != account }) {
+		t.Fatalf("gcloud lent tokens for %v, want %s's alone", lent, account)
 	}
 }

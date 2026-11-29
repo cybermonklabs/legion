@@ -37,12 +37,12 @@ func TestADeleteSetsTheDeletionMomentAndNoEarliestPurge(t *testing.T) {
 	opts := gcptest.Failing(t)
 	gcptest.UseFake(t, &opts, gcptest.NewFakeSecretManager())
 	gcptest.UseIdentity(t, &opts, "authorized_user", "ada@example.com")
-	w, err := gcptest.OpenWriter(t, opts)
+	w, err := openWriter(t, opts)
 	if err != nil {
 		t.Fatalf("OpenWriter: %v", err)
 	}
 	id := gcptest.SettingsPrefix + "scratch-test"
-	gcptest.Create(t, w, id, "shh", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent})
+	create(t, w, id, "shh", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent})
 	deleted, err := w.Delete(ctx, id)
 	if err != nil || deleted.IsZero() {
 		t.Fatalf("Delete = %v, %v; want the moment Secret Manager deletes it", deleted, err)
@@ -74,12 +74,12 @@ func TestARefusedTagWriteOfASharedSecretIsAccessDeniedAndNotLanded(t *testing.T)
 	opts := gcptest.Failing(t)
 	gcptest.UseFake(t, &opts, fake)
 	gcptest.UseIdentity(t, &opts, "authorized_user", "ada@example.com")
-	w, err := gcptest.OpenWriter(t, opts)
+	w, err := openWriter(t, opts)
 	if err != nil {
 		t.Fatalf("OpenWriter: %v", err)
 	}
 	id := gcptest.SettingsPrefix + "scratch-test"
-	gcptest.Create(t, w, id, "shh", map[string]string{policy.TagOwner: policy.OwnerShared, policy.TagTier: policy.TierAgent})
+	create(t, w, id, "shh", map[string]string{policy.TagOwner: policy.OwnerShared, policy.TagTier: policy.TierAgent})
 	fake.Mu.Lock()
 	fake.RefuseAnnotationUpdates = true
 	fake.Mu.Unlock()

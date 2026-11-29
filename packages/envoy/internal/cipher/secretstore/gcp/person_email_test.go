@@ -84,7 +84,7 @@ func TestPersonEmailIsTheUserinfoEmailOfTheTokenItSignsInWith(t *testing.T) {
 			row.use(t, &opts)
 			var asked string
 			recordUserinfo(&opts, &asked)
-			w, err := gcptest.OpenWriter(t, opts)
+			w, err := openWriter(t, opts)
 			if err != nil {
 				t.Fatalf("OpenWriter: %v", err)
 			}
@@ -130,7 +130,7 @@ func TestPersonEmailRefusesATokenUserinfoNamesNoPersonFor(t *testing.T) {
 			row.use(t, &opts)
 			var asked string
 			recordUserinfo(&opts, &asked)
-			w, err := gcptest.OpenWriter(t, opts)
+			w, err := openWriter(t, opts)
 			if err != nil {
 				t.Fatalf("OpenWriter: %v", err)
 			}

@@ -307,35 +307,3 @@ func UseGcloudConfigurations(t *testing.T, o *gcp.Options, active string, config
 // VMConfigurations are the two gcloud configurations of a Google VM a person also works on, as
 // UseGcloudConfigurations takes them: the machine's own, box, and the person's, person.
 var VMConfigurations = map[string]string{"box": "box@example.iam.gserviceaccount.com", "person": "grace@example.com"}
-
-// OrderSetup is the sources of the order of credential sources UseOrderSources makes present,
-// each on top of the ones before it: a service-account key file for each email it names, and the
-// value of each variable it names.
-type OrderSetup struct {
-	WellKnown, ChosenConfig, ChosenAccount, CredentialsFile, LentToken string
-}
-
-// UseOrderSources makes present each source setup names, writing the key files with tokenURI as
-// their token endpoint: the well-known credentials file in dir, a credentials file
-// GOOGLE_APPLICATION_CREDENTIALS names, CLOUDSDK_ACTIVE_CONFIG_NAME, CLOUDSDK_CORE_ACCOUNT and a
-// lent access token.
-func UseOrderSources(t *testing.T, dir, tokenURI string, setup OrderSetup) {
-	t.Helper()
-	if setup.WellKnown != "" {
-		WriteServiceAccountFile(t, filepath.Join(dir, "application_default_credentials.json"), setup.WellKnown, tokenURI)
-	}
-	if setup.ChosenConfig != "" {
-		t.Setenv("CLOUDSDK_ACTIVE_CONFIG_NAME", setup.ChosenConfig)
-	}
-	if setup.ChosenAccount != "" {
-		t.Setenv("CLOUDSDK_CORE_ACCOUNT", setup.ChosenAccount)
-	}
-	if setup.CredentialsFile != "" {
-		path := filepath.Join(t.TempDir(), "credentials.json")
-		WriteServiceAccountFile(t, path, setup.CredentialsFile, tokenURI)
-		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", path)
-	}
-	if setup.LentToken != "" {
-		t.Setenv("CLOUDSDK_AUTH_ACCESS_TOKEN", setup.LentToken)
-	}
-}

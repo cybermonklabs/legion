@@ -24,10 +24,10 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// GcloudChildFile is the variable that names the file the stub gcloud's child writes its pid to
+// gcloudChildFile is the variable that names the file the stub gcloud's child writes its pid to
 // (GcloudStubIn). The child inherits it, so it also marks the child's environment as this test's
 // (ours).
-const GcloudChildFile = "AGENT_SECRETS_TEST_GCLOUD_CHILD"
+const gcloudChildFile = "AGENT_SECRETS_TEST_GCLOUD_CHILD"
 
 // GcloudChild is the child of the stub gcloud GcloudStubIn writes, by the file it writes its pid
 // to; or, with EnvFile set, another process of that stub (the stub's own, in the CLI's
@@ -38,29 +38,16 @@ type GcloudChild struct {
 	EnvFile string
 }
 
-// UseGcloudWhoseChildHoldsItsOutput is a stub gcloud that never answers, whatever it is asked: it
-// starts a child that holds its standard output open, as gcloud's Python does under a shell
-// script that does not exec it, and waits on it. The child writes its own pid to a file before it
-// waits, so it names itself even where the stub is killed first. It waits for as long as the
-// process that wrote the stub runs, which is no bound of the test's: it only keeps a child the
-// kill missed from outliving a test binary that was killed itself. A child still running when t
-// ends is killed (CleanUp), and t fails where /proc cannot say whether it still runs. It answers
-// the stub's path.
-func UseGcloudWhoseChildHoldsItsOutput(t *testing.T) (string, GcloudChild) {
-	t.Helper()
-	return GcloudStubIn(t, t.TempDir(), "wait")
-}
-
-// GcloudStubIn writes UseGcloudWhoseChildHoldsItsOutput's stub gcloud into dir, the file its
+// GcloudStubIn writes a stub gcloud that starts a child holding its output into dir, the file its
 // child names itself in beside it, and answers the stub's path. The stub ends with last once it
 // has started the child: "wait" waits on the child, never answering; "exit 0" exits at once,
 // leaving the child holding the output, as a wrapper that does not wait for what it started does.
 func GcloudStubIn(t *testing.T, dir, last string) (string, GcloudChild) {
 	t.Helper()
 	child := GcloudChild{PidFile: filepath.Join(dir, "child.pid")}
-	t.Setenv(GcloudChildFile, child.PidFile)
+	t.Setenv(gcloudChildFile, child.PidFile)
 	script := "#!/bin/sh\n" +
-		`/bin/sh -c 'echo $$ >"$` + GcloudChildFile + `"; while kill -0 ` + strconv.Itoa(os.Getpid()) + ` 2>/dev/null; do sleep 1; done' &` + "\n" +
+		`/bin/sh -c 'echo $$ >"$` + gcloudChildFile + `"; while kill -0 ` + strconv.Itoa(os.Getpid()) + ` 2>/dev/null; do sleep 1; done' &` + "\n" +
 		last + "\n"
 	path := filepath.Join(dir, "gcloud")
 	if err := testexec.WriteFile(path, []byte(script), 0o755); err != nil {
@@ -147,7 +134,7 @@ func (c GcloudChild) ours(t *testing.T, pid int) (bool, error) {
 			readErr = err
 			return false
 		default:
-			answer, readErr = slices.Contains(strings.Split(string(environ), "\x00"), GcloudChildFile+"="+marker), nil
+			answer, readErr = slices.Contains(strings.Split(string(environ), "\x00"), gcloudChildFile+"="+marker), nil
 		}
 		return true
 	})

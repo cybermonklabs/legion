@@ -70,7 +70,7 @@ func TestIdentityNamesThePrincipalOfEachSource(t *testing.T) {
 				userinfoCalls++
 				return "", errors.New("the test answers no userinfo")
 			}
-			w, err := gcptest.OpenWriter(t, opts)
+			w, err := openWriter(t, opts)
 			if err != nil {
 				t.Fatalf("OpenWriter: %v", err)
 			}

@@ -31,16 +31,16 @@ import (
 // and the prefix in that project.
 const (
 	SettingsProject = "100000000001"
-	SettingsKMSKey  = "projects/acme-deployment/locations/global/keyRings/agent-secrets/cryptoKeys/agent-secrets"
+	settingsKMSKey  = "projects/acme-deployment/locations/global/keyRings/agent-secrets/cryptoKeys/agent-secrets"
 	SettingsPrefix  = "projects/100000000001/secrets/agent-secrets-"
 )
 
 // Settings are a GCP broker's GET /v1/settings as the writer reads them (secretstore.Settings),
-// with SettingsProject, SettingsKMSKey and SettingsPrefix, each field printing as it is.
+// with SettingsProject, settingsKMSKey and SettingsPrefix, each field printing as it is.
 func Settings() secretstore.Settings {
 	return secretstore.Settings{
 		Store: gcp.Name, Prefix: SettingsPrefix,
-		Fields: map[string]string{"gcp_project": SettingsProject, "kms_key_name": SettingsKMSKey},
+		Fields: map[string]string{"gcp_project": SettingsProject, "kms_key_name": settingsKMSKey},
 	}
 }
 
@@ -115,7 +115,7 @@ func UseIdentity(t *testing.T, o *gcp.Options, kind, email string) {
 	t.Setenv("CLOUDSDK_AUTH_ACCESS_TOKEN", "")
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
 	t.Setenv("CLOUDSDK_CORE_ACCOUNT", "")
-	UseEmptyGcloudConfigDir(t)
+	useEmptyGcloudConfigDir(t)
 	token := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fake"})
 	if kind == "" {
 		o.Userinfo = UserinfoOf(email)
@@ -156,10 +156,10 @@ func UseIdentity(t *testing.T, o *gcp.Options, kind, email string) {
 	}
 }
 
-// UseEmptyGcloudConfigDir points HOME and CLOUDSDK_CONFIG at an empty directory for the rest of
+// useEmptyGcloudConfigDir points HOME and CLOUDSDK_CONFIG at an empty directory for the rest of
 // t, so no well-known credentials file and no gcloud configuration of the developer's own is
 // read, and clears CLOUDSDK_ACTIVE_CONFIG_NAME.
-func UseEmptyGcloudConfigDir(t *testing.T) {
+func useEmptyGcloudConfigDir(t *testing.T) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -176,7 +176,7 @@ func UseNoADC(t *testing.T, o *gcp.Options) {
 	t.Helper()
 	t.Setenv("CLOUDSDK_AUTH_ACCESS_TOKEN", "")
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
-	UseEmptyGcloudConfigDir(t)
+	useEmptyGcloudConfigDir(t)
 	o.MetadataToken = func(context.Context) (*google.Credentials, error) {
 		return nil, fmt.Errorf("%w: the test has none", googleidentity.ErrNoMetadataServer)
 	}
@@ -236,11 +236,11 @@ func UserinfoOf(email string) func(context.Context, *google.Credentials) (string
 // the token StubTokenPrefix + account, so a test reads whose login a call ran under.
 const StubTokenPrefix = "stub-gcloud-token-for-"
 
-// GcloudVariables are the variables the stub gcloud records from its environment on every run:
+// gcloudVariables are the variables the stub gcloud records from its environment on every run:
 // those that choose the login or the token gcloud lends (an access token, an account, impersonation,
 // an access token file, a credential file override), and those that keep it from prompting, from
 // writing log files and from printing its HTTP traffic.
-var GcloudVariables = []string{
+var gcloudVariables = []string{
 	"CLOUDSDK_AUTH_ACCESS_TOKEN",
 	"CLOUDSDK_AUTH_ACCESS_TOKEN_FILE",
 	"CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
@@ -262,7 +262,7 @@ type GcloudStub struct{ dir string }
 // its environment sets, as gcloud shows environment overrides there, and `auth print-access-token
 // … <account>` with StubTokenPrefix plus that account (the last word that is not a flag). It
 // refuses any other command, and records every command line it runs and, for each run,
-// GcloudVariables as its environment holds them. It also clears the variables a developer's own
+// gcloudVariables as its environment holds them. It also clears the variables a developer's own
 // shell could set to steer the sign-in, GOOGLE_APPLICATION_CREDENTIALS, CLOUDSDK_CORE_ACCOUNT,
 // CLOUDSDK_ACTIVE_CONFIG_NAME and CLOUDSDK_AUTH_ACCESS_TOKEN, and points HOME and CLOUDSDK_CONFIG
 // at an empty directory, so no test reaches the developer's own gcloud or credentials.
@@ -281,7 +281,7 @@ func UseGcloud(t *testing.T, o *gcp.Options, accounts ...string) GcloudStub {
 	script := strings.Join([]string{
 		"#!/bin/sh",
 		`printf '%s\n' "$*" >>` + shellword.Word(filepath.Join(dir, "commands")),
-		`for name in ` + strings.Join(GcloudVariables, " ") + `; do eval "value=\${$name-unset}"; printf '%s=%s\n' "$name" "$value"; done >>` + environments,
+		`for name in ` + strings.Join(gcloudVariables, " ") + `; do eval "value=\${$name-unset}"; printf '%s=%s\n' "$name" "$value"; done >>` + environments,
 		`printf '%s\n' -- >>` + environments,
 		`case "$1 $2" in`,
 		`"auth list") active=${CLOUDSDK_CORE_ACCOUNT:-` + first + `}; sep=; printf '['; for account in ` + strings.Join(words, " ") + `; do status=; [ "$account" = "$active" ] && status=ACTIVE; printf '%s{"account":"%s","status":"%s"}' "$sep" "$account" "$status"; sep=,; done; printf ']\n' ;;`,
@@ -298,12 +298,12 @@ func UseGcloud(t *testing.T, o *gcp.Options, accounts ...string) GcloudStub {
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
 	t.Setenv("CLOUDSDK_CORE_ACCOUNT", "")
 	t.Setenv("CLOUDSDK_AUTH_ACCESS_TOKEN", "")
-	UseEmptyGcloudConfigDir(t)
+	useEmptyGcloudConfigDir(t)
 	UsePathGcloud(o)
 	return GcloudStub{dir}
 }
 
-// Environments is, for each run of the stub in order, GcloudVariables as its environment held
+// Environments is, for each run of the stub in order, gcloudVariables as its environment held
 // them, "unset" for one it did not hold.
 func (g GcloudStub) Environments(t *testing.T) []map[string]string {
 	t.Helper()
@@ -416,19 +416,6 @@ func (g GcloudStub) Lent(t *testing.T) []string {
 
 // Dir is the directory the stub gcloud is in, alone, which PATH names.
 func (g GcloudStub) Dir() string { return g.dir }
-
-// RequireRunUnder fails t unless every Secret Manager call fake took so far, and at least one,
-// carried the token the stub gcloud lends account, and gcloud lent tokens for account alone.
-func RequireRunUnder(t *testing.T, fake *FakeSecretManager, gcloud GcloudStub, account string) {
-	t.Helper()
-	if got, calls := fake.CalledUnder(); got != "Bearer "+StubTokenPrefix+account || calls == 0 {
-		t.Fatalf("Secret Manager calls ran under %q (%d calls), want only %s's gcloud token", got, calls, account)
-	}
-	lent := gcloud.Lent(t)
-	if len(lent) == 0 || slices.ContainsFunc(lent, func(a string) bool { return a != account }) {
-		t.Fatalf("gcloud lent tokens for %v, want %s's alone", lent, account)
-	}
-}
 
 // UseGcloudThatAnswers puts a stub gcloud alone on PATH for the rest of t that holds one login,
 // account, answers `auth print-access-token` with StubTokenPrefix + account, and answers `auth

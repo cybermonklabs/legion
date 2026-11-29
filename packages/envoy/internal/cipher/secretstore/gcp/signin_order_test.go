@@ -54,7 +54,7 @@ func TestAMachineIdentitySignsEveryWriteAndNamesItself(t *testing.T) {
 			gcptest.UseFake(t, &opts, fake)
 			gcloud := gcptest.UseGcloud(t, &opts, "ada@example.com")
 			gcptest.UseIdentity(t, &opts, row.kind, machine)
-			w, err := gcptest.OpenWriter(t, opts)
+			w, err := openWriter(t, opts)
 			if err != nil {
 				t.Fatalf("OpenWriter: %v", err)
 			}
@@ -62,7 +62,7 @@ func TestAMachineIdentitySignsEveryWriteAndNamesItself(t *testing.T) {
 				t.Fatalf("Identity() = %q, want %q", got, row.identity)
 			}
 			id := gcptest.SettingsPrefix + "scratch-test"
-			gcptest.Create(t, w, id, "first", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent})
+			create(t, w, id, "first", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent})
 			if err := w.Set(ctx, id, "second"); err != nil {
 				t.Fatalf("Set: %v", err)
 			}
@@ -135,7 +135,7 @@ func TestALentTokenWithoutAnEmailScopeSignsEveryWrite(t *testing.T) {
 			return held.Secret.GetExpireTime() == nil && held.EtagCounter == 3
 		}},
 		{"create, then retag to another owner", false, func(ctx context.Context, t *testing.T, w secretstore.Writer) error {
-			gcptest.Create(t, w, id, "shh", map[string]string{policy.TagOwner: "someone@example.com", policy.TagTier: policy.TierHuman})
+			create(t, w, id, "shh", map[string]string{policy.TagOwner: "someone@example.com", policy.TagTier: policy.TierHuman})
 			return retag(ctx, w, id, map[string]string{policy.TagOwner: "grace@example.com"})
 		}, func(held *gcptest.FakeSecret) bool {
 			return held.Secret.GetAnnotations()[policy.TagOwner] == "grace@example.com"
@@ -149,7 +149,7 @@ func TestALentTokenWithoutAnEmailScopeSignsEveryWrite(t *testing.T) {
 			opts := gcptest.Failing(t)
 			gcptest.UseFake(t, &opts, fake)
 			gcptest.UseCloudPlatformToken(t, &opts)
-			w, err := gcptest.OpenWriter(t, opts)
+			w, err := openWriter(t, opts)
 			if err != nil {
 				t.Fatalf("OpenWriter: %v", err)
 			}
@@ -207,11 +207,11 @@ func TestALentTokenOutranksEveryOtherCredential(t *testing.T) {
 			gcptest.UseFake(t, &opts, fake)
 			gcloud := row.use(t, &opts)
 			gcptest.UseLentAccessToken(t, &opts, "lent-ada-token", "ada@example.com")
-			w, err := gcptest.OpenWriter(t, opts)
+			w, err := openWriter(t, opts)
 			if err != nil {
 				t.Fatalf("OpenWriter: %v", err)
 			}
-			gcptest.Create(t, w, gcptest.SettingsPrefix+"scratch-test", "shh", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent})
+			create(t, w, gcptest.SettingsPrefix+"scratch-test", "shh", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent})
 			if _, err := w.List(context.Background(), gcptest.SettingsPrefix, secretstore.ReadOptions{IncludeDeleted: true}); err != nil {
 				t.Fatalf("List: %v", err)
 			}
@@ -245,7 +245,7 @@ func TestWithNoCredentialAtAllTheSignInIsRefused(t *testing.T) {
 			gcptest.UseFake(t, &opts, fake)
 			gcptest.UseNoADC(t, &opts)
 			row.gcloud(t, &opts)
-			_, err := gcptest.OpenWriter(t, opts)
+			_, err := openWriter(t, opts)
 			if err == nil || !strings.Contains(err.Error(), "CLOUDSDK_AUTH_ACCESS_TOKEN") || !strings.Contains(err.Error(), "gcloud") {
 				t.Fatalf("OpenWriter = %v; want a refusal naming each source it tried", err)
 			}
@@ -273,7 +273,7 @@ func TestACredentialsFileIsNeverPassedOverForTheGcloudLogin(t *testing.T) {
 		gcptest.UseNoADC(t, &opts)
 		gcloud := gcptest.UseGcloud(t, &opts, "ada@example.com")
 		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "absent.json"))
-		_, err := gcptest.OpenWriter(t, opts)
+		_, err := openWriter(t, opts)
 		if err == nil || !strings.Contains(err.Error(), "the credentials file GOOGLE_APPLICATION_CREDENTIALS names") {
 			t.Fatalf("OpenWriter = %v; want the refusal of the file GOOGLE_APPLICATION_CREDENTIALS names", err)
 		}
@@ -294,11 +294,11 @@ func TestACredentialsFileIsNeverPassedOverForTheGcloudLogin(t *testing.T) {
 			gcptest.UseFake(t, &opts, fake)
 			gcloud := gcptest.UseGcloud(t, &opts, row.gcloudLogin)
 			gcptest.UseIdentity(t, &opts, row.kind, row.email)
-			w, err := gcptest.OpenWriter(t, opts)
+			w, err := openWriter(t, opts)
 			if err != nil {
 				t.Fatalf("OpenWriter: %v", err)
 			}
-			gcptest.Create(t, w, gcptest.SettingsPrefix+"scratch-test", "shh", map[string]string{policy.TagOwner: policy.OwnerShared, policy.TagTier: policy.TierHuman})
+			create(t, w, gcptest.SettingsPrefix+"scratch-test", "shh", map[string]string{policy.TagOwner: policy.OwnerShared, policy.TagTier: policy.TierHuman})
 			if got, calls := fake.CalledUnder(); got != "Bearer fake" || calls == 0 {
 				t.Fatalf("Secret Manager calls ran under %q (%d calls), want only the credentials file's", got, calls)
 			}

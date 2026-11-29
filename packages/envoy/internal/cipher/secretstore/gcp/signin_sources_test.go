@@ -42,7 +42,7 @@ func TestAChosenConfigurationSignsInWithItsLogin(t *testing.T) {
 	gcptest.UseFake(t, &opts, fake)
 	gcptest.UseGcloudConfigurations(t, &opts, "box", gcptest.VMConfigurations)
 	t.Setenv("CLOUDSDK_ACTIVE_CONFIG_NAME", "person")
-	w, err := gcptest.OpenWriter(t, opts)
+	w, err := openWriter(t, opts)
 	if err != nil {
 		t.Fatalf("OpenWriter: %v", err)
 	}
@@ -134,7 +134,7 @@ func TestAStoreRefusalNamesTheSourceAndHowToChooseAnother(t *testing.T) {
 					userinfoCalls++
 					return "", errors.New("the test answers no userinfo")
 				}
-				w, err := gcptest.OpenWriter(t, opts)
+				w, err := openWriter(t, opts)
 				if err != nil {
 					t.Fatalf("OpenWriter: %v", err)
 				}
@@ -164,7 +164,7 @@ func TestAStoreRefusalNamesTheSourceAndHowToChooseAnother(t *testing.T) {
 // is the machine's own (box) and whose person's login is in another (person). Each row adds one
 // source to the row before it and reads the bearer token a describe's calls carried.
 func TestEachSourceOutranksEveryLaterOne(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.StartMetadataServer's, gcptest.UseGcloudConfigurations' and gcptest.UseOrderSources' t.Setenv, and its own).
+	// Not parallel: it sets environment variables of the whole process (gcptest.StartMetadataServer's, gcptest.UseGcloudConfigurations' and useOrderSources' t.Setenv, and its own).
 	const (
 		wk     = "wk@example.iam.gserviceaccount.com"
 		gac    = "gac@example.iam.gserviceaccount.com"
@@ -174,16 +174,16 @@ func TestEachSourceOutranksEveryLaterOne(t *testing.T) {
 	for _, row := range []struct {
 		name     string
 		noGcloud bool
-		setup    gcptest.OrderSetup
+		setup    orderSetup
 		bearer   string
 	}{
-		{"1 metadata alone", true, gcptest.OrderSetup{}, "metadata-not-a-secret"},
-		{"2 active gcloud over metadata", false, gcptest.OrderSetup{}, "gcloud-not-a-secret-for-" + boxSA},
-		{"3 well-known file over active gcloud", false, gcptest.OrderSetup{WellKnown: wk}, "not-a-secret-for-" + wk},
-		{"4 chosen configuration over well-known file", false, gcptest.OrderSetup{WellKnown: wk, ChosenConfig: "person"}, "gcloud-not-a-secret-for-" + person},
-		{"5 chosen account over well-known file", false, gcptest.OrderSetup{WellKnown: wk, ChosenAccount: person}, "gcloud-not-a-secret-for-" + person},
-		{"6 credentials file over chosen configuration", false, gcptest.OrderSetup{WellKnown: wk, ChosenConfig: "person", CredentialsFile: gac}, "not-a-secret-for-" + gac},
-		{"7 lent token over credentials file", false, gcptest.OrderSetup{WellKnown: wk, ChosenConfig: "person", CredentialsFile: gac, LentToken: "lent-token"}, "lent-token"},
+		{"1 metadata alone", true, orderSetup{}, "metadata-not-a-secret"},
+		{"2 active gcloud over metadata", false, orderSetup{}, "gcloud-not-a-secret-for-" + boxSA},
+		{"3 well-known file over active gcloud", false, orderSetup{WellKnown: wk}, "not-a-secret-for-" + wk},
+		{"4 chosen configuration over well-known file", false, orderSetup{WellKnown: wk, ChosenConfig: "person"}, "gcloud-not-a-secret-for-" + person},
+		{"5 chosen account over well-known file", false, orderSetup{WellKnown: wk, ChosenAccount: person}, "gcloud-not-a-secret-for-" + person},
+		{"6 credentials file over chosen configuration", false, orderSetup{WellKnown: wk, ChosenConfig: "person", CredentialsFile: gac}, "not-a-secret-for-" + gac},
+		{"7 lent token over credentials file", false, orderSetup{WellKnown: wk, ChosenConfig: "person", CredentialsFile: gac, LentToken: "lent-token"}, "lent-token"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := gcptest.NewFakeSecretManager()
@@ -200,8 +200,8 @@ func TestEachSourceOutranksEveryLaterOne(t *testing.T) {
 			} else {
 				dir = gcptest.UseGcloudConfigurations(t, &opts, "box", gcptest.VMConfigurations)
 			}
-			gcptest.UseOrderSources(t, dir, gcptest.StartGoogleTokenServer(t), row.setup)
-			w, err := gcptest.OpenWriter(t, opts)
+			useOrderSources(t, dir, gcptest.StartGoogleTokenServer(t), row.setup)
+			w, err := openWriter(t, opts)
 			if err != nil {
 				t.Fatalf("OpenWriter: %v", err)
 			}
@@ -233,7 +233,7 @@ func TestWithNoSourceTheRefusalNamesEverySource(t *testing.T) {
 	t.Setenv("GCE_METADATA_HOST", testport.Refused(t))
 	meter := testwait.StartStallMeter(t)
 	started := time.Now()
-	_, err := gcptest.OpenWriter(t, opts)
+	_, err := openWriter(t, opts)
 	testwait.OnTimeWithin(t, meter, "the sign-in with no source present", started, 0, testwait.LateSlack)
 	if err == nil {
 		t.Fatal("OpenWriter signed in with no source present")
@@ -260,7 +260,7 @@ func TestWithNoSourceTheRefusalNamesEverySource(t *testing.T) {
 // source is never retried under another. The metadata server is there in every row, through
 // Google's own reads, so a fall through would show as a token it was asked for.
 func TestAPresentButBrokenSourceStopsTheSignIn(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.StartMetadataServer's, gcptest.UseGcloudConfigurations' and gcptest.UseOrderSources' t.Setenv, and its own).
+	// Not parallel: it sets environment variables of the whole process (gcptest.StartMetadataServer's, gcptest.UseGcloudConfigurations' and useOrderSources' t.Setenv, and its own).
 	for _, row := range []struct {
 		name     string
 		use      func(t *testing.T, o *gcp.Options, dir, tokenURI string, fake *gcptest.FakeSecretManager)
@@ -297,7 +297,7 @@ func TestAPresentButBrokenSourceStopsTheSignIn(t *testing.T) {
 		{
 			name: "refused under the first source",
 			use: func(t *testing.T, _ *gcp.Options, dir, tokenURI string, fake *gcptest.FakeSecretManager) {
-				gcptest.UseOrderSources(t, dir, tokenURI, gcptest.OrderSetup{WellKnown: "wk@example.iam.gserviceaccount.com", ChosenConfig: "person", CredentialsFile: "gac@example.iam.gserviceaccount.com", LentToken: "lent-token"})
+				useOrderSources(t, dir, tokenURI, orderSetup{WellKnown: "wk@example.iam.gserviceaccount.com", ChosenConfig: "person", CredentialsFile: "gac@example.iam.gserviceaccount.com", LentToken: "lent-token"})
 				fake.Mu.Lock()
 				fake.RefuseMethods = map[string]codes.Code{"GetSecret": codes.PermissionDenied}
 				fake.Mu.Unlock()
@@ -337,7 +337,7 @@ func TestAPresentButBrokenSourceStopsTheSignIn(t *testing.T) {
 			metadata := gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
 			dir := gcptest.UseGcloudConfigurations(t, &opts, "box", gcptest.VMConfigurations)
 			row.use(t, &opts, dir, gcptest.StartGoogleTokenServer(t), fake)
-			w, err := gcptest.OpenWriter(t, opts)
+			w, err := openWriter(t, opts)
 			if err == nil {
 				_, err = w.Describe(context.Background(), id, secretstore.ReadOptions{IncludeDeleted: true, Versions: true})
 			}
@@ -400,7 +400,7 @@ func TestTheMetadataServerIsPresentWhenItYieldsAToken(t *testing.T) {
 			gcptest.StartPartialMetadataServer(t, row.token, row.email)
 			meter := testwait.StartStallMeter(t)
 			started := time.Now()
-			w, err := gcptest.OpenWriter(t, opts)
+			w, err := openWriter(t, opts)
 			took := testwait.OnTimeWithin(t, meter, "the sign-in against this metadata server", started, row.waits, testwait.LateSlack)
 			if row.says == nil {
 				if err != nil {
@@ -432,5 +432,37 @@ func TestTheMetadataServerIsPresentWhenItYieldsAToken(t *testing.T) {
 				t.Fatalf("Secret Manager saw %d calls under %q, want none", calls, got)
 			}
 		})
+	}
+}
+
+// orderSetup is the sources of the order of credential sources useOrderSources makes present,
+// each on top of the ones before it: a service-account key file for each email it names, and the
+// value of each variable it names.
+type orderSetup struct {
+	WellKnown, ChosenConfig, ChosenAccount, CredentialsFile, LentToken string
+}
+
+// useOrderSources makes present each source setup names, writing the key files with tokenURI as
+// their token endpoint: the well-known credentials file in dir, a credentials file
+// GOOGLE_APPLICATION_CREDENTIALS names, CLOUDSDK_ACTIVE_CONFIG_NAME, CLOUDSDK_CORE_ACCOUNT and a
+// lent access token.
+func useOrderSources(t *testing.T, dir, tokenURI string, setup orderSetup) {
+	t.Helper()
+	if setup.WellKnown != "" {
+		gcptest.WriteServiceAccountFile(t, filepath.Join(dir, "application_default_credentials.json"), setup.WellKnown, tokenURI)
+	}
+	if setup.ChosenConfig != "" {
+		t.Setenv("CLOUDSDK_ACTIVE_CONFIG_NAME", setup.ChosenConfig)
+	}
+	if setup.ChosenAccount != "" {
+		t.Setenv("CLOUDSDK_CORE_ACCOUNT", setup.ChosenAccount)
+	}
+	if setup.CredentialsFile != "" {
+		path := filepath.Join(t.TempDir(), "credentials.json")
+		gcptest.WriteServiceAccountFile(t, path, setup.CredentialsFile, tokenURI)
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", path)
+	}
+	if setup.LentToken != "" {
+		t.Setenv("CLOUDSDK_AUTH_ACCESS_TOKEN", setup.LentToken)
 	}
 }
