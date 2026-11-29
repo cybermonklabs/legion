@@ -520,8 +520,8 @@ func firstArguments(t *testing.T, bash string, scripts []string, batches int) []
 	return calls
 }
 
-// batchWaitDelay is how long firstArguments waits for a killed batch's output to close: a process
-// that a script left in the background can hold the pipe after its bash is killed.
+// batchWaitDelay is how long firstArguments waits for a batch's output to close after its bash
+// ends or is killed: a process that a script left in the background can hold the pipe after that.
 const batchWaitDelay = time.Second
 
 // lastScript is the number of the last script whose record out holds, the script that a batch was
