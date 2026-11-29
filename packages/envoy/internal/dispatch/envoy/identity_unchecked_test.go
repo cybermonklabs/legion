@@ -64,7 +64,7 @@ func (l *uncheckedListener) tries() ([]string, []time.Time) {
 // role that the listener answers so twice and then takes is delivered, about two seconds after it
 // began, with all three tries on Dispatch's identity and none on the shared token. A listener
 // that keeps answering so ends the call inside the window with that 503, as ErrUnavailable. A 503
-// without that code - one a route gave after it ran - is answered after one try, as before.
+// without that code - one a route gave after it ran - is answered after one try.
 func TestACallTheListenerCouldNotCheckIsMadeAgainAfterItsRetryAfter(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "listener-account-token")
 	identity := accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour))
@@ -145,7 +145,7 @@ func TestARetryAfterTooLongForTheWindowEndsTheCallAfterOneTry(t *testing.T) {
 	for _, retryAfter := range []string{"9300000000", "9223372036"} {
 		t.Run("Retry-After: "+retryAfter, func(t *testing.T) {
 			stand := &uncheckedListener{unchecked: 1 << 30, body: uncheckedIdentityAnswer, retryAfter: retryAfter}
-			// The listener takes a second to answer, so the call has taken more than the 0.86 s that
+			// The listener takes a second to answer, so the call has taken more than the 0.85 s that
 			// a Retry-After of 9223372036 s leaves of what a time.Duration holds.
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				time.Sleep(time.Second)
