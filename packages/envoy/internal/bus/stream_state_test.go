@@ -16,8 +16,7 @@ import (
 
 // streamReadBehindALostOne bounds a create that joins the stream's state behind a read the server
 // never answers: the overlap bound, a create's few round trips and room for a loaded test
-// machine, against the 5 s sessionStreamReadWait it used to wait out, and inside the 3.5 s store
-// budget of the registration that makes it.
+// machine, and inside the 3.5 s store budget of the registration that makes it.
 const streamReadBehindALostOne = time.Second
 
 // lostStreamRead connects SessionConsumers through a relay that drops the first STREAM.INFO of the

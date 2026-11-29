@@ -77,8 +77,8 @@ const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 //     direct get and a write of each of its key families, which are the machine's own keys alone -
 //     its delivery lease (bus.ListenerLeaseKey), the clean-hand-back marks of its stopping pods
 //     (bus.ListenerHandBackPrefix) and its delivery ledger (bus.ListenerLedgerPrefix), so one
-//     machine's user cannot write or delete another machine's lease, marks or ledger by a key
-//     write, nor request a read of one by a direct get. What every listener user of the fleet can
+//     machine's user cannot write another machine's lease, marks or ledger by a key write,
+//     nor request a read of one by a direct get. What every listener user of the fleet can
 //     still do to the whole bucket is ListenerState's to say;
 //   - for the last-seen bucket (bus.LastSeenBucket), the calls a listener that opens it makes and
 //     no wider one (LastSeen): the bucket's stream info, create and update, and a direct get and a
@@ -496,8 +496,8 @@ func KVWrite(bucket string) []string {
 // CreateKeyValue), and the reply inboxes every answer arrives on.
 //
 // What this set holds is a subject's reach, and a NATS grant acts on subjects alone, not on a
-// message's headers or on what a stream update changes. So a machine's user cannot write, delete
-// or request a read of another machine's keys by a key write or a direct get, and the bucket is
+// message's headers or on what a stream update changes. So a machine's user cannot write another
+// machine's keys by a key write, nor request a read of one by a direct get, and the bucket is
 // still no machine's own: every listener user of the fleet can purge it, change its configuration
 // and read every answer it sends another machine. A write to the user's own key may carry the
 // header Nats-Rollup: all, which the bucket's stream takes, since nats.go creates every bucket
@@ -509,8 +509,7 @@ func KVWrite(bucket string) []string {
 // every reply any client gets, another machine's direct-get answer included: the refused direct
 // get stops a machine's user asking for another machine's key, not reading the answer. The bucket
 // therefore trusts all listener users of the fleet, as that shared _INBOX.> subscription already
-// trusts them with every reply. dispatch://INFRA-840's plan replaces the shared reply subscription
-// and the update grant.
+// trusts them with every reply.
 func ListenerState(machineID string) []string {
 	durable := bus.ListenerDurable(machineID)
 	return keyedBucketCalls(bus.ListenerStateBucket,
@@ -836,7 +835,7 @@ func Measure() Permissions {
 			jsAPI + "CONSUMER.NAMES.*",
 			jsAPI + "CONSUMER.LIST.*",
 			jsAPI + "CONSUMER.INFO.*.*",
-			jsAPI + "DIRECT.GET." + kvStream + "envoy_listener." + kvSubjects + "envoy_listener.lease.>",
+			jsAPI + "DIRECT.GET." + kvStream + bus.ListenerStateBucket + "." + kvSubjects + bus.ListenerStateBucket + ".lease.>",
 			legacyMeasureInbox + ".cutover.>",
 			MeasureInbox + ".cutover.>",
 		},

@@ -4508,8 +4508,8 @@ It publishes to:
   A read is a direct get of the key's own subject, which a `Get` sends, and so does nats.go's
   `Create` after a write that failed. The entry holds no other call on the bucket: no get by
   revision, history, key list or watch, so no stream message get, no consumer create or delete
-  and no flow-control reply, and one machine's user cannot write or delete another machine's
-  lease, hand-back marks or ledger by a key write, nor request a read of one by a direct get.
+  and no flow-control reply, and one machine's user cannot write another machine's lease,
+  hand-back marks or ledger by a key write, nor request a read of one by a direct get.
   That is a subject's reach, and it does not make the bucket a machine's own: NATS grants act on
   subjects, not on headers or stream configuration. Every listener user of the fleet can purge
   the shared bucket through a rollup header (a write to its own key carrying `Nats-Rollup: all`,
@@ -4560,8 +4560,8 @@ So every session on a host can write another session's record in any of the seve
 buckets from `envoy_interests` to `envoy_dpop_proofs`, its session entry in `envoy_sessions` and
 its known-session record in `envoy_known_sessions` among them, and any session's last-seen record
 in `envoy_last_seen`.
-In `envoy_listener` it can write the keys of the machine its host user names, and no other
-machine's.
+In `envoy_listener` it can write, by a key write, the keys of the machine its host user names,
+and no other machine's.
 The auth service's per-session credentials, which give each session a NATS user of its own, are what narrow
 that reach; nothing here can, since one user serves every session on the host.
 
