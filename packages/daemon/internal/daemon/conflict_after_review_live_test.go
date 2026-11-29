@@ -29,16 +29,17 @@ const (
 )
 
 func TestAForwardMergeInAcceptingAsksNoReviewLive(t *testing.T) {
+	// Not parallel: this proof shares the NATS stream and daemon log named by the live test environment.
 	forwardMergeAfterReviewLive(t, phase.Accepting)
 }
 
 func TestAForwardMergeInRetroAsksNoReviewLive(t *testing.T) {
+	// Not parallel: this proof shares the NATS stream and daemon log named by the live test environment.
 	forwardMergeAfterReviewLive(t, phase.Retro)
 }
 
 func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 	t.Helper()
-	// Each entry script owns the one broker and daemon log this proof uses; do not run in parallel.
 	r := &conflictMergerLive{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t,
 		"scripts/e2e/conflict-"+string(landing)+".sh", conflictBase, "a forward merge after the reviewer's approval")}}
 	r.serveGitHub(&liveGitHub{sha: afterReviewHead, also: conflictBaseRules()})
