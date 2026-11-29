@@ -28,7 +28,7 @@ import (
 // that walked the lane again would first arm its pause there and wait in it.
 func TestAHandoverEndsAtAForwardTheGrantRefuses(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
 		role   = "kept-handover-denied"
 		holder = "ses_kept_handover_denied"

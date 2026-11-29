@@ -641,18 +641,21 @@ func TestRoleLaneRefusedSharedQueueFallsBackToMachineGroupsAndStoresOneCopy(t *t
 // delivery harness's handler, and its forward is the listener's own (startRoleForward), published
 // to the holder and waited for on its reply inbox: what that wait answers is the outcome the role
 // lane reports, so a wait that answered a forward the stream did not store as stored is reported
-// delivered. The seam hands the forward a window of its own in place of roleForwardTimeout, which
-// production keeps at 2 s, and returns its wait as it is. That window cannot decide the outcome:
-// nothing captures the holder's agent subject, as the stream's update answered, so no
-// acknowledgement of a stored copy can come, and every way the window ends is
-// bus.ErrForwardNotStored; it only ends the wait sooner. The harness's keeper runs on a clock nobody
-// moves, so it never puts the agent subjects back. The row waits for the forwarder to report the
-// forward's outcome, and reads no time.
+// delivered. The configuration's forward is startRoleForward itself, with the window the role lane
+// hands it, roleForwardTimeout (2 s): production's budget for one call, which the row needs not to
+// end before the publish, since a window spent before the publish or inside its flush ends the
+// forward with an error of its own and no frame. Nothing captures the holder's agent subject, as
+// the stream's update answered, so the stream stores nothing for the holder and no acknowledgement
+// of a stored copy can come: the window is how the forward ends
+// (dispatch://INFRA-3149/comment/f04ffb9a-cd45-4c59-82e4-488e2ea33696). The harness's keeper runs
+// on a clock nobody moves, so it never puts the agent subjects back, and its session registry on a
+// clock the row holds (heldSessionHarness), so the holder stays live however long the row takes.
+// The row waits for the forwarder to report the forward's outcome, and reads no time.
 func TestRoleLaneForwardTheStreamDoesNotStoreIsDeliveryFailed(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
 	client := setupPublishTestClient(t, bus.WithKeepClock(clocktest.New(time.Now())))
-	harness := newListenerDeliveryHarnessOn(t, client)
+	harness, _ := heldSessionHarness(t, client)
 	role, holderID := "role-lane-unstored-"+id.New(), "ses_role_lane_unstored"
 	claimRoleFor(t, harness.registry, harness.sessions, holderID, role, nil)
 	publisher := connectPublisher(t, uri)
@@ -676,13 +679,8 @@ func TestRoleLaneForwardTheStreamDoesNotStoreIsDeliveryFailed(t *testing.T) {
 		t.Fatalf("the stream still captures %s under %s; the row proves nothing about a forward it does not store", holderSubject, updated.Config.Subjects[captured])
 	}
 
-	// window is the forward's own window in place of roleForwardTimeout.
-	const window = 200 * time.Millisecond
-	forward := startRoleForward(client)
 	cfg := harness.config
-	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, _ time.Duration) (func() (bus.StoredAck, error), error) {
-		return forward(subject, item, msgID, window)
-	}
+	cfg.forwardRole = startRoleForward(client)
 	cfg = wireTestRoleForwarder(t, cfg)
 	lane, _, err := bus.ConnectRoleLane([]string{uri}, "test-machine", coreNATSDeliveryHandler(cfg))
 	if err != nil {

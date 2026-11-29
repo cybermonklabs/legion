@@ -52,7 +52,7 @@ func requireDeliveredTo(t *testing.T, d *listenerDeps, frames <-chan contracts.E
 // that names a session: 200 naming the holder, the forward on its agent subject, nothing kept.
 func TestAPublishWithNoSourceSessionToAHeldRoleIsDelivered(t *testing.T) {
 	t.Parallel()
-	d, _ := keptRoleDeps(t)
+	d, _, _ := heldSessionKeptRoleDeps(t)
 	const role, holder = "no-session-held", "ses_no_session_held"
 	claimRoleFor(t, d.registry, d.sessions, holder, role, nil)
 	frames := startStandIn(t, testnats.URL(t), holder)
@@ -200,7 +200,7 @@ func TestAPublishWithNoSourceSessionReadsTheHolderFromTheLeaderWhileACopyIsBehin
 	t.Parallel()
 	t.Run("the role bucket's copy holds no claim", func(t *testing.T) {
 		t.Parallel()
-		d, _ := keptRoleDeps(t)
+		d, _, _ := heldSessionKeptRoleDeps(t)
 		const role, holder = "no-session-claim-behind", "ses_no_session_claim_behind"
 		claimRoleFor(t, d.registry, d.sessions, holder, role, nil)
 		frames := startStandIn(t, testnats.URL(t), holder)
@@ -215,13 +215,14 @@ func TestAPublishWithNoSourceSessionReadsTheHolderFromTheLeaderWhileACopyIsBehin
 
 	t.Run("the session bucket's copy holds no registration", func(t *testing.T) {
 		t.Parallel()
-		d, _ := keptRoleDeps(t)
+		d, _, held := heldSessionKeptRoleDeps(t)
 		const role, holder = "no-session-session-behind", "ses_no_session_session_behind"
 		// The cache stops following the bucket, so it never holds the registration below, and the
 		// holder is read from the bucket: by a direct get, which the copy behind answers, or from
-		// the stream's leader.
+		// the stream's leader. The registration is stamped from the registry's held clock, so the
+		// holder is live however long the row takes.
 		d.sessions.StopWatch()
-		storeSessionHeartbeat(t, d.client, holder, time.Now())
+		storeSessionHeartbeat(t, d.client, holder, held.Now())
 		if _, err := d.registry.SetRole(holder, "test-machine", role, false); err != nil {
 			t.Fatalf("claim %s for %s: %v", role, holder, err)
 		}

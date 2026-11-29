@@ -179,11 +179,12 @@ func passHandoverPause(t *testing.T, clk *clocktest.Fake, pause time.Duration) {
 	clk.Advance(pause)
 }
 
-// startDrain starts a handover of role's kept lane (drainKeptRole) on cfg under ctx, on a
-// goroutine of its own, and returns the channel its error comes on once it has returned.
-func startDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) <-chan error {
+// startDrain starts a handover of role's kept lane (drainKeptRole) on cfg under ctx, with now as
+// the walk's clock (the clock a copy's hour and another walk's claim are judged on), on a goroutine
+// of its own, and returns the channel its error comes on once it has returned.
+func startDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time) <-chan error {
 	ended := make(chan error, 1)
-	go func() { ended <- drainKeptRole(ctx, cfg, role, time.Now) }()
+	go func() { ended <- drainKeptRole(ctx, cfg, role, now) }()
 	return ended
 }
 
@@ -240,7 +241,7 @@ func (l *keptLaneUnderClaim) keys() []string {
 // budget and five longer is ten copies rather than roleKeepDrainMax and five.
 func TestOneClaimHandsOverAKeptLaneLongerThanOneWalkOfIt(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
 		role   = "kept-handover-budget"
 		holder = "ses_kept_handover_budget"
@@ -273,7 +274,7 @@ func TestOneClaimHandsOverAKeptLaneLongerThanOneWalkOfIt(t *testing.T) {
 // handover's clock, which the test moves past it once the handover has armed it.
 func TestAKeptCopyWhoseForwardFailedReachesTheHolderWithNoSecondClaim(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
 		role   = "kept-handover-retry"
 		holder = "ses_kept_handover_retry"
@@ -308,7 +309,7 @@ func TestAKeptCopyWhoseForwardFailedReachesTheHolderWithNoSecondClaim(t *testing
 // it again for the holder it finds then.
 func TestADrainStopsWhenTheRoleChangesHolderUnderIt(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
 		role    = "kept-handover-moved"
 		first   = "ses_kept_handover_first"
@@ -355,7 +356,7 @@ func TestADrainStopsWhenTheRoleChangesHolderUnderIt(t *testing.T) {
 // a few dozen rather than roleKeepScanMax for each walk.
 func TestAHandoverWalksPastMoreExpiredCopiesThanItsIdleWalksAllow(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
 		role    = "kept-handover-expired"
 		holder  = "ses_kept_handover_expired"
@@ -412,7 +413,7 @@ func TestAHandoverWalksPastMoreExpiredCopiesThanItsIdleWalksAllow(t *testing.T) 
 // has failed and the handover has armed it.
 func TestAHandoverRetriesMoreFailedWalksThanItsIdleWalksAllow(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
 		role     = "kept-handover-failures"
 		holder   = "ses_kept_handover_failures"
@@ -456,7 +457,7 @@ func TestAHandoverRetriesMoreFailedWalksThanItsIdleWalksAllow(t *testing.T) {
 // the handover has armed it and before the test moves the clock past it.
 func TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
 		role   = "kept-handover-released"
 		holder = "ses_kept_handover_released"
@@ -485,7 +486,7 @@ func TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt(t *testing.T) {
 		close(failed)
 		return errors.New("the forward this listener's first walk of the lane ended on")
 	})
-	ended := startDrain(ctx, cfg, role)
+	ended := startDrain(ctx, cfg, role, time.Now)
 
 	testwait.Receive(t, "the first walk's forward, which fails", failed)
 	awaitHandoverPause(t, clk, roleKeepDrainRetryPause)
@@ -571,7 +572,7 @@ func sweptRoleWakes(t *testing.T, client *bus.Client, role string) []contracts.E
 // where the claimed lane, whose holder is live, wakes nothing.
 func TestTheSweepHandsOverALaneNoHandoverIsDraining(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
 		role   = "kept-sweep-stranded"
 		unheld = "kept-sweep-unheld"
@@ -644,7 +645,7 @@ func TestTheSweepHandsOverALaneNoHandoverIsDraining(t *testing.T) {
 // opens with the lane instead, and ends there when the lane holds nothing.
 func TestAHandoverOfAnEmptyKeptLaneResolvesNoHolder(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, held := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
 		empty  = "kept-empty-lane"
 		full   = "kept-filled-lane"
@@ -655,7 +656,7 @@ func TestAHandoverOfAnEmptyKeptLaneResolvesNoHolder(t *testing.T) {
 	// The holder is registered through a session registry of its own, with this listener's cache
 	// no longer watching the bucket, so resolving either role's holder must read the session
 	// bucket itself: the read a handover of a lane with nothing on it is not to make.
-	claimRoleBeyondTheSessionCache(t, harness, holder, empty, full)
+	claimRoleBeyondTheSessionCacheOn(t, harness, held.Now, holder, empty, full)
 	keys := lane.keep(t, full, "kept-filled", 1)
 	reads := countSessionBucketReads(t, harness.sessions)
 
@@ -691,7 +692,7 @@ func TestAHandoverOfAnEmptyKeptLaneResolvesNoHolder(t *testing.T) {
 // its hour.
 func TestADispatchRoleRoutedEventToAnUnheldRoleReachesTheNextHolder(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
 		role   = "kept-dispatch-route"
 		holder = "ses_kept_dispatch_route"
@@ -774,7 +775,7 @@ func TestAHandoverRetriesALaneHeadReadThatFailedOnlyForAClaimedRole(t *testing.T
 			window := 2 * roleKeepDrainRetryPause
 			handoverCtx, cancelHandover := clk.WithTimeout(ctx, window)
 			defer cancelHandover()
-			ended := startDrain(handoverCtx, cfg, role)
+			ended := startDrain(handoverCtx, cfg, role, time.Now)
 
 			end := endedOrPaused(t, clk, roleKeepDrainRetryPause, ended)
 			err := end.err
@@ -823,15 +824,25 @@ func TestAHandoverRetriesALaneHeadReadThatFailedOnlyForAClaimedRole(t *testing.T
 // holder reads the session bucket itself (session.SessionRegistry.Refresh, or RefreshFromLeader
 // for a resolution through cachedThenLeaderHolderSessions): the read these tests fail. The holder
 // is registered through a registry of its own, since the cache this listener has stopped would
-// otherwise answer for it.
+// otherwise answer for it. That registry stamps the registration on the real clock, the one a
+// harness's session registry runs on unless its test holds one (claimRoleBeyondTheSessionCacheOn).
 func claimRoleBeyondTheSessionCache(t *testing.T, harness listenerDeliveryHarness, holder string, roles ...string) {
+	t.Helper()
+	claimRoleBeyondTheSessionCacheOn(t, harness, time.Now, holder, roles...)
+}
+
+// claimRoleBeyondTheSessionCacheOn is claimRoleBeyondTheSessionCache for a harness whose session
+// registry runs on now (heldSessionHarness): the registry of its own stamps the registration on
+// now, the clock the harness's registry judges it on, so a holder registered live is read live
+// however long the row takes.
+func claimRoleBeyondTheSessionCacheOn(t *testing.T, harness listenerDeliveryHarness, now func() time.Time, holder string, roles ...string) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	if err := harness.sessions.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("warm the session cache: %v", err)
 	}
 	harness.sessions.StopWatch()
-	writer, err := session.OpenSessionRegistry(t.Context(), harness.client.Conn, session.WithSessionReplicas(1))
+	writer, err := session.OpenSessionRegistry(t.Context(), harness.client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(now))
 	if err != nil {
 		t.Fatalf("open the registry that registers the holder: %v", err)
 	}
@@ -854,7 +865,7 @@ func claimRoleBeyondTheSessionCache(t *testing.T, harness listenerDeliveryHarnes
 // retried and the copy reaches the holder its sender was told it was kept for.
 func TestAHandoverOfAClaimedRoleRetriesAHolderResolutionThatFailed(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, held := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
 		role   = "kept-holder-read-failed"
 		holder = "ses_kept_holder_read_failed"
@@ -863,13 +874,13 @@ func TestAHandoverOfAClaimedRoleRetriesAHolderResolutionThatFailed(t *testing.T)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	keys := lane.keep(t, role, "kept-holder-read", 1)
-	claimRoleBeyondTheSessionCache(t, harness, holder, role)
+	claimRoleBeyondTheSessionCacheOn(t, harness, held.Now, holder, role)
 	failed := failTheNextSessionRead(t, harness.sessions)
 
 	clk := clocktest.New(time.Now())
 	cfg := *lane.deps.delivery
 	cfg.clock = clk
-	ended := startDrain(ctx, cfg, role)
+	ended := startDrain(ctx, cfg, role, time.Now)
 	end := endedOrPaused(t, clk, roleKeepDrainRetryPause, ended)
 
 	if !failed.Load() {
@@ -988,7 +999,7 @@ func TestAHandoverReportsAHolderReadThatFailedAndNotOneItsShutdownCancelled(t *t
 				return bucketThatFails{KeyValue: kv, err: errors.New("the session bucket's read did not answer")}
 			})
 
-			ended := startDrain(handoverCtx, cfg, role)
+			ended := startDrain(handoverCtx, cfg, role, time.Now)
 			switch {
 			case test.stalled:
 				passHandoverPause(t, clk, roleKeepDrainRetryPause)

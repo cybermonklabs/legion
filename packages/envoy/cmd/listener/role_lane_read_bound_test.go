@@ -52,11 +52,12 @@ func TestTheRoleLaneBoundsItsClaimReadAndItsHoldersSessionReadEachOnItsOwn(t *te
 	claimDelay, sessionDelay := roleHolderReadTimeout*3/4, roleHolderReadTimeout/2
 	start := time.Now()
 	clk := clocktest.New(start)
-	harness := newListenerDeliveryHarness(t)
+	harness, held := heldSessionHarness(t, setupPublishTestClient(t))
 	// The cache stops following the bucket before the holder registers, so the resolution finds
-	// no live record of the holder in it and reads the session bucket.
+	// no live record of the holder in it and reads the session bucket. The heartbeat is stamped
+	// from the session registry's own held clock, so the holder is live however long the row takes.
 	harness.sessions.StopWatch()
-	storeSessionHeartbeat(t, harness.client, holder, time.Now())
+	storeSessionHeartbeat(t, harness.client, holder, held.Now())
 	if _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("claim role %s for %s: %v", role, holder, err)
 	}

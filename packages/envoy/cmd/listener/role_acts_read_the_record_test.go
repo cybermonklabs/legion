@@ -184,9 +184,12 @@ type roleActRig struct {
 	forwards chan keptHandover
 }
 
+// newRoleActRig builds the rig over a harness whose session registry runs on a clock the rig holds
+// (heldSessionHarness), so a session a case registers live stays live however long the case takes.
 func newRoleActRig(t *testing.T) *roleActRig {
 	t.Helper()
-	rig := &roleActRig{harness: newListenerDeliveryHarness(t), forwards: make(chan keptHandover, 64)}
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
+	rig := &roleActRig{harness: harness, forwards: make(chan keptHandover, 64)}
 	cfg := rig.harness.config
 	cfg.forwardRole = inlineForward(func(subject string, item contracts.Envelope, msgID string, _ time.Duration) error {
 		rig.forwards <- keptHandover{holder: strings.TrimPrefix(subject, contracts.AgentTopicPrefix), key: item.DedupeKey, msgID: msgID}
@@ -260,7 +263,7 @@ func (r *roleActRig) handOver(t *testing.T, role string, clk *clocktest.Fake) (h
 	cfg.clock = clk
 	ctx, cancel := clk.WithTimeout(testwait.Context(t), 2*roleKeepDrainRetryPause)
 	t.Cleanup(cancel)
-	ended := startDrain(ctx, cfg, role)
+	ended := startDrain(ctx, cfg, role, time.Now)
 	return endedOrPaused(t, clk, roleKeepDrainRetryPause, ended), ended
 }
 

@@ -304,7 +304,7 @@ func exceptionProbe(t *testing.T, client *bus.Client) *natsgo.Subscription {
 // the sender is answered 200 after the one forward, and the holder is not sent the envelope again.
 func TestPublishRouteAnswersStoredOnceTheHoldersForwardIsKept(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const role = "stored-forward"
 	claimRoleFor(t, harness.registry, harness.sessions, "ses_holder", role, nil)
 	frames := startStandIn(t, testnats.URL(t), "ses_holder")
@@ -337,7 +337,7 @@ func TestPublishRouteAnswersStoredOnceTheHoldersForwardIsKept(t *testing.T) {
 // redelivery. Nothing answers a receipt there, and the send waits for none.
 func TestPublishRouteStoresTheForwardForAHolderThatIsNotConnected(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const role = "offline-holder"
 	claimRoleFor(t, harness.registry, harness.sessions, "ses_offline", role, nil)
 	probe := exceptionProbe(t, harness.client)
@@ -380,7 +380,7 @@ func TestPublishRouteStoresTheForwardForAHolderThatIsNotConnected(t *testing.T) 
 // stores that one copy.
 func TestPublishRouteStoresOneCopyOfARoleForwardSentTwice(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const role = "stored-once"
 	claimRoleFor(t, harness.registry, harness.sessions, "ses_one_copy", role, nil)
 	frames := startStandIn(t, testnats.URL(t), "ses_one_copy")
@@ -456,7 +456,7 @@ func TestPublishRouteAnswersBusUnavailableWhenTheClaimReadStalls(t *testing.T) {
 // refuses it, naming the holder, and is sent nothing.
 func TestPublishRouteRefusesADeliveryModeTheHolderDoesNotAdvertise(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const role = "no-steer"
 	claimRoleFor(t, harness.registry, harness.sessions, "ses_aside_only", role, []string{"aside"})
 	frames := startStandIn(t, testnats.URL(t), "ses_aside_only")
@@ -476,7 +476,7 @@ func TestPublishRouteRefusesADeliveryModeTheHolderDoesNotAdvertise(t *testing.T)
 // role lane, as the role lane skips an echo.
 func TestPublishRouteSendsNothingToASenderHoldingTheRole(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const role = "self-held"
 	claimRoleFor(t, harness.registry, harness.sessions, "ses_self", role, nil)
 	frames := startStandIn(t, testnats.URL(t), "ses_self")
@@ -507,11 +507,17 @@ func TestPublishRouteSendsNothingToASenderHoldingTheRole(t *testing.T) {
 // forwarded again: the holder took it once.
 func TestPublishRouteDoesNotForwardARepeatKeyItsHolderConfirmed(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, held := heldSessionHarness(t, setupPublishTestClient(t))
 	const role = "repeat-key"
 	claimRoleFor(t, harness.registry, harness.sessions, "ses_holder", role, nil)
 	frames := startStandIn(t, testnats.URL(t), "ses_holder")
 	deps := harness.publishDeps(t)
+	// The route's own confirmation record, as main makes it but on the clock the row holds: the
+	// repeat must find the first send's confirmation inside the record's ten minutes, and on the
+	// real clock a row slowed past them would forward the repeat again, a real-clock read
+	// INFRA-3149's R4 does not allow (heldSessionHarness names the ruling).
+	deps.confirmed = dedupe.NewWithClock(10*time.Minute, held.Now)
+	t.Cleanup(deps.confirmed.Stop)
 	body := `{"topic":"` + contracts.RoleTopicPrefix + role + `","message":"once","idempotency_key":"repeat-1"}`
 
 	first, _ := publishThrough(deps, body)

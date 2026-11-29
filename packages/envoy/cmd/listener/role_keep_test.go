@@ -125,6 +125,34 @@ func keptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client) {
 	return withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}), client
 }
 
+// heldSessionHarness is newListenerDeliveryHarnessOn over client with its session registry on a
+// clock the row holds (session.WithSessionClock over a clocktest fake), returned with the fake. The
+// registry stamps a registration with its clock and judges it with the same clock, live for
+// session.LiveWindow (5 minutes): on the real clock a holder a row registered live reads
+// unresponsive once the row has run that long, and a row slowed past it changes verdict. That is a
+// real-clock read INFRA-3149's R4 allows only with a margin past 30 minutes
+// (dispatch://INFRA-3149/comment/9139a80e-84a3-4833-87f7-79cb10a3f55f, routed to these rows by
+// dispatch://INFRA-3149/comment/b37f1c6d-7b0a-46a5-bf22-d686a59758f2). The fake reads the moment
+// the harness was built until the row moves it, so a holder registered live stays live however
+// long the row takes; a heartbeat the row writes itself (storeSessionHeartbeat) is stamped from the
+// fake.
+func heldSessionHarness(t *testing.T, client *bus.Client) (listenerDeliveryHarness, *clocktest.Fake) {
+	t.Helper()
+	held := clocktest.New(time.Now())
+	return newListenerDeliveryHarnessOn(t, client, session.WithSessionClock(held.Now)), held
+}
+
+// heldSessionKeptRoleDeps is keptRoleDeps with its session registry on a clock the row holds
+// (heldSessionHarness), for a row whose holder must stay live however long the row takes. Its
+// stores are a held-session harness's, over a connection of their own as keptRoleDeps' are, since
+// setupSessionsTest opens its session registry with no option.
+func heldSessionKeptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client, *clocktest.Fake) {
+	t.Helper()
+	client := setupPublishTestClient(t)
+	stores, held := heldSessionHarness(t, setupPublishTestClient(t))
+	return withPublishRoute(t, &listenerDeps{client: client, registry: stores.registry, sessions: stores.sessions}), client, held
+}
+
 // publishToRole sends message to role's topic through the publish route and returns its answer.
 func publishToRole(t *testing.T, d *listenerDeps, role, body string) (*httptest.ResponseRecorder, keptPublishAnswer) {
 	t.Helper()
@@ -543,7 +571,7 @@ func assertNoKeepKey(t *testing.T, what string, body []byte) {
 // phase reminder "keep": false about a message it has just been handed.
 func TestNoKeptRoleCopyOrPublishAnswerCarriesAKeepKey(t *testing.T) {
 	t.Parallel()
-	d, client := keptRoleDeps(t)
+	d, client, _ := heldSessionKeptRoleDeps(t)
 	uri := testnats.URL(t)
 	const (
 		role   = "kept-no-keep-key"
@@ -592,7 +620,7 @@ func TestNoKeptRoleCopyOrPublishAnswerCarriesAKeepKey(t *testing.T) {
 // cursor the drain leaves means a second claim of the same role forwards nothing again.
 func TestAClaimForwardsEachKeptRoleMessageToItsNewHolderExactlyOnce(t *testing.T) {
 	t.Parallel()
-	d, client := keptRoleDeps(t)
+	d, client, _ := heldSessionKeptRoleDeps(t)
 	uri := testnats.URL(t)
 	const (
 		role   = "kept-drained"
@@ -841,7 +869,7 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 // outcome (startRoleForward).
 func TestADeliveredSendAndADeafHoldersSendBothKeepNothing(t *testing.T) {
 	t.Parallel()
-	d, client := keptRoleDeps(t)
+	d, client, _ := heldSessionKeptRoleDeps(t)
 	uri := testnats.URL(t)
 
 	t.Run("a live holder is delivered", func(t *testing.T) {
@@ -888,7 +916,7 @@ func TestADeliveredSendAndADeafHoldersSendBothKeepNothing(t *testing.T) {
 // is bounded by roleKeepScanMax instead, so a claim forwards every copy still inside the window.
 func TestADrainSpendsItsBudgetOnForwardsRatherThanOnExpiredCopies(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
 		role   = "kept-drain-budget"
 		holder = "ses_kept_budget_claimant"
@@ -939,7 +967,7 @@ func TestADrainSpendsItsBudgetOnForwardsRatherThanOnExpiredCopies(t *testing.T) 
 // everything they had read.
 func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
 		role   = "kept-two-drains"
 		holder = "ses_kept_drain_holder"
@@ -980,8 +1008,13 @@ func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
 	// The second drain stands in for a second listener: it has guards of its own, where one
 	// listener's guard for the role would hold it until the first drain had finished. One guard
 	// per role bounds the handovers inside one listener (roleKeepGuards); across listeners the
-	// cursor's compare-and-swap is the guard, which is what this test exercises. Its pauses run
-	// on a clock of its own, which the test never moves.
+	// cursor's compare-and-swap is the guard, which is what this test exercises. Its pauses and
+	// its walk run on a clock of its own, which the test never moves: a fake whose moment is read
+	// here, before the first drain claims a copy, so the claim the first drain holds is younger
+	// than bus.KeptRoleClaimWindow to the second drain's walk, and outstanding to it
+	// (bus.KeptRoleCursor.ClaimOutstanding), however long the row takes. On the real clock that
+	// claim would read as one no drain can still be forwarding once a minute had passed, and the
+	// second drain would take it over and forward the copy the first is holding.
 	clk := clocktest.New(time.Now())
 	second := harness.config
 	second.clock = clk
@@ -990,7 +1023,7 @@ func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
 
 	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 	ctx := testwait.Context(t)
-	done := startDrain(ctx, first, role)
+	done := startDrain(ctx, first, role, time.Now)
 	testwait.Receive(t, "the first listener's drain to hold its first forward", started)
 	// The second listener's handover reads the claim the first is holding and leaves the lane to
 	// it, pausing bus.KeptRoleClaimWindow before it walks the lane again. That pause, waited on the
@@ -999,7 +1032,7 @@ func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
 	// armed is judged by the error it returned, as one its pause ended.
 	secondCtx, cancelSecond := context.WithCancel(ctx)
 	defer cancelSecond()
-	ended := startDrain(secondCtx, second, role)
+	ended := startDrain(secondCtx, second, role, clk.Now)
 	end := endedOrPaused(t, clk, bus.KeptRoleClaimWindow, ended)
 	err := end.err
 	if end.paused {
@@ -1061,7 +1094,7 @@ func TestTheDrainJudgesAKeptCopyByTheRulesEveryForwardPathApplies(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			harness := newListenerDeliveryHarness(t)
+			harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 			holder := "ses_" + strings.ReplaceAll(tc.role, "-", "_") + "_claimant"
 			cfg := harness.config
 			var forwards atomic.Int32
@@ -1106,7 +1139,7 @@ func TestTheDrainJudgesAKeptCopyByTheRulesEveryForwardPathApplies(t *testing.T) 
 // is kept, so the holder handed the copy later reads the same stamp a live delivery carries.
 func TestAKeptRoleMessageCarriesTheSenderThePublishStamped(t *testing.T) {
 	t.Parallel()
-	d, client := keptRoleDeps(t)
+	d, client, _ := heldSessionKeptRoleDeps(t)
 	uri := testnats.URL(t)
 	const (
 		role   = "kept-sender-stamp"
@@ -1180,7 +1213,7 @@ func TestAPublishToARoleNoClaimCanNameIsRefusedAndKeepsNothing(t *testing.T) {
 // which is the order that race leaves behind, and no second claim follows.
 func TestAKeptCopyReachesTheHolderThatClaimedTheRoleUnderTheKeep(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
 		role   = "kept-claimed-under-the-keep"
 		holder = "ses_kept_under_claim"
