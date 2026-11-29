@@ -4,10 +4,12 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A comment anchored to a mark the document already holds (api/anchors.go, resolveAnchor's
@@ -102,6 +104,9 @@ func markedPair(t *testing.T, markID string, logger *slog.Logger) processPair {
 // On an open issue the anchor waits for the other process's room: its join asks for the flush
 // before it takes any lock of the document's, so task B's held append is durable before the
 // version is captured, and the version the anchor pins holds both the mark and task B's text.
+// The anchor runs on a goroutine of its own, and task B's append is let go only once task B is
+// seen answering the anchor's flush by waiting for it (answeringAFlush, room_query_test.go): an
+// anchor that never waits for the other process's room returns while the append is still held.
 func TestAMarkAnchorFlushesTheOtherProcessesRoomBeforeTheDocumentsLock(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
@@ -112,12 +117,24 @@ func TestAMarkAnchorFlushesTheOtherProcessesRoomBeforeTheDocumentsLock(t *testin
 		t.Fatalf("the store holds bob's edit %q while its append is held, so nothing here is tested", stored)
 	}
 
-	const held = 200 * time.Millisecond
-	released := time.AfterFunc(held, pair.gateB.release)
-	defer released.Stop()
-	started := time.Now()
-	anchored, snapshot, err := anchorToAMark(pair.taskA, pair.artifactID, "c1", model.Actor{Kind: "user", ID: "carol"}, joinBeforeTheVersion)
-	waited := time.Since(started)
+	// The anchor records, as it returns, whether the append had been let go by then.
+	type anchorResult struct {
+		anchored     Anchored
+		snapshot     VersionResult
+		err          error
+		afterRelease bool
+	}
+	var released atomic.Bool
+	result := make(chan anchorResult, 1)
+	go func() {
+		anchored, snapshot, err := anchorToAMark(pair.taskA, pair.artifactID, "c1", model.Actor{Kind: "user", ID: "carol"}, joinBeforeTheVersion)
+		result <- anchorResult{anchored: anchored, snapshot: snapshot, err: err, afterRelease: released.Load()}
+	}()
+	awaitAnsweringAFlush(t, pair, "the anchor", result)
+	released.Store(true)
+	pair.gateB.release()
+	returned := testwait.Receive(t, "the anchor to return once task B's held append was let go", result)
+	anchored, snapshot, err := returned.anchored, returned.snapshot, returned.err
 
 	if err != nil {
 		t.Fatalf("a comment anchored to a mark the document already holds: %v", err)
@@ -125,8 +142,8 @@ func TestAMarkAnchorFlushesTheOtherProcessesRoomBeforeTheDocumentsLock(t *testin
 	if strings.Contains(logs.String(), skippedFlush) {
 		t.Fatalf("the anchor asked for a flush while holding the document's advisory lock: %s", logs.String())
 	}
-	if waited < held-20*time.Millisecond {
-		t.Fatalf("the anchor returned after %v, before task B's held append was let go at %v: it never waited for the other process's room", waited, held)
+	if !returned.afterRelease {
+		t.Fatal("the anchor returned before task B's held append was let go: it never waited for the other process's room")
 	}
 	if stored := storedMarkdown(t, pair.database, pair.artifactID); !strings.Contains(stored, "by bob") {
 		t.Fatalf("the store reads %q once the anchor's flush was answered, without bob's edit", stored)

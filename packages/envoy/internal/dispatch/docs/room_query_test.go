@@ -11,17 +11,20 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Room queries (room_query.go) are how one process asks every other one about a document room: a
@@ -30,20 +33,34 @@ import (
 // services on one database, each on a pool of its own and each with its room sync running, as two
 // envoy-dispatch processes do. Task B's room appends pass a gate the test holds (gatedAppends), so
 // an update its room applied stays unstored for as long as a test needs.
+//
+// Most of them run both processes on a fake clock that nothing moves (newQueryProcessesOn): a
+// query's wait for its answers, a flush's wait for its room's appends and an answer's send bound
+// all run on the service's clock (Deps.Clock), so none of them runs out, and a test waits for the
+// answer itself, through the shared wait. The test that holds a query to its wait moves the fake to
+// the wait's end itself.
 
 // newQueryProcesses is the two-process pair (processPair, process_pair_test.go) the room
 // queries are asked over: the lost-edit document, both processes' room sync running, and task B's
-// room resident, while task A holds none.
+// room resident, while task A holds none. It runs on the real clock, each process's queries
+// waiting for the other's answers for roomWait (newSeededProcessPair): it is for a test whose calls
+// ask with a context the test cannot hand them (startEditInFlight's), which on a clock nobody moves
+// would wait for an answer that never came until the test binary's own timeout.
 func newQueryProcesses(t *testing.T) processPair {
 	t.Helper()
-	return newQueryProcessesTo(t, nil)
+	return readyForQueries(t, newSeededProcessPair(t, lostEditDocument))
 }
 
-// newQueryProcessesTo is newQueryProcesses with both processes writing their lines to logger
-// (newSeededProcessPairTo).
-func newQueryProcessesTo(t *testing.T, logger *slog.Logger) processPair {
+// newQueryProcessesOn is newQueryProcesses with both processes on pairClock, and writing their
+// lines to logger (newSeededProcessPairOn).
+func newQueryProcessesOn(t *testing.T, logger *slog.Logger, pairClock *clocktest.Fake) processPair {
 	t.Helper()
-	pair := newSeededProcessPairTo(t, lostEditDocument, logger)
+	return readyForQueries(t, newSeededProcessPairOn(t, lostEditDocument, logger, pairClock))
+}
+
+// readyForQueries runs pair's room sync and loads task B's room (newQueryProcesses).
+func readyForQueries(t *testing.T, pair processPair) processPair {
+	t.Helper()
 	pair.runRoomSync(t)
 	if err := pair.taskB.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 		t.Fatalf("load task B's room: %v", err)
@@ -78,33 +95,168 @@ func storedDocumentWith(t *testing.T, database *store.Store, artifactID string, 
 	return markdown
 }
 
+// roomQueryResult is what one roomQueries.ask returned.
+type roomQueryResult struct {
+	answers []roomAnswer
+	asked   bool
+	err     error
+}
+
+// askOnTheSide runs service's kind query about room, its members read through q, on a goroutine
+// of its own, so the test can read what the query waits on and move the clock while it waits; the
+// channel hands back what it returned.
+func askOnTheSide(ctx context.Context, service *Service, q Queryer, room, kind string) <-chan roomQueryResult {
+	result := make(chan roomQueryResult, 1)
+	go func() {
+		answers, asked, err := service.roomQueries.ask(ctx, q, room, kind)
+		result <- roomQueryResult{answers: answers, asked: asked, err: err}
+	}()
+	return result
+}
+
+// queriesAwaiting is how many room queries of its own service waits on answers to, and the members
+// they wait on, sorted.
+func queriesAwaiting(service *Service) (queries int, members []string) {
+	service.roomQueries.mu.Lock()
+	defer service.roomQueries.mu.Unlock()
+	for _, pending := range service.roomQueries.pending {
+		for member := range pending.waiting {
+			members = append(members, member)
+		}
+	}
+	slices.Sort(members)
+	return len(service.roomQueries.pending), members
+}
+
+// appendWaitersOn is how many waiters service's room of room counts on its appends
+// (roomState.appendWaiters): each flush it is answering, from the moment the query reached it
+// until its answer has gone (askRoomAppends), and each wait for the room's own appends
+// (waitForRoomIdle). It is -1 when service holds no room of room.
+func appendWaitersOn(service *Service, room string) int {
+	state := service.lockExistingState(room)
+	if state == nil {
+		return -1
+	}
+	defer service.unlockState(room, state)
+	return state.appendWaiters
+}
+
+// unstoredOn is every update service's room of room lists as unstored (roomInstance.unstored),
+// none when service holds no room of it.
+func unstoredOn(service *Service, room string) []*queuedClass {
+	live := service.srv.GetDoc(room)
+	if live == nil {
+		return nil
+	}
+	instance := service.instanceOf(live)
+	if instance == nil {
+		return nil
+	}
+	return instance.unstoredUpdates()
+}
+
+// flushAnswering is one reading of answeringAFlush: how many room queries of its own task A waits
+// on, how many appends task B's gate holds, how many waiters task B's room counts on its appends
+// (appendWaitersOn), and how many goroutines of the test binary a flush answer holds in its wait
+// for its room's appends, -1 when the three counts did not hold and it was not read.
+type flushAnswering struct {
+	asking, held, waiters, storing int
+}
+
+func (r flushAnswering) String() string {
+	return fmt.Sprintf("task A waits on %d room queries of its own, task B's gate holds %d appends, task B's room counts %d waiters on its appends (-1: no room), and %d flush answers of the test binary wait for their rooms' appends (-1: not read)",
+		r.asking, r.held, r.waiters, r.storing)
+}
+
+// answeringAFlush reads whether task B is answering a flush of task A's by waiting for its held
+// append: task A waits on a room query of its own (roomQueries.pending), task B's gate holds an
+// append (gatedAppends), task B's room counts a waiter on its appends (appendWaitersOn), and a
+// flush answer is inside its wait for its room's appends (awaitStored, on the goroutine
+// roomQueries.query starts). Task B answers a flush only once every update its room applied
+// before the query has been stored, which with the append held at the gate it cannot be before
+// the gate opens; nothing else the tests that read this run beside it waits for task B's appends.
+//
+// The three counts also hold between task B taking the query and an answer that never waited
+// reaching task A, a window a test that read them alone would open the gate in; no answer of
+// such a task B is ever inside that wait. The goroutines are the test binary's, so another test's
+// flush in its wait can stand for task B's: the gate then opens before task B's answer reaches
+// that wait, and an answer that waits for the append still waits for it. They are read only once
+// the counts hold, since a read copies every goroutine's stack.
+func answeringAFlush(pair processPair) (flushAnswering, bool) {
+	asking, _ := queriesAwaiting(pair.taskA)
+	read := flushAnswering{asking: asking, held: int(pair.gateB.waiting.Load()), waiters: appendWaitersOn(pair.taskB, pair.artifactID), storing: -1}
+	if read.asking == 0 || read.held == 0 || read.waiters <= 0 {
+		return read, false
+	}
+	read.storing = goroutinesIn("docs.awaitStored(", "docs.(*roomQueries).query")
+	return read, read.storing > 0
+}
+
+// awaitAnsweringAFlush waits until task B is answering a flush of task A's by waiting for its held
+// append (answeringAFlush), and fails naming what if returned yields first: what asked for the
+// flush - a query, a write, an anchor - came back while task B's append was held and before task B
+// was seen answering its flush, so it never waited for the other process's room. returned is read
+// after each reading, so the reading that ends the wait was taken while what had not returned.
+func awaitAnsweringAFlush[T any](t *testing.T, pair processPair, what string, returned <-chan T) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("task B to answer the flush of %s by waiting for its held append", what), func() (flushAnswering, bool) {
+		read, answering := answeringAFlush(pair)
+		select {
+		case early := <-returned:
+			t.Fatalf("%s returned (%+v) while task B's append was held, before task B was seen answering its flush (%v): it never waited for the other process's room", what, early, read)
+		default:
+		}
+		return read, answering
+	})
+}
+
 // A flush is answered only once the other process's room has stored what it applied: task B's
 // room applied bob's edit and holds its append at the gate, and task A's flush returns once the
 // gate opens, with the edit stored and task B's answer saying it holds the room. It names no
-// actors: only a share's asker reads them.
+// actors: only a share's asker reads them. The flush runs on a goroutine of its own, and the gate
+// opens once task B is seen answering it by waiting for the append (answeringAFlush). Both
+// processes run on a fake clock nothing moves, so task A's wait cannot run out: the answer it
+// returns is task B's.
 func TestAFlushWaitsForTheOtherProcessesHeldAppend(t *testing.T) {
 	t.Parallel()
-	pair := newQueryProcesses(t)
+	pair := newQueryProcessesOn(t, nil, clocktest.New(time.Now()))
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	pair.heldEditOnB(t, 1, bob, replaceRun("Bravo paragraph.", "Bravo paragraph, by bob."))
 	if stored := storedMarkdown(t, pair.database, pair.artifactID); strings.Contains(stored, "by bob") {
 		t.Fatalf("the store holds bob's edit %q while its append is held, so nothing here is tested", stored)
 	}
 
-	const held = 200 * time.Millisecond
-	released := time.AfterFunc(held, pair.gateB.release)
-	defer released.Stop()
-	started := time.Now()
-	answers, asked, err := pair.taskA.roomQueries.ask(context.Background(), pair.database.Pool, pair.artifactID, roomQueryFlush)
-	waited := time.Since(started)
-	if err != nil || !asked {
-		t.Fatalf("task A's flush = asked %t, %v; want task B asked", asked, err)
+	// As it returns, the flush records whether the gate had opened by then, and how many updates
+	// task B's room still listed as unstored: one answered before its append was stored returns
+	// with bob's edit listed there.
+	type flushResult struct {
+		roomQueryResult
+		afterRelease bool
+		unstored     int
 	}
-	if waited < held-20*time.Millisecond {
-		t.Fatalf("task A's flush returned after %v, before task B's held append was let go at %v: it did not wait for the append", waited, held)
+	var released atomic.Bool
+	ctx := testwait.Context(t)
+	result := make(chan flushResult, 1)
+	go func() {
+		answers, asked, err := pair.taskA.roomQueries.ask(ctx, pair.database.Pool, pair.artifactID, roomQueryFlush)
+		result <- flushResult{roomQueryResult{answers, asked, err}, released.Load(), len(unstoredOn(pair.taskB, pair.artifactID))}
+	}()
+	awaitAnsweringAFlush(t, pair, "task A's flush", result)
+	released.Store(true)
+	pair.gateB.release()
+	flushed := testwait.Receive(t, "task A's flush to return once task B's held append was let go", result)
+	answers := flushed.answers
+	if flushed.err != nil || !flushed.asked {
+		t.Fatalf("task A's flush = asked %t, %v; want task B asked", flushed.asked, flushed.err)
+	}
+	if !flushed.afterRelease {
+		t.Fatal("task A's flush returned before task B's held append was let go: it did not wait for the append")
+	}
+	if flushed.unstored != 0 {
+		t.Fatalf("task A's flush returned while task B's room still listed %d updates as unstored: task B answered before it stored bob's edit", flushed.unstored)
 	}
 	if len(answers) != 1 || answers[0].process != pair.taskB.ProcessID() || !answers[0].holds {
-		t.Fatalf("task A's flush answers = %+v after %v, want task B's one, holding the room", answers, waited)
+		t.Fatalf("task A's flush answers = %+v, want task B's one, holding the room", answers)
 	}
 	if len(answers[0].actors) != 0 {
 		t.Fatalf("task B's flush answer names actors %+v, which no asker of a flush reads", answers[0].actors)
@@ -116,22 +268,22 @@ func TestAFlushWaitsForTheOtherProcessesHeldAppend(t *testing.T) {
 
 // A share is answered at once, appending nothing, with the updates the other process's room holds
 // and the store does not - here bob's paragraph, whose append is under way and held at the gate -
-// and an answer that large crosses in several notifications and is put back together whole.
+// and an answer that large crosses in several notifications and is put back together whole. Both
+// processes run on a fake clock nothing moves, so task A's wait cannot run out: the answer it
+// returns came whole.
 func TestAShareReturnsTheOtherProcessesInFlightAppend(t *testing.T) {
 	t.Parallel()
-	pair := newQueryProcesses(t)
+	pair := newQueryProcessesOn(t, nil, clocktest.New(time.Now()))
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	paragraph := "Bob's long paragraph " + strings.Repeat("with many words ", 1200) + "ends."
 	pair.heldEditOnB(t, 1, bob, appendBlocks(t, paragraph+"\n"))
 
-	started := time.Now()
-	answers, asked, err := pair.taskA.roomQueries.ask(context.Background(), pair.database.Pool, pair.artifactID, roomQueryShare)
-	waited := time.Since(started)
+	answers, asked, err := pair.taskA.roomQueries.ask(testwait.Context(t), pair.database.Pool, pair.artifactID, roomQueryShare)
 	if err != nil || !asked {
 		t.Fatalf("task A's share = asked %t, %v; want task B asked", asked, err)
 	}
 	if len(answers) != 1 || !answers[0].holds || answers[0].tooLarge {
-		t.Fatalf("task A's share answers = %+v after %v, want task B's one, holding the room", answers, waited)
+		t.Fatalf("task A's share answers = %+v, want task B's one, holding the room", answers)
 	}
 	if len(answers[0].updates) <= roomSyncPayloadLimit {
 		t.Fatalf("task B shared %d bytes, which fit one notification; the test wants an answer in parts", len(answers[0].updates))
@@ -169,10 +321,11 @@ func deliverRoomQuery(t *testing.T, service *Service, sender, room, kind string)
 // flush for. So a query of another process asks the room's appends to go before it waits for
 // them, as a wait for the room's own appends does (waitForRoomIdle): every linger already
 // waiting is woken, no update the room recorded before the query lingers any more, and none
-// lingers while the answer waits (askRoomAppends).
+// lingers while the answer waits (askRoomAppends). Both processes run on a fake clock nothing
+// moves, so task B's wait to answer the flush cannot run out while the test reads it counted.
 func TestARoomQueryOfAnotherProcessEndsAPendingBatchesLinger(t *testing.T) {
 	t.Parallel()
-	pair := newQueryProcesses(t)
+	pair := newQueryProcessesOn(t, nil, clocktest.New(time.Now()))
 	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, replaceRun("Bravo paragraph.", "Bravo paragraph, by bob."))
 	defer pair.gateB.release()
 	state := pair.taskB.lockExistingState(pair.artifactID)
@@ -183,15 +336,14 @@ func TestARoomQueryOfAnotherProcessEndsAPendingBatchesLinger(t *testing.T) {
 	class := state.updateClasses[len(state.updateClasses)-1]
 	lingering := state.appendLinger.wait()
 	pair.taskB.unlockState(pair.artifactID, state)
+	// Read on this goroutine before the query is handed over, which marks the room's appends asked
+	// for on the same monotonic clock as it is handled (askRoomAppends): the check below is of
+	// their order, which no load changes, and not of a span.
 	asked := time.Now()
 
 	deliverRoomQuery(t, pair.taskB, pair.taskA.ProcessID(), pair.artifactID, roomQueryFlush)
 
-	select {
-	case <-lingering:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the query woke none of task B's lingering appends: a batch of its keystrokes holds the answer up for a linger")
-	}
+	testwait.Receive(t, "the query to wake task B's lingering appends (a batch of its keystrokes would hold the answer up for a linger)", lingering)
 	state = pair.taskB.lockExistingState(pair.artifactID)
 	flushed, waiters := state.appendsFlushed, state.appendWaiters
 	pair.taskB.unlockState(pair.artifactID, state)
@@ -210,21 +362,21 @@ func TestARoomQueryOfAnotherProcessEndsAPendingBatchesLinger(t *testing.T) {
 // append has returned, so a share answers a query that arrives while the batch is still to go with
 // all of them: here the update whose append waits at the gate and the keystroke queued behind it,
 // whose call has not taken it yet. Once the gate opens, both are stored once and the instance
-// lists neither: a stored update is unlisted exactly once, by its own call.
+// lists neither: a stored update is unlisted exactly once, by its own call. Both processes run on
+// a fake clock nothing moves, so task A's wait cannot run out: the answer it returns came whole.
 func TestAShareHoldsEveryQueuedUpdateOfAPendingBatch(t *testing.T) {
 	t.Parallel()
-	pair := newQueryProcesses(t)
+	pair := newQueryProcessesOn(t, nil, clocktest.New(time.Now()))
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	pair.heldEditOnB(t, 1, bob, appendBlocks(t, "Bob's first paragraph.\n"))
 	editAsPeer(t, pair.taskB, pair.artifactID, appendBlocks(t, "Bob's second paragraph.\n"))
 
-	started := time.Now()
-	answers, asked, err := pair.taskA.roomQueries.ask(context.Background(), pair.database.Pool, pair.artifactID, roomQueryShare)
+	answers, asked, err := pair.taskA.roomQueries.ask(testwait.Context(t), pair.database.Pool, pair.artifactID, roomQueryShare)
 	if err != nil || !asked {
 		t.Fatalf("task A's share = asked %t, %v; want task B asked", asked, err)
 	}
 	if len(answers) != 1 || !answers[0].holds || answers[0].tooLarge {
-		t.Fatalf("task A's share answers = %+v after %v, want task B's one, holding the room", answers, time.Since(started))
+		t.Fatalf("task A's share answers = %+v, want task B's one, holding the room", answers)
 	}
 	shared := storedDocumentWith(t, pair.database, pair.artifactID, answers[0].updates)
 	for _, paragraph := range []string{"Bob's first paragraph.", "Bob's second paragraph."} {
@@ -251,15 +403,16 @@ func TestAShareHoldsEveryQueuedUpdateOfAPendingBatch(t *testing.T) {
 }
 
 // What a share holds past roomShareLimit is not sent: the answer says too_large, carries no
-// updates, and the asker logs a WARN and judges without them.
+// updates, and the asker logs a WARN and judges without them. Both processes run on a fake clock
+// nothing moves, so task A's wait cannot run out: the answer it returns came whole.
 func TestAShareTooLargeForOneQueryAnswersTooLarge(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
-	pair := newQueryProcessesTo(t, logger)
+	pair := newQueryProcessesOn(t, logger, clocktest.New(time.Now()))
 	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, strings.Repeat("Bob's huge paragraph. ", 4000)+"\n"))
 	mark := logs.Len()
 
-	answers, _, err := pair.taskA.roomQueries.ask(context.Background(), pair.database.Pool, pair.artifactID, roomQueryShare)
+	answers, _, err := pair.taskA.roomQueries.ask(testwait.Context(t), pair.database.Pool, pair.artifactID, roomQueryShare)
 	if err != nil {
 		t.Fatalf("task A's share: %v", err)
 	}
@@ -271,15 +424,54 @@ func TestAShareTooLargeForOneQueryAnswersTooLarge(t *testing.T) {
 	}
 }
 
+// silentQuery is one reading of a query of task A's waiting on a member that never answers: how
+// many room queries of its own task A waits on and the members they wait on, how many waiters task
+// B's room counts on its appends (appendWaitersOn), and the fake's moment and every deadline
+// pending on it, earliest first.
+type silentQuery struct {
+	queries int
+	awaited []string
+	waiters int
+	now     time.Time
+	armed   []time.Time
+}
+
+func readSilentQuery(pair processPair, pairClock *clocktest.Fake) silentQuery {
+	read := silentQuery{waiters: appendWaitersOn(pair.taskB, pair.artifactID), now: pairClock.Now(), armed: pairClock.Armed()}
+	read.queries, read.awaited = queriesAwaiting(pair.taskA)
+	return read
+}
+
+func (r silentQuery) String() string {
+	return fmt.Sprintf("task A waits on %d room queries of its own, on members %v; task B's room counts %d waiters on its appends (-1: no room); the fake at %s holds %v armed",
+		r.queries, r.awaited, r.waiters, r.now.Format(time.RFC3339Nano), r.armed)
+}
+
+// dueBy is the deadlines of armed, earliest first, that a move of the fake to end fires.
+func dueBy(armed []time.Time, end time.Time) []time.Time {
+	due := 0
+	for due < len(armed) && !armed[due].After(end) {
+		due++
+	}
+	return armed[:due]
+}
+
 // A member that never answers - an older build, or a process that has just died - costs a query
 // the wait and no more, and a WARN naming it. The silent member here holds the listener
-// connection's name, which is all membership reads, and listens to nothing.
+// connection's name, which is all membership reads, and listens to nothing. Both processes run on
+// a fake clock the test moves, task A's queries waiting production's roomQueryWait. Each query, on
+// a goroutine of its own, is seen waiting on the silent member alone, task B's answer in, with its
+// wait armed for roomQueryWait from the ask and no other deadline on the fake due by then; it has
+// not returned, and once the fake reaches that deadline, with nothing else moved, it returns task
+// B's answer.
 func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
-	// Not parallel: it holds each query to roomQueryWait, 500 ms, and no more than 300 ms past it.
+	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
-	pair := newQueryProcessesTo(t, logger)
-	// Production's wait, which this test holds: the pair's own is roomWait (newSeededProcessPair).
-	pair.taskA.roomQueries.wait = roomQueryWait
+	pairClock := clocktest.New(time.Now())
+	pair := newQueryProcessesOn(t, logger, pairClock)
+	// Production's wait, which this test holds (zero is roomQueryWait): the pair's own is roomWait
+	// (newSeededProcessPair).
+	pair.taskA.roomQueries.wait = 0
 	silent := uuid.NewString()
 	conn, err := pair.database.Pool.Dedicated(context.Background(), ListenerApplicationPrefix+silent)
 	if err != nil {
@@ -288,18 +480,37 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
 	mark := logs.Len()
 
+	ctx := testwait.Context(t)
 	for _, kind := range []string{roomQueryHolds, roomQueryFlush, roomQueryShare} {
-		started := time.Now()
-		answers, asked, err := pair.taskA.roomQueries.ask(context.Background(), pair.database.Pool, pair.artifactID, kind)
-		waited := time.Since(started)
-		if err != nil || !asked {
-			t.Fatalf("%s: asked %t, %v; want the members asked", kind, asked, err)
+		asked := pairClock.Now()
+		end := asked.Add(roomQueryWait)
+		// Task B's answer arms roomSyncSendTimeout on this fake as it is sent, and a flush's answer
+		// its wait for the room's appends before that, and each is let go only as the answer's call
+		// returns, which can be after task A read the answer (roomQueries.query, send). So the
+		// reading also waits for task B to let go of both: the flush's wait once task B's room counts
+		// no waiter on its appends (its cancel is deferred after its done, so it runs first), the
+		// send's once nothing is armed at its deadline.
+		sendBound := asked.Add(roomSyncSendTimeout)
+		result := askOnTheSide(ctx, pair.taskA, pair.database.Pool, pair.artifactID, kind)
+		testwait.Until(t, fmt.Sprintf("%s: task A to wait on the silent member %s alone, task B's answer in, its wait for the answers armed at %v and no other deadline on the fake due by then, and task B to let go of its answer's bounds",
+			kind, silent, end), func() (silentQuery, bool) {
+			read := readSilentQuery(pair, pairClock)
+			select {
+			case early := <-result:
+				t.Fatalf("%s returned %+v before the fake reached its wait's end at %v, with the silent member yet to answer; last read: %v", kind, early, end, read)
+			default:
+			}
+			return read, read.queries == 1 && slices.Equal(read.awaited, []string{silent}) &&
+				slices.EqualFunc(dueBy(read.armed, end), []time.Time{end}, time.Time.Equal) &&
+				read.waiters <= 0 && !slices.ContainsFunc(read.armed, sendBound.Equal)
+		})
+		pairClock.Set(end)
+		waited := testwait.Receive(t, kind+": task A's query to return once the fake reached its wait's end", result)
+		if waited.err != nil || !waited.asked {
+			t.Fatalf("%s: asked %t, %v; want the members asked", kind, waited.asked, waited.err)
 		}
-		if waited < roomQueryWait || waited > roomQueryWait+300*time.Millisecond {
-			t.Fatalf("%s took %v with a member that never answers, want the %v wait and no more", kind, waited, roomQueryWait)
-		}
-		if len(answers) != 1 || answers[0].process != pair.taskB.ProcessID() {
-			t.Fatalf("%s answers = %+v, want task B's alone", kind, answers)
+		if len(waited.answers) != 1 || waited.answers[0].process != pair.taskB.ProcessID() {
+			t.Fatalf("%s answers = %+v, want task B's alone", kind, waited.answers)
 		}
 	}
 	if warned := linesHolding(logs.String()[mark:], "did not answer a document room query"); strings.Count(warned, silent) != 3 {
@@ -309,11 +520,16 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 
 // A flush is never sent while the asker holds the document's advisory lock, which every other
 // process's append waits on: it would wait out every member. The query reads the lock from the
-// database, skips the flush at once and logs it at ERROR.
+// database, skips the flush at once and logs it at ERROR. Both processes run on a fake clock
+// nothing moves, so a flush that was sent would wait for its answers with its query registered
+// and its wait armed on the fake, and the test fails at the first reading that holds either.
 func TestAFlushIsNeverSentUnderTheDocumentsAdvisoryLock(t *testing.T) {
-	// Not parallel: it holds the skipped flush to less than half of roomQueryWait, 250 ms.
+	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
-	pair := newQueryProcessesTo(t, logger)
+	pairClock := clocktest.New(time.Now())
+	pair := newQueryProcessesOn(t, logger, pairClock)
+	// Production's wait (zero is roomQueryWait), the deadline a sent flush would arm.
+	pair.taskA.roomQueries.wait = 0
 	mark := logs.Len()
 	ctx := context.Background()
 	tx, err := pair.database.Pool.Begin(ctx)
@@ -334,13 +550,25 @@ func TestAFlushIsNeverSentUnderTheDocumentsAdvisoryLock(t *testing.T) {
 		t.Fatalf("another document's lock read says locked %t, %v; want unlocked", locked, err)
 	}
 
-	started := time.Now()
-	answers, _, err := pair.taskA.roomQueries.ask(ctx, tx, pair.artifactID, roomQueryFlush)
-	if err != nil || len(answers) != 0 {
-		t.Fatalf("a flush under the lock = %+v, %v; want it skipped", answers, err)
-	}
-	if waited := time.Since(started); waited >= roomQueryWait/2 {
-		t.Fatalf("a flush under the lock took %v; want it skipped at once", waited)
+	sentWait := pairClock.Now().Add(roomQueryWait)
+	result := askOnTheSide(testwait.Context(t), pair.taskA, tx, pair.artifactID, roomQueryFlush)
+	var skipped roomQueryResult
+	testwait.Until(t, "the flush under the lock to return", func() (string, bool) {
+		select {
+		case skipped = <-result:
+			return "returned", true
+		default:
+		}
+		queries, awaited := queriesAwaiting(pair.taskA)
+		armed := pairClock.Armed()
+		if queries > 0 || slices.ContainsFunc(armed, sentWait.Equal) {
+			t.Fatalf("a flush under the lock was sent: task A waits on %d room queries (members %v), and the fake holds %v armed, a sent flush's wait due at %v; want it skipped at once",
+				queries, awaited, armed, sentWait)
+		}
+		return fmt.Sprintf("not returned, with no room query of task A's waiting and no wait for answers armed (the fake holds %v)", armed), false
+	})
+	if skipped.err != nil || len(skipped.answers) != 0 {
+		t.Fatalf("a flush under the lock = %+v, %v; want it skipped", skipped.answers, skipped.err)
 	}
 	if logged := linesHolding(logs.String()[mark:], "level=ERROR"); !strings.Contains(logged, "flush was asked for while holding") {
 		t.Fatalf("a flush under the lock logged no ERROR; logged:\n%s", logs.String()[mark:])
@@ -396,14 +624,22 @@ func TestALostWriteNamesTheParticipantsOfEveryProcess(t *testing.T) {
 // Before a write forks, every other process holding the document's room stores what it applied:
 // bob deleted the paragraph on task B, whose append is held, and an agent's edit of that paragraph
 // through task A, which holds no room, waits for the append rather than forking a store without
-// the delete, and is refused as an edit whose target is gone.
+// the delete, and is refused as an edit whose target is gone. The write runs on a goroutine of its
+// own, and the gate opens once task B is seen answering the write's flush by waiting for the
+// append (answeringAFlush). Both processes run on a fake clock nothing moves, so the write's wait
+// for that answer cannot run out.
 func TestALiveWriteForksOnlyOnceTheOtherProcessHasStoredItsRoom(t *testing.T) {
 	t.Parallel()
-	pair := newQueryProcesses(t)
+	pair := newQueryProcessesOn(t, nil, clocktest.New(time.Now()))
 	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, withoutTopLevelBlock("Alpha paragraph."))
-	released := time.AfterFunc(150*time.Millisecond, pair.gateB.release)
-	defer released.Stop()
-	_, err := joinedApplyOps(pair.taskA, pair.artifactID, []model.EditOp{{Op: "replace", Find: "Alpha paragraph.", With: "Alpha edited."}}, lostEditAgent, nil)
+	written := make(chan error, 1)
+	go func() {
+		_, err := joinedApplyOps(pair.taskA, pair.artifactID, []model.EditOp{{Op: "replace", Find: "Alpha paragraph.", With: "Alpha edited."}}, lostEditAgent, nil)
+		written <- err
+	}()
+	awaitAnsweringAFlush(t, pair, "the agent's write through task A", written)
+	pair.gateB.release()
+	err := testwait.Receive(t, "the agent's write through task A to end once task B's held append was let go", written)
 	var gone *ErrQuoteNotFound
 	if !errors.As(err, &gone) {
 		t.Fatalf("the agent's edit through task A of the paragraph bob deleted on task B = %v, want ErrQuoteNotFound: the write forked a store without the delete", err)
@@ -418,45 +654,95 @@ func TestALiveWriteForksOnlyOnceTheOtherProcessHasStoredItsRoom(t *testing.T) {
 // write's commit and its publish, with task B's append of the delete held. The second flush waits
 // for that append, and the write's lost operations name the one bob removed. The write loads no
 // room on task A, publishing into none.
+//
+// The write runs on a goroutine of its own, and every wait of the test is the test goroutine's: the
+// write's hook parks it once it has committed, before its publish, until the test has made bob's
+// delete and lets it go (letGo, which a test that ended first calls in its cleanup). The gate opens
+// once task B is seen answering the publish's flush by waiting for the delete's append
+// (answeringAFlush). Both processes run on a fake clock nothing moves, so neither the publish's
+// wait for that answer nor its loss check's bound (publishedLossTimeout) runs out.
 func TestAPublishedWritesLossIsJudgedAtTheStoredHeadAfterTheOtherProcessFlushes(t *testing.T) {
 	t.Parallel()
-	pair := newQueryProcesses(t)
+	pair := newQueryProcessesOn(t, nil, clocktest.New(time.Now()))
 	bob := model.Actor{Kind: "user", ID: "bob"}
-	var once sync.Once
+	committed, proceed := make(chan struct{}), make(chan struct{})
+	var once, proceeded sync.Once
+	letGo := func() { proceeded.Do(func() { close(proceed) }) }
+	testcleanup.Add(t, letGo)
 	pair.taskA.afterLiveCommit = func(string) {
 		once.Do(func() {
-			pair.heldEditOnB(t, 1, bob, withoutFirstTopLevelBlock)
-			time.AfterFunc(150*time.Millisecond, pair.gateB.release)
+			close(committed)
+			<-proceed
 		})
 	}
-	lost, verdict := committedEdit(t, pair.taskA, pair.artifactID, model.EditOp{Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph, extended."})
-	if !verdict || !reflect.DeepEqual(lost, []int{0}) {
-		t.Fatalf("the published write's lost operations = %v (verdict %t), want [0]: bob's delete on task B removed its text", lost, verdict)
+	edited := make(chan publishedEdit, 1)
+	go func() {
+		lost, verdict, err := committedEdit(pair.taskA, pair.artifactID, model.EditOp{Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph, extended."})
+		edited <- publishedEdit{lost: lost, verdict: verdict, err: err}
+	}()
+	testwait.Until(t, "the agent's edit through task A to commit (its afterLiveCommit hook to run)", func() (string, bool) {
+		select {
+		case <-committed:
+			return "committed", true
+		default:
+		}
+		select {
+		case got := <-edited:
+			t.Fatalf("the agent's edit through task A ended (%+v) before its commit's hook ran", got)
+		default:
+		}
+		return "not committed", false
+	})
+	// The write's first flush, asked as it joined, was answered before it committed; task B counts
+	// its answer among its room's append waiters until that answer's call returns. Once it no
+	// longer does, the waiter the wait below reads can only be the publish's flush.
+	testwait.Until(t, "task B to let go of its answer to the write's first flush", func() (flushAnswering, bool) {
+		read, _ := answeringAFlush(pair)
+		return read, read.waiters <= 0
+	})
+	pair.heldEditOnB(t, 1, bob, withoutFirstTopLevelBlock)
+	letGo()
+	awaitAnsweringAFlush(t, pair, "the agent's write's publish through task A", edited)
+	pair.gateB.release()
+	got := testwait.Receive(t, "the agent's edit through task A to return once its publish judged its loss (recordPublishedLoss)", edited)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	if !got.verdict || !reflect.DeepEqual(got.lost, []int{0}) {
+		t.Fatalf("the published write's lost operations = %v (verdict %t), want [0]: bob's delete on task B removed its text", got.lost, got.verdict)
 	}
 	if pair.taskA.roomHeld(pair.artifactID) {
 		t.Fatal("the cold write's publish loaded a room on task A")
 	}
 }
 
+// publishedEdit is what committedEdit returned.
+type publishedEdit struct {
+	lost    []int
+	verdict bool
+	err     error
+}
+
 // committedEdit commits op as the agent's edit of artifactID through service and returns the
-// published write's lost operations and whether it reached a verdict (Ledger.LostOps).
-func committedEdit(t *testing.T, service *Service, artifactID string, op model.EditOp) (lost []int, verdict bool) {
-	t.Helper()
+// published write's lost operations, whether it reached a verdict (Ledger.LostOps), and why the
+// edit failed. It touches no t, so it runs off the test goroutine.
+func committedEdit(service *Service, artifactID string, op model.EditOp) (lost []int, verdict bool, err error) {
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the edit: %v", err)
+		return nil, false, fmt.Errorf("begin the edit: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{op}, lostEditAgent, nil); err != nil {
-		t.Fatalf("the agent's edit: %v", err)
+		return nil, false, fmt.Errorf("the agent's edit: %w", err)
 	}
 	if err := ledger.Commit(ctx); err != nil {
-		t.Fatalf("commit the agent's edit: %v", err)
+		return nil, false, fmt.Errorf("commit the agent's edit: %w", err)
 	}
-	return ledger.LostOps(artifactID)
+	lost, verdict = ledger.LostOps(artifactID)
+	return lost, verdict, nil
 }
 
 // withoutFirstTopLevelBlock deletes the document's first top-level block, whatever its text: a
@@ -494,8 +780,9 @@ func TestAColdWritesVersionIsNotRacedByTheOtherProcessesAppend(t *testing.T) {
 	if err := browserStyleWrite(taskB, artifactID, replaceRun("Bravo paragraph.", "Bravo paragraph, by bob."), make(chan struct{})); err != nil {
 		t.Fatalf("bob's edit on task B: %v", err)
 	}
-	waitFor(t, roomWait(t), "bob's append to queue on the document's advisory lock", func() bool {
-		return waitingAdvisoryLocks(t, database) > 0
+	testwait.Until(t, "bob's append to queue on the document's advisory lock (advisory locks waited for)", func() (int, bool) {
+		waiting := waitingAdvisoryLocks(t, database)
+		return waiting, waiting > 0
 	})
 	if stored := storedMarkdown(t, database, artifactID); strings.Contains(stored, "by bob") {
 		t.Fatalf("bob's edit was stored while the write held the document's lock: %q", stored)
@@ -512,8 +799,9 @@ func TestAColdWritesVersionIsNotRacedByTheOtherProcessesAppend(t *testing.T) {
 		t.Fatalf("the cold write's version reads %q; want the agent's edit alone, bob's append being queued behind its lock", markdown)
 	}
 	waitForLandedAppends(t, taskB, artifactID)
-	waitFor(t, roomWait(t), "bob's edit to be stored once the write let go of the lock", func() bool {
-		return strings.Contains(storedMarkdown(t, database, artifactID), "by bob")
+	testwait.Until(t, "bob's edit to be stored once the write let go of the lock (the stored document)", func() (string, bool) {
+		stored := storedMarkdown(t, database, artifactID)
+		return stored, strings.Contains(stored, "by bob")
 	})
 	if stored := storedMarkdown(t, database, artifactID); !strings.Contains(stored, "by the agent") {
 		t.Fatalf("the stored document reads %q; want the agent's edit and bob's", stored)
