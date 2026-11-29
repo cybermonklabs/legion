@@ -103,24 +103,56 @@ func requireCarriedFromAgrees(t *testing.T, database *store.Store, after string)
 	}
 }
 
+// requireReviewCarryBatches fails t unless the pass over artifact_reviews (walkReviewCarryVersions,
+// which the census and the backfill both walk) reads the reviews seedCarriedFromReviews writes in
+// two batches: the backfillBatch (200) approvals alice gave herself, then the carry
+// carriedFromReview alone. A pass that read every review in one page would read the 201 in one
+// batch, and still reach the carry.
+func requireReviewCarryBatches(t *testing.T, database *store.Store) {
+	t.Helper()
+	if backfillBatch != 200 {
+		t.Errorf("backfillBatch is %d, want 200, the batch c-carried-from gives the pass over artifact_reviews", backfillBatch)
+	}
+	var batches [][]string
+	if err := walkReviewCarryVersions(context.Background(), database.Pool, func(batch []reviewCarryVersion) error {
+		ids := make([]string, len(batch))
+		for index, review := range batch {
+			ids[index] = review.id
+		}
+		batches = append(batches, ids)
+		return nil
+	}); err != nil {
+		t.Fatalf("walk the pass over artifact_reviews: %v", err)
+	}
+	sizes := make([]int, len(batches))
+	for index, batch := range batches {
+		sizes[index] = len(batch)
+	}
+	if len(batches) != 2 || len(batches[0]) != backfillBatch || len(batches[1]) != 1 || batches[1][0] != carriedFromReview {
+		t.Errorf("the pass over artifact_reviews reads the %d reviews of the seed in batches of %v row(s), want two: the %d approvals alice gave herself, then the carry %s alone",
+			backfillBatch+1, sizes, backfillBatch, carriedFromReview)
+	}
+}
+
 // TestCensusHoldsEveryCarriedReviewsSourceVersion is c-carried-from's census case (R27). It seeds
 // the spec of LOCK-1 with backfillBatch approvals alice gave herself and one carried review, all as
 // the release before writes them, with no artifact_review_carries row (seedCarriedFromReviews). The
 // census kind review_carried_from reads the carried review with no row as one difference before the
 // backfill, and none after it, which wrote its row naming version 4, the version its reason names,
 // and no row of any approval alice gave herself: the pass reads artifact_reviews in batches of
-// backfillBatch ordered by artifact_id and model.ReviewOrder, and the carry stands in its second
-// batch. Each page of that pass reads artifact_reviews through index scans of
-// artifact_reviews_by_artifact_event_seq, the index-led keyset order
-// (requireReviewCarryPagesReadTheReviewOrderIndex). An SQL update that changes its source version
-// to 3 is one difference. The next pass rewrites it to 4, so the census reads zero. An SQL delete
-// of the review is one difference, its row now standing for a review that is gone, and the next
-// pass deletes the row, so the census reads zero again.
+// backfillBatch (200) ordered by artifact_id and model.ReviewOrder, the backfillBatch approvals in
+// its first batch and the carry alone in its second (requireReviewCarryBatches). Each page of that
+// pass reads artifact_reviews through index scans of artifact_reviews_by_artifact_event_seq, the
+// index-led keyset order (requireReviewCarryPagesReadTheReviewOrderIndex). An SQL update that
+// changes its source version to 3 is one difference. The next pass rewrites it to 4, so the census
+// reads zero. An SQL delete of the review is one difference, its row now standing for a review that
+// is gone, and the next pass deletes the row, so the census reads zero again.
 func TestCensusHoldsEveryCarriedReviewsSourceVersion(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedCarriedFromReviews(t, database)
 	requireReviewCarryPagesReadTheReviewOrderIndex(t, database)
+	requireReviewCarryBatches(t, database)
 	backfill := func(over string) {
 		t.Helper()
 		if _, err := Backfill(ctx, database, io.Discard); err != nil {
