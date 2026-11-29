@@ -424,6 +424,10 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.checkWakeDue(ctx, tx, fact)
 	case intake.CheckBound:
 		return e.checkBound(ctx, tx, fact)
+	case intake.RetroReport:
+		return e.retroReported(ctx, tx, fact)
+	case intake.RetroBoundEnded:
+		return e.retroBoundEnded(ctx, tx, fact)
 	case intake.ListenerWake:
 		return e.listenerWake(ctx, tx, fact)
 	case intake.PodBackstopDue:
@@ -950,9 +954,18 @@ func recordedResolution(issue record.Issue) Resolution {
 // admission's promotion of a stranded child no live event ever reopened, so the run is exported
 // for that caller too: one re-entry, not two.
 //
-// A done child's open production check closes as not run before the new run starts
-// (markCheckClosed). The run's generation fences a completion left by an interrupted phase, and
-// the closed check refuses an old look's report, so both claims stay live.
+// A done child's open production check stays open, at its look, through the new run, as a
+// re-admitted root's does: no look starts while the run holds the child (endLookPending,
+// checkWakeDue), and the check closes by its own report, at its bound (checkBound), when the run's
+// merge opens the check that replaces it (openCheck), or when the run leaves the workflow with no
+// merge (leave). Only the task of its look ends here (RetireOpenLook), so the new run's worker on
+// the checking role's claim is never sent it. Its open retro after the close ends as stopped by the
+// todo, with no rating (EndOpenRetro), and the ended retro refuses the retro's report. The run's
+// generation fences a completion left by an interrupted phase, and the look id keeps a completion
+// of the old run from counting as a report on the check, as the close at the re-entry did before:
+// only a report that gives the id of the check's current look, which that look's own task alone
+// gave, is one (dispatch://INFRA-3518). So every claim stays live, and a report of the look its
+// role read still counts while the child runs.
 func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue) error {
 	root, err := e.store.Issue(ctx, tx, child.Tree)
 	if err != nil || root == nil {
@@ -975,14 +988,11 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	// (supervise.ErrHeldForCyberPolicy), and the outbox's refusal of the start of its phase holds
 	// the issue for the architect above it (the daemon outbox's heldStartRefused), whose retry
 	// starts that agent again in a new session.
-	check, err := e.store.ProductionCheck(ctx, tx, child.Key)
-	if err != nil {
+	if err := e.RetireOpenLook(ctx, tx, child.Key); err != nil {
 		return err
 	}
-	if check != nil && check.Open() {
-		if err := e.markCheckClosed(ctx, tx, check, record.CheckNotRun); err != nil {
-			return err
-		}
+	if err := e.EndOpenRetro(ctx, tx, child); err != nil {
+		return err
 	}
 	if err := e.ClearGeneration(ctx, tx, child, e.now()); err != nil {
 		return err
@@ -3870,8 +3880,39 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, issue *record.Issue, w *
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return "", err
 	}
+	// The move out of admitted is where the run starts, for the issue and each issue above it
+	// (markRunStarted).
+	if from == phase.Admitted && issue.CarriesRun() {
+		if err := e.markRunStarted(ctx, tx, *issue); err != nil {
+			return "", err
+		}
+	}
 	e.logOnCommit(ctx, "workflow: phase changed", "issue", issue.Key, "tree", issue.Tree, "from", from, "to", to, "trigger", trigger, "status", issue.Status)
 	return from, nil
+}
+
+// markRunStarted records that issue's run started now, at its own first phase: the run of issue
+// and the run each issue above it in its tree stands in (record.Above), since a run is started by
+// its own first phase or by the first phase of an issue beneath it. A tree's root has none above
+// it, so its tree's members are not read. A run the record already holds as started keeps its
+// first moment (record.Store.MarkRunStarted), so a parent started by its child keeps that start at
+// its own first phase. It is what the close reads to decide that the run owes its retro
+// (retroAtClose).
+func (e *Engine) markRunStarted(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	now := e.now()
+	if err := e.store.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, now); err != nil || claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return err
+	}
+	members, err := e.treeMembers(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	for _, above := range record.Above(issue, members) {
+		if err := e.store.MarkRunStarted(ctx, tx, above.Key, above.Generation, above.Tree, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // holdBeforeRetro is the move of a parent into to, its retro, by the pass of its task's last step
@@ -4184,10 +4225,10 @@ func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// everyClaim enqueues op for every claim of issue but the one except's close reaches
-// (claimTargets), one row for each, on issue's tree and generation.
-func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, op record.SuperviseOp, reason string, except claim.Role) error {
-	targets, err := e.claimTargets(ctx, tx, issue, except)
+// everyClaim enqueues op for every claim of issue but except, the claims whose work goes on after
+// the request (claimTargets), one row for each, on issue's tree and generation.
+func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, op record.SuperviseOp, reason string, except ...claim.Token) error {
+	targets, err := e.claimTargets(ctx, tx, issue, except...)
 	if err != nil {
 		return err
 	}
@@ -4209,24 +4250,25 @@ type claimTarget struct {
 }
 
 // claimTargets is every claim of issue a request for all of them reaches (everyClaim, and the
-// linger's tree close), but the one except's close reaches: each stored claim of issue
+// linger's tree close, closeTreeRows), but except: each stored claim of issue
 // (record.Store.IssueClaims) by its token, whether or not its agent ever reported a handoff — its
 // architect among them, which admission starts with a root's tree and a child's first phase start
 // starts for a child (StartFirstPhase). Two claims of one issue can hold one role
 // (record.WorkerClaim), so a row naming a role alone would reach the claim of the worker on that
-// role's step twice and leave the other
-// claim without its request. except is the one role left out, "" for none: a merged child's close
-// leaves out the role that works its production check (Engine.checkRole), whose claim the check's
-// own close retires (closeCheck); that close names the role alone, so the claim it reaches, and the
-// one left out here, is the claim of the worker on that role's step (record.WorkerClaim).
+// role's step twice and leave the other claim without its request. except is the claims left out,
+// none for none: the claims whose work goes on after a close, a merged child's checking role's
+// (Engine.checkRole), whose claim the check's own close retires (closeCheck) — that close names
+// the role alone, so the claim it reaches, and the one left out here, is the claim of the worker
+// on that role's step (record.WorkerClaim) — and the agent of a retro after the close
+// (record.RunRetro.Agent), whose end retires it (finishRetroAfterClose).
 //
 // A claim can also come up after this read: a start already past its fences when the request's
 // fact commits brings its claim up later, with no row of its own. So each role the issue can hold
-// (record.IssueRoles: Legion's own and each role of the deployment or of the issue's plan that ran on it) but except,
-// whose worker claim is none of the stored claims, is a target by the role alone: the executor
-// reaches the claim the record gives that role's step when the row runs, and treats a request for
-// a claim that does not exist as done.
-func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue, except claim.Role) ([]claimTarget, error) {
+// (record.IssueRoles: Legion's own and each role of the deployment or of the issue's plan that ran
+// on it) whose worker claim is none of the stored claims and none of except is a target by the role
+// alone: the executor reaches the claim the record gives that role's step when the row runs, and
+// treats a request for a claim that does not exist as done.
+func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue, except ...claim.Token) ([]claimTarget, error) {
 	project, claims, err := e.issueClaims(ctx, tx, issue)
 	if err != nil {
 		return nil, err
@@ -4235,19 +4277,14 @@ func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil {
 		return nil, err
 	}
-	// Every issue the record holds has a key of Dispatch's shape, so each of its roles names a
-	// claim token (claim.NewToken): a failure here is a record the daemon did not write.
-	var excepted claim.Token
-	if except != "" {
-		if excepted, err = record.WorkerClaim(project, issue.Key, except, rows); err != nil {
-			return nil, fmt.Errorf("the %s of %s: %w", except, issue.Key, err)
-		}
-	}
 	var targets []claimTarget
-	// The excepted claim counts as reached, so no row by role reaches it either.
-	named := map[claim.Token]bool{excepted: excepted != ""}
+	// The excepted claims count as reached, so no row by role reaches them either.
+	named := make(map[claim.Token]bool, len(claims)+len(except))
+	for _, token := range except {
+		named[token] = token != ""
+	}
 	for _, c := range claims {
-		if c.Token == excepted {
+		if named[c.Token] {
 			continue
 		}
 		targets = append(targets, claimTarget{role: c.Role, token: c.Token})
@@ -4258,9 +4295,8 @@ func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return nil, err
 	}
 	for _, role := range roles {
-		if role == except {
-			continue
-		}
+		// Every issue the record holds has a key of Dispatch's shape, so each of its roles names a
+		// claim token (claim.NewToken): a failure here is a record the daemon did not write.
 		worker, err := record.WorkerClaim(project, issue.Key, role, rows)
 		if err != nil {
 			return nil, fmt.Errorf("the %s of %s: %w", role, issue.Key, err)

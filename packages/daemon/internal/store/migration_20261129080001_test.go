@@ -18,6 +18,7 @@ import (
 // wrote. The insert of the same role with what a plan takes is stored: that is the control, which
 // shows each refusal is the constraint's and not a row the write could not reach.
 func TestMigrationPlanRolesRefusesABadRoleAndGoesWithItsVersion(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
 	exec := func(sql string) error {

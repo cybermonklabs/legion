@@ -24,7 +24,7 @@ func init() {
 func rigArchitectAddressing(c supervise.Claim) string {
 	roles := make([]config.Role, len(rigRoles))
 	for i, role := range rigRoles {
-		roles[i] = config.Role{Name: claim.Role(role.name), Type: plan.Type(role.typ), Model: role.model}
+		roles[i] = config.Role{Name: claim.Role(role.name), Type: plan.Type(role.typ)}
 	}
 	return daemon.ArchitectAddressing(c, roles, nil, config.Gates{}.Steps(), rigProductionCheck)
 }

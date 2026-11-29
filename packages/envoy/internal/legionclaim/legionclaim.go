@@ -16,10 +16,11 @@ import (
 var Roles = []string{"architect", "planner", "implementer", "tester", "reviewer", "merger"}
 
 // roleGrammar is the grammar of an issue's role, one of Roles, a role the deployment defines or a
-// role the issue's plan defines:
-// the grammar the daemon's claim.IsRole and isStepRole in packages/contracts take, which Dispatch's
-// step write takes too (internal/dispatch/workflowstore). The controller's name is of the grammar
-// and is no role of an issue (IsRole).
+// role the issue's plan defines: the grammar isStepRole in packages/contracts takes, which
+// Dispatch's step write takes too (internal/dispatch/workflowstore), every name of it but the
+// controller's, sub-owner included. The daemon's claim.IsRole also refuses sub-owner, the name it
+// reserves for a task's sub-owner, so the daemon builds no token of it. The controller's name is
+// of the grammar and is no role of an issue (IsRole).
 const roleGrammar = `[a-z][a-z0-9-]{0,31}`
 
 // MaxRoleBytes is the longest name the role grammar takes.
@@ -34,9 +35,9 @@ var rolePattern = regexp.MustCompile(RolePattern)
 
 // IsRole reports whether role is a role of an issue: one of Roles, a role the deployment defines
 // in its settings, or a role the issue's plan defines in a `plan_role` block, a name of
-// RolePattern. The controller's name is of the grammar and is
-// the project's, no issue's, so it is none. It is the one rule each reader of an issue's role in
-// Envoy takes.
+// RolePattern. The controller's name is of the grammar and is the project's, no issue's, so it is
+// none. It takes sub-owner, which the daemon's claim.IsRole also refuses, so no token of it is
+// built. It is the one rule each reader of an issue's role in Envoy takes.
 func IsRole(role string) bool {
 	return role != "controller" && rolePattern.MatchString(role)
 }

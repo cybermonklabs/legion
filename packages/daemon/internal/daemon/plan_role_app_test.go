@@ -11,9 +11,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -22,19 +24,21 @@ import (
 // (tmux.Options.RoleApps, sandbox.Options.RoleApps): the App each role of the deployment acts as,
 // and a role of an issue's plan read from the daemon's store, so one walk builds a role of the
 // deployment's bundle once per repository, over every issue whose plan does not define its name
-// (appauth.NewBundles), and builds a role of a plan once for each App it acts as. The issue read
-// here has no plan, so its plan defines no role.
+// (appauth.NewBundles), and builds a role of a plan once for each App it acts as. Of the two issues
+// read here, the first has no plan, so its plan defines no role; the plan of the second defines
+// coder, of the type implementation, so coder acts there as the implement App, the App of its type.
 func TestTheBootHandsTheRuntimeTheAppOfEachRoleOfTheDeployment(t *testing.T) {
+	t.Parallel()
 	cfg := testConfig(t)
 	cfg.Roles = []config.Role{
 		{Name: "checker", Type: "testing", GitHubApp: config.RoleAppImplement},
 		{Name: "critic", Type: "review", GitHubApp: config.RoleAppReview},
 	}
-	record := &built{}
-	startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), record))
-	record.mu.Lock()
-	apps := record.roleApps
-	record.mu.Unlock()
+	seen := &built{}
+	startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), seen))
+	seen.mu.Lock()
+	apps := seen.roleApps
+	seen.mu.Unlock()
 	want := appauth.DeploymentApps{"checker": appauth.Implement, "critic": appauth.Review}
 	if !maps.Equal(apps.Deployed, want) {
 		t.Errorf("the runtime's RoleApps.Deployed = %v, want %v", apps.Deployed, want)
@@ -42,8 +46,21 @@ func TestTheBootHandsTheRuntimeTheAppOfEachRoleOfTheDeployment(t *testing.T) {
 	if apps.Plan == nil {
 		t.Fatal("the runtime was handed no reader of a role of a plan")
 	}
-	if planned, err := apps.Plan(context.Background(), cfg.Project+"-1", "coder"); err != nil || planned.Defines {
-		t.Errorf("the runtime's reader of coder on %s-1, which has no plan = %+v, %v; want no role read from the store", cfg.Project, planned, err)
+	ctx := context.Background()
+	unplanned, planned := cfg.Project+"-1", cfg.Project+"-2"
+	if read, err := apps.Plan(ctx, unplanned, "coder"); err != nil || read.Defines {
+		t.Errorf("the runtime's reader of coder on %s, which has no plan = %+v, %v; want no role read from the store", unplanned, read, err)
+	}
+
+	putPreviousRun(t, cfg, previousRun{issues: []record.Issue{runningRoot(planned, phase.Implementing)}})
+	st, err := store.Open(ctx, cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	putPlanRole(t, st, planned, record.PlanRole{Role: "coder", Type: "implementation", Prompt: "# Coder\n\nWrite the change."})
+	if app, err := apps.Of(ctx, planned, "coder"); err != nil || app != appauth.Implement {
+		t.Errorf("the runtime's App of coder on %s, whose plan defines it of the type implementation = %q, %v; want %q", planned, app, err, appauth.Implement)
 	}
 }
 
@@ -54,6 +71,7 @@ func TestTheBootHandsTheRuntimeTheAppOfEachRoleOfTheDeployment(t *testing.T) {
 // same name on another issue, whose plan defines no such role, resolves to no App and its
 // addressing names no owner.
 func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {
+	t.Parallel()
 	p := plan{repositories: newRepositories("LEGION", ghrepo.Renames{}), installed: appauth.NewInstalled(), left: appauth.NewLeftOut()}
 	p.repositories.fill(ghrepo.MustParse("acme/widgets"))
 	source := bothApps("acme")
@@ -74,7 +92,7 @@ func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {
 		}
 		want := map[string][]string{"LEGION-43": {"acme"}, "LEGION-44": nil}[issue]
 		for _, runtimeName := range []string{"tmux", "kubernetes"} {
-			if got := p.appOwners(runtimeName, nil)(ctx, resolved.app, "coder"); !slices.Equal(got, want) {
+			if got := p.appOwners(runtimeName, nil)(resolved.app, "coder"); !slices.Equal(got, want) {
 				t.Errorf("under %s, appOwners of coder on %s (App %q) = %q, want %q: the role is LEGION-43's alone", runtimeName, issue, resolved.app, got, want)
 			}
 		}

@@ -107,8 +107,8 @@ func TestTheMergersMoveBackAsksTheRoleOfThePhaseItEnters(t *testing.T) {
 // holds the tester: an ask of the head that nobody owes where the issue stands covers nothing
 // (record.OwedMergeForward).
 //
-// Before the fix the confirmed read asked nobody: the mergeability's early exit read any ask of
-// the head made away from the implementation step as covering it, owed or not.
+// The fault it guards: the confirmed read asks nobody, where the mergeability's early exit reads
+// any ask of the head made away from the implementation step as covering it, owed or not.
 func TestAConflictConfirmedAtTheHeadOfAnAskNobodyOwesAsksTheRoleWhereTheIssueStands(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}

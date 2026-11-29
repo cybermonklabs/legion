@@ -142,7 +142,7 @@ type specs struct {
 	// plan acts as the App of its type there, and for the claim's role, whose pod's Apps it reads
 	// under Kubernetes. The daemon sets it at boot whether or not a workflow is configured; a nil
 	// one, and a daemon with no GitHub Apps, names no owner, as an App installed nowhere does.
-	appOwners func(ctx context.Context, app appauth.AppRole, role claim.Role) []string
+	appOwners func(app appauth.AppRole, role claim.Role) []string
 	// owner is the architect that owns a claim on an issue that is not its tree's root, as the
 	// store records the architect claims of the issue's tree at the launch
 	// (workflowRuntime.owningArchitect): what the claim's addressing names (ownerOf). It is nil
@@ -168,8 +168,9 @@ type specs struct {
 	backendFor func(claim.Role) runtime.Backend
 	// hostWorkspaces is the runtime leaving each claim's workspace to the daemon's own host
 	// (runtime.Runtime.ProvisionsWorkspaces false: tmux). ensureWorkspace then provisions an
-	// issue's workspace a launch finds missing or not checked out there (outbox.ensureWorkspace,
-	// through the workflow); nil for a daemon with no workflow, whose launches work no repository.
+	// issue's workspace a launch finds missing, not checked out, or still carrying a checkout
+	// marker there (outbox.ensureWorkspace, through the workflow); nil for a daemon with no
+	// workflow, whose launches work no repository.
 	hostWorkspaces  bool
 	ensureWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 }
@@ -182,11 +183,11 @@ func rolePromptPath(stateDir string, token claim.Token) string {
 // ownersOf is the owner accounts app, the GitHub App role acts as, is installed on (appOwners),
 // and none for a specs built without that function, which is a test's literal: a launch is told
 // its App reaches nothing rather than told nothing at all.
-func (s specs) ownersOf(ctx context.Context, app appauth.AppRole, role claim.Role) []string {
+func (s specs) ownersOf(app appauth.AppRole, role claim.Role) []string {
 	if s.appOwners == nil {
 		return nil
 	}
-	return s.appOwners(ctx, app, role)
+	return s.appOwners(app, role)
 }
 
 // SpawnSpec is the launch's secrets (launchSecrets: the Envoy bearer, the deployment's private-name
@@ -320,7 +321,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			return runtime.SpawnSpec{}, fmt.Errorf("the addressing of %s: %w", c.Token, err)
 		}
 	}
-	addressing := addressingFragment(s.project, c, architect, workers, launch, s.ownersOf(ctx, resolved.app, c.Role)) +
+	addressing := addressingFragment(s.project, c, architect, workers, launch, s.ownersOf(resolved.app, c.Role)) +
 		ArchitectAddressing(c, s.roles, s.models, s.designSteps, s.productionCheck)
 	spec.Prompt = runtime.PromptParts{
 		RolePromptPaths:            promptPaths,
@@ -674,8 +675,9 @@ func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *r
 // which validateControllerShape refuses on a controller's spec). It runs in no experiment and is
 // told no variant instructions whatever the modes are: an experiment's unit is a tree or an
 // issue of one, and the controller runs in neither. Its harness and the App whose reach its
-// addressing names are its role's resolution, as every launch's are (resolveClaimRole): the
-// harness worker_backends names for the controller, and the App appauth.AppRoleFor names for it.
+// addressing names are its role's resolution, as every launch's are (resolveClaimRole): Oh My Pi,
+// since worker_backends cannot name the controller (config refuses the entry), and the App
+// appauth.AppRoleFor names for it.
 //
 // Of the passthrough variables it carries the two refusal cooldowns itself: the model fallback
 // those two bound serves every Legion role, the controller's session among them
@@ -693,7 +695,7 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	addressing := DesignGateFragment(s.designSteps) + " " + RepositoriesSentence(s.ownersOf(ctx, resolved.app, c.Role))
+	addressing := DesignGateFragment(s.designSteps) + " " + RepositoriesSentence(s.ownersOf(resolved.app, c.Role))
 	if len(s.slackChannels) > 0 {
 		addressing += " " + SlackChannelsFragment(s.slackChannels)
 	}

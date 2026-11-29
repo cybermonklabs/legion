@@ -751,7 +751,9 @@ func (r *localRuntime) ProvisionBound() time.Duration { return 0 }
 func (r *localRuntime) LaunchBound() time.Duration { return 0 }
 
 // PodDrift answers nothing: a child process group shares no place fixed at its creation.
-func (r *localRuntime) PodDrift(context.Context, runtime.Known) ([]string, error) { return nil, nil }
+func (r *localRuntime) PodDrift(context.Context, runtime.Known) (runtime.DriftReasons, error) {
+	return nil, nil
+}
 
 // PodRepository answers "": a child process group was built from no repository, and the
 // workspace it works is the daemon's own host directory.

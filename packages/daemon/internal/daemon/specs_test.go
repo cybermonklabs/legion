@@ -28,7 +28,7 @@ import (
 
 // noAppOwners is the owner supplier of a daemon with no GitHub App installed anywhere: every
 // role is told its App reaches no owner.
-func noAppOwners(context.Context, appauth.AppRole, claim.Role) []string { return nil }
+func noAppOwners(appauth.AppRole, claim.Role) []string { return nil }
 
 // A role the deployment defines launches with its own prompt file between the headless mechanics
 // and Legion's worker part (prompts.ComposeStep), and with the model its settings give it; one of
@@ -271,15 +271,17 @@ func TestACutShortCopyOfAPlanRolesPromptIsWrittenAgainBeforeALaunch(t *testing.T
 	}
 }
 
-// One function decides a role's harness for a claim of an issue (roleBackends), and the launch and
-// the stale-plugin rule both read it. The deployment defines prober on Claude Code, and the plan in
-// force of LEGION-43 defines a prober of its own. LEGION-43's prober launches on Oh My Pi, the
-// harness of every role of a plan, and an install can move it; LEGION-44's prober is the
-// deployment's, launches on Claude Code and is the claim no install moves under Kubernetes.
+// The launch resolves a role's harness for a claim of an issue (resolveClaimRole), and the
+// stale-plugin rule reads it from roleBackends (noPluginInstall); both answer the same. The
+// deployment defines prober on Claude Code, and the plan in force of LEGION-43 defines a prober of
+// its own. LEGION-43's prober launches on Oh My Pi, the harness of every role of a plan, and an
+// install can move it; LEGION-44's prober is the deployment's, launches on Claude Code and is the
+// claim no install moves under Kubernetes.
 //
 // The control is the order this replaces, run by hand: roleBackends reading worker_backends alone.
-// LEGION-43's prober then launches on Claude Code, and the check of its launch fails.
+// noPluginInstall then finds LEGION-43's prober a claim no install moves, and its check fails.
 func TestARoleOfAPlanShadowedByADeploymentRoleOnClaudeCodeRunsOnOhMyPi(t *testing.T) {
+	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -332,6 +334,7 @@ func TestARoleOfAPlanShadowedByADeploymentRoleOnClaudeCodeRunsOnOhMyPi(t *testin
 // refused, since a role of a plan runs on Oh My Pi. The checker, on Oh My Pi, reads no plan on an
 // older contract and is refused all the same: no role of a plan can move it off Oh My Pi.
 func TestTheStalePluginRuleReadsThePlanOnlyForAClaimItsContractFindsStale(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{Runtime: config.Runtime{Name: "kubernetes"},
 		Roles:          []config.Role{{Name: "prober", Type: "testing", GitHubApp: config.RoleAppReview}, {Name: "checker", Type: "testing", GitHubApp: config.RoleAppReview}},
 		WorkerBackends: map[claim.Role]runtime.Backend{"prober": runtime.BackendClaude}}
@@ -559,7 +562,7 @@ func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "release/v7.1"}, nil
 		},
-		appOwners: func(context.Context, appauth.AppRole, claim.Role) []string { return owners },
+		appOwners: func(appauth.AppRole, claim.Role) []string { return owners },
 	}
 	token, err := claim.NewToken("s1", "S1-2", claim.RoleImplementer)
 	if err != nil {
@@ -589,7 +592,7 @@ func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 		{"no installation", nil, own + "your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s.appOwners = func(context.Context, appauth.AppRole, claim.Role) []string { return tc.owners }
+			s.appOwners = func(appauth.AppRole, claim.Role) []string { return tc.owners }
 			got := launch()
 			if !strings.HasSuffix(got, tc.want) {
 				t.Fatalf("addressing = %q, want it to end with %q", got, tc.want)
@@ -603,14 +606,14 @@ func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 	// The owners named are the role's own App's: an implementer's and a reviewer's addressing
 	// differ where their Apps' installations do, which is what the clause promises and what the
 	// owners of the repositories the project's records name could not say (INFRA-2543 R6).
-	s.appOwners = func(_ context.Context, app appauth.AppRole, _ claim.Role) []string {
+	s.appOwners = func(app appauth.AppRole, _ claim.Role) []string {
 		return []string{string(app) + "-owner"}
 	}
 	if got, want := launch(), own+"your role's GitHub App is installed on the owner implement-owner, and its token reaches every repository of that owner once your gh holds its directory"+pod; !strings.HasSuffix(got, want) {
 		t.Fatalf("the implementer's addressing = %q, want it to end with %q", got, want)
 	}
 
-	s.appOwners = func(context.Context, appauth.AppRole, claim.Role) []string { return owners }
+	s.appOwners = func(appauth.AppRole, claim.Role) []string { return owners }
 	s.repository = nil
 	if got := launch(); strings.Contains(got, "GitHub App is installed") || strings.Contains(got, "repository is") {
 		t.Fatalf("addressing with no repository resolved (a daemon with no workflow) = %q, want no repository sentence", got)
@@ -641,7 +644,7 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 	s := specs{
 		stateDir: t.TempDir(), project: "s1", prompts: composer,
 		repository: func(context.Context, string) (launchRepository, error) { return worked, nil },
-		appOwners:  func(context.Context, appauth.AppRole, claim.Role) []string { return []string{"acme", "zeta"} },
+		appOwners:  func(appauth.AppRole, claim.Role) []string { return []string{"acme", "zeta"} },
 	}
 	token, err := claim.NewToken("s1", "S1-2", claim.RoleImplementer)
 	if err != nil {
@@ -893,7 +896,7 @@ func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {
 			var asks []asked
 			s := specs{
 				stateDir: t.TempDir(), project: "s1", prompts: composer, designSteps: config.DesignGateOff.Steps(),
-				appOwners: func(_ context.Context, app appauth.AppRole, role claim.Role) []string {
+				appOwners: func(app appauth.AppRole, role claim.Role) []string {
 					asks = append(asks, asked{app, role})
 					return tc.owners
 				},
@@ -913,25 +916,22 @@ func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {
 }
 
 // The controller's launch runs on the harness its role resolves to, as every launch does
-// (resolveClaimRole): the one worker_backends names for the controller, and Oh My Pi where the
-// daemon names none. It is told the prompt part of that harness after its role's parts.
+// (resolveClaimRole): Oh My Pi, since worker_backends cannot name the controller (the loader
+// refuses `worker_backends names "controller", which is not an issue role`), whatever it names for
+// the other roles. It is told no prompt part of Claude Code.
 func TestTheControllersLaunchRunsOnTheHarnessItsRoleResolvesTo(t *testing.T) {
+	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatalf("compose the shipped prompts: %v", err)
 	}
-	controllerOnClaude := func(role claim.Role) runtime.Backend {
-		if role == claim.RoleController {
-			return runtime.BackendClaude
-		}
-		return runtime.BackendOmp
-	}
+	implementerOnClaude := config.Config{WorkerBackends: map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendClaude}}.BackendFor
 	for _, tc := range []struct {
 		name    string
 		backend func(claim.Role) runtime.Backend
 		want    runtime.Backend
 	}{
-		{"worker_backends names the controller's harness", controllerOnClaude, runtime.BackendClaude},
+		{"worker_backends puts the implementer on Claude Code", implementerOnClaude, runtime.BackendOmp},
 		{"a daemon that names no backend", nil, runtime.BackendOmp},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

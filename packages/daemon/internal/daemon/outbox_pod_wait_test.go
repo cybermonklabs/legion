@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,10 +27,14 @@ import (
 
 // podRolesRuntime is the fake runtime with an issue pod built before some roles of the
 // deployment: lacks names each such role, and each slot the pod has none of, with the uid of the
-// pod (runtime.IssuePodRoles). A slot is the name its claim's token ends in.
+// pod (runtime.IssuePodRoles). A slot is the name its claim's token ends in. oldLaunchers names
+// each slot whose launcher in the pod of that uid said in its hello no credential wait, as a
+// launcher of an image before that wait says it, until a replacement takes that pod (replaced);
+// nil is a pod whose launchers all wait.
 type podRolesRuntime struct {
 	*fake.Runtime
-	lacks map[claim.Role]string
+	lacks        map[claim.Role]string
+	oldLaunchers map[claim.Agent]string
 }
 
 func (r podRolesRuntime) PodLacksRole(_ string, role claim.Role) (string, bool) {
@@ -37,10 +42,27 @@ func (r podRolesRuntime) PodLacksRole(_ string, role claim.Role) (string, bool) 
 	return pod, lacks
 }
 
-// SlotWaitsForCredential answers that every launcher of the pod waits for a start's credential:
-// the pods of this fake are built by this release.
-func (podRolesRuntime) SlotWaitsForCredential(string, claim.Agent) (string, bool, error) {
-	return "", true, nil
+// SlotWaitsForCredential answers the pod's uid and no wait for a slot of oldLaunchers while its
+// pod stands, and otherwise that the launcher waits for a start's credential, as the Sandbox
+// runtime answers a launcher of this release and a slot with no launcher connected: the pod that
+// replaces an old one is built by this release.
+func (r podRolesRuntime) SlotWaitsForCredential(_ string, slot claim.Agent) (string, bool, error) {
+	pod, old := r.oldLaunchers[slot]
+	if !old || r.replaced(pod) {
+		return "", true, nil
+	}
+	return pod, false, nil
+}
+
+// replaced is whether a replacement took pod: a round's through a process (ReplacePod) or by the
+// issue (ReplaceIssuePod).
+func (r podRolesRuntime) replaced(pod string) bool {
+	for _, call := range r.CallsOf("ReplacePod") {
+		if call.Pod.Locator != nil && call.Pod.Locator.Sandbox != nil && call.Pod.Locator.Sandbox.PodUID == pod {
+			return true
+		}
+	}
+	return slices.ContainsFunc(r.CallsOf("ReplaceIssuePod"), func(call fake.Call) bool { return call.PodUID == pod })
 }
 
 // podWaitRunner is the outbox over a real PostgreSQL with the issue LEGION-208 stored, the
@@ -178,8 +200,8 @@ func TestAKeyedAgentsStartWaitsWhereThePodLacksItsSlotOrTheRoleOfItsStep(t *test
 // built with a slot named for the plan's role, and no drift adds one, so a wait for it would never
 // end. Where the pod lacks the slot, the start still waits, naming the slot.
 //
-// Before the fix the start waited for the pod's update round, naming prober as the role of its
-// step.
+// The fault it guards: the start waits for the pod's update round, naming prober as the role of
+// its step.
 func TestAKeyedStartOfARoleOfThePlanJudgesThePodByItsSlotAlone(t *testing.T) {
 	t.Parallel()
 	implementer, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
@@ -272,7 +294,8 @@ func outboxPodWaitHeld(t *testing.T, runner *outbox, issue string) []string {
 // pod built before a role, and where no claim records a process in that pod no update round opens
 // over it either: nothing ends the wait until an operator acts, so the controller is told, once
 // for each wait that finds no process in the pod.
-// Where a claim records a process there, the round asks each role to push and replaces the pod,
+// Where a claim records a process there, the round the wait opens asks each role to push and
+// replaces the pod once its read of the workspace is clean (TestARoundForAWaitingStartKeepsAPodThatHoldsWorkUntilAClaimTurns),
 // and the controller is told nothing; where the idle release is on, main's rule ends the wait.
 func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 	t.Parallel()

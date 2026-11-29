@@ -97,6 +97,13 @@ type Config struct {
 	// (internal/runtime/sandbox's rolesDirLauncher, WorkingDir). A test names a workspace of its
 	// own.
 	Workspace string
+	// GHDir is where the single-role form reads the gh files a start names (awaitGitHubCredential);
+	// "" is the directory the start's LEGION_GH_OWNERS_DIR names, where the controller's container
+	// mounts its role Secret's gh files. The roles-dir form reads its slot's under RolesDir
+	// (RoleGHDir) whatever this holds. A test that runs a slot of an issue pod in the single-role
+	// form names the directory it projects that slot's Secret into, as the kubelet projects it at
+	// <RolesDir>/<role>/gh in a pod.
+	GHDir string
 }
 
 // reconnectDelay is the pause between daemon connections. A lost connection never stops the
@@ -1096,12 +1103,16 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart) shi
 }
 
 // ghRoot is the directory of the slot's gh files as this launcher sees them: the role's own gh
-// directory of the roles directory for a role of an issue pod (RoleGHDir), and the gh bundle root
-// its start names (LEGION_GH_OWNERS_DIR) for the controller's launcher, whose container mounts it
-// there.
+// directory of the roles directory for a role of an issue pod (RoleGHDir), and for the
+// single-role form the directory its configuration names (Config.GHDir) or else the gh bundle root
+// its start names (LEGION_GH_OWNERS_DIR), as for the controller's launcher, whose container mounts
+// it there.
 func (m *manager) ghRoot(env []string) string {
-	if m.namespaced {
+	switch {
+	case m.namespaced:
 		return filepath.Join(m.cfg.RolesDir, m.role, RoleGHDir)
+	case m.cfg.GHDir != "":
+		return m.cfg.GHDir
 	}
 	return envValue(env, "LEGION_GH_OWNERS_DIR")
 }

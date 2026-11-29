@@ -55,7 +55,7 @@ var roleWord = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 const maxRoleWord = 32
 
 // roleGrammarWords is the role grammar as a refusal states it: what roleWordShape takes.
-const roleGrammarWords = "a word of a-z, 0-9 and -, from a letter, at most 32 characters, with no run of 8 hex digits and no run of 10 letters and digits that holds a digit"
+const roleGrammarWords = "a word of a-z, 0-9 and -, from a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits"
 
 // roleWordShape reports whether a reader of a role's name or of a type may name word as written:
 // a word of the role grammar (roleWord, at most maxRoleWord characters: claim.IsRole's grammar)
@@ -67,8 +67,9 @@ const roleGrammarWords = "a word of a-z, 0-9 and -, from a letter, at most 32 ch
 // a project's `default_steps`, a hook's `roles` and an experiment's `roles` refuse any other word
 // by its line, its place in its list (roleEntryAt) or its field, never as written, and state
 // roleGrammarWords; a word of this shape that is no role, a name of Legion's own or a name given
-// twice is named. The three role-keyed settings name a word only when it has a key's shape
-// (keyShape) too.
+// twice is named. The three role-keyed settings (`worker_backends`, `role_config_files` and
+// `worker_stall_backstop_hours`) name a word that fits this shape or a key's (nameShape), so the
+// sub-owner, a word of this shape that is no role a claim can be on, is named as the controller is.
 func roleWordShape(word string) bool {
 	return len(word) <= maxRoleWord && roleWord.MatchString(word) && !tokenShaped(word)
 }

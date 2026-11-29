@@ -37,7 +37,7 @@ function raisedByOne(schema: BlockSchema): BlockSchema {
 // computes it. The manifest stages the `plan_role` block: it reads it from its version and creates
 // it only from the next, so the page writes no such block. So it leaves R where the same manifest
 // without it has it, below V, and it counts toward R in the manifest at the next version. The task
-// block's `parent`, which the manifest before this one staged, the page creates. The numbers come
+// block's `parent` and `owner`, which earlier manifests staged, the page creates. The numbers come
 // from the manifest, never from a literal here.
 test("the compiled manifest is the page's own, and it reads plan_role without creating it", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
@@ -52,11 +52,14 @@ test("the compiled manifest is the page's own, and it reads plan_role without cr
   const version = compiledBlockSchema.version;
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   const parent = task?.attributes.parent;
-  if (task === undefined || parent === undefined) {
-    throw new Error("the compiled manifest declares the plan_task block's parent");
+  const owner = task?.attributes.owner;
+  if (task === undefined || parent === undefined || owner === undefined) {
+    throw new Error("the compiled manifest declares the plan_task block's parent and owner");
   }
   expect(parent).toMatchObject({ kind: "block[]" });
   expect(parent.creatable_since ?? 1).toBeLessThanOrEqual(version);
+  expect(owner).toMatchObject({ kind: "string" });
+  expect(owner.creatable_since ?? 1).toBeLessThanOrEqual(version);
   const planRole = compiledBlockSchema.types.find(({ name }) => name === "plan_role");
   if (planRole === undefined) {
     throw new Error("the compiled manifest declares the plan_role block");

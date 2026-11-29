@@ -324,10 +324,6 @@ func TestValidateRefusesARoleThePlanCannotRun(t *testing.T) {
 func TestValidateRefusesOneAgentOnRolesOfTwoModels(t *testing.T) {
 	deployment := func(implementerBackend string) Deployment {
 		roles := BuiltinRoles()
-		for name, role := range roles {
-			role.Backend = "omp"
-			roles[name] = role
-		}
 		implementer := roles["implementer"]
 		implementer.Backend = implementerBackend
 		roles["implementer"] = implementer

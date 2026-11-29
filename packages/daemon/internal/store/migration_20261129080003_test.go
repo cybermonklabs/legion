@@ -24,6 +24,7 @@ const launchedDefinitionRelease = "the release that keeps the definition of a pl
 // one. The way back drops both columns, so the roll forward reads each claim as launched with no
 // plan's definition, and a start of a plan role's step relaunches its process.
 func TestAClaimKeepsTheDefinitionItsProcessWasLaunchedWith(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, launchedDefinitionVersion-1)

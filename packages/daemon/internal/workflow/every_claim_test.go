@@ -81,9 +81,9 @@ func seedRoleClaims(t *testing.T, pool *pgxpool.Pool, keys ...string) {
 // naming it with its stored role, so each gets its close; rows by role reached the claim of the
 // worker on the tester's step twice and left `…-tester` with none. Each role whose step's claim is
 // none of those gets one row naming no claim, which reaches a claim that comes up after the walk.
-// A walk that leaves out the production check's role leaves out the claim that the check's own
-// close, which names that role, reaches: the claim of the worker on the role's step, by name and
-// by role.
+// A walk that leaves out the claim the production check's own close reaches, which names that
+// check's role, leaves it out by name and by role: the leave hands it the claim of the worker on the
+// role's step (Engine.workerClaim), here key a's agent.
 func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -108,13 +108,13 @@ func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("write the tester's phases row: %v", err)
 	}
-	walk := func(op record.SuperviseOp, except claim.Role) []everyClaimRow {
+	walk := func(op record.SuperviseOp, except ...claim.Token) []everyClaimRow {
 		t.Helper()
 		if _, err := pool.Exec(ctx, `delete from outbox where issue = $1`, issue.Key); err != nil {
 			t.Fatal(err)
 		}
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			return engine.everyClaim(ctx, tx, issue, op, "the issue is done", except)
+			return engine.everyClaim(ctx, tx, issue, op, "the issue is done", except...)
 		}); err != nil {
 			t.Fatalf("walk every claim of %s: %v", issue.Key, err)
 		}
@@ -130,12 +130,12 @@ func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 	}
 	want := append([]everyClaimRow{{"issue_close", "tester", keyed}, {"issue_close", "tester", fresh}},
 		others("issue_close", claim.RoleArchitect, claim.RolePlanner, claim.RoleReviewer, claim.RoleMerger)...)
-	if got := walk("issue_close", ""); !slices.Equal(got, want) {
+	if got := walk("issue_close"); !slices.Equal(got, want) {
 		t.Fatalf("the issue's close wrote %+v, want %+v: one row for each stored claim, naming it, and one for each other role", got, want)
 	}
 	want = append([]everyClaimRow{{"suspend", "tester", fresh}},
 		others("suspend", claim.RoleArchitect, claim.RolePlanner, claim.RoleReviewer, claim.RoleMerger)...)
-	if got := walk("suspend", claim.RoleTester); !slices.Equal(got, want) {
+	if got := walk("suspend", keyed); !slices.Equal(got, want) {
 		t.Fatalf("the walk that leaves out the check's role wrote %+v, want %+v: the claim that role's close reaches left out, by name and by role", got, want)
 	}
 }

@@ -3,7 +3,8 @@
 // what Legion cannot carry out in any release, and Supported, what this release does not carry
 // out yet. It reads the blocks of one version of the plan document, each task block in its place
 // and each need as the task it names (FromBlocks, Places), compares two versions (ChangedTasks),
-// and judges a later version's change of a running task (RunningChange); it holds no store and
+// judges a later version's change of a running task (RunningChange), and judges whether the one
+// that gives a version writes each task it changes (OwnershipRefusals); it holds no store and
 // calls nothing.
 //
 // Of this repository's packages it imports internal/phase, internal/claim and internal/redact
@@ -294,8 +295,6 @@ func RoleOf(name string, planned *PlanRole, d Deployment) (RoleDef, Source) {
 		}
 	case SourcePlan:
 		def = RoleDef{Name: name, Type: planned.Type, Model: planned.Model, Backend: planRoleBackend}
-	case SourceNone:
-		def = RoleDef{}
 	}
 	return def, source
 }
@@ -335,6 +334,11 @@ func (d Deployment) Defines(role string) bool {
 // Refusal is one reason Legion does not take a plan: the task it names, "" for a cause of the
 // whole plan, and the reason as the owner reads it.
 type Refusal struct{ Task, Reason string }
+
+// Giver is who gives a version of a plan: "" for the owner of the issue, the architect of its
+// tree, else the id of the task whose sub-owner gives it. Each may change only the tasks it writes
+// (OwnershipRefusals, WriterOf).
+type Giver string
 
 // Element is a `plan_task` block that stands under a task with no sub-owner, or under an element
 // (Places). A planner writes it as the guide of the steps after it, and Legion does not carry it
@@ -387,23 +391,24 @@ var builtinRoles = []RoleDef{
 
 // IsLegionName is whether name is a name Legion holds already, which no role of a plan and no role
 // of the deployment takes: a role of a claim (claim.Roles: the architect, the merger and the four
-// roles of a step that are claims), the controller's role (claim.RoleController), and Legion's
-// roles of a step (BuiltinRoles, acceptance among them). It reads those lists and keeps none of its
-// own, so a role Legion adds to either is a name of Legion's from that release on. `owner` is none:
-// it is the key of a task's owner, and a step's role and its key are two words, so a role named
-// owner collides with nothing.
+// roles of a step that are claims), the controller's role (claim.RoleController), the role of a
+// task's sub-owner (claim.RoleSubOwner), and Legion's roles of a step (BuiltinRoles, acceptance
+// among them). It reads those lists and keeps none of its own, so a role Legion adds to either is
+// a name of Legion's from that release on. `owner` is none: it is the key of a task's owner, and a
+// step's role and its key are two words, so a role named owner collides with nothing.
 func IsLegionName(name string) bool {
-	if role := claim.Role(name); claim.IsBuiltin(role) || role == claim.RoleController {
+	if role := claim.Role(name); claim.IsBuiltin(role) || role == claim.RoleController || role == claim.RoleSubOwner {
 		return true
 	}
 	return slices.ContainsFunc(builtinRoles, func(def RoleDef) bool { return def.Name == name })
 }
 
-// LegionNames is every name IsLegionName holds, in this order: claim.Roles, the controller, then
-// each role of BuiltinRoles that is no role of a claim. The answer is a fresh slice.
+// LegionNames is every name IsLegionName holds, in this order: claim.Roles, the controller, the
+// sub-owner, then each role of BuiltinRoles that is no role of a claim. The answer is a fresh
+// slice.
 func LegionNames() []string {
 	var names []string
-	for _, role := range append(slices.Clone(claim.Roles), claim.RoleController) {
+	for _, role := range append(slices.Clone(claim.Roles), claim.RoleController, claim.RoleSubOwner) {
 		names = append(names, string(role))
 	}
 	for _, def := range builtinRoles {
@@ -465,6 +470,16 @@ func StepsOf(t Task, defaults []Step) []Step {
 		return defaults
 	}
 	return nil
+}
+
+// WriterOf is the writer of task in p, who alone changes it: "" for a task of the top level,
+// which the owner of the issue writes, else its PartOf, the task whose sub-owner writes it. A
+// task p does not hold answers "".
+func (p Plan) WriterOf(task string) Giver {
+	if at := slices.IndexFunc(p.Tasks, func(t Task) bool { return t.ID == task }); at >= 0 {
+		return Giver(p.Tasks[at].PartOf)
+	}
+	return ""
 }
 
 // Line is the phases a task walks: the phase each step runs as (RunsAs), in the steps' order, then

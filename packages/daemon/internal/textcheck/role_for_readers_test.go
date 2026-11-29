@@ -66,17 +66,19 @@ type roleForReader struct {
 // step after it, and record.StoredPlan.Running, which reads the step, the retro or the merge a
 // running task stands at, and answers an error for a task that stands at no act), or reads the
 // retro's own phase (retroHeldNotice and Engine.StartHeldRetro, which run only for a parent held
-// before its retro for the issues beneath it), or answers RoleFor's role for every phase but step
-// to the readers this list holds (record.Issue.RoleAt), or reads the phase a held issue's retry
-// restores only past the refusal of a plan's own hold, which is the one hold an issue at admitted
-// takes (Engine.retryOrEscalate, for the retry of a named claim), or reads the roles of the retro
-// and the merge alone, the places that stand after every step, and gives a task at no act, as at
+// before its retro for the issues beneath it, and Engine.retroAgentRole, which names the agent of
+// the retro after a close by the retro's phase alone, the implementer, never the architect, even
+// for an issue that closes at admitted), or answers RoleFor's role for every phase but step to the
+// readers this list holds (record.Issue.RoleAt), or reads the phase a held issue's retry restores
+// only past the refusal of a plan's own hold, which is the one hold an issue at admitted takes
+// (Engine.retryOrEscalate, for the retry of a named claim), or reads the roles of the retro and
+// the merge alone, the places that stand after every step, and gives a task at no act, as at
 // admitted, its role's first place (record's rolePlace), or never reads admitted at all because a
 // check before it refuses that phase, which is what each named test holds it to. A parent's wait
 // on its open children (awaiting_children.go, dispatch://INFRA-3320) is of the last kind: each of
 // its readers runs only past record.OpenChildHolds, which refuses admitted, or on the start a hold
-// kept, which is never admitted's. Where one reads accepting's architect it starts no phase worker:
-// the return of a parent whose pull request merged during the wait starts what a move into
+// kept, which is never admitted's. Where one reads accepting's architect it starts no phase
+// worker: the return of a parent whose pull request merged during the wait starts what a move into
 // accepting starts, a child's failed architect again and the accepting step's run
 // (ReturnFromChildren, through start and startStandingStep in internal/workflow's effects.go), and
 // the stop holds accepting with no role told (StopForChildren), since the architect's notice tells
@@ -191,6 +193,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 		"TestStopTaskHoldsTheIssueAndStopsTheStep", "TestAStopReachesTheDeploymentRoleThatRuns"}},
 	{file: "internal/workflow/plan_stop.go", fn: "StoppedStepRole"}: {calls: 1, tests: []string{
 		"TestStopTaskHoldsTheIssueAndStopsTheStep", "TestAStopReachesTheDeploymentRoleThatRuns"}},
+	{file: "internal/workflow/retro.go", fn: "Engine.retroAgentRole"}: {calls: 1, tests: []string{"TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro"}},
 	{file: "internal/workflow/retro_hold.go", fn: "Engine.StartHeldRetro"}: {calls: 1, tests: []string{
 		"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro", "TestAHeldRetroAfterADeploymentStepGetsItsReport"}},
 	{file: "internal/workflow/retro_hold.go", fn: "retroHeldNotice"}: {calls: 1, tests: []string{"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"}},

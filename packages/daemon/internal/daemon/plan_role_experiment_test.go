@@ -20,6 +20,7 @@ import (
 // which launches on the default model (a spec's Model "", which each runtime passes as
 // `--model @default`) with the same arm.
 func TestAPlanRolesModelWinsOverAnExperimentArmThatStillReachesIt(t *testing.T) {
+	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

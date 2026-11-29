@@ -104,6 +104,9 @@ const (
 	// OutboxKindPlanRecord writes the plan one run of the issue carries out onto Dispatch
 	// (PlanRecord).
 	OutboxKindPlanRecord OutboxKind = "plan_record"
+	// OutboxKindRetroBound is the bound of a retro Legion runs after an issue's close, due
+	// RetroAfterCloseBound after the retro's start (RetroBound): it ends a retro nobody reported.
+	OutboxKindRetroBound OutboxKind = "retro_bound"
 )
 
 // OutboxLane is which executor of an issue runs a kind. An issue's rows run on six lanes side by
@@ -112,18 +115,19 @@ const (
 // leaves (a start after the branch it waits for, a workspace removal after the suspend that
 // stopped the roles). It also carries the production check's rows
 // (check_wake, check_look, check_bound), which start and end the checking role's looks in order
-// with the starts and suspends they queue. The board lane runs the issue's Dispatch writes and
-// notice publishes beside them, so a status write or a notice never waits behind a start pulling
-// an image, and a slow publish never holds a stop back. It carries the deployment's gated-steps
-// publish too, addressed like each state row (LaneState) to the bare project key, so that
-// write runs on a board lane of the project's own, behind none of any issue's rows and holding
-// none of them back. The role-message lane runs the kinds the daemon addresses to one claim of
-// the issue on that claim's own topic — the claim the row names, else the claim of the worker on
-// the row's role's step: the end of a parent's phase that its open children stopped, which goes
-// to that phase's worker (phase_ended), a hook's words, which go to a phase worker
-// (hook_prompt), the messages that tell the merger its pull request left the merge queue
-// (merge_queue_removal) and that the project's merge holds changed (merge_holds_changed), the
-// messages of a merge forward, which go to the role asked to merge (MergeForwardAsker) and to
+// with the starts and suspends they queue, and the bound of a retro after a close (retro_bound),
+// which ends that retro in order with the start that delivered it. The board lane runs the
+// issue's Dispatch writes and notice publishes beside them, so a status write or a notice never
+// waits behind a start pulling an image, and a slow publish never holds a stop back. It carries
+// the deployment's gated-steps publish too, addressed like each state row (LaneState) to the bare
+// project key, so that write runs on a board lane of the project's own, behind none of any
+// issue's rows and holding none of them back. The role-message lane runs the kinds the daemon
+// addresses to one claim of the issue on that claim's own topic — the claim the row names, else
+// the claim of the worker on the row's role's step: the end of a parent's phase that its open
+// children stopped, which goes to that phase's worker (phase_ended), a hook's words, which go to
+// a phase worker (hook_prompt), the messages that tell the merger its pull request left the merge
+// queue (merge_queue_removal) and that the project's merge holds changed (merge_holds_changed),
+// the messages of a merge forward, which go to the role asked to merge (MergeForwardAsker) and to
 // the worker of the phase the issue stays in (merge_forward), and an update round's ask, which
 // goes to any claim whose process runs in the issue's pod, its architect's included (update_ask).
 // It also runs the two reads of GitHub that come before a message: the read before a merge-queue
@@ -178,7 +182,7 @@ const (
 // basis's and a re-parented root's — each read Dispatch and apply what they read as a fact, and
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound},
+	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound},
 	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish},
 	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindMergeHoldsChanged, OutboxKindConflictConfirm, OutboxKindMergeForward},
 	LaneClaim:       {OutboxKindClaimRelease},
@@ -238,14 +242,16 @@ type pauseHold struct {
 // (merge_holds_changed, which resumes a released merger as the merge-queue message does), and the
 // three rows of a production check (check_wake, check_look, check_bound). Every other row runs
 // while the project is paused: the stops (a supervise row of any other op, issue_suspend,
-// issue_release), a supervise row that takes back a stopped phase's task (`retire_task`), the
-// reads and writes of Dispatch (the gate, pending-basis and re-parent seeds among them), the
-// reconcile of a tree's news of its approved design (design_changes), which reads Dispatch and
-// writes the news record and tells a role only by a news-only start, which is a start this list
-// holds, the controller's notices (controller_notice), since the pause never holds the controller
-// (spec Design item 8), and the state events (LaneState), since a pause's own claim moves are
-// changes Dispatch observes. A state row carries the bare project key, which the pause's project
-// scope matches, so it runs through the pause only because its kind is none of these.
+// issue_release, and the bound of a retro after a close, retro_bound, which ends a retro nobody
+// reported and starts no turn), a supervise row that takes back a stopped phase's task
+// (`retire_task`) or an ended look's task (`retire_look`), the reads and writes of Dispatch (the
+// gate, pending-basis and re-parent seeds among them), the reconcile of a tree's news of its
+// approved design (design_changes), which reads Dispatch and writes the news record and tells a
+// role only by a news-only start, which is a start this list holds, the controller's notices
+// (controller_notice), since the pause never holds the controller (spec Design item 8), and the
+// state events (LaneState), since a pause's own claim moves are changes Dispatch observes. A state
+// row carries the bare project key, which the pause's project scope matches, so it runs through
+// the pause only because its kind is none of these.
 //
 // The outbox's claim reads the list as SQL literals (store.go's outboxPauseFree, built from it),
 // so DueRows, ClaimRow, HeldRows and PauseHeldRows hold exactly these rows, and the resume marks
@@ -1364,9 +1370,12 @@ func NoticePerClaim(kind NoticeKind) bool {
 // (supervise.Claim.SessionAgent); "retire_task" takes back the task the role's claim holds for a
 // phase the workflow stopped under its worker (Phase, at the generation and no later than Entry),
 // and stops nothing: the worker keeps its process, its turn and its session (workflow's
-// StopForChildren, supervise.Machine.RetireStoppedTask); "pause_stop" is a project pause's stop of
-// one live claim (store's Pause), which stops its process and keeps its session, phase and task as
-// an idle release's stop does, and is its own op because it is bound to its pause (Pause below)
+// StopForChildren, supervise.Machine.RetireStoppedTask); "retire_look" takes back the task of one
+// look of the issue's production check (CheckLook, CheckOpenedAt) once that look has ended, and
+// stops nothing either: the claim that ran the look keeps its process, its turn and its session,
+// and Reported says the look ended with the role's report; "pause_stop" is a project pause's stop
+// of one live claim (store's Pause), which stops its process and keeps its session, phase and task
+// as an idle release's stop does, and is its own op because it is bound to its pause (Pause below)
 // and does nothing once that pause has ended.
 // There is no plain stop: only a close ends a claim from the workflow, so the op states which.
 type SuperviseOp string
@@ -1605,6 +1614,44 @@ type SuperviseRequest struct {
 	// finishes a start without acting when the issue's check is not the one it names; zero names
 	// no instance (a row queued before the field) and is not fenced.
 	CheckOpenedAt time.Time `json:"checkOpenedAt,omitzero"`
+	// LookID is the secret look id of the look a start of a look starts (CheckLook): the id the
+	// check recorded for that look (ProductionCheck.LookID), which the start's Task gives the
+	// checking role and which travels to the claim's delivery (supervise.RequestDeliver.LookID).
+	// Only a start of a look carries one, and a start of a look that an older daemon queued
+	// carries none. A release before this key refuses a row that carries it
+	// (DisallowUnknownFields), so the way back (docs/kubernetes.md, "Rolling back the release
+	// whose look report gives its look id") takes it off every supervise row of the project that
+	// rolls back.
+	LookID string `json:"lookId,omitempty"`
+	// LookReissue marks the start of a look that is open already: the start the boot queues as
+	// the look's new task with a new look id (workflow.Engine.RepairOpenChecks). It comes only with
+	// a LookID. A release before this key refuses a row that carries it, and the same way back
+	// takes it off.
+	LookReissue bool `json:"lookReissue,omitempty"`
+	// Reported marks a `retire_look` of a look that ended with the checking role's report, which
+	// retires the look's task as one its turn served. Every other request carries none. A release
+	// before this key knows no `retire_look`, and the same way back deletes each such row of the
+	// project that rolls back.
+	Reported bool `json:"reported,omitempty"`
+	// RetroRun is the run (the issue's generation) of the retro Legion runs after the issue's
+	// close that a start delivers, 0 for every other start. Like a look's start it runs after the
+	// close, where the issue stands in no phase and its tree may linger, so the outbox fences it
+	// on the run's open retro and its agent (RunRetro) instead of on the generation and the
+	// lingering tree. It names a role of the issue, no phase, no entry and no look, and it is no
+	// start for news, for a slot or for the wake of a root architect (RetroWake): the validation
+	// refuses any other row that carries it. A release before this field refuses a row that
+	// carries it (DisallowUnknownFields), and the way back of migration 20261126164240_run_retros
+	// deletes such rows. The outbox fences it on the run's record (the daemon's retroHolds).
+	RetroRun uint64 `json:"retroRun,omitempty"`
+	// RetroWake marks the wake of a root architect whose claim the tree's close suspended, made
+	// while a retro after a close is open in its tree, so that the architect hears the finding
+	// the retro's agent published to its role topic. It is a start of the architect with a wake
+	// kind (WakeKind) and no phase, no entry, no look and no retro run, for neither news nor a
+	// slot, and the validation refuses any other row that carries it; the outbox lets it through
+	// the guard that drops a wake for a claim the daemon suspended (the daemon's retroWakeHolds). A
+	// release before this field refuses a row that carries it, and the way back of migration
+	// 20261126164240_run_retros deletes such rows.
+	RetroWake bool `json:"retroWake,omitempty"`
 	// Pause is the project pause a row serves (store's Pause, its id). A `pause_stop` row carries
 	// it always: its executor stops the claim for that pause, and finishes without acting once
 	// the pause has ended (decision 4 of dispatch://INFRA-3759). A start may carry the pause that
@@ -1741,9 +1788,16 @@ type ReparentSeed struct {
 
 func (ReparentSeed) OutboxKind() OutboxKind { return OutboxKindReparentSeed }
 
-// LingerClose records the issue generation whose linger should close.
+// LingerClose records the issue generation whose linger should close. RetrosEnded, set, makes it
+// the hour after the end of the tree's last retro after a close (at RetrosEnded) coming due: the
+// end of that retro queues it, due then. In a tree whose linger still runs it stops the root
+// architect a retro's wake brought back, and the root's pod with it (the workflow's
+// suspendArchitectAfterRetros and suspendAfterRetros); in a tree past its linger it closes what the
+// linger's end left to the tree's retros (the workflow's closeTreeAfterRetros and
+// closeAfterRetros). A row with none is the linger's own end.
 type LingerClose struct {
-	Generation uint64 `json:"generation"`
+	Generation  uint64     `json:"generation"`
+	RetrosEnded *time.Time `json:"retrosEnded,omitempty"`
 }
 
 func (LingerClose) OutboxKind() OutboxKind { return OutboxKindLingerClose }
@@ -2218,6 +2272,19 @@ func (CheckLook) OutboxKind() OutboxKind { return OutboxKindCheckLook }
 type CheckBound struct{}
 
 func (CheckBound) OutboxKind() OutboxKind { return OutboxKindCheckBound }
+
+// RetroBound is the bound of the retro Legion runs after the issue's close, due at the run's
+// row's bound_at (RunRetro.BoundAt, RetroAfterCloseBound after the retro's start): it ends the
+// retro as stopped, with no rating, when it is still open at that run. Generation is the run the
+// retro is of, so a row left over from an earlier run of the issue ends nothing, and a row that
+// names no run (0) is refused. It runs on the lifecycle lane, and a project's pause does not hold
+// it: it ends a retro and starts no turn. The release before it refuses the kind, and the way
+// back of migration 20261126164240_run_retros deletes such rows.
+type RetroBound struct {
+	Generation uint64 `json:"generation"`
+}
+
+func (RetroBound) OutboxKind() OutboxKind { return OutboxKindRetroBound }
 
 // PhaseEnded tells the worker of a parent that the admission pass moved into awaiting_children in
 // the middle of its phase that its phase is over, on that worker's claim's Envoy topic: a parent whose
@@ -3202,6 +3269,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindRetroBound:
+		value := RetroBound{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	case OutboxKindPhaseEnded:
 		value := PhaseEnded{}
 		if err := decoder.Decode(&value); err != nil {
@@ -3515,8 +3588,28 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Relaunch && (value.Op != "start" || value.Task != "" || value.Phase == "" || value.NeedsSlot) {
 			return fmt.Errorf("the relaunch half of a start carries a phase and no task, and waits for no slot")
 		}
-		if value.CheckLook != 0 && (value.CheckLook < 0 || value.Op != "start" || !worksCheck(value.Role) || value.Phase != "") {
-			return fmt.Errorf("a supervise check look names a start of the implementer or the tester with no phase, and only a start carries one")
+		if value.Op == "retire_look" && (!worksCheck(value.Role) || value.CheckLook <= 0 || value.CheckOpenedAt.IsZero() || value.Phase != "" || value.Task != "") {
+			return fmt.Errorf("a supervise retire_look names the implementer or the tester, the look and the time its check opened, and carries no phase and no task")
+		}
+		if value.CheckLook != 0 && (value.CheckLook < 0 || (value.Op != "start" && value.Op != "retire_look") || !worksCheck(value.Role) || value.Phase != "") {
+			return fmt.Errorf("a supervise check look names a start of the implementer or the tester with no phase, or the retire_look of such a look; no other request carries one")
+		}
+		if value.LookID != "" && (value.Op != "start" || value.CheckLook == 0) {
+			return fmt.Errorf("a supervise %s names a look id; only the start of a look names one", value.Op)
+		}
+		if value.LookReissue && value.LookID == "" {
+			return fmt.Errorf("a supervise %s marks the new task of an open look and names no look id; only a start that names the look id is marked so", value.Op)
+		}
+		if value.Reported && value.Op != "retire_look" {
+			return fmt.Errorf("a supervise %s says the look was reported; only a retire_look says it", value.Op)
+		}
+		if value.RetroRun != 0 && (value.Op != "start" || !claim.IsRole(value.Role) || value.Phase != "" || value.Entry != 0 ||
+			value.CheckLook != 0 || value.News || value.NeedsSlot || value.RetroWake) {
+			return fmt.Errorf("a supervise retro run names a start of a role of the issue with no phase, no entry and no look, for neither news nor a slot nor a wake of the root architect")
+		}
+		if value.RetroWake && (value.Op != "start" || value.Role != claim.RoleArchitect || value.WakeKind == "" || value.Phase != "" ||
+			value.Entry != 0 || value.CheckLook != 0 || value.News || value.NeedsSlot) {
+			return fmt.Errorf("a supervise retro wake names a start of the architect with a wake kind and no phase, no entry, no look and no retro run, for neither news nor a slot")
 		}
 		if value.Awaiting != nil && (value.Op != "start" || value.Role != claim.RoleArchitect || value.Task != "" || value.Phase != "" || value.Kept != nil) {
 			return fmt.Errorf("a supervise start that carries an answered wait is an architect's start with no task, no phase and no kept decisions")
@@ -3627,6 +3720,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case CheckLook:
 		if value.Look <= 0 {
 			return fmt.Errorf("check look bound requires the look it bounds")
+		}
+	case RetroBound:
+		if value.Generation == 0 {
+			return fmt.Errorf("retro bound requires the run it bounds")
 		}
 	case PhaseEnded:
 		if !claim.IsRole(value.Role) || value.Role == claim.RoleArchitect {
@@ -4176,7 +4273,7 @@ func namedClaim(named claim.Token) error {
 
 func validSuperviseOp(op SuperviseOp) bool {
 	switch op {
-	case "start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "pause_stop":
+	case "start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
 		return true
 	default:
 		return false

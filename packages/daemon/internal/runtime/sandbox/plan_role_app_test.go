@@ -38,6 +38,7 @@ func planOfTheRigsIssue(_ context.Context, issue string, role claim.Role) (appau
 // first steps, and the refresh, once a claim of each is stored, brings a slot whose files went
 // stale back to its role's App, reading the issue off the slot's Secret.
 func TestASlotOfARoleOfAPlanHoldsTheAppOfItsType(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"coder": "coder", "prober": "prober"}),
 		withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, planOfTheRigsIssue))
 	name := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree)).Sandbox.Name
@@ -84,6 +85,7 @@ func TestASlotOfARoleOfAPlanHoldsTheAppOfItsType(t *testing.T) {
 // (Options.RoleApps, appauth.NewBundles): the checker's slot in the pods of two issues of one
 // repository is one build.
 func TestATickBuildsARoleOfTheDeploymentOnceForEveryIssuePod(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	built := map[claim.Role][]string{}
 	g := newRig(t, nil, withOptions(func(o *Options) {
@@ -121,9 +123,10 @@ func TestATickBuildsARoleOfTheDeploymentOnceForEveryIssuePod(t *testing.T) {
 // that cannot be read for the slot's name. The control is the same launch with the plan readable,
 // which starts in the kept pod: the implementer and the coder act as one App.
 //
-// Before the fix the failed read answered that the slot changes App, and the launch waited for
+// The fault it guards: a failed read answered that the slot changes App, so the launch waited for
 // the pod's update round.
 func TestAFailedPlanReadOfTheAppASlotHoldsIsAnErrorAndNoWaitForTheRound(t *testing.T) {
+	t.Parallel()
 	coder := claim.Token("legion-legion-legion-208-coder")
 	for _, tc := range []struct {
 		name  string

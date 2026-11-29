@@ -179,11 +179,11 @@ func readHookEvery(value *yaml.Node, field string) (int, error) {
 // a role of an issue: a Legion role, or a name of the role grammar (claim.IsRole), which
 // checkDeploymentRoleKeys holds to a role of `roles` once every key is read. A name outside the
 // grammar (roleWordShape) is refused by its place alone (roleEntryAt), never as written; the
-// controller, a name of the grammar that is no role of an issue, is named. The architect is
-// refused as a hook's own role (hookRoleRefusal): the daemon's own wake to an architect is a notice
-// it writes itself. A Legion role of a step that the hook names can still be the owner's work:
-// where the task's step that does that role's work has the key owner (`tester:owner`, say), the
-// hook's prompt for that role reaches the owner's architect claim (the workflow's workAgent).
+// controller and the sub-owner, names of the grammar that are no role of an issue, are named. The
+// architect is refused as a hook's own role (hookRoleRefusal): the daemon's own wake to an architect
+// is a notice it writes itself. A Legion role of a step that the hook names can still be the owner's
+// work: where the task's step that does that role's work has the key owner (`tester:owner`, say),
+// the hook's prompt for that role reaches the owner's architect claim (the workflow's workAgent).
 func readHookRoles(value *yaml.Node, field string) ([]claim.Role, error) {
 	key := field + ".roles"
 	if value == nil {

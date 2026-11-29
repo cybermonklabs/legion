@@ -225,9 +225,10 @@ func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *test
 }
 
 // planRoleTypeMigration is the type migration that adds `plan_role` and moves every block type to
-// version 8, and taskParentTypeMigration the one before it, which moved every block type to 7. A
-// store of the release before, which holds taskParentTypeMigration, meets planRoleTypeMigration as
-// its one pending type migration.
+// version 9, and taskParentTypeMigration the one that moved every block type to 7. Between the two
+// sorts 20261128205540_graph_supertags_plan_task_owner, which moved them to 8. A store of the
+// release before, which holds both, meets planRoleTypeMigration as its one pending type migration,
+// and it moves the types from 8 to 9.
 const (
 	planRoleTypeMigration   = 20261128235000
 	taskParentTypeMigration = 20261127114415
@@ -240,10 +241,10 @@ const (
 // runs it in one run with every type migration after the backfill, a store's that holds none of
 // them. The census of the one pending migration, at the one-byte limit (censusLimit), must admit it
 // for bounded writes of graph_nodes and graph_tuples, and the store must then build the file's
-// schema and keep what the backfill wrote, as in that test. The control is the plan_role migration
-// an earlier commit of this change wrote, numbered below 20261125125701, which put plan_role at
-// version 6 and moved no other block type: run after 20261127114415, it leaves the five other types
-// at 7 and plan_role at 6, below the file's 8, and this test fails.
+// schema and keep what the backfill wrote, as in that test. The control is a plan_role migration
+// numbered below 20261125125701 that puts plan_role at version 6 and moves no other block type:
+// run after 20261127114415, it leaves the five other types at 7 and plan_role at 6, below the
+// file's 9, and this test fails.
 func TestThePlanRoleTypeMigrationAfterTheTaskParentOneLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)
@@ -947,18 +948,38 @@ func requireASecondRunOfTheTypeMigrationsLeavesTheSameNodes(t *testing.T, ctx co
 func requireNoRouteOrCommandWritesAType(t *testing.T) {
 	t.Helper()
 	var index bytes.Buffer
-	if err := api.WriteRouteIndex(&index); err != nil {
+	if err := api.WriteRouteIndex(&index, 1); err != nil {
 		t.Fatalf("read the route table: %v", err)
 	}
+	type indexedRoute struct {
+		Method string `json:"method"`
+		Path   string `json:"path"`
+		Auth   string `json:"auth"`
+	}
 	var table struct {
-		Routes []struct {
-			Method string `json:"method"`
-			Path   string `json:"path"`
-			Auth   string `json:"auth"`
-		} `json:"routes"`
+		Routes []indexedRoute `json:"routes"`
 	}
 	if err := json.Unmarshal(index.Bytes(), &table); err != nil {
 		t.Fatalf("read the route index: %v", err)
+	}
+	// The /api/v2 index lists its routes under items; a route of either version may write no type.
+	var indexV2 bytes.Buffer
+	if err := api.WriteRouteIndex(&indexV2, 2); err != nil {
+		t.Fatalf("read the /api/v2 route table: %v", err)
+	}
+	var tableV2 struct {
+		Items []indexedRoute `json:"items"`
+	}
+	if err := json.Unmarshal(indexV2.Bytes(), &tableV2); err != nil {
+		t.Fatalf("read the /api/v2 route index: %v", err)
+	}
+	if len(tableV2.Items) == 0 {
+		t.Fatal("the /api/v2 route index lists no route, so its check below reads nothing")
+	}
+	for _, route := range tableV2.Items {
+		if namesAType(route.Path) && route.Method != "GET" {
+			t.Errorf("%s %s addresses a type node and writes; no route creates, retitles or deletes one", route.Method, route.Path)
+		}
 	}
 	schemaRoutes := 0
 	for _, route := range table.Routes {

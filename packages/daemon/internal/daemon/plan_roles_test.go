@@ -2,24 +2,28 @@
 // plan's model and a step record of the role's type. An issue that ran before a plan could define a
 // role goes on.
 //
-// The first test boots the whole daemon over the rig of the deployment's roles
-// (newDeploymentRolesRig, deployment_roles_test.go), whose settings here define no role and list
-// the model prober-model: the real store, the real outbox and the real Dispatch of this package's
-// tests, each role's agent over the worker stream, the owner's plan given with register_plan.
-// GitHub's REST API and the panes are stood in for, each pane answering with the model its launch's
-// spec named. The second boots it over the rig of an earlier release's store
-// (newEarlierReleaseRig, deployment_roles_test.go), stopped below the migration of the roles a plan
-// defines.
+// The file holds four tests. Three boot the whole daemon over the rig of the deployment's roles
+// (newDeploymentRolesRig, deployment_roles_test.go): the real store, the real outbox and the real
+// Dispatch of this package's tests, each role's agent over the worker stream, the owner's plan
+// given with register_plan. GitHub's REST API and the panes are stood in for, each pane answering
+// with the model its launch's spec named. Each sets the rig's settings its own way:
+// TestARoleThePlanDefinesRunsWithItsPromptAndModel defines no role and lists the model
+// prober-model; TestARoleOfTheDeploymentListsItsModel defines the deployment's roles of
+// deploymentRoles, whose checker names checker-model, and lists no `models`; and
+// TestARoleOfAPlanInForceKeepsItsDefinitionWhenTheDeploymentTakesItsName starts as the first does
+// and restarts with a deployment role prober. The fourth, TestAnIssueThatRanBeforePlanRolesGoesOn,
+// boots it over the rig of an earlier release's store (newEarlierReleaseRig,
+// deployment_roles_test.go), stopped below the migration of the roles a plan defines.
 //
-// Dispatch's block schema is at version 8 in this release: its manifest reads plan_role from
-// version 8 and creates it only from version 9 (pmdoc/schema/blocks.json), so the release ships
+// Dispatch's block schema is at version 9 in this release: its manifest reads plan_role from
+// version 9 and creates it only from version 10 (pmdoc/schema/blocks.json), so the release ships
 // the daemon's read of the roles a stored plan defines, and Dispatch refuses a write that adds a
 // role block. Each test that writes one first has that write refused (planRoleRefused: 400
-// INVALID_MARKDOWN saying planRoleRefusal), then writes creatable_since 8 on the plan_role node of
+// INVALID_MARKDOWN saying planRoleRefusal), then writes creatable_since 9 on the plan_role node of
 // Dispatch's store and waits until Dispatch serves plan_role as creatable
 // (makePlanRoleCreatable), and runs its own assertions on that store. This models a store whose
-// manifest creates plan_role at version 8, not a real version-9 build. The refusal's control, run
-// by hand: creatable_since 8 on plan_role in migration
+// manifest creates plan_role at version 9, not a real version-10 build. The refusal's control, run
+// by hand: creatable_since 9 on plan_role in migration
 // 20261128235000_graph_supertags_plan_role.up.sql, the node the server installs its schema from;
 // the upload is then taken 201 and planRoleRefused fails naming that answer.
 package daemon
@@ -69,15 +73,15 @@ func planWithProber(model string, block bool) string {
 }
 
 // planRoleRefusal is what this build's Dispatch says of a write that adds a plan_role block to a
-// document that holds none. Its manifest reads plan_role from block schema version 8 and creates
-// it only from version 9 (pmdoc/schema/blocks.json), so the write is refused
+// document that holds none. Its manifest reads plan_role from block schema version 9 and creates
+// it only from version 10 (pmdoc/schema/blocks.json), so the write is refused
 // (pmdoc.refuseUncreatable), and an upload route answers that refusal 400 INVALID_MARKDOWN
 // (docs.uploadedInput).
 const planRoleRefusal = `this Dispatch build reads typed block "plan_role" but cannot write it yet`
 
 // planRoleCreatableAt is the version from which the store's manifest creates plan_role once
-// makePlanRoleCreatable has written it: this build's own version, 8, where blocks.json says 9.
-const planRoleCreatableAt = 8
+// makePlanRoleCreatable has written it: this build's own version, 9, where blocks.json says 10.
+const planRoleCreatableAt = 9
 
 // planRoleRefused is a person uploading markdown, which adds a plan_role block, as the document
 // name onto the walk's issue through Dispatch's route (POST /api/v1/issues/{key}/artifacts), as
@@ -119,8 +123,8 @@ func (r *deploymentRolesRig) planRoleRefused(name, markdown string) string {
 // (pmdoc/schemanodes.Read), and waits until GET /api/v1/schema/blocks serves plan_role as a type
 // this build creates. The write fires the store's trigger on the channel dispatch_block_schema
 // (migration 20261109051232), on which the server's installer reads the nodes again
-// (schemanodes.Installer) and installs them at version 8 (pmdoc.Install), where a creatable_since
-// of 8 is one this build creates; no restart and no interval is waited for.
+// (schemanodes.Installer) and installs them at version 9 (pmdoc.Install), where a creatable_since
+// of 9 is one this build creates; no restart and no interval is waited for.
 func (r *deploymentRolesRig) makePlanRoleCreatable() {
 	t := r.t
 	t.Helper()
@@ -130,7 +134,7 @@ func (r *deploymentRolesRig) makePlanRoleCreatable() {
 		t.Fatalf("connect to Dispatch's database: %v", err)
 	}
 	defer conn.Close(ctx)
-	// This models a store whose manifest creates plan_role at version 8, not a real version-9 build.
+	// This models a store whose manifest creates plan_role at version 9, not a real version-10 build.
 	tag, err := conn.Exec(ctx, `update graph_nodes set attributes = jsonb_set(attributes, '{creatable_since}', to_jsonb($1::int))
 		where kind = 'supertag' and id = 'plan_role'`, planRoleCreatableAt)
 	if err != nil || tag.RowsAffected() != 1 {
@@ -180,6 +184,7 @@ func (served servedBlockSchema) planRoleCreatable() error {
 // Control (the check's own): the plan without its role block is refused, naming prober, so no plan
 // is in force and the issue's gate opens at planning, which the walk's assertion fails on.
 func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
+	t.Parallel()
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.cfg.Models = []string{planProberModel}
 	r := newDeploymentRolesRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), nil,
@@ -188,7 +193,7 @@ func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
 
 	r.on(runs)
 	r.planRoleRefused("plan.md", planWithProber(planProberModel, true))
-	// This models a store whose manifest creates plan_role at version 8, not a real version-9 build.
+	// This models a store whose manifest creates plan_role at version 9, not a real version-10 build.
 	r.makePlanRoleCreatable()
 	if status, body := r.registerPlan(r.document("plan.md", planWithProber(planProberModel, true)), 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's plan with the role block prober = %d %s, want 200", runs, status, body)
@@ -231,6 +236,7 @@ func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
 // settings print the same list (TestCheckConfigPrintsTheListedModels,
 // TestSettingsOfServesTheListedModels).
 func TestARoleOfTheDeploymentListsItsModel(t *testing.T) {
+	t.Parallel()
 	r := newDeploymentRolesRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), deploymentRoles(t),
 		[]string{"Critic on the role's model", "Critic on another model"})
 	listed, other := r.issues[0].key, r.issues[1].key
@@ -241,7 +247,7 @@ func TestARoleOfTheDeploymentListsItsModel(t *testing.T) {
 
 	r.on(listed)
 	r.planRoleRefused("plan.md", critic(deploymentCheckerModel))
-	// This models a store whose manifest creates plan_role at version 8, not a real version-9 build.
+	// This models a store whose manifest creates plan_role at version 9, not a real version-10 build.
 	r.makePlanRoleCreatable()
 	addressing := lastLaunch(t, r.rt, r.token(claim.RoleArchitect)).Prompt.Addressing
 	if want := ModelsFragment([]string{deploymentCheckerModel}); !strings.Contains(addressing, want) {
@@ -272,6 +278,7 @@ func TestARoleOfTheDeploymentListsItsModel(t *testing.T) {
 // plan's for every issue (specs.rolePromptPaths, appauth.AppRoleFor). A's prober then launches on
 // the deployment's model, and the check of A's launch fails.
 func TestARoleOfAPlanInForceKeepsItsDefinitionWhenTheDeploymentTakesItsName(t *testing.T) {
+	t.Parallel()
 	const deploymentProberModel = "deployment-prober-model"
 	const deploymentProberPrompt = "You are the deployment's prober: probe the deployed service and report pass or fail."
 	proof := newLiveProofOn(t, workflowNATS(t))
@@ -282,7 +289,7 @@ func TestARoleOfAPlanInForceKeepsItsDefinitionWhenTheDeploymentTakesItsName(t *t
 
 	r.on(kept)
 	r.planRoleRefused("plan.md", planWithProber(planProberModel, true))
-	// This models a store whose manifest creates plan_role at version 8, not a real version-9 build.
+	// This models a store whose manifest creates plan_role at version 9, not a real version-10 build.
 	r.makePlanRoleCreatable()
 	if status, body := r.registerPlan(r.document("plan.md", planWithProber(planProberModel, true)), 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's plan with the role block prober = %d %s, want 200", kept, status, body)
@@ -370,6 +377,7 @@ func (r *deploymentRolesRig) proberLaunched(model, prompt, bot string, planRole 
 // plan_roles row; the daemon's boot then fails at its read of the issue's plan, and the test fails
 // before the tester's pass.
 func TestAnIssueThatRanBeforePlanRolesGoesOn(t *testing.T) {
+	t.Parallel()
 	r := newEarlierReleaseRig(t, planRolesMigration)
 	r.work(claim.RoleTester, "test", testCompletion, phase.Reviewing)
 	if kind, position := r.taskPlace(); kind != "step" || position != 3 {

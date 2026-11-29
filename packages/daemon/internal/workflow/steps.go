@@ -215,7 +215,9 @@ var stepStopped = StepEnd{Result: ResultStopped}
 // the issue leaves, or that its place held, reaches Dispatch before this start. The record never
 // makes the start wait: the row reaches Dispatch on a lane of its own (record.LaneRecord). A phase
 // that runs no step and a record key that is no issue key are no step its callers find
-// (standingStep).
+// (standingStep). A start of the retro also marks the run's retro started at that moment
+// (record.Store.MarkRetroStarted), in the same transaction, so every later close of the run finds
+// the retro it had (retroAtClose), a retro after a close included.
 //
 // It is the one writer of the start of every run, so it is the one place a run of a step or a
 // retro the owner does is told to the owner: where step.owner, it queues the notice owner-step
@@ -243,6 +245,11 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	})
 	if err != nil {
 		return err
+	}
+	if step.place.Kind == record.PlaceRetro {
+		if err := e.store.MarkRetroStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, now); err != nil {
+			return err
+		}
 	}
 	// The agent runs the step as the role that works the issue at the step's phase, the role a
 	// claim of a key takes for it (record.AgentLaunches.StartTotals).

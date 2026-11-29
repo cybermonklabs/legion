@@ -55,7 +55,6 @@ func TestTheDeploymentsRolesAreReadAndRefused(t *testing.T) {
 		t.Errorf("Deployment().Roles[checker] = %+v, want %+v", got, want)
 	}
 	for name, builtin := range plan.BuiltinRoles() {
-		builtin.Backend = "omp"
 		if got := deployment.Roles[name]; got != builtin {
 			t.Errorf("Deployment().Roles[%s] = %+v, want Legion's own %+v", name, got, builtin)
 		}
@@ -71,12 +70,7 @@ func TestTheDeploymentsRolesAreReadAndRefused(t *testing.T) {
 	if cfg.Roles != nil || cfg.RoleTypes != nil {
 		t.Errorf("a file with no roles reads Roles %v and RoleTypes %v, want both nil", cfg.Roles, cfg.RoleTypes)
 	}
-	onOmp := plan.BuiltinRoles()
-	for name, role := range onOmp {
-		role.Backend = "omp"
-		onOmp[name] = role
-	}
-	want := plan.Deployment{Roles: onOmp}
+	want := plan.Deployment{Roles: plan.BuiltinRoles()}
 	if got := cfg.Deployment(); !reflect.DeepEqual(got, want) {
 		t.Errorf("Deployment() of a file with no roles = %+v, want Legion's own roles %+v", got, want)
 	}
@@ -158,7 +152,7 @@ func TestTheDeploymentsRolesAreReadAndRefused(t *testing.T) {
 		{"a type named twice", "role_types: [security, security]\n",
 			"role_types names security twice"},
 	}
-	for _, name := range []string{"architect", "planner", "implementer", "tester", "reviewer", "merger", "controller", "acceptance"} {
+	for _, name := range []string{"architect", "planner", "implementer", "tester", "reviewer", "merger", "controller", "sub-owner", "acceptance"} {
 		refusals = append(refusals, struct{ name, body, want string }{"the Legion name " + name,
 			"roles: {" + name + ": {type: testing, prompt_file: checker.md}}\n",
 			"roles." + name + " names a role of Legion's own: a deployment defines roles of its own names"})

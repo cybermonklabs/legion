@@ -175,6 +175,7 @@ func TestAMergeForwardMessageNamesTheClaimOfItsRolesStep(t *testing.T) {
 // its run reached the implementer asks nothing and tells nobody. The control is the default steps
 // of a run with no plan rows: the implementer is asked and the tester held, as before.
 func TestAMergeForwardAsksTheAgentOfTheTasksImplementationStep(t *testing.T) {
+	t.Parallel()
 	told := func(role claim.Role, step record.MergeForwardStep, at phase.Phase) record.MergeForwardMessage {
 		return record.MergeForwardMessage{Role: role, Claim: claim.Token(token(t, "LEGION-208", role)), Step: step, Head: conflictHead,
 			Base: "main", Phase: at, PullRequest: 42, Why: record.ConflictCheckNotGreen}
@@ -672,6 +673,7 @@ func TestAConflictKeepsPhaseAndAsksTheImplementerToMergeForward(t *testing.T) {
 // error. The control is the ask made at the implementation step, whose decision reads the walk and
 // answers its error.
 func TestAMergeForwardAlreadyAskedOfTheHeadReadsNoWalk(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		own   bool

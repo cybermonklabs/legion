@@ -179,7 +179,7 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 					if err != nil {
 						t.Fatal(err)
 					}
-					if got := owners(context.Background(), app, role); !slices.Equal(got, want) {
+					if got := owners(app, role); !slices.Equal(got, want) {
 						t.Errorf("under %s, appOwners(%s) = %q, want %q: the installed owners the %s's container holds a directory for",
 							runtimeName, role, got, want, role)
 					}
