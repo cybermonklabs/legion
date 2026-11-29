@@ -39,8 +39,8 @@ const ambientProcessCount: Record<string, string> =
 // The third names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts),
 // which carry `default: false` since dispatch://INFRA-1280. A listing that names no project
 // holds no row of theirs, so without this one the accounting below would read the suite with
-// `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts` and `nested-directive.e2e.ts` missing:
-// 51 rows, which is what this head's wall-clock listing holds.
+// `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts`, `issue-page-change-time.e2e.ts` and
+// `nested-directive.e2e.ts` missing: 52 rows, which is what this head's wall-clock listing holds.
 //
 // It is taken only where the run has one Dispatch process, because the ambient count reaches
 // these listings and two-process mode declares one project, the multiprocess one: measured at
