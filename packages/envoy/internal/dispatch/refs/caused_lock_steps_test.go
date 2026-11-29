@@ -354,24 +354,11 @@ func insertCausedTuple(t *testing.T, holder pgx.Tx, tuple graphstore.Tuple) {
 // taken, and fails naming the statement it waits at.
 func requireCausedUnblocked(t *testing.T, database *store.Store, holder pgx.Tx, pid uint32, done chan error) {
 	t.Helper()
-	ctx := context.Background()
-	var finished error
-	testwait.Until(t, "Caused to finish while another transaction holds every other node row", func() (string, bool) {
-		select {
-		case finished = <-done:
-			return "finished", true
-		default:
-		}
-		queued, err := storetest.QueuedBehind(ctx, holder, pid)
-		if err != nil {
-			t.Fatalf("inspect the locks Caused waits on: %v", err)
-		}
-		if queued {
-			t.Fatalf("Caused queued behind the holder of the node rows its pass did not take, waiting on %q: it takes a node row after the project of the event that its pass did not take before its projection rows",
-				causedStatement(t, database, pid))
-		}
-		return "neither finished nor queued behind the holder; it runs " + causedStatement(t, database, pid), false
-	})
+	finished, early := storetest.WaitForQueuedBehind(t, holder, pid, done)
+	if !early {
+		t.Fatalf("Caused queued behind the holder of the node rows its pass did not take, waiting on %q: it takes a node row after the project of the event that its pass did not take before its projection rows",
+			causedStatement(t, database, pid))
+	}
 	if finished != nil {
 		t.Fatalf("Caused while another transaction holds every other node row: %v", finished)
 	}

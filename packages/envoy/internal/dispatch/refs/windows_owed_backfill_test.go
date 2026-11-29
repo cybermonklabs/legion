@@ -239,12 +239,9 @@ func TestTheWindowMarkerBackfillsMarkEveryDocumentTheArmWouldTake(t *testing.T) 
 
 // A backfill run twice leaves every row it marked exactly as it found it: a marker carries the
 // moment the work was owed, so re-stamping it is a rewrite of a value a reader had. Each marked
-// row is compared by its xmin, which any write of the row moves, so an unchanged xmin proves the
-// second run did not rewrite it; the verdict does not wait on the database clock moving between
-// the two runs, which is all a comparison of the moments alone saw a rewrite by. The moment is
-// compared too, so a failure shows what the rewrite did to it. Without the `windows_owed_at is
-// null` guard the items' backfill answered UPDATE 7 over rows it had just marked itself
-// (INFRA-988).
+// row is compared by its xmin and its moment (windowMarkers), so the verdict does not wait on the
+// database clock moving between the two runs. Without the `windows_owed_at is null` guard the
+// items' backfill answered UPDATE 7 over rows it had just marked itself (INFRA-988).
 func TestTheWindowMarkerBackfillsRewriteNothingTheyHaveAlreadyMarked(t *testing.T) {
 	t.Parallel()
 	fixture := newOwedWindowFixture(t, windowBackfillStates)

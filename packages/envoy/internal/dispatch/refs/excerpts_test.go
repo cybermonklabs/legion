@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -129,18 +128,16 @@ func backoffOf(t *testing.T, database *store.Store, document string, at time.Tim
 // precision. The earliest due time is the reconciliation's next retry. A deferral at a version
 // the document has since replaced holds nothing back, and the next failure counts from one.
 //
-// Every statement is handed the moment of the test's clock, a fake it never moves, in place of the
-// database's now(), so each wait is read exactly from the moment it counts from and the test
-// waits out no backoff. That moment is months off the database's clock, so a statement that read
-// now() in place of the moment it is handed would hold the document back, list it, or measure its
-// wait wrongly.
+// Every statement is handed one fixed moment in place of the database's now(), so each wait is
+// read exactly from the moment it counts from and the test waits out no backoff. That moment is
+// months off the database's clock, so a statement that read now() in place of the moment it is
+// handed would hold the document back, list it, or measure its wait wrongly.
 func TestADeferredDocumentWaitsOutAGrowingBackoffKeyedByItsVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	document := owedDocument(t, database, "design")
-	clock := clocktest.New(time.Date(2026, 3, 2, 14, 0, 0, 0, time.UTC))
-	at := clock.Now()
+	at := time.Date(2026, 3, 2, 14, 0, 0, 0, time.UTC)
 	const base, ceiling = time.Hour, 6 * time.Hour
 	for attempt, want := range []time.Duration{base, 2 * base, 4 * base, ceiling} {
 		if err := DeferExcerptsAt(ctx, database.Pool, document, 1, base, ceiling, &at); err != nil {

@@ -230,11 +230,7 @@ func TestTheScopeDrainReadsASourceBeforeItLocksIt(t *testing.T) {
 	// The drain runs off the test's goroutine, so the test sees whether it waits on the owner lock
 	// the edit holds: a drain that reads the text before it locks the source answers before any
 	// backend waits on that lock, and one that locks first is seen waiting, and fails then.
-	drained := make(chan drainAnswer, 1)
-	go func() {
-		indexed, err := ReindexScopeSource(ctx, database.Pool, "comment", quiet, testOrigins)
-		drained <- drainAnswer{indexed: indexed, err: err}
-	}()
+	drained := scopeDrainInBackground(ctx, database, quiet)
 	answer, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the scope drain of a comment an edit holds", drained)
 	if !early {
 		t.Fatalf("the scope drain of a comment an edit holds waited on the comment's owner lock, want it passed over without waiting: it locks a source before it reads it")
@@ -281,11 +277,7 @@ func TestTheScopeDrainReadsACitingSourceAgainUnderItsOwnerLock(t *testing.T) {
 		t.Fatalf("take the comment's owner lock as an edit does: %v", err)
 	}
 
-	drained := make(chan drainAnswer, 1)
-	go func() {
-		indexed, err := ReindexScopeSource(ctx, database.Pool, "comment", comment, testOrigins)
-		drained <- drainAnswer{indexed: indexed, err: err}
-	}()
+	drained := scopeDrainInBackground(ctx, database, comment)
 	if answer, early, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the scope drain", drained); early {
 		t.Fatalf("the scope drain answered (indexed %v, error %v) without waiting for the comment's owner lock, which the edit holds",
 			answer.indexed, answer.err)
@@ -302,6 +294,17 @@ func TestTheScopeDrainReadsACitingSourceAgainUnderItsOwnerLock(t *testing.T) {
 		t.Fatalf("the scope drain after the edit = indexed %v (%v), want nothing indexed: the edited text writes no `#id`, "+
 			"so a drain that indexed it read the text before its owner lock", answer.indexed, answer.err)
 	}
+}
+
+// scopeDrainInBackground runs the scope drain of the comment id off the test's goroutine, and
+// answers the channel its answer arrives on.
+func scopeDrainInBackground(ctx context.Context, database *store.Store, id string) <-chan drainAnswer {
+	drained := make(chan drainAnswer, 1)
+	go func() {
+		indexed, err := ReindexScopeSource(ctx, database.Pool, "comment", id, testOrigins)
+		drained <- drainAnswer{indexed: indexed, err: err}
+	}()
+	return drained
 }
 
 // Both queues are drained by one statement (OwedQueue.listQuery), and it orders each by its own

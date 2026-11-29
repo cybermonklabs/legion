@@ -384,16 +384,12 @@ func buildScopeSeedScale(t *testing.T, tx pgx.Tx) string {
 	// anchor), comments (id, issue_key, artifact_id, ask_id, reply_to, anchor) and messages (id,
 	// issue_key), each a column this fixture writes or its default fills. So the rows they plan
 	// over and their counts are the same; the comments' heap is smaller without the search
-	// vectors, so a scan of it is cheaper than before, and the arms' indexes are held to beating
-	// that. Projects and artifacts keep theirs, which fill a project's owner and a document's
-	// ref_key: forty-one rows, which cost the fixture little. The transaction is rolled back, so
-	// no other session sees a trigger off.
+	// vectors, so a scan of it is cheaper than with the triggers on, and the arms' indexes are
+	// held to beating that. Projects and artifacts keep theirs, which fill a project's owner and a
+	// document's ref_key: forty-one rows, which cost the fixture little. The transaction is rolled
+	// back, so no other session sees a trigger off.
 	quiet := []string{"issues", "asks", "comments", "messages"}
-	for _, table := range quiet {
-		if _, err := tx.Exec(ctx, "alter table "+table+" disable trigger user"); err != nil {
-			t.Fatalf("turn the triggers of %s off: %v", table, err)
-		}
-	}
+	setUserTriggers(t, tx, false, quiet...)
 	createReferenceProject(t, tx, "ACME")
 	for number := 1; number <= scopeSeedScaleIssues; number++ {
 		insertSeedIssue(t, tx, fmt.Sprintf("ACME-%d", number), "ACME", number)
@@ -457,11 +453,7 @@ func buildScopeSeedScale(t *testing.T, tx pgx.Tx) string {
 	`, scopeSeedScaleIssues); err != nil {
 		t.Fatalf("create the messages: %v", err)
 	}
-	for _, table := range quiet {
-		if _, err := tx.Exec(ctx, "alter table "+table+" enable trigger user"); err != nil {
-			t.Fatalf("turn the triggers of %s on: %v", table, err)
-		}
-	}
+	setUserTriggers(t, tx, true, quiet...)
 	// The planner reads row counts and column statistics, and a fixture nothing analyzed is
 	// planned as if it were almost empty, where a scan of the table is the right plan for any
 	// read of it.
