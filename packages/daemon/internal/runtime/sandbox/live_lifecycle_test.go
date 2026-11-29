@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/kindtest"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -1218,7 +1219,7 @@ func (r *liveRig) checkSecondOwner() error {
 	}
 	note("operator", "negative control: the real gh with GH_CONFIG_DIR=%s/%s on repos/%s: 404", GHConfigDir, own, r.env.repo)
 	clone := TreeRoot + "/repos/github.com/" + c.repo.Owner() + "/" + c.repo.Name()
-	url := "https://github.com/" + r.env.repo.String()
+	url := workspace.GitHubURL(kindtest.GitHubURL, r.env.repo)
 	refs, err := r.asAgent(c, "git --git-dir="+clone+"/.git ls-remote "+url+" HEAD")
 	if err != nil || !strings.Contains(refs, "HEAD") {
 		return fmt.Errorf("%s's git ls-remote %s through the clone's helper = %q, %v; want its HEAD", c.name, url, refs, err)
@@ -1234,7 +1235,8 @@ func (r *liveRig) checkSecondOwner() error {
 	// internal/capabilities/image.go) into curl's Authorization header over a pipe; what comes
 	// back is the status and the content type curl reports.
 	const advertisement = "application/x-git-receive-pack-advertisement"
-	answer, err := r.asAgent(c, `printf 'protocol=https\nhost=github.com\npath=`+r.env.repo.String()+`\n\n'`+
+	protocol, host := workspace.GitHubProtocolHost(kindtest.GitHubURL)
+	answer, err := r.asAgent(c, `printf 'protocol=`+protocol+`\nhost=`+host+`\npath=`+r.env.repo.String()+`\n\n'`+
 		` | git --git-dir=`+clone+`/.git credential fill`+
 		` | python3 -c 'import base64, sys; f = dict(l.split("=", 1) for l in sys.stdin.read().splitlines() if "=" in l);`+
 		` print("Authorization: Basic " + base64.b64encode(("%s:%s" % (f.get("username", ""), f["password"])).encode()).decode())'`+

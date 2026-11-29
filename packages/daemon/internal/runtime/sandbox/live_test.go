@@ -1234,7 +1234,7 @@ func (r *liveRig) runtimeOptions(address string, ln *stream.Listener) Options {
 		Pod:                   r.pod,
 		ProviderKeys:          map[string]string{liveProviderKey: liveProvidersSecretKey},
 		Agent:                 stubAgent,
-		Setup:                 liveSetup(r.env.repo),
+		Setup:                 liveSetup(kindtest.GitHubURL, r.env.repo),
 		BootTimeout:           liveBootTimeout,
 		RegistrationIntervals: 3,
 		BusyBackoff:           250 * time.Millisecond,

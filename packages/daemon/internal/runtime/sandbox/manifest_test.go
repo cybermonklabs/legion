@@ -2187,11 +2187,14 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	opts := goldenOptions()
 	opts.DispatchURL, opts.Dispatch = "https://dispatch.internal", DispatchCredential{Bearer: "dispatch-bearer"}
 	opts.ProviderKeys = map[string]string{"ANTHROPIC_API_KEY": "anthropic"}
-	// With every optional piece configured: the pod's own test database is one (testPGVolume), and
-	// a microVM project's metadata endpoint another (workloadIdentityTokenVolume, under RolesDir in
-	// an issue pod and at ControllerWorkloadIdentityDir in the controller's).
+	// With every optional piece configured: the pod's own test database is one (testPGVolume), a
+	// microVM project's metadata endpoint another (workloadIdentityTokenVolume, under RolesDir in
+	// an issue pod and at ControllerWorkloadIdentityDir in the controller's), and a GitHub base
+	// other than the default a third (LEGION_GITHUB_URL, which a pod carries only where the
+	// deployment's github_url names one).
 	opts.TestPostgres = true
 	opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}
+	opts.GitHubURL = "http://github.com"
 	for name, agentSecrets := range map[string]*AgentSecrets{
 		"the exchange identity on":  exchangeEnrolled(),
 		"the exchange identity off": rootEnrolled(),
