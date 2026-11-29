@@ -930,9 +930,9 @@ const webhookBodyRefusedMetric = "envoy_webhook_body_refused_total"
 // listener (webhook.BodyBudget), so what anonymous senders can make the listener hold before any
 // signature is checked is bounded across every route at once, not per route.
 //
-// Every route publishes through the rename publisher, which costs the Slack and the Ghost Wispr
-// routes nothing: a pair names a GitHub repository, and a subject that is not
-// `notifications.github.<owner>.<name>.…` names none, so those two publish exactly as they did.
+// Every route publishes through the rename publisher, which costs the Slack route nothing: a pair
+// names a GitHub repository, and a subject that is not `notifications.github.<owner>.<name>.…`
+// names none, so the Slack route publishes each envelope once, on its own subject.
 //
 // The Slack route answers every event 503 private_projects_unconfirmed while view, the listener's
 // view of envoy_private_projects, has failed closed (refuseUnconfirmed): a channel's event may be
@@ -954,11 +954,6 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter, view *p
 				}
 				events.ServeHTTP(w, r)
 			})
-		}})
-	}
-	if ghostWispr := cfg.GhostWispr; ghostWispr != nil {
-		routes = append(routes, webhookRoute{"/webhook/ghostwispr", func(publisher webhook.Publisher, _ *cistore.Store) http.Handler {
-			return webhook.GhostWisprHandler(ghostWispr.Secret, publisher, bodies)
 		}})
 	}
 	return routes
