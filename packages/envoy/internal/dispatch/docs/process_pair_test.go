@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -48,23 +47,17 @@ func newProcessPair(t *testing.T) processPair {
 	return newProcessPairTo(t, nil)
 }
 
-// newProcessPairTo is newProcessPair with both processes writing their lines to logger
-// (newSeededProcessPairTo).
+// newProcessPairTo is newProcessPairOnClock on the real clock.
 func newProcessPairTo(t *testing.T, logger *slog.Logger) processPair {
 	t.Helper()
-	pair := newSeededProcessPairTo(t, "First.\n\nSecond.\n", logger)
-	settleCurrentGeneration(t, pair.taskA, pair.artifactID)
-	return pair
+	return newProcessPairOnClock(t, logger, nil)
 }
 
-// newProcessPairOn is newProcessPair with both processes on serviceClock (Deps.Clock): each room's
-// settlement timer, and every other wait and bound their services keep on that clock, runs on it,
-// so a test that hands a clocktest fake runs a settlement where it moves the fake. Each process is
-// shut down through the shared wait (docstest.Shutdown), since its drain budget runs on that clock
-// too.
-func newProcessPairOn(t *testing.T, serviceClock clock.Clock) processPair {
+// newProcessPairOnClock is newProcessPair with both processes writing their lines to logger and
+// running on serviceClock (newSeededProcessPairOnClock).
+func newProcessPairOnClock(t *testing.T, logger *slog.Logger, serviceClock clock.Clock) processPair {
 	t.Helper()
-	pair := newSeededProcessPairOn(t, "First.\n\nSecond.\n", nil, serviceClock)
+	pair := newSeededProcessPairOnClock(t, "First.\n\nSecond.\n", logger, serviceClock)
 	settleCurrentGeneration(t, pair.taskA, pair.artifactID)
 	return pair
 }
@@ -95,73 +88,31 @@ func newSeededProcessPair(t *testing.T, markdown string) processPair {
 	return newSeededProcessPairTo(t, markdown, nil)
 }
 
-// newSeededProcessPairTo is newSeededProcessPair with both processes, and task B's gated store,
-// writing their lines to logger (Deps.Logger); nil writes them where the default logger points as
-// each is written.
+// newSeededProcessPairTo is newSeededProcessPairOnClock on the real clock.
 func newSeededProcessPairTo(t *testing.T, markdown string, logger *slog.Logger) processPair {
 	t.Helper()
+	return newSeededProcessPairOnClock(t, markdown, logger, nil)
+}
+
+// newSeededProcessPairOnClock is newSeededProcessPair with both processes, and task B's gated
+// store, writing their lines to logger (Deps.Logger) and running on serviceClock (Deps.Clock): a
+// nil logger writes them where the default logger points as each is written, and a nil clock is
+// the real clock. Each process shuts down through docstest.Shutdown
+// (newTestServiceInstanceOnClock, newGatedServiceInstanceOnClock).
+func newSeededProcessPairOnClock(t *testing.T, markdown string, logger *slog.Logger, serviceClock clock.Clock) processPair {
+	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	taskA, serverA := newTestServiceInstanceTo(t, database, logger)
-	taskB, gateB := newGatedServiceInstanceTo(t, storetest.SecondProcess(t, database), logger)
-	return seedProcessPair(t, processPair{
+	taskA, serverA := newTestServiceInstanceOnClock(t, database, logger, serviceClock)
+	taskB, gateB := newGatedServiceInstanceOnClock(t, storetest.SecondProcess(t, database), logger, serviceClock)
+	taskA.roomQueries.wait, taskB.roomQueries.wait = roomQueryTestWait(t), roomQueryTestWait(t)
+	serverB := newTestServer(t, taskB)
+	seedServiceText(t, taskA, artifactID, markdown)
+	return processPair{
 		database: database, artifactID: artifactID,
 		taskA: taskA, serverA: serverA,
-		taskB: taskB, gateB: gateB,
-	}, markdown)
-}
-
-// newSeededProcessPairOn is newSeededProcessPairTo with both processes on serviceClock
-// (newProcessPairOn): each is newTestServiceInstanceTo's service, and task B's appends pass
-// newGatedServiceInstanceTo's gate, on that clock.
-func newSeededProcessPairOn(t *testing.T, markdown string, logger *slog.Logger, serviceClock clock.Clock) processPair {
-	t.Helper()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "# First")
-	taskA := newPairProcessOn(t, database, nil, logger, serviceClock)
-	second := storetest.SecondProcess(t, database)
-	gateB := newGatedAppends(second, logger)
-	taskB := newPairProcessOn(t, second, gateB, logger, serviceClock)
-	// Registered after task B's shutdown, so it runs first, as newGatedServiceInstanceTo orders
-	// the two: a test that fails with the gate held does not leave the shutdown waiting on an
-	// append that never comes.
-	testcleanup.Add(t, gateB.release)
-	return seedProcessPair(t, processPair{
-		database: database, artifactID: artifactID,
-		taskA: taskA, serverA: newTestServer(t, taskA),
-		taskB: taskB, gateB: gateB,
-	}, markdown)
-}
-
-// newPairProcessOn is one process of a pair on serviceClock (Deps.Clock), its settlements staged
-// past the run (stagedAhead) until a test sets a delay of its own, and appends, when set, standing
-// in for its document persistence; it is shut down through the shared wait when the test ends.
-func newPairProcessOn(t *testing.T, database *store.Store, appends VersionedStore, logger *slog.Logger, serviceClock clock.Clock) *Service {
-	t.Helper()
-	deps := testServiceDeps(database)
-	deps.Persistence = appends
-	deps.Settle = stagedAhead
-	deps.Clock = serviceClock
-	deps.Logger = logger
-	service := New(deps)
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
-	return service
-}
-
-// seedProcessPair seeds pair's document with markdown through task A, with each process's room
-// queries waiting for roomQueryTestWait (newSeededProcessPair) and task B's document websocket
-// served, and returns pair with that websocket.
-func seedProcessPair(t *testing.T, pair processPair, markdown string) processPair {
-	t.Helper()
-	pair.taskA.roomQueries.wait = roomQueryTestWait(t)
-	pair.taskB.roomQueries.wait = roomQueryTestWait(t)
-	pair.serverB = newTestServer(t, pair.taskB)
-	seedServiceText(t, pair.taskA, pair.artifactID, markdown)
-	return pair
+		taskB: taskB, serverB: serverB, gateB: gateB,
+	}
 }
 
 // runRoomSync runs both processes' room sync, as cmd/dispatch does: each process's listener makes

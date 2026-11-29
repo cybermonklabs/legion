@@ -34,33 +34,21 @@ import (
 // envoy-dispatch processes do. Task B's room appends pass a gate the test holds (gatedAppends), so
 // an update its room applied stays unstored for as long as a test needs.
 //
-// Most of them run both processes on a fake clock that nothing moves (newQueryProcessesOn): a
-// query's wait for its answers, a flush's wait for its room's appends and an answer's send bound
-// all run on the service's clock (Deps.Clock), so none of them runs out, and a test waits for the
-// answer itself, through the shared wait. The test that holds a query to its wait moves the fake to
-// the wait's end itself.
+// Every test over the pair runs both processes on a fake clock (newQueryProcessesOn): a query's
+// wait for its answers, a flush's wait for its room's appends, an answer's send bound and the
+// awareness relay's send bound (roomSyncSendTimeout, relayClock), which a test whose processes take
+// a reader (heldEditOnB, addConnection) crosses, all run on the service's clock (Deps.Clock).
+// Nothing moves the fake but the test that holds a query to its wait, which takes no reader and
+// moves it to the wait's end itself, so none of them runs out, and a test waits for the answer
+// itself, through the shared wait.
 
-// newQueryProcesses is the two-process pair (processPair, process_pair_test.go) the room
+// newQueryProcessesOn is the two-process pair (processPair, process_pair_test.go) the room
 // queries are asked over: the lost-edit document, both processes' room sync running, and task B's
-// room resident, while task A holds none. It runs on the real clock, each process's queries
-// waiting for the other's answers for roomWait (newSeededProcessPair): it is for a test whose calls
-// ask with a context the test cannot hand them (startEditInFlight's), which on a clock nobody moves
-// would wait for an answer that never came until the test binary's own timeout.
-func newQueryProcesses(t *testing.T) processPair {
-	t.Helper()
-	return readyForQueries(t, newSeededProcessPair(t, lostEditDocument))
-}
-
-// newQueryProcessesOn is newQueryProcesses with both processes on pairClock, and writing their
-// lines to logger (newSeededProcessPairOn).
+// room resident, while task A holds none. Both processes run on pairClock and write their lines to
+// logger (newSeededProcessPairOnClock).
 func newQueryProcessesOn(t *testing.T, logger *slog.Logger, pairClock *clocktest.Fake) processPair {
 	t.Helper()
-	return readyForQueries(t, newSeededProcessPairOn(t, lostEditDocument, logger, pairClock))
-}
-
-// readyForQueries runs pair's room sync and loads task B's room (newQueryProcesses).
-func readyForQueries(t *testing.T, pair processPair) processPair {
-	t.Helper()
+	pair := newSeededProcessPairOnClock(t, lostEditDocument, logger, pairClock)
 	pair.runRoomSync(t)
 	if err := pair.taskB.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 		t.Fatalf("load task B's room: %v", err)
@@ -469,8 +457,8 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 	logs, logger := testLogger(slog.LevelWarn)
 	pairClock := clocktest.New(time.Now())
 	pair := newQueryProcessesOn(t, logger, pairClock)
-	// Production's wait, which this test holds (zero is roomQueryWait): the pair's own is roomWait
-	// (newSeededProcessPair).
+	// Production's wait, which this test holds (zero is roomQueryWait): the pair's own is what is
+	// left of the shared wait (roomQueryTestWait, newSeededProcessPairOnClock).
 	pair.taskA.roomQueries.wait = 0
 	silent := uuid.NewString()
 	conn, err := pair.database.Pool.Dedicated(context.Background(), ListenerApplicationPrefix+silent)
@@ -581,9 +569,16 @@ func TestAFlushIsNeverSentUnderTheDocumentsAdvisoryLock(t *testing.T) {
 // refuses the write as lost, naming everyone connected on either process - alice on task A, bob
 // (in two tabs) on task B - once each, and not the writer, connected on task B too. The refused
 // write leaves bob's delete to be stored, once the gate opens.
+//
+// Both processes run on a fake clock nothing moves (newQueryProcessesOn): the readers connected on
+// either process cross the relay's sends, and the write's flush and its version's share wait on
+// that fake for task B's answers. The write is held open as startEditInFlight holds one, but on
+// the shared wait's context (testwait.Context), so a call task B never answers ends at the shared
+// wait's give-up and fails the test naming it, where one on startEditInFlight's context would wait
+// to the test binary's own timeout.
 func TestALostWriteNamesTheParticipantsOfEveryProcess(t *testing.T) {
 	t.Parallel()
-	pair := newQueryProcesses(t)
+	pair := newQueryProcessesOn(t, nil, clocktest.New(time.Now()))
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
@@ -593,12 +588,25 @@ func TestALostWriteNamesTheParticipantsOfEveryProcess(t *testing.T) {
 	pair.taskB.addConnection(pair.artifactID, 2, bob)
 	pair.taskB.addConnection(pair.artifactID, 3, lostEditAgent)
 
-	edit := startEditInFlight(t, pair.taskA, pair.artifactID, model.EditOp{
+	ctx := testwait.Context(t)
+	tx, err := pair.taskA.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin edit transaction: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
+	if _, _, err := lockArtifactOwner(ctx, tx, pair.artifactID); err != nil {
+		t.Fatalf("lock document owner: %v", err)
+	}
+	joined, ledger := pair.taskA.Join(ctx, tx)
+	testcleanup.Add(t, ledger.Discard)
+	if _, err := pair.taskA.ApplyOps(joined, pair.artifactID, []model.EditOp{{
 		Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph edited.",
-	})
+	}}, lostEditAgent, nil); err != nil {
+		t.Fatalf("apply agent operations: %v", err)
+	}
 	pair.heldEditOnB(t, 4, bob, withoutTopLevelBlock("Alpha paragraph."))
 
-	_, err := pair.taskA.NamedVersion(edit.ctx, pair.artifactID, "the agent's version", lostEditAgent)
+	_, err = pair.taskA.NamedVersion(joined, pair.artifactID, "the agent's version", lostEditAgent)
 	var lost *ErrEditLost
 	if !errors.As(err, &lost) {
 		t.Fatalf("the agent's version after bob deleted its paragraph on task B = %v, want the write refused as lost", err)
@@ -610,8 +618,8 @@ func TestALostWriteNamesTheParticipantsOfEveryProcess(t *testing.T) {
 		t.Fatalf("participants = %+v, want %+v: the connected actors of both processes, once each, without the writer", lost.Participants, want)
 	}
 
-	edit.ledger.Discard()
-	if err := edit.tx.Rollback(context.Background()); err != nil {
+	ledger.Discard()
+	if err := tx.Rollback(context.Background()); err != nil {
 		t.Fatalf("roll back the refused write: %v", err)
 	}
 	pair.gateB.release()
@@ -758,12 +766,18 @@ func withoutFirstTopLevelBlock(tree *pmdoc.Node) *pmdoc.Node {
 // the write commits, bob's append lands on top of it and the stored document holds both. Read
 // without that lock, the write's fork could miss an edit the other process stored under it, and
 // the version recorded a cursor over text it did not hold.
+//
+// Both processes run on a fake clock nothing moves (newTestServiceInstanceOnClock): bob's
+// connection on task B is a reader of the pair, which crosses the awareness relay's sends, whose
+// bound runs on that clock (relayClock). Neither runs room sync, so no call here waits on that
+// fake for an answer of the other's.
 func TestAColdWritesVersionIsNotRacedByTheOtherProcessesAppend(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	taskA, _ := newTestServiceInstance(t, database)
-	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
+	pairClock := clocktest.New(time.Now())
+	taskA, _ := newTestServiceInstanceOnClock(t, database, nil, pairClock)
+	taskB, _ := newTestServiceInstanceOnClock(t, storetest.SecondProcess(t, database), nil, pairClock)
 	seedServiceText(t, taskA, artifactID, lostEditDocument)
 	if err := taskB.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load task B's room: %v", err)

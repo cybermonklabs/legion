@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -87,10 +89,11 @@ const skippedFlush = "the flush is skipped"
 // markedPair is the pair the tests below anchor on: the lost-edit document with a comment mark on
 // its first paragraph, written while no other room held the document, both processes' room sync
 // running, and task B's room resident and holding that mark. Task A holds no room. Both processes
-// write their lines to logger (newSeededProcessPairTo).
-func markedPair(t *testing.T, markID string, logger *slog.Logger) processPair {
+// write their lines to logger and run on pairClock, nil for the real clock
+// (newSeededProcessPairOnClock).
+func markedPair(t *testing.T, markID string, logger *slog.Logger, pairClock clock.Clock) processPair {
 	t.Helper()
-	pair := newSeededProcessPairTo(t, lostEditDocument, logger)
+	pair := newSeededProcessPairOnClock(t, lostEditDocument, logger, pairClock)
 	if _, err := commentAnchor(pair.taskA, pair.artifactID, markID, "Alpha", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("the mark the later comment anchors to: %v", err)
 	}
@@ -107,10 +110,15 @@ func markedPair(t *testing.T, markID string, logger *slog.Logger) processPair {
 // The anchor runs on a goroutine of its own, and task B's append is let go only once task B is
 // seen answering the anchor's flush by waiting for it (answeringAFlush, room_query_test.go): an
 // anchor that never waits for the other process's room returns while the append is still held.
+//
+// Both processes run on a fake clock nothing moves: bob's connection on task B (heldEditOnB)
+// crosses the awareness relay's sends, whose bound runs on that clock (relayClock), and every
+// call that waits for task B's answers on it - the anchor, and the re-read of its mark - runs
+// through the shared wait, which a call task B never answers fails by name.
 func TestAMarkAnchorFlushesTheOtherProcessesRoomBeforeTheDocumentsLock(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
-	pair := markedPair(t, "c1", logger)
+	pair := markedPair(t, "c1", logger, clocktest.New(time.Now()))
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	pair.heldEditOnB(t, 1, bob, replaceRun("Bravo paragraph.", "Bravo paragraph, by bob."))
 	if stored := storedMarkdown(t, pair.database, pair.artifactID); strings.Contains(stored, "by bob") {
@@ -158,11 +166,15 @@ func TestAMarkAnchorFlushesTheOtherProcessesRoomBeforeTheDocumentsLock(t *testin
 	if !strings.Contains(markdown, "Alpha") || !strings.Contains(markdown, "by bob") {
 		t.Fatalf("the pinned version reads %q, want the text the mark is in and the other process's edit the flush stored", markdown)
 	}
-	if err := joinedWrite(pair.taskA, func(ctx context.Context) error {
-		_, err := pair.taskA.VerifyMark(WithCommentMarks(ctx), pair.artifactID, MarkComment, "c1")
-		return err
-	}); err != nil {
-		t.Fatalf("the mark the pinned version names, read again: %v", err)
+	var reread error
+	testwait.Returns(t, "the re-read of the mark the pinned version names to return", func() {
+		reread = joinedWrite(pair.taskA, func(ctx context.Context) error {
+			_, err := pair.taskA.VerifyMark(WithCommentMarks(ctx), pair.artifactID, MarkComment, "c1")
+			return err
+		})
+	})
+	if reread != nil {
+		t.Fatalf("the mark the pinned version names, read again: %v", reread)
 	}
 }
 
@@ -173,7 +185,7 @@ func TestAMarkAnchorFlushesTheOtherProcessesRoomBeforeTheDocumentsLock(t *testin
 func TestAMarkAnchorOnAClosedIssueAsksItsFlushBeforeTheDocumentsLock(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
-	pair := markedPair(t, "c1", logger)
+	pair := markedPair(t, "c1", logger, nil)
 	closeIssueAgo(t, pair.database, "DOC-1", closeMargin+30*time.Second)
 
 	anchored, snapshot, err := anchorToAMark(pair.taskA, pair.artifactID, "c1", model.Actor{Kind: "user", ID: "carol"}, joinBeforeTheVersion)
@@ -210,7 +222,7 @@ func TestAMarkAnchorOnAClosedIssueAsksItsFlushBeforeTheDocumentsLock(t *testing.
 func TestAMarkAnchorThatJoinsItsWriteOnlyAfterTheVersionSkipsTheFlush(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
-	pair := markedPair(t, "c1", logger)
+	pair := markedPair(t, "c1", logger, nil)
 
 	anchored, snapshot, err := anchorToAMark(pair.taskA, pair.artifactID, "c1", model.Actor{Kind: "user", ID: "carol"}, joinAfterTheVersion)
 

@@ -34,6 +34,8 @@ const conditionalEditQueueLockNamespace int32 = 0x51554555
 // conditionalEditReleaseTimeout bounds the write of a process's count when one of its conditional
 // edits leaves the queue. It runs on a context of its own, as the request's may be cancelled by
 // then, and a count that does not land only overstates this process's queue until its next write.
+// The bound is armed on the service's clock (Deps.Clock): the real clock in production, and in a
+// test a fake, on which it ends only where the test moves the fake past it.
 const conditionalEditReleaseTimeout = 5 * time.Second
 
 // The statements of the document's queue across processes (doc_conditional_edit_queue, migration
@@ -222,7 +224,7 @@ func (s *Service) releaseConditionalEdit(ctx context.Context, artifactID string,
 		gate.turn <- struct{}{}
 	}
 	defer s.leaveConditionalGate(artifactID, gate)
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), conditionalEditReleaseTimeout)
+	ctx, cancel := s.clock.WithTimeout(context.WithoutCancel(ctx), conditionalEditReleaseTimeout)
 	defer cancel()
 	gate.write.Lock()
 	defer gate.write.Unlock()

@@ -14,6 +14,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1424,9 +1425,13 @@ func storedLastPerson(t *testing.T, service *Service, artifactID string) *model.
 // alice's, and lists bob and not alice (withoutInflight). Its notice must name bob. Named from the
 // room's in-flight credits, its last editor was alice, who is not among the people it lists, so
 // the version held the window and named nobody.
+//
+// The pair runs on a fake clock nothing moves (newProcessPairOnClock): its readers, bob's
+// connection on task B and alice's on task A, cross the awareness relay's sends, whose bound runs
+// on that clock (relayClock).
 func TestEditNoticeAVersionFromTheStoreNamesNoEditInFlightInTheRoom(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
 	pair.leaveTaskABehind(t, 1, bob, "Bob's paragraph.\n")

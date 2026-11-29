@@ -42,6 +42,17 @@ import (
 // closed and reloaded. The tests here drive each of those paths through two services on one
 // database, as production's two tasks are; none of them runs room sync, so a room catches up only
 // where a test or a settlement makes it.
+//
+// A test whose pair takes a reader - a connection (addConnection, which editAsConnectedPeer,
+// editAsBrowserPeer and so leaveTaskABehind and requireRoomStillWrites make) - crosses the
+// awareness relay's sends, each bounded by roomSyncSendTimeout on the service's clock
+// (relayClock), and a correct test fails where that bound ends one. Such a test runs its pair on
+// a clocktest fake (newProcessPairOnClock) that nothing moves past the bound while a send is in
+// flight: most never move it, and one that moves it to run a settlement moves it once each reader
+// it took has left, and only while the settlement's timer is the one due at the move's target
+// (settleOnFake). A connection the test registers on a room already loaded carries no awareness
+// and has the relay ask the other process for none (RoomActivated), so the relay has no send in
+// flight for it by then.
 
 // roomBehind reports whether service's room for artifactID stands behind the document's head.
 func roomBehind(t *testing.T, service *Service, artifactID string) bool {
@@ -152,6 +163,22 @@ func requireRoomStillWrites(t *testing.T, service *Service, artifactID string, c
 	}
 }
 
+// settleOnFake moves pairClock to armed, the deadline the test saw a settlement of task A's armed
+// for (AwaitArmedAt), which runs that settlement, once its timer is the one due then: production's
+// settle delay is roomSyncSendTimeout, so the bound of a send the relay armed since the fake last
+// moved stands at that same deadline, and the move would end that send (see the top of this
+// file). Each reading and the move it decides are one hold of the fake's lock (SetWhen), so no
+// send arms its bound between the two; a send in flight is waited out, through the shared wait.
+func settleOnFake(t *testing.T, pairClock *clocktest.Fake, what string, armed time.Time) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%s to be the one timer due at %s, and the fake moved there", what, armed.Format(time.RFC3339Nano)), func() (string, bool) {
+		pending, moved := pairClock.SetWhen(func(_ time.Time, pending []time.Time) (time.Time, bool) {
+			return armed, len(slices.DeleteFunc(slices.Clone(pending), func(deadline time.Time) bool { return !deadline.Equal(armed) })) == 1
+		})
+		return fmt.Sprintf("armed on the fake: %v", pending), moved
+	})
+}
+
 // A settlement from a room behind the head catches that room up under the document's lock it
 // holds, and the room stays: the same instance, not failed, at the head. The rows it applied are a
 // content change, which arms the settlement again, so this one writes no version and clears no
@@ -163,12 +190,14 @@ func requireRoomStillWrites(t *testing.T, service *Service, artifactID string, c
 // two-process audit). Without the catch-up the refusal could only close the room, or count
 // failures against it until it failed.
 //
-// The pair's services run on a fake the test moves (newProcessPairOn): the settlement the test arms
-// runs once the fake reaches its settle delay, and the move returns once that settlement has.
+// The pair's services run on a fake the test moves (newProcessPairOnClock): the settlement the test
+// arms runs once the fake reaches its settle delay, and the move returns once that settlement has.
+// Its readers, alice's connection on task A and bob's on task B, have left before the move, which
+// waits out any send of the relay's still in flight (settleOnFake; see the top of this file).
 func TestASettlementFromARoomBehindTheHeadCatchesItUpAndTheNextSettlesBoth(t *testing.T) {
 	t.Parallel()
 	pairClock := clocktest.New(time.Now())
-	pair := newProcessPairOn(t, pairClock)
+	pair := newProcessPairOnClock(t, nil, pairClock)
 	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	// Task A's room has an unversioned change of its own, so a settlement of it writes a version;
@@ -201,7 +230,7 @@ func TestASettlementFromARoomBehindTheHeadCatchesItUpAndTheNextSettlesBoth(t *te
 	armed := pairClock.Now().Add(pair.taskA.settle)
 	pair.taskA.scheduleSettle(pair.artifactID)
 	pairClock.AwaitArmedAt(t, "task A's settlement, a settle delay from its arming,", armed)
-	pairClock.Set(armed)
+	settleOnFake(t, pairClock, "task A's settlement", armed)
 	requireNoPendingSettlement(t, pair.taskA, pair.artifactID,
 		fmt.Sprintf("once the armed settlement ran (armed on the clock now: %v)", pairClock.Armed()))
 	if now := latestVersionNumber(t, pair.taskA, pair.artifactID); now != versions+1 {
@@ -232,13 +261,15 @@ func TestASettlementFromARoomBehindTheHeadCatchesItUpAndTheNextSettlesBoth(t *te
 // only arming. It stops short (errRoomReplaced), its rollback lets the close finish, and its retry
 // loads the room at the head and settles both processes' text.
 //
-// The pair's services run on a fake the test moves (newProcessPairOn): the arm and the retry are
-// each armed a settle delay on, and each runs when the test moves the fake there, the move
-// returning once the settlement has.
+// The pair's services run on a fake the test moves (newProcessPairOnClock): the arm and the retry
+// are each armed a settle delay on, and each runs when the test moves the fake there, the move
+// returning once the settlement has. Its reader, bob's connection on task B, has left before the
+// first move, and each move waits out any send of the relay's still in flight (settleOnFake; see
+// the top of this file).
 func TestASettlementWhoseRoomClosedBeforeItsCatchUpIsArmedAgain(t *testing.T) {
 	t.Parallel()
 	pairClock := clocktest.New(time.Now())
-	pair := newProcessPairOn(t, pairClock)
+	pair := newProcessPairOnClock(t, nil, pairClock)
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	pair.leaveTaskABehind(t, 2, bob, "Bob's paragraph.\n")
 	versions := latestVersionNumber(t, pair.taskA, pair.artifactID)
@@ -266,7 +297,7 @@ func TestASettlementWhoseRoomClosedBeforeItsCatchUpIsArmedAgain(t *testing.T) {
 	armed := pairClock.Now().Add(pair.taskA.settle)
 	pair.taskA.scheduleSettle(pair.artifactID)
 	pairClock.AwaitArmedAt(t, "task A's settlement, a settle delay from its arming,", armed)
-	pairClock.Set(armed)
+	settleOnFake(t, pairClock, "task A's settlement", armed)
 	if !closed.Load() {
 		t.Fatal("no settlement reached its catch-up holding the document's lock")
 	}
@@ -274,7 +305,7 @@ func TestASettlementWhoseRoomClosedBeforeItsCatchUpIsArmedAgain(t *testing.T) {
 	// delay on.
 	retry := armed.Add(pair.taskA.settle)
 	pairClock.AwaitArmedAt(t, "the retry of the settlement that stopped short, on task A's clock,", retry)
-	pairClock.Set(retry)
+	settleOnFake(t, pairClock, "the retry of the settlement that stopped short", retry)
 	requireNoPendingSettlement(t, pair.taskA, pair.artifactID,
 		fmt.Sprintf("once its retry ran (armed on the clock now: %v)", pairClock.Armed()))
 	if now := latestVersionNumber(t, pair.taskA, pair.artifactID); now != versions+1 {
@@ -295,9 +326,11 @@ func TestASettlementWhoseRoomClosedBeforeItsCatchUpIsArmedAgain(t *testing.T) {
 // A shutdown's settlement catches its room up and settles it then and there, since nothing about
 // the room is left for the next process.
 //
-// Each row's pair runs on a fake the test moves (newProcessPairOn): the settlement that the work's
-// end, or the settlement's retry, arms a settle delay on runs once the test moves the fake there,
-// and the move returns once that settlement has.
+// Each row's pair runs on a fake the test moves (newProcessPairOnClock): the settlement that the
+// work's end, or the settlement's retry, arms a settle delay on runs once the test moves the fake
+// there, and the move returns once that settlement has. The row's reader, bob's connection on task
+// B, has left before the move, which waits out any send of the relay's still in flight
+// (settleOnFake; see the top of this file).
 func TestASettlementFromARoomBehindTheHeadKeepsItsRoomWithWorkInFlightOnIt(t *testing.T) {
 	t.Parallel()
 	for _, inFlight := range []struct {
@@ -340,7 +373,7 @@ func TestASettlementFromARoomBehindTheHeadKeepsItsRoomWithWorkInFlightOnIt(t *te
 		t.Run(inFlight.name, func(t *testing.T) {
 			t.Parallel()
 			pairClock := clocktest.New(time.Now())
-			pair := newProcessPairOn(t, pairClock)
+			pair := newProcessPairOnClock(t, nil, pairClock)
 			bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 			pair.leaveTaskABehind(t, 1, bob, "Bob's paragraph.\n")
 			versions := latestVersionNumber(t, pair.taskA, pair.artifactID)
@@ -365,7 +398,7 @@ func TestASettlementFromARoomBehindTheHeadKeepsItsRoomWithWorkInFlightOnIt(t *te
 				end()
 				armed := pairClock.Now().Add(pair.taskA.settle)
 				pairClock.AwaitArmedAt(t, "task A's settlement, armed again a settle delay on,", armed)
-				pairClock.Set(armed)
+				settleOnFake(t, pairClock, "task A's settlement, armed again,", armed)
 			}
 			requireNoPendingSettlement(t, pair.taskA, pair.artifactID,
 				fmt.Sprintf("once its work ended (armed on the clock now: %v)", pairClock.Armed()))
@@ -445,10 +478,12 @@ func TestAWriteOpeningWhileAReplacedRoomClosesIsRefused(t *testing.T) {
 // The close of a replaced history closes the room instance it found on that history and no other:
 // once that instance has been replaced - a settlement's own reload, or any other close and load -
 // the room the document holds loaded at the head, and closing it by name would drop its browsers
-// for nothing and take a write opening on it with it.
+// for nothing and take a write opening on it with it. The pair runs on a fake clock nothing moves
+// (newProcessPairOnClock), since the write that shows the room still writes is a reader's
+// (requireRoomStillWrites; see the top of this file).
 func TestACloseOfAReplacedHistoryClosesOnlyTheRoomItChecked(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
 	pair.replaceTaskAsHistory(t)
 	stale := pair.taskA.srv.GetDoc(pair.artifactID)
 	if err := pair.taskA.Evict(context.Background(), pair.artifactID); err != nil {
@@ -479,9 +514,11 @@ func TestACloseOfAReplacedHistoryClosesOnlyTheRoomItChecked(t *testing.T) {
 // browsers, and the reservation stayed on the state the replacement loaded onto, refusing every
 // write on it as reloading. The replacement stays open and writable, and the document settles.
 //
-// Each row's pair runs on a fake the test moves (newProcessPairOn): the settlement the write on the
-// replacement arms a settle delay on runs once the test moves the fake there, and the move returns
-// once that settlement has.
+// Each row's pair runs on a fake the test moves (newProcessPairOnClock): the settlement the write
+// on the replacement arms a settle delay on runs once the test moves the fake there, and the move
+// returns once that settlement has. The row takes no reader before the move, which waits out any
+// send of the relay's in flight all the same (settleOnFake); its one reader, the connection that
+// shows the room still writes (requireRoomStillWrites), comes after it (see the top of this file).
 func TestACloseOfAReplacedRoomLeavesTheRoomThatReplacedIt(t *testing.T) {
 	t.Parallel()
 	for _, closer := range []struct {
@@ -503,7 +540,7 @@ func TestACloseOfAReplacedRoomLeavesTheRoomThatReplacedIt(t *testing.T) {
 		t.Run(closer.name, func(t *testing.T) {
 			t.Parallel()
 			pairClock := clocktest.New(time.Now())
-			pair := newProcessPairOn(t, pairClock)
+			pair := newProcessPairOnClock(t, nil, pairClock)
 			pair.replaceTaskAsHistory(t)
 			pair.taskA.settle = DefaultSettle
 			var replacement *crdt.Doc
@@ -542,7 +579,7 @@ func TestACloseOfAReplacedRoomLeavesTheRoomThatReplacedIt(t *testing.T) {
 			}
 			armed := pairClock.Now().Add(pair.taskA.settle)
 			pairClock.AwaitArmedAt(t, "task A's settlement of the write on the room that replaced the closed one,", armed)
-			pairClock.Set(armed)
+			settleOnFake(t, pairClock, "task A's settlement of the write on the room that replaced the closed one", armed)
 			requireNoPendingSettlement(t, pair.taskA, pair.artifactID,
 				fmt.Sprintf("once the settlement on the room that replaced the closed one ran (armed on the clock now: %v)", pairClock.Armed()))
 			markdown, cursor := latestVersionOf(t, pair.database, pair.artifactID)
@@ -866,10 +903,13 @@ func TestAReplacedRoomThatIsAnotherClosesIsAnAnswerForTheCatchUp(t *testing.T) {
 // replaces the stored history under the replacement too, the catch-up finds the record reserved.
 // Taken as an answer, that left the replacement to a settlement the reservation's close re-arms,
 // which does nothing once the document's issue has closed, and so to its reader leaving and the
-// idle minute. The catch-up tries it again instead, and closes it once that close returns.
+// idle minute. The catch-up tries it again instead, and closes it once that close returns. The
+// pair runs on a fake clock nothing moves (newProcessPairOnClock): the reader that stays connected
+// has the replacement's load ask task B for its room's awareness (RoomActivated), a send whose
+// bound then never ends it (see the top of this file).
 func TestARoomReservedForTheInstanceItReplacedIsTriedAgain(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
 	ctx := context.Background()
 	catchUps := pair.taskA.catchUps
 	now := time.Now()
@@ -1029,9 +1069,11 @@ func TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep(t *testing.T) {
 // for it. The first row is the control, a write still open; the second is the take-over of a
 // settlement already running (settling).
 //
-// Each row's pair runs on a fake the test moves (newProcessPairOn): the write's end arms the
+// Each row's pair runs on a fake the test moves (newProcessPairOnClock): the write's end arms the
 // settlement it took over a settle delay on, which runs once the test moves the fake there, and
-// the move returns once that settlement has.
+// the move returns once that settlement has. The row's reader, bob's connection on task B, has left
+// before the move, which waits out any send of the relay's still in flight (settleOnFake; see the
+// top of this file).
 func TestAWriteOpenedWhileASettlementRunsArmsItWhenItEnds(t *testing.T) {
 	t.Parallel()
 	for _, writer := range []struct {
@@ -1061,7 +1103,7 @@ func TestAWriteOpenedWhileASettlementRunsArmsItWhenItEnds(t *testing.T) {
 		t.Run(writer.name, func(t *testing.T) {
 			t.Parallel()
 			pairClock := clocktest.New(time.Now())
-			pair := newProcessPairOn(t, pairClock)
+			pair := newProcessPairOnClock(t, nil, pairClock)
 			pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob-on-task-b"}, "Bob's paragraph.\n")
 			versions := latestVersionNumber(t, pair.taskA, pair.artifactID)
 			stale := pair.taskA.srv.GetDoc(pair.artifactID)
@@ -1086,7 +1128,7 @@ func TestAWriteOpenedWhileASettlementRunsArmsItWhenItEnds(t *testing.T) {
 			}
 			armed := pairClock.Now().Add(pair.taskA.settle)
 			pairClock.AwaitArmedAt(t, "the settlement the write took over, armed a settle delay on as the write ended,", armed)
-			pairClock.Set(armed)
+			settleOnFake(t, pairClock, "the settlement the write took over", armed)
 			requireNoPendingSettlement(t, pair.taskA, pair.artifactID,
 				fmt.Sprintf("once the settlement the write took over ran (armed on the clock now: %v)", pairClock.Armed()))
 			if err := pair.taskA.roomFailure(pair.artifactID); err != nil {
@@ -1194,9 +1236,12 @@ func TestAWriteOpenedAsASettlementStartsArmsItWhenItEnds(t *testing.T) {
 // which holds the other process's paragraph, at the head it records. Rendered from the room it
 // recorded text missing Bob's paragraph at a cursor saying it held it, so no later settlement saw
 // those words past that cursor (INFRA-218; corruption 1 of INFRA-66, on the version path).
+//
+// The pair runs on a fake clock nothing moves (newProcessPairOnClock): its reader, bob's
+// connection on task B, crosses the relay's sends (see the top of this file).
 func TestANamedVersionFromARoomBehindTheHeadRecordsTheStoredDocument(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	pair.leaveTaskABehind(t, 1, bob, "Bob's paragraph.\n")
 
@@ -1220,9 +1265,12 @@ func TestANamedVersionFromARoomBehindTheHeadRecordsTheStoredDocument(t *testing.
 // the gate admits from the room behind the head, records its author for the next version. Listed
 // from the room's in-flight credits, alice was listed on that version and again on the one holding
 // her stored edit.
+//
+// The pair runs on a fake clock nothing moves (newProcessPairOnClock): its readers, bob's
+// connection on task B and alice's on task A, cross the relay's sends (see the top of this file).
 func TestAnEditInFlightOnARoomBehindTheHeadIsListedOnlyOnceItIsStored(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
 	pair.leaveTaskABehind(t, 1, bob, "Bob's paragraph.\n")
@@ -1261,9 +1309,12 @@ func TestAnEditInFlightOnARoomBehindTheHeadIsListedOnlyOnceItIsStored(t *testing
 // edit's append, admitted from the room behind the head, records its author for the next version.
 // Listed from the room's in-flight credits, alice was listed on the transaction's version and again
 // on the one holding her stored edit.
+//
+// The pair runs on a fake clock nothing moves (newProcessPairOnClock): its readers, bob's
+// connection on task B and alice's on task A, cross the relay's sends (see the top of this file).
 func TestAColdWritesVersionListsNoneOfItsRoomsEditsInFlight(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
 	agent := model.Actor{Kind: "session", ID: "agent-session"}
@@ -1306,9 +1357,12 @@ func TestAColdWritesVersionListsNoneOfItsRoomsEditsInFlight(t *testing.T) {
 // reconciles on holds the block. Without the gate task A's stale tree holds no such block, and
 // reconcileAskBlocks retracts the ask and publishes its `ask.resolved` event, over a question
 // nobody answered (corruption 3 of the two-process audit).
+//
+// The pair runs on a fake clock nothing moves (newProcessPairOnClock): its reader, bob's
+// connection on task B, crosses the relay's sends (see the top of this file).
 func TestAnOpenAskIsNotRetractedByASettlementFromARoomBehindTheHead(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 		t.Fatalf("load task A's room: %v", err)
@@ -1350,9 +1404,12 @@ func askState(t *testing.T, database *store.Store, artifactID, blockID string) s
 // fork, which never held task B's paragraph: the replacement deletes what the fork held and the
 // paragraph survives the merge, so the stored document holds text the version does not
 // (corruption 6 of INFRA-66).
+//
+// The pair runs on a fake clock nothing moves (newProcessPairOnClock): its reader, bob's
+// connection on task B, crosses the relay's sends (see the top of this file).
 func TestAnUploadFromARoomBehindTheHeadReplacesTheStoredDocument(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	pair.leaveTaskABehind(t, 1, bob, "Bob's paragraph.\n")
 
@@ -1371,9 +1428,12 @@ func TestAnUploadFromARoomBehindTheHeadReplacesTheStoredDocument(t *testing.T) {
 // cold path is what keeps the gate from answering 503 for a write this process can still make
 // correctly. The edit lands beside task B's paragraph, which the room it would otherwise have
 // forked never held (corruption 7 of INFRA-66: a write made over text its writer never saw).
+//
+// The pair runs on a fake clock nothing moves (newProcessPairOnClock): its reader, bob's
+// connection on task B, crosses the relay's sends (see the top of this file).
 func TestAnEditFromARoomBehindTheHeadTakesTheColdPathAndSucceeds(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	pair.leaveTaskABehind(t, 1, bob, "Bob's paragraph.\n")
 
@@ -1393,9 +1453,13 @@ func TestAnEditFromARoomBehindTheHeadTakesTheColdPathAndSucceeds(t *testing.T) {
 // The load is where a room's cursor starts: the head its load read (keepInstance), including the
 // update the other process appended before it. A load that recorded anything else would leave
 // this room behind, refusing its derived writes until a catch-up.
+//
+// The pair runs on a fake clock nothing moves (newProcessPairOnClock): its readers, bob's
+// connection on task B and the one that shows task A's room still writes (requireRoomStillWrites),
+// cross the relay's sends (see the top of this file).
 func TestARoomLoadedAfterAnotherProcessesAppendStandsAtTheHead(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	// The room the seed left on task A would be the one behind the head; this test is about the
 	// load that replaces it.
@@ -1928,9 +1992,12 @@ func keptAndFreshRendering(t *testing.T, service *Service, artifactID string) (k
 // content change and then measure the next browser update against that rendering: a browser's
 // margin note alone would count as a content change, credited to that browser's person and settled
 // as their edit.
+//
+// The pair runs on a fake clock nothing moves (newProcessPairOnClock): its reader, bob's
+// connection on task B, crosses the relay's sends (see the top of this file).
 func TestAMarginWriteFromAColdForkIsRenderedByTheRoomItIsPublishedInto(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
 	classes, room := recordClasses(t, pair.taskA, pair.artifactID)
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	pair.leaveTaskABehindWith(t, 1, bob, withoutTopLevelBlock("Second."))
@@ -2246,9 +2313,13 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 // failed or replaced, and once its catch-up takes the other process's row in it stands at the head
 // with both edits. Recovery from behind used to be a refusal, a failure and a reload, and a room
 // refused, failed, reloaded and refused again was the loop the two-process reproduction fell into.
+//
+// The pair runs on a fake clock nothing moves (newProcessPairOnClock): its readers, bob's
+// connection on task B, alice's on task A and the one that shows task A's room still writes
+// (requireRoomStillWrites), cross the relay's sends (see the top of this file).
 func TestARoomBehindTheHeadKeepsWritingAndCatchesUp(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
 	pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob"}, "Bob writes on the other process.\n")
 	room := pair.taskA.srv.GetDoc(pair.artifactID)
 	editAsBrowserPeer(t, pair.taskA, pair.artifactID, 2, model.Actor{Kind: "user", ID: "alice"},
