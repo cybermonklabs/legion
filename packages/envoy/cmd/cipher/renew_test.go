@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
+	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -60,6 +61,27 @@ func steppedWaits(capacity int) (chan chan time.Time, func(time.Duration) <-chan
 		ch := make(chan time.Time, 1)
 		waits <- ch
 		return ch
+	}
+}
+
+// releaseHeld releases a wait renewLoop is held on, a channel its injected wait handed back that
+// holds no value, and returns once the loop has taken the release. It fails the test at once when
+// a renewal reaches the stand-in first (arrived carries the stand-in's count of renewals): the
+// loop sent it while the wait was held, before the test released it. As awaitRetry does, it fails
+// the test when the loop exits instead, and when neither has come by the moment the waits of these
+// tests give up (waitsGaveUp).
+func releaseHeld(t *testing.T, held chan<- time.Time, arrived, result <-chan int, what string) {
+	t.Helper()
+	giveUp := time.NewTimer(untilGiveUp(t))
+	defer giveUp.Stop()
+	select {
+	case held <- time.Now():
+	case n := <-arrived:
+		t.Fatalf("renewal %d reached the stand-in while renew was held on %s, before the test released it", n, what)
+	case code := <-result:
+		t.Fatalf("renew loop exited %d while held on %s, want it to wait for the test's release", code, what)
+	case <-giveUp.C:
+		t.Fatalf("renew loop never took the release of %s, %s before the test binary's deadline", what, waitMargin)
 	}
 }
 
@@ -405,11 +427,20 @@ func TestRenewHelpNamesTheTerminalSet(t *testing.T) {
 // again after the larger of renew's own backoff (2 s, doubling to 10 s) and that wait, a wait
 // above a minute read as a minute. Each answer is the broker's own (unreadablekeysettest) with its
 // Retry-After alone changed per row, and each of the loop's waits is a step of the test
-// (steppedWaits), which reads how long the loop asked it to be. "5 s at 2 s": the first retry
+// (releaseHeld), which reads how long the loop asked it to be. "5 s at 2 s": the first retry
 // waits the 5 s over the 2 s backoff. "5 s at 10 s": the backoff passes the 5 s at its third
 // step, 8 s, and the fourth waits the backoff's 10 s. "90 s": 60 s. "a front door's 503": a 503
 // that is not the broker's ISSUER_UNAVAILABLE, such as a front door's with no broker behind it,
 // keeps the 2 s backoff whatever wait it names, the schedule the broker's lease bound walks.
+//
+// The stand-in answers a row's 503s, one for each wait the row names, then the 200 a renewal gets
+// in this file's other tests, a lease of an hour, and counts the renewals it is sent. None reaches
+// it while the loop is held on a wait: each wait is a channel that holds no value, so the test's
+// release of it completes only when the loop takes it, and a renewal that reaches the stand-in
+// before then fails the row (releaseHeld). The next renewal arrives only once the test has
+// released the wait. The run ends on the stand-in's 200, which the loop takes as a renewal: the
+// wait it asks for next is the lease's renewal step, a third of the hour left, and no retry wait,
+// which is a minute at most, and no renewal reaches the stand-in while it holds that one.
 func TestRenewWaitsOutA503sRetryAfter(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv in renewalSession).
 	fixture := unreadablekeysettest.Read(t).JSONRoute
@@ -430,7 +461,26 @@ func TestRenewWaitsOutA503sRetryAfter(t *testing.T) {
 				t.Fatal(err)
 			}
 			answer := fixture.Asking(row.retryAfter)
+			// renewals counts the renewals the stand-in is sent, and arrived carries that count at
+			// each. Its send never blocks, so a loop that stopped waiting cannot hold the stand-in,
+			// and renewals still counts every renewal arrived dropped.
+			var mu sync.Mutex
+			renewals := 0
+			arrived := make(chan int, len(row.want)+1)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				mu.Lock()
+				renewals++
+				n := renewals
+				mu.Unlock()
+				select {
+				case arrived <- n:
+				default:
+				}
+				if n > len(row.want) {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{"lease_expires_at": time.Now().Add(time.Hour)})
+					return
+				}
 				if row.frontDoor {
 					w.Header().Set("Retry-After", row.retryAfter)
 					http.Error(w, "no healthy upstream", http.StatusServiceUnavailable)
@@ -440,11 +490,16 @@ func TestRenewWaitsOutA503sRetryAfter(t *testing.T) {
 			}))
 			defer srv.Close()
 			client, signer, enrollmentID, _ := renewalSession(t, srv.URL)
-			waits, stepped := steppedWaits(1)
-			asked := make(chan time.Duration, len(row.want))
+			// Each wait the loop asks for is handed to the test (waits), with how long it asked
+			// (asked), as steppedWaits hands it. Its channel holds no value, unlike steppedWaits',
+			// so the test's release completes only when the loop takes it (releaseHeld).
+			waits := make(chan chan time.Time, 1)
+			asked := make(chan time.Duration, len(row.want)+1)
 			after := func(d time.Duration) <-chan time.Time {
 				asked <- d
-				return stepped(d)
+				held := make(chan time.Time)
+				waits <- held
+				return held
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -454,18 +509,32 @@ func TestRenewWaitsOutA503sRetryAfter(t *testing.T) {
 			}()
 			var got []time.Duration
 			for i := range row.want {
+				if n := receive(t, arrived, "renewal for the stand-in to answer 503"); n != i+1 {
+					t.Fatalf("the stand-in counted renewal %d after renew had waited %d times, want renewal %d", n, i, i+1)
+				}
 				wait := awaitRetry(t, waits, result, "a 503 asking "+row.retryAfter+" s")
 				got = append(got, <-asked)
-				if i < len(row.want)-1 {
-					wait <- time.Now()
-				}
+				releaseHeld(t, wait, arrived, result, "its "+got[i].String()+" wait after a 503 asking "+row.retryAfter+" s")
 			}
 			if !slices.Equal(got, row.want) {
 				t.Fatalf("renew waited %v after renewals answered 503 asking %s s, want %v", got, row.retryAfter, row.want)
 			}
+			if n := receive(t, arrived, "renewal after the last wait"); n != len(row.want)+1 {
+				t.Fatalf("the stand-in counted renewal %d after renew had waited %d times, want renewal %d", n, len(row.want), len(row.want)+1)
+			}
+			awaitRetry(t, waits, result, "the renewal the stand-in answered 200")
+			if step, most := <-asked, leasetime.RenewAfter(time.Hour); step <= time.Minute || step > most {
+				t.Fatalf("after the stand-in answered the renewal 200 with a lease of an hour, renew waited %s, want the lease's renewal step, a third of what is left of the hour (at most %s), and no retry wait (a minute at most)", step, most)
+			}
 			cancel()
 			if code := receive(t, result, "renew loop exit after cancellation"); code != 0 {
 				t.Fatalf("renew loop exit after cancellation = %d, want 0", code)
+			}
+			mu.Lock()
+			sent := renewals
+			mu.Unlock()
+			if want := len(row.want) + 1; sent != want {
+				t.Fatalf("the stand-in was sent %d renewals, want %d: one for each 503, then the one it answered 200, and none while renew waited for the lease's renewal step", sent, want)
 			}
 		})
 	}

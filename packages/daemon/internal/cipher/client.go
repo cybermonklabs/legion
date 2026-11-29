@@ -110,8 +110,9 @@ const (
 // live credential or the broker refuses it.
 //
 // gates is each gated route's not-before moment (routeGate), set by the broker's last answer of
-// 503 with a Retry-After on that route, and clock is what those moments are read and waited on:
-// clock.Real where nil (clockOrReal), a test's fake.
+// 503 with a Retry-After on that route. clock is what those moments, the login loop's waits and the
+// held credential's expiry and renewal instant are read and waited on: clock.Real where nil
+// (clockOrReal), a test's fake.
 type Client struct {
 	URL       string
 	HTTP      *http.Client
@@ -323,7 +324,9 @@ func (c *Client) tokenLogin(ctx context.Context) (*credential, error) {
 	} else if key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
 		return nil, fmt.Errorf("agent-secrets login: generate key: %w", err)
 	}
-	now := time.Now()
+	// The request object carries the wall clock's time, which the broker checks it against. The
+	// credential's renewal instant is reckoned on the client's clock, which the login loop waits on.
+	now, issued := time.Now(), c.clockOrReal().Now()
 	request, err := signRequestObject(key, c.URL, launcherService, now)
 	if err != nil {
 		return nil, fmt.Errorf("agent-secrets login: sign request object: %w", err)
@@ -348,7 +351,7 @@ func (c *Client) tokenLogin(ctx context.Context) (*credential, error) {
 	if answer.CredentialID == "" || answer.ExpiresAt.IsZero() {
 		return nil, fmt.Errorf("broker answered %d with no credential_id or no expires_at", status)
 	}
-	return &credential{key: key, id: answer.CredentialID, expires: answer.ExpiresAt, renewAt: now.Add(answer.ExpiresAt.Sub(now) / 2)}, nil
+	return &credential{key: key, id: answer.CredentialID, expires: answer.ExpiresAt, renewAt: issued.Add(answer.ExpiresAt.Sub(issued) / 2)}, nil
 }
 
 // unansweredLogin is a token login that err ended before the broker answered it: while ctx has
@@ -445,10 +448,11 @@ func daemonSideFault(err error) bool {
 		tlsalert.In(err) || (errors.As(err, &dns) && dns.IsNotFound)
 }
 
-// LoginStatus reports the login as LoginState describes it, from one snapshot.
+// LoginStatus reports the login as LoginState describes it, from one snapshot, the credential's
+// expiry read on the client's clock, as the login loop reads it (nextDue).
 func (c *Client) LoginStatus() LoginState {
 	s := c.snapshot()
-	if s.cred.live(time.Now()) {
+	if s.cred.live(c.clockOrReal().Now()) {
 		return LoginState{State: "issued"}
 	}
 	if s.failure != "" {
@@ -468,10 +472,12 @@ func (c *Client) LoginStatus() LoginState {
 // broker gives no HTTP answer, or an outage (a 5xx, a 408 or a 429), at 2 s doubling to 10 s, a 429
 // at least as long as its Retry-After asks, at most 5 min, and a 503 at least as long as its
 // Retry-After asks, at most a minute, never in a tight loop, whether or not a credential is still
-// held.
+// held. It waits on the client's clock (clockOrReal).
 func (c *Client) keepLoggedIn(ctx context.Context, retry loginRetry, retryAt time.Time) {
+	clk := c.clockOrReal()
 	for {
-		timer := time.NewTimer(time.Until(c.nextDue(time.Now(), retryAt)))
+		now := clk.Now()
+		timer := clk.NewTimer(c.nextDue(now, retryAt).Sub(now))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -479,7 +485,7 @@ func (c *Client) keepLoggedIn(ctx context.Context, retry loginRetry, retryAt tim
 		case <-c.changes():
 			timer.Stop()
 			continue
-		case <-timer.C:
+		case <-timer.C():
 		}
 		if _, err := c.Login(ctx); err != nil {
 			if ctx.Err() != nil {
@@ -497,14 +503,15 @@ func (c *Client) keepLoggedIn(ctx context.Context, retry loginRetry, retryAt tim
 // is due. It writes the one log line a failed login gets — the class, the schedule that class
 // takes, the wait and the cause — because only a caller holding the schedule knows the wait, and a
 // second line per failure is noise an operator reads. A login that failed while ctx was ending is
-// the daemon stopping, and says nothing.
+// the daemon stopping, and says nothing. The moment it answers is on the client's clock, which the
+// login loop waits on.
 func (c *Client) retryAfter(ctx context.Context, retry *loginRetry, err error) time.Time {
 	class, wait := retry.failed(err)
 	if ctx.Err() == nil {
 		c.log().Error("agent-secrets: the token login failed; retrying",
 			"class", string(class), "schedule", class.schedule(), "retry_in", wait, "error", err)
 	}
-	return time.Now().Add(wait)
+	return c.clockOrReal().Now().Add(wait)
 }
 
 // nextDue is when the next login is due: with a live credential, the later of its renewal instant
@@ -947,7 +954,10 @@ func (c *Client) doProof(ctx context.Context, method, path string, body any, lim
 		}
 	}
 	cred := c.snapshot().cred
-	if !cred.live(time.Now()) {
+	// Whether the credential is live is read on the client's clock, as the login loop reads it
+	// (nextDue), so a call that finds none wakes a loop that finds none either. The proof carries
+	// the wall clock's time, which the broker checks it against.
+	if !cred.live(c.clockOrReal().Now()) {
 		c.wake()
 		return 0, nil, false, c.noCredentialError()
 	}

@@ -3,6 +3,7 @@ package cipher
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -10,12 +11,15 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
@@ -202,6 +206,82 @@ func withoutTime(groups []string, a slog.Attr) slog.Attr {
 		return slog.Attr{}
 	}
 	return a
+}
+
+// outageLoginLine starts a Client on a fake clock against a stand-in that answers its first token
+// login with outage and every later one 200 with a credential in fakeBroker's shape that lives an
+// hour on that clock, and answers the line the failed login logged, without its timestamp.
+// wait is the wait the login loop must keep after the 503. Before it answers, it steps the clock
+// and requires what the loop does with that wait: no login reaches the stand-in while the clock
+// stands short of wait after the 503, the loop's next login reaches it once the clock has reached
+// wait, the stand-in's 200 ends the outage, and the client then holds the credential that 200
+// issued (LoginStatus) and waits next for its renewal, half its hour on, and for no retry.
+func outageLoginLine(t *testing.T, outage keySetAnswer, wait time.Duration) string {
+	t.Helper()
+	clock := clocktest.New(outageStart)
+	// logins is the client's clock at each token login the stand-in took. That clock moves only
+	// when this test moves it, so it says where on the clock each login came.
+	var mu sync.Mutex
+	var logins []time.Time
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		logins = append(logins, clock.Now())
+		first := len(logins) == 1
+		mu.Unlock()
+		if first {
+			outage.write(w)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"credential_id": "cred-1", "expires_at": clock.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano),
+		})
+	}))
+	t.Cleanup(server.Close)
+	taken := func() []time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(logins)
+	}
+	logged := &lockedLog{}
+	client := &Client{
+		URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "token"),
+		Log:   slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{ReplaceAttr: withoutTime})),
+		clock: clock,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	if err := client.Start(ctx); err == nil {
+		t.Fatal("the login succeeded, want the outage this row drove")
+	}
+	// The loop waits on the fake clock, which has not moved, so it has logged nothing yet: this is
+	// the failed login's one line.
+	line := strings.TrimSuffix(logged.String(), "\n")
+	due := outageStart.Add(wait)
+	clock.AwaitArmed(t, "the login loop's wait after the 503", 1)
+	clock.Advance(wait - time.Nanosecond)
+	// The loop is held on a timer of the clock again once it has done what that move let it do:
+	// still the one it armed after the 503, or, had the move fired that one, the one it armed
+	// after the login the move let through.
+	clock.AwaitArmed(t, "the login loop's wait, the clock a nanosecond short of the wait after the 503", 1)
+	if got := taken(); len(got) != 1 {
+		t.Fatalf("with the client's clock %s after the 503, a nanosecond short of the %s wait, the token login reached the stand-in %d times, at %v on the client's clock; want the failed login alone",
+			wait-time.Nanosecond, wait, len(got), got)
+	}
+	clock.Advance(time.Nanosecond)
+	armed := clock.AwaitArmed(t, "the login loop's wait after the login the stand-in answered 200", 1)
+	if got := taken(); len(got) != 2 || got[1].Before(due) {
+		t.Fatalf("once the client's clock reached the %s wait after the 503, the token login had reached the stand-in at %v on the client's clock; want the failed login at %v, then one at %v or later",
+			wait, got, outageStart, due)
+	}
+	if state := client.LoginStatus(); state.State != "issued" {
+		t.Fatalf("after the stand-in answered the login 200, the login is %q (%s), want issued", state.State, state.reason)
+	}
+	if renew := due.Add(30 * time.Minute); len(armed) != 1 || !armed[0].Equal(renew) {
+		t.Fatalf("after the stand-in answered the login 200 at %v, the login loop waits until %v, want only the credential's renewal at %v, half its hour on",
+			due, armed, renew)
+	}
+	return line
 }
 
 // TestEachFailedLoginLogsItsClassItsScheduleAndItsCause drives the classes a failed token login
@@ -483,6 +563,14 @@ func TestEachFailedLoginLogsItsClassItsScheduleAndItsCause(t *testing.T) {
 // asking 1 s waits the step, which is longer. The other rows wait the step, as they did: a 429
 // asking less than the step, naming no Retry-After, a date already past, a negative number or no
 // wait at all.
+//
+// Each 503 row then follows the login loop on the client's clock, a fake (outageLoginLine): no
+// login reaches the stand-in while that clock stands a nanosecond short of the row's wait after
+// the 503, the loop's next login reaches it once the clock has reached the wait, the stand-in
+// answers that login 200, and the client then holds the credential the 200 issued and waits for
+// its renewal, not for a retry. The login route's gate (awaitRoute) also holds a login until the
+// 503's Retry-After has passed, so these steps prove the loop's wait and that gate together; the
+// line alone names the loop's wait.
 func TestALoginTheBrokerRateLimitedWaitsItsRetryAfter(t *testing.T) {
 	const step = 2 * time.Second
 	withUnansweredRetry(t, step, 10*time.Second)
@@ -514,21 +602,24 @@ func TestALoginTheBrokerRateLimitedWaitsItsRetryAfter(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var sent atomic.Value
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var got string
+			if row.status == http.StatusServiceUnavailable {
 				value := row.retryAfter()
 				sent.Store(value)
-				if row.status == http.StatusServiceUnavailable {
-					outage.asking(value).write(w)
-					return
-				}
-				if value != "" {
-					w.Header().Set("Retry-After", value)
-				}
-				w.WriteHeader(row.status)
-				fmt.Fprint(w, `{"code":"RATE_LIMITED","error":"too many token logins"}`)
-			}))
-			t.Cleanup(server.Close)
-			got := failedLoginLine(t, server.URL, server.Client())
+				got = outageLoginLine(t, outage.asking(value), row.least)
+			} else {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					value := row.retryAfter()
+					sent.Store(value)
+					if value != "" {
+						w.Header().Set("Retry-After", value)
+					}
+					w.WriteHeader(row.status)
+					fmt.Fprint(w, `{"code":"RATE_LIMITED","error":"too many token logins"}`)
+				}))
+				t.Cleanup(server.Close)
+				got = failedLoginLine(t, server.URL, server.Client())
+			}
 			head := fmt.Sprintf("level=ERROR msg=%q class=broker-unavailable schedule=short retry_in=", failedLoginMsg)
 			rest, headed := strings.CutPrefix(got, head)
 			waited, _, named := strings.Cut(rest, " error=")
