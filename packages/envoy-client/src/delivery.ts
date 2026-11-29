@@ -695,9 +695,11 @@ function dispatchCommentReplyWith(
 
 /**
  * The `dispatch comment` command that replies in a thread: under the comment `reply_to` names, or
- * under the ask `reply_to_ask` names, on the event's issue, else on the document `project` and
- * `artifact` name, read from the topic's document where they do not. Undefined where neither names
- * a document.
+ * under the ask `reply_to_ask` names, on the event's issue, else on a document. The document is
+ * the one `project` and `artifact` name, else the topic's document, else the event's own `project`
+ * and `artifact_id` (`dispatch comment --artifact` takes an artifact id as it takes a slug), which
+ * name the document of a frame read on a subject that names none, as a session's own subject is.
+ * Undefined where none of them names a document.
  */
 function threadReplyWith(
   event: DispatchEvent,
@@ -718,7 +720,11 @@ function threadReplyWith(
   }
 
   if (project === undefined || project === "" || artifact === undefined || artifact === "") {
-    [project, artifact] = dispatchOwner(event, topic).split(" / ", 2);
+    const document = topicDocument(topic);
+    [project, artifact] =
+      document === undefined
+        ? [event.project, event.artifact_id ?? undefined]
+        : [document.project, document.slug];
   }
   if (project === undefined || project === "" || artifact === undefined || artifact === "")
     return undefined;
