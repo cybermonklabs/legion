@@ -106,14 +106,35 @@ engineRead "$corpus" "$out/engine.jsonl" md
 # The third pass: the same corpus through the read-only engine, which is what a reader is shown
 # and what the head's display read is held to (the cross-reader gate, above).
 engineRead "$corpus" "$out/engine-readonly.jsonl" md --read-only
-# Each test binary runs with -test.v, so its result line names the test: each dump's goes to its
+# Each test binary's run keeps its test2json events where RUNNER_TEMP is set, as on a CI runner:
+# $RUNNER_TEMP/go-test-events/differential-<dump-base|dump-head|compare>.jsonl, the events
+# `go test -json` writes and .github/scripts/go-test.sh keeps for every other go test of a job
+# ci-ok needs, which the job's last step uploads (.github/actions/go-test-events-upload). There the
+# binary runs with -test.v=test2json, and keepEvents turns its output into those events with
+# `go tool test2json` and prints each event's output, the text -test.v prints; elsewhere the binary
+# runs with -test.v and keepEvents passes its output on. Either way each run's log reads the same
+# lines, and a failing binary's status is the run's: pipefail keeps it through the pipes after it.
+events=${RUNNER_TEMP:+$RUNNER_TEMP/go-test-events}
+verbose=-test.v
+if [ -n "$events" ]; then
+  mkdir -p "$events"
+  verbose=-test.v=test2json
+  package=$(cd "$pmdoc" && GOWORK=off go list .)
+fi
+keepEvents() { # <name>: a run's output on standard input, its text on standard output
+  if [ -z "$events" ]; then cat; return; fi
+  go tool test2json -t -p "$package" | tee "$events/differential-$1.jsonl" \
+    | jq --unbuffered -j 'select(.Action == "output") | .Output'
+}
+# Each test binary runs verbose, so its result line names the test: each dump's goes to its
 # log and is printed after it, each prefixed with its side, and the comparison's is printed as it
 # runs, so a CI log reads `--- PASS: TestDifferentialDump` twice and `--- PASS:
 # TestDifferentialCompare` once.
 pids=()
 for side in base head; do
   PMDOC_DIFF_CORPUS=$corpus PMDOC_DIFF_ENGINE=$out/engine.jsonl PMDOC_DIFF_OUT=$out/$side.jsonl \
-    "$out/$side.test" -test.run '^TestDifferentialDump$' -test.count=1 -test.timeout=0 -test.v > "$out/$side.log" 2>&1 &
+    "$out/$side.test" -test.run '^TestDifferentialDump$' -test.count=1 -test.timeout=0 "$verbose" 2>&1 \
+    | keepEvents "dump-$side" > "$out/$side.log" &
   pids+=($!)
 done
 dumped=0
@@ -136,8 +157,8 @@ PMDOC_DIFF_CORPUS=$corpus PMDOC_DIFF_ENGINE=$out/engine.jsonl PMDOC_DIFF_BASE=$o
   PMDOC_DIFF_BASE_ENGINE=$out/base-engine.jsonl PMDOC_DIFF_HEAD_ENGINE=$out/head-engine.jsonl \
   PMDOC_DIFF_ENGINE_READONLY=$out/engine-readonly.jsonl \
   PMDOC_DIFF_REPORT=$out/report.jsonl \
-  "$out/head.test" -test.run '^TestDifferentialCompare$' -test.count=1 -test.timeout=0 -test.v \
-  2>&1 | tee "$out/compare.log" || compare=$?
+  "$out/head.test" -test.run '^TestDifferentialCompare$' -test.count=1 -test.timeout=0 "$verbose" \
+  2>&1 | keepEvents compare | tee "$out/compare.log" || compare=$?
 if ! grep -q '^GATE ' "$out/compare.log"; then
   echo "differential.sh: the comparison judged nothing (no GATE line in $out/compare.log): the head binary holds no TestDifferentialCompare" >&2
   exit 1

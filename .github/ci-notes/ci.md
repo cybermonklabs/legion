@@ -3417,6 +3417,16 @@ and not by a `go test` of the package. The unit legs therefore leave them out th
 -skip: run there they would only skip, since no leg sets PMDOC_DIFF_BASE or PMDOC_DIFF_OUT, and a
 skip for a missing prerequisite is what c-no-skip refuses.
 
+No go test of the package runs those two tests, so no .github/scripts/go-test.sh keeps their
+test2json events, and the script keeps them itself, as go-test.sh does for every other go test of
+a job ci-ok needs. Where RUNNER_TEMP is set it runs each test binary with `-test.v=test2json`,
+turns the output into events with `go tool test2json -t -p` and the package's import path, writes
+them to `$RUNNER_TEMP/go-test-events/differential-dump-base.jsonl`, `differential-dump-head.jsonl`
+and `differential-compare.jsonl`, and prints each event's output, the text `-test.v` prints, so
+its logs and its checks read the same lines as off a runner, and each run keeps the binary's exit
+status. The job uploads them through `.github/actions/go-test-events-upload` with `if: always()`,
+as the other jobs do.
+
 The base revision the script compares against is the pull request's base sha or the merge group's
 base sha, which the shallow checkout lacks, so a step of its own fetches it and writes it into
 `$GITHUB_ENV` as BASELINE_SHA; a run with neither (a dispatch) compares the checked-out commit

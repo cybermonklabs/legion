@@ -98,7 +98,7 @@ func newTestServiceOn(t testing.TB, database *store.Store) *Service {
 
 // newTestServiceOnTo is newTestServiceOn with the service writing its lines to logger
 // (Deps.Logger); nil writes them where the default logger points as each is written.
-func newTestServiceOnTo(t *testing.T, database *store.Store, logger *slog.Logger) *Service {
+func newTestServiceOnTo(t testing.TB, database *store.Store, logger *slog.Logger) *Service {
 	t.Helper()
 	deps := testServiceDeps(database)
 	deps.Logger = logger
@@ -119,7 +119,7 @@ func newTestService(t testing.TB) (*Service, string) {
 
 // newTestServiceTo is newTestService with the service writing its lines to logger
 // (newTestServiceOnTo).
-func newTestServiceTo(t *testing.T, logger *slog.Logger) (*Service, string) {
+func newTestServiceTo(t testing.TB, logger *slog.Logger) (*Service, string) {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
