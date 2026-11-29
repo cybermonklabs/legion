@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -26,15 +28,15 @@ import (
 
 const serviceTokenAccount = "system:serviceaccount:example-ns:example-listener"
 
-// unsignedToken is a platform token naming serviceTokenAccount and lapsing at expiry, which the
-// test's ServiceToken reads unverified.
-func unsignedToken(expiry time.Time) string {
+// unsignedToken is a platform token naming serviceTokenAccount, issued at issued and lapsing at
+// expiry, which the test's ServiceToken reads unverified.
+func unsignedToken(issued, expiry time.Time) string {
 	encode := func(v any) string {
 		raw, _ := json.Marshal(v)
 		return base64.RawURLEncoding.EncodeToString(raw)
 	}
 	return encode(map[string]string{"alg": "none"}) + "." +
-		encode(map[string]any{"sub": serviceTokenAccount, "iat": time.Now().Unix(), "exp": expiry.Unix()}) + ".unsigned"
+		encode(map[string]any{"sub": serviceTokenAccount, "iat": issued.Unix(), "exp": expiry.Unix()}) + ".unsigned"
 }
 
 // A bus connection presenting a service's token file moves to the later token the file holds,
@@ -42,7 +44,12 @@ func unsignedToken(expiry time.Time) string {
 // The keeper first dials a throwaway connection with the later token and reconnects only once
 // that is admitted, so the auth service is presented the later token twice, by that probe and by
 // the connection's one reconnect.
+// The test moves the keeper's clock through the first renewal and any polls for the reconnect.
+// Once the keeper arms the later token's renewal, it has finished the first and waits for the
+// next; the test then checks the presentation and reconnect counts and that the connection is up.
 func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
+	t.Parallel()
+
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
 	dir := t.TempDir()
@@ -96,25 +103,47 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 		return n
 	}
 
-	first := unsignedToken(time.Now().Add(natscred.ServiceRenewBefore + 2*time.Second))
+	// Keep both expiries far in the wall-clock future but inside the auth service's
+	// one-hour limit from issue. The token stores both times in whole seconds.
+	fake := clocktest.New(time.Now().Truncate(time.Second))
+	issued := fake.Now()
+	firstExpiry, laterExpiry := issued.Add(40*time.Minute), issued.Add(55*time.Minute)
+	first := unsignedToken(issued, firstExpiry)
 	tokenFile := write("token", first)
 	environment := map[string]string{bus.ServiceTokenFileEnvVar: tokenFile, bus.AllowRemoteEnvVar: "1"}
 	nc, err := bus.Dial("service-token-test", []string{url}, func(name string) (string, bool) {
 		value, set := environment[name]
 		return value, set
-	})
+	}, bus.WithClock(fake))
 	require.NoError(t, err)
 	defer nc.Close()
 	require.True(t, nc.IsConnected())
 
-	later := unsignedToken(time.Now().Add(50 * time.Minute))
+	firstRenewal := firstExpiry.Add(-natscred.ServiceRenewBefore)
+	fake.AwaitArmedAt(t, "the keeper's renewal of the first token", firstRenewal)
+	later := unsignedToken(issued, laterExpiry)
 	require.NoError(t, os.WriteFile(tokenFile, []byte(later), 0o600))
-	testwait.Until(t, "the probe and the reconnect with the later token", func() (string, bool) {
-		presented, reconnects := count(later), nc.Stats().Reconnects
-		return fmt.Sprintf("the later token presented %d time(s), %d reconnect(s)", presented, reconnects), presented == 2 && reconnects == 1
+	fake.Set(firstRenewal)
+
+	laterRenewal := laterExpiry.Add(-natscred.ServiceRenewBefore)
+	testwait.Until(t, fmt.Sprintf("the keeper's renewal of the later token armed for %s", laterRenewal), func() ([]time.Time, bool) {
+		armed := fake.Armed()
+		if slices.ContainsFunc(armed, laterRenewal.Equal) {
+			return armed, true
+		}
+		// The keeper can poll at one-second intervals until the reconnect presents its token.
+		// Check under the fake's lock so an armed renewal can never be mistaken for a poll.
+		fake.SetWhen(func(now time.Time, pending []time.Time) (time.Time, bool) {
+			if len(pending) > 0 && pending[0].Before(laterRenewal) && pending[0].Equal(now.Add(time.Second)) {
+				return pending[0], true
+			}
+			return time.Time{}, false
+		})
+		return armed, false
 	})
 	testwait.Until(t, "the connection to be back up", func() (fmt.Stringer, bool) { return nc.Status(), nc.IsConnected() })
-	require.Never(t, func() bool { return count(later) > 2 || nc.Stats().Reconnects > 1 }, 3*time.Second, 100*time.Millisecond, "the client reconnected more than once")
+	require.Equal(t, 2, count(later), "the later token is presented only by the probe and the reconnect")
+	require.EqualValues(t, 1, nc.Stats().Reconnects, "the client reconnected exactly once")
 	require.Equal(t, 1, count(first))
 }
 
@@ -234,7 +263,8 @@ func TestADiscardedReplacementConnectionLeavesNoKeeperRunning(t *testing.T) {
 	unsetNkeyEnvironment(t)
 	requireNoNatscredGoroutine(t, "before the test, left by an earlier one")
 	tokenFile := filepath.Join(t.TempDir(), "token")
-	require.NoError(t, os.WriteFile(tokenFile, []byte(unsignedToken(time.Now().Add(50*time.Minute))), 0o600))
+	issued := time.Now()
+	require.NoError(t, os.WriteFile(tokenFile, []byte(unsignedToken(issued, issued.Add(50*time.Minute))), 0o600))
 	environment := map[string]string{bus.ServiceTokenFileEnvVar: tokenFile, bus.AllowRemoteEnvVar: "1"}
 	lookup := func(name string) (string, bool) {
 		value, ok := environment[name]
@@ -249,7 +279,7 @@ func TestADiscardedReplacementConnectionLeavesNoKeeperRunning(t *testing.T) {
 	// callback, which is the stuck state the row fails on once the connection has closed. So the dump
 	// must show the keeper, a dispatcher and stuck, or the rule cannot fire with this nats.go and this
 	// runtime (a dispatcher name or a wait state it does not know), and every row it judges would pass.
-	testwait.UntilPolling(t, 50*time.Millisecond, "the live connection's keeper, its callback dispatcher and the stuck state", func() (string, bool) {
+	testwait.Until(t, "the live connection's keeper, its callback dispatcher and the stuck state", func() (string, bool) {
 		dump := natscredGoroutines()
 		return fmt.Sprintf("%+v", dump), dump.keepers == 1 && dump.dispatchers >= 1 && dump.stuck
 	})
