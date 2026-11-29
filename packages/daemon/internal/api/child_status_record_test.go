@@ -239,7 +239,7 @@ func TestControllerStatusParksTheRecordWithoutWaitingForItsDispatchEvent(t *test
 	h, handlers, statuses := statusHarness(t)
 	grant := controllerGrant(t, h)
 
-	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: statusChild, Status: "backlog"}, nil)
+	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: statusChild, Status: "backlog", ExpectedSequence: 4}, nil)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("set_status = %d %s, want 200", recorder.Code, recorder.Body)
 	}
@@ -255,30 +255,6 @@ func TestControllerStatusParksTheRecordWithoutWaitingForItsDispatchEvent(t *test
 	}
 
 	assertEchoChangesNothing(t, h, handlers, statusEcho(5, "backlog"))
-}
-
-// The controller's set_status can name an issue of another Dispatch project, whose events the
-// consumer drops: the route's own write of it records nothing either, so the daemon never admits a
-// foreign issue.
-func TestControllerStatusOnAnotherProjectsIssueRecordsNothing(t *testing.T) {
-	h, _, statuses := statusHarness(t)
-	const foreign = "OTHER-12"
-	statuses.issues[foreign] = dispatch.Issue{Key: foreign, ResolvedRepo: "acme/widgets", Title: foreign, Status: "backlog", Labels: []string{"legion"}, HandedOver: true, LastSeq: 7}
-	grant := controllerGrant(t, h)
-
-	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: foreign, Status: "todo"}, nil)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("set_status = %d %s, want 200", recorder.Code, recorder.Body)
-	}
-	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: foreign, status: "todo", seq: 7}) {
-		t.Fatalf("Dispatch writes = %#v, want the foreign issue's todo", statuses.writes)
-	}
-	if got := recordedChild(t, h, foreign); got != nil {
-		t.Fatalf("the record of %s = %#v, want none: it is another Dispatch project's", foreign, got)
-	}
-	if got := outboxRows(t, h, foreign); len(got) != 0 {
-		t.Fatalf("outbox rows of %s = %v, want none", foreign, got)
-	}
 }
 
 // close_root ends only a tree root. Its refusal of a child tells the architect how a child leaves

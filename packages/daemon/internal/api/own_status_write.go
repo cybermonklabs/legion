@@ -7,9 +7,34 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
+
+// issueOfOwnProject is the project step of every route that writes an issue's status for its
+// caller (set_status, release_children, rerun_child). Each route takes it before it reads or writes
+// anything of the issue, and the step makes no Dispatch call of its own. A key that is no issue key
+// is refused 400 INVALID_ISSUE. An issue of another Dispatch project than the daemon's is refused
+// 403 ISSUE_OF_ANOTHER_PROJECT, and the refusal names the issue, its project and the daemon's
+// project. This is the rule the Dispatch consumer reads an event's key with (intake's
+// projectIssueKey): the consumer drops every event of another project, so no record of this daemon
+// follows such an issue, and its status is not this daemon's to write. A server given no Dispatch
+// project (a test's) takes every issue key as its own (ownDispatchIssue).
+func (s *server) issueOfOwnProject(w http.ResponseWriter, r *http.Request, key string) bool {
+	if !claim.IsIssueKey(key) {
+		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", fmt.Sprintf("%q is not a Dispatch issue key", key))
+		return false
+	}
+	if !s.ownDispatchIssue(key) {
+		project, _, _ := strings.Cut(key, "-")
+		s.writeFailure(w, r, http.StatusForbidden, "ISSUE_OF_ANOTHER_PROJECT", fmt.Sprintf(
+			"%s is an issue of the Dispatch project %s, and this daemon runs the Dispatch project %s, so it does not write the status of %s. Nothing was read or written for any issue of this request.",
+			key, project, s.dispatchProject, key))
+		return false
+	}
+	return true
+}
 
 // setDispatchStatus writes an issue's status in Dispatch as the daemon, answering a refused or
 // failed write 502, and returns the issue as Dispatch answered the write
@@ -49,9 +74,10 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, issue
 // (intake.DispatchIssue.StatusMove): it lands ahead of events the consumer has not delivered, so the
 // workflow takes its status even where the record last saw Dispatch at it. A Dispatch that
 // answered no sequence gives the event no fence to find, so nothing applies here and the event
-// applies the write, as before. Nor does an issue of another Dispatch project, which the
-// controller's set_status can name: the consumer drops every event of another project (intake's
-// decodeDispatchFact), so the record never takes one, and neither does this.
+// applies the write, as before. No route writes an issue of another Dispatch project, since each
+// refuses one before it writes (issueOfOwnProject), and the record would not take one either: the
+// consumer drops every event of another project (intake's decodeDispatchFact), so
+// recordOwnStatusWrite keeps its own check of the project.
 //
 // Once the write has landed, a failure here leaves the record to the event, and the caller is
 // answered so (recordOwnStatusWrite says which failure). A route that writes the status again on
@@ -104,8 +130,9 @@ func (s *server) recordOwnStatusWrite(ctx context.Context, written dispatch.Issu
 }
 
 // ownDispatchIssue says whether key is an issue of the daemon's own Dispatch project, by its key's
-// project as intake's decodeDispatchFact reads it. A server given no Dispatch project (a test's)
-// takes every key as its own.
+// project as intake's decodeDispatchFact reads it. It is the project half of issueOfOwnProject, and
+// recordOwnStatusWrite asks it again before the record takes a write. A server given no Dispatch
+// project (a test's) takes every key as its own.
 func (s *server) ownDispatchIssue(key string) bool {
 	project, _, _ := strings.Cut(key, "-")
 	return s.dispatchProject == "" || project == s.dispatchProject

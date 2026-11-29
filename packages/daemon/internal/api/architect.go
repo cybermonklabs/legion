@@ -1085,15 +1085,17 @@ func (s *server) listedIssues(ctx context.Context) (map[string]dispatch.IssueSum
 	return listed, nil
 }
 
-// waveRelease releases children of the architect's tree into its run. Every child is checked
-// (releasableChild: in the tree, owned by the calling architect, which for a sub-architect means
-// under its own issue, and not yet in the workflow) before anything is written, so a wave that names
-// one issue the architect does not own releases none; then a child recorded outside the tree joins
-// it (adoptReleasedChildren), or the release answers why it cannot and writes nothing; then each
-// triage, backlog or icebox child is written todo in Dispatch and recorded from its own write
-// (recordOwnStatusWrite), and each child already todo is recorded (enterTodoChild). So a child is in
-// the tree when the release answers it released, except a written child the record could not take
-// yet, which its todo event records.
+// waveRelease releases children of the architect's tree into its run. First every named key is
+// taken through the project step (issueOfOwnProject): a key that is no issue key, or an issue of
+// another Dispatch project, refuses the whole wave before any child is read, so no child of it is
+// adopted, recorded or written. Then every child is checked (releasableChild: in the tree, owned by
+// the calling architect, which for a sub-architect means under its own issue, and not yet in the
+// workflow) before anything is written, so a wave that names one issue the architect does not own
+// releases none; then a child recorded outside the tree joins it (adoptReleasedChildren), or the
+// release answers why it cannot and writes nothing; then each triage, backlog or icebox child is
+// written todo in Dispatch and recorded from its own write (recordOwnStatusWrite), and each child
+// already todo is recorded (enterTodoChild). So a child is in the tree when the release answers it
+// released, except a written child the record could not take yet, which its todo event records.
 func (s *server) waveRelease(w http.ResponseWriter, r *http.Request) {
 	var req WaveReleaseRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}) {
@@ -1120,15 +1122,16 @@ func (s *server) waveRelease(w http.ResponseWriter, r *http.Request) {
 		named[key] = true
 		return twice
 	})
+	for _, issue := range req.Issues {
+		if !s.issueOfOwnProject(w, r, issue) {
+			return
+		}
+	}
 	// One wave's children share ancestors, and the walk to the tree root re-read each of them
 	// per child: the reads are cached for the life of this request.
 	read := s.cachedIssueReader("release_children")
 	children := make([]releasedChild, 0, len(req.Issues))
 	for _, issue := range req.Issues {
-		if !claim.IsIssueKey(issue) {
-			s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issues must contain issue keys")
-			return
-		}
 		child, write, ok := s.releasableChild(w, r, grant, issue, read)
 		if !ok {
 			return
@@ -1822,10 +1825,14 @@ func (s *server) childRunning(ctx context.Context, child record.Issue) string {
 //
 // It reads the issue and its tree once (ownedIssueInTree), judges the architect's place in the tree
 // and its ownership over those records, then answers them, so rerunChild makes every judgement of
-// the request over that one read. Ownership is judged first, so a sub-architect that names an issue
-// not under its own is told only that, whatever the issue's run. The tree root's architect owns
-// every issue of its tree, so it gets each of the route's answers, CHILD_REQUIRED for the root
-// included.
+// the request over that one read. Before that read, and after the architect's grant, it takes the
+// project step (issueOfOwnProject): an issue of another Dispatch project is refused 403
+// ISSUE_OF_ANOTHER_PROJECT, so the record of a foreign child, which a release could leave before
+// releases refused one, is never read and never moved. Ownership is judged first among the
+// record's judgements, so a sub-architect that names an issue not under its own is told only that,
+// whatever the issue's run.
+// The tree root's architect owns every issue of its tree, so it gets each of the route's answers,
+// CHILD_REQUIRED for the root included.
 func (s *server) childOfTree(w http.ResponseWriter, r *http.Request) (record.Issue, []record.Issue, bool) {
 	var req ChildRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}) {
@@ -1837,6 +1844,9 @@ func (s *server) childOfTree(w http.ResponseWriter, r *http.Request) (record.Iss
 	}
 	grant, ok := s.architectGrant(w, r, req.GrantID)
 	if !ok {
+		return record.Issue{}, nil, false
+	}
+	if !s.issueOfOwnProject(w, r, req.Issue) {
 		return record.Issue{}, nil, false
 	}
 	recorded, members, owned, err := s.ownedIssueInTree(r.Context(), req.Issue, grant.Claim)

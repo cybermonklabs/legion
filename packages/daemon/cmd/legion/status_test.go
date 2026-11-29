@@ -54,7 +54,7 @@ func TestStatusWithTheOperatorTokenFileMintsAGrantAndSetsTheStatus(t *testing.T)
 	tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
 	t.Setenv("LEGION_DAEMON_URL", "http://127.0.0.1:1")
 
-	code, out, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port))
+	code, out, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "5")
 	if code != 0 || errb != "" {
 		t.Fatalf("legion issue status = %d, stderr %q; want 0", code, errb)
 	}
@@ -77,7 +77,7 @@ func TestStatusWithTheOperatorTokenFileMintsAGrantAndSetsTheStatus(t *testing.T)
 	var sent api.IssueStatusRequest
 	decodeStrict(t, status.body, &sent)
 	if status.path != "/legion/v1/issues/status" || status.authorization != "" ||
-		sent != (api.IssueStatusRequest{GrantID: minted.GrantID, Issue: "LEGSMOKE-3", Status: "backlog"}) {
+		sent != (api.IssueStatusRequest{GrantID: minted.GrantID, Issue: "LEGSMOKE-3", Status: "backlog", ExpectedSequence: 5}) {
 		t.Fatalf("status request = %s auth %q body %+v; want the minted grant, no bearer", status.path, status.authorization, sent)
 	}
 	if got := d.dispatch.writes; !slices.Equal(got, []string{"LEGSMOKE-3=backlog"}) {
@@ -90,7 +90,7 @@ func TestStatusWithTheOperatorTokenFileFindsTheDaemonFromTheConfiguration(t *tes
 	t.Parallel()
 	d := newControllerDaemon(t)
 	tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
-	code, _, errb := issueStatus(t, "LEGSMOKE-3", "icebox", "--operator-token-file", tokenFile, "--config", legionConfig(t, "DEMO", d.port))
+	code, _, errb := issueStatus(t, "LEGSMOKE-3", "icebox", "--operator-token-file", tokenFile, "--config", legionConfig(t, "DEMO", d.port), "--sequence", "5")
 	if code != 0 {
 		t.Fatalf("legion issue status = %d, stderr %q", code, errb)
 	}
@@ -105,7 +105,7 @@ func TestStatusWithAWrongOperatorTokenIsRefusedAndSetsNothing(t *testing.T) {
 	t.Parallel()
 	d := newControllerDaemon(t)
 	tokenFile := writeFile(t, "operator-token", "not-the-operator-token\n")
-	code, _, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port))
+	code, _, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "5")
 	if code != 1 || errb != "legion issue status: the daemon answered 403 Forbidden: Invalid operator token\n" {
 		t.Fatalf("legion issue status = %d, stderr %q; want the 403 refusal", code, errb)
 	}
@@ -123,7 +123,7 @@ func TestStatusRefusesAnOperatorTokenFileItCannotRead(t *testing.T) {
 	t.Parallel()
 	d := newControllerDaemon(t)
 	absent := filepath.Join(t.TempDir(), "absent")
-	code, _, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", absent, "--port", strconv.Itoa(d.port))
+	code, _, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", absent, "--port", strconv.Itoa(d.port), "--sequence", "5")
 	if code != 1 || !strings.Contains(errb, "--operator-token-file names a file that could not be read: it does not exist") || strings.Contains(errb, absent) {
 		t.Fatalf("legion issue status = %d, stderr %q", code, errb)
 	}
@@ -141,7 +141,7 @@ func TestStatusRefusesAGroupReadableOperatorTokenFile(t *testing.T) {
 	if err := os.Chmod(tokenFile, 0o640); err != nil {
 		t.Fatal(err)
 	}
-	code, _, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port))
+	code, _, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "5")
 	if want := "--operator-token-file " + tokenFile + " is readable by its group or others (mode 0640); chmod 0600 it"; code != 1 || !strings.Contains(errb, want) {
 		t.Fatalf("legion issue status = %d, stderr %q; want 1 and %q", code, errb, want)
 	}

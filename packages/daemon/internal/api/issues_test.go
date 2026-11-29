@@ -12,7 +12,7 @@ func TestIssueStatusUsesAControllerGrantForSynchronousDispatch(t *testing.T) {
 	h, _, statuses := newArchitectHarness(t, nil, nil)
 	grant := controllerGrant(t, h)
 	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{
-		GrantID: grant.GrantID, Issue: "LEGION-208", Status: "todo",
+		GrantID: grant.GrantID, Issue: "LEGION-208", Status: "todo", ExpectedSequence: 7,
 	}, nil)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("issue status = %d: %s", recorder.Code, recorder.Body)
@@ -30,6 +30,6 @@ func TestIssueStatusReportsAnExpiredControllerGrant(t *testing.T) {
 	grant := controllerGrant(t, h)
 	now = now.Add(time.Minute)
 	refused(t, h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{
-		GrantID: grant.GrantID, Issue: "LEGION-208", Status: "todo",
+		GrantID: grant.GrantID, Issue: "LEGION-208", Status: "todo", ExpectedSequence: 7,
 	}, nil), http.StatusForbidden, "GRANT_EXPIRED")
 }
