@@ -102,13 +102,6 @@ func (s laterFinish) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64
 	return s.Store.FinishLeasedOutbox(ctx, tx, id, leaseToken)
 }
 
-// noticeEnded is the moment the last owner-step of run starts of LEGION-208's acceptance ended
-// (step_starts.owner_notice_ended_at), zero for none.
-func (r *acceptanceRig) noticeEnded(starts int64) time.Time {
-	r.t.Helper()
-	return noticeEndedOf(r.t, r.pool, r.issue.Key, starts)
-}
-
 // noticeEndedOf is owner_notice_ended_at of run starts of key's step 5, zero for none.
 func noticeEndedOf(t *testing.T, pool *store.Pool, key string, starts int64) time.Time {
 	t.Helper()
@@ -165,7 +158,7 @@ func TestAnUnheardTellingIsToldOnceMoreAfterTheBound(t *testing.T) {
 	// past it, with no start, and none more while that one is queued.
 	toldOnceAfter := func(t *testing.T, r *acceptanceRig, ended time.Time) {
 		t.Helper()
-		if got := r.noticeEnded(1); !got.Equal(ended) {
+		if got := noticeEndedOf(t, r.pool, r.issue.Key, 1); !got.Equal(ended) {
 			t.Fatalf("the run's notice ended at %s, want %s", got, ended)
 		}
 		r.sweep(ended.Add(ownerBound-time.Minute), stepped)
@@ -333,7 +326,7 @@ func TestARefusedNoticeIsToldOnceMoreAfterTheBound(t *testing.T) {
 				r.deliver(at, publisher)
 				at = at.Add(time.Hour)
 			}
-			ended := r.noticeEnded(1)
+			ended := noticeEndedOf(t, r.pool, r.issue.Key, 1)
 			if ended.IsZero() {
 				t.Fatal("the refused owner-step finished and marked no end of the run's notice")
 			}

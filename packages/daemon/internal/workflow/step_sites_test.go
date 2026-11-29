@@ -610,8 +610,8 @@ func TestAcceptingAndAMergeGitHubMadeGetAStart(t *testing.T) {
 // for each state of the child's own claim: it holds its role, it failed, it has no claim, and the
 // operator suspended it.
 //
-// The control: Engine.acceptingAgent that walks up to the tree's architect while the child's own
-// claim holds no role makes the record name the root's architect in the last three cases.
+// The control: Engine.startAgent's phase.Accepting case answering the tree's architect, in place of
+// record.OwnerClaim(issue), makes the record name the root's architect in the last three cases.
 func TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove(t *testing.T) {
 	t.Parallel()
 	tree, own := treeRoleToken(t, "LEGION-208", claim.RoleArchitect), treeRoleToken(t, "LEGION-209", claim.RoleArchitect)

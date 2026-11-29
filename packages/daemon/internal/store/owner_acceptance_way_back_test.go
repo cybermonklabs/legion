@@ -78,9 +78,9 @@ func decodedRow(t *testing.T, row record.OutboxRow) record.OutboxPayload {
 // a suspend. The rows are queued for LEGION, which rolls back, and OTHER, which does not, and the
 // block runs as the guide gives it (ownerDoesAStepExtract), as one exec, with <PROJECT> LEGION.
 // Then each row of LEGION left takes the release before's decode, and each row left, of either
-// project, takes this release's decode with the payload it was queued with. The test seeds the
-// rows that the owner-step notice and the migration's three columns of this release write, and no
-// others.
+// project, takes this release's decode with the payload it was queued with. The test queues outbox
+// rows alone, for each project: an owner-step notice beside a task-stopped notice, a
+// phase-finished notice and a suspend.
 //
 // Two controls. Before the block, the release before's decode refuses each owner-step row and
 // takes each other row, so the test sees the rows the statement exists for. And the same block

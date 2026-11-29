@@ -74,9 +74,9 @@ type workflowRuntime struct {
 	// `daemon.stateRun` (source.stateRun). The boot writes it once, before the API serves.
 	stateRun string
 	// gatedSteps are the design-gate steps the project gates, which the send-time narrowing of a
-	// held architect task reads: a catch-up it writes to another tree's architect is composed
-	// under them (rootTask, workflow.CatchUpTheTreesOwed). The empty list gates no step
-	// (config.Gates.Steps).
+	// held architect task reads (rootTask). The catch-up it writes to another tree's architect goes
+	// through the engine (workflow.Engine.CatchUpTheTreesOwed) and is composed under the engine's
+	// own steps, not these. The empty list gates no step (config.Gates.Steps).
 	gatedSteps []record.DesignStep
 	// tokens mints every lease the workflow's own reads and writes use. apps is that same token
 	// source whole, the leases and the owners each App is installed on (appauth.Source), which
@@ -1656,7 +1656,7 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 // has left the claim's tree lose this delivery's hold (record.Store.ReleaseHeldDecisions), which
 // leaves each KEPT for its own tree to name, and the architect of each tree they are now owed to
 // is written a fresh catch-up naming them at once, exactly as a hand-over writes one
-// (workflow.CatchUpTheTreesOwed). The decisions whose issue the record still shows in this tree
+// (workflow.Engine.CatchUpTheTreesOwed). The decisions whose issue the record still shows in this tree
 // stay, in the order the task named them, and the text is written again from them by the wording
 // the start that queued the task used (workflow.KeptDecisionsTask), behind the root's own first
 // task where the task carried it (workflow.NarrowRootTask). An issue the record does not hold is

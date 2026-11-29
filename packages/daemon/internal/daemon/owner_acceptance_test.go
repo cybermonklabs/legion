@@ -260,8 +260,9 @@ func (r *acceptanceRig) told() (told, wakes int) {
 // run of LEGION-1's acceptance, with the owner still silent, is a fact under another id. A phase
 // worker's silence is minted as before.
 //
-// The control: tellSilentPhaseWorkers with its architect branch deleted skips every architect's
-// claim and mints the tester's fact alone.
+// The control: tellSilentPhaseWorkers with its append of a silent architect to the owners dropped,
+// and the architect branch's continue kept, skips every architect's claim and mints the tester's
+// fact alone.
 func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
