@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/cputest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
@@ -117,7 +118,7 @@ func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
 			result := specFormResult{documents: []specFormDocument{document}}
 			// The refusal holds the line of each version (its notes); the walk that the row times is
 			// the one that gives each version once, which the refusal and each answer share.
-			if body := result.refusal(specform.ActRequest).body(); !strings.Contains(body.Error, document.list.Unread[n-1].Line) {
+			if body := result.refusal(specform.ActRequest).body(apicode.SpecForm.Name()); !strings.Contains(body.Error, document.list.Unread[n-1].Line) {
 				t.Fatalf("the refusal of %d unread versions does not name the last: %.300s", n, body.Error)
 			}
 			return func() int { return len(result.summary("judged").Unread) }
