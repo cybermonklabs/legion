@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // The steps of TestTheTreeRendersAPostCutoverVersionFromItsTuples that hold R15's version whose
@@ -26,6 +28,10 @@ import (
 // mismatchSeed is the text the mismatched version's write seeds its document with: what the
 // document's tree renders as, and what its version does not store.
 const mismatchSeed = "Seeded words.\n"
+
+// mismatchLogWords are the words IndexDocumentReferences logs where the tree its transaction wrote
+// does not render as the version's markdown, whose blocks it then leaves to the reconciliation.
+const mismatchLogWords = "the tree its transaction wrote does not render as the version's markdown"
 
 // renderRow is a version's version_renders row as the steps read it.
 type renderRow struct {
@@ -195,9 +201,10 @@ func writeFirstVersion(t *testing.T, database *store.Store, service *Service, id
 //
 // The case starts from a store that owes no block index (drainOwed). MISS-1's spec stores version
 // 1 as mismatchedMarkdown over a tree seeded with mismatchSeed
-// (writeMismatchedSpec). alice approves version 1, pinning its stored markdown's digest. The seed's
+// (writeMismatchedSpec), whose IndexDocumentReferences logs mismatchLogWords naming the version and
+// leaves its blocks owed. alice approves version 1, pinning its stored markdown's digest. The seed's
 // pending row is settled as the product settles it (settleOwedNow): no content changed since
-// version 1, so no version is written and the row goes. The reconciliation then runs until no
+// version 1, so no version is written and the row goes, each read. The reconciliation then runs until no
 // document owes its index (drainOwed): its tick states the document's tree at version 1 and marks
 // the row tree_mismatch: no time, no digest, no seq. The digest fill, as a
 // write's caller runs it for the issue (fillOwedDigests) and as the tick repairs the fills requests
@@ -236,14 +243,36 @@ func renderStepTreeMismatch(t *testing.T, rig *renderRig, service *Service) {
 	// mark.
 	drainOwed(t, database, service)
 
+	// The version write's IndexDocumentReferences logs that the tree its transaction wrote does not
+	// render as the version's markdown, and leaves the version's blocks to the reconciliation.
+	logs := &logtest.Buffer{}
+	restoreLogs := logtest.Swap(t, slog.NewTextHandler(logs, nil))
 	spec, refKey := writeMismatchedSpec(t, database, service, "MISS-1", other)
+	restoreLogs()
+	if logged := logs.Lines(mismatchLogWords); !slices.ContainsFunc(strings.Split(logged, "\n"), func(line string) bool {
+		return strings.Contains(line, "artifact="+spec) && strings.Contains(line, "version=1")
+	}) {
+		t.Errorf("the write of %s@v1 logged %q, want the line %q naming artifact=%s version=1", refKey, logged, mismatchLogWords, spec)
+	}
+	if owed, _ := roomOwed(t, database, spec, nil); len(owed) == 0 {
+		t.Errorf("the write of %s@v1 left its blocks indexed at %s, want them left to the reconciliation", refKey, indexedAtWords(blockIndexAt(t, database, spec)))
+	}
 	address := "version " + refKey + "@v1"
 	approval := approveThroughTheRoute(t, service, spec, 1, "alice")
 	if approval.ContentSHA256 == nil || *approval.ContentSHA256 != reviewTextHash(other) {
 		t.Fatalf("alice's approval of %s@v1 through the approval route = %+v; want it pinning the stored markdown's %s", refKey, approval, reviewTextHash(other))
 	}
+	pendingBefore, _ := pendingSettlementOf(t, database, spec)
 	if err := service.settleOwedNow(ctx, spec, time.Now().Add(roomWait(t))); err != nil {
 		t.Fatalf("settle %s: %v", refKey, err)
+	}
+	// No content changed since version 1's doc_update_version, so the settlement writes no
+	// version, and it deletes the pending row the seed left.
+	if number := savedVersion(t, database, spec); number != 1 {
+		t.Errorf("the settlement of %s wrote version %d, want none: no content changed since version 1's doc_update_version", refKey, number)
+	}
+	if pendingAfter, _ := pendingSettlementOf(t, database, spec); !pendingBefore || pendingAfter {
+		t.Errorf("the settlement of %s left a pending row %t, where before it the seed's row stood %t, want the row the seed left deleted", refKey, pendingAfter, pendingBefore)
 	}
 	drainOwed(t, database, service)
 	if row := readRenderRow(t, database, spec, 1); row.at != nil || row.digest != nil || row.readSeq != nil || !row.mismatch {
@@ -351,6 +380,10 @@ func renderStepTreeMismatch(t *testing.T, rig *renderRig, service *Service) {
 	}
 	if result, _ := writeVersionThroughTheRealPath(t, service, closed, "The next version"); result.Version.Number != 2 {
 		t.Fatalf("the real version write wrote version %d of %s, want 2", result.Version.Number, closedRef)
+	}
+	// The real version write indexes version 2 in its own transaction.
+	if at := blockIndexAt(t, database, closed); at == nil || *at != 2 {
+		t.Errorf("the real version write of version 2 of %s left its blocks indexed at %s, want them indexed at 2 in its own transaction", closedRef, indexedAtWords(at))
 	}
 	settle(t, database, closed)
 	before := rig.readRenderCensus(t)

@@ -361,6 +361,44 @@ func renderAtVersionTaken(tree docs.IssueTree, kind, id string) (time.Time, bool
 	return time.Time{}, false
 }
 
+// requireRenderAtVersionWrittenByARequestsDrain fails unless version number of the decisions query
+// decisions, written for what, was written by a request's drain of the issue's query mark
+// (docs.Service.DrainOwedQueries): its row lists one author, one artifact.version records the
+// version, and both name that one writer, the writer that marked the issue, as a request's drain
+// names each version it writes and its artifact.version (drainMark), and not docs.QueryDrainActor,
+// which the block-index tick's drain of a mark names whoever marked the issue. The test server
+// runs no block-index tick, so no other drain writes a version of the query.
+func requireRenderAtVersionWrittenByARequestsDrain(t *testing.T, database *store.Store, decisions renderAtVersionDocument, number int, what string) {
+	t.Helper()
+	ctx := context.Background()
+	var authors []model.Actor
+	if err := database.Pool.QueryRow(ctx, `select authors from artifact_versions where artifact_id = $1 and number = $2`, decisions.id, number).Scan(&authors); err != nil {
+		t.Fatalf("read the authors of version %d of %s: %v", number, decisions.refKey, err)
+	}
+	rows, err := database.Pool.Query(ctx, `
+		select actor from events
+		where type = 'artifact.version' and payload->>'artifact_id' = $1 and (payload->'version'->>'number')::int = $2
+		order by id`, decisions.id, number)
+	if err != nil {
+		t.Fatalf("read the artifact.version of version %d of %s: %v", number, decisions.refKey, err)
+	}
+	actors, err := pgx.CollectRows(rows, pgx.RowTo[model.Actor])
+	if err != nil {
+		t.Fatalf("read the artifact.version of version %d of %s: %v", number, decisions.refKey, err)
+	}
+	switch {
+	case len(authors) != 1 || len(actors) != 1 || authors[0].Kind != actors[0].Kind || authors[0].ID != actors[0].ID:
+		t.Errorf("version %d of %s, written for %s, lists the authors %+v and its artifact.version events name %+v, want one writer named on both, as a drain names each version it writes and its artifact.version",
+			number, decisions.refKey, what, authors, actors)
+	case authors[0].Kind == docs.QueryDrainActor.Kind && authors[0].ID == docs.QueryDrainActor.ID:
+		t.Errorf("version %d of %s, written for %s, names %s/%s, as the block-index tick's drain names its versions, want the writer that marked the issue, whom DrainOwedQueries names",
+			number, decisions.refKey, what, authors[0].Kind, authors[0].ID)
+	default:
+		t.Logf("version %d of %s, written for %s, names %s/%s on its row and on its artifact.version: a request's drain (DrainOwedQueries) wrote it",
+			number, decisions.refKey, what, authors[0].Kind, authors[0].ID)
+	}
+}
+
 // renderAtVersionAtCreate and renderAtVersionOnceOpened are the words a version of the decisions
 // query of renderAtVersionDecisionsSpec stores. Version 1, the create's, stores the rendering of
 // the query's answer at the create (R15: "Each of its versions stores the readable rendering of
@@ -417,7 +455,10 @@ func requireRenderAtVersionDecisionsVersion(t *testing.T, database *store.Store,
 // after the ask's block before the move and before it after the move, and the node under the
 // decision's id, which the decisions query takes, holds one made_at throughout. The move moves the
 // query's record, so DrainOwedQueries writes version 4, whose stored bytes are the bytes of version
-// 3, byte for byte, and whose row's record digest differs from that version's. The tree
+// 3, byte for byte, and whose row's record digest differs from that version's. Versions 3 and 4
+// each name on their row and their artifact.version the one writer that marked the issue, as a
+// request's drain names its versions, and not QueryDrainActor, which the tick's drain names
+// (requireRenderAtVersionWrittenByARequestsDrain). The tree
 // holds no member of the decisions query node at the head (refs.TreeMembers), and holds the
 // criterion, the ask and the two decisions among the spec's members, so a read that finds nothing
 // cannot pass. GET /api/v1/references?from=<decisions ref>&kind=mentions answers no mention, since
@@ -482,6 +523,7 @@ func TestTheDecisionsQueryVersionsRenderTheirAnswerAsOfTheirRow(t *testing.T) {
 	if answered != 3 {
 		t.Errorf("the answer of the ask a1 leaves %s at version %d, want version 3, which DrainOwedQueries writes for the changed answer", decisions.refKey, answered)
 	}
+	requireRenderAtVersionWrittenByARequestsDrain(t, database, decisions, answered, "the answer of the ask a1")
 	for number := unanswered + 1; number <= answered; number++ {
 		requireRenderAtVersionDecisionsVersion(t, database, decisions, number, renderAtVersionOnceOpened)
 	}
@@ -545,6 +587,7 @@ func TestTheDecisionsQueryVersionsRenderTheirAnswerAsOfTheirRow(t *testing.T) {
 	if movedTo != 4 {
 		t.Errorf("the move of %s leaves %s at version %d, want version 4, which DrainOwedQueries writes for the moved record", decision, decisions.refKey, movedTo)
 	}
+	requireRenderAtVersionWrittenByARequestsDrain(t, database, decisions, movedTo, "the move of "+decision)
 	for number := answered + 1; number <= movedTo; number++ {
 		stored, row := requireRenderAtVersionDecisionsVersion(t, database, decisions, number, renderAtVersionOnceOpened)
 		if stored != before {

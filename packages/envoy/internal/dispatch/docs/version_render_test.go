@@ -390,6 +390,9 @@ func TestTheTreeRendersAPostCutoverVersionFromItsTuples(t *testing.T) {
 	service, server := newTestServiceInstance(t, database)
 	rig := &renderRig{database: database, settled: createIssueRoom(t, database, 1), room: createIssueRoom(t, database, 2)}
 	rig.tree, rig.spec = refKeyOf(t, database, rig.room.tree), refKeyOf(t, database, rig.room.spec)
+	// An issue room renders its own fragment first, then its documents in the order the room lays
+	// them out: the Verification document, the plan, the spec (roomLayoutSQL, roomLayout.fragments).
+	requireRoomLayoutOrder(t, database, rig.settled)
 
 	// DOC-1's spec, written by a real settlement of its room once the peer's update has landed. Its
 	// documents are query nodes, as a converted issue's are, so the version the settlement writes
@@ -1269,6 +1272,24 @@ func lineOffsets(markdown, text string) []int {
 	return offsets
 }
 
+// requireRoomLayoutOrder fails unless the issue room room is rendered in the order R1 gives an
+// issue room: its own fragment first (roomLayout.fragments, fragmentName), then its documents in
+// the order the room lays them out (readRoomLayout, roomLayoutSQL): the Verification document, the
+// plan, the spec.
+func requireRoomLayoutOrder(t *testing.T, database *store.Store, room issueRoom) {
+	t.Helper()
+	layout, err := readRoomLayout(context.Background(), database.Pool, room.tree)
+	if err != nil {
+		t.Fatalf("read the layout of the room of %s: %v", room.issue, err)
+	}
+	want := []string{fragmentName, room.verification, room.plan, room.spec}
+	documents := []string{room.tree, room.verification, room.plan, room.spec}
+	if got := layout.fragments(); !slices.Equal(got, want) || !slices.Equal(layout.documents(room.tree), documents) {
+		t.Errorf("the room of %s lays out the fragments %v of the documents %v, want its own fragment %s first and then the Verification document, the plan and the spec: %v of %v",
+			room.issue, got, layout.documents(room.tree), fragmentName, want, documents)
+	}
+}
+
 // A version of a document renders in the text order its author wrote (R15), each member once, at
 // its place in the text, wherever its parent stands (R1). The spec of CORE-1 is written through the
 // real version path, version by version, each holding the version_renders row the pass that
@@ -1367,6 +1388,11 @@ func renderStepTextOrder(t *testing.T, rig *renderRig, service *Service) {
 	stored = stated(three)
 	if node, found, err := graphstore.ReadNode(ctx, database.Pool, refs.BlockNodeKind, address("k2")); err != nil || !found || node.State != graphstore.StateGone {
 		t.Errorf("after version 3 the second criterion's node reads %+v (found %t, %v), want it gone", node, found, err)
+	}
+	// Version 3 leaves the fourth requirement as it was: its parent is still the second criterion,
+	// a block whose state is gone.
+	if held := currentPartOf(t, database, address("r5")); held.ToID != address("k2") {
+		t.Errorf("after version 3 the fourth requirement %s is part of %s/%s, want %s, the criterion version 3 drops, a parent whose state is gone", address("r5"), held.ToKind, held.ToID, address("k2"))
 	}
 	rendered = rig.requireRenderedAsStored(t, spec, refKey, three)
 	requireOnceInPlace(t, refKey, three, rendered, stored, orderR5)

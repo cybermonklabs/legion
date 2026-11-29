@@ -84,6 +84,75 @@ func uploadVersion(t *testing.T, database *store.Store, service *Service, spec, 
 	return version.Number, stored
 }
 
+// indexedAtWords is a document's block index as blockIndexAt reads it, in words: the version it
+// stands at, or no version where the document owes it.
+func indexedAtWords(at *int) string {
+	if at == nil {
+		return "no version (owed)"
+	}
+	return "version " + strconv.Itoa(*at)
+}
+
+// pendingSettlementOf is the doc_settlements_pending row of room, whether one stands, and the
+// latest edit source it names (last_actor), nil where it names none.
+func pendingSettlementOf(t *testing.T, database *store.Store, room string) (bool, *model.Actor) {
+	t.Helper()
+	var actors []*model.Actor
+	rows, err := database.Pool.Query(context.Background(), `select last_actor from doc_settlements_pending where artifact_id = $1`, room)
+	if err != nil {
+		t.Fatalf("read the pending settlement of %s: %v", room, err)
+	}
+	for rows.Next() {
+		var actor *model.Actor
+		if err := rows.Scan(&actor); err != nil {
+			t.Fatalf("read the pending settlement of %s: %v", room, err)
+		}
+		actors = append(actors, actor)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the pending settlement of %s: %v", room, err)
+	}
+	if len(actors) == 0 {
+		return false, nil
+	}
+	return true, actors[0]
+}
+
+// requireRoomStated fails unless every document of the issue room room, laid out as layout, the
+// room's tree artifact among them, stands indexed at its latest version and owes no block index,
+// as a room's settlement leaves the room it states in its own room pass (commitRoomVersions), read
+// after what, before any tick of the reconciliation.
+func requireRoomStated(t *testing.T, database *store.Store, room string, layout roomLayout, what string) {
+	t.Helper()
+	owed, _ := roomOwed(t, database, room, layout)
+	var behind []string
+	for _, document := range layout.documents(room) {
+		if at, latest := blockIndexAt(t, database, document), savedVersion(t, database, document); at == nil || *at != latest {
+			behind = append(behind, document+" at "+indexedAtWords(at)+" of its latest version "+strconv.Itoa(latest))
+		}
+	}
+	if len(owed) > 0 || len(behind) > 0 {
+		t.Errorf("after %s the room's documents %v owe their block index and %v stand indexed short of their latest version, want the room stated in the settlement's own room pass", what, owed, behind)
+	}
+}
+
+// requireFragmentsReadAsLatest fails unless the fragment of each document of the issue room of
+// issue, laid out as layout, reads as that document's latest version: the document's text (Text,
+// which reads the fragment) is that version's stored markdown, byte for byte.
+func requireFragmentsReadAsLatest(t *testing.T, service *Service, database *store.Store, layout roomLayout, issue string) {
+	t.Helper()
+	for _, document := range layout {
+		text, err := service.Text(context.Background(), document)
+		if err != nil {
+			t.Fatalf("read the fragment of %s of the room of %s: %v", document, issue, err)
+		}
+		latest := savedVersion(t, database, document)
+		if stored := storedVersionMarkdown(t, database, document, latest); text != stored {
+			t.Errorf("the fragment of %s of the room of %s reads %q, want its latest version %d's %q", document, issue, text, latest, stored)
+		}
+	}
+}
+
 // requireRenderedAs fails, printing as the check words it, unless version number of the document
 // spec, whose ref_key is refKey, renders from source as exactly the bytes it stores.
 func (r *renderRig) requireRenderedAs(t *testing.T, spec, refKey string, number int, source RenderSource) {
@@ -233,6 +302,10 @@ func renderStepDeferred(t *testing.T, rig *renderRig, service *Service) {
 	if number, _ := uploadVersion(t, database, service, spec, "One paragraph.\n"); number != 3 {
 		t.Fatalf("the upload over %s wrote version %d, want 3", refKey, number)
 	}
+	// Version 3, of one paragraph, is under the bound, so its own write indexes it.
+	if at := blockIndexAt(t, database, spec); at == nil || *at != 3 {
+		t.Errorf("the upload of version 3 of %s left its blocks indexed at %s, want version 3's own write to index them at 3", refKey, indexedAtWords(at))
+	}
 	drainOwed(t, database, service)
 	if row := readRenderRow(t, database, spec, 2); row.at != nil || row.digest != nil || row.mismatch {
 		t.Errorf("version 2 of %s holds %v and %v, tree_mismatch %t after the reconciliation, want no time and no mark: a later version replaced it before its pass", refKey, row.at, row.digest, row.mismatch)
@@ -260,7 +333,11 @@ func renderStepDeferred(t *testing.T, rig *renderRig, service *Service) {
 // returns once the tick has ended, and the function that releases the room's lock. It fails
 // unless the tick's drain waited for the replica's lock, and unless by then the tick's live read
 // had taken a copy of the room (afterReadCopy, which hands the test each copy a read of the room
-// takes, on the reading goroutine and before the read walks it) whose fragment holds the paragraph.
+// takes, on the reading goroutine and before the read walks it) whose fragment holds the paragraph,
+// and unless, once the tick has ended while the room's lock is still held, the room counts its
+// durable append and holds no pending row, which that append writes once it takes the lock. A tick
+// that took the room's lock would not end while the test holds it, and the bounded waits above
+// fail.
 func raceWithAnUnclassifiedUpdate(t *testing.T, service *Service, serverURL, document, room, fragment string) (releaseRoom func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -366,6 +443,13 @@ func raceWithAnUnclassifiedUpdate(t *testing.T, service *Service, serverURL, doc
 	default:
 		t.Logf("the tick's live read took %d copies of the room %s, %d of them holding the browser's paragraph in %s, before its drain waited for the replica's lock", copiedBeforeDrain, room, holdingBeforeDrain, fragment)
 	}
+	// The drain classified the update and the room counts its durable append, which waits behind
+	// the hold of the room's lock: the append writes the room's pending row with the update in its
+	// own transaction (docs/append_writes.go), and has written none yet.
+	if pending, _ := pendingSettlementOf(t, service.store, room); pending || !service.hasDurableAppend(room) {
+		t.Errorf("after the tick the room %s holds a pending row %t and counts a durable append %t, want its append counted and waiting behind the hold of the room's lock, its pending row not written",
+			room, pending, service.hasDurableAppend(room))
+	}
 	return releaseRoom
 }
 
@@ -437,6 +521,11 @@ func renderStepRaceOfADocument(t *testing.T, rig *renderRig, service *Service, s
 	} else if third := storedVersionMarkdown(t, database, spec, 3); !strings.Contains(third, raceWords) {
 		t.Errorf("the settlement of %s wrote version 3 storing %q, want version 3 with the browser's paragraph", refKey, third)
 	}
+	// The settlement indexes version 3 in its own transaction, before any tick of the
+	// reconciliation.
+	if at := blockIndexAt(t, database, spec); at == nil || *at != 3 {
+		t.Errorf("the settlement of %s left version 3's blocks indexed at %s, want them indexed at 3 in its own transaction", refKey, indexedAtWords(at))
+	}
 	drainOwed(t, database, service)
 	rig.requireTheRaceLeftTheCensusAlone(t, before, refKey, 2)
 }
@@ -462,22 +551,34 @@ func renderStepRaceOfARoom(t *testing.T, rig *renderRig, service *Service, serve
 	room := createIssueRoom(t, database, 4)
 	writeRoomQueryNodes(t, database, room)
 	refKey := refKeyOf(t, database, room.spec)
+	layout, err := readRoomLayout(ctx, database.Pool, room.tree)
+	if err != nil {
+		t.Fatalf("read the layout of the room of %s: %v", room.issue, err)
+	}
 	if number, _ := uploadVersion(t, database, service, room.spec, itemList(deferredItems)); number != 2 {
 		t.Fatalf("the upload over %s wrote version %d, want 2", refKey, number)
+	}
+	// The upload changes the spec's fragment, so it credits its writer and leaves the room's
+	// pending row, naming alice as the room's latest edit source.
+	if pending, actor := pendingSettlementOf(t, database, room.tree); !pending || actor == nil || actor.Kind != "user" || actor.ID != "alice" {
+		t.Errorf("after the upload of version 2 of %s the room holds a pending row %t naming %+v, want the row the upload left, crediting its writer alice", refKey, pending, actor)
 	}
 	if err := service.settleOwedNow(ctx, room.tree, time.Now().Add(roomWait(t))); err != nil {
 		t.Fatalf("settle the room of %s: %v", room.issue, err)
 	}
+	// The settlement writes version 2 of the plan, which holds planSeed, and states the room in its
+	// own room pass (commitRoomVersions).
+	if number := savedVersion(t, database, room.plan); number != 2 || !strings.Contains(storedVersionMarkdown(t, database, room.plan, number), strings.TrimSuffix(planSeed, "\n")) {
+		t.Errorf("the settlement of the room of %s left its plan at version %d storing %q, want version 2 holding %q", room.issue, number, storedVersionMarkdown(t, database, room.plan, number), planSeed)
+	}
+	requireRoomStated(t, database, room.tree, layout, "the first settlement of the room of "+room.issue)
 	drainOwed(t, database, service)
+	requireFragmentsReadAsLatest(t, service, database, layout, room.issue)
 	if number, _ := uploadVersion(t, database, service, room.spec, storedVersionMarkdown(t, database, room.spec, 2)); number != 3 {
 		t.Fatalf("the unchanged upload over %s wrote version %d, want 3", refKey, number)
 	}
 	if pending, err := settlementPending(ctx, database.Pool, room.tree); err != nil || pending {
 		t.Fatalf("the room of the race case holds a pending row before the race (%v)", err)
-	}
-	layout, err := readRoomLayout(ctx, database.Pool, room.tree)
-	if err != nil {
-		t.Fatalf("read the layout of the room of %s: %v", room.issue, err)
 	}
 	if owed, indexed := roomOwed(t, database, room.tree, layout); len(owed) == 0 || len(indexed) > 0 {
 		t.Fatalf("the room of the race case owes no index before the race: of its documents %v owe their block index and %v do not, want every one owed", owed, indexed)
@@ -499,6 +600,7 @@ func renderStepRaceOfARoom(t *testing.T, rig *renderRig, service *Service, serve
 	if err := service.settleOwedNow(ctx, room.tree, time.Now().Add(roomWait(t))); err != nil {
 		t.Fatalf("settle the room of %s: %v", room.issue, err)
 	}
+	requireRoomStated(t, database, room.tree, layout, "the settlement of the room of "+room.issue+" after the race")
 	if number := savedVersion(t, database, room.spec); number != 4 {
 		t.Errorf("the settlement of the room of %s wrote version %d of its spec, want version 4 with the browser's paragraph", room.issue, number)
 	} else if fourth := storedVersionMarkdown(t, database, room.spec, 4); !strings.Contains(fourth, raceWords) {
