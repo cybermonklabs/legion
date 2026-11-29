@@ -198,17 +198,17 @@ var stepRecordsSeven = []stepWant{
 // count of starts of each step that ran. With the daemon stopped, the operator's way back runs as
 // the roll forward's header carries it (internal/textcheck holds it to docs/kubernetes.md), and
 // every outbox row and every count stands after it as it stood before. The earlier release came
-// before the owner's plan too, so the rollback also takes the way back of the plan's migration
-// (rollBackOwnersPlans), which drops the issue's plan rows: kept, the place of its task would stand
-// at implementing while the earlier release moves the issue to testing. The earlier release's move
-// is then written as the rows this release reads of it: the issue in testing, and the tester's
-// entry raised again with its last handoff cleared; none of that release's deliveries stands in
-// the store. The newer image boots, its Migrate applying the roll forward and the plan's migration
-// again, which leaves the issue with no plan rows, so it walks today's line. The walk ends at done,
-// and the read holds the implementer's run that the earlier release ended stopped at the moment
-// the way back kept, under the id its start wrote, the tester's run that release started as a
-// record of its own at the next count, started when its entry was raised, and the tester's run
-// this release counted under its own id.
+// before the owner's plan too, so the rollback also takes the way back of the plan's migration and
+// of the later migrations of its tables, the task copies' first (rollBackOwnersPlans), which drops
+// the issue's plan rows: kept, the place of its task would stand at implementing while the earlier
+// release moves the issue to testing. The earlier release's move is then written as the rows this
+// release reads of it: the issue in testing, and the tester's entry raised again with its last
+// handoff cleared; none of that release's deliveries stands in the store. The newer image boots,
+// its Migrate applying the roll forward and those migrations again, which leaves the issue with no
+// plan rows, so it walks today's line. The walk ends at done, and the read holds the implementer's
+// run that the earlier release ended stopped at the moment the way back kept, under the id its
+// start wrote, the tester's run that release started as a record of its own at the next count,
+// started when its entry was raised, and the tester's run this release counted under its own id.
 func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
@@ -387,17 +387,21 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 // ends its header (migrations.WayBack), with <PROJECT> the run's project. A rollback of the
 // release whose owner's plan picks the steps to any release before it takes that way back too
 // (docs/kubernetes.md, "Rolling back the release whose owner's plan picks the steps"), which drops
-// the plan's tables and columns, so the roll forward creates them again empty. The way back of the
-// givers of a plan version, in the header of the migration whose name ends
-// _plan_earlier_givers.up.sql, runs too, here before it (the guide allows either order), so the
-// roll forward adds its column again to the table it creates.
+// the plan's tables and columns, so the roll forward creates them again empty. The ways back of
+// the later migrations of those tables run too, newest first as that section gives them, before
+// it: the task copies', in the header of the migration whose name ends _task_copies.up.sql, which
+// drops plan_tasks.branch, plan_tasks.join_conflicts and plan_branches and deletes its version
+// row, and then the givers of a plan version's, in the header of the one whose name ends
+// _plan_earlier_givers.up.sql. So the roll forward adds their columns and table again to the
+// tables it creates, which this release reads: left standing, the task copies' version row would
+// keep its migration from running again, and every read of the plan tasks would fail.
 func (r *stepRecordsRig) rollBackOwnersPlans() {
 	r.t.Helper()
 	all, err := migrations.All()
 	if err != nil {
 		r.t.Fatalf("read the embedded migrations: %v", err)
 	}
-	for _, suffix := range []string{"_plan_earlier_givers.up.sql", inFlightPlanMigration} {
+	for _, suffix := range []string{"_task_copies.up.sql", "_plan_earlier_givers.up.sql", inFlightPlanMigration} {
 		at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return strings.HasSuffix(migration.Name, suffix) })
 		if at < 0 {
 			r.t.Fatalf("no embedded migration ends %s", suffix)

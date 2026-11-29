@@ -50,7 +50,8 @@ const MostQuotedBytes = 128
 // because a cut made first can end inside a URL's userinfo, before its "@", where the rule then
 // finds no userinfo and the start of a user name or a password stays in the reason, which the
 // route writes into `reasons` as it came and into `error` through the same rule (api's
-// writeRefusal).
+// writeRefusal). A pinned `dispatch://` reference keeps its `@v<N>`: the rule reads it as the pin
+// it is, so the owner reads which reference of a block was refused.
 func quoted(word string) string {
 	kept, cut := redact.Bytes(word, MostQuotedBytes)
 	if !cut {
@@ -99,6 +100,7 @@ const (
 	elementNames
 	elementNeed
 	unresolvedNeed
+	outsideIssueNeed
 	undefinedRole
 	needsItself
 	causes // how many kinds there are
@@ -123,6 +125,7 @@ var causeWords = [causes]string{
 	elementNames:           "elements that name steps, owner or merges",
 	elementNeed:            "needs that name an element",
 	unresolvedNeed:         "needs that name no task of this plan",
+	outsideIssueNeed:       "needs that name another issue",
 	undefinedRole:          "roles that neither the deployment nor the plan defines",
 	needsItself:            "sets of tasks that need each other",
 }
@@ -186,13 +189,15 @@ func (r *reasons) refusals() []Refusal {
 // (Task.MissingParent), in the document's order; each element that names `steps`, `owner` or
 // `merges` (Element.Names), in the document's order, since Legion does not carry out an element;
 // for each task, each `needs` word that names an element (Task.ElementNeeds), then each `needs`
-// word that names no task of the plan (Task.Unresolved), each in the block's order, as FromBlocks
-// fills them, then each step that names a role neither d nor the plan's own role blocks define,
-// refused once for each role at the first step that names it; then one cycle of each set of tasks
-// that need each other (cycles), named by its first task in id order with the chain from that
-// task. It refuses no plan for a step the plan lacks. The other refusals of a plan no release
-// carries out need an attribute or a block that Supported refuses in this release, so the release
-// that lifts that refusal adds them here. Its reasons are bounded as reasons bounds each kind.
+// word that names no task of the plan (Task.Unresolved), then each `needs` word that is a
+// reference into another issue (Task.OutsideIssue), naming that issue, each in the block's order,
+// as FromBlocks fills them, then each step that names a role neither d nor the plan's own role
+// blocks define, refused once for each role at the first step that names it; then one cycle of
+// each set of tasks that need each other (cycles), named by its first task in id order with the
+// chain from that task. It refuses no plan for a step the plan lacks. The other refusals of a plan
+// no release carries out need an attribute or a block that Supported refuses in this release, so
+// the release that lifts that refusal adds them here. Its reasons are bounded as reasons bounds
+// each kind.
 func Validate(p Plan, d Deployment) []Refusal {
 	var found reasons
 	if len(p.Tasks) == 0 {
@@ -237,6 +242,12 @@ func Validate(p Plan, d Deployment) []Refusal {
 		for _, word := range task.Unresolved {
 			found.add(unresolvedNeed, task.ID, func() string {
 				return fmt.Sprintf("task %s needs %s, which names no task of this plan.", task.ID, quoted(word))
+			})
+		}
+		for _, word := range task.OutsideIssue {
+			found.add(outsideIssueNeed, task.ID, func() string {
+				return fmt.Sprintf("task %s needs %s, which names another issue, %s: "+
+					"a task can need only a task of this plan, and an issue waits for another issue by a blocked_by link between the two.", task.ID, quoted(word), quoted(issueOf(word)))
 			})
 		}
 		refused := map[string]bool{}

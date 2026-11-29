@@ -23,7 +23,10 @@ import (
 // its generation, and no row names an issues row, because an owner can give a plan before the
 // daemon records its issue: such a plan is written at generation 0. An issue that ran before plans
 // has no rows, and goes on as it did then. The count of starts of a step is not the plan's: it lives
-// in step_starts alone, at the place TaskPlace.StepPlace names.
+// in step_starts alone, at the place TaskPlace.StepPlace names. Beside them, plan_branches holds
+// each branch name a generation of the issue gave to one of its tasks (store migration
+// 20261128210914_task_copies): AssignTaskBranch (plan_tasks.go) writes it at each name it gives and
+// decides by it, a carried CarryPlan copies it, and neither DeleteTasks nor DeletePlan deletes it.
 
 const (
 	// PlanSourceOwner is a version the issue's owner gave (register_plan), at the version of its
@@ -171,7 +174,10 @@ type ReturnCounts struct {
 // PlanTask is one task of a plan. PlanVersion is the version that wrote its text; BlockText, Needs,
 // PartOf, ParentRef, OwnerRole, Merges and StepsByDefault are what that version's block says.
 // State, StoppedReason, Place and Counts are where the task stands, which the walk writes (MoveTask,
-// StopTask, PutReturnCounts). Needs is nil where the block names none.
+// StopTask, PutReturnCounts). Branch is the GitHub branch the task works on, "" until its first
+// start gives it one (AssignTaskBranch), and JoinConflicts is the id of each need whose merge into
+// that branch GitHub refused as a conflict (SetJoinConflicts). Needs and JoinConflicts are nil
+// where they hold none.
 type PlanTask struct {
 	Issue       string
 	Generation  uint64
@@ -193,6 +199,19 @@ type PlanTask struct {
 	StoppedReason  string
 	Place          TaskPlace
 	Counts         ReturnCounts
+	Branch         string
+	JoinConflicts  []string
+}
+
+// BranchOf is the GitHub branch task works on, for the task of the issue keyed issueKey: the branch
+// its row holds, or the issue's own branch (claim.IssueBranch) where it holds none, which is the
+// branch of every task of a release before tasks had branches of their own. Each reader of a task's
+// branch reads it here.
+func (t PlanTask) BranchOf(issueKey string) string {
+	if t.Branch == "" {
+		return claim.IssueBranch(issueKey)
+	}
+	return t.Branch
 }
 
 // PlanStep is one step of a task, at its place from 1: the role that runs it, the type of its
@@ -222,6 +241,99 @@ func (p *StoredPlan) Task() (PlanTask, error) {
 		return PlanTask{}, fmt.Errorf("the plan of %s at generation %d holds %d tasks, and this release walks one", p.Version.Issue, p.Version.Generation, len(p.Tasks))
 	}
 	return p.Tasks[0], nil
+}
+
+// TaskOf is the task of p whose id is id, and whether p holds one: a nil plan, of a generation with
+// no plan rows, holds none.
+func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
+	if p == nil {
+		return PlanTask{}, false
+	}
+	at := slices.IndexFunc(p.Tasks, func(task PlanTask) bool { return task.Task == id })
+	if at < 0 {
+		return PlanTask{}, false
+	}
+	return p.Tasks[at], true
+}
+
+// MergingTask is the task of p whose work is the issue's that merges: the one task no task needs
+// (plan.Sinks), whatever the plan's count of tasks, and none (false) where the plan holds no task,
+// or more than one task no task needs, which plan.Supported refuses. It is the one rule by which
+// the record reads the task that merges: the read of an issue's merge pull request
+// (MergePullRequest) and the task that takes the issue's branch before its start
+// (takesIssueBranch).
+func (p *StoredPlan) MergingTask() (string, bool) {
+	tasks := make([]plan.Task, len(p.Tasks))
+	for i, row := range p.Tasks {
+		tasks[i] = plan.Task{ID: row.Task, Needs: row.Needs}
+	}
+	if sinks := plan.Sinks(tasks); len(sinks) == 1 {
+		return sinks[0], true
+	}
+	return "", false
+}
+
+// TaskOfBranch is the task of p whose branch branch is, for the issue keyed issueKey, and whether
+// one is: the one rule by which a pull request on branch is a task's (PullRequest.Task). A task
+// whose row holds branch is its task. A task whose row holds none (BranchOf reads the issue's own
+// branch for it, claim.IssueBranch) holds that branch, while no task's row holds it, in two cases
+// alone. It started (unstarted), as a task a release before tasks had branches of their own did,
+// on that branch; each start now gives a task its branch (AssignTaskBranch, which counts the
+// issue's branch given while a started task holds none). Or it has not started and takes the
+// issue's branch at its first start (takesIssueBranch). Any other task that has not started was
+// given no branch, and its first start can give it another than the issue's, so it holds none: no
+// pull request on the issue's branch is its own before then. A started task holds the branch
+// before one that has not. In the daemon a row of a started task holds no branch only for that
+// task of the release before, which ran plans of one task (plan.Supported); where several such
+// started tasks hold the branch, it is no one task's, and the answer is none.
+func (p StoredPlan) TaskOfBranch(issueKey, branch string) (string, bool) {
+	if branch == "" {
+		return "", false
+	}
+	for _, task := range p.Tasks {
+		if task.Branch == branch {
+			return task.Task, true
+		}
+	}
+	if branch != claim.IssueBranch(issueKey) {
+		return "", false
+	}
+	merging, merges := p.MergingTask()
+	var started, takes string
+	var starts int
+	for _, task := range p.Tasks {
+		if task.Branch != "" {
+			continue
+		}
+		if !task.unstarted() {
+			started, starts = task.Task, starts+1
+		} else if takesIssueBranch(task, merging, merges) {
+			takes = task.Task
+		}
+	}
+	switch {
+	case starts == 1:
+		return started, true
+	case starts > 1:
+		return "", false
+	}
+	return takes, takes != ""
+}
+
+// takesIssueBranch says whether task, a task of a plan whose task that merges is merging (ok false
+// where it holds none, StoredPlan.MergingTask), takes the issue's own branch at its first start
+// before any other task can start: it is the task that merges and needs none, so it is the whole
+// of the issue's work and its first start is the generation's first, which AssignTaskBranch gives
+// the issue's branch. A plan whose task that merges needs another starts that other first, and
+// which of its tasks starts first is not known before then.
+func takesIssueBranch(task PlanTask, merging string, ok bool) bool {
+	return ok && merging == task.Task && len(task.Needs) == 0
+}
+
+// unstarted says whether t has not started its work: it waits, or a stop took it before its first
+// step, at no act (TaskPlace.Started).
+func (t PlanTask) unstarted() bool {
+	return t.State == TaskWaiting || t.State == TaskStopped && !t.Place.Started()
 }
 
 // RunningStep is where one running task of a plan stands, as register_plan's answer names it: the
@@ -471,7 +583,8 @@ func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) (
 const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.task, plan_tasks.plan_version,
 	plan_tasks.block_text, plan_tasks.needs, plan_tasks.part_of, plan_tasks.parent_ref, plan_tasks.owner_role, plan_tasks.merges,
 	plan_tasks.steps_by_default, plan_tasks.state, plan_tasks.stopped_reason, plan_tasks.running_kind, plan_tasks.position,
-	plan_tasks.pass, plan_tasks.rounds, plan_tasks.conflict_rounds, plan_tasks.backward_moves, plan_tasks.cap_told`
+	plan_tasks.pass, plan_tasks.rounds, plan_tasks.conflict_rounds, plan_tasks.backward_moves, plan_tasks.cap_told,
+	plan_tasks.branch, plan_tasks.join_conflicts`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
@@ -483,12 +596,16 @@ func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
 		var moves []byte
 		if err := rows.Scan(&task.Issue, &generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs, &task.PartOf, &task.ParentRef,
 			&task.OwnerRole, &task.Merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
-			&task.Counts.Pass, &task.Counts.Rounds, &task.Counts.ConflictRounds, &moves, &task.Counts.CapTold); err != nil {
+			&task.Counts.Pass, &task.Counts.Rounds, &task.Counts.ConflictRounds, &moves, &task.Counts.CapTold,
+			&task.Branch, &task.JoinConflicts); err != nil {
 			return nil, err
 		}
 		task.Generation = uint64(generation)
 		if len(task.Needs) == 0 {
 			task.Needs = nil
+		}
+		if len(task.JoinConflicts) == 0 {
+			task.JoinConflicts = nil
 		}
 		var err error
 		if task.Counts.BackwardMoves, err = decodeBackwardMoves(moves); err != nil {
@@ -591,11 +708,13 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 
 // CarryPlan copies the plan of issue at generation from to generation to: every version with its
 // givers, every task and every step. carried is a hand-over that carries its run, whose tasks go
-// on where they stood, so each task keeps its state, its place and its counts. Without carried,
-// the plan starts from its start: each task waits at no act with every count 0. Neither copies a
-// count of starts, which step_starts keeps by place alone. Where from has no plan rows it writes
-// nothing, so an issue that ran before plans goes on as it did; a generation to that holds a plan
-// already is refused.
+// on where they stood, so each task keeps its state, its place, its counts, its branch and the
+// needs whose join conflicted, and to keeps every name from gave a task (AssignTaskBranch), since
+// the run goes on in those branches. Without carried, the plan starts from its start: each task
+// waits at no act with every count 0 and no branch, and to has given no name yet, so the first of
+// its tasks to start takes the issue's branch. Neither copies a count of starts, which step_starts
+// keeps by place alone. Where from has no plan rows it writes nothing, so an issue that ran before
+// plans goes on as it did; a generation to that holds a plan already is refused.
 func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error {
 	describe := fmt.Sprintf("carry the plan of %s from generation %d to %d", issue, from, to)
 	if from == to {
@@ -616,21 +735,26 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		steps_by_default, state)
 		select issue, $3, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges, steps_by_default, 'waiting'
 		from plan_tasks where issue = $1 and generation = $2`
+	var names []string
 	if carried {
 		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges,
-			steps_by_default, state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told)
+			steps_by_default, state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told,
+			branch, join_conflicts)
 			select issue, $3, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges, steps_by_default,
-			state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told
+			state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told,
+			branch, join_conflicts
 			from plan_tasks where issue = $1 and generation = $2`
+		names = []string{`insert into plan_branches (issue, generation, branch, one_task)
+			select issue, $3, branch, one_task from plan_branches where issue = $1 and generation = $2 on conflict do nothing`}
 	}
-	for _, statement := range []string{
+	for _, statement := range append([]string{
 		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers)
 			select issue, $3, version, source, artifact_id, given_by, given_at, earlier_givers from issue_plans where issue = $1 and generation = $2`,
 		tasks,
 		`insert into plan_steps (issue, generation, task, position, role, type, agent_key)
 			select issue, $3, task, position, role, type, agent_key
 			from plan_steps where issue = $1 and generation = $2`,
-	} {
+	}, names...) {
 		if _, err := tx.Exec(ctx, statement, issue, int64(from), int64(to)); err != nil {
 			return fmt.Errorf("%s: %w", describe, err)
 		}

@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -199,7 +202,8 @@ func describedArgs(jj, dir string) []string {
 // (workspace.RunCommand). A failure is answered in workspace.RunCommand's words, which name the
 // command and its exit or its timeout, with jj's standard error: the daemon decides what a failed
 // adoption means. A shim without LEGION_WORKSPACE was not started by a runtime, and refuses; a
-// PATH without jj refuses naming jj and the PATH searched (openWorkspace).
+// PATH without jj refuses naming jj and the PATH searched (openWorkspace). A frame that names a
+// branch other than the issue's own is refused before any command runs (adoptsBranch).
 func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) error {
 	env := append(slices.Clone(s.cfg.Env), "JJ_USER="+request.JJUser, "JJ_EMAIL="+request.JJEmail)
 	opened, done, err := s.openWorkspace("adopt", env, time.Duration(request.TimeoutMs)*time.Millisecond)
@@ -208,6 +212,9 @@ func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) error {
 	}
 	defer done()
 	dir, jj, run := opened.dir, opened.jj, opened.run
+	if err := adoptsBranch(dir, request.Branch); err != nil {
+		return err
+	}
 	described, err := run(nil, describedArgs(jj, dir)...)
 	if err != nil {
 		return err
@@ -218,4 +225,24 @@ func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) error {
 	}
 	_, err = run(nil, change...)
 	return err
+}
+
+// adoptsBranch refuses an adoption whose branch is not the issue's own: this shim adopts the
+// working copy its LEGION_WORKSPACE names, dir, and no other. A frame with no branch, which every
+// daemon before the key sends and this release's daemon sends always, and one that names the
+// issue's own branch, legion/<KEY>, are that working copy's. A branch of a task of the issue's plan
+// is refused, since this release makes no working copy of a task, and so is a branch of another
+// issue: an adoption in the issue's working copy for such a branch would author that task's or
+// that issue's commits in the issue's working copy. A task's branch is adopted from a later release
+// on. The issue's key is read from dir, which workspace.Location names for the key lower-cased.
+// claim.BranchIssue reads a task's branch as its issue's too, so the branch must also be that
+// issue's own (claim.IssueBranch).
+func adoptsBranch(dir, branch string) error {
+	if branch == "" {
+		return nil
+	}
+	if issue, ok := claim.BranchIssue(branch); ok && branch == claim.IssueBranch(issue) && strings.ToLower(issue) == filepath.Base(dir) {
+		return nil
+	}
+	return fmt.Errorf("worker-shim: refusing to adopt branch %s: this shim adopts only its issue's own branch, in the working copy %s; a task's branch is adopted from a later release on", branch, dir)
 }
