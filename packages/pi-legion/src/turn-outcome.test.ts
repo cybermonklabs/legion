@@ -317,6 +317,37 @@ test("a new run reports after an async wait, but its republished end does not", 
   expect(posted).toHaveLength(2);
 });
 
+// The host can start a continuation's run before it publishes the end that run continues: its retry
+// of an empty stop is scheduled (`handleUnexpectedAssistantStop`) before `settleContinuing` publishes
+// the end, so the plugin hears the retry's `agent_start` first and the retried end's `agent_end` after
+// it (seen at v18.18.6-sami.20261128-225428 in RPC mode: a run a background job's result started ended
+// with no text, the host retried it, and the retry's own terminal end was logged as "skipped a
+// republished turn end"). The retry's end is the first end of its own run, so it is reported.
+test("a run whose start reaches the plugin before the end it continues still reports its own end", async () => {
+  const { report, runStarted, posted } = rig();
+  const emptyStop: AgentEndEvent = {
+    messages: [{ role: "user" }, { role: "assistant", stopReason: "stop" }],
+  };
+  const answered: AgentEndEvent = {
+    messages: [
+      { role: "user" },
+      { role: "assistant", stopReason: "stop" },
+      { role: "assistant", stopReason: "stop" },
+    ],
+  };
+  // The run a background job's result started.
+  runStarted(SESSION);
+  // The host's retry of that run's empty stop starts before the empty stop's end reaches the plugin.
+  runStarted(SESSION);
+  await report(SESSION, { ...emptyStop, willContinue: true });
+  const before = posted.length;
+
+  // The retry ends, and the host does not continue it.
+  await report(SESSION, answered);
+  expect(posted).toHaveLength(before + 1);
+  expect(posted.at(-1)).toMatchObject({ outcome: "clean" });
+});
+
 /** A refusal as Oh My Pi records it, with the status the provider answered where it gave one. */
 function refusedWith(errorStatus?: number): AgentEndEvent {
   return {
