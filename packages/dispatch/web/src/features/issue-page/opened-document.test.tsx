@@ -401,8 +401,10 @@ test("each version's download holds its words, a space and its number in one inl
 });
 
 // Part N's R9: the opened document's Correct title and Remove are today's controls, and their
-// words are the page's own: each is drawn inside the page's mark and inside no author's, and each
-// word it draws is declared. A document of no role that is not the spec is offered both.
+// words are the page's own: each control carries the page's mark itself, inside no author's,
+// and no box around the two does, so each control's words are read as one phrase and never run
+// into the other's; and each word it draws is declared. A document of no role that is not the
+// spec is offered both.
 test("an opened document's Correct title and Remove are marked as the page's own words", () => {
   const view = renderOpened({
     ...artifact,
@@ -416,10 +418,13 @@ test("an opened document's Correct title and Remove are marked as the page's own
     const head = screen.getByTestId("artifact-header");
     for (const label of [CONTROL_LABELS.correct_title, CONTROL_LABELS.remove_document]) {
       const control = within(head).getByRole("button", { name: label });
+      expect(control, `${label} is not marked as the page's own words`).toHaveAttribute(
+        PAGE_CHROME_ATTRIBUTE
+      );
       expect(
-        control.closest(`[${PAGE_CHROME_ATTRIBUTE}]`),
-        `${label} is not marked as the page's own words`
-      ).not.toBeNull();
+        control.parentElement?.closest(`[${PAGE_CHROME_ATTRIBUTE}]`) ?? null,
+        `a box around ${label} is marked as the page's words, which runs its words into the next`
+      ).toBeNull();
       expect(control.closest(`[${AUTHOR_TEXT_ATTRIBUTE}]`), `${label} is an author's`).toBeNull();
       expect(
         wordsIn(control.textContent ?? "").filter((word) => !DECLARED_WORDS.includes(word))

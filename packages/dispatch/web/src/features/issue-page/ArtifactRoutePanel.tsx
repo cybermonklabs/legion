@@ -75,9 +75,11 @@ export function ArtifactRoutePanel({
   });
   // A document's head draws Correct title and Remove, today's controls (`DocumentWayBack.tsx`),
   // whose words are the page's own too (part N's R9), in a box of the header's own with no mark,
-  // so the panel marks that box as the page's, as Documents' list marks its Remove
-  // (`DocumentsList.tsx`), and as above, once it is drawn. The panel gives a document's header
-  // no toolbar and no version picker, so the box is the header's last child, after the one that
+  // so the panel marks each control in that box as the page's, as Documents' list marks its
+  // Remove (`DocumentsList.tsx`), and as above, once it is drawn. Each control is marked and not
+  // the box: a reading of the page's words takes a marked element's words as one phrase, and the
+  // box's would run the two controls' words together. The panel gives a document's header no
+  // toolbar and no version picker, so the box is the header's last child, after the one that
   // holds the name. A file's header draws no such box, and its last child is its version picker,
   // whose versions' names are their authors', so a file's header is left as it is.
   useLayoutEffect(() => {
@@ -85,8 +87,10 @@ export function ArtifactRoutePanel({
     const header = region.current?.querySelector('[data-testid="artifact-header"]');
     const actions = header?.lastElementChild;
     if (actions === null || actions === undefined || actions === header?.firstElementChild) return;
-    if (!actions.hasAttribute(PAGE_CHROME_ATTRIBUTE)) {
-      actions.setAttribute(PAGE_CHROME_ATTRIBUTE, "");
+    for (const control of actions.querySelectorAll("a, button")) {
+      if (!control.hasAttribute(PAGE_CHROME_ATTRIBUTE)) {
+        control.setAttribute(PAGE_CHROME_ATTRIBUTE, "");
+      }
     }
   });
   // Newest first, sorted again only when the versions change, and not at each toolbar the
