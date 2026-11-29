@@ -212,6 +212,10 @@ type DispatchArgs struct {
 	EnvoyImage         string `pulumi:"envoyImage,optional"`
 	TailscaleImage     string `pulumi:"tailscaleImage,optional"`
 	CloudSqlProxyImage string `pulumi:"cloudSqlProxyImage,optional"`
+	// MergeWindowImage is the merge window's conflict worker, a release's envoy-merge-window image,
+	// pinned by digest. Set, the component runs the worker beside the app and gives the app
+	// DISPATCH_MERGE_WINDOW_WORKER_URL; unset, it runs none. Refused with clusterOnly.
+	MergeWindowImage string `pulumi:"mergeWindowImage,optional"`
 	// FrontDoorToolsImage is the image the front door's cert-publish container runs on, pinned by
 	// digest: it needs /bin/sh, curl, openssl 3, base64, GNU date, sed, grep and tr, which the envoy
 	// image carries. An input of its own, so a release of the app's image never rolls the front door.
@@ -753,6 +757,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"tailscaleImage", args.TailscaleImage},
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage},
 		{"frontDoorToolsImage", args.FrontDoorToolsImage},
+		{"mergeWindowImage", args.MergeWindowImage},
 		{"natsAudience", args.NatsAudience},
 		{"signInClientId", args.SignInClientId},
 		{"signInDomain", args.SignInDomain},
@@ -1337,6 +1342,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"networkEndpointGroupName", args.NetworkEndpointGroupName != ""},
 		{"envoyImage", args.EnvoyImage != ""},
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage != ""},
+		{"mergeWindowImage", args.MergeWindowImage != ""},
 		{"natsUrl", args.NatsUrl != nil},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
@@ -2174,6 +2180,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		if !imageRule.MatchString(image.ref) {
 			return dispatchSettings{}, core.InputErrorf(image.field, "%s %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", image.field, image.ref)
 		}
+	}
+	// The merge window worker's image, optional: set, it is held to the same digest rule.
+	if args.MergeWindowImage != "" && !imageRule.MatchString(args.MergeWindowImage) {
+		return dispatchSettings{}, core.InputErrorf("mergeWindowImage", "mergeWindowImage %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", args.MergeWindowImage)
 	}
 	if err := refuseDispatchRegion(args.Region); err != nil {
 		return dispatchSettings{}, err

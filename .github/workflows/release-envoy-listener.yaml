@@ -281,6 +281,39 @@ jobs:
           name: envoy-image-digest-${{ matrix.arch }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
+      # The merge window's conflict worker, packages/envoy/docker/merge-window.Dockerfile, pushed
+      # by digest as the Envoy image is, on the same builder; image_index joins the two legs'
+      # digests into envoy-merge-window:<sha>. Pull requests build the same file
+      # (ci-job-merge-window-image.yaml).
+      # why: .github/ci-notes/release-envoy-listener.md#why-the-image-is-built-one-leg-per-platform
+      - name: Build and push the merge window worker
+        id: merge-window-build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: .
+          file: packages/envoy/docker/merge-window.Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          provenance: mode=min
+          outputs: type=image,name=${{ needs.targets.outputs.envoy_image }}-merge-window,push-by-digest=true,name-canonical=true,push=true
+          build-args: LEGION_COMMIT=${{ github.sha }}
+      - name: Export the merge window worker digest
+        env:
+          DIGEST: ${{ steps.merge-window-build.outputs.digest }}
+        run: |
+          if [[ ! $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo '::error::merge window worker build reported no sha256 digest'
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/merge-window-digests"
+          touch "$RUNNER_TEMP/merge-window-digests/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: merge-window-image-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/merge-window-digests/*
+          if-no-files-found: error
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
@@ -298,12 +331,18 @@ jobs:
       packages: write
     outputs:
       digest: ${{ steps.index.outputs.digest }}
+      worker_digest: ${{ steps.worker-index.outputs.digest }}
     steps:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: envoy-image-digest-*
           merge-multiple: true
           path: ${{ runner.temp }}/digests
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: merge-window-image-digest-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/merge-window-digests
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
           registry: ghcr.io
@@ -343,6 +382,36 @@ jobs:
           fi
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           docker buildx imagetools inspect "$IMAGE@$digest"
+      - name: Create the merge window worker image index
+        id: worker-index
+        env:
+          IMAGE: ${{ needs.targets.outputs.envoy_image }}-merge-window
+          SHA: ${{ github.sha }}
+        run: |
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/merge-window-digests/*)
+          if [ "${#files[@]}" -ne 2 ]; then
+            echo "::error::expected 2 worker digests from the docker legs, found ${#files[@]}"
+            exit 1
+          fi
+          sources=()
+          for file in "${files[@]}"; do
+            hex=${file##*/}
+            if [[ ! $hex =~ ^[0-9a-f]{64}$ ]]; then
+              echo '::error::a docker leg handed over an invalid worker sha256 digest'
+              exit 1
+            fi
+            sources+=("$IMAGE@sha256:$hex")
+          done
+          docker buildx imagetools create --metadata-file "$RUNNER_TEMP/worker-index-metadata.json" \
+            --tag "$IMAGE:$SHA" "${sources[@]}"
+          digest=$(jq -r '."containerimage.descriptor".digest' "$RUNNER_TEMP/worker-index-metadata.json")
+          if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo '::error::imagetools create reported no worker sha256 digest'
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          docker buildx imagetools inspect "$IMAGE@$digest"
 
   # GitHub's attestation of the index. A consumer accepts only a certificate naming this file on
   # main, so the job stays here: in a called workflow, every consumer's check would refuse it.
@@ -366,6 +435,10 @@ jobs:
         with:
           subject-name: ${{ needs.targets.outputs.envoy_image }}
           subject-digest: ${{ needs.image_index.outputs.digest }}
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.targets.outputs.envoy_image }}-merge-window
+          subject-digest: ${{ needs.image_index.outputs.worker_digest }}
 
   # The agent-secrets archives and the release's version, stamped into them; main alone, and with no
   # write scope or secret.
