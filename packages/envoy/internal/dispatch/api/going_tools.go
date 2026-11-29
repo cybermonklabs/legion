@@ -1204,6 +1204,7 @@ var goingExcludedRoutes = map[string]string{
 	"GET /api/v1/agents/known":                                      goingExcludedThrough(going.ReadRoster, "the reference renderer checks whether specific unlisted agent addresses exist; the bar reads the agent roster instead"),
 	"GET /api/v1/agents/{session_id}/artifacts":                     goingExcludedThrough("dispatch_doc_read", "the reference picker lists a conversation's newest files and images; the bar reads a named agent artifact"),
 	"POST /api/v1/markdown/file-round-trip":                         goingExcludedThrough("dispatch_check_markdown", "the check of a local file's bytes before their upload: the bar opens no file, so it checks a text"),
+	"GET /api/v1/issues/{key}/handoffs/bodies":                      goingExcludedThrough("dispatch_handoff_read", "the issue page's timeline reads the bodies of several handoffs at once; the bar reads one handoff of a phase, its newest or a named version"),
 	"PUT /api/v1/issues/{key}/design-gates":                         goingExcludedDaemonUngated,
 	"PUT /api/v1/projects/{key}/gated-steps":                        goingExcludedDaemonUngated,
 	"PUT /api/v1/issues/{key}/role-holders":                         goingExcludedDaemon,
