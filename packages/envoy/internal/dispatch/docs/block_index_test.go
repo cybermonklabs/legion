@@ -417,9 +417,36 @@ func TestBlockIndexIsNotHeldByDocumentsItSkips(t *testing.T) {
 	database, service := blockIndexService(t)
 	skipped := make([]string, 25)
 	for index := range skipped {
-		id := fmt.Sprintf("00000000-0000-0000-0000-0000000000%02d", index+1)
-		skipped[index] = createOwedDocument(t, database, service, "CORE-1", id, fmt.Sprintf("draft-%02d", index+1),
-			fmt.Sprintf("Live text %d.\n", index+1), fmt.Sprintf("Earlier text %d.\n", index+1))
+		skipped[index] = fmt.Sprintf("00000000-0000-0000-0000-0000000000%02d", index+1)
+	}
+	source := createOwedDocument(t, database, service, "CORE-1", skipped[0], "draft-01", "Live text.\n", "Earlier text.\n")
+	// Give each copy the same live history and pending settlement. Inserting version 1
+	// fires the ordinary trigger that leaves the block index owed.
+	copied, err := database.Pool.Exec(testwait.Context(t), `
+		with created as (
+			insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
+			select target.id::uuid, a.issue_key, a.project_key, target.slug, target.slug || '.md',
+			       a.kind, a.is_primary, a.created_by
+			from (
+				select id, 'draft-' || right(id, 2) as slug from unnest($1::text[]) as ids(id)
+			) target
+			cross join artifacts a where a.id = $2
+			returning id
+		), history as (
+			insert into doc_updates (artifact_id, version, update, content_changed)
+			select c.id, u.version, u.update, u.content_changed
+			from created c cross join doc_updates u where u.artifact_id = $2
+		), pending as (
+			insert into doc_settlements_pending (artifact_id, marked_at, last_actor, last_person, tried_at)
+			select c.id, p.marked_at, p.last_actor, p.last_person, p.tried_at
+			from created c cross join doc_settlements_pending p where p.artifact_id = $2
+		)
+		insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version)
+		select c.id, v.number, v.markdown, v.authors, v.doc_update_version
+		from created c cross join artifact_versions v where v.artifact_id = $2 and v.number = 1
+	`, skipped[1:], source)
+	if err != nil || copied.RowsAffected() != int64(len(skipped)-1) {
+		t.Fatalf("copy the live-ahead document to %d drafts: %d versions, %v", len(skipped)-1, copied.RowsAffected(), err)
 	}
 	last := createOwedDocument(t, database, service, "CORE-1", "ffffffff-ffff-ffff-ffff-ffffffffffff", "spec", shipItSpec, "")
 	settle(t, database, last)

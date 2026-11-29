@@ -55,11 +55,11 @@ func newProcessPairTo(t *testing.T, logger *slog.Logger) processPair {
 	return pair
 }
 
-// roomQueryTestWait gives each process what is left of the shared wait when its fixture is built.
+// roomQueryTestWait gives each process what is left of the shared wait at each query.
 // The room query takes a duration, not an absolute deadline. Production's roomQueryWait
-// is a latency budget: on a loaded machine an answer can take longer to cross Postgres
-// twice (INFRA-3904). TestAMemberThatNeverAnswersCostsTheWaitAndAWarn sets that budget
-// itself. With -timeout 0, use the largest duration the query's timer can take.
+// is a latency budget: on a loaded machine an answer can take longer to cross Postgres twice.
+// TestAMemberThatNeverAnswersCostsTheWaitAndAWarn sets that budget itself. With -timeout 0,
+// use the largest duration the query's timer can take.
 func roomQueryTestWait(t *testing.T) time.Duration {
 	t.Helper()
 	if end, bounded := testwait.GiveUpAt(t); bounded {
@@ -84,8 +84,8 @@ func newSeededProcessPairTo(t *testing.T, markdown string, logger *slog.Logger) 
 	artifactID := createDocument(t, database, "# First")
 	taskA, serverA := newTestServiceInstanceTo(t, database, logger)
 	taskB, gateB := newGatedServiceInstanceTo(t, storetest.SecondProcess(t, database), logger)
-	taskA.roomQueries.wait = roomQueryTestWait(t)
-	taskB.roomQueries.wait = roomQueryTestWait(t)
+	taskA.roomQueries.waitEach = func() time.Duration { return roomQueryTestWait(t) }
+	taskB.roomQueries.waitEach = func() time.Duration { return roomQueryTestWait(t) }
 	// ygo's real-clock sweeper must not close an idle room on a slow run. Set both timeouts
 	// before the first room loads.
 	holdRoomsResident(t, taskA)
