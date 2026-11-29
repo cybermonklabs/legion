@@ -2,6 +2,8 @@
 # Shared immutable commit graph from priority-conflicts.test.sh.
 set -euo pipefail
 work=${1:?supply an empty fixture directory}
+# No GIT_ variable of the caller (a pod's GIT_DIR or GIT_CONFIG_*) reaches a git below.
+while IFS= read -r name; do unset "$name"; done < <(compgen -e | grep '^GIT_' || true)
 export GIT_AUTHOR_DATE="2000-01-01T00:00:00Z" GIT_COMMITTER_DATE="2000-01-01T00:00:00Z"
 git_fixture() {
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c user.name='CI test' \

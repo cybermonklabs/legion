@@ -2,7 +2,6 @@
 package mergewindowtest
 
 import (
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -16,13 +15,15 @@ type Origin struct {
 	shas map[string]string
 }
 
-// NewOrigin builds the fixture shared with the script-verdict generator.
+// NewOrigin builds the fixture shared with the script-verdict generator. testdata/origin.sh
+// clears every GIT_ variable it inherits and gives each git it runs no global or system
+// configuration, so the caller's git settings reach none of it.
 func NewOrigin(t testing.TB) *Origin {
 	t.Helper()
 	root := t.TempDir()
 	_, source, _, _ := runtime.Caller(0)
 	cmd := exec.Command("bash", filepath.Join(filepath.Dir(source), "..", "testdata", "origin.sh"), root)
-	cmd.Env = GitEnvironment()
+	cmd.Dir = root
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("build conflict origin: %v\n%s", err, out)
@@ -40,6 +41,7 @@ func NewOrigin(t testing.TB) *Origin {
 	return o
 }
 
+// SHA is the commit testdata/origin.sh named name; it panics on a name the fixture lacks.
 func (o *Origin) SHA(name string) string {
 	sha, ok := o.shas[name]
 	if !ok {
@@ -50,14 +52,3 @@ func (o *Origin) SHA(name string) string {
 
 // URL is the origin server root: repo o/r is URL()+"/o/r.git".
 func (o *Origin) URL() string { return "file://" + filepath.Join(o.root, "server") }
-
-// GitEnvironment leaves a fixture independent of the caller's git configuration.
-func GitEnvironment() []string {
-	env := make([]string, 0, len(os.Environ())+5)
-	for _, v := range os.Environ() {
-		if !strings.HasPrefix(v, "GIT_") {
-			env = append(env, v)
-		}
-	}
-	return append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=protocol.file.allow", "GIT_CONFIG_VALUE_0=always")
-}

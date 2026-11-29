@@ -92,7 +92,7 @@ func TestConflictWorkerMatchesTheScript(t *testing.T) {
 		gitRun(t, work, "checkout", "--detach", head)
 		cmd := exec.Command("git", "merge-tree", "--write-tree", head, protected)
 		cmd.Dir = work
-		cmd.Env = append(mergewindowtest.GitEnvironment(), "HOME="+home, "GIT_CONFIG_GLOBAL="+filepath.Join(home, ".gitconfig"))
+		cmd.Env = append(gitEnvironment(), "HOME="+home, "GIT_CONFIG_GLOBAL="+filepath.Join(home, ".gitconfig"))
 		_, _ = cmd.CombinedOutput()
 		if _, err := os.Stat(marker); err != nil {
 			t.Fatalf("negative control did not run configured driver: %v", err)
@@ -205,12 +205,24 @@ func gitRun(t testing.TB, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-c", "user.name=CI test", "-c", "user.email=ci-test@example.com"}, args...)...)
 	cmd.Dir = dir
-	cmd.Env = mergewindowtest.GitEnvironment()
+	cmd.Env = gitEnvironment()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// gitEnvironment is the test process's environment without its GIT_ variables, with no global or
+// system git configuration, and with the file protocol the fixture's origin is served over.
+func gitEnvironment() []string {
+	env := make([]string, 0, len(os.Environ())+6)
+	for _, v := range os.Environ() {
+		if !strings.HasPrefix(v, "GIT_") {
+			env = append(env, v)
+		}
+	}
+	return append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=protocol.file.allow", "GIT_CONFIG_VALUE_0=always")
 }
 
 // cloneOrigin clones the origin into a work tree of the test's own, with the origin's fixture refs.
