@@ -29,14 +29,15 @@ func (b binaryValue) GetSecretValue(context.Context, *secretsmanager.GetSecretVa
 func TestStoreReadFailuresKeepMainsWords(t *testing.T) {
 	const gcpUsing = "the well-known credentials file (application_default_credentials.json in the directory CLOUDSDK_CONFIG names): principal unknown"
 	tags := map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent}
-	startGCP := func(t *testing.T) *gcptest.FakeSecretManager {
+	startGCP := func(t *testing.T) (*gcptest.FakeSecretManager, *testStores) {
 		t.Helper()
 		fake := gcptest.NewFakeSecretManager()
-		gcptest.UseFake(t, fake)
-		gcptest.UseIdentity(t, "authorized_user", "ada@example.com")
+		stores := newTestStores(t)
+		gcptest.UseFake(t, &stores.gcp, fake)
+		gcptest.UseIdentity(t, &stores.gcp, "authorized_user", "ada@example.com")
 		settings := gcpTestSettings()
 		startSecretBrokerWith(t, settings, gcpServedBy(fake, settings))
-		return fake
+		return fake, stores
 	}
 	for _, c := range []struct {
 		name string
@@ -46,12 +47,12 @@ func TestStoreReadFailuresKeepMainsWords(t *testing.T) {
 		{
 			name: "gcp: a list whose read of one secret's version fails",
 			run: func(t *testing.T) (string, int) {
-				fake := startGCP(t)
+				fake, stores := startGCP(t)
 				gcpTypeStore{fake: fake}.put(t, "HELD_KEY", tags, "v1")
 				fake.Mu.Lock()
 				fake.RefuseMethods = map[string]codes.Code{"GetSecretVersion": codes.PermissionDenied}
 				fake.Mu.Unlock()
-				_, stderr, code := runSecret("list")
+				_, stderr, code := runSecretOn(t, stores, "list")
 				return stderr, code
 			},
 			want: "agent-secrets secret list: using " + gcpUsing + "\n" +
@@ -73,9 +74,9 @@ func TestStoreReadFailuresKeepMainsWords(t *testing.T) {
 		{
 			name: "gcp: a retag whose value read finds no UTF-8",
 			run: func(t *testing.T) (string, int) {
-				fake := startGCP(t)
+				fake, stores := startGCP(t)
 				gcpTypeStore{fake: fake}.put(t, "HELD_KEY", tags, "\xff\xfe")
-				_, stderr, code := runSecret("retag", "HELD_KEY", "--type", policy.TypeGoogleLogin)
+				_, stderr, code := runSecretOn(t, stores, "retag", "HELD_KEY", "--type", policy.TypeGoogleLogin)
 				return stderr, code
 			},
 			want: "agent-secrets secret retag: using " + gcpUsing + "\n" +

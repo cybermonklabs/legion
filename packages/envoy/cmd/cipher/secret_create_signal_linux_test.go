@@ -131,8 +131,8 @@ func TestCreateSignalHelper(t *testing.T) {
 				hold()
 			}
 		}
-		gcptest.UseFake(t, fake)
-		gcptest.UseIdentity(t, "authorized_user", "ada@example.com")
+		gcptest.UseFake(t, &stores.gcp, fake)
+		gcptest.UseIdentity(t, &stores.gcp, "authorized_user", "ada@example.com")
 		served := gcpServedBy(fake, gcpTestSettings())
 		startSecretBrokerWith(t, gcpTestSettings(), func(name string) Reread {
 			fmt.Println("REREAD", name)

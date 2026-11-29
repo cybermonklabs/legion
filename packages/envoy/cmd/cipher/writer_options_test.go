@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 )
 
 // misspelledStore is writer options under an ID no store of the build has.
@@ -73,7 +74,8 @@ func TestAStoreTheTestDidNotArmFailsItOnFirstUse(t *testing.T) {
 	local := awstest.NewLocal()
 	startSecretBroker(t, servedBy(local))
 	rec := &recordingTB{TB: t}
-	unarmed := &testStores{aws: awstest.Failing(rec)}
+	unarmed := unarmedStores()
+	unarmed.aws = awstest.Failing(rec)
 	if _, stderr, code := runSecretOn(t, unarmed, "list"); code == 0 || len(rec.recorded()) != 1 || !strings.Contains(rec.recorded()[0], "awstest.Failing") {
 		t.Fatalf("a list on an AWS broker with no fake armed: exit %d, stderr %q, failures %q; want a failed run and the one failure naming awstest.Failing", code, stderr, rec.recorded())
 	}
@@ -81,5 +83,35 @@ func TestAStoreTheTestDidNotArmFailsItOnFirstUse(t *testing.T) {
 	awstest.Use(t, &armed.aws, local, testAccount, adaSignIn)
 	if _, stderr, code := runSecretOn(t, armed, "list"); code != 0 {
 		t.Fatalf("control: the list with AWS armed: exit %d, stderr %q", code, stderr)
+	}
+}
+
+// TestAGCPStoreTheTestDidNotArmFailsItOnFirstUse: as TestAStoreTheTestDidNotArmFailsItOnFirstUse,
+// on a GCP broker. The environment holds no lent token, no credentials file and no gcloud
+// configuration of this machine's, so the sign-in reaches for gcloud and the metadata server,
+// which the failing options (gcptest.Failing) answer by failing the test, never through Google's
+// own lookups. Control: with the store armed, the same form lists the store.
+func TestAGCPStoreTheTestDidNotArmFailsItOnFirstUse(t *testing.T) {
+	fake := gcptest.NewFakeSecretManager()
+	startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLOUDSDK_CONFIG", home)
+	for _, name := range []string{"CLOUDSDK_AUTH_ACCESS_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS", "CLOUDSDK_ACTIVE_CONFIG_NAME", "CLOUDSDK_CORE_ACCOUNT"} {
+		t.Setenv(name, "")
+	}
+	rec := &recordingTB{TB: t}
+	unarmed := unarmedStores()
+	unarmed.gcp = gcptest.Failing(rec)
+	_, stderr, code := runSecretOn(t, unarmed, "list")
+	failures := rec.recorded()
+	if code == 0 || len(failures) == 0 || slices.ContainsFunc(failures, func(f string) bool { return !strings.Contains(f, "gcptest.Failing") }) {
+		t.Fatalf("a list on a GCP broker with no fake armed: exit %d, stderr %q, failures %q; want a failed run and failures naming gcptest.Failing alone", code, stderr, failures)
+	}
+	armed := newTestStores(t)
+	gcptest.UseFake(t, &armed.gcp, fake)
+	gcptest.UseIdentity(t, &armed.gcp, "authorized_user", "ada@example.com")
+	if _, stderr, code := runSecretOn(t, armed, "list"); code != 0 {
+		t.Fatalf("control: the list with GCP armed: exit %d, stderr %q", code, stderr)
 	}
 }

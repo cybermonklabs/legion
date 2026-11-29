@@ -696,10 +696,10 @@ func TestSecretRefusesSettingsInconsistentWithKeyARN(t *testing.T) {
 // broker's settings, so a plain-http broker on the network is refused before any call.
 func TestSecretRefusesNonLoopbackHTTPBrokerURL(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_test.go:682).
-	opened := storeOpens(t)
+	stores, opened := storeOpens(t)
 	t.Setenv("AGENT_SECRETS_URL", "http://example.internal")
 	for _, form := range [][]string{{"list"}, {"show", "KEY"}, {"create", "KEY", "--owner", "ada@example.com", "--tier", "agent"}, {"set", "KEY"}, {"retag", "KEY", "--owner", "ada@example.com"}, {"delete", "KEY"}, {"restore", "KEY"}} {
-		_, errOut, code := runSecret(form...)
+		_, errOut, code := runSecretOn(t, stores, form...)
 		if code != exitUsageError || !strings.Contains(errOut, "must be https") || !strings.Contains(errOut, "loopback") {
 			t.Fatalf("%v: exit=%d stderr=%q; want a usage error naming the https/loopback rule", form, code, errOut)
 		}
@@ -709,10 +709,11 @@ func TestSecretRefusesNonLoopbackHTTPBrokerURL(t *testing.T) {
 	}
 }
 
-// storeOpens counts, for the rest of t, each store client a form opens on any store the registry
-// holds: an AWS client loaded, a Secret Manager client dialled, a memory store opened. None of
-// them reaches a store: the AWS and GCP opens fail, and Google's sign-in is a lent token.
-func storeOpens(t *testing.T) func() int {
+// storeOpens are store options a form runs with (runSecretOn) and a count of each store client a
+// form run with them opens on any store the registry holds: an AWS client loaded, a Secret Manager
+// client dialled, a memory store opened. None of them reaches a store: the AWS and GCP opens fail,
+// and Google's sign-in is a lent token.
+func storeOpens(t *testing.T) (*testStores, func() int) {
 	t.Helper()
 	var opened atomic.Int32
 	stores := newTestStores(t)
@@ -720,13 +721,13 @@ func storeOpens(t *testing.T) func() int {
 		opened.Add(1)
 		return nil, nil, nil, fmt.Errorf("the AWS clients must not load")
 	})
-	gcptest.UseDial(t, func(context.Context, *google.Credentials, grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
+	gcptest.UseDial(&stores.gcp, func(context.Context, *google.Credentials, grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
 		opened.Add(1)
 		return nil, fmt.Errorf("the Secret Manager client must not be dialled")
 	})
-	gcptest.UseLentAccessToken(t, "lent-store-opens-token", "ada@example.com")
+	gcptest.UseLentAccessToken(t, &stores.gcp, "lent-store-opens-token", "ada@example.com")
 	t.Cleanup(memory.SwapHooks(memory.Hooks{Opened: func(*memory.Writer) { opened.Add(1) }}))
-	return func() int { return int(opened.Load()) }
+	return stores, func() int { return int(opened.Load()) }
 }
 
 // http on a loopback host is accepted: dev-broker.sh serves the broker there.

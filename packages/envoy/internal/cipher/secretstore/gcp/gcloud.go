@@ -40,17 +40,18 @@ type gcloudCommand struct {
 	run  secretstore.RunChild
 }
 
-// findGcloud is the first gcloud on PATH (Hooks.FindGcloud), run through run.
-func findGcloud(run secretstore.RunChild) (gcloudCommand, error) {
-	path, err := hooks.FindGcloud()
+// findGcloud is the gcloud find answers (Options.FindGcloud, the first on PATH by default), run
+// through run.
+func findGcloud(find func() (string, error), run secretstore.RunChild) (gcloudCommand, error) {
+	path, err := find()
 	if err != nil {
 		return gcloudCommand{}, err
 	}
 	return gcloudCommand{path: path, run: run}, nil
 }
 
-// lookPathGcloud is the path of the first gcloud on PATH. It is Hooks.FindGcloud unless a test
-// swaps it.
+// lookPathGcloud is the path of the first gcloud on PATH. It is Options.FindGcloud's production
+// default.
 func lookPathGcloud() (string, error) {
 	path, err := exec.LookPath("gcloud")
 	if err != nil {

@@ -43,11 +43,11 @@ func Settings() secretstore.Settings {
 	}
 }
 
-// UseFake serves f over a real gRPC server on loopback for the rest of t, and points the GCP
-// writer's client dial (gcp.Hooks.ClientDial) at it. The fake takes no authentication, but each
+// UseFake serves f over a real gRPC server on loopback for the rest of t, and points o's client
+// dial (gcp.Options.ClientDial) at it. The fake takes no authentication, but each
 // call carries the bearer token of the credentials it was dialed with (bearerOf), which the fake
 // records (Intercept), so a test sees which sign-in a call ran under.
-func UseFake(t *testing.T, f *FakeSecretManager) {
+func UseFake(t *testing.T, o *gcp.Options, f *FakeSecretManager) {
 	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -58,25 +58,22 @@ func UseFake(t *testing.T, f *FakeSecretManager) {
 	go server.Serve(lis)
 	t.Cleanup(server.Stop)
 
-	UseDialTo(t, lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	UseDialTo(o, lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 }
 
-// UseDial leaves the rest of t with the GCP writer's client dial (gcp.Hooks.ClientDial) as dial,
-// and puts the one in place back after: the one way a test points the Secret Manager client at a
-// stand-in.
-func UseDial(t *testing.T, dial func(ctx context.Context, creds *google.Credentials, interceptor grpc.UnaryClientInterceptor) (*secretmanager.Client, error)) {
-	t.Helper()
-	t.Cleanup(gcp.SwapHooks(gcp.Hooks{ClientDial: dial}))
+// UseDial makes dial o's client dial (gcp.Options.ClientDial): the one way a test points the Secret
+// Manager client at a stand-in.
+func UseDial(o *gcp.Options, dial func(ctx context.Context, creds *google.Credentials, interceptor grpc.UnaryClientInterceptor) (*secretmanager.Client, error)) {
+	o.ClientDial = dial
 }
 
-// UseDialTo leaves the rest of t with the GCP writer building its client on a connection to
-// target dialed with opts (UseDial). A client built on a connection dialed here ignores the
+// UseDialTo makes o build the GCP writer's client on a connection to target dialed with opts
+// (UseDial). A client built on a connection dialed here ignores the
 // client's own dial options, so the interceptor that words every failure is installed on the
 // connection itself, as the real dial installs it, and each call carries the bearer token of the
 // credentials it signs in with (bearerOf).
-func UseDialTo(t *testing.T, target string, opts ...grpc.DialOption) {
-	t.Helper()
-	UseDial(t, func(ctx context.Context, creds *google.Credentials, interceptor grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
+func UseDialTo(o *gcp.Options, target string, opts ...grpc.DialOption) {
+	UseDial(o, func(ctx context.Context, creds *google.Credentials, interceptor grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
 		dial := append(slices.Clip(opts), grpc.WithChainUnaryInterceptor(interceptor))
 		if creds != nil && creds.TokenSource != nil {
 			dial = append(dial, grpc.WithPerRPCCredentials(bearerOf{creds.TokenSource}))
@@ -103,10 +100,9 @@ func (b bearerOf) GetRequestMetadata(context.Context, ...string) (map[string]str
 
 func (bearerOf) RequireTransportSecurity() bool { return false }
 
-// UseIdentity makes the GCP writer's credential sources answer kind/email for the rest of t, and
-// its userinfo read email, with no network call (gcp.SwapHooks). kind "" is the metadata
-// server's identity: it makes the metadata token hook yield a token and the metadata principal
-// hook answer email, which signs in only where no source before the metadata server is present (a
+// UseIdentity makes o's credential sources answer kind/email, and its userinfo read email, with no
+// network call. kind "" is the metadata server's identity: it makes o's metadata token yield a
+// token and its metadata principal answer email, which signs in only where no source before the metadata server is present (a
 // test that also puts a stub gcloud holding a login on PATH runs under that login).
 // "authorized_user" is a person's own Application Default Credentials, where `gcloud auth
 // application-default login` writes them: the well-known credentials file. Any other kind is a
@@ -119,7 +115,7 @@ func (bearerOf) RequireTransportSecurity() bool { return false }
 // CLOUDSDK_CORE_ACCOUNT), which the commands a form prints carry, and points HOME and
 // CLOUDSDK_CONFIG at an empty directory, so no credentials file or gcloud configuration of the
 // developer's own is read; a test that calls UseGcloud, which does that again, calls it before this.
-func UseIdentity(t *testing.T, kind, email string) {
+func UseIdentity(t *testing.T, o *gcp.Options, kind, email string) {
 	t.Helper()
 	t.Setenv("CLOUDSDK_AUTH_ACCESS_TOKEN", "")
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
@@ -127,13 +123,11 @@ func UseIdentity(t *testing.T, kind, email string) {
 	UseEmptyGcloudConfigDir(t)
 	token := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fake"})
 	if kind == "" {
-		t.Cleanup(gcp.SwapHooks(gcp.Hooks{
-			Userinfo: UserinfoOf(email),
-			MetadataToken: func(context.Context) (*google.Credentials, error) {
-				return &google.Credentials{TokenSource: token}, nil
-			},
-			MetadataPrincipal: func(context.Context) string { return email },
-		}))
+		o.Userinfo = UserinfoOf(email)
+		o.MetadataToken = func(context.Context) (*google.Credentials, error) {
+			return &google.Credentials{TokenSource: token}, nil
+		}
+		o.MetadataPrincipal = func(context.Context) string { return email }
 		return
 	}
 	var data string
@@ -158,15 +152,13 @@ func UseIdentity(t *testing.T, kind, email string) {
 	if kind != "authorized_user" {
 		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", path)
 	}
-	t.Cleanup(gcp.SwapHooks(gcp.Hooks{
-		Userinfo: UserinfoOf(email),
-		CredentialsFile: func(_ context.Context, named string) (*google.Credentials, error) {
-			if named != path {
-				return nil, fmt.Errorf("the test wrote no credentials file at %s", named)
-			}
-			return &google.Credentials{JSON: []byte(data), TokenSource: token}, nil
-		},
-	}))
+	o.Userinfo = UserinfoOf(email)
+	o.CredentialsFile = func(_ context.Context, named string) (*google.Credentials, error) {
+		if named != path {
+			return nil, fmt.Errorf("the test wrote no credentials file at %s", named)
+		}
+		return &google.Credentials{JSON: []byte(data), TokenSource: token}, nil
+	}
 }
 
 // UseEmptyGcloudConfigDir points HOME and CLOUDSDK_CONFIG at an empty directory for the rest of
@@ -182,28 +174,26 @@ func UseEmptyGcloudConfigDir(t *testing.T) {
 
 // UseNoADC leaves the rest of t with none of the credentials Application Default Credentials
 // would find: no credentials file GOOGLE_APPLICATION_CREDENTIALS names, no well-known file (HOME
-// and CLOUDSDK_CONFIG an empty directory), and no metadata server (the metadata token hook
-// answers googleidentity.ErrNoMetadataServer, as it does off Google Cloud); and it clears
+// and CLOUDSDK_CONFIG an empty directory), and no metadata server (o's metadata token answers
+// googleidentity.ErrNoMetadataServer, as it does off Google Cloud); and it clears
 // CLOUDSDK_AUTH_ACCESS_TOKEN.
-func UseNoADC(t *testing.T) {
+func UseNoADC(t *testing.T, o *gcp.Options) {
 	t.Helper()
 	t.Setenv("CLOUDSDK_AUTH_ACCESS_TOKEN", "")
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
 	UseEmptyGcloudConfigDir(t)
-	t.Cleanup(gcp.SwapHooks(gcp.Hooks{
-		MetadataToken: func(context.Context) (*google.Credentials, error) {
-			return nil, fmt.Errorf("%w: the test has none", googleidentity.ErrNoMetadataServer)
-		},
-		MetadataPrincipal: func(context.Context) string { return "" },
-		Userinfo:          UserinfoOf(""),
-	}))
+	o.MetadataToken = func(context.Context) (*google.Credentials, error) {
+		return nil, fmt.Errorf("%w: the test has none", googleidentity.ErrNoMetadataServer)
+	}
+	o.MetadataPrincipal = func(context.Context) string { return "" }
+	o.Userinfo = UserinfoOf("")
 }
 
-// UseLentAccessToken lends token in CLOUDSDK_AUTH_ACCESS_TOKEN for the rest of t, and makes
+// UseLentAccessToken lends token in CLOUDSDK_AUTH_ACCESS_TOKEN for the rest of t, and makes o's
 // userinfo answer email for it.
-func UseLentAccessToken(t *testing.T, token, email string) {
+func UseLentAccessToken(t *testing.T, o *gcp.Options, token, email string) {
 	t.Helper()
-	t.Cleanup(gcp.SwapHooks(gcp.Hooks{Userinfo: UserinfoOf(email)}))
+	o.Userinfo = UserinfoOf(email)
 	t.Setenv("CLOUDSDK_AUTH_ACCESS_TOKEN", token)
 }
 
@@ -212,15 +202,15 @@ func UseLentAccessToken(t *testing.T, token, email string) {
 const CloudPlatformToken = "lent-cloud-platform-token"
 
 // UseCloudPlatformToken lends CloudPlatformToken in CLOUDSDK_AUTH_ACCESS_TOKEN for the rest of t,
-// with no Application Default Credentials and no gcloud, and makes userinfo refuse it as Google's
-// endpoint refuses every token without an email scope: 401, naming no account.
-func UseCloudPlatformToken(t *testing.T) {
+// with no Application Default Credentials and no gcloud, and makes o's userinfo refuse it as
+// Google's endpoint refuses every token without an email scope: 401, naming no account.
+func UseCloudPlatformToken(t *testing.T, o *gcp.Options) {
 	t.Helper()
-	UseNoADC(t)
-	UseNoGcloud(t)
+	UseNoADC(t, o)
+	UseNoGcloud(t, o)
 	t.Setenv("CLOUDSDK_AUTH_ACCESS_TOKEN", CloudPlatformToken)
-	inner := gcp.CurrentHooks().Userinfo
-	t.Cleanup(gcp.SwapHooks(gcp.Hooks{Userinfo: func(_ context.Context, creds *google.Credentials) (string, error) {
+	inner := o.Userinfo
+	o.Userinfo = func(_ context.Context, creds *google.Credentials) (string, error) {
 		token, err := creds.TokenSource.Token()
 		if err != nil {
 			return "", err
@@ -229,7 +219,7 @@ func UseCloudPlatformToken(t *testing.T) {
 			return "", errors.New("read the Google sign-in's email from " + gcp.UserinfoURL + ": the server answered HTTP 401 UNAUTHENTICATED")
 		}
 		return inner(context.Background(), creds)
-	}}))
+	}
 }
 
 // userinfoOf answers as Google's userinfo endpoint does, the account a token was issued to: the
@@ -281,7 +271,7 @@ type GcloudStub struct{ dir string }
 // shell could set to steer the sign-in, GOOGLE_APPLICATION_CREDENTIALS, CLOUDSDK_CORE_ACCOUNT,
 // CLOUDSDK_ACTIVE_CONFIG_NAME and CLOUDSDK_AUTH_ACCESS_TOKEN, and points HOME and CLOUDSDK_CONFIG
 // at an empty directory, so no test reaches the developer's own gcloud or credentials.
-func UseGcloud(t *testing.T, accounts ...string) GcloudStub {
+func UseGcloud(t *testing.T, o *gcp.Options, accounts ...string) GcloudStub {
 	t.Helper()
 	dir := t.TempDir()
 	words := make([]string, len(accounts))
@@ -314,6 +304,7 @@ func UseGcloud(t *testing.T, accounts ...string) GcloudStub {
 	t.Setenv("CLOUDSDK_CORE_ACCOUNT", "")
 	t.Setenv("CLOUDSDK_AUTH_ACCESS_TOKEN", "")
 	UseEmptyGcloudConfigDir(t)
+	UsePathGcloud(o)
 	return GcloudStub{dir}
 }
 
@@ -341,15 +332,82 @@ func (g GcloudStub) Environments(t *testing.T) []map[string]string {
 	return runs
 }
 
-// UseNoGcloud leaves PATH holding no gcloud for the rest of t, and clears the variables UseGcloud
-// clears.
-func UseNoGcloud(t *testing.T) {
+// UseNoGcloud leaves PATH holding no gcloud for the rest of t, clears the variables UseGcloud
+// clears, and makes o find gcloud on PATH (UsePathGcloud), where there is none.
+func UseNoGcloud(t *testing.T, o *gcp.Options) {
 	t.Helper()
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
 	t.Setenv("CLOUDSDK_CORE_ACCOUNT", "")
 	t.Setenv("CLOUDSDK_AUTH_ACCESS_TOKEN", "")
+	UsePathGcloud(o)
 }
+
+// UsePathGcloud makes o find gcloud as the writer does by default, the first on PATH, for a test
+// that has put PATH to a stub of its own or to none (UseGcloud, UseNoGcloud): the default is armed
+// by name, so it runs only where the test chose what PATH holds.
+func UsePathGcloud(o *gcp.Options) {
+	o.FindGcloud = gcp.Options{}.WithDefaults().FindGcloud
+}
+
+// Failing are options whose every collaborator fails tb on first use, as a test's defaults: a
+// writer a test opens without arming a fake reaches neither Google nor this machine's own
+// credentials, gcloud or metadata server, and the test says which collaborator was reached.
+func Failing(tb testing.TB) gcp.Options {
+	fail := func(what string) error {
+		tb.Errorf("a GCP writer used %s from options the test did not arm (gcptest.Failing): no fake arrived", what)
+		return errUnarmed
+	}
+	return gcp.Options{
+		CredentialsFile:   func(context.Context, string) (*google.Credentials, error) { return nil, fail("CredentialsFile") },
+		MetadataToken:     func(context.Context) (*google.Credentials, error) { return nil, fail("MetadataToken") },
+		MetadataPrincipal: func(context.Context) string { _ = fail("MetadataPrincipal"); return "" },
+		Userinfo:          func(context.Context, *google.Credentials) (string, error) { return "", fail("Userinfo") },
+		ClientDial: func(context.Context, *google.Credentials, grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
+			return nil, fail("ClientDial")
+		},
+		FindGcloud: func() (string, error) { return "", fail("FindGcloud") },
+	}
+}
+
+// Unreachable are options whose every collaborator panics, for a caller with no test to fail: a
+// writer opened with them reaches no Google, and stops the whole run naming the collaborator.
+func Unreachable() gcp.Options {
+	stop := func(what string) {
+		panic("a GCP writer used " + what + " from options no test armed (gcptest.Unreachable): no fake arrived")
+	}
+	return gcp.Options{
+		CredentialsFile:   func(context.Context, string) (*google.Credentials, error) { stop("CredentialsFile"); return nil, nil },
+		MetadataToken:     func(context.Context) (*google.Credentials, error) { stop("MetadataToken"); return nil, nil },
+		MetadataPrincipal: func(context.Context) string { stop("MetadataPrincipal"); return "" },
+		Userinfo:          func(context.Context, *google.Credentials) (string, error) { stop("Userinfo"); return "", nil },
+		ClientDial: func(context.Context, *google.Credentials, grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
+			stop("ClientDial")
+			return nil, nil
+		},
+		FindGcloud: func() (string, error) { stop("FindGcloud"); return "", nil },
+	}
+}
+
+// UseCredentialsFileLoading makes o load a credentials file as the writer does by default
+// (Google's own loader), for a test that writes the file and names it itself
+// (GOOGLE_APPLICATION_CREDENTIALS, or the well-known file under CLOUDSDK_CONFIG): the default is
+// armed by name, so it runs only where the test chose the file it reads.
+func UseCredentialsFileLoading(o *gcp.Options) {
+	o.CredentialsFile = gcp.Options{}.WithDefaults().CredentialsFile
+}
+
+// UseMetadataServer makes o ask the metadata server for this machine's token and account as the
+// writer does by default, for a test that points GCE_METADATA_HOST at a stand-in of its own: the
+// default is armed by name, so it runs only where the test chose the server it reaches.
+func UseMetadataServer(o *gcp.Options) {
+	defaults := gcp.Options{}.WithDefaults()
+	o.MetadataToken = defaults.MetadataToken
+	o.MetadataPrincipal = defaults.MetadataPrincipal
+}
+
+// errUnarmed is the failure of a collaborator Failing stands in for.
+var errUnarmed = errors.New("the test armed no fake for this GCP collaborator")
 
 // Commands is every command line the stub ran, in order.
 func (g GcloudStub) Commands(t *testing.T) []string {

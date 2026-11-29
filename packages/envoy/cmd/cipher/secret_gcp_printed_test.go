@@ -74,7 +74,7 @@ func googleAnswer(r *http.Request, status int, body string) *http.Response {
 }
 
 // TestGCPUserinfoPrintsItsStatusAndCodeNeverItsBody: --owner me asks Google's userinfo endpoint
-// whose account the sign-in is, through the real userinfo hook, and a failure of that call prints
+// whose account the sign-in is, through Google's own userinfo read, and a failure of that call prints
 // the endpoint, its status and registered code, or the failure's class, and nothing else: not a
 // refusal's body that echoes the token, not the body of a token endpoint's refusal that x/oauth2
 // keeps, not a transport error's own words. A userinfo answer that names a person still makes
@@ -82,34 +82,34 @@ func googleAnswer(r *http.Request, status int, body string) *http.Response {
 func TestGCPUserinfoPrintsItsStatusAndCodeNeverItsBody(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:93); it replaces a value of the whole process (main.useGoogleAPIsStandIn, http.DefaultTransport set at secret_gcp_printed_test.go:56); it sets a package variable the package's other tests read (main.refuseValueReads, secretStdin set at secret_gcp_test.go:110).
 	const secret = "hunter2pw-userinfo-4b7e19"
-	real := gcp.CurrentHooks().Userinfo
+	real := gcp.Options{}.WithDefaults().Userinfo // Google's own userinfo read, armed by name
 	for _, row := range []struct {
 		name   string
-		signIn func(t *testing.T)
+		signIn func(t *testing.T, o *gcp.Options)
 		answer func(*http.Request) (*http.Response, error)
 		want   []string
 	}{
-		{"a refusal whose body echoes the token", func(t *testing.T) {
+		{"a refusal whose body echoes the token", func(t *testing.T, o *gcp.Options) {
 			t.Setenv("CLOUDSDK_AUTH_ACCESS_TOKEN", "lent-ada-token")
 		}, func(r *http.Request) (*http.Response, error) {
 			return googleAnswer(r, http.StatusUnauthorized, `{"error":{"code":401,"message":"Request had invalid authentication credentials: `+secret+`","status":"UNAUTHENTICATED"}}`), nil
 		}, []string{"https://www.googleapis.com/oauth2/v2/userinfo", "the server answered HTTP 401 UNAUTHENTICATED"}},
-		{"a token refresh the token endpoint refuses", func(t *testing.T) {
+		{"a token refresh the token endpoint refuses", func(t *testing.T, o *gcp.Options) {
 			tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"echo of ` + secret + `"}`))
 			}))
 			t.Cleanup(tokens.Close)
-			t.Cleanup(gcp.SwapHooks(gcp.Hooks{MetadataToken: func(ctx context.Context) (*google.Credentials, error) {
+			o.MetadataToken = func(ctx context.Context) (*google.Credentials, error) {
 				config := &oauth2.Config{ClientID: "client", Endpoint: oauth2.Endpoint{TokenURL: tokens.URL}}
 				refresh := "refresh-" + secret
 				return &google.Credentials{TokenSource: config.TokenSource(ctx, &oauth2.Token{RefreshToken: refresh})}, nil
-			}}))
+			}
 		}, func(r *http.Request) (*http.Response, error) {
 			return googleAnswer(r, http.StatusOK, `{"email":"ada@example.com"}`), nil
 		}, []string{"https://www.googleapis.com/oauth2/v2/userinfo", "the server answered HTTP 400 invalid_grant"}},
-		{"a transport failure whose words name a secret", func(t *testing.T) {
+		{"a transport failure whose words name a secret", func(t *testing.T, o *gcp.Options) {
 			t.Setenv("CLOUDSDK_AUTH_ACCESS_TOKEN", "lent-ada-token")
 		}, func(*http.Request) (*http.Response, error) {
 			return nil, fmt.Errorf("proxyconnect tcp: dial proxy-%s.example:3128: %w", secret, syscall.ECONNREFUSED)
@@ -117,16 +117,17 @@ func TestGCPUserinfoPrintsItsStatusAndCodeNeverItsBody(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := gcptest.NewFakeSecretManager()
-			gcptest.UseFake(t, fake)
-			gcptest.UseNoADC(t)
-			gcptest.UseNoGcloud(t)
-			t.Cleanup(gcp.SwapHooks(gcp.Hooks{Userinfo: real}))
-			row.signIn(t)
+			stores := newTestStores(t)
+			gcptest.UseFake(t, &stores.gcp, fake)
+			gcptest.UseNoADC(t, &stores.gcp)
+			gcptest.UseNoGcloud(t, &stores.gcp)
+			stores.gcp.Userinfo = real
+			row.signIn(t, &stores.gcp)
 			useGoogleAPIsStandIn(t, row.answer)
 			broker := startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 			refuseValueReads(t)
 
-			_, stderr, code := runSecret("create", "NEW_TEST", "--owner", "me", "--tier", "agent")
+			_, stderr, code := runSecretOn(t, stores, "create", "NEW_TEST", "--owner", "me", "--tier", "agent")
 			if code != exitUsageError {
 				t.Fatalf("exit %d, stderr %q; want %d", code, stderr, exitUsageError)
 			}
@@ -136,10 +137,11 @@ func TestGCPUserinfoPrintsItsStatusAndCodeNeverItsBody(t *testing.T) {
 	}
 	t.Run("control: a userinfo answer that names a person", func(t *testing.T) {
 		fake := gcptest.NewFakeSecretManager()
-		gcptest.UseFake(t, fake)
-		gcptest.UseNoADC(t)
-		gcptest.UseNoGcloud(t)
-		t.Cleanup(gcp.SwapHooks(gcp.Hooks{Userinfo: real}))
+		stores := newTestStores(t)
+		gcptest.UseFake(t, &stores.gcp, fake)
+		gcptest.UseNoADC(t, &stores.gcp)
+		gcptest.UseNoGcloud(t, &stores.gcp)
+		stores.gcp.Userinfo = real
 		t.Setenv("CLOUDSDK_AUTH_ACCESS_TOKEN", "lent-ada-token")
 		calls := useGoogleAPIsStandIn(t, func(r *http.Request) (*http.Response, error) {
 			if r.URL.Path != "/oauth2/v2/userinfo" || r.Header.Get("Authorization") != "Bearer lent-ada-token" {
@@ -150,7 +152,7 @@ func TestGCPUserinfoPrintsItsStatusAndCodeNeverItsBody(t *testing.T) {
 		startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 		useStdin(t, "shh")
 
-		if _, stderr, code := runSecret("create", "NEW_TEST", "--owner", "me", "--tier", "agent"); code != 0 {
+		if _, stderr, code := runSecretOn(t, stores, "create", "NEW_TEST", "--owner", "me", "--tier", "agent"); code != 0 {
 			t.Fatalf("exit %d, stderr %q; want 0", code, stderr)
 		}
 		if owner := fakeOwnerOf(fake, "new-test"); owner != "ada@example.com" {
@@ -205,14 +207,16 @@ func TestGCPCredentialsFilePrintsItsVariableNeverItsPathOrContent(t *testing.T) 
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := gcptest.NewFakeSecretManager()
-			gcptest.UseFake(t, fake)
+			stores := newTestStores(t)
+			gcptest.UseCredentialsFileLoading(&stores.gcp)
+			gcptest.UseFake(t, &stores.gcp, fake)
 			holdScratchTest(fake)
 			startMetadataServer(t, "machine@example.iam.gserviceaccount.com")
-			dir := useGcloudConfigurations(t, "box", orderConfigurations)
+			dir := useGcloudConfigurations(t, &stores.gcp, "box", orderConfigurations)
 			row.use(t, dir)
 			startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 
-			_, stderr, code := runSecret("show", "SCRATCH_TEST")
+			_, stderr, code := runSecretOn(t, stores, "show", "SCRATCH_TEST")
 			if code != 1 {
 				t.Fatalf("exit %d, stderr %q; want 1", code, stderr)
 			}
@@ -225,16 +229,18 @@ func TestGCPCredentialsFilePrintsItsVariableNeverItsPathOrContent(t *testing.T) 
 	t.Run("control: a file that holds a key", func(t *testing.T) {
 		const gac = "gac@example.iam.gserviceaccount.com"
 		fake := gcptest.NewFakeSecretManager()
-		gcptest.UseFake(t, fake)
+		stores := newTestStores(t)
+		gcptest.UseCredentialsFileLoading(&stores.gcp)
+		gcptest.UseFake(t, &stores.gcp, fake)
 		holdScratchTest(fake)
 		startMetadataServer(t, "machine@example.iam.gserviceaccount.com")
-		useGcloudConfigurations(t, "box", orderConfigurations)
+		useGcloudConfigurations(t, &stores.gcp, "box", orderConfigurations)
 		path := filepath.Join(t.TempDir(), secret, "credentials.json")
 		writeServiceAccountFile(t, path, gac, startGoogleTokenServer(t))
 		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", path)
 		startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 
-		_, stderr, code := runSecret("show", "SCRATCH_TEST")
+		_, stderr, code := runSecretOn(t, stores, "show", "SCRATCH_TEST")
 		if code != 0 {
 			t.Fatalf("exit %d, stderr %q; want 0", code, stderr)
 		}
@@ -261,12 +267,12 @@ func TestGCPPrintedCommandsCarryTheCredentialsFileItSignedInWith(t *testing.T) {
 		name string
 		// signIn makes the mode's source present and answers the prefix of the agent-secrets
 		// lines and of the gcloud line, built by hand.
-		signIn func(t *testing.T) (agent, gcloud string)
+		signIn func(t *testing.T, o *gcp.Options) (agent, gcloud string)
 		// absent are what no line of the mode carries.
 		absent []string
 	}{
-		{"a key file named by a relative path", func(t *testing.T) (string, string) {
-			useGcloudConfigurations(t, "box", orderConfigurations)
+		{"a key file named by a relative path", func(t *testing.T, o *gcp.Options) (string, string) {
+			useGcloudConfigurations(t, o, "box", orderConfigurations)
 			tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(`{"access_token":"` + secret + `","expires_in":3600,"token_type":"Bearer"}`))
@@ -279,14 +285,14 @@ func TestGCPPrintedCommandsCarryTheCredentialsFileItSignedInWith(t *testing.T) {
 			quoted := "'" + filepath.Join(dir, "credentials.json") + "'"
 			return "GOOGLE_APPLICATION_CREDENTIALS=" + quoted + " ", "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=" + quoted + " "
 		}, []string{secret, "$GOOGLE_APPLICATION_CREDENTIALS"}},
-		{"control: the metadata server, no variable set", func(t *testing.T) (string, string) {
-			gcptest.UseIdentity(t, "", "robot@example.iam.gserviceaccount.com")
-			gcptest.UseNoGcloud(t)
+		{"control: the metadata server, no variable set", func(t *testing.T, o *gcp.Options) (string, string) {
+			gcptest.UseIdentity(t, o, "", "robot@example.iam.gserviceaccount.com")
+			gcptest.UseNoGcloud(t, o)
 			return "", ""
 		}, []string{"GOOGLE_APPLICATION_CREDENTIALS=", "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="}},
-		{"control: a named gcloud login", func(t *testing.T) (string, string) {
-			gcptest.UseNoADC(t)
-			gcptest.UseGcloud(t, "ada@example.com", "grace@example.com")
+		{"control: a named gcloud login", func(t *testing.T, o *gcp.Options) (string, string) {
+			gcptest.UseNoADC(t, o)
+			gcptest.UseGcloud(t, o, "ada@example.com", "grace@example.com")
 			t.Setenv("CLOUDSDK_CORE_ACCOUNT", "grace@example.com")
 			return "CLOUDSDK_CORE_ACCOUNT=grace@example.com ", "CLOUDSDK_CORE_ACCOUNT=grace@example.com "
 		}, []string{"GOOGLE_APPLICATION_CREDENTIALS=", "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="}},
@@ -314,12 +320,14 @@ func TestGCPPrintedCommandsCarryTheCredentialsFileItSignedInWith(t *testing.T) {
 			t.Run(mode.name+", "+scenario.name, func(t *testing.T) {
 				fake := gcptest.NewFakeSecretManager()
 				scenario.setUp(fake)
-				gcptest.UseFake(t, fake)
-				agent, gcloud := mode.signIn(t)
+				stores := newTestStores(t)
+				gcptest.UseCredentialsFileLoading(&stores.gcp)
+				gcptest.UseFake(t, &stores.gcp, fake)
+				agent, gcloud := mode.signIn(t, &stores.gcp)
 				startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 				useStdin(t, "")
 
-				_, stderr, code := runSecret("create", "NEW_TEST", "--owner", "ada@example.com", "--tier", "agent")
+				_, stderr, code := runSecretOn(t, stores, "create", "NEW_TEST", "--owner", "ada@example.com", "--tier", "agent")
 				if code != 1 {
 					t.Fatalf("exit %d, stderr %q; want 1", code, stderr)
 				}
@@ -330,10 +338,10 @@ func TestGCPPrintedCommandsCarryTheCredentialsFileItSignedInWith(t *testing.T) {
 }
 
 // useProductionShapedDial serves fake over TLS on loopback (HTTP/2, as gRPC needs) for the rest of
-// t, and points the GCP writer's dial at it (gcptest.UseDial) as the writer's own dial does it:
-// through option.WithCredentials, so the credential's token source is spent by Google's own
-// transport (cloud.google.com/go/auth and its oauth2adapt), not by the test's bearerOf.
-func useProductionShapedDial(t *testing.T, fake *gcptest.FakeSecretManager) {
+// t, and points o's dial at it (gcptest.UseDial) as the writer's own dial does it: through
+// option.WithCredentials, so the credential's token source is spent by Google's own transport
+// (cloud.google.com/go/auth and its oauth2adapt), not by the test's bearerOf.
+func useProductionShapedDial(t *testing.T, o *gcp.Options, fake *gcptest.FakeSecretManager) {
 	t.Helper()
 	server := grpc.NewServer(grpc.UnaryInterceptor(fake.Intercept))
 	secretmanagerpb.RegisterSecretManagerServiceServer(server, fake)
@@ -343,13 +351,12 @@ func useProductionShapedDial(t *testing.T, fake *gcptest.FakeSecretManager) {
 	t.Cleanup(listener.Close)
 	roots := x509.NewCertPool()
 	roots.AddCert(listener.Certificate())
-	gcptest.UseDial(t, func(ctx context.Context, creds *google.Credentials, interceptor grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
+	gcptest.UseDial(o, func(ctx context.Context, creds *google.Credentials, interceptor grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
 		return secretmanager.NewClient(ctx, option.WithCredentials(creds), option.WithLogger(slog.New(slog.DiscardHandler)),
 			option.WithEndpoint(listener.Listener.Addr().String()),
 			option.WithGRPCDialOption(grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{RootCAs: roots}))),
 			option.WithGRPCDialOption(grpc.WithChainUnaryInterceptor(interceptor)))
 	})
-
 }
 
 // TestGCPStoreCallUnderARefusedTokenRefreshPrintsItsClass: a store call whose credential's token
@@ -383,12 +390,14 @@ func TestGCPStoreCallUnderARefusedTokenRefreshPrintsItsClass(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := gcptest.NewFakeSecretManager()
-			gcptest.UseFake(t, fake)
+			stores := newTestStores(t)
+			gcptest.UseCredentialsFileLoading(&stores.gcp)
+			gcptest.UseFake(t, &stores.gcp, fake)
 			if row.production {
-				useProductionShapedDial(t, fake)
+				useProductionShapedDial(t, &stores.gcp, fake)
 			}
 			holdScratchTest(fake)
-			dir := useGcloudConfigurations(t, "box", orderConfigurations)
+			dir := useGcloudConfigurations(t, &stores.gcp, "box", orderConfigurations)
 			path := filepath.Join(t.TempDir(), "credentials.json")
 			if row.wellKnown {
 				path = filepath.Join(dir, "application_default_credentials.json")
@@ -399,7 +408,7 @@ func TestGCPStoreCallUnderARefusedTokenRefreshPrintsItsClass(t *testing.T) {
 			}
 			startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 
-			_, stderr, code := runSecret("show", "SCRATCH_TEST")
+			_, stderr, code := runSecretOn(t, stores, "show", "SCRATCH_TEST")
 			if code != 1 {
 				t.Fatalf("exit %d, stderr %q; want 1", code, stderr)
 			}
@@ -408,16 +417,18 @@ func TestGCPStoreCallUnderARefusedTokenRefreshPrintsItsClass(t *testing.T) {
 	}
 	t.Run("control: a token endpoint that answers, the real dial", func(t *testing.T) {
 		fake := gcptest.NewFakeSecretManager()
-		gcptest.UseFake(t, fake)
-		useProductionShapedDial(t, fake)
+		stores := newTestStores(t)
+		gcptest.UseCredentialsFileLoading(&stores.gcp)
+		gcptest.UseFake(t, &stores.gcp, fake)
+		useProductionShapedDial(t, &stores.gcp, fake)
 		holdScratchTest(fake)
-		useGcloudConfigurations(t, "box", orderConfigurations)
+		useGcloudConfigurations(t, &stores.gcp, "box", orderConfigurations)
 		path := filepath.Join(t.TempDir(), "credentials.json")
 		writeServiceAccountFile(t, path, "gac@example.iam.gserviceaccount.com", startGoogleTokenServer(t))
 		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", path)
 		startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 
-		if _, stderr, code := runSecret("show", "SCRATCH_TEST"); code != 0 {
+		if _, stderr, code := runSecretOn(t, stores, "show", "SCRATCH_TEST"); code != 0 {
 			t.Fatalf("exit %d, stderr %q; want 0", code, stderr)
 		}
 		if got, calls := fake.CalledUnder(); got != "Bearer not-a-secret-for-gac@example.iam.gserviceaccount.com" || calls == 0 {
@@ -436,13 +447,14 @@ func TestARefusedGcloudSelectorIsNotPrinted(t *testing.T) {
 	const secret = "hunter2pw-selector-5f21a8"
 	t.Run("CLOUDSDK_CORE_ACCOUNT", func(t *testing.T) {
 		fake := gcptest.NewFakeSecretManager()
-		gcptest.UseFake(t, fake)
-		gcptest.UseNoADC(t)
-		gcptest.UseGcloud(t, "ada@example.com", "grace@example.com")
+		stores := newTestStores(t)
+		gcptest.UseFake(t, &stores.gcp, fake)
+		gcptest.UseNoADC(t, &stores.gcp)
+		gcptest.UseGcloud(t, &stores.gcp, "ada@example.com", "grace@example.com")
 		t.Setenv("CLOUDSDK_CORE_ACCOUNT", secret+"@example.com")
 		startSecretBrokerWith(t, gcpTestSettings(), alwaysServed)
 
-		_, stderr, code := runSecret("list")
+		_, stderr, code := runSecretOn(t, stores, "list")
 		if code != 1 {
 			t.Fatalf("exit %d, stderr %q; want 1", code, stderr)
 		}
@@ -450,29 +462,31 @@ func TestARefusedGcloudSelectorIsNotPrinted(t *testing.T) {
 	})
 	t.Run("control: CLOUDSDK_CORE_ACCOUNT naming a login gcloud holds", func(t *testing.T) {
 		fake := gcptest.NewFakeSecretManager()
-		gcptest.UseFake(t, fake)
-		gcptest.UseNoADC(t)
-		gcptest.UseGcloud(t, "ada@example.com", "grace@example.com")
+		stores := newTestStores(t)
+		gcptest.UseFake(t, &stores.gcp, fake)
+		gcptest.UseNoADC(t, &stores.gcp)
+		gcptest.UseGcloud(t, &stores.gcp, "ada@example.com", "grace@example.com")
 		t.Setenv("CLOUDSDK_CORE_ACCOUNT", "grace@example.com")
 		startSecretBrokerWith(t, gcpTestSettings(), alwaysServed)
-		if _, stderr, code := runSecret("list"); code != 0 {
+		if _, stderr, code := runSecretOn(t, stores, "list"); code != 0 {
 			t.Fatalf("exit %d, stderr %q; want 0", code, stderr)
 		}
 	})
 	for _, gcloud := range []bool{true, false} {
 		t.Run(fmt.Sprintf("CLOUDSDK_ACTIVE_CONFIG_NAME, gcloud on PATH %v", gcloud), func(t *testing.T) {
 			fake := gcptest.NewFakeSecretManager()
-			gcptest.UseFake(t, fake)
+			stores := newTestStores(t)
+			gcptest.UseFake(t, &stores.gcp, fake)
 			holdScratchTest(fake)
 			startMetadataServer(t, "machine@example.iam.gserviceaccount.com")
-			useGcloudConfigurations(t, "box", orderConfigurations)
+			useGcloudConfigurations(t, &stores.gcp, "box", orderConfigurations)
 			if !gcloud {
 				t.Setenv("PATH", t.TempDir())
 			}
 			t.Setenv("CLOUDSDK_ACTIVE_CONFIG_NAME", secret)
 			startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 
-			_, stderr, code := runSecret("show", "SCRATCH_TEST")
+			_, stderr, code := runSecretOn(t, stores, "show", "SCRATCH_TEST")
 			if code != 1 {
 				t.Fatalf("exit %d, stderr %q; want 1", code, stderr)
 			}
@@ -481,13 +495,14 @@ func TestARefusedGcloudSelectorIsNotPrinted(t *testing.T) {
 	}
 	t.Run("control: CLOUDSDK_ACTIVE_CONFIG_NAME naming a configuration this machine holds", func(t *testing.T) {
 		fake := gcptest.NewFakeSecretManager()
-		gcptest.UseFake(t, fake)
+		stores := newTestStores(t)
+		gcptest.UseFake(t, &stores.gcp, fake)
 		holdScratchTest(fake)
 		startMetadataServer(t, "machine@example.iam.gserviceaccount.com")
-		useGcloudConfigurations(t, "box", orderConfigurations)
+		useGcloudConfigurations(t, &stores.gcp, "box", orderConfigurations)
 		t.Setenv("CLOUDSDK_ACTIVE_CONFIG_NAME", "person")
 		startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-		if _, stderr, code := runSecret("show", "SCRATCH_TEST"); code != 0 {
+		if _, stderr, code := runSecretOn(t, stores, "show", "SCRATCH_TEST"); code != 0 {
 			t.Fatalf("exit %d, stderr %q; want 0", code, stderr)
 		}
 	})
@@ -515,7 +530,9 @@ func TestGcloudsStandardErrorIsNotPrinted(t *testing.T) {
 			"using the active gcloud account (gcloud configuration default): ada@example.com"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			gcptest.UseNoADC(t)
+			stores := newTestStores(t)
+			gcptest.UsePathGcloud(&stores.gcp)
+			gcptest.UseNoADC(t, &stores.gcp)
 			script := strings.Join([]string{
 				"#!/bin/sh",
 				`case "$1 $2" in`,
@@ -533,10 +550,10 @@ func TestGcloudsStandardErrorIsNotPrinted(t *testing.T) {
 			t.Setenv("PATH", dir)
 			t.Setenv("CLOUDSDK_CORE_ACCOUNT", "")
 			fake := gcptest.NewFakeSecretManager()
-			gcptest.UseFake(t, fake)
+			gcptest.UseFake(t, &stores.gcp, fake)
 			startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 
-			_, stderr, code := runSecret("list")
+			_, stderr, code := runSecretOn(t, stores, "list")
 			if code != row.code {
 				t.Fatalf("exit %d, stderr %q; want %d", code, stderr, row.code)
 			}
@@ -578,13 +595,15 @@ func TestTheWellKnownCredentialsFileIsNamedByItsSettingNeverItsPath(t *testing.T
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := gcptest.NewFakeSecretManager()
-			gcptest.UseFake(t, fake)
+			stores := newTestStores(t)
+			gcptest.UseCredentialsFileLoading(&stores.gcp)
+			gcptest.UseFake(t, &stores.gcp, fake)
 			holdScratchTest(fake)
 			startMetadataServer(t, "machine@example.iam.gserviceaccount.com")
-			useGcloudConfigurations(t, "box", orderConfigurations)
+			useGcloudConfigurations(t, &stores.gcp, "box", orderConfigurations)
 			t.Setenv("CLOUDSDK_CONFIG", row.dir(t))
 			startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-			_, stderr, code := runSecret("show", "SCRATCH_TEST")
+			_, stderr, code := runSecretOn(t, stores, "show", "SCRATCH_TEST")
 			if code != row.code {
 				t.Fatalf("exit %d, stderr %q; want %d", code, stderr, row.code)
 			}
@@ -613,20 +632,21 @@ func TestAnAccountGooglesAnswerNamesPrintsOnlyWhereItIsAServiceAccounts(t *testi
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := gcptest.NewFakeSecretManager()
-			gcptest.UseFake(t, fake)
-			gcptest.UseNoADC(t)
-			gcptest.UseNoGcloud(t)
+			stores := newTestStores(t)
+			gcptest.UseFake(t, &stores.gcp, fake)
+			gcptest.UseNoADC(t, &stores.gcp)
+			gcptest.UseNoGcloud(t, &stores.gcp)
 			args := []string{"list"}
 			if row.owner {
-				t.Cleanup(gcp.SwapHooks(gcp.Hooks{Userinfo: func(context.Context, *google.Credentials) (string, error) { return row.email, nil }}))
+				stores.gcp.Userinfo = func(context.Context, *google.Credentials) (string, error) { return row.email, nil }
 				t.Setenv("CLOUDSDK_AUTH_ACCESS_TOKEN", "lent-ada-token")
 				args = []string{"create", "NEW_TEST", "--owner", "me", "--tier", "agent"}
 			} else {
-				gcptest.UseIdentity(t, "", row.email)
+				gcptest.UseIdentity(t, &stores.gcp, "", row.email)
 			}
 			broker := startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 			refuseValueReads(t)
-			_, stderr, _ := runSecret(args...)
+			_, stderr, _ := runSecretOn(t, stores, args...)
 			wantNamedNotPrinted(t, "stderr", stderr, []string{row.want}, "hunter2pw-", "forged line")
 			if row.owner {
 				requireNothingWritten(t, fake, broker)

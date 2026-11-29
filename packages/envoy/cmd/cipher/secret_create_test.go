@@ -92,8 +92,8 @@ func TestSecretCreateEndsAStoreCallThatNeverAnswersAtItsDeadline(t *testing.T) {
 						<-release
 					}
 				}
-				gcptest.UseFake(t, fake)
-				gcptest.UseIdentity(t, "authorized_user", "ada@example.com")
+				gcptest.UseFake(t, &stores.gcp, fake)
+				gcptest.UseIdentity(t, &stores.gcp, "authorized_user", "ada@example.com")
 				broker = startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 				want = append(want, "DeadlineExceeded", "a late add may still land", "`agent-secrets secret show NEW_TEST`")
 			case "aws":

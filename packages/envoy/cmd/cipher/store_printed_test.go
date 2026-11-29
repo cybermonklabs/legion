@@ -123,12 +123,13 @@ func TestAStoresRefusalPrintsItsCodeNeverItsMessage(t *testing.T) {
 			secretmanagerpb.RegisterSecretManagerServiceServer(server, fake)
 			go func() { _ = server.Serve(lis) }()
 			t.Cleanup(server.Stop)
-			gcptest.UseDialTo(t, lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
-			gcptest.UseNoADC(t)
-			gcptest.UseNoGcloud(t)
-			gcptest.UseLentAccessToken(t, "lent-store-token", "ada@example.com")
+			stores := newTestStores(t)
+			gcptest.UseDialTo(&stores.gcp, lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+			gcptest.UseNoADC(t, &stores.gcp)
+			gcptest.UseNoGcloud(t, &stores.gcp)
+			gcptest.UseLentAccessToken(t, &stores.gcp, "lent-store-token", "ada@example.com")
 			startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-			_, stderr, code := runSecret("list")
+			_, stderr, code := runSecretOn(t, stores, "list")
 			if code != 1 {
 				t.Fatalf("exit %d, stderr %q; want 1", code, stderr)
 			}

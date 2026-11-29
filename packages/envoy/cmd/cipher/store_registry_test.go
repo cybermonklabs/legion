@@ -66,7 +66,7 @@ func TestSettingsKeepEachStoresFields(t *testing.T) {
 // opens any store's client: no AWS client is loaded, no Secret Manager client dialled, and no
 // memory store opened.
 func TestAnUnknownStoreIsRefusedBeforeAnyCall(t *testing.T) {
-	opened := storeOpens(t)
+	stores, opened := storeOpens(t)
 	// The settings carry every field the AWS store reads, so a form that fell back to a store it
 	// registers would get as far as opening that store's client, which storeOpens counts.
 	settings := awsTestSettings()
@@ -74,7 +74,7 @@ func TestAnUnknownStoreIsRefusedBeforeAnyCall(t *testing.T) {
 	startSecretBrokerWith(t, settings, alwaysServed)
 	refuseValueReads(t)
 	for _, form := range [][]string{{"list"}, {"show", "HELD_KEY"}, {"create", "NEW_KEY", "--owner", "shared", "--tier", "agent"}, {"set", "HELD_KEY"}, {"retag", "HELD_KEY", "--tier", "human"}, {"delete", "HELD_KEY"}, {"restore", "HELD_KEY"}} {
-		_, stderr, code := runSecret(form...)
+		_, stderr, code := runSecretOn(t, stores, form...)
 		if code != 1 || !strings.Contains(stderr, `unknown secret store "example-store"`) {
 			t.Errorf("secret %s: exit %d, stderr %q; want exit 1 naming unknown secret store \"example-store\"", strings.Join(form, " "), code, stderr)
 		}

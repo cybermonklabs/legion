@@ -29,6 +29,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/shellword"
@@ -158,13 +159,14 @@ func (m *metadataServer) tokenRequests() int {
 // (gcloud-not-a-secret-for-ACCOUNT, or a refresh failure while STUB_GCLOUD_REFUSE_TOKEN is set),
 // where the configuration is the --configuration= its command line names, else
 // CLOUDSDK_ACTIVE_CONFIG_NAME, else active_config, and CLOUDSDK_CORE_ACCOUNT, where set, replaces
-// that configuration's account; any other command fails. Where the configuration names no
+// that configuration's account; any other command fails, and o finds gcloud on PATH
+// (gcptest.UsePathGcloud). Where the configuration names no
 // account, the effective account is the active configuration's, as real gcloud on a Compute
 // Engine VM answers one with the metadata server's service account (its core/account callback):
 // measured on a developer's Compute Engine VM on 2026-11-15, `gcloud config list
 // --configuration=person` for a configuration whose file is `[core]` alone named the VM's
 // account. It answers the configuration directory.
-func useGcloudConfigurations(t *testing.T, active string, configs map[string]string) string {
+func useGcloudConfigurations(t *testing.T, o *gcp.Options, active string, configs map[string]string) string {
 	t.Helper()
 	home := t.TempDir()
 	dir := filepath.Join(home, ".config", "gcloud")
@@ -215,6 +217,7 @@ func useGcloudConfigurations(t *testing.T, active string, configs map[string]str
 	t.Setenv("HOME", home)
 	t.Setenv("CLOUDSDK_CONFIG", dir)
 	t.Setenv("PATH", bin)
+	gcptest.UsePathGcloud(o)
 	for _, name := range []string{"CLOUDSDK_AUTH_ACCESS_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS", "CLOUDSDK_ACTIVE_CONFIG_NAME", "CLOUDSDK_CORE_ACCOUNT"} {
 		t.Setenv(name, "")
 	}
@@ -285,19 +288,22 @@ func TestGCPSecretCredentialOrder(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := gcptest.NewFakeSecretManager()
-			gcptest.UseFake(t, fake)
+			stores := newTestStores(t)
+			gcptest.UseMetadataServer(&stores.gcp)
+			gcptest.UseCredentialsFileLoading(&stores.gcp)
+			gcptest.UseFake(t, &stores.gcp, fake)
 			holdScratchTest(fake)
 			startMetadataServer(t, "machine@example.iam.gserviceaccount.com")
 			var dir string
 			if strings.HasPrefix(row.name, "1 ") {
-				dir = useGcloudConfigurations(t, "", nil)
+				dir = useGcloudConfigurations(t, &stores.gcp, "", nil)
 				t.Setenv("PATH", t.TempDir())
 			} else {
-				dir = useGcloudConfigurations(t, "box", orderConfigurations)
+				dir = useGcloudConfigurations(t, &stores.gcp, "box", orderConfigurations)
 			}
 			useOrderSources(t, dir, startGoogleTokenServer(t), row.setup)
 			startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-			_, stderr, code := runSecret(append([]string{"show", "SCRATCH_TEST"}, row.args...)...)
+			_, stderr, code := runSecretOn(t, stores, append([]string{"show", "SCRATCH_TEST"}, row.args...)...)
 			if code != 0 {
 				t.Fatalf("exit %d, stderr %q; want 0", code, stderr)
 			}
@@ -316,8 +322,10 @@ func TestGCPSecretCredentialOrder(t *testing.T) {
 func TestGCPSecretNoSourceListsEverySource(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_order_test.go:321); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:64).
 	fake := gcptest.NewFakeSecretManager()
-	gcptest.UseFake(t, fake)
-	dir := useGcloudConfigurations(t, "", nil)
+	stores := newTestStores(t)
+	gcptest.UseMetadataServer(&stores.gcp)
+	gcptest.UseFake(t, &stores.gcp, fake)
+	dir := useGcloudConfigurations(t, &stores.gcp, "", nil)
 	t.Setenv("PATH", t.TempDir())
 	// A port the test holds and nothing listens on, so no other process can take it and answer
 	// as a metadata server (testport.Refused).
@@ -325,7 +333,7 @@ func TestGCPSecretNoSourceListsEverySource(t *testing.T) {
 	startSecretBrokerWith(t, gcpTestSettings(), alwaysServed)
 	meter := testwait.StartStallMeter(t)
 	started := time.Now()
-	_, stderr, code := runSecret("show", "SCRATCH_TEST")
+	_, stderr, code := runSecretOn(t, stores, "show", "SCRATCH_TEST")
 	requireOnTime(t, meter, "the command with no source present", started, 0)
 	if code != 1 {
 		t.Fatalf("exit %d, stderr %q; want 1", code, stderr)
@@ -355,7 +363,7 @@ func TestGCPSecretPresentButBrokenSourceStops(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_order_test.go:367).
 	for _, row := range []struct {
 		name     string
-		use      func(t *testing.T, dir, tokenURI string, fake *gcptest.FakeSecretManager)
+		use      func(t *testing.T, o *gcp.Options, dir, tokenURI string, fake *gcptest.FakeSecretManager)
 		args     []string
 		code     int
 		says     []string
@@ -363,14 +371,14 @@ func TestGCPSecretPresentButBrokenSourceStops(t *testing.T) {
 	}{
 		{
 			name: "core account not held",
-			use: func(t *testing.T, _, _ string, _ *gcptest.FakeSecretManager) {
+			use: func(t *testing.T, o *gcp.Options, _, _ string, _ *gcptest.FakeSecretManager) {
 				t.Setenv("CLOUDSDK_CORE_ACCOUNT", "nobody@example.com")
 			},
 			code: 1, says: []string{"CLOUDSDK_CORE_ACCOUNT names an account gcloud holds no login for (not printed;"},
 		},
 		{
 			name: "credentials file does not parse",
-			use: func(t *testing.T, _, _ string, _ *gcptest.FakeSecretManager) {
+			use: func(t *testing.T, o *gcp.Options, _, _ string, _ *gcptest.FakeSecretManager) {
 				path := filepath.Join(t.TempDir(), "credentials.json")
 				if err := os.WriteFile(path, []byte("not json"), 0o600); err != nil {
 					t.Fatal(err)
@@ -381,7 +389,7 @@ func TestGCPSecretPresentButBrokenSourceStops(t *testing.T) {
 		},
 		{
 			name: "well-known file does not parse",
-			use: func(t *testing.T, dir, _ string, _ *gcptest.FakeSecretManager) {
+			use: func(t *testing.T, o *gcp.Options, dir, _ string, _ *gcptest.FakeSecretManager) {
 				if err := os.WriteFile(filepath.Join(dir, "application_default_credentials.json"), []byte("not json"), 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -390,7 +398,7 @@ func TestGCPSecretPresentButBrokenSourceStops(t *testing.T) {
 		},
 		{
 			name: "refused under the first source",
-			use: func(t *testing.T, dir, tokenURI string, fake *gcptest.FakeSecretManager) {
+			use: func(t *testing.T, o *gcp.Options, dir, tokenURI string, fake *gcptest.FakeSecretManager) {
 				useOrderSources(t, dir, tokenURI, orderSetup{wellKnown: "wk@example.iam.gserviceaccount.com", chosenConfig: "person", credentialsFile: "gac@example.iam.gserviceaccount.com", lentToken: "lent-token"})
 				fake.Mu.Lock()
 				fake.RefuseMethods = map[string]codes.Code{"GetSecret": codes.PermissionDenied}
@@ -400,22 +408,22 @@ func TestGCPSecretPresentButBrokenSourceStops(t *testing.T) {
 		},
 		{
 			name: "chosen configuration names no account",
-			use: func(t *testing.T, _, _ string, _ *gcptest.FakeSecretManager) {
-				useGcloudConfigurations(t, "box", map[string]string{"box": "box@example.iam.gserviceaccount.com", "person": ""})
+			use: func(t *testing.T, o *gcp.Options, _, _ string, _ *gcptest.FakeSecretManager) {
+				useGcloudConfigurations(t, o, "box", map[string]string{"box": "box@example.iam.gserviceaccount.com", "person": ""})
 				t.Setenv("CLOUDSDK_ACTIVE_CONFIG_NAME", "person")
 			},
 			code: 1, says: []string{"the gcloud configuration person", "names no account"},
 		},
 		{
 			name: "missing configuration",
-			use: func(t *testing.T, _, _ string, _ *gcptest.FakeSecretManager) {
+			use: func(t *testing.T, o *gcp.Options, _, _ string, _ *gcptest.FakeSecretManager) {
 				t.Setenv("CLOUDSDK_ACTIVE_CONFIG_NAME", "missing")
 			},
 			code: 1, says: []string{"CLOUDSDK_ACTIVE_CONFIG_NAME names a gcloud configuration this machine does not hold (not printed; gcloud configurations here: box, person)"},
 		},
 		{
 			name: "active gcloud refresh fails",
-			use: func(t *testing.T, _, _ string, _ *gcptest.FakeSecretManager) {
+			use: func(t *testing.T, o *gcp.Options, _, _ string, _ *gcptest.FakeSecretManager) {
 				t.Setenv("STUB_GCLOUD_REFUSE_TOKEN", "1")
 			},
 			code: 1, says: []string{"the active gcloud account (gcloud configuration box)", "`gcloud auth print-access-token` failed for box@example.iam.gserviceaccount.com: exit status 1: run the same gcloud command yourself to see its message"},
@@ -423,13 +431,15 @@ func TestGCPSecretPresentButBrokenSourceStops(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := gcptest.NewFakeSecretManager()
-			gcptest.UseFake(t, fake)
+			stores := newTestStores(t)
+			gcptest.UseCredentialsFileLoading(&stores.gcp)
+			gcptest.UseFake(t, &stores.gcp, fake)
 			holdScratchTest(fake)
 			metadata := startMetadataServer(t, "machine@example.iam.gserviceaccount.com")
-			dir := useGcloudConfigurations(t, "box", orderConfigurations)
-			row.use(t, dir, startGoogleTokenServer(t), fake)
+			dir := useGcloudConfigurations(t, &stores.gcp, "box", orderConfigurations)
+			row.use(t, &stores.gcp, dir, startGoogleTokenServer(t), fake)
 			startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-			_, stderr, code := runSecret(append([]string{"show", "SCRATCH_TEST"}, row.args...)...)
+			_, stderr, code := runSecretOn(t, stores, append([]string{"show", "SCRATCH_TEST"}, row.args...)...)
 			if code != row.code {
 				t.Fatalf("exit %d, stderr %q; want %d", code, stderr, row.code)
 			}
@@ -540,15 +550,17 @@ func TestGCPSecretMetadataSourceIsPresentWhenItYieldsAToken(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := gcptest.NewFakeSecretManager()
-			gcptest.UseFake(t, fake)
+			stores := newTestStores(t)
+			gcptest.UseMetadataServer(&stores.gcp)
+			gcptest.UseFake(t, &stores.gcp, fake)
 			holdScratchTest(fake)
-			useGcloudConfigurations(t, "", nil)
+			useGcloudConfigurations(t, &stores.gcp, "", nil)
 			t.Setenv("PATH", t.TempDir())
 			startPartialMetadataServer(t, row.token, row.email)
 			startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 			meter := testwait.StartStallMeter(t)
 			started := time.Now()
-			_, stderr, code := runSecret("show", "SCRATCH_TEST")
+			_, stderr, code := runSecretOn(t, stores, "show", "SCRATCH_TEST")
 			took := requireOnTime(t, meter, "the command against this metadata server", started, row.waits)
 			if code != row.code {
 				t.Fatalf("exit %d after %s, stderr %q; want %d", code, took, stderr, row.code)

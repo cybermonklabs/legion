@@ -439,8 +439,9 @@ func TestGCPSecretCreateStoresNoValueThatEndsPastItsWindow(t *testing.T) {
 	valueReadWindow = window
 	t.Cleanup(func() { valueReadWindow = restoreWindow })
 	fake := gcptest.NewFakeSecretManager()
-	gcptest.UseFake(t, fake)
-	gcptest.UseIdentity(t, "authorized_user", "ada@example.com")
+	stores := newTestStores(t)
+	gcptest.UseFake(t, &stores.gcp, fake)
+	gcptest.UseIdentity(t, &stores.gcp, "authorized_user", "ada@example.com")
 	broker := startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 	useTerminal(t)
 	stdinTerminal = func(io.Reader) (int, bool) { return terminal, true }
@@ -468,7 +469,7 @@ func TestGCPSecretCreateStoresNoValueThatEndsPastItsWindow(t *testing.T) {
 	done := make(chan result, 1)
 	go func() {
 		defer close(ended)
-		_, stderr, code := runSecret("create", "NEW_TEST", "--owner", "me", "--tier", "agent")
+		_, stderr, code := runSecretOn(t, stores, "create", "NEW_TEST", "--owner", "me", "--tier", "agent")
 		done <- result{stderr, code}
 	}()
 	awaitEchoOff(t, terminal)

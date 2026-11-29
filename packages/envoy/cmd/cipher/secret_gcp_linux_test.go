@@ -67,8 +67,9 @@ func TestGcloudSignInSignalHelper(t *testing.T) {
 		useStoreCallDeadline(t, deadline)
 	}
 	fake := gcptest.NewFakeSecretManager()
-	gcptest.UseFake(t, fake)
-	gcptest.UseNoADC(t)
+	stores := newTestStores(t)
+	gcptest.UseFake(t, &stores.gcp, fake)
+	gcptest.UseNoADC(t, &stores.gcp)
 	at := os.Getenv(gcloudSignalAt)
 	last := "wait"
 	if at == childWaited {
@@ -94,9 +95,10 @@ func TestGcloudSignInSignalHelper(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", filepath.Dir(gcloud)+":/usr/bin:/bin")
+	gcptest.UsePathGcloud(&stores.gcp)
 	t.Setenv("CLOUDSDK_CORE_ACCOUNT", "")
 	startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-	_, stderr, code := runSecret("list")
+	_, stderr, code := runSecretOn(t, stores, "list")
 	fmt.Println("RETURNED", code, stderr)
 }
 

@@ -367,12 +367,13 @@ func TestGCPLiveRunsTheWriterContract(t *testing.T) {
 			}
 		})
 		arms := &liveArms{arms: map[string]liveArm{}}
-		t.Cleanup(SwapHooks(Hooks{ClientDial: func(ctx context.Context, creds *google.Credentials, interceptor grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
+		// The live writer reaches the real Google: only its client dial is its own, chaining the arms.
+		live := Options{ClientDial: func(ctx context.Context, creds *google.Credentials, interceptor grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
 			return secretmanager.NewClient(ctx, option.WithCredentials(creds), option.WithLogger(slog.New(slog.DiscardHandler)),
 				option.WithGRPCDialOption(grpc.WithChainUnaryInterceptor(interceptor, arms.intercept)))
-		}}))
+		}}
 		settings := secretstore.Settings{Store: Name, Prefix: prefix, Fields: map[string]string{"gcp_project": project, "kms_key_name": key}}
-		w, err := Backend{}.OpenWriter(ctx, settings, secretstore.WriterOptions{Run: liveRun})
+		w, err := Backend{}.OpenWriter(ctx, settings, secretstore.WriterOptions{Run: liveRun, Stores: []secretstore.StoreOptions{live}})
 		if err != nil {
 			t.Fatal(err)
 		}

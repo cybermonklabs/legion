@@ -103,7 +103,7 @@ func checkSettingsKMSKeyName(settings writerSettings) error {
 // externalAccountCredentials. A file it cannot read is the os error, one the check refuses a
 // fileRefusal, and one it cannot load errUnloadableCredentials, never a library's or
 // encoding/json's error, which quote the file's fields (credentialsFileRefusal). It is
-// Hooks.CredentialsFile unless a test swaps it.
+// Options.CredentialsFile's production default.
 func loadCredentialsFile(ctx context.Context, path string) (*google.Credentials, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -158,7 +158,7 @@ var errUnloadableCredentials = errors.New("holds no Google Cloud credential this
 
 // credentialsFileRefusal is the refusal of the credentials file file names (a phrase, such as
 // "the credentials file GOOGLE_APPLICATION_CREDENTIALS names") whose load failed with err
-// (Hooks.CredentialsFile): fixed text for a file it could not load, the check's reason for one it
+// (Options.CredentialsFile): fixed text for a file it could not load, the check's reason for one it
 // refused, else the system's reason alone (redact.File), which drops the path. The file holds a
 // credential, and a variable meant for its path is where a person who pasted the credential itself
 // puts it.
@@ -174,7 +174,7 @@ func credentialsFileRefusal(file string, err error) error {
 }
 
 // metadataGenericPrincipal is how a refusal and the "using" line name the metadata server's
-// credential when its email read did not answer in time (Hooks.MetadataPrincipal): the identity is
+// credential when its email read did not answer in time (Options.MetadataPrincipal): the identity is
 // this machine's or this pod's, named no more exactly, so a slow or failed email read never
 // keeps the command from signing in under the token.
 const metadataGenericPrincipal = "this machine's or this pod's identity"
@@ -185,8 +185,8 @@ const metadataGenericPrincipal = "this machine's or this pod's identity"
 // connection within googleidentity.ProbeTimeout, no answer within the token read's bound, or an
 // answer that is not Google's - is the absence newWriter skips; any other error is a Google
 // server that is present but could not mint a token, which stops the command. It never reads the
-// email: that is metadataPrincipal's separate, best-effort job. It is Hooks.MetadataToken unless
-// a test swaps it.
+// email: that is metadataPrincipal's separate, best-effort job. It is Options.MetadataToken's
+// production default.
 func metadataToken(ctx context.Context) (*google.Credentials, error) {
 	source := googleidentity.AccessTokenSource()
 	first, err := source.Token()
@@ -199,7 +199,7 @@ func metadataToken(ctx context.Context) (*google.Credentials, error) {
 // metadataPrincipal is the account the metadata server names for this machine
 // (googleidentity.Probe, within ProbeTimeout), best effort: "" where the read fails or is slow,
 // so the refusal falls back to metadataGenericPrincipal rather than making a flaky email read
-// decide whether a command runs. It is Hooks.MetadataPrincipal unless a test swaps it.
+// decide whether a command runs. It is Options.MetadataPrincipal's production default.
 func metadataPrincipal(ctx context.Context) string {
 	email, err := googleidentity.Probe(ctx)
 	if err != nil {
@@ -216,7 +216,7 @@ const UserinfoURL = "https://www.googleapis.com/oauth2/v2/userinfo"
 // (writer.PersonEmail). A failure names the endpoint and its status and registered code
 // (redact.Answered), or the failure's class (redact.Class), and never Google's body or x/oauth2's
 // words: a Google error body has carried a token, and x/oauth2 keeps the token endpoint's body in
-// the error a refused refresh answers. It is Hooks.Userinfo unless a test swaps it, so no form's
+// the error a refused refresh answers. It is Options.Userinfo's production default, so no form's
 // test makes a network call for it.
 func userinfo(ctx context.Context, creds *google.Credentials) (string, error) {
 	httpClient := oauth2.NewClient(ctx, creds.TokenSource)
@@ -239,7 +239,7 @@ func userinfo(ctx context.Context, creds *google.Credentials) (string, error) {
 }
 
 // dialClient builds the Secret Manager client for creds, every call it makes through
-// interceptor (storeInterceptor, which words each failure). A test swaps it (Hooks.ClientDial) to
+// interceptor (storeInterceptor, which words each failure). A test arms its own (Options.ClientDial) to
 // dial a local fake Secret Manager server instead of the real API, and a replacement installs
 // interceptor too: a client it builds on a connection it dialled itself ignores the dial options
 // given here. option.WithLogger discards the SDK's own debug log (GOOGLE_SDK_GO_LOGGING_LEVEL): at
@@ -275,7 +275,7 @@ func personAccount(email string) bool {
 
 // newWriter signs every form, a read and a write alike, in with the credential of the first
 // source present, in this order (gcpSource), and dials the Secret Manager client under it
-// (Hooks.ClientDial); a gcloud source runs gcloud through run:
+// (Options.ClientDial); a gcloud source runs gcloud through run:
 //
 //  1. CLOUDSDK_AUTH_ACCESS_TOKEN, a lent access token;
 //  2. GOOGLE_APPLICATION_CREDENTIALS, the credentials file it names;
@@ -283,7 +283,7 @@ func personAccount(email string) bool {
 //     name;
 //  4. the well-known credentials file (wellKnownCredentialsFile);
 //  5. the active gcloud account, where gcloud is on PATH and holds a login;
-//  6. the metadata server, where it yields a token (Hooks.MetadataToken).
+//  6. the metadata server, where it yields a token (Options.MetadataToken).
 //
 // A source that is absent is skipped. One that is present but fails - a file it cannot parse, a
 // refresh that fails, an account gcloud does not hold - stops the command with its error, and no
@@ -296,12 +296,12 @@ func personAccount(email string) bool {
 // of gcloud's auth settings that fails or is slow names the principal less exactly and never
 // stops the command. Its list, describe and value reads are the broker's own Store's over the same
 // client, whose failures storeInterceptor words (secretstore.ClientWords).
-func newWriter(ctx context.Context, settings writerSettings, run secretstore.RunChild) (*writer, error) {
-	b := &writer{settings: settings, run: run}
+func newWriter(ctx context.Context, settings writerSettings, run secretstore.RunChild, opts Options) (*writer, error) {
+	b := &writer{settings: settings, run: run, opts: opts}
 	if err := b.signIn(ctx); err != nil {
 		return nil, err
 	}
-	client, err := hooks.ClientDial(ctx, b.storeCredentials(), b.storeInterceptor)
+	client, err := b.opts.ClientDial(ctx, b.storeCredentials(), b.storeInterceptor)
 	if err != nil {
 		return nil, fmt.Errorf("create the Secret Manager client: %w", err)
 	}
@@ -365,7 +365,7 @@ func (b *writer) signIn(ctx context.Context) error {
 	// sign-in read and signed in with, so it is no credential a person pasted.
 	if path := os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"); path != "" {
 		const file = "the credentials file GOOGLE_APPLICATION_CREDENTIALS names"
-		creds, err := hooks.CredentialsFile(ctx, path)
+		creds, err := b.opts.CredentialsFile(ctx, path)
 		if err != nil {
 			return credentialsFileRefusal(file, err)
 		}
@@ -388,7 +388,7 @@ func (b *writer) signIn(ctx context.Context) error {
 		if account != "" {
 			phrase = "the gcloud account (CLOUDSDK_CORE_ACCOUNT)"
 		}
-		gcloud, err := findGcloud(b.run)
+		gcloud, err := findGcloud(b.opts.FindGcloud, b.run)
 		if err != nil {
 			return fmt.Errorf("%s: %w", phrase, err)
 		}
@@ -401,7 +401,7 @@ func (b *writer) signIn(ctx context.Context) error {
 	} else if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 		skip(sourceWellKnownFile, "absent")
 	} else {
-		creds, err := hooks.CredentialsFile(ctx, path)
+		creds, err := b.opts.CredentialsFile(ctx, path)
 		if err != nil {
 			return credentialsFileRefusal(wellKnownCredentialsName(), err)
 		}
@@ -409,7 +409,7 @@ func (b *writer) signIn(ctx context.Context) error {
 		return nil
 	}
 
-	if gcloud, err := findGcloud(b.run); err != nil {
+	if gcloud, err := findGcloud(b.opts.FindGcloud, b.run); err != nil {
 		skip(sourceActiveGcloud, "no gcloud on PATH")
 	} else {
 		accounts, active, err := gcloudLogins(ctx, gcloud)
@@ -423,7 +423,7 @@ func (b *writer) signIn(ctx context.Context) error {
 		}
 	}
 
-	creds, err := hooks.MetadataToken(ctx)
+	creds, err := b.opts.MetadataToken(ctx)
 	switch {
 	case errors.Is(err, googleidentity.ErrNoMetadataServer):
 		skip(sourceMetadata, err.Error())
@@ -432,7 +432,7 @@ func (b *writer) signIn(ctx context.Context) error {
 	default:
 		// The metadata server's answer prints only where it is a service account's: it is any
 		// text whoever answers at GCE_METADATA_HOST writes, line breaks included.
-		principal := hooks.MetadataPrincipal(ctx)
+		principal := b.opts.MetadataPrincipal(ctx)
 		if !cipherclient.ServiceAccountShaped(principal) {
 			principal = metadataGenericPrincipal
 		}
@@ -531,7 +531,9 @@ type writer struct {
 	Store
 	settings writerSettings
 	// run is the CLI's tracker of the children its forms start, which runs every gcloud.
-	run    secretstore.RunChild
+	run secretstore.RunChild
+	// opts are the collaborators it reaches Google through, each set (Options.WithDefaults).
+	opts   Options
 	client *secretmanager.Client
 	creds  *google.Credentials
 	// source is the source creds came from, sourcePhrase names it, and principal is who creds act
@@ -565,7 +567,7 @@ func (b *writer) displayName(id string) string {
 // machine's commonly is), and an account that is no person's (personAccount): a service account's
 // email names no person.
 func (b *writer) PersonEmail(ctx context.Context) (string, error) {
-	email, err := hooks.Userinfo(ctx, b.creds)
+	email, err := b.opts.Userinfo(ctx, b.creds)
 	switch {
 	case err != nil:
 		return "", fmt.Errorf("Google's userinfo endpoint does not name the account behind %s, as it names none for a token without an email scope: %w", b.sourcePhrase, err)

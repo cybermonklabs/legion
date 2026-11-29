@@ -44,15 +44,16 @@ import (
 const unknownAuthority = "x509: certificate signed by unknown authority"
 
 // gcpInterceptor is the interceptor a GCP writer's Secret Manager client calls every call through,
-// which words each failure, as OpenWriter builds it under a lent token: the client dial hook it
-// hands it to keeps it and dials nothing a call reaches.
+// which words each failure, as OpenWriter builds it under a lent token: the client dial it hands it
+// to (gcp.Options.ClientDial) keeps it and dials nothing a call reaches.
 func gcpInterceptor(t *testing.T) grpc.UnaryClientInterceptor {
 	t.Helper()
-	gcptest.UseNoADC(t)
-	gcptest.UseNoGcloud(t)
-	gcptest.UseLentAccessToken(t, "lent-interceptor-token", "ada@example.com")
+	stores := newTestStores(t)
+	gcptest.UseNoADC(t, &stores.gcp)
+	gcptest.UseNoGcloud(t, &stores.gcp)
+	gcptest.UseLentAccessToken(t, &stores.gcp, "lent-interceptor-token", "ada@example.com")
 	var interceptor grpc.UnaryClientInterceptor
-	gcptest.UseDial(t, func(ctx context.Context, _ *google.Credentials, i grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
+	gcptest.UseDial(&stores.gcp, func(ctx context.Context, _ *google.Credentials, i grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
 		interceptor = i
 		conn, err := grpc.NewClient("127.0.0.1:1", grpc.WithTransportCredentials(insecure.NewCredentials()))
 		if err != nil {
@@ -60,7 +61,7 @@ func gcpInterceptor(t *testing.T) grpc.UnaryClientInterceptor {
 		}
 		return secretmanager.NewClient(ctx, option.WithGRPCConn(conn))
 	})
-	w, err := openSecretBackend(context.Background(), secretEnv{}, cipheraddr.New("https://broker.example"), gcpTestSettings())
+	w, err := openSecretBackend(context.Background(), stores.env(), cipheraddr.New("https://broker.example"), gcpTestSettings())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,12 +213,13 @@ func TestASecretManagerCallThatDidNotReachItSaysSo(t *testing.T) {
 				t.Cleanup(server.Stop)
 				to = unreachedTarget{lis.Addr().String(), []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}, []string{"10.0.0.1", "did not reach"}}
 			}
-			gcptest.UseDialTo(t, to.target, to.opts...)
-			gcptest.UseNoADC(t)
-			gcptest.UseNoGcloud(t)
-			gcptest.UseLentAccessToken(t, "lent-store-token", "ada@example.com")
+			stores := newTestStores(t)
+			gcptest.UseDialTo(&stores.gcp, to.target, to.opts...)
+			gcptest.UseNoADC(t, &stores.gcp)
+			gcptest.UseNoGcloud(t, &stores.gcp)
+			gcptest.UseLentAccessToken(t, &stores.gcp, "lent-store-token", "ada@example.com")
 			startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-			_, stderr, code := runSecret("list")
+			_, stderr, code := runSecretOn(t, stores, "list")
 			if code != 1 {
 				t.Fatalf("exit %d, stderr %q; want 1", code, stderr)
 			}

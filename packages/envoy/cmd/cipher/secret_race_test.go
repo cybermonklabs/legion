@@ -105,8 +105,9 @@ func TestAConcurrentRetagIsReportedAndOverwritesNothing(t *testing.T) {
 	})
 	t.Run("gcp", func(t *testing.T) {
 		fake := gcptest.NewFakeSecretManager()
-		gcptest.UseFake(t, fake)
-		gcptest.UseIdentity(t, "authorized_user", "ada@example.com")
+		stores := newTestStores(t)
+		gcptest.UseFake(t, &stores.gcp, fake)
+		gcptest.UseIdentity(t, &stores.gcp, "authorized_user", "ada@example.com")
 		settings := gcpTestSettings()
 		broker := startSecretBrokerWith(t, settings, gcpServedBy(fake, settings))
 		id := testGCPPrefix + "app-key"
@@ -123,7 +124,7 @@ func TestAConcurrentRetagIsReportedAndOverwritesNothing(t *testing.T) {
 			entry.EtagCounter++
 			entry.Secret.Etag = "2"
 		}
-		_, stderr, code := runSecret("retag", "APP_KEY", "--github-owners", "none")
+		_, stderr, code := runSecretOn(t, stores, "retag", "APP_KEY", "--github-owners", "none")
 		if code != 1 || !strings.Contains(stderr, "another write changed the secret after this retag read it") {
 			t.Fatalf("racing retag: exit %d stderr %q; want 1 naming the change", code, stderr)
 		}

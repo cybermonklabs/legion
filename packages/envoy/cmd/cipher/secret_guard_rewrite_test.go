@@ -563,8 +563,9 @@ func TestTheUncheckedLineFollowsOnlyALandedWrite(t *testing.T) {
 func TestARewriteGCPRefusesForARaceSaysAnotherWriterChangedTheTags(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:124).
 	fake := gcptest.NewFakeSecretManager()
-	gcptest.UseFake(t, fake)
-	gcptest.UseIdentity(t, "authorized_user", "ada@example.com")
+	stores := newTestStores(t)
+	gcptest.UseFake(t, &stores.gcp, fake)
+	gcptest.UseIdentity(t, &stores.gcp, "authorized_user", "ada@example.com")
 	settings := gcpTestSettings()
 	broker := startSecretBrokerWith(t, settings, gcpServedBy(fake, settings))
 	id := testGCPPrefix + "api-key"
@@ -595,7 +596,7 @@ func TestARewriteGCPRefusesForARaceSaysAnotherWriterChangedTheTags(t *testing.T)
 		entry.Secret.Etag = strconv.Itoa(entry.EtagCounter)
 		fake.Mu.Unlock()
 	}
-	_, stderr, code := runSecret("retag", "API_KEY", "--max-grant", "none")
+	_, stderr, code := runSecretOn(t, stores, "retag", "API_KEY", "--max-grant", "none")
 	if code != 1 || !strings.Contains(stderr, "the removal stands, but another writer changed API_KEY's tags after it, so its requesters were not written as") {
 		t.Fatalf("retag whose GCP rewrite raced: exit %d stderr %q; want 1, saying another writer changed the tags", code, stderr)
 	}

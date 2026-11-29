@@ -171,9 +171,10 @@ func (a *awsHooked) RestoreSecret(ctx context.Context, in *secretsmanager.Restor
 // Credentials.
 func gcpWriterRig(t *testing.T) secretstoretest.WriterRig {
 	fake := gcptest.NewFakeSecretManager()
-	gcptest.UseFake(t, fake)
-	gcptest.UseIdentity(t, "authorized_user", "ada@example.com")
-	w, err := gcp.Backend{}.OpenWriter(context.Background(), gcptest.Settings(), secretstore.WriterOptions{Run: gcptest.Run})
+	opts := gcptest.Failing(t)
+	gcptest.UseFake(t, &opts, fake)
+	gcptest.UseIdentity(t, &opts, "authorized_user", "ada@example.com")
+	w, err := gcp.Backend{}.OpenWriter(context.Background(), gcptest.Settings(), secretstore.WriterOptions{Run: gcptest.Run, Stores: []secretstore.StoreOptions{opts}})
 	if err != nil {
 		t.Fatal(err)
 	}

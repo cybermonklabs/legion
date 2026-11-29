@@ -16,7 +16,7 @@ type Options struct {
 }
 
 // StoreID is the AWS store's ID (Backend.ID).
-func (Options) StoreID() string { return "aws" }
+func (Options) StoreID() string { return Backend{}.ID() }
 
 // WithDefaults is o with each unset field its production default: the zero Options, main's, reach
 // the AWS SDK's own loading (loadClients).

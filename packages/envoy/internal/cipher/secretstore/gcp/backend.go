@@ -75,13 +75,19 @@ func (Backend) Place(s secretstore.Settings) string {
 
 // OpenWriter refuses settings whose prefix, project or key name do not agree
 // (checkSettingsKMSKeyName), then signs in with the first Google credential source present
-// (newWriter), running every gcloud through opts.Run.
+// (newWriter), running every gcloud through opts.Run and reaching Google through its own options
+// (Options, from opts; Google itself where they are unset). It refuses options for it that are not
+// an Options.
 func (Backend) OpenWriter(ctx context.Context, s secretstore.Settings, opts secretstore.WriterOptions) (secretstore.Writer, error) {
+	own, err := secretstore.OptionsFor[Options](opts)
+	if err != nil {
+		return nil, err
+	}
 	settings := settingsOf(s)
 	if err := checkSettingsKMSKeyName(settings); err != nil {
 		return nil, err
 	}
-	w, err := newWriter(ctx, settings, opts.Run)
+	w, err := newWriter(ctx, settings, opts.Run, own.WithDefaults())
 	if err != nil {
 		return nil, err
 	}

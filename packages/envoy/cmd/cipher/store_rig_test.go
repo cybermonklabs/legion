@@ -124,10 +124,11 @@ var storeRigs = map[string]func(t *testing.T) storeRig{
 	},
 	"gcp": func(t *testing.T) storeRig {
 		fake := gcptest.NewFakeSecretManager()
-		gcptest.UseFake(t, fake)
-		gcptest.UseIdentity(t, "authorized_user", "ada@example.com")
+		stores := newTestStores(t)
+		gcptest.UseFake(t, &stores.gcp, fake)
+		gcptest.UseIdentity(t, &stores.gcp, "authorized_user", "ada@example.com")
 		settings := gcpTestSettings()
-		return storeRig{store: gcpTypeStore{fake: fake, st: newTestStores(t)}, settings: settings, answer: gcpServedBy(fake, settings)}
+		return storeRig{store: gcpTypeStore{fake: fake, st: stores}, settings: settings, answer: gcpServedBy(fake, settings)}
 	},
 	"memory": func(t *testing.T) storeRig {
 		store := newMemoryTypeStore(t)
