@@ -103,10 +103,11 @@ const otherWriterMaxBytes = 7 << 20
 // has been sent a third time and the step is still running, so nothing but that move can end the
 // step: a step that went on sending past the end of its context never returns, and the row's
 // receive of its error gives up naming that. A step that gives up by itself after its second send
-// is caught: the row waits for a third send, which a step that sends again makes at once, one pause
-// (bucketAppliedInterval) of the wall clock after the second, and the row fails when it then finds
-// the step ended. The row looks for that end once, after the wait and just before it moves the
-// fake; a step that ends after that look is judged only by the check of the error it returns.
+// is caught: the row waits for a third send, which a step that sends again makes without the fake
+// moving, one pause (bucketAppliedInterval) of the wall clock after the second, and the row fails
+// when it then finds the step ended. The row looks for that end at each poll of its wait for the
+// third send and once more just before it moves the fake; a step that ends after that last look is
+// judged only by the check of the error it returns.
 func TestAnUpdateTheServerNeverAnswersIsSentAgainUntilTheWaitEnds(t *testing.T) {
 	t.Parallel()
 	js := &scriptedUpdateJetStream{config: nats.StreamConfig{Name: Stream, Replicas: 1}, neverAnswers: true}

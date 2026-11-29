@@ -158,10 +158,11 @@ func TestARefusedCreateIsSentOnce(t *testing.T) {
 // returns, and the row's receive of its error gives up naming that. It holds the sending again
 // too: a start that waited on its one read sends no second one, and the row's wait for the third
 // gives up naming that. A start that gives up by itself after its second read is caught: the row
-// waits for a third read, which a start that sends again makes at once, one pause
+// waits for a third read, which a start that sends again makes without the fake moving, one pause
 // (bucketAppliedInterval) of the wall clock after the second, and the row fails when it then finds
-// the start ended. The row looks for that end once, after the wait and just before it moves the
-// fake; a start that ends after that look is judged only by the checks of the error it returns.
+// the start ended. The row looks for that end at each poll of its wait for the third read and once
+// more just before it moves the fake; a start that ends after that last look is judged only by the
+// checks of the error it returns.
 func TestAStreamReadTheServerNeverAnswersIsGivenUpOn(t *testing.T) {
 	t.Parallel()
 	js := streamTestJetStream(t)
