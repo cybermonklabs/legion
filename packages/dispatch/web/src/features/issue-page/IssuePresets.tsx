@@ -149,6 +149,9 @@ export function IssuePresets({
   // time: opening the panel shuts the row's own, and the row's shuts the panel.
   const [versionOpen, setVersionOpen] = useState(false);
   const versionPanelId = `${ids}-version`;
+  // The last press React carried up through the version panel (`onPointerDown` below): a press
+  // in the panel, or in a list the panel opened.
+  const versionPress = useRef<Event | null>(null);
   useEffect(() => {
     if (open !== undefined) setVersionOpen(false);
   }, [open]);
@@ -157,14 +160,25 @@ export function IssuePresets({
     setOpen(undefined);
     const inDialog = (target: EventTarget | null) =>
       target instanceof Element && target.closest('[role="dialog"]') !== null;
+    // A press in the list the panel's picker opened (`MultiSelect`) is no press outside it,
+    // though the list stands outside the panel, portalled to the body: as `AnchoredPanel` counts
+    // a press in a panel opened inside it as one in itself, the reader picking a version, or
+    // typing in the list's text box, is still in the panel they opened the list from. The panel
+    // is no `AnchoredPanel`, since it is drawn while it is shut too, so it reads that press as
+    // React carries it: through the portal along React's own tree, to the panel's own handler.
+    // React hears the press at the body the list is portalled to, before it reaches this
+    // listener at the document, so the handler has marked it by then (`versionPress`).
     const closeOutside = (event: PointerEvent) => {
-      if (inDialog(event.target)) return;
+      if (inDialog(event.target) || event === versionPress.current) return;
       if (!(event.target instanceof Node) || wrapper.current?.contains(event.target) !== true) {
         setVersionOpen(false);
       }
     };
     // The press is the open menu's alone: the page's own Escape - which closes a document
-    // opened in place of the outline and turns a view off - waits for the next one.
+    // opened in place of the outline and turns a view off - waits for the next one. An Escape
+    // in the picker's list never reaches here: the list's `AnchoredPanel` takes it at the
+    // document's capture phase and stops it, so it closes the list alone and puts the reader
+    // back on the picker's trigger in the panel (`useNestedPanels`), whose next Escape is this.
     const closeOnEscape = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || inDialog(event.target)) return;
       event.preventDefault();
@@ -336,11 +350,17 @@ export function IssuePresets({
             <MenuMark />
           </button>
           {/* Drawn while it is shut too, so a version the reader picked, a name they typed and
-              a comparison they opened outlive the control closing. */}
+              a comparison they opened outlive the control closing. React hands its press
+              handler every press in it and in a list it opened, though that list is portalled
+              to the body, which is how the panel tells a press in its picker's list from one
+              outside it (`closeOutside`). */}
           <div
             className={`absolute top-full right-0 z-30 mt-1 w-max max-w-[min(480px,calc(100vw-24px))] rounded-[10px] border p-2 shadow-[0_12px_30px_rgba(28,25,23,0.18)] ${pageHairBorder} ${pagePaperBg}`}
             hidden={!versionOpen}
             id={versionPanelId}
+            onPointerDown={(event) => {
+              versionPress.current = event.nativeEvent;
+            }}
           >
             {toolbar}
           </div>

@@ -246,7 +246,10 @@ async function expectOnlyThreads(page: Page, where: string): Promise<void> {
     ).toHaveCount(0);
   }
   await expect(
-    issuePage(page).getByLabel(CONTROL_LABELS.version, { exact: true }),
+    issuePage(page).getByRole("button", {
+      includeHidden: true,
+      name: new RegExp(`^${CONTROL_LABELS.version} \\S`, "u"),
+    }),
     `${where} draws a version control`
   ).toHaveCount(0);
   await expect(composer(page), `${where} draws the box at the foot`).toBeHidden();

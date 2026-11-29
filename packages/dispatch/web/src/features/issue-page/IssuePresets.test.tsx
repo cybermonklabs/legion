@@ -1,11 +1,11 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
-import type { IssueDetails } from "../../api/types";
+import type { IssueDetails, Version } from "../../api/types";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/routes";
@@ -534,15 +534,16 @@ const ROW_ISSUE: IssueDetails = {
 const DOCUMENTS = presetPath("CORE-1", "documents");
 const NOTES_ADDRESS = buildIssuePath({ key: "CORE-1", kind: "artifact", slug: NOTES.slug });
 
-/** The page's own view row at the address the router holds, under the page's providers, as the
- *  page's root draws it, and where the router is: the address and the location's state. */
-function PageRow(): ReactNode {
+/** The page's own view row for `issue` at the address the router holds, under the page's
+ *  providers, as the page's root draws it, and where the router is: the address and the
+ *  location's state. */
+function PageRow({ issue }: { issue: IssueDetails }): ReactNode {
   const { pathname, search, state } = useLocation();
   const route = parseIssuePath(pathname, search);
   if (route === undefined) throw new Error(`${pathname} names no route`);
   return (
-    <ProvidersSlot issue={ROW_ISSUE} route={route}>
-      <ViewRowSlot issue={ROW_ISSUE} route={route} />
+    <ProvidersSlot issue={issue} route={route}>
+      <ViewRowSlot issue={issue} route={route} />
       <output aria-label="where" data-state={JSON.stringify(state ?? null)}>
         {`${pathname}${search}`}
       </output>
@@ -551,11 +552,15 @@ function PageRow(): ReactNode {
 }
 
 /** The page's view row at `address`, with `state` in its location where one is given, at
- *  `width` px, 1440 unless given, its reads answered; `done` takes it down and puts the width
- *  and the reads back. */
+ *  `width` px, 1440 unless given, for `issue`, `ROW_ISSUE` unless given, its reads answered;
+ *  `done` takes it down and puts the width and the reads back. */
 function drawPageRow(
   address: string,
-  { state, width = DESKTOP_WIDTH }: { state?: unknown; width?: number } = {}
+  {
+    issue = ROW_ISSUE,
+    state,
+    width = DESKTOP_WIDTH,
+  }: { issue?: IssueDetails; state?: unknown; width?: number } = {}
 ): { container: HTMLElement; done: () => void } {
   const restoreMatchMedia = stubViewport(width);
   const reads = stubReads();
@@ -563,7 +568,7 @@ function drawPageRow(
   const view = render(
     <MemoryRouter initialEntries={[{ pathname: address, state }]}>
       <AppProviders client={client}>
-        <PageRow />
+        <PageRow issue={issue} />
       </AppProviders>
     </MemoryRouter>
   );
@@ -866,5 +871,141 @@ test("Dashboard is the first control, draws no count, and a press of it while it
   } finally {
     phone.unmount();
     restorePhone();
+  }
+});
+
+/** Spec's own address, whose version control reads the spec's versions. */
+const SPEC = presetPath("CORE-1", "spec");
+
+/** A version of the issue's spec, as the issue's own read lists it, named `summary`. */
+function specVersion(number: number, summary: string): Version {
+  return { authors: [], created_at: "2026-11-05T00:00:00Z", named: true, number, summary };
+}
+
+/** The issue with two versions of its spec, which Spec's version control lists. */
+const VERSIONED_ISSUE: IssueDetails = {
+  ...ROW_ISSUE,
+  artifacts: [
+    {
+      ...artifact("artifact-spec", "spec", true),
+      versions: [specVersion(1, "Initial spec"), specVersion(2, "Second draft")],
+    },
+    NOTES,
+  ],
+};
+
+/** The name of the version picker's trigger: its list's, "Version", then the row it shows
+ *  (`MultiSelect`), which the row's small control, named "Version" alone, is not. */
+const VERSION_PICKER = new RegExp(`^${CONTROL_LABELS.version} \\S`, "u");
+
+/** The name of the version picker's open list. */
+const VERSION_LIST = `${CONTROL_LABELS.version} options`;
+
+/** The row's small control that opens the version panel, named "Version" alone. */
+function versionControl(): HTMLElement {
+  return screen.getByRole("button", { name: CONTROL_LABELS.version });
+}
+
+/** The version panel: the element its small control names (`aria-controls`). */
+function versionPanel(): HTMLElement {
+  const panel = document.getElementById(versionControl().getAttribute("aria-controls") ?? "");
+  if (panel === null) throw new Error("the version control names no panel");
+  return panel;
+}
+
+/** The version picker's trigger, in the version panel. */
+function versionPicker(): HTMLElement {
+  return within(versionPanel()).getByRole("button", { name: VERSION_PICKER });
+}
+
+/** Fails unless the version panel is `open`, saying `when`: its small control says whether it
+ *  is, and the panel is drawn only while it is. */
+function expectVersionPanel(open: boolean, when: string): void {
+  expect(versionControl(), when).toHaveAttribute("aria-expanded", String(open));
+  if (open) expect(versionPanel(), when).toBeVisible();
+  else expect(versionPanel(), when).not.toBeVisible();
+}
+
+/** Opens the version panel from its small control and then its picker from its trigger, as a
+ *  reader does, and hands back the picker's list, which `MultiSelect` portals to the body,
+ *  outside the panel. */
+async function openVersionPicker(user: UserEvent): Promise<HTMLElement> {
+  await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.version }));
+  await user.click(versionPicker());
+  return await screen.findByRole("listbox", { name: VERSION_LIST });
+}
+
+// Part N's R3: from 1024 px up the version control stands in a panel the row's small control
+// opens, and its picker is `main`'s one list (`MultiSelect`), which portals its rows to the body,
+// outside that panel. A press there is a press in the panel all the same, as `AnchoredPanel`
+// counts a press in a list opened inside a panel as one in that panel: a pick leaves the panel
+// open, with the focus on the picker's trigger, where the list hands it, and not on a trigger in
+// a shut panel, where it is lost. The case draws Spec's row at 1440 px (`DESKTOP_WIDTH`).
+test("a pick in the version panel's picker keeps the panel open with the focus on the picker", async () => {
+  const user = userEvent.setup();
+  const row = drawPageRow(SPEC, { issue: VERSIONED_ISSUE });
+  try {
+    const list = await openVersionPicker(user);
+    await user.click(within(list).getByRole("option", { name: /^Version 2 — Second draft/u }));
+    await waitFor(() => expect(where().textContent).toBe(`${SPEC}?v=2`));
+    expectVersionPanel(true, "after the pick");
+    expect(versionPicker()).toHaveFocus();
+  } finally {
+    row.done();
+  }
+});
+
+// Part N's R3: the picker's text box is in its portalled list too, so a press in it and the
+// words typed there narrow the list and leave the version panel open.
+test("typing in the picker's text box keeps the version panel open", async () => {
+  const user = userEvent.setup();
+  const row = drawPageRow(SPEC, { issue: VERSIONED_ISSUE });
+  try {
+    const list = await openVersionPicker(user);
+    expect(within(list).getAllByRole("option")).toHaveLength(3);
+    await user.click(screen.getByRole("combobox", { name: CONTROL_LABELS.search_versions }));
+    await user.keyboard("second");
+    expect(
+      within(list)
+        .getAllByRole("option")
+        .map((option) => option.textContent)
+    ).toEqual([expect.stringMatching(/^Version 2 — Second draft/u)]);
+    expectVersionPanel(true, "after typing in the picker's text box");
+  } finally {
+    row.done();
+  }
+});
+
+// Part N's R3, by `useNestedPanels`' rule: Escape in a list opened inside a panel closes that
+// list alone and puts the reader back on its trigger in the panel. The next Escape is the
+// panel's, and closes it.
+test("Escape in the picker's list closes the list alone", async () => {
+  const user = userEvent.setup();
+  const row = drawPageRow(SPEC, { issue: VERSIONED_ISSUE });
+  try {
+    await openVersionPicker(user);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox", { name: VERSION_LIST })).toBeNull();
+    expectVersionPanel(true, "after the first Escape");
+    expect(versionPicker()).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expectVersionPanel(false, "after the second Escape");
+    expect(where().textContent, "the second Escape turned Spec off").toBe(SPEC);
+  } finally {
+    row.done();
+  }
+});
+
+// A press outside the version panel and outside its picker's list closes both.
+test("a press outside the version panel and its picker's list closes both", async () => {
+  const user = userEvent.setup();
+  const row = drawPageRow(SPEC, { issue: VERSIONED_ISSUE });
+  try {
+    await openVersionPicker(user);
+    await user.click(where());
+    expect(screen.queryByRole("listbox", { name: VERSION_LIST })).toBeNull();
+    expectVersionPanel(false, "after a press outside both");
+  } finally {
+    row.done();
   }
 });
