@@ -32,11 +32,15 @@ var allPublicSkips = map[string]string{}
 
 // allPublicVolatile is the members of a GET row's answer, beside its drive's own volatile members,
 // that two servers' answers on one state differ in: the delivery reads stamp the moment each one
-// computed its answer. The read drive sends no GET that writes twice, so its drives list none.
+// computed its answer, under /api/v1 and under /api/v2, which answers them in the same shape. The
+// read drive sends no GET that writes twice, so its drives list none.
 var allPublicVolatile = map[string][]volatileMember{
 	"GET /api/v1/delivery/timeline": {{"measures.computed_at", readTime}},
 	"GET /api/v1/delivery/measures": {{"computed_at", readTime}},
 	"GET /api/v1/delivery/pipeline": {{"computed_at", readTime}},
+	"GET /api/v2/delivery/timeline": {{"measures.computed_at", readTime}},
+	"GET /api/v2/delivery/measures": {{"computed_at", readTime}},
+	"GET /api/v2/delivery/pipeline": {{"computed_at", readTime}},
 }
 
 // allPublicPair is the two servers TestAllPublicDeploymentUnchanged compares on one seeded
