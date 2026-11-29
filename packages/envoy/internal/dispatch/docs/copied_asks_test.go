@@ -1557,8 +1557,11 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 				awaitDone(t, "the copy's settlement", settled)
 			case "settlement first":
 				// The copy's settlement holds the copy lock, reconciled, while the answer waits on it.
-				// The hook holds the first settlement of the copy to reach it; a row that fails while
-				// it is held lets it go in its cleanup, which runs before the service's shutdown.
+				// The hook counts each settlement of the copy that reaches it and holds the first
+				// alone; a row that fails while it is held lets it go in its cleanup, which runs
+				// before the service's shutdown. Once the first has returned and the hook is taken
+				// out, the count must be one: a second settlement of the copy that reached the hook
+				// while it was installed fails the row.
 				reconciled, proceed := make(chan struct{}), make(chan struct{})
 				letSettlementGo := sync.OnceFunc(func() { close(proceed) })
 				testcleanup.Add(t, letSettlementGo)
@@ -1594,6 +1597,9 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 				letSettlementGo()
 				awaitDone(t, "the copy's settlement", settled)
 				service.afterSettleReconcile = nil
+				if n := reconciles.Load(); n != 1 {
+					t.Fatalf("%d settlements of the copy reached the reconcile hook while it was installed, want the one it held", n)
+				}
 				awaitDone(t, "the answer", answered)
 				// The settlement read the source before the answer, so the copy shows it open and owes
 				// the settlement the answer marked.
