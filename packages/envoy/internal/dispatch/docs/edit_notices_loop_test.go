@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -14,24 +16,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // newEditNoticeSweeper is a second document service on database that only sweeps, as another
-// process's would: given a traced store, every statement its loop makes is counted apart from the
-// settlements the test drives through its own service. Its lines, its loop's lease lines among
-// them, go to logger (Deps.Logger), or where the default logger points when logger is nil.
-func newEditNoticeSweeper(t *testing.T, database *store.Store, logger *slog.Logger) *Service {
+// process's would. Its loop runs on fake, and its lines, including lease attempts, go to logger
+// (Deps.Logger).
+func newEditNoticeSweeper(t *testing.T, database *store.Store, fake *clocktest.Fake, logger *slog.Logger) *Service {
 	t.Helper()
-	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Clock: fake, Logger: logger})
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 	return service
 }
 
 // runEditNoticeLoop runs the sweep until the test ends, and fails the test if it does not return
-// promptly once its context ends.
+// once its context ends.
 func runEditNoticeLoop(t *testing.T, run func(ctx context.Context)) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(testwait.Context(t))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -39,44 +41,95 @@ func runEditNoticeLoop(t *testing.T, run func(ctx context.Context)) {
 	}()
 	testcleanup.Add(t, func() {
 		cancel()
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			t.Error("the edit notice sweep did not return within 10s of its context ending")
-		}
+		testwait.Receive(t, "the edit notice sweep to return once its context ended", done)
 	})
 }
 
 // startEditNoticeHub runs a real pglisten.Hub on database's listener with the sweep's channel
-// registered, until the test ends, and returns its wake once the hub has connected.
-func startEditNoticeHub(t *testing.T, database *store.Store) <-chan struct{} {
+// registered, until stop is called or the test ends. It drains the hub's signal after LISTEN
+// so the next wake is a notice's notification, not the hub's startup signal.
+func startEditNoticeHub(t *testing.T, database *store.Store) (<-chan struct{}, func()) {
 	t.Helper()
 	hub := &pglisten.Hub{Owner: "edit notices test", Dial: database.Pool.Listener}
 	wake := hub.Wake(EditNoticesChannel)
 	connected := make(chan struct{})
 	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))
-	ctx, stop := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(testwait.Context(t))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		hub.Run(ctx)
 	}()
-	testcleanup.Add(t, func() {
-		stop()
-		<-done
-	})
-	select {
-	case <-connected:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the hub did not connect within 10s")
+	stop := func() {
+		cancel()
+		testwait.Receive(t, "the edit notice hub to return once its context ended", done)
 	}
-	return wake
+	testcleanup.Add(t, stop)
+	testwait.Receive(t, "the hub to connect", connected)
+	testwait.Receive(t, "the hub's signal after LISTEN", wake)
+	return wake, stop
 }
 
-// With no notice due - one held, naming nobody, and one an hour off - the sweep makes no statement
-// at all after its boot pass, over a window longer than the five-second period of the timer it
-// replaced: no sweep on a timer and no lease attempt. Its pass asks to run again at the hour-off
-// notice's due time, the one timer it keeps.
+// editNoticeLoopOneTimer checks the whole timer state, not just the presence of a deadline.
+func editNoticeLoopOneTimer(t *testing.T, fake *clocktest.Fake, what string) time.Time {
+	t.Helper()
+	armed := fake.AwaitArmed(t, what, 1)
+	if len(armed) != 1 {
+		t.Fatalf("%s: armed %v, want one timer", what, armed)
+	}
+	return armed[0]
+}
+
+// editNoticeLoopDueIn reads the time left on the database's clock, as the sweep does.
+func editNoticeLoopDueIn(t *testing.T, database *store.Store) time.Duration {
+	t.Helper()
+	var micros *int64
+	if err := database.Pool.QueryRow(testwait.Context(t), nextEditNoticeDue).Scan(&micros); err != nil {
+		t.Fatalf("read how long until the earliest notice is due: %v", err)
+	}
+	if micros == nil {
+		t.Fatal("no notice has a due time")
+	}
+	return time.Duration(*micros) * time.Microsecond
+}
+
+type editNoticeLoopWait struct {
+	at    time.Time
+	armed bool
+}
+
+// editNoticeLoopWaits reports the waits after boot. The zero deadline with armed=true is the
+// immediate boot attempt, not a rest.
+func editNoticeLoopWaits(sweeper *Service) *testwait.Stream[editNoticeLoopWait] {
+	waits := &testwait.Stream[editNoticeLoopWait]{}
+	sweeper.editNoticeWaiting = func(at time.Time, ok bool) {
+		if !ok || !at.IsZero() {
+			waits.Add(editNoticeLoopWait{at: at, armed: ok})
+		}
+	}
+	return waits
+}
+
+func editNoticeLoopNextWait(t *testing.T, waits *testwait.Stream[editNoticeLoopWait], what string) editNoticeLoopWait {
+	t.Helper()
+	return testwait.Next(t, what, waits, func(editNoticeLoopWait) bool { return true })
+}
+
+func editNoticeLoopRequireRest(t *testing.T, fake *clocktest.Fake, waits *testwait.Stream[editNoticeLoopWait], what string) {
+	t.Helper()
+	report := editNoticeLoopNextWait(t, waits, what)
+	if armed := fake.Armed(); report.armed || len(armed) != 0 {
+		t.Fatalf("%s: loop reported wait %+v, fake holds %v; want no timer and no queued wake", what, report, armed)
+	}
+}
+
+func editNoticeLoopFake() *clocktest.Fake {
+	return clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+}
+
+// With no notice due - one held, naming nobody, and one an hour off - the boot pass holds
+// one timer for the later notice, not a five-second sweep or lease attempt. With just the held
+// notice left it holds no timer at all.
 func TestEditNoticeSweepMakesNoStatementWithNothingDue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -90,87 +143,97 @@ func TestEditNoticeSweepMakesNoStatementWithNothingDue(t *testing.T) {
 	`, held, later); err != nil {
 		t.Fatalf("open a held notice and one due in an hour: %v", err)
 	}
-	counter := &storetest.StatementCounter{}
-	counted := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
-	sweeper := newEditNoticeSweeper(t, counted, nil)
-	leases := excerptLeases(t, counted)
+	fake := editNoticeLoopFake()
+	sweeper := newEditNoticeSweeper(t, database, fake, nil)
+	waits := editNoticeLoopWaits(sweeper)
+	leases := excerptLeases(t, database)
 	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil) })
 
-	storetest.AwaitQuiet(t, counter, time.Second, 10*time.Second)
-	if counter.Count() == 0 {
-		t.Fatal("the sweep made no statement at all, so it never ran its boot pass")
+	// Only a completed boot pass can have read the due time and armed this timer.
+	armed := editNoticeLoopOneTimer(t, fake, "the boot sweep's timer for the later notice")
+	if until, left := armed.Sub(fake.Now()), editNoticeLoopDueIn(t, database); until < left || until > time.Hour {
+		t.Fatalf("the boot sweep armed its timer %v off; want the later notice's due time, between %v and %v", until, left, time.Hour)
 	}
-	storetest.RequireNoStatements(t, counter, editNoticeSweepSchedule.minGap+2*time.Second, "the edit notice sweep with nothing due")
-	next := sweeper.editNoticePass(ctx)
-	if until := time.Until(next); until < 59*time.Minute || until > time.Hour {
-		t.Fatalf("a pass with only an hour-off notice asked to run again in %v; want at that notice's due time, an hour off", until)
+	if report := editNoticeLoopNextWait(t, waits, "the boot sweep to wait for the later notice"); !report.armed || !report.at.Equal(armed) {
+		t.Fatalf("the boot sweep reported wait %+v; want the one timer at %v", report, armed)
+	}
+	next := sweeper.editNoticePass(testwait.Context(t))
+	if until, left := next.Sub(fake.Now()), editNoticeLoopDueIn(t, database); until < left || until > time.Hour {
+		t.Fatalf("a pass with only an hour-off notice asked to run again in %v; want its due time, between %v and %v", until, left, time.Hour)
 	}
 	if edits := len(humanEdits(t, database, held)) + len(humanEdits(t, database, later)); edits != 0 {
 		t.Fatalf("the sweep sent %d notices; want none, nothing being due", edits)
 	}
+
+	// Withdraw the later notice without waking the loop. When the scheduled pass finds just
+	// the held notice, it must not fall back to a periodic sweep.
+	if _, err := database.Pool.Exec(ctx, `delete from document_edit_notices where artifact_id = $1`, later); err != nil {
+		t.Fatalf("withdraw the later notice: %v", err)
+	}
+	fake.Set(armed)
+	editNoticeLoopRequireRest(t, fake, waits, "the sweep to rest with no due time")
 }
 
 // A person's settled edit while the sweep is idle wakes it through the notice's notification on a
 // real pglisten.Hub; that sweep finds nothing due yet, arms one timer for the notice's due time and
-// makes no statement until then, and the notice goes once its quiet window ends, not before. The
-// loop had no due time before the edit, so only the wake can have scheduled the sweep that sends
-// it. The sweep here starts passes 200 ms apart, not five seconds.
+// makes no statement until the test fires that timer. The boot pass had finished its reads with
+// no due time before the edit, so only the wake could have scheduled the second sweep.
 func TestEditNoticeSweepSendsAWokenNoticeAtItsDueTime(t *testing.T) {
-	// Not parallel: it holds the notice to going at the end of its 3 s quiet window, within the
-	// sweep's 200 ms gap and a second, and among the package's parallel tests it went 2.24 s late
-	// (envoy-go-docs-finalizers job 137379091221).
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	const quiet = 3 * time.Second
+	const quiet = time.Hour
 	service.editNoticeQuiet = quiet
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 
-	wake := startEditNoticeHub(t, service.store)
-	counter := &storetest.StatementCounter{}
-	counted := &store.Store{Pool: storetest.Traced(t, service.store.Pool, counter, nil)}
-	sweeper := newEditNoticeSweeper(t, counted, nil)
-	leases := excerptLeases(t, counted)
-	schedule := editNoticeSchedule{minGap: 200 * time.Millisecond}
-	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.runEditNotices(ctx, leases, wake, schedule) })
-	// The boot pass and the one the hub's signal after its LISTEN earns, then nothing.
-	storetest.AwaitQuiet(t, counter, 500*time.Millisecond, 10*time.Second)
+	wake, stopHub := startEditNoticeHub(t, service.store)
+	fake := editNoticeLoopFake()
+	sweeper := newEditNoticeSweeper(t, service.store, fake, nil)
+	waits := editNoticeLoopWaits(sweeper)
+	leases := excerptLeases(t, service.store)
+	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, wake) })
+	editNoticeLoopRequireRest(t, fake, waits, "the boot sweep's read of the due time to be answered with nothing due")
 
-	woken := counter.Count()
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
 	editAsConnectedPeer(t, service, artifactID, 1, alice, replaceRun("First.", "First, edited."))
 	settleCurrentGeneration(t, service, artifactID)
-	row, open := readEditNotice(t, service, artifactID)
-	if !open {
+	if _, open := readEditNotice(t, service, artifactID); !open {
 		t.Fatal("alice's settled edit opened no edit notice")
 	}
-	due := time.Now().Add(row.dueAt.Sub(row.now))
-	waitFor(t, 5*time.Second, "the notice's wake to run a sweep", func() bool { return counter.Count() > woken })
-	storetest.AwaitQuiet(t, counter, 300*time.Millisecond, 5*time.Second)
+	// This is the only possible cause of the gap timer: the boot pass had already gone idle.
+	gapEnd := fake.Now().Add(editNoticeMinGap)
+	if at := editNoticeLoopOneTimer(t, fake, "the notice's wake to arm the sweep at the end of its gap"); !at.Equal(gapEnd) {
+		t.Fatalf("the wake armed a sweep at %v; want the end of the gap at %v", at, gapEnd)
+	}
+	most := editNoticeLoopDueIn(t, service.store)
+	fake.Set(gapEnd)
+	due := editNoticeLoopOneTimer(t, fake, "the woken sweep's timer for the notice's due time")
+	if until, least := due.Sub(fake.Now()), editNoticeLoopDueIn(t, service.store); until < least || until > most || until > quiet {
+		t.Fatalf("the woken sweep armed its timer %v off; want the notice's due time, between %v and %v within the %v quiet window", until, least, most, quiet)
+	}
 	if edits := humanEdits(t, service.store, artifactID); len(edits) != 0 {
 		t.Fatalf("the woken sweep sent %d notices inside the quiet window; want none before it ends", len(edits))
 	}
-	// Until shortly before the due time the sweep holds its timer and asks nothing.
-	if idle := time.Until(due) - 500*time.Millisecond; idle > 0 {
-		storetest.RequireNoStatements(t, counter, idle, "the edit notice sweep waiting for a notice's due time")
+
+	// Ageing the notice would notify the hub. Stop it first so only the timer can send the
+	// notice, even after Postgres considers it due.
+	stopHub()
+	makeEditNoticeDue(t, service.store, artifactID)
+	fake.Set(due.Add(-time.Nanosecond))
+	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(due) {
+		t.Fatalf("the sweep holds %v just short of the notice's due time; want only %v", armed, due)
 	}
 	if edits := humanEdits(t, service.store, artifactID); len(edits) != 0 {
 		t.Fatalf("the sweep sent %d notices before the quiet window ended; want none", len(edits))
 	}
 
-	waitFor(t, quiet+5*time.Second, "the notice to go once its quiet window ended", func() bool {
-		return len(humanEdits(t, service.store, artifactID)) == 1
+	fake.Set(due)
+	edits := testwait.Until(t, "the notice to go once the loop's timer for its due time fired", func() ([]humanEdit, bool) {
+		edits := humanEdits(t, service.store, artifactID)
+		return edits, len(edits) == 1
 	})
-	var sentAt time.Time
-	if err := service.store.Pool.QueryRow(context.Background(), `
-		select created_at from events where type = 'artifact.human_edited' and payload->>'artifact_id' = $1
-	`, artifactID).Scan(&sentAt); err != nil {
-		t.Fatalf("read when the notice went: %v", err)
-	}
-	if late := sentAt.Sub(row.dueAt); late < 0 || late > schedule.minGap+time.Second {
-		t.Fatalf("the notice went %v after its due time; want at it, within the sweep's gap and a second", late)
-	}
-	if edit := humanEdits(t, service.store, artifactID)[0]; !edit.actor.SameAs(alice) {
+	if edit := edits[0]; !edit.actor.SameAs(alice) {
 		t.Fatalf("the notice names %+v; want alice", edit.actor)
 	}
 }
@@ -186,34 +249,45 @@ func TestEditNoticeSweepRetriesAHeldLease(t *testing.T) {
 	logs, logger := testLogger(slog.LevelInfo)
 	leases := excerptLeases(t, database)
 	taken, release := make(chan struct{}), make(chan struct{})
+	releaseLease := sync.OnceFunc(func() { close(release) })
+	testcleanup.Add(t, releaseLease)
 	held := make(chan bool, 1)
+	ctx := testwait.Context(t)
 	go func() {
-		held <- duty.Exclusive(context.Background(), logger, leases, editNoticeLease, time.Time{}, 0, func(context.Context) {
+		held <- duty.Exclusive(ctx, logger, leases, editNoticeLease, time.Time{}, 0, func(context.Context) {
 			close(taken)
-			<-release
+			<-release // The test, not the sweep, controls this gate.
 		})
 	}()
-	select {
-	case <-taken:
-	case <-time.After(20 * time.Second):
-		t.Fatal("the other caller never took the edit-notices lease")
-	}
+	testwait.Receive(t, "the other caller to take the edit-notices lease", taken)
 
-	sweeper := newEditNoticeSweeper(t, database, logger)
-	runEditNoticeLoop(t, func(ctx context.Context) {
-		sweeper.runEditNotices(ctx, leases, nil, editNoticeSchedule{minGap: 100 * time.Millisecond})
-	})
-	waitFor(t, 20*time.Second, "the sweep to find the lease held twice", func() bool {
-		return countExcerptLeaseLines(logs.String(), "dispatch duty: leased pass skipped", editNoticeLease) >= 2
-	})
+	fake := editNoticeLoopFake()
+	sweeper := newEditNoticeSweeper(t, database, fake, logger)
+	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil) })
+	var retry time.Time
+	for skipped := 1; skipped <= 2; skipped++ {
+		retry = editNoticeLoopOneTimer(t, fake, "the sweep's retry timer after finding the lease held")
+		if wait := retry.Sub(fake.Now()); wait < editNoticeMinGap || wait > editNoticeMinGap+editNoticeMinGap/10 {
+			t.Fatalf("retry %d waits %v; want the sweep's gap %v plus up to a tenth", skipped, wait, editNoticeMinGap)
+		}
+		// The timer is armed after the lease attempt returns and writes its skip line.
+		if got := countExcerptLeaseLines(logs.String(), "dispatch duty: leased pass skipped", editNoticeLease); got != skipped {
+			t.Fatalf("the sweep found the lease held %d times; want %d after arming its retry", got, skipped)
+		}
+		if skipped == 1 {
+			fake.Set(retry)
+		}
+	}
 	if edits := humanEdits(t, database, document); len(edits) != 0 {
 		t.Fatalf("the sweep sent %d notices while the lease was held elsewhere; want none", len(edits))
 	}
-	close(release)
-	if !<-held {
+	releaseLease()
+	if !testwait.Receive(t, "the other caller to return the held edit-notices lease", held) {
 		t.Fatal("the other caller never held the lease, so the sweep was free to run")
 	}
-	waitFor(t, 10*time.Second, "the sweep to send the due notice once the lease was free", func() bool {
-		return len(humanEdits(t, database, document)) == 1
+	fake.Set(retry)
+	testwait.Until(t, "the sweep to send the due notice once the lease was free", func() (int, bool) {
+		sent := len(humanEdits(t, database, document))
+		return sent, sent == 1
 	})
 }
