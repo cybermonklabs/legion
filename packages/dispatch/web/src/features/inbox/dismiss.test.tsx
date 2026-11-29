@@ -38,6 +38,7 @@ import type {
   MyRepliesResponse,
   MyReplyRow,
 } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
@@ -241,6 +242,47 @@ test.each([
     client.clear();
   }
 });
+
+// The rows above keep `DismissControl` mounted on purpose. On the Inbox itself the press takes
+// the row out at once, with the control the reader pressed, so the focus falls to the page body
+// while the dismissal runs: measured in Chromium against the real server, `document.activeElement`
+// is BODY after a keyboard Dismiss, whether the list empties or another thread stays. R1 of the
+// spec asks that the reader's focus survive the press; with the control gone, it has to land
+// somewhere in the Inbox, not on the body.
+test.each([
+  { action: "Dismiss", address: "/", restore: false },
+  { action: "Move to Inbox", address: "/?show=dismissed", restore: true },
+] as const)(
+  "on the Inbox, a keyboard $action keeps the focus off the page body while it runs",
+  async ({ address, restore }) => {
+    const user = userEvent.setup();
+    const answer = Promise.withResolvers<{ dismissed: number }>();
+    const dismissed = answerInboxDismisses().mockReturnValue(answer.promise);
+    const rows = [replyRow("c1"), replyRow("c9")];
+    const client = seeded(restore ? [] : rows);
+    if (restore) {
+      client.setQueryData(dismissedThreadsQuery().queryKey, {
+        pageParams: [undefined],
+        pages: [threadsRead(rows)],
+      });
+    }
+    renderInbox(client, address);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
+      const control = document.querySelector<HTMLElement>('[data-inbox-dismiss="reply:c1"]');
+      if (control === null) throw new Error("no control for reply:c1");
+      act(() => control.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(rowIds()).toEqual(["reply:c9"]));
+      expect(document.activeElement?.tagName).not.toBe("BODY");
+    } finally {
+      stopFocusFixup();
+      await act(async () => answer.resolve({ dismissed: 1 }));
+    }
+  }
+);
 
 test("a refused dismiss puts the row back where it stood and says so", async () => {
   const user = userEvent.setup();
