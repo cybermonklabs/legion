@@ -2354,19 +2354,21 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic,
 // claim whose turns keep ending in a provider error (`provider-errors`, supervise's
 // tellOfProviderErrors), which the issue's architect is told as well, unless the run is the own
 // architect's of an issue that holds its own gate (supervise.Claim.HoldsGate), and a child's own
-// architect's run is told to the architect above that child; one of the controller's own programs
-// its pod's memory guard ended (`memory-guard-kill`, workflow's controllerMemoryGuardKill, once
-// for each kill); the first refusal in a daemon run of the daemon's own token by Dispatch's status
-// scope or its check of a publication of role holders (`status-scope`, the daemon's outbox, which
-// no architect is told, since no architect can give the daemon a token); the messages the intake
-// gave up, counted in one notice that waits a minute for the give-ups after its first
-// (`intake-gave-up`, record's Postgres.GiveUpIntakeMessage), which the controller replays or
-// discards (its replay_give_up and discard_give_up); and the operator's pause and resume of the
-// project (`project-paused` and `project-resumed`, record.ProjectPause, queued in the store's
-// Pause and Resume), of which the controller's own pause or resume tells it nothing. A free slot
-// alone is no reason for the controller to take an issue: work reaches Legion only when a person
-// hands it over or a role reports a clear defect the controller files (skill://legion-controller,
-// "Free slots").
+// architect's run is told to the architect above that child; a claim write the store refused for
+// good (`claim-write-refused`, workflow's claimWriteRefused), once for each claim, generation,
+// SQLSTATE and constraint, which reaches the architects a `provider-errors` notice reaches; one of
+// the controller's own programs its pod's memory guard ended (`memory-guard-kill`, workflow's
+// controllerMemoryGuardKill, once for each kill); the first refusal in a daemon run of the
+// daemon's own token by Dispatch's status scope or its check of a publication of role holders
+// (`status-scope`, the daemon's outbox, which no architect is told, since no architect can give
+// the daemon a token); the messages the intake gave up, counted in one notice that waits a minute
+// for the give-ups after its first (`intake-gave-up`, record's Postgres.GiveUpIntakeMessage),
+// which the controller replays or discards (its replay_give_up and discard_give_up); and the
+// operator's pause and resume of the project (`project-paused` and `project-resumed`,
+// record.ProjectPause, queued in the store's Pause and Resume), of which the controller's own
+// pause or resume tells it nothing. A free slot alone is no reason for the controller to take an
+// issue: work reaches Legion only when a person hands it over or a role reports a clear defect the
+// controller files (skill://legion-controller, "Free slots").
 //
 // A relay of a person's changes request (record.ChangesRequest) is asked first whether its
 // publish is still owed (stillOwed): the relay asked when it wrote the row (parkDecision), but the

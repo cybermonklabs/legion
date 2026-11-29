@@ -67,22 +67,24 @@ func OwningArchitect(project string, chains *Chains, key string, fromParent bool
 // A child's close or status change (ChildNotice): it tells of the child's own run starting,
 // leaving, coming back or closing, which is not the child's own architect to judge (a leave
 // suspends that architect and a close as done retires it, in workflow's leave), and the architect
-// above it decides what the rest of the work under it does. And a worker-died, a worker-stalled or
-// a provider-errors about an issue's own architect (role is claim.RoleArchitect): the notice is
-// about that architect, so the architect above it must hear it, and a root's own architect, which
-// has none above it, hears its own worker-died and worker-stalled (the walk from a root ends at the
-// root, OwningIssue); the daemon writes no architect row for a root architect's own
-// provider-errors (daemon's providerErrorRunReached), since that wake would reach the session the
-// provider keeps refusing.
+// above it decides what the rest of the work under it does. And a worker-died, a worker-stalled, a
+// provider-errors or a claim-write-refused about an issue's own architect (role is
+// claim.RoleArchitect): the notice is about that architect, so the architect above it must hear
+// it, and a root's own architect, which has none above it, hears its own worker-died and
+// worker-stalled (the walk from a root ends at the root, OwningIssue); the daemon writes no
+// architect row for a root architect's own provider-errors (daemon's providerErrorRunReached),
+// since that wake would reach the session the provider keeps refusing, nor for its own
+// claim-write-refused (workflow's claimWriteRefused), since that notice would reach the claim it
+// is about, and the controller's copy reaches the role that files the defect.
 //
-// A worker-died, worker-stalled or provider-errors about the architect of an issue with no issue
-// above it in Legion's work goes to its gate root, never past it to nobody: a failed claim is
-// passed over by the walk anyway, but a stalled one still holds its role and would be told of its
-// own stall, and on a root each such walk ends at the root, as every walk from the root does. A
-// child's close or status change is the exception (NoticeArchitect).
+// A worker-died, worker-stalled, provider-errors or claim-write-refused about the architect of an
+// issue with no issue above it in Legion's work goes to its gate root, never past it to nobody: a
+// failed claim is passed over by the walk anyway, but a stalled one still holds its role and would
+// be told of its own stall, and on a root each such walk ends at the root, as every walk from the
+// root does. A child's close or status change is the exception (NoticeArchitect).
 func NoticeStartsAtParent(kind NoticeKind, role claim.Role) bool {
 	aboutItsArchitect := role == claim.RoleArchitect &&
-		(kind == "worker-died" || kind == "worker-stalled" || kind == ProviderErrorsNotice)
+		(kind == "worker-died" || kind == "worker-stalled" || kind == ProviderErrorsNotice || kind == ClaimWriteRefusedNotice)
 	return aboutItsArchitect || ChildNotice(kind)
 }
 
