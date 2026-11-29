@@ -151,9 +151,10 @@ readonly issue_room_cutover_step_interval
 # duty.Exclusive takes them by before each pass: the block index's reconciliation tick's
 # (docs.BlockIndexLease) and the reference forms drain's (docs.RefsFormsLease), as this checkout's
 # docs/block_index.go and docs/refs_forms.go state them. The deferral pass holds these
-# (index_leases, which lib.sh's give_index_lease and drop_index_leases give back): lib.sh's own list
-# names the drain's lease `refs-forms`, which no loop of this head or of the baseline takes, and a
-# hold of it would leave the drain running.
+# (index_leases, which lib.sh's give_index_lease and drop_index_leases give back), read from the
+# source rather than from lib.sh's list, a copy that a rename leaves behind: it named the drain's
+# lease `refs-forms` after f93d38902a4 renamed it `refs-forms-decisions`, and a hold of a name no
+# loop takes leaves the drain running.
 issue_room_cutover_loop_leases=(
   "$(sed -nE 's/^const BlockIndexLease = "([a-z0-9-]+)"$/\1/p' "$tree_dispatch_dir/../envoy/internal/dispatch/docs/block_index.go")"
   "$(sed -nE 's/^const RefsFormsLease = "([a-z0-9-]+)"$/\1/p' "$tree_dispatch_dir/../envoy/internal/dispatch/docs/refs_forms.go")"
