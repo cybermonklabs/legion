@@ -55,8 +55,9 @@ func (g *gatedProjectMark) ProjectMark(ctx context.Context, artifactID, markID s
 // whether the close was seen.
 func TestACloseCommittedWhileAWriterWaitsOnTheOwnerLockIsRefused(t *testing.T) {
 	t.Parallel()
-	// The seeded spec's settlement takes the owner lock this test holds; keep it out of the queue.
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
+	// The seeded spec's settlement takes the owner lock this test holds; its document service runs
+	// on a fake clock nothing moves, which keeps that settlement out of the queue.
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	issue := createInteractionIssue(t, handler, "TEST", "Closed while waiting", "A spec")
 	// Creating the issue starts the project's term-statistics refresh, which commits its rows
 	// whenever it finishes: waited out here, it cannot read as a write of the refused ask.
@@ -325,7 +326,9 @@ func TestTwoWritersOfOneOwnerSerializeWithoutATransactionID(t *testing.T) {
 // what the one before it committed: both labels land, and the issue's sequence has no gap.
 func TestTwoPatchesOfOneIssueSerializeOnItsOwnerLockAndLoseNoUpdate(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	// The seeded spec's settlement takes the issue's owner lock too; its document service runs on a
+	// fake clock nothing moves, so only the two PATCHes wait on the lock the test holds.
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	issue := createInteractionIssue(t, handler, "TEST", "Two patches", "A spec")
 	awaitNoTransactionIDHolder(t, database)
 
@@ -441,7 +444,7 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		var gate *firstReplaceGate
 		handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 			service = docs.New(docs.Deps{Store: database, Clock: clocktest.Held()})
-			t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), service) })
+			t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 			gate = &firstReplaceGate{
 				API: service, firstEntered: make(chan struct{}), releaseFirst: make(chan struct{}), secondEntered: make(chan struct{}),
 			}
@@ -503,7 +506,7 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		var service *docs.Service
 		handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 			service = docs.New(docs.Deps{Store: database, Clock: clocktest.Held()})
-			t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), service) })
+			t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 			return service
 		})
 		handler = withDeadline(t, handler)
@@ -547,7 +550,7 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		var service *docs.Service
 		handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 			service = docs.New(docs.Deps{Store: database, Clock: clocktest.Held()})
-			t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), service) })
+			t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 			return service
 		})
 		handler = withDeadline(t, handler)
@@ -576,7 +579,7 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		t.Parallel()
 		handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 			service := docs.New(docs.Deps{Store: database, Clock: clocktest.Held()})
-			t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), service) })
+			t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 			return service
 		})
 		handler = withDeadline(t, handler)

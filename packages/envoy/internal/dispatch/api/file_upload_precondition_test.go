@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -142,7 +143,8 @@ func readVersions(t *testing.T, handler http.Handler, artifactID string) []model
 // store, whose objects check counts, since a file store is written before the upload's
 // transaction opens (putUploadedFile). Each case shares nothing with another - its server, its
 // database and its file store are its own, and no check captures anything a case writes - so the
-// cases run beside one another (t.Parallel) rather than one after another.
+// cases run beside one another (t.Parallel) rather than one after another. Each server's document
+// service runs on a fake clock nothing moves, so no document's settlement runs beside a check.
 func forEachFileUpload(t *testing.T, check func(t *testing.T, c fileUpload)) {
 	for _, file := range uploadedFiles {
 		for _, owner := range uploadOwners {
@@ -153,7 +155,7 @@ func forEachFileUpload(t *testing.T, check func(t *testing.T, c fileUpload)) {
 				}
 				t.Run(name, func(t *testing.T) {
 					t.Parallel()
-					options := testServerOptions{settle: time.Hour}
+					options := testServerOptions{documentClock: clocktest.New(time.Now())}
 					var memory *filestest.Memory
 					if withStore {
 						memory = filestest.NewMemory()
@@ -482,7 +484,9 @@ func TestFileReplacementWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	registry := metrics.New()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry})
+	// The document service runs on a fake clock nothing moves, so no document's settlement runs
+	// beside the uploads.
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now()), metrics: registry})
 	issue := createArtifactIssue(t, handler)
 	c := fileUpload{handler: handler, database: database, file: uploadedFiles[0], owner: uploadOwners[0], issue: issue}
 	artifactID, token := c.create(t)

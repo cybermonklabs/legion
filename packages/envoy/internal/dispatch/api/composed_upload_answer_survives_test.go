@@ -6,12 +6,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // answerSurvivesQuestion is the question a person answers, and answerSurvivesRemovedQuestion the
@@ -50,7 +51,9 @@ func TestAnAgentsComposedUploadLeavesTheAnsweredAskAndOpensNoSecondInboxItem(t *
 	fixture.upload(t, composedBody(t, before.text))
 	// A second ask row is opened by a settlement, and await waits for the settlement itself (the
 	// document owes none), so the measurement that says none was opened follows every settlement
-	// the upload owed.
+	// the upload owed. await returns only once no deadline is left within reach on the document
+	// clock, and nothing moves that clock after it, so no settlement runs after the measurement
+	// either.
 	state := fixture.await(t, "the settlement of the body the agent composed", nil)
 
 	// Each measurement is reported, so a run against a server that gives the block a fresh id
@@ -130,7 +133,9 @@ func TestAnUploadThatDropsAnAskBlockStillRetractsItsAsk(t *testing.T) {
 type answerSurvivesFixture struct {
 	handler http.Handler
 	// database is the server's store, where await reads whether the document owes a settlement.
-	database    *store.Store
+	database *store.Store
+	// documents is the server's document clock, which await moves to each settlement deadline.
+	documents   *clocktest.Fake
 	issueKey    string
 	artifactID  string
 	answeredAsk string
@@ -143,16 +148,25 @@ type answerSurvivesFixture struct {
 // seedAnswerSurvives opens an issue on answerSurvivesSpec, lets the settlement index both of its
 // ask blocks, and answers the first of them as alice through the route the dashboard answers
 // with. It leaves the issue with two ask rows, one answered and one open, and alice's Inbox
-// holding the open one alone.
+// holding the open one alone. Its server's document service runs on a fake clock, which only the
+// fixture's waits move.
 func seedAnswerSurvives(t *testing.T) answerSurvivesFixture {
 	t.Helper()
-	handler, database := blockAskHandler(t)
+	documents := clocktest.New(time.Now())
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: documents})
 	issue := createInteractionIssue(t, handler, "TEST", "A body the agent composed", answerSurvivesSpec)
+	// The spec's settlement indexes both blocks as asks, which then show in alice's Inbox: the read
+	// awaitIndexedAskBlock makes, so each wait below returns at once and checks the ask it lists.
+	awaitSettledOn(t, "alice's Inbox to list the asks of the spec's blocks transport and rollout (the block ids it lists)", func() ([]string, bool) {
+		listed := inboxAskBlockIDs(t, handler)
+		return listed, slices.Contains(listed, "transport") && slices.Contains(listed, "rollout")
+	}, documents)
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "transport", answerSurvivesQuestion)
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "rollout", answerSurvivesRemovedQuestion)
 	fixture := answerSurvivesFixture{
 		handler:     handler,
 		database:    database,
+		documents:   documents,
 		issueKey:    issue.Key,
 		artifactID:  issue.PrimaryArtifactID,
 		answeredAsk: blockAskID(t, handler, issue.Key, "transport"),
@@ -193,24 +207,25 @@ func (f answerSurvivesFixture) upload(t *testing.T, content string) {
 	}
 }
 
-// await polls until the document owes no settlement and, when holds is given, holds is true of
+// await reads until the document owes no settlement and, when holds is given, holds is true of
 // what the issue and its document read, and answers that state, so a case waits for the
-// settlement itself rather than for a duration or for a rendering that precedes it. The pending
-// settlement is read before the state, so a settlement that commits between the two reads is in
-// the state answered. A settlement that never runs fails the case with everything the wait read,
-// whether a settlement was owed and then the state. Its one bound is the test binary's deadline
-// (testwait.Until).
+// settlement itself rather than for a duration or for a rendering that precedes it. It moves the
+// document clock to each settlement deadline within reach (awaitSettledOn), and returns only once
+// no deadline is left within that reach. The pending settlement is read before the state, so a
+// settlement that commits between the two reads is in the state answered. A settlement that never
+// runs fails the case with everything the wait read, whether a settlement was owed and then the
+// state, and the deadlines left on the clock. Its one bound is the shared wait's (awaitSettledOn).
 func (f answerSurvivesFixture) await(t *testing.T, what string, holds func(answerSurvivesState) bool) answerSurvivesState {
 	t.Helper()
 	type reading struct {
 		Owed  bool
 		State answerSurvivesState
 	}
-	got := testwait.Until(t, "the server to show "+what+", with no settlement owed (owed, then the state)", func() (reading, bool) {
+	got := awaitSettledOn(t, "the server to show "+what+", with no settlement owed (owed, then the state)", func() (reading, bool) {
 		owed := documentOwesSettlement(t, f.database, f.artifactID)
 		state := f.measure(t)
 		return reading{Owed: owed, State: state}, !owed && (holds == nil || holds(state))
-	})
+	}, f.documents)
 	return got.State
 }
 

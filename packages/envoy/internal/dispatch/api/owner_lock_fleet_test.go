@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -46,10 +47,13 @@ func registerEarlierBuildProcess(t *testing.T, database *store.Store) {
 // newFleetRaceFixture is newItemRowFixture's server and issue, with fleet's process of an earlier
 // build, when it has one, registered before the issue is filed. That registration's insert takes
 // the owner lock gate and waits, at most 5 s, for every transaction of this build holding it, and
-// before the issue there is no document whose settlement could hold it.
+// before the issue there is no document whose settlement could hold it. The server's document
+// service runs on a fake clock nothing moves, so the spec's settlement, which takes the issue's
+// owner lock and, beside an earlier build, its row, never runs during a race: the race's request
+// queues behind the writer the race holds the row for, and behind no settlement queued there first.
 func newFleetRaceFixture(t *testing.T, fleet fleetRaceCase, title string) itemRowFixture {
 	t.Helper()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	handler, database, deps := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	if fleet.earlier {
 		registerEarlierBuildProcess(t, database)
 	}
@@ -304,7 +308,8 @@ func pauseLabelWrite(t *testing.T, database *store.Store, pid uint32) pgx.Tx {
 // read over it. A write of this build after the arrival takes the issue's row in its read phase.
 // The race starts once the seeded spec owes no settlement and no backend holds the gate
 // (awaitTheGateFree), so the arrival's wait for the gate is the PATCH's alone, not a settlement
-// of the spec the fixture seeded.
+// of the spec the fixture seeded. That wait runs the spec's settlement on the fixture's document
+// clock, a fake nothing moves after it, so no later settlement takes the gate either.
 //
 // The registration's wait for the gate is bounded at 5 seconds (owner_lock_legacy_registration's
 // lock_timeout, migration 20261115200014_owner_lock_legacy_gate), and that bound is a row of its
@@ -318,8 +323,9 @@ func TestAnEarlierBuildsWriteAfterItArrivesBesideAWriteInFlightIsKept(t *testing
 	for _, arrival := range earlierBuildArrivals {
 		t.Run(arrival.name, func(t *testing.T) {
 			t.Parallel()
-			fixture := newItemRowFixture(t, testServerOptions{}, "Arrived meanwhile", "A spec.\n")
-			awaitTheGateFree(t, fixture.database, fixture.artifactID)
+			documents := clocktest.New(time.Now())
+			fixture := newItemRowFixture(t, testServerOptions{documentClock: documents}, "Arrived meanwhile", "A spec.\n")
+			awaitTheGateFree(t, fixture.database, documents, fixture.artifactID)
 			ctx := context.Background()
 			if _, err := fixture.database.Pool.Exec(ctx, `alter function public.owner_lock_legacy_registration() set lock_timeout = 0`); err != nil {
 				t.Fatalf("lift the registration's bound on its wait for the gate in this test's database: %v", err)
@@ -456,11 +462,13 @@ func TestAnEarlierBuildsWriteAfterItArrivesBesideAWriteInFlightIsKept(t *testing
 
 // awaitTheGateFree waits until document owes no settlement and no backend holds or waits for the
 // owner lock gate: an earlier build's arrival made then waits on the gate for nothing the test did
-// not start itself. Its one bound is the test binary's deadline (testwait.Until), whose give-up
-// names what was still owed or held.
-func awaitTheGateFree(t *testing.T, database *store.Store, document string) {
+// not start itself. It moves documents, the server's document clock, to each settlement deadline
+// within reach (awaitSettledOn), so the document's settlement runs in the wait. Its one bound is
+// the shared wait's, whose give-up names what was still owed or held and the deadlines left on the
+// clock.
+func awaitTheGateFree(t *testing.T, database *store.Store, documents *clocktest.Fake, document string) {
 	t.Helper()
-	testwait.Until(t, "the seeded document to owe no settlement and the owner lock gate to be free",
+	awaitSettledOn(t, "the seeded document to owe no settlement and the owner lock gate to be free",
 		func() (string, bool) {
 			var owed, held bool
 			if err := database.Pool.QueryRow(context.Background(), `
@@ -472,7 +480,7 @@ func awaitTheGateFree(t *testing.T, database *store.Store, document string) {
 				t.Fatalf("read the document's settlement and the owner lock gate: %v", err)
 			}
 			return fmt.Sprintf("settlement owed %t, gate held or waited for %t", owed, held), !owed && !held
-		})
+		}, documents)
 }
 
 // gateHeldBy is the owner lock gate as backend pid holds or waits for it, by pg_locks: its mode

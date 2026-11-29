@@ -1145,7 +1145,8 @@ func requireNoMigrationWritesAProjection(t *testing.T, writes migrationWrites) {
 // projectionRun is one database the real write paths wrote: an issue with its spec document, a
 // plain comment, a comment anchored to that document, a comment on a project document, a
 // session's reply to a mention, which is the delivery path's own write, and a project document
-// holding a quote, one of whose paragraphs the run later moves out of that quote.
+// holding a quote, one of whose paragraphs the run later moves out of that quote. Every
+// settlement those writes owed has run, on the run's document clock, before the run is answered.
 type projectionRun struct {
 	handler  http.Handler
 	database *store.Store
@@ -1159,6 +1160,9 @@ type projectionRun struct {
 	projectID string
 	// moverID is the document requireAReparentCarriesItsTuplesTransaction reparents a block of.
 	moverID string
+	// documentClock is the server's document clock, a fake that only a wait for a settlement
+	// moves (awaitSettledOn), so each settlement runs in such a wait and beside no subtest.
+	documentClock *clocktest.Fake
 }
 
 func newProjectionRun(t *testing.T) *projectionRun {
@@ -1177,15 +1181,19 @@ func newProjectionRun(t *testing.T) *projectionRun {
 		}
 	}))
 	t.Cleanup(listener.Close)
-	// The run's pool reports every statement to connectionWatch, so a watched write's statements
-	// are read on the connection each of them ran on, the ones a helper ran outside the
-	// transaction it was handed among them.
+	// The server's document service runs on documentClock, a fake only the run's waits for a
+	// settlement move, so no settlement runs where the run does not wait for one. The run's pool
+	// reports every statement to connectionWatch, so a watched write's statements are read on the
+	// connection each of them ran on, the ones a helper ran outside the transaction it was handed
+	// among them.
+	documentClock := clocktest.New(time.Now())
 	handler, database, _ := newTestServer(t, testServerOptions{
 		envoyURL: listener.URL, clock: clocktest.Held(), store: storetest.TracedStore(t, storetest.Open(t), connectionWatch{}),
+		documentClock: documentClock,
 	})
 	issue := createInteractionIssue(t, handler, "PROJ", "A projection of its node",
 		"# Spec\n\nA passage the anchor names.\n")
-	run := &projectionRun{handler: handler, database: database, issue: issue.Key, specID: issue.PrimaryArtifactID, project: "PROJ"}
+	run := &projectionRun{handler: handler, database: database, issue: issue.Key, specID: issue.PrimaryArtifactID, project: "PROJ", documentClock: documentClock}
 	if err := database.Pool.QueryRow(context.Background(),
 		`select ref_key from artifacts where id = $1::uuid`, run.specID).Scan(&run.specRef); err != nil {
 		t.Fatalf("read the spec's address: %v", err)
@@ -1223,6 +1231,26 @@ func newProjectionRun(t *testing.T) *projectionRun {
 	}
 	reply := decodeBody[model.Comment](t, answered)
 	run.comments = []string{plain.ID, anchored.ID, ownedComment.ID, mentioned.ID, reply.ID}
+	// Each document the run wrote owes a settlement, and the rows the subtests read are what the
+	// real write paths left, the settlements' among them: the run settles every document before it
+	// is answered, so the subtests read those rows and no settlement runs beside one. The wait reads
+	// the rows the settlements leave the store with: no settlement owed, the block index of each of
+	// the three documents (document_blocks) and the link the project document's citation holds
+	// (block_refs).
+	awaitSettledOn(t, "the run's documents to settle (owed, then the document_blocks rows of the spec, the project document and the mover, then the block_refs rows)", func() (string, bool) {
+		var owed, spec, project, mover, links int
+		if err := database.Pool.QueryRow(context.Background(), `
+			select (select count(*) from doc_settlements_pending),
+			       (select count(*) from document_blocks where artifact_id = $1::uuid),
+			       (select count(*) from document_blocks where artifact_id = $2::uuid),
+			       (select count(*) from document_blocks where artifact_id = $3::uuid),
+			       (select count(*) from block_refs)
+		`, run.specID, run.projectID, run.moverID).Scan(&owed, &spec, &project, &mover, &links); err != nil {
+			t.Fatalf("read the run's settlements owed and its block index rows: %v", err)
+		}
+		return fmt.Sprintf("%d owed; document_blocks: spec %d, project document %d, mover %d; block_refs %d", owed, spec, project, mover, links),
+			owed == 0 && spec > 0 && project > 0 && mover > 0 && links > 0
+	}, documentClock)
 	return run
 }
 
@@ -1994,10 +2022,11 @@ func requireAReparentCarriesItsTuplesTransaction(t *testing.T, ctx context.Conte
 	if moved.Code != http.StatusOK || !strings.Contains(moved.Body.String(), `"changed":true`) {
 		t.Fatalf("move the paragraph out of the quote: status=%d body=%s", moved.Code, moved.Body.String())
 	}
-	// The edit's version settles after the edit answers. The tuple its block index appends is
-	// read once it has committed, and the row after it, so both are the reparent's. The wait is
-	// the shared wait's (testwait.Until), whose failure prints the tuples it read last.
-	asserted := testwait.Until(t, "the store to hold a part_of tuple from "+moving.address+" to its document (the tuples' transactions read last)", func() ([]string, bool) {
+	// The edit's version settles after the edit answers, once the wait moves the run's document
+	// clock to the settlement the edit armed (awaitSettledOn). The tuple its block index appends is
+	// read once it has committed, and the row after it, so both are the reparent's. The wait's
+	// failure prints the tuples it read last and the deadlines left on the clock.
+	asserted := awaitSettledOn(t, "the store to hold a part_of tuple from "+moving.address+" to its document (the tuples' transactions read last)", func() ([]string, bool) {
 		tuples, err := readStrings(ctx, run.database.Pool, `
 			select xmin::text from graph_tuples
 			where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = 'artifact' and asserted
@@ -2007,7 +2036,7 @@ func requireAReparentCarriesItsTuplesTransaction(t *testing.T, ctx context.Conte
 			t.Fatalf("read the moved block's part_of tuple to its document: %v", err)
 		}
 		return tuples, len(tuples) != 0
-	})
+	}, run.documentClock)
 	if len(asserted) != 1 {
 		t.Fatalf("the store holds %d part_of tuples from %s to its document, want the one its reparent appended", len(asserted), moving.address)
 	}

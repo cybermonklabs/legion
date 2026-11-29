@@ -124,7 +124,7 @@ func newUploadRaceFixture(t *testing.T) *uploadRaceFixture {
 		})
 		// The release below runs before the service shuts down, cleanups running last first: a
 		// failed assertion must not leave the upload held inside its transaction.
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), service) })
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 		t.Cleanup(f.persistence.release)
 		f.docs = &engagingDocs{API: service, engaged: make(chan struct{})}
 		return f.docs

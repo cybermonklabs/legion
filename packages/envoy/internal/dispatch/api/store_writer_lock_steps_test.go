@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -1052,10 +1053,10 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 		}
 	}))
 	t.Cleanup(listener.Close)
-	// The issue's spec and the project document settle an hour on, never inside the test: a
-	// settlement locks its owner's row and writes its blocks' nodes, and one that ran under a hold
-	// would stand in front of the write under test.
-	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, settle: time.Hour})
+	// The rig's document service runs on a fake clock nothing moves, so the issue's spec and the
+	// project document never settle inside the test: a settlement locks its owner's row and writes
+	// its blocks' nodes, and one that ran under a hold would stand in front of the write under test.
+	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, documentClock: clocktest.New(time.Now())})
 	issue := createInteractionIssue(t, handler, "LOCK", "The store writers' lock steps", "# Spec\n\nWhat the writers write.\n")
 	document := createProjectDocument(t, handler, "LOCK", "Lock steps", "# Lock steps\n\nWhat the writers write.\n")
 	rig := &storeWriterRig{

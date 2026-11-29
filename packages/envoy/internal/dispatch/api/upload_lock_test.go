@@ -6,12 +6,15 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -27,7 +30,9 @@ import (
 func TestProjectDocumentUploadTakesItsOwnerRowBeforeTheRoomLock(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	// The document's service runs on a fake clock nothing moves, so no settlement takes the owner
+	// lock or the room behind the test's own holds.
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "LOCK", "name": "Lock order",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -82,7 +87,10 @@ func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTh
 	ctx := testwait.Context(t)
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	// Every settlement runs where a wait below moves documents, the document service's clock, and
+	// nowhere else: none runs during the race between the upload and the answer.
+	documents := clocktest.New(time.Now())
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: documents})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "COPY", "name": "Copies",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -90,6 +98,12 @@ func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTh
 	}
 	block := ":::ask{#shared urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 	source := createProjectDocument(t, handler, "COPY", "Source", "Context\n\n"+block)
+	// The source's settlement indexes its block as an ask, which then shows in alice's Inbox: the
+	// read awaitIndexedAskBlock makes, so that wait returns at once and checks the ask it lists.
+	awaitSettledOn(t, "alice's Inbox to list the ask of the source's block shared (the block ids it lists)", func() ([]string, bool) {
+		listed := inboxAskBlockIDs(t, handler)
+		return listed, slices.Contains(listed, "shared")
+	}, documents)
 	awaitIndexedAskBlock(t, handler, source.ID, "shared", "Which region?")
 	var ask string
 	if err := database.Pool.QueryRow(ctx, `select id::text from asks where block_artifact_id = $1`, source.ID).Scan(&ask); err != nil {
@@ -97,7 +111,10 @@ func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTh
 	}
 	copied := createProjectDocument(t, handler, "COPY", "Copy", "Kept\n\n"+block)
 	// The copy settles as a copy of the source's ask, and no document owes a settlement once it has.
-	awaitCopyShows(t, ctx, database, copied.ID, `state="open" copied_from="`+ask+`"`)
+	// From here the document clock stands still until the last wait: a settlement the upload or the
+	// answer arms waits for that wait, so the two requests and the test's holds are all that meet on
+	// the copy's pending row.
+	awaitCopyShows(t, ctx, database, documents, copied.ID, `state="open" copied_from="`+ask+`"`)
 
 	// Each hold is an advisory lock the test takes, which a trigger makes one statement wait for: the
 	// upload's version insert, after its document write and before its event, and the answer's write
@@ -176,7 +193,7 @@ func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTh
 	if upload.response.Code != http.StatusCreated || answer.response.Code != http.StatusOK {
 		t.Fatalf("upload: %s\nanswer: %s\nwant 201 and 200; the server logged:\n%s", upload, answer, logs.Lines("API handler failed"))
 	}
-	awaitCopyShows(t, ctx, database, copied.ID, `state="answered" answered_by="alice"`)
+	awaitCopyShows(t, ctx, database, documents, copied.ID, `state="answered" answered_by="alice"`)
 }
 
 // pendingRequest is a request a test runs on a goroutine of its own.
@@ -231,11 +248,12 @@ func awaitLockWaits(t *testing.T, ctx context.Context, database *store.Store, wh
 }
 
 // awaitCopyShows waits for the latest version of copy to hold want, with no document owing a
-// settlement. Its one bound is the test binary's deadline (testwait.Until), and its give-up
-// prints what it read last.
-func awaitCopyShows(t *testing.T, ctx context.Context, database *store.Store, copy, want string) {
+// settlement. It moves documents, the server's document clock, to each settlement deadline within
+// reach (awaitSettledOn), so the settlements the copy and its source owe run in the wait. Its one
+// bound is the shared wait's, and its give-up prints what it read last.
+func awaitCopyShows(t *testing.T, ctx context.Context, database *store.Store, documents *clocktest.Fake, copy, want string) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("the copy's latest version to hold %s with nothing owed (owed, then the version)", want), func() (string, bool) {
+	awaitSettledOn(t, fmt.Sprintf("the copy's latest version to hold %s with nothing owed (owed, then the version)", want), func() (string, bool) {
 		var markdown string
 		var pending int
 		if err := database.Pool.QueryRow(ctx, `
@@ -245,7 +263,25 @@ func awaitCopyShows(t *testing.T, ctx context.Context, database *store.Store, co
 			t.Fatalf("read the copy's latest version: %v", err)
 		}
 		return fmt.Sprintf("%d owed:\n%s", pending, markdown), strings.Contains(markdown, want) && pending == 0
-	})
+	}, documents)
+}
+
+// inboxAskBlockIDs is the block id of every ask alice's Inbox lists that has one, in the Inbox's
+// order: what awaitIndexedAskBlock reads, for a wait that moves the document clock until the
+// block it names is listed.
+func inboxAskBlockIDs(t *testing.T, handler http.Handler) []string {
+	t.Helper()
+	inbox := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
+	if inbox.Code != http.StatusOK {
+		t.Fatalf("read alice's Inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
+	}
+	var listed []string
+	for _, ask := range decodeBody[[]model.Ask](t, inbox) {
+		if ask.BlockID != nil {
+			listed = append(listed, *ask.BlockID)
+		}
+	}
+	return listed
 }
 
 // The upload holds the document's owner lock across the room lock it then waits for, so that lock
@@ -255,7 +291,9 @@ func awaitCopyShows(t *testing.T, ctx context.Context, database *store.Store, co
 func TestProjectDocumentUploadOwnerLockLeavesTheForeignKeyFree(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	// The document's service runs on a fake clock nothing moves, so no settlement takes the owner
+	// lock or the room behind the test's own holds.
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "LEVEL", "name": "Lock level",
 	}, "alice"); response.Code != http.StatusCreated {
