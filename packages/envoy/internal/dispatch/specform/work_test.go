@@ -386,11 +386,17 @@ func workTable() []workRow {
 // TestTheWorkOfAJudgmentGrowsInProportionToItsText judges each row of the work table (workTable) at
 // the n of this build (workRows) and at workScale times it, here, where each judgment must find a
 // finding of its row's rule, and in the counted build (countedBinary, countedWork), whose judgment
-// must answer the same, and holds the two counts to workBound (workVerdict).
+// must answer the same, and holds the two counts to workBound (workVerdict). The counted binary is
+// built once, before the rows, and the rows run at once, so that the table does not take the sum
+// of its rows' times; each row only runs the binary, and none writes it. Running at once moves no
+// verdict: a row's verdict is a count of the statements that child processes of the binary ran,
+// each of which writes its files in directories of its own (countedRun), and no verdict reads a
+// clock, so a row that runs beside others counts what it counts alone.
 func TestTheWorkOfAJudgmentGrowsInProportionToItsText(t *testing.T) {
 	binary := countedBinary(t)
 	for _, row := range workRows(raceEnabled) {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			sizes := [2]int{row.n, workScale * row.n}
 			var counts [2]countedJudgment
 			for index, n := range sizes {
