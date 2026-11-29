@@ -21,8 +21,7 @@ import (
 // A rebuild and an edit of the same source race unless they are ordered: the rebuild reads a
 // source's text, an editor writes new text and the edges of that new text, and the rebuild then
 // replaces those edges with the ones it built from the text it read, so the edit's own index is
-// lost until something re-indexes that source (stored-document finding 9 of
-// dispatch://INFRA-63/artifact/ha-audit-md, dispatch://INFRA-3285).
+// lost until something re-indexes that source.
 //
 // Every writer of a source's text takes the source's owner lock before its first read
 // (store.LockOwner): an edit of an ask, a comment or a message, and an edit of a document, which
