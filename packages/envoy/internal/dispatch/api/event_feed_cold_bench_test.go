@@ -135,7 +135,12 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	if len(events) != coldFeedComments {
 		b.Fatalf("the feed of %s holds %d events, want %d", key, len(events), coldFeedComments)
 	}
-	texts := eventDisplayTexts(nil, events...)
+	// Every text of the page is a comment's body, which is read and stored in the body mode, so
+	// each step below reads that mode; a text of another mode would be one the steps leave out.
+	others, texts := eventDisplayTexts(nil, nil, events...)
+	if len(others) != 0 {
+		b.Fatalf("the feed of %s carries %d texts that are no body, which these steps do not read", key, len(others))
+	}
 	sums := make([][32]byte, 0, len(texts))
 	seen := make(map[[32]byte]struct{}, len(texts))
 	for _, text := range texts {
@@ -147,7 +152,7 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 		sums = append(sums, sum)
 	}
 	table := texttrees.New(database.Pool)
-	stored, err := table.Read(ctx, pmdoc.DisplayLatest, sums)
+	stored, err := table.Read(ctx, pmdoc.DisplayBody, sums)
 	if err != nil {
 		b.Fatalf("read the stored trees of %s: %v", key, err)
 	}
@@ -170,7 +175,7 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	b.Run("the priming query", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			if _, err := table.Read(ctx, pmdoc.DisplayLatest, sums); err != nil {
+			if _, err := table.Read(ctx, pmdoc.DisplayBody, sums); err != nil {
 				b.Fatalf("read the stored trees: %v", err)
 			}
 		}
@@ -186,7 +191,7 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 				pmdoc.DisplayLatest, filler)
 			b.StartTimer()
 			for _, sum := range sums {
-				pmdoc.PutStoredDisplayTree(sum, pmdoc.DisplayLatest, stored[sum])
+				pmdoc.PutStoredDisplayTree(sum, pmdoc.DisplayBody, stored[sum])
 			}
 		}
 	})
@@ -195,7 +200,7 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 		b.ReportAllocs()
 		shaped := make([]model.Event, len(events))
 		for _, sum := range sums {
-			pmdoc.PutStoredDisplayTree(sum, pmdoc.DisplayLatest, stored[sum])
+			pmdoc.PutStoredDisplayTree(sum, pmdoc.DisplayBody, stored[sum])
 		}
 		for b.Loop() {
 			copy(shaped, events)
@@ -262,7 +267,7 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 			coldFeedDisplayCache(filler, round)
 			b.StartTimer()
 			for _, text := range texts {
-				if tree := pmdoc.DisplayTreeToStore(text, pmdoc.DisplayLatest); tree == nil {
+				if tree := pmdoc.DisplayTreeToStore(text, pmdoc.DisplayBody); tree == nil {
 					b.Fatalf("no tree of %q", text)
 				}
 			}

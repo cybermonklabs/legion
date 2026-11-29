@@ -1117,7 +1117,8 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// allows.
 	s.publish(ctx, appendedEvents(appended...)...)
 	if call.comment != nil {
-		s.storeDisplayTrees(ctx, key, commentBody)
+		// The call's comment is a comment like any other, whose body is read in the body mode.
+		s.storeBodyDisplayTrees(ctx, key, commentBody)
 	}
 	if closing && (step == nil || !step.sweepsLater) {
 		// The commit's notification closes the issue's rooms on every process; the sweep catches

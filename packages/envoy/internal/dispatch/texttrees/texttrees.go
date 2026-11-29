@@ -2,6 +2,13 @@
 // every path that stores a text and read by every path that answers one (migration
 // 20261105121325).
 //
+// A row is keyed by the text's sum, the display mode it was read in and the display parser
+// version. The migration names the two modes there were when it shipped, 0 for pmdoc.DisplayLatest
+// and 1 for pmdoc.DisplayVersion, and is never edited; mode 2 is pmdoc.DisplayBody, the reading of
+// a comment's, a message's, a broadcast's or a reply's body, which drops the HTML comments the
+// latest mode keeps for a document. The column is a smallint with no check on its value, so the
+// third mode needed no migration: a body's row is simply a row of mode 2.
+//
 // It is a package of its own, depending on store, pmdoc and model and on nothing else of the
 // server, because neither of the two packages that write stored texts can own it: api and docs
 // both write them, and docs cannot import api. Everything either of them needs is here, so a
@@ -58,12 +65,12 @@ type Tree struct {
 	Tree json.RawMessage
 }
 
-// StoreFor stores the display trees of texts through st's pool, under the one policy every path
-// that writes a stored text keeps (api's storeDisplayTrees, docs' storeVersionTrees,
-// architecture's storeComponentTrees): the store stands behind that write's own commit, never
-// inside its transaction, and what it answers is logged by its caller under a subject of that
-// caller's and changes no answer, because a tree that cannot be stored costs a later reader a
-// markdown read and nothing more.
+// StoreFor stores the display trees of texts read in mode through st's pool, under the one policy
+// every path that writes a stored text keeps (api's storeDisplayTrees and storeBodyDisplayTrees,
+// docs' storeVersionTrees, architecture's storeComponentTrees): the store stands behind that
+// write's own commit, never inside its transaction, and what it answers is logged by its caller
+// under a subject of that caller's and changes no answer, because a tree that cannot be stored
+// costs a later reader a markdown read and nothing more.
 //
 // It stores nothing and answers nil in the two cases that are no failure. There is no text to
 // store; or the caller still holds a pooled connection, where taking a second one is the
