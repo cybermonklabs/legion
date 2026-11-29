@@ -553,7 +553,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		expiry := time.Now().Add(15 * time.Second)
 		claims["exp"] = expiry.Unix()
 		tokenFile := rig.accountTokenFile(t, rig.issuer.issuer.Mint(t, rig.issuer.key, claims))
-		refreshing := roleRouteDispatchMux(t, rig.database, rig.url, rig.warm.client, func(input *dispatchapi.DepsInput) {
+		refreshing, _ := roleRouteDispatchMux(t, rig.database, rig.url, rig.warm.client, func(input *dispatchapi.DepsInput) {
 			presentAccountToken(input, tokenFile)
 		})
 		first := dispatchRoleMessage(t, refreshing, key, role, "Principal message before the rotation")
@@ -625,11 +625,10 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		receivedOnce(t, holder, role, received(holder, 20*time.Second, "Identity message"), "Identity message")
 	})
 
-	// releasedBeforeSend has the role's claim deleted, as the reaper deletes a released pod's,
-	// between Dispatch's lookup of role and its send of body, and has the person send body to role:
-	// the listener refuses the send 404 with code role_not_kept and keeps nothing, which the row
-	// checks, and Dispatch keeps the attempt pending. It returns the message as its create answered.
-	releasedBeforeSend := func(t *testing.T, role, body string) rigMessage {
+	// sendAfterRelease has the role's claim deleted, as the reaper deletes a released pod's,
+	// between Dispatch's lookup of role and its send of body, and has the person send body to role.
+	// It returns the message as its create answered, and the listener's answers to its send.
+	sendAfterRelease := func(t *testing.T, role, body string) (rigMessage, []watchedSend) {
 		t.Helper()
 		claims, err := rig.warm.client.JS().KeyValue(bus.RoleClaimBucket)
 		if err != nil {
@@ -642,7 +641,14 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		if err := <-released; err != nil {
 			t.Fatalf("delete role %s's claim: %v", role, err)
 		}
-		requireNotKept(t, rig.sends.answered()[before:], role)
+		return message, rig.sends.answered()[before:]
+	}
+	// releasedBeforeSend is sendAfterRelease, and it fails the test unless the listener refused the
+	// send 404 with code role_not_kept and kept nothing, and Dispatch kept the attempt pending.
+	releasedBeforeSend := func(t *testing.T, role, body string) rigMessage {
+		t.Helper()
+		message, answers := sendAfterRelease(t, role, body)
+		requireNotKept(t, answers, role)
 		if got := len(storedEnvelopes(t, rig.warm.client, bus.KeptRoleSubject(role))); got != 0 {
 			t.Fatalf("role %s's kept lane holds %d copies after the refused send; want none", role, got)
 		}
@@ -650,6 +656,15 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 			t.Fatalf("the attempt = %+v, want pending with no error: Dispatch sends it again until a session holds %s", got, role)
 		}
 		return message
+	}
+	// settleForTest ends the message's attempt 1 if it is still pending, so a later row's sweep
+	// does not send it.
+	settleForTest := func(t *testing.T, message rigMessage) {
+		if _, err := rig.database.Pool.Exec(context.Background(), `
+			update message_deliveries set state = 'failed', error = 'ended by the test'
+			where message_id = $1 and attempt = 1 and state = 'pending'`, message.ID); err != nil {
+			t.Errorf("end message %s's pending attempt: %v", message.ID, err)
+		}
 	}
 	// resumeAfter moves the message's attempt back by age, as if it had opened that long ago, and
 	// runs one pass of the delivery sweep, returning the listener's answers to its sends.
@@ -677,7 +692,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		return state, failure
 	}
 
-	t.Run("(8) Dispatch resolved holder A and R's claim is gone before the send arrives: the send is refused 404 with nothing kept and R's wake is reported, the attempt stays pending, and once B takes R the delivery sweep's next send reaches B and the attempt is sent", func(t *testing.T) {
+	t.Run("(8) Dispatch resolved holder A and R's claim is gone before the send arrives: the send is refused 404 with code role_not_kept and nothing kept, R's wake is reported, and the attempt stays pending", func(t *testing.T) {
 		const role = "route-released"
 		holder := rig.register(t, "ses_route_released_a", "Holder A")
 		rig.claim(t, holder.id, role)
@@ -692,17 +707,27 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		t.Cleanup(func() { _ = wakes.Unsubscribe() })
 
 		message := releasedBeforeSend(t, role, "Released message")
+		// The rows after this one run the delivery sweep, which would send this pending attempt
+		// again once it is a minute old; it is settled here so each of their sweeps sends only
+		// the attempt the row is about.
+		t.Cleanup(func() { settleForTest(t, message) })
 		awaitWake(t, wakes, wakeKindRole, role)
-		next := rig.register(t, "ses_route_released_b", "Holder B")
+	})
+
+	t.Run("(8a) R's claim is gone before Dispatch's send arrives and B takes R inside the hour: B receives the message once and the attempt is sent", func(t *testing.T) {
+		const role = "route-released-taken"
+		holder := rig.register(t, "ses_route_released_taken_a", "Holder A")
+		rig.claim(t, holder.id, role)
+		// Whatever the listener answered: before Dispatch waited for a holder the listener kept
+		// the send for the role's next holder, and now Dispatch sends it again until one holds it.
+		message, _ := sendAfterRelease(t, role, "Taken message")
+		next := rig.register(t, "ses_route_released_taken_b", "Holder B")
 		rig.claim(t, next.id, role)
-		answers := resumeAfter(t, message, 2*time.Minute)
-		if len(answers) != 1 || answers[0].status != http.StatusAccepted {
-			t.Fatalf("the listener answered the sweep's sends %+v, want one 202 kept for %s's holder %s", answers, role, next.id)
-		}
+		resumeAfter(t, message, 2*time.Minute)
+		receivedOnce(t, next, role, received(next, 20*time.Second, "Taken message"), "Taken message")
 		if state, failure := attemptOf(t, message); state != "sent" || failure != nil {
-			t.Fatalf("the attempt is %s (error %v) after the sweep, want sent", state, failure)
+			t.Fatalf("the attempt is %s (error %v) once B holds %s, want sent", state, failure, role)
 		}
-		receivedOnce(t, next, role, received(next, 20*time.Second, "Released message"), "Released message")
 	})
 
 	t.Run("(8b) R's claim is gone before the send arrives and no session takes R: each sweep inside the hour sends again and keeps the attempt pending, and the first send past the hour settles it failed with the listener's reason", func(t *testing.T) {
@@ -756,7 +781,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		holder := rig.register(t, "ses_route_token_late", "Holder")
 		rig.claim(t, holder.id, role)
 		path := filepath.Join(t.TempDir(), "dispatch-account-token")
-		late := roleRouteDispatchMux(t, rig.database, rig.url, rig.warm.client, func(input *dispatchapi.DepsInput) {
+		late, _ := roleRouteDispatchMux(t, rig.database, rig.url, rig.warm.client, func(input *dispatchapi.DepsInput) {
 			presentAccountToken(input, path)
 		})
 		token := rig.issuer.token(t, rigDispatchPrincipal)
@@ -812,7 +837,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		}))
 		defer metadata.Close()
 		t.Setenv(googleidentity.MetadataHostVar, strings.TrimPrefix(metadata.URL, "http://"))
-		google := roleRouteDispatchMux(t, rig.database, rig.url, rig.warm.client, func(input *dispatchapi.DepsInput) {
+		google, _ := roleRouteDispatchMux(t, rig.database, rig.url, rig.warm.client, func(input *dispatchapi.DepsInput) {
 			input.EnvoyAccountTokenFile = ""
 			input.EnvoyGoogleAudience = "envoy-listener"
 		})
