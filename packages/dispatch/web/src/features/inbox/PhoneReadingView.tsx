@@ -23,20 +23,17 @@ import { ReadingViewSlotsContext } from "./reading-view-slots";
 
 /** The reading view's way to the rows beside the open one, in the order the list draws them:
  *  undefined where the open row has no row that side (`PaneSelection.neighbour`). */
-export interface ReadingViewSteps {
+interface ReadingViewSteps {
   readonly next: (() => void) | undefined;
   readonly previous: (() => void) | undefined;
 }
 
 /** What the Inbox may do with a phone reading view's More from outside it: a key that reaches a
- *  control of the head (`h`, `y`, or a landing on Snooze or Copy reference) shows More first, and
- *  acts once the control is on the screen. */
+ *  control of the view (`h`, `y`, or a landing on Snooze or Copy reference) acts on it once it is
+ *  on the screen, which for a control of the head under More means once More is open. */
 export interface PhoneMore {
-  readonly show: (then: () => void) => void;
+  readonly reach: (element: HTMLElement, act: (element: HTMLElement) => void) => void;
 }
-
-/** The More panel's own element, where the head's controls stand on a phone. */
-export const MORE_MENU_SELECTOR = "[data-inbox-more-menu]";
 
 /** The open item's title on a phone's strip: the issue, document or session it belongs to, as
  *  the list's row names it, on one line that ends in an ellipsis. */
@@ -143,12 +140,12 @@ export function PhoneReadingView({
   useImperativeHandle(
     more,
     () => ({
-      show: (then) => {
-        if (menuOpen) {
-          then();
+      reach: (element, act) => {
+        if (menuOpen || panelRef.current?.contains(element) !== true) {
+          act(element);
           return;
         }
-        afterShown.current = then;
+        afterShown.current = () => act(element);
         openMenu();
       },
     }),

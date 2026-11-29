@@ -85,7 +85,7 @@ import { useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
 import { PaneDivider, usePaneWidth } from "./PaneDivider";
 import { PhoneInboxBar } from "./PhoneInboxBar";
-import { MORE_MENU_SELECTOR, type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
+import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
 import { inboxEntryState, type PlacedRow, usePaneSelection } from "./pane-selection";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
@@ -369,10 +369,10 @@ function AskShortRow({
 }: InboxRowProps & ShortRowProps & { ask: InboxRow }): ReactNode {
   const control = useControlName(ask, ordinal);
   // The question's words, one preview at both widths: on a phone its first two lines under the
-  // row's owner, and elsewhere main's title, as main drew the question's words - the span's
-  // inline text (`inline`), so the ellipsis falls where main's did, in the span's type, since
-  // `.dispatch-markdown` takes its size and its line from the element around it (styles.css).
-  // `fullTitle` gives the line it cuts its whole text as a title.
+  // row's owner, and elsewhere the row's title, inline text of the title's span (`inline`), so
+  // the span's own cut (`truncate`) puts the ellipsis at the line's end and the words take the
+  // span's type, since `.dispatch-markdown` takes its size and its line from the element around
+  // it (styles.css). `fullTitle` gives the line it cuts its whole text as a title.
   const question = (
     <MarkdownPreview
       className={phone ? "" : "inline"}
@@ -415,7 +415,7 @@ function AskShortRow({
             kind="static"
           />
         ) : (
-          // Main's title span: its size, its place in the row and the line it cuts (`truncate`).
+          // The title's span: the row's one element that shortens, in one line it cuts.
           <span className="min-w-0 grow truncate text-sm">{question}</span>
         )
       }
@@ -751,9 +751,17 @@ export function Inbox({
   // The Inbox page on a phone: its header is the one bar of `PhoneInboxBar`, a short row shows
   // who wrote, what it is about and what they wrote, and an opened row is `PhoneReadingView`.
   const phonePage = useMediaQuery(PHONE_VIEWPORT_QUERY) && pane;
-  // On a phone the search box stands in the bar while the address holds a search, and once the
-  // reader opens it (Inbox search, `f`) until they close it.
-  const [phoneSearching, setPhoneSearching] = useState(false);
+  // On a phone the search box stands in the bar while it is open, and only Close search shuts
+  // it: emptying the box keeps it, with the focus and the phone's keyboard in it. Inbox search
+  // and `f` open it, and so does a search the address brings (a link, a reload, Back), read as
+  // the address changes rather than on every render, so the empty search Close search writes
+  // does not open it again.
+  const [phoneSearching, setPhoneSearching] = useState((filter.q ?? "") !== "");
+  const [addressSearch, setAddressSearch] = useState(filter.q);
+  if (filter.q !== addressSearch) {
+    setAddressSearch(filter.q);
+    if ((filter.q ?? "") !== "") setPhoneSearching(true);
+  }
   // The phone reading view's More, which a key that reaches one of the head's controls shows.
   const phoneMore = useRef<PhoneMore | null>(null);
   const inboxCount = useInboxCount();
@@ -843,12 +851,11 @@ export function Inbox({
     searchRef.current?.focus();
   };
   /** Acts on `element` once the reader can see it: on a phone the head's controls are under the
-   *  reading view's More (`PhoneReadingView`), which a key that reaches one shows first. */
+   *  reading view's More, which shows them first (`PhoneMore.reach`). */
   const reach = (element: HTMLElement, act: (element: HTMLElement) => void) => {
     const more = phoneMore.current;
-    if (more !== null && element.closest(MORE_MENU_SELECTOR) !== null)
-      more.show(() => act(element));
-    else act(element);
+    if (more === null) act(element);
+    else more.reach(element, act);
   };
   const agentText = useAgentText();
   /** The asks the reader wrote to from this list - a snooze, Assign to me, a hand-on, a bulk
@@ -1729,7 +1736,8 @@ export function Inbox({
       // the box itself a `search` input takes typed text (`keymap.ts`'s `TEXT_INPUT_TYPES`), so
       // the registry passes the key through and the reader types an `f` rather than re-focusing
       // what they are already in. A reading view below 1280 px hides the box with the list. On a
-      // phone the bar draws the box only while it is open, and `f` opens it.
+      // phone the bar draws the box only while it is open, and `f` opens it once the Inbox has
+      // loaded and drawn the bar.
       id: "search",
       keys: "f",
       label: "Search asks",
@@ -1737,7 +1745,9 @@ export function Inbox({
         if (searchRef.current === null) openPhoneSearch();
         else searchRef.current.focus();
       },
-      when: () => (searchRef.current !== null || phonePage) && mode !== "reading",
+      when: () =>
+        (searchRef.current !== null || (phonePage && inbox.isSuccess && viewer !== undefined)) &&
+        mode !== "reading",
     },
     {
       // Escape is one level out, and out of the box is the list: the row the column is showing
@@ -1895,26 +1905,27 @@ export function Inbox({
       value={filter.q ?? ""}
     />
   );
+  // The bar's fields and the tokens change the same two parts of the address.
+  const changeAssignees = (next: readonly string[] | undefined) =>
+    changeFilter({ ...filter, assignees: next });
+  const changeFilters = (next: InboxFilters) =>
+    changeFilter({ ...filter, filters: Object.keys(next).length === 0 ? undefined : next });
   const filterTokens = (
     <InboxFilterTokens
       agentToken={agentChip}
       assignees={filter.assignees}
       filters={filters}
-      onAssigneesChange={(next) => changeFilter({ ...filter, assignees: next })}
+      onAssigneesChange={changeAssignees}
       onClearAgent={() => changeFilter({ ...filter, agent: undefined, section: undefined })}
-      onFiltersChange={(next) =>
-        changeFilter({ ...filter, filters: Object.keys(next).length === 0 ? undefined : next })
-      }
+      onFiltersChange={changeFilters}
     />
   );
   const inboxBar = (
     <InboxBar
       filters={filters}
       markAll={markAll}
-      onAssigneesChange={(next) => changeFilter({ ...filter, assignees: next })}
-      onFiltersChange={(next) =>
-        changeFilter({ ...filter, filters: Object.keys(next).length === 0 ? undefined : next })
-      }
+      onAssigneesChange={changeAssignees}
+      onFiltersChange={changeFilters}
       onPopoverOpenChange={setOpenPopover}
       rows={candidates}
       selection={selection}
@@ -1956,7 +1967,7 @@ export function Inbox({
           </>
         }
         searchBox={searchBox}
-        searching={phoneSearching || (filter.q ?? "") !== ""}
+        searching={phoneSearching}
       />
       <div className="pb-2 empty:hidden">{filterTokens}</div>
       <CredentialRequestsSection credentials={credentials} />

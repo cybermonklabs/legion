@@ -8,7 +8,7 @@ import { focusVisibleRing, linkHoverText, linkText } from "../../theme/classes";
 export const phoneControl = `inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-xl outline-none focus-visible:ring-2 disabled:opacity-40 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
 
 /** The strokes of each shape the phone bars draw, on a 16 px grid. */
-export const PHONE_SHAPES = {
+const PHONE_SHAPES = {
   back: "M13.5 8h-11M6.5 4 2.5 8l4 4",
   close: "M4 4l8 8M12 4l-8 8",
   more: "M3 8h.01M8 8h.01M13 8h.01",

@@ -15,8 +15,9 @@ import {
   selectRow,
 } from "./inbox-pane";
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import { drawnIds } from "./inbox-view";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
-import { expect, type Locator, type TestInfo, test } from "./test";
+import { type BrowserContext, expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -143,6 +144,21 @@ async function recordNumbers(testInfo: TestInfo, numbers: Record<string, number>
   await testInfo.attach("phone-numbers", { body, contentType: "application/json" });
 }
 
+/** A new page of `user`'s at a phone's whole screen. */
+async function phonePage(user: BrowserContext): Promise<Page> {
+  const page = await user.newPage();
+  await page.setViewportSize(PHONE_SCREEN);
+  return page;
+}
+
+/** A phone's page on the Inbox at `path`, once its list draws `rows` rows. */
+async function openPhoneInbox(user: BrowserContext, path = "/", rows = 3): Promise<Page> {
+  const page = await phonePage(user);
+  await page.goto(path);
+  await expect(page.locator("[data-inbox-row]")).toHaveCount(rows);
+  return page;
+}
+
 /** Two questions and a reply on a phone's screen: a short one, an urgent one long enough to
  *  scroll, and a comment thread. */
 async function seedPhoneInbox(): Promise<{
@@ -192,11 +208,8 @@ test("on a phone the Inbox lists its first row within 56 px of the top, under on
   const alice = await asUser(browser, "alice");
   const numbers: Record<string, number> = {};
   try {
-    const page = await alice.newPage();
-    await page.setViewportSize(PHONE_SCREEN);
-    await page.goto("/");
+    const page = await openPhoneInbox(alice);
     const rows = page.locator("[data-inbox-row]");
-    await expect(rows).toHaveCount(3);
     await page.screenshot({ path: testInfo.outputPath("phone-inbox-list.png") });
     const list = await screenNumbers(rows.first(), null, PHONE_SCREEN.height);
     numbers.firstRowContentTop = list.wordsTop;
@@ -263,11 +276,7 @@ test("on a phone an opened item's words start within 56 px of the top, under one
   const alice = await asUser(browser, "alice");
   const numbers: Record<string, number> = {};
   try {
-    const page = await alice.newPage();
-    await page.setViewportSize(PHONE_SCREEN);
-    await page.goto("/");
-    const rows = page.locator("[data-inbox-row]");
-    await expect(rows).toHaveCount(3);
+    const page = await openPhoneInbox(alice);
     const view = readingView(page);
 
     await selectRow(page, seed.shortId);
@@ -314,9 +323,7 @@ test("on a phone an opened item's words start within 56 px of the top, under one
     await expect.poll(async () => (await edges(strip)).top).toBe(0);
 
     // The arrows step through the rows in the order the list draws them, each in place.
-    const order = await rows.evaluateAll((drawn) =>
-      drawn.map((row) => row.getAttribute("data-inbox-row") ?? "")
-    );
+    const order = await drawnIds(page);
     const next = strip.getByRole("button", { exact: true, name: "Next item" });
     const previous = strip.getByRole("button", { exact: true, name: "Previous item" });
     for (const id of order.slice(order.indexOf(seed.longId) + 1)) {
@@ -353,10 +360,7 @@ test("on a phone with the keyboard up an opened item holds at most 44 px still a
   const alice = await asUser(browser, "alice");
   const numbers: Record<string, number> = {};
   try {
-    const page = await alice.newPage();
-    await page.setViewportSize(PHONE_SCREEN);
-    await page.goto("/");
-    await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
+    const page = await openPhoneInbox(alice);
     await selectRow(page, seed.shortId);
     const card = readingView(page).getByTestId(`ask-${seed.shortId}`);
     const box = card.getByRole("textbox", { name: "Your answer" });
@@ -397,8 +401,7 @@ test("on a phone the navigation is one tap away while the Inbox loads and after 
 }) => {
   const alice = await asUser(browser, "alice");
   try {
-    const page = await alice.newPage();
-    await page.setViewportSize(PHONE_SCREEN);
+    const page = await phonePage(alice);
     const failing = Promise.withResolvers<void>();
     await page.route(INBOX_READ, async (route) => {
       await failing.promise;
@@ -432,11 +435,8 @@ test("on a phone a narrowed Inbox shows its filter chips and Clear filters under
   const seed = await seedPhoneInbox();
   const alice = await asUser(browser, "alice");
   try {
-    const page = await alice.newPage();
-    await page.setViewportSize(PHONE_SCREEN);
-    await page.goto("/?type=reply");
+    const page = await openPhoneInbox(alice, "/?type=reply", 1);
     const rows = page.locator("[data-inbox-row]");
-    await expect(rows).toHaveCount(1);
     await expect(inboxRow(page, seed.thread)).toBeVisible();
     const options = page.getByRole("button", { exact: true, name: "Inbox options" });
     await expect(options).toHaveAttribute("aria-expanded", "false");
@@ -447,6 +447,35 @@ test("on a phone a narrowed Inbox shows its filter chips and Clear filters under
     await clear.click();
     await expect(rows).toHaveCount(3);
     await expect(page.locator("[data-inbox-filter-tokens]")).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// A search the address brings opens the bar's box. Emptying it keeps the box, with the focus in
+// it, so a phone's keyboard stays up and the next keys are typed rather than read as the Inbox's
+// own keys; only Close search shuts it.
+test("on a phone emptying a search the address brought keeps the search box open with the focus in it @phone @phone-only", async ({
+  browser,
+}) => {
+  await seedPhoneInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await openPhoneInbox(alice, "/?q=lease", 1);
+    const box = inboxSearchBox(page);
+    await expect(box).toHaveValue("lease");
+    await box.click();
+    await box.fill("");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
+    await expect(box).toBeFocused();
+    await page.keyboard.type("replay");
+    await expect(box).toHaveValue("replay");
+
+    await page
+      .locator("[data-inbox-phone-bar]")
+      .getByRole("button", { exact: true, name: "Close search" })
+      .click();
+    await expect(box).toHaveCount(0);
   } finally {
     await alice.close();
   }
@@ -463,10 +492,7 @@ test("on a phone an opened item's strip comes first in the focus order and stays
   const seed = await seedPhoneInbox();
   const alice = await asUser(browser, "alice");
   try {
-    const page = await alice.newPage();
-    await page.setViewportSize(PHONE_SCREEN);
-    await page.goto("/");
-    await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
+    const page = await openPhoneInbox(alice);
     await selectRow(page, seed.longId);
     const view = readingView(page);
     const strip = view.locator("[data-inbox-reading-bar]");
@@ -500,10 +526,7 @@ test("on a phone f opens the search and h opens More at the question's Snooze @p
   const seed = await seedPhoneInbox();
   const alice = await asUser(browser, "alice");
   try {
-    const page = await alice.newPage();
-    await page.setViewportSize(PHONE_SCREEN);
-    await page.goto("/");
-    await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
+    const page = await openPhoneInbox(alice);
     await page.locator("body").focus();
     await page.keyboard.press("f");
     await expect(inboxSearchBox(page)).toBeFocused();
@@ -542,14 +565,8 @@ test("on a phone a question withdrawn while the reader answers it keeps its plac
   const seed = await seedPhoneInbox();
   const alice = await asUser(browser, "alice");
   try {
-    const page = await alice.newPage();
-    await page.setViewportSize(PHONE_SCREEN);
-    await page.goto("/");
-    const rows = page.locator("[data-inbox-row]");
-    await expect(rows).toHaveCount(3);
-    const order = await rows.evaluateAll((drawn) =>
-      drawn.map((row) => row.getAttribute("data-inbox-row") ?? "")
-    );
+    const page = await openPhoneInbox(alice);
+    const order = await drawnIds(page);
     const last = order[order.length - 1] ?? "";
     expect([seed.shortId, seed.longId]).toContain(last);
 
