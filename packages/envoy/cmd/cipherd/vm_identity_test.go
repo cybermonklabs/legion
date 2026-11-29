@@ -81,6 +81,7 @@ func vmConfigWith(t *testing.T, audience string, extra map[string]string) config
 // a machine's own launcher credential stops authenticating at its next call, and so do the request
 // decisions, without which a machine's session is never its fleet's.
 func TestTheEnrollmentServiceReadsTheMachineServicesFromThePolicy(t *testing.T) {
+	t.Parallel()
 	cfg := vmConfig(t, "example-vm-audience")
 	if listing, listed := openIdentities(t, cfg).Policy().Listed("google:" + exampleVMAccount); !listed || listing.Service != "example-fleet" {
 		t.Fatalf("the policy's listing of %s = %+v, %t; want it listed for example-fleet", exampleVMAccount, listing, listed)

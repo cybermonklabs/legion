@@ -31,6 +31,7 @@ const (
 // TestTheBinaryRefusesAWorkflowRunOfAnotherRef, lists the workflow on another ref, and the same
 // trade is refused.
 func TestTheBinaryExchangesAWorkflowRunsGitHubToken(t *testing.T) {
+	t.Parallel()
 	databaseURL := storetest.URL(t)
 	cluster, github := oidctest.New(t), oidctest.New(t)
 	clusterKey := cluster.PublishKey(t, "cluster-key")
@@ -75,6 +76,7 @@ func TestTheBinaryExchangesAWorkflowRunsGitHubToken(t *testing.T) {
 // TestTheBinaryRefusesAWorkflowRunOfAnotherRef is the control of the test above: the same
 // workflow listed on another ref, and the run's trade is refused invalid_request with no token.
 func TestTheBinaryRefusesAWorkflowRunOfAnotherRef(t *testing.T) {
+	t.Parallel()
 	databaseURL := storetest.URL(t)
 	cluster, github := oidctest.New(t), oidctest.New(t)
 	cluster.PublishKey(t, "cluster-key")

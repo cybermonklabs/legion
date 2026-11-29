@@ -28,6 +28,7 @@ const (
 // 401 ACCOUNT_TOKEN_INVALID. No other binary test drives a Google API caller.
 // TestAGoogleAPICallerNotListedIsRefusedThroughTheBinary is its control.
 func TestAGoogleAPICallerReachesItsRoutesThroughTheBinary(t *testing.T) {
+	t.Parallel()
 	google := oidctest.New(t)
 	googleKey := google.PublishKey(t, "google-key")
 	live := newPlainBroker(startGoogleCallerBroker(t, google, "listener=google:"+googleListenerAccount).Addr)
@@ -52,6 +53,7 @@ func TestAGoogleAPICallerReachesItsRoutesThroughTheBinary(t *testing.T) {
 // same caller's token where BROKER_API_ACCOUNTS lists another Google account is 403
 // ACCOUNT_NOT_LISTED.
 func TestAGoogleAPICallerNotListedIsRefusedThroughTheBinary(t *testing.T) {
+	t.Parallel()
 	google := oidctest.New(t)
 	googleKey := google.PublishKey(t, "google-key")
 	live := newPlainBroker(startGoogleCallerBroker(t, google, "listener=google:example-other@example-project.iam.gserviceaccount.com").Addr)

@@ -79,6 +79,7 @@ func TestABrokerThatDiesBeforeServingRecordsNoServingBeat(t *testing.T) {
 // "broker listening". It is as fatal as it was when that read ran after the bind; only where it
 // fails moved.
 func TestAnUndiscoverableExchangeIssuerRefusesTheBootBeforeTheBind(t *testing.T) {
+	t.Parallel()
 	issuer := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(issuer.Close)
 	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
