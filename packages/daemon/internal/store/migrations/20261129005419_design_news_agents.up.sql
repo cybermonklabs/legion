@@ -348,7 +348,7 @@ where substring(token.token from '^legion-[^-]+-[^-]+-[^-]+-(.+)$') is distinct 
 
 update design_news_told told set agent = holder.agent, session = holder.session
 from design_news_phase_holders holder
-where told.issue = holder.key and told.audience = 'holder' and holder.agent is not null;
+where told.issue = holder.key and told.audience = 'holder';
 
 -- The agent of each pending delivery's claim (claim.Token.Cut): its name after the issue's part of
 -- the token, none for a token that names no agent of an issue.

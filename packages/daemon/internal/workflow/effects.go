@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -172,7 +171,7 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 	if run.Claim == nil {
 		return false
 	}
-	if !slices.ContainsFunc(OpenStepsOf(issue), func(step record.RunningStep) bool { return step.Role == role }) {
+	if _, ok := openStepOf(issue, role); !ok {
 		return false
 	}
 	if !record.AtWork(issue, gate) || root.Lingers() {

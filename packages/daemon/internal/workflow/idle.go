@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -430,8 +429,9 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, onConfig
 	// not yet delivered owes its phase here too. No reminder comes to a claim that owes nothing,
 	// and the silence sweep does not nudge a role whose completion stands, so a past-due wake such
 	// a claim reported would hold the pod until the issue left its phase.
+	open := idleOpenSteps(view)
 	for _, c := range view.Claims {
-		if !c.Live() || !idlePhaseOpen(view, c) || !record.PhaseOwed(c.ServingGeneration, view.Generation,
+		if !c.Live() || !idlePhaseOpen(view, open, c) || !record.PhaseOwed(c.ServingGeneration, view.Generation,
 			c.ServingEntry, c.RowEntry, c.RowCompleted, c.MergeForwardHeld, c.MergedInMerging) {
 			continue
 		}
@@ -824,22 +824,26 @@ func idleStateReleasable(c pods.IdleClaim) bool {
 	return false
 }
 
-// idlePhaseOpen is whether the claim is the worker of one of the issue's steps that take work
-// (OpenStepsOf of the running steps the view reads with the issue, pods.IdleView.Running, read as
-// the issue's own record reads them, record.IssueStanding), serving the current generation as the
-// owed answer reads the run a claim serves (pods.IdleClaim.ServingGeneration,
+// idleOpenSteps is the steps of view's issue that take work (OpenStepsOf of the running steps the
+// view reads with the issue, pods.IdleView.Running, read as the issue's own record reads them,
+// record.IssueStanding).
+func idleOpenSteps(view pods.IdleView) []record.RunningStep {
+	return OpenStepsOf(record.IssueStanding(view.Issue, view.Phase, view.HeldFrom, view.Planned, view.Running))
+}
+
+// idlePhaseOpen is whether the claim is the worker of one of open (idleOpenSteps), serving the
+// current generation as the owed answer reads the run a claim serves (pods.IdleClaim.ServingGeneration,
 // supervise.Claim.ServingAt): the one shape of claim a phase reminder is armed in. Two claims of one
 // issue can hold a step's role — the agent of a key on its step, beside the role's own claim of an
 // earlier version of the plan — and only the claim the record gives the role's step works it
 // (record.WorkerClaim over the role's phases row, pods.IdleView.Phases): the claim the row names
 // while it runs a step, and the role's own token otherwise. A reminder due on the other holds no
 // pod.
-func idlePhaseOpen(view pods.IdleView, c pods.IdleClaim) bool {
+func idlePhaseOpen(view pods.IdleView, open []record.RunningStep, c pods.IdleClaim) bool {
 	if c.ServingGeneration != view.Generation {
 		return false
 	}
-	issue := record.IssueStanding(view.Issue, view.Phase, view.HeldFrom, view.Planned, view.Running)
-	if !slices.ContainsFunc(OpenStepsOf(issue), func(step record.RunningStep) bool { return step.Role == c.Role }) {
+	if _, ok := openStepIn(open, c.Role); !ok {
 		return false
 	}
 	row := view.Phases[c.Role]

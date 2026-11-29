@@ -740,17 +740,27 @@ func (r *outbox) mergerNewsUnrecorded(ctx context.Context, issue record.Issue) (
 		if err != nil {
 			return err
 		}
+		var asks newsAsks
+		var members []record.MemberNews
 		for _, member := range record.OwedNews(facts).Members {
 			if member.Issue != issue.Key {
 				continue
 			}
-			var asks newsAsks
+			members = append(members, member)
 			asks.add(issue.Tree, member.Items...)
-			recorded, err := readNewsRecorded(ctx, tx, r.records, asks, r.now)
-			if err != nil {
-				return err
+		}
+		if len(members) == 0 {
+			return nil
+		}
+		recorded, err := readNewsRecorded(ctx, tx, r.records, asks, r.now)
+		if err != nil {
+			return err
+		}
+		for _, member := range members {
+			if settlementOf(member.Items, recorded, false) == settleLater {
+				unrecorded = true
+				break
 			}
-			unrecorded = unrecorded || settlementOf(member.Items, recorded, false) == settleLater
 		}
 		return nil
 	}); err != nil {

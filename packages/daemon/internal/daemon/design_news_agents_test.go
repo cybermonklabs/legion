@@ -1,12 +1,9 @@
 package daemon
 
 import (
-	"encoding/json"
 	"reflect"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -22,50 +19,9 @@ import (
 // that entry. It answers each agent's claim token.
 func (r *newsReconcileRig) twoTaskAgents() map[claim.Agent]claim.Token {
 	r.t.Helper()
-	r.member(reconcileRoot, "", phase.Step)
-	tokens := map[claim.Agent]claim.Token{}
-	steps := []struct {
-		task  string
-		role  claim.Role
-		agent claim.Agent
-	}{{"a", "checker", "p"}, {"b", "critic", "q"}}
-	r.inTx(func(tx pgx.Tx) error {
-		v := record.PlanVersion{Issue: reconcileRoot, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
-			GivenBy: mustClaimToken(r.t, reconcileRoot, claim.RoleArchitect), GivenAt: time.Now().UTC()}
-		var tasks []record.PlanTask
-		var rows []record.PlanStep
-		for _, step := range steps {
-			tasks = append(tasks, record.PlanTask{Issue: reconcileRoot, Generation: 1, Task: step.task, PlanVersion: 1,
-				BlockText: "Work task " + step.task + ".", State: record.TaskWaiting})
-			rows = append(rows, record.PlanStep{Issue: reconcileRoot, Generation: 1, Task: step.task, Position: 1, Role: string(step.role),
-				Type: "testing", Agent: step.agent})
-		}
-		if err := r.records.PutPlan(r.ctx, tx, v, tasks, rows); err != nil {
-			return err
-		}
-		for _, step := range steps {
-			if err := r.records.MoveTask(r.ctx, tx, reconcileRoot, 1, step.task, record.TaskPlace{Kind: record.PlaceStep, Position: 1},
-				record.TaskRunning); err != nil {
-				return err
-			}
-			token, err := claim.AgentToken("legion", reconcileRoot, step.agent)
-			if err != nil {
-				return err
-			}
-			tokens[step.agent] = token
-			if err := r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: reconcileRoot, Role: step.role, Claim: token, StepTask: step.task,
-				StepPlace: 1, Entry: 1, EntryTask: "Work the step.", EntryRaisedAt: time.Now().UTC()}); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-				serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
-				values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/agent.jsonl', 'idle', 1, 0, 0, 0, 0, 1, '')`,
-				string(token), reconcileRoot, string(step.role), "ses-"+string(step.agent)); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	tokens := r.agentPlan(map[string][]agentStep{"a": {{"checker", "p"}}, "b": {{"critic", "q"}}})
+	r.runStep("a", 1, "checker", tokens["p"], 1)
+	r.runStep("b", 1, "critic", tokens["q"], 1)
 	return tokens
 }
 
@@ -103,16 +59,10 @@ func TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews(t *testing.T) {
 		}
 		machines[agent] = machine
 	}
-	told := func(agent claim.Agent) record.DeliveryNewsItem {
-		item := heldItem(reconcileRoot, 4)
-		item.Agent = agent
-		return item
-	}
-
 	if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
 		t.Fatalf("run p's news-only start: %v", err)
 	}
-	if _, news := pendingNews(t, machines["p"]); !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{told("p")}) {
+	if _, news := pendingNews(t, machines["p"]); !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{agentItem("p")}) {
 		t.Fatalf("p's task carries %+v, want the spec from 4 to 5 on p's record", news.Items)
 	}
 	ran := *machines["p"].Claim().Pending
@@ -129,7 +79,7 @@ func TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews(t *testing.T) {
 	if err := r.runner.execute(r.ctx, starts[1].row); err != nil {
 		t.Fatalf("run q's news-only start: %v", err)
 	}
-	if _, news := pendingNews(t, machines["q"]); !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{told("q")}) {
+	if _, news := pendingNews(t, machines["q"]); !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{agentItem("q")}) {
 		t.Fatalf("q's task carries %+v, want the spec from 4 to 5 on q's record: p took it, q did not", news.Items)
 	}
 	issue := readIssue(t, r.pool, reconcileRoot)
@@ -199,14 +149,9 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 			}
 			reviewer, _ := r.connect(pathRoot, claim.RoleReviewer)
 			sent := r.delivered(reviewer)
-			var news record.DeliveryNews
-			if len(sent.News) > 0 {
-				if err := json.Unmarshal(sent.News, &news); err != nil {
-					t.Fatalf("decode the news the reviewer's task carries: %v", err)
-				}
-			}
-			if handed := len(news.Items) > 0; handed == tc.took {
-				t.Fatalf("the reviewer's phase task carries %+v, want version 5 handed %t: a fresh agent starts from what the tester took", news.Items, !tc.took)
+			items := decodedItems(t, sent.News)
+			if handed := len(items) > 0; handed == tc.took {
+				t.Fatalf("the reviewer's phase task carries %+v, want version 5 handed %t: a fresh agent starts from what the tester took", items, !tc.took)
 			}
 		})
 	}

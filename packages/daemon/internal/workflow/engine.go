@@ -2272,9 +2272,7 @@ func (e *Engine) queueRefusedStart(ctx context.Context, tx pgx.Tx, issue record.
 	}
 	// The worker of one of the issue's steps that take work (OpenStepsOf) is sent its step's entry,
 	// at the phase its step runs as (IssueAtStep).
-	open := OpenStepsOf(issue)
-	if at := slices.IndexFunc(open, func(step record.RunningStep) bool { return step.Role == fact.Role }); at >= 0 {
-		step := open[at]
+	if step, ok := openStepOf(issue, fact.Role); ok {
 		standing := IssueAtStep(issue, step)
 		worker, err := e.workerClaim(ctx, tx, standing, step.Role)
 		if err != nil {

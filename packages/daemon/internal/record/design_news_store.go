@@ -57,12 +57,13 @@ func (s *Postgres) TreeTold(ctx context.Context, tx pgx.Tx, tree string) ([]Desi
 // issue's generation (RunningStep.Agent), the session of its claim the entry runs it in (Session, ""
 // where no session is known yet, or where its claim leaves the one it records,
 // SuperviseRequest.LeaveSession), and the agent of the step of its task that ran last before it
-// (Before, where Prior says the task ran one). The architect's audience takes the zero ToldAgent.
+// (Before, "" where the task ran none; or BeforeOf, read only when the agent is fresh so a returning
+// agent skips reading the task's step records). The architect's audience takes the zero ToldAgent.
 type ToldAgent struct {
-	Name    claim.Agent
-	Session string
-	Before  claim.Agent
-	Prior   bool
+	Name     claim.Agent
+	Session  string
+	Before   claim.Agent
+	BeforeOf func() (claim.Agent, error)
 }
 
 // BaselineTold writes the record an entry starts from. For the architect's audience it is the
@@ -117,18 +118,29 @@ func (s *Postgres) BaselineTold(ctx context.Context, tx pgx.Tx, issue string, au
 	}
 	// The first of the agent before it, the issue's own record, and the gate's approved versions
 	// that the record holds, as every reader reads it.
-	before := ""
-	if agent.Prior && agent.Before != agent.Name {
-		before = string(agent.Before)
+	beforeAgent := agent.Before
+	if beforeAgent == "" && agent.BeforeOf != nil {
+		var err error
+		if beforeAgent, err = agent.BeforeOf(); err != nil {
+			return err
+		}
 	}
-	if _, err := tx.Exec(ctx, `with source as (
-			select told.versions, told.opening_owed, told.opening_seq, 0 as rank from design_news_told_in($6::text) told
-			where told.issue = $1::text and told.audience = 'holder' and told.agent = $4::text and $4::text <> ''
+	before := ""
+	if beforeAgent != agent.Name {
+		before = string(beforeAgent)
+	}
+	if _, err := tx.Exec(ctx, `with told as (
+			select * from design_news_told_in($6::text) t
+			where t.issue = $1::text and t.audience = 'holder'
+		),
+		source as (
+			select told.versions, told.opening_owed, told.opening_seq, 0 as rank from told
+			where told.agent = $4::text and $4::text <> ''
 				and exists (select 1 from design_news_told stored where stored.issue = $1::text and stored.audience = 'holder'
 					and stored.agent = $4::text)
 			union all
-			select told.versions, told.opening_owed, told.opening_seq, 1 from design_news_told_in($6::text) told
-			where told.issue = $1::text and told.audience = 'holder' and told.agent = '' and $2::text <> ''
+			select told.versions, told.opening_owed, told.opening_seq, 1 from told
+			where told.agent = '' and $2::text <> ''
 			union all
 			select coalesce(jsonb_object_agg(step, approved_version) filter (where approved_version is not null), '{}'::jsonb),
 				false, 0, 2

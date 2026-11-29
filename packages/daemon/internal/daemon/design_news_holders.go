@@ -43,13 +43,14 @@ type newsHolder struct {
 // accepting, which the owning architect holds (newsClaims.holderOf), and a token that cannot be
 // built name none, and read no rows.
 func phaseHolder(ctx context.Context, tx pgx.Tx, phases record.PhaseReader, project string, member record.Issue, agent claim.Agent) (newsHolder, bool, error) {
-	at := slices.IndexFunc(member.Running, func(step record.RunningStep) bool {
-		return step.Agent == agent && !step.Held && step.Role != claim.RoleArchitect
+	open := workflow.OpenStepsOf(member)
+	at := slices.IndexFunc(open, func(step record.RunningStep) bool {
+		return step.Agent == agent
 	})
 	if at < 0 {
 		return newsHolder{}, false, nil
 	}
-	role := member.Running[at].Role
+	role := open[at].Role
 	rows, err := phases.Phases(ctx, tx, member.Key)
 	if err != nil {
 		return newsHolder{}, false, fmt.Errorf("read the phases rows of %s: %w", member.Key, err)
@@ -77,8 +78,31 @@ type newsClaims struct {
 	project string
 	root    record.Issue
 	members map[string]record.Issue
+	phases  map[string][]record.PhaseRow
 	runs    func(claim.Token) bool
 	owner   func(record.Issue) string
+}
+
+// cachedPhases reads an issue's phases rows through records once per issue and keeps them in c for
+// later reads in the same transaction.
+type cachedPhases struct {
+	claims  *newsClaims
+	records record.PhaseReader
+}
+
+func (p cachedPhases) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]record.PhaseRow, error) {
+	if rows, cached := p.claims.phases[issue]; cached {
+		return rows, nil
+	}
+	rows, err := p.records.Phases(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	if p.claims.phases == nil {
+		p.claims.phases = map[string][]record.PhaseRow{}
+	}
+	p.claims.phases[issue] = rows
+	return rows, nil
 }
 
 // newNewsClaims names the holders of root's tree. facts is what the caller read of the tree in its
@@ -154,7 +178,7 @@ func (c *newsClaims) holderOf(ctx context.Context, tx pgx.Tx, records record.Sto
 	case c.project == "":
 		return newsHolder{}, false, nil
 	case member.Phase != phase.Accepting:
-		return phaseHolder(ctx, tx, records, c.project, member, agent)
+		return phaseHolder(ctx, tx, cachedPhases{claims: c, records: records}, c.project, member, agent)
 	}
 	key, err := c.owningIssue(ctx, tx, records, member)
 	if err != nil {

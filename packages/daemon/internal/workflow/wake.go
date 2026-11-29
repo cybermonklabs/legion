@@ -585,9 +585,17 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if fact.StatusesUnread {
 		fact.Statuses = keptStatuses(*pr, fact.HeadSHA)
 	}
+	open := OpenStepsOf(*issue)
+	if len(open) == 0 {
+		return nil, nil
+	}
+	project, rows, err := e.workerRows(ctx, tx, *issue)
+	if err != nil {
+		return nil, err
+	}
 	var woke []claim.Token
-	for _, step := range OpenStepsOf(*issue) {
-		worker, err := e.workerClaim(ctx, tx, *issue, step.Role)
+	for _, step := range open {
+		worker, err := record.WorkerClaim(project, issue.Key, step.Role, rows)
 		if err != nil {
 			return nil, err
 		}
@@ -946,14 +954,14 @@ func OpenWorkers(ctx context.Context, phases record.PhaseReader, tx pgx.Tx, proj
 // task's step is no running step, and a held issue's steps are each held, so none of those is among
 // them until a release of the hold gives its steps back. For an issue of one task it answers the
 // one step whose role works the phase it stands in, and none where no worker does. It is the one
-// statement of "the steps that take work" each path that brings a worker back to its work reads,
-// and each loops over every step it answers: which ready claim is sent its step's task
-// (readyStep), which suspended claims the boot resumes (suspendedPhaseOwners), which claim the
-// silence repair prompts (unpromptedPhaseWorker), which claims a CI settlement wakes
-// (wakeOnSettlement), which claims a release and a pause's stop may arm a backstop for
-// (OpenWorkers), which claims an idle release keeps (idlePhaseOpen), which roles the promotion
-// brings back on their work (PromotedOwners), and which roles' starts the pod start gate puts first
-// (internal/daemon's workflowRuntime.phaseRoles).
+// statement of "the steps that take work" each path that brings a worker back to its work reads:
+// each loops over every step it answers — which ready claim is sent its step's task (openStepOf),
+// which suspended claims the boot resumes (suspendedPhaseOwners), which claim the silence repair
+// prompts (unpromptedPhaseWorker), which claims a CI settlement wakes (wakeOnSettlement), which
+// claims a release and a pause's stop may arm a backstop for (OpenWorkers), which claims an idle
+// release keeps (idleOpenSteps), and which roles the promotion brings back on their work
+// (PromotedOwners) — and which role's start the pod start gate puts first, the first open step's
+// (internal/daemon's workflowRuntime.phaseRole).
 func OpenStepsOf(issue record.Issue) []record.RunningStep {
 	var open []record.RunningStep
 	for _, step := range issue.Running {

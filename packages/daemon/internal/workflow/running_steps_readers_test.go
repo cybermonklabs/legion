@@ -83,7 +83,7 @@ func (noPhasesRows) Phases(context.Context, pgx.Tx, string) ([]record.PhaseRow, 
 //     runs as (suspendedPhaseOwners);
 //   - a resume, a release and a pause's stop arm a backstop for each step's worker (OpenWorkers);
 //   - a CI settlement wakes each step's released claim (wakeOnSettlement);
-//   - the catch-up gives the ready claim of each step its step's task (readyStep, which
+//   - the catch-up gives the ready claim of each step its step's task (openStepOf, which
 //     readyWorkerTask reads), at the phase its step runs as (IssueAtStep);
 //   - the silence repair names each step's worker its unprompted worker (unpromptedPhaseWorker,
 //     which phaseWorkerRecord's guard shares);
@@ -188,7 +188,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 
 	t.Run("the catch-up's ready of each claim", func(t *testing.T) {
 		for _, role := range roles {
-			step, ok := readyStep(stored, role)
+			step, ok := openStepOf(stored, role)
 			if want := slices.Contains(reached, role); ok != want {
 				t.Fatalf("the ready of the %s reaches a running step %t, want %t", role, ok, want)
 			}
@@ -242,7 +242,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 			}}
 		for i, role := range roles {
 			c := pods.IdleClaim{Token: tokens(t, key, roles...)[i], Role: role, ServingGeneration: stored.Generation}
-			if got, want := idlePhaseOpen(view, c), slices.Contains(reached, role); got != want {
+			if got, want := idlePhaseOpen(view, idleOpenSteps(view), c), slices.Contains(reached, role); got != want {
 				t.Errorf("the %s's claim is the worker of an open step of the idle view %t, want %t", role, got, want)
 			}
 		}

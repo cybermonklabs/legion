@@ -238,7 +238,7 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 //
 // The conditions are the ones a resume by rule already uses (resume.go's booted), read for this
 // one claim: the issue is recorded and in the workflow, the worker of one of its steps that take
-// work is this claim's (readyStep, at step the role of its running step) - token, the claim of the
+// work is this claim's (openStepOf, at step the role of its running step) - token, the claim of the
 // worker on the role the ready names (record.WorkerClaim), which claimReady reads and holds the
 // ready's own claim to - its tree does not linger, and its phase's own terminating fact has not
 // arrived (PhaseFinished) — a merged root stands in merging for as long as the rest of its tree
@@ -302,7 +302,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if record.OutOfWorkflow(issue.Status) {
 		return nil
 	}
-	step, ok := readyStep(issue, fact.Role)
+	step, ok := openStepOf(issue, fact.Role)
 	if !ok {
 		return nil
 	}
@@ -353,12 +353,15 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	return nil
 }
 
-// readyStep is the step of issue whose worker the ready of a claim of role gives its task
-// (readyWorkerTask): the issue's step that takes work whose role is role (OpenStepsOf), the first in
-// task id order, and false where none is. Each running step's worker is given its own, at the
-// phase its step runs as (IssueAtStep), whichever phase the issue stands in.
-func readyStep(issue record.Issue, role claim.Role) (record.RunningStep, bool) {
-	open := OpenStepsOf(issue)
+// openStepOf is the first open step of issue whose role is role (OpenStepsOf, in task id order),
+// and false where none is. Each running step's worker is given its own, at the phase its step runs
+// as (IssueAtStep), whichever phase the issue stands in.
+func openStepOf(issue record.Issue, role claim.Role) (record.RunningStep, bool) {
+	return openStepIn(OpenStepsOf(issue), role)
+}
+
+// openStepIn is the first step of open whose role is role, and false where none is.
+func openStepIn(open []record.RunningStep, role claim.Role) (record.RunningStep, bool) {
 	if at := slices.IndexFunc(open, func(step record.RunningStep) bool { return step.Role == role }); at >= 0 {
 		return open[at], true
 	}
@@ -453,8 +456,8 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 		listed := record.CatchUpIssue{Key: member.Key, Title: member.Title, Phase: member.Phase, Status: member.Status}
 		// The role of the running step at step, the first in task id order where several tasks
 		// run one there (record.CatchUpIssue.StepRole says why one).
-		if at := member.RunningAt(phase.Step); member.Phase == phase.Step && len(at) > 0 {
-			listed.StepRole = at[0].Role
+		if member.Phase == phase.Step {
+			listed.StepRole = workerAt(member, phase.Step)
 		}
 		if member.Parent != nil {
 			listed.Parent = *member.Parent

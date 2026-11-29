@@ -149,23 +149,18 @@ func keptMoment(readAt time.Time, group []supervise.Claim) time.Time {
 // and is not gone: the one claim a round's keep tells by a message of its own (recordPodKept). The
 // worker is a claim, not a role: two claims of one issue can hold the role — the agent of a key on
 // its step, beside the role's own claim of an earlier version of the plan — and only the claim the
-// record gives the role's step works it (record.ReadWorkerClaim, read in a transaction of its own).
+// record gives the role's step works it (workflow.OpenWorkers, read in a transaction of its own).
 func (s *supervision) openPhaseWorker(ctx context.Context, issue string, group []supervise.Claim, round string,
 	keep store.PodKeep) (supervise.Claim, bool, error) {
-	open := workflow.OpenStepsOf(record.IssueStanding(issue, keep.Phase, keep.HeldFrom, keep.Planned, keep.Running))
-	if len(open) == 0 {
+	standing := record.IssueStanding(issue, keep.Phase, keep.HeldFrom, keep.Planned, keep.Running)
+	if len(workflow.OpenStepsOf(standing)) == 0 {
 		return supervise.Claim{}, false, nil
 	}
-	workers := make([]claim.Token, 0, len(open))
+	var workers []claim.Token
 	if err := store.TransactWith(ctx, s.supervisor.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		for _, step := range open {
-			worker, err := record.ReadWorkerClaim(ctx, record.NewStore(), tx, s.plan.project, issue, step.Role)
-			if err != nil {
-				return err
-			}
-			workers = append(workers, worker)
-		}
-		return nil
+		var err error
+		workers, err = workflow.OpenWorkers(ctx, record.NewStore(), tx, s.plan.project, standing)
+		return err
 	}); err != nil {
 		return supervise.Claim{}, false, fmt.Errorf("read the workers of %s's open steps: %w", issue, err)
 	}
