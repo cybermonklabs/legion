@@ -1,11 +1,13 @@
 /**
  * What the test files that run the Envoy and Legion entries' real handlers in their own process
- * share: `./legion-role-claim.test.ts`, the role claim across the two entries, and
- * `./legion-model-requests.test.ts`, the report of model requests at a session's shutdown. The
- * daemon's golden registration answer (`registered`), the host API an entry registers its handlers
- * on (`createPi`, `Context`, `Handler`), and the boot of both entries (`bootEntries`). A new entry
- * seam, member of the capability host or name of the environment is written here once. It holds no
- * test, so `bun test` runs none of it.
+ * share: `extensions/legion-role-claim.test.ts`, the role claim across the two entries, and
+ * `extensions/legion-model-requests.test.ts`, the report of model requests at a session's shutdown.
+ * The daemon's golden registration answer (`registered`), the host API an entry registers its
+ * handlers on (`createPi`, `Context`, `Handler`), and the boot of both entries (`bootEntries`). A
+ * new entry seam, member of the capability host or name of the environment is written here once.
+ * It holds no test, so `bun test` runs none of it. It stands in test/ rather than beside those
+ * files: it loads the Envoy plugin's entry by path, which no file of the extensions/ and src/ that
+ * the plugin ships may do (`src/no-cross-import.test.ts`).
  */
 import { afterAll, afterEach, beforeAll, beforeEach, mock } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -26,7 +28,7 @@ import {
 } from "@legion/test-fixtures/temporary-directories";
 import type { NatsConnection } from "nats";
 import type * as EnvoyEntry from "../../pi-envoy/extensions/envoy";
-import type * as LegionEntry from "./legion";
+import type * as LegionEntry from "../extensions/legion";
 
 /** The daemon's golden registration answer (`packages/daemon/internal/api`), so a field the daemon
  * adds to it reaches each row's stand-in daemon. */
@@ -237,7 +239,7 @@ export function bootEntries(label: string): BootedEntries {
     );
     resetNatsConnectForTests = envoyEntry.resetNatsConnectForTests;
     envoyEntry.setNatsConnectForTests(natsStandInConnect);
-    const legionEntry: typeof LegionEntry = await import(`./legion.ts?${label}`);
+    const legionEntry: typeof LegionEntry = await import(`../extensions/legion.ts?${label}`);
     // A boot that fails throws in its row rather than ending the `bun test` process.
     legionEntry.setLegionBootstrapExitForTests((code: number) => {
       throw new Error(`the pane's boot exited ${code}`);

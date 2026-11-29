@@ -1,7 +1,7 @@
 // The wiring of the report of model requests (`src/model-requests.ts`) in this entry: a session's
 // `session_shutdown` reaches the reporter's shutdown and waits for it. The reporter's own rows are
 // `src/model-requests*.test.ts`; this file runs the entry's real handlers in one process, booted as
-// `legion-role-claim.test.ts`'s are (`./entries-test-support.ts`).
+// `legion-role-claim.test.ts`'s are (`../test/entries-test-support.ts`).
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { roleToken } from "@legion/contracts";
@@ -15,7 +15,7 @@ import {
   createPi,
   type Handler,
   registered,
-} from "./entries-test-support";
+} from "../test/entries-test-support";
 
 const { entries, paneDirectory } = bootEntries("legion-model-requests");
 

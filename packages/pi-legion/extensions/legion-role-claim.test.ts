@@ -12,7 +12,7 @@ import {
   createPi,
   type Handler,
   registered,
-} from "./entries-test-support";
+} from "../test/entries-test-support";
 
 const { entries, paneDirectory } = bootEntries("legion-role-claim");
 
