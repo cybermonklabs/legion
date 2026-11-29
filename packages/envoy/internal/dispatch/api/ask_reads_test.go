@@ -233,6 +233,8 @@ func TestListOpenAsksForSession(t *testing.T) {
 	}); response.Code != http.StatusOK {
 		t.Fatalf("retract ask: status=%d body=%s", response.Code, response.Body.String())
 	}
+	// Every ask of the session was created before this moment, so a since at it must answer no new ask.
+	afterLast := databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano)
 
 	humanReply := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "Could you clarify?", "ask_id": issueAsk.ID,
@@ -289,6 +291,10 @@ func TestListOpenAsksForSession(t *testing.T) {
 	if !gotIssue || !gotDocument || !gotPriority {
 		t.Fatalf("open ask ownership/replies = %#v", first.Asks)
 	}
+	if quiet := listOpenAsks(t, handler, ownerSession, afterLast); quiet.OpenedSince {
+		t.Fatalf("opened_since at since=%s = %v, want false: the session created all its asks after baseline %s and before %s",
+			afterLast, quiet.OpenedSince, baseline, afterLast)
+	}
 
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{
 		"status": "done",
@@ -323,6 +329,12 @@ func TestListOpenAsksForSession(t *testing.T) {
 	}
 	if reopened.Count != 3 || !restored {
 		t.Fatalf("reopened issue open asks = %#v, want all active asks", reopened)
+	}
+	// An ask the session opens after that moment is one a since at it answers.
+	late := createAsk("/api/v1/issues/"+issue.Key+"/asks", "Late question", ownerSession)
+	if seen := listOpenAsks(t, handler, ownerSession, afterLast); !seen.OpenedSince {
+		t.Fatalf("opened_since at since=%s after ask %s = %v, want true: the session opened that ask after %s",
+			afterLast, late.ID, seen.OpenedSince, afterLast)
 	}
 }
 
