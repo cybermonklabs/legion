@@ -40,10 +40,12 @@ func requestedTask(issue record.Issue) string {
 
 // Request is one request for new work on an issue (D17): who asked (record.RequesterPerson,
 // claim.RoleController or claim.RoleArchitect), the text its request row keeps, and the person
-// whose event or grant asked for a request of a person, empty where no person's did. Person is what
-// the request's row keeps as its asker (record.Defect.Person): only that person's own done ends the
-// request with no pull request. An unattributed request counts as a person's for who asked, and
-// confirms nothing: any person's own done ends it, and a session's never does.
+// whose own Dispatch event asked for a request of a person, empty where no Dispatch user's event
+// did. Person is what the request's row keeps as its asker (record.Defect.Person): only that
+// person's own done ends the request with no pull request. A request whose door names no person
+// counts as a person's for who asked, and confirms nothing: any person's own done ends it, and a
+// session's never does. The operator's grant is such a door: its bearer names no one, and no done
+// in Dispatch could carry the name its write gives.
 //
 // Recorded says the request reaches a todo the record already took. The door that took that todo
 // may have kept its request with who asked (KeepRequest), and the change then carries that row
@@ -57,10 +59,13 @@ type Request struct {
 
 // RequestOf is the request fact makes, a move of its issue to todo: who asked is the route's own
 // (intake.DispatchIssue.Requester) for a route's own write, and a person's for every other event,
-// a boot listing's among them. A request of a person names the person whose event or grant wrote
-// it (intake.DispatchIssue.PersonActor), which the boot listing, a session's event and an event of
-// no user name none of. Its text names the event that made it, and who wrote it. The daemon never
-// reads the comment a controller writes beside its request: the owner reads it.
+// a boot listing's among them. A request of a person names as its Person the Dispatch user whose
+// own event wrote it (intake.DispatchIssue.PersonActor), and only then. The daemon's own write
+// (intake.DispatchIssue.DaemonActor) names none, though the operator's grant gives it a
+// PersonActor: that name is no Dispatch user's, so a person's own done ends the request. The boot
+// listing, a session's event and an event of no user name none either. Its text names the event
+// that made it, and who wrote it, the operator's grant among them. The daemon never reads the
+// comment a controller writes beside its request: the owner reads it.
 func RequestOf(fact intake.DispatchIssue) Request {
 	requester := fact.Requester
 	if requester == "" {
@@ -78,7 +83,7 @@ func RequestOf(fact intake.DispatchIssue) Request {
 		event = "the listing"
 	}
 	person := ""
-	if requester == record.RequesterPerson {
+	if requester == record.RequesterPerson && !fact.DaemonActor {
 		person = fact.PersonActor
 	}
 	return Request{Requester: requester, Person: person,

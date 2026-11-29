@@ -53,8 +53,8 @@ const DefectClosedByPerson = "closed_by_person"
 // for a reported defect. Check is the block id of the check it is about: always for a check's
 // reason, and where the role named one for a reported defect. Result is the id of the deciding
 // result of a check's reason. Person is the person who asked for a request of a person
-// (DefectKindRequest, RequesterPerson): the Dispatch id of the user whose event asked, or the
-// operator's for its grant, and empty where the door named no person and on every other row.
+// (DefectKindRequest, RequesterPerson): the Dispatch id of the user whose own event asked, and
+// empty where the door named no person, the operator's grant among them, and on every other row.
 // CarriedBy is the generation of the change that carries it, 0 for none yet. MergedAt is when that
 // change merged, WithdrawnAt when a withdrawal ended it, with its reason.
 type Defect struct {

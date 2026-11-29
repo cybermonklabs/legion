@@ -188,7 +188,8 @@ func TestAPendingRequestSurvivesItsUnreadMergeRead(t *testing.T) {
 			closedChild(t, rig, false)
 			rig.fact(todoBy(who, 2))
 			asker := map[string]claim.Role{"person": record.RequesterPerson, "operator": record.RequesterPerson, "architect": claim.RoleArchitect}[who]
-			person := map[string]string{"person": "a-person", "operator": "operator", "architect": ""}[who]
+			// The operator's grant names no person: its request is a person's whose door names none.
+			person := map[string]string{"person": "a-person", "operator": "", "architect": ""}[who]
 			read := rig.waitsOn(waitChild, asker)
 			if read.Person != person {
 				t.Fatalf("the merge read of %s's request names the person %q, want %q", who, read.Person, person)
@@ -232,16 +233,17 @@ func TestAPendingRequestSurvivesItsUnreadMergeRead(t *testing.T) {
 			if person.Request == controller.Request {
 				t.Fatalf("the pending request kept the controller's text %q, want the operator's", controller.Request)
 			}
-			if controller.Person != "" || person.Person != "operator" {
-				t.Fatalf("the merge read named the person %q for the controller's request and %q after the operator's, want none and operator",
+			// The operator's grant names no person, so the takeover leaves the row naming none.
+			if controller.Person != "" || person.Person != "" {
+				t.Fatalf("the merge read named the person %q for the controller's request and %q after the operator's, want none for either",
 					controller.Person, person.Person)
 			}
 			if tc.progress != nil && person.Progress.Attempts != tc.progress.Attempts {
 				t.Fatalf("the read's progress after the person's request = %+v, want the executor's as it stood", person.Progress)
 			}
 			rig.answered(waitChild, waitGeneration, mnwMerge)
-			if got := rig.changeFor(waitChild, record.RequesterPerson, person.Request); got.person != "operator" {
-				t.Fatalf("the request row after the operator's takeover names the person %q, want operator", got.person)
+			if got := rig.changeFor(waitChild, record.RequesterPerson, person.Request); got.person != "" {
+				t.Fatalf("the request row after the operator's takeover names the person %q, want none", got.person)
 			}
 		})
 	}
