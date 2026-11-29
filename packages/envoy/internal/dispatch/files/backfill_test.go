@@ -320,6 +320,7 @@ func TestRestoreWritesTheBytesBackIntoEveryRowWhoseObjectReadsBack(t *testing.T)
 // kind doc. The passes select a version by what it stores, so they move, verify and restore that
 // version's bytes as any file's, and pass over the document version beside it.
 func TestThePassesKeepAConvertedDocumentsFileVersions(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	body := []byte("The plan, typed in an editor and saved as plan.txt.\n")
