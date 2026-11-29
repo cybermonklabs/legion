@@ -19,10 +19,12 @@ package supervise
 // gate of its own (internal/daemon's holdStop). The hold holds no work of an issue that has left
 // the workflow, so the same read says whether the claim's issue has left it: the hold does not
 // stand over such a claim, and no stop of it is made (ErrIssueLeftWorkflow). A stop made before the
-// issue left is ended by the start of the issue's look or retro (EndHold). A stop written after the
-// issue left, which the decision made on a read of the issue still in the workflow, is found by the
-// read after the stop, and the daemon queues the start of the retro that ends it
-// (Deps.WorkHoldStopAfterLeave).
+// issue left is ended, for the retro's agent or the look's worker, by the start of the issue's
+// retro or look (EndHold). A stop written after the issue left, which the decision made on a read
+// of the issue still in the workflow, is found by the read after the stop, and where the claim is
+// the agent of the issue's open retro the daemon queues the start of that retro, which ends it
+// (Deps.WorkHoldStopAfterLeave). Every other claim of such an issue is the close's: its own
+// issue_close or linger suspend row ends the stop.
 
 import (
 	"context"
@@ -335,8 +337,9 @@ func (m *Machine) dropHoldStop(ctx context.Context, leftWorkflow bool) (bool, er
 // the claim is dropped as above, its line naming the issue's leave. The hold's stop asked now is
 // not made, and err is ErrIssueLeftWorkflow, whatever the tree's row. The daemon is not told that
 // the hold has ended under a stop the claim already stands in, since the tree may still hold work.
-// It is told of that stop as the read after the stop tells it (holdStopAfterLeave), so a stop
-// written after the issue left whose read after the stop failed is ended all the same. The record
+// It is told of that stop as the read after the stop tells it (holdStopAfterLeave), so where the
+// claim is the agent of the issue's open retro, a stop written after the issue left whose read
+// after the stop failed is ended all the same; every other claim is the close's. The record
 // decides what that stop is owed: a stop made before the issue left was owed the retro's start by
 // the close, which queued it, so the daemon queues nothing more. As for ErrWorkHoldEnded, a stop
 // whose claim write is still owed tells nobody, and err wraps errClaimWriteOwed.

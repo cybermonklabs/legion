@@ -2778,7 +2778,7 @@ func (w *workflowRuntime) workHoldStopAfterLeave(c supervise.Claim, version int)
 	id := fmt.Sprintf("work-hold-stop-after-leave:%s:%d:%d", c.Token, c.Generation, version)
 	if _, err := intake.ApplyFact(ctx, w.pool, "supervise", id, intake.WorkHoldStopAfterLeave{Issue: c.Issue, Claim: c.Token, Version: version},
 		w.handlers...); err != nil {
-		w.log.Error("end the work hold of a claim whose issue left the workflow before its stop was written", "claim", c.Token, "issue", c.Issue, "error", err)
+		w.log.Error("the daemon was not told of the work hold's stop of a claim written after its issue left the workflow", "claim", c.Token, "issue", c.Issue, "error", err)
 		w.fail(err)
 	}
 }
