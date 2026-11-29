@@ -716,11 +716,11 @@ func (r *dispatchBrokerRig) daemonBoot(subject string) (config.Config, func(stri
 func (r *dispatchBrokerRig) daemonClient(subject string) (*dispatch.HTTPClient, http.RoundTripper) {
 	r.t.Helper()
 	cfg, getenv := r.daemonBoot(subject)
-	transport, err := dispatchCredential(context.Background(), cfg, "", getenv, quietLogger())
+	transport, err := dispatchCredential(context.Background(), cfg, "", "", getenv, quietLogger())
 	if err != nil {
 		r.t.Fatalf("the daemon's boot under dispatch_token_broker: %v", err)
 	}
-	return daemonDispatchClient(cfg, transport), transport
+	return daemonDispatchClient(cfg, transport, ""), transport
 }
 
 // daemonTokenClient is the broker client the daemon of project P trades its Dispatch credential
@@ -742,11 +742,11 @@ func (r *dispatchBrokerRig) daemonTokenClient(subject string) *cipherclient.Clie
 func (r *dispatchBrokerRig) sharedDaemonClient(sharedTokenFile string) *dispatch.HTTPClient {
 	r.t.Helper()
 	cfg := config.Config{Project: rigP, DispatchURL: r.url, DispatchTokenFile: sharedTokenFile}
-	transport, err := dispatchCredential(context.Background(), cfg, r.dispatch.token, getenvOf(nil), quietLogger())
+	transport, err := dispatchCredential(context.Background(), cfg, r.dispatch.token, "", getenvOf(nil), quietLogger())
 	if err != nil {
 		r.t.Fatalf("the daemon's boot without dispatch_token_broker: %v", err)
 	}
-	return daemonDispatchClient(cfg, transport)
+	return daemonDispatchClient(cfg, transport, "")
 }
 
 // otherProjectBrokerClient is a broker client built from the pieces daemonBrokerClient builds the

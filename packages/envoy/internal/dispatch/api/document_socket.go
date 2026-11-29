@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,14 +24,10 @@ import (
 // table.
 const documentSocketPattern = "/ws/doc/{room}"
 
-// codeDocSocketCredentialRefused refuses a document socket's request whose Authorization header
-// holds no DPoP presentation and whose sign-in does not resolve: the shared bearer, a personal
-// token, a service-account token, or any other scheme. It is the api package's own code, as the
-// broker token's are (brokerTokenActor); no client in this repository reads it.
-const codeDocSocketCredentialRefused = "DOC_SOCKET_CREDENTIAL_REFUSED"
-
-// docSocketCredentialRefusal is that refusal's message. It names no credential, so no answer
-// repeats what the caller sent.
+// docSocketCredentialRefusal is the message of the document socket's 401
+// DOC_SOCKET_CREDENTIAL_REFUSED (apicode.DocSocketCredentialRefused), which refuses a request whose
+// Authorization header holds no DPoP presentation and whose sign-in does not resolve. It names no
+// credential, so no answer repeats what the caller sent.
 const docSocketCredentialRefusal = "the document socket takes a sign-in, or an access token the secrets broker issued under DPoP: nothing ran"
 
 // documentSocketHandler is the chain register mounts GET /ws/doc/{room} behind, around serve,
@@ -182,12 +179,12 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 //
 //   - A DPoP presentation (ciphertoken.Presented) is decided by decideBrokerToken, outside this.
 //     The limited-token gate runs on this branch alone, with this route's name
-//     (documentSocketRoute) and the empty declaration, which classes nothing as a read and states
-//     neither ResultsScope nor ApproveOnly (refuseLimitedToken), so each limited broker token is
-//     answered as on GET /ws/live: 403 AS_OF_TOKEN_NOT_SERVED, naming this route and the cut, for
-//     a read-only token that carries a cut, 403 READ_ONLY_TOKEN for every other read-only token,
-//     403 RESULTS_ONLY_TOKEN for a results token and 403 APPROVE_ONLY_TOKEN for an approve-only
-//     token. Mounted on every request, the gate would look a personal bearer up
+//     (documentSocketRoute) and the empty route (apiRoute{}), which classes nothing as a read and
+//     states neither ResultsScope nor ApproveOnly (refuseLimitedToken), so each limited broker
+//     token is answered as on GET /ws/live: 403 AS_OF_TOKEN_NOT_SERVED, naming this route and the
+//     cut, for a read-only token that carries a cut, 403 READ_ONLY_TOKEN for every other read-only
+//     token, 403 RESULTS_ONLY_TOKEN for a results token and 403 APPROVE_ONLY_TOKEN for an
+//     approve-only token. Mounted on every request, the gate would look a personal bearer up
 //     (resolvePersonalToken), which the socket never does. The decided caller is then read
 //     through optionalActor, and a refusal is written as the API writes it
 //     (writeAuthenticationError), each code, status and Retry-After its own. A cookie beside the
@@ -196,7 +193,8 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 //     service-account token, another scheme - is never classified, looked up or verified
 //     (credentialOf is not called). Only the sign-in is read (signInLogin), and a person it
 //     resolves is admitted whatever the header holds. Any failure, a lapsed confirmation the
-//     sign-in issuer cannot renew included, is 401 DOC_SOCKET_CREDENTIAL_REFUSED.
+//     sign-in issuer cannot renew included, is 401 DOC_SOCKET_CREDENTIAL_REFUSED
+//     (apicode.DocSocketCredentialRefused).
 //   - With no Authorization header, or a blank one (auth.BearerToken's present), the sign-in is
 //     read as optionalActor reads it (signInLogin): 500 IDENTITY_ERROR with no identity
 //     configured, and a failure written by writeAuthenticationError, 401 NO_IDENTITY or 503
@@ -207,7 +205,7 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 // wherever the document service's own conditions let the socket write. A token's caller is handed
 // on by decideDocumentSocketWrite, which reads the room.
 func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.HandlerFunc {
-	token := s.refuseLimitedToken(documentSocketRoute, routeDecl{}, func(w http.ResponseWriter, r *http.Request) {
+	token := s.refuseLimitedToken(documentSocketRoute, apiRoute{}, func(w http.ResponseWriter, r *http.Request) {
 		if s.requireAuthenticated(w, r) {
 			next(w, r)
 		}
@@ -221,10 +219,10 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 		login, err := s.signInLogin(r)
 		if err != nil {
 			if bearer {
-				writeError(w, codeDocSocketCredentialRefused, http.StatusUnauthorized, docSocketCredentialRefusal)
+				writeError(w, r, apicode.DocSocketCredentialRefused, docSocketCredentialRefusal)
 				return
 			}
-			s.writeAuthenticationError(w, err)
+			s.writeAuthenticationError(w, r, err)
 			return
 		}
 		accesslog.Note(r.Context(), accesslog.KindUser, login)
@@ -269,7 +267,7 @@ func (s *server) decideDocumentSocketWrite(next http.HandlerFunc) http.HandlerFu
 		}
 		caller, _, err := s.optionalActor(r)
 		if err != nil {
-			s.writeAuthenticationError(w, err)
+			s.writeAuthenticationError(w, r, err)
 			return
 		}
 		person := caller.Owner != nil && *caller.Owner != ""
@@ -279,14 +277,14 @@ func (s *server) decideDocumentSocketWrite(next http.HandlerFunc) http.HandlerFu
 		}
 		recorded, err := bearerSessionActor(noted, caller, nil)
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		mayWrite := false
 		var recheck *documentSpecWrite
 		if person {
 			if mayWrite, recheck, err = s.documentWritable(r, recorded); err != nil {
-				s.writeHandlerError(w, err)
+				s.writeHandlerError(w, r, err)
 				return
 			}
 		}

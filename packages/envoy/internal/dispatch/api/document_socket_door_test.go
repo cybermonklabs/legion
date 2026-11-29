@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	gws "github.com/gorilla/websocket"
-
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -30,7 +28,7 @@ type socketDoor struct {
 	process         string
 }
 
-// socketAnswer is what one upgrade was answered: whether a socket opened (101), which the dial
+// socketAnswer is what one upgrade was answered: whether a socket opened (101), which knock
 // closes at once, and the answer's status, headers and body.
 type socketAnswer struct {
 	opened bool
@@ -40,15 +38,33 @@ type socketAnswer struct {
 }
 
 // knock sends door one upgrade that carries headers and nothing else, and answers what the
-// upgrade was answered.
+// upgrade was answered. The upgrade is a plain request with a websocket handshake's own headers
+// (RFC 6455 Section 4.1), not gorilla's dial, which keeps only the first 1024 bytes of the body of
+// an upgrade it was refused: an approve-only token's refusal names every route of the approve list
+// in both versions (server.approveRefusal) and runs past that, and each row reads the whole body,
+// as JSON and for any credential it repeats. A socket that opens is closed at once.
 func (door socketDoor) knock(t *testing.T, headers http.Header) socketAnswer {
 	t.Helper()
-	connection, response, err := dialLive(t, gws.DefaultDialer, door.url, headers)
-	if response == nil {
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http"+strings.TrimPrefix(door.url, "ws"), nil)
+	if err != nil {
+		t.Fatalf("build the upgrade at %s: %v", door.path, err)
+	}
+	for name, values := range headers {
+		request.Header[name] = values
+	}
+	request.Header.Set("Connection", "Upgrade")
+	request.Header.Set("Upgrade", "websocket")
+	request.Header.Set("Sec-WebSocket-Version", "13")
+	// RFC 6455 Section 1.3's example nonce: the server checks the key's form, not its value.
+	request.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	transport := &http.Transport{DisableKeepAlives: true, DisableCompression: true}
+	defer transport.CloseIdleConnections()
+	response, err := (&http.Client{Transport: transport}).Do(request)
+	if err != nil {
 		t.Fatalf("the upgrade at %s got no answer: %v", door.path, err)
 	}
-	if connection != nil {
-		_ = connection.Close()
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusSwitchingProtocols {
 		return socketAnswer{opened: true, status: response.StatusCode, header: response.Header}
 	}
 	body, err := io.ReadAll(response.Body)
