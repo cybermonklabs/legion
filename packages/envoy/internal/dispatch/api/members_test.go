@@ -208,8 +208,11 @@ func TestLimitedMemberPreRegistrationAndGroupAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	var revocationsBefore int64
-	if err := database.Pool.QueryRow(t.Context(), `select generation from machine_login_revocations where email = $1`, target).Scan(&revocationsBefore); err != nil {
-		t.Fatalf("read the revocation recorded by the earlier access-list removal: %v", err)
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce((select generation from machine_login_revocations where email = $1), 0)`, target).Scan(&revocationsBefore); err != nil {
+		t.Fatalf("read the revocation generation before downgrade: %v", err)
+	}
+	if revocationsBefore != 0 {
+		t.Fatalf("person removal left a revocation generation of %d despite the remaining group grant", revocationsBefore)
 	}
 	set(memberPath, "limited", true)
 	set(memberPath, "limited", true)

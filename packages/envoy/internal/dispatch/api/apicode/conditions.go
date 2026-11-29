@@ -203,9 +203,11 @@ var (
 	HandoffInputInvalid = Condition{"handoff input invalid"}
 	// AgentTokenNameBlank is a personal token's name given blank.
 	AgentTokenNameBlank = Condition{"agent token name blank"}
-	// TokenScopesInvalid is a personal token's scopes left out of a change of them, or naming a
-	// scope the deployment does not know or the caller does not hold.
+	// TokenScopesInvalid is a scope set the token cannot hold, or an attempt to edit a read-only
+	// token's scopes.
 	TokenScopesInvalid = Condition{"token scopes invalid"}
+	// TokenPatchEmpty is a personal token edit that names neither scopes nor projects.
+	TokenPatchEmpty = Condition{"token patch names neither scopes nor projects"}
 	// TokenProjectsInvalid is a token's list that exceeds its bound or names an unseen project.
 	TokenProjectsInvalid = Condition{"token projects invalid"}
 	// MarkKindUnknown is a mark's kind that is none a mark has.

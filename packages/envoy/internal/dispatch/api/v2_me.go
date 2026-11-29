@@ -223,20 +223,14 @@ func (s *server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// updateAgentTokenV2 answers PATCH /api/v2/me/agent-tokens/{id}: the scopes PATCH
-// /api/v1/me/agent-tokens/{id} sets (updateAgentTokenScopesFrom), the token held to be the
-// caller's first.
+// updateAgentTokenV2 replaces the named scopes or projects as the v1 PATCH does, after checking
+// that the caller holds the token.
 func (s *server) updateAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok || !s.requireAgentTokenV2(w, r, actor.ID, r.PathValue("id")) {
 		return
 	}
-	input := v2Body[updateAgentTokenScopesV2Input](r)
-	if input.Scopes == nil {
-		writeError(w, r, apicode.TokenScopesInput, "scopes is required: it is the whole set the token is to hold")
-		return
-	}
-	s.updateAgentTokenScopesFrom(w, r, actor, updateAgentTokenScopesInput(input))
+	s.updateAgentTokenScopesFrom(w, r, actor, v2Body[updateAgentTokenScopesInput](r))
 }
 
 // myAnswersV2Query is GET /api/v2/me/answers's query: one page.

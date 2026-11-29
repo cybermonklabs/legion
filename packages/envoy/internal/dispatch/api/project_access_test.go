@@ -300,6 +300,45 @@ func TestProjectAccessOwnerAndGroups(t *testing.T) {
 		}
 	})
 
+	t.Run("person_removal_keeps_group_access_without_revocation", func(t *testing.T) {
+		for _, row := range []struct {
+			name, key string
+			direct    bool
+		}{
+			{"listed_by_name_and_through_a_group", "BOTH", true},
+			{"listed_through_a_group_only", "GROUPONLY", false},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				login := row.name + "@example.com"
+				seedPeople(t, database, login)
+				if _, err := database.Pool.Exec(t.Context(), `update people set member_kind = 'restricted' where email = $1`, login); err != nil {
+					t.Fatal(err)
+				}
+				path := project(t, row.key)
+				private(t, row.key)
+				writeGroup(t, row.name, owner, []string{login}, "")
+				call(t, http.MethodPut, path+"/groups/"+row.name, nil, owner, http.StatusOK, "")
+				person := path + "/people/" + login
+				if row.direct {
+					call(t, http.MethodPut, person, nil, owner, http.StatusOK, "")
+				}
+				published, cancel := deps.Events.Subscribe()
+				defer cancel()
+				answer := decodeBody[model.ProjectAccess](t, call(t, http.MethodDelete, person, nil, owner, http.StatusOK, ""))
+				if len(answer.People) != 0 || !slices.Equal(answer.Groups, []string{row.name}) {
+					t.Fatalf("access after person removal = %+v, want only group %s", answer, row.name)
+				}
+				if event := testwait.Receive(t, "the person removal event", published); event.Type != "project.access_changed" {
+					t.Fatalf("person removal event type = %s, want project.access_changed", event.Type)
+				}
+				readAccess(t, path, login)
+				if pendingRevocation(t, login) {
+					t.Fatal("person removal recorded a machine-login revocation despite the remaining group grant")
+				}
+			})
+		}
+	})
+
 	t.Run("group_admits_a_limited_member_and_delete_sweeps_hidden_lists", func(t *testing.T) {
 		path := project(t, "GROUPED")
 		private(t, "GROUPED")

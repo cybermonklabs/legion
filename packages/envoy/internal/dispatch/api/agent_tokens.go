@@ -66,7 +66,7 @@ func (s *server) listAgentTokens(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, tokens)
 }
 
-// agentTokensOf is every personal agent token owner holds, newest first, the revoked ones among
+// agentTokensOf is every personal agent token actor holds, newest first, the revoked ones among
 // them with their revoked_at: what GET /api/v1/me/agent-tokens answers whole and GET
 // /api/v2/me/agent-tokens pages.
 func (s *server) agentTokensOf(ctx context.Context, actor model.Actor) ([]model.AgentToken, error) {
@@ -182,15 +182,9 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 	WriteJSON(w, http.StatusCreated, createAgentTokenResponse{AgentToken: token, Token: plaintext})
 }
 
-// updateAgentTokenScopesInput is the /api/v1 token PATCH body. A missing field keeps its value.
+// updateAgentTokenScopesInput is the token PATCH body. A missing field keeps its value.
 type updateAgentTokenScopesInput struct {
 	Scopes   *[]string `json:"scopes" enum:"person,approve,p0"`
-	Projects *[]string `json:"projects"`
-}
-
-// updateAgentTokenScopesV2Input keeps scopes required on the /api/v2 token PATCH.
-type updateAgentTokenScopesV2Input struct {
-	Scopes   *[]string `json:"scopes" required:"true" enum:"person,approve,p0"`
 	Projects *[]string `json:"projects"`
 }
 

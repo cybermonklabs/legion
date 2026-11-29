@@ -124,18 +124,7 @@ func (s *server) writeProjectPrincipal(w http.ResponseWriter, r *http.Request, k
 		if r.Method == http.MethodPut {
 			answer, event, err = access.AddPrincipal(ctx, tx, s.deps.Events, key, kind, principal, by)
 		} else {
-			var owes bool
-			if removed != "" {
-				// This check under the project lock decides whether the removal owes a revocation.
-				owes, err = access.RemovalOwes(ctx, tx, key, removed)
-				if err != nil {
-					return model.ProjectAccess{}, nil, err
-				}
-			}
 			answer, event, err = access.RemovePrincipal(ctx, tx, s.deps.Events, key, kind, principal, by)
-			if err == nil && owes {
-				err = store.RecordMachineLoginRevocation(ctx, tx, removed)
-			}
 		}
 		return answer, []model.Event{event}, err
 	})
