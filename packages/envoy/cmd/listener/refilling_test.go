@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -136,9 +138,7 @@ func replaceWatcher(t *testing.T, owner any, field, name string, wrap func(jetst
 	guard.Unlock()
 	cacheField := reflect.ValueOf(old).Elem().FieldByName("cache")
 	cache := reflect.NewAt(cacheField.Type(), unsafe.Pointer(cacheField.UnsafeAddr())).Elem().Interface().(kvwatch.Cache)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	old.End(ctx)
+	old.End(testwait.Context(t))
 	replacement := kvwatch.New(name, bus.NewKeyValue(old.KV().Legacy(), wrap(old.KV().WatchHandle()), old.KV().Streams()), cache, options...)
 	guard.Lock()
 	slot.Set(reflect.ValueOf(replacement))
@@ -182,7 +182,10 @@ func unwrappedKV(kv jetstream.KeyValue) jetstream.KeyValue { return kv }
 // /v1 routes behind the start gate main opens, the list gauges on /metrics, and the connection
 // hooks main registers, with the stores' watchers on clock.
 type listRig struct {
-	server   *testnats.Server
+	server *testnats.Server
+	// relay is what the client reaches the server through when the rig was built with stallRelay,
+	// and nil otherwise.
+	relay    *subjectStallRelay
 	client   *bus.Client
 	clock    *listenerClock
 	registry *store.Registry
@@ -195,38 +198,57 @@ type listRig struct {
 
 // listRigOptions shapes newListRig: release, when not nil, holds each store's first read until it
 // is closed (heldScanKV), keyed "interest" and "session"; hookCaches, when not nil, is what the
-// connection hooks get in place of the rig's caches.
+// connection hooks get in place of the rig's caches; stallRelay connects the client through a
+// subjectStallRelay (listRig.relay), which a row stalls so that NATS answers none of its requests
+// while the connection stays up.
 type listRigOptions struct {
 	release    map[string]<-chan struct{}
 	hookCaches func([]listenerCache) []listenerCache
+	stallRelay bool
 }
 
 func newListRig(t *testing.T, options listRigOptions) *listRig {
 	t.Helper()
 	server, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	var relay *subjectStallRelay
+	if options.stallRelay {
+		relay = startSubjectStallRelay(t, uri)
+		uri = relay.relayed
+	}
+	// The prompt reconnect redials within milliseconds of the server's return rather than on
+	// nats.go's next 1 s ReconnectWait; a row that restarts the server waits for what the reconnect
+	// does.
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), bus.WithPromptReconnect())
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	ctx := testwait.Context(t)
+	openOptions := []store.OpenOption{store.WithReplicas(1)}
+	if options.stallRelay {
+		// The role claims watcher reads its bucket's stream every 2 s too; under the stalled relay
+		// it runs no such read (TestTheListsMakeNoNATSReadWhileNATSStalls).
+		openOptions = append(openOptions, store.WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0)))
+	}
+	registry, err := store.Open(ctx, client.Conn, openOptions...)
 	if err != nil {
 		t.Fatalf("open the interest store: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open the session store: %v", err)
 	}
 	rig := &listRig{
-		server:       server,
-		client:       client,
-		clock:        &listenerClock{now: time.Now()},
+		server: server,
+		relay:  relay,
+		client: client,
+		// The watchers measure a stale episode on this clock alone, from moments it gave them, so
+		// where it starts reads nothing of the machine's own.
+		clock:        &listenerClock{now: time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)},
 		registry:     registry,
 		sessions:     sessions,
 		disconnected: make(chan struct{}, 8),
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	for name, owner := range map[string]interface {
 		WaitForCacheReady(context.Context) error
 	}{"interest": registry, "session": sessions} {
@@ -238,7 +260,13 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 			wrap = func(kv jetstream.KeyValue) jetstream.KeyValue { return heldScanKV{KeyValue: kv, release: release} }
 		}
 		watcherName := map[string]string{"interest": "interest registry", "session": "session registry"}[name]
-		replaceWatcher(t, owner, "watcher", watcherName, wrap, kvwatch.WithNow(rig.clock.Now))
+		watcherOptions := []kvwatch.Option{kvwatch.WithNow(rig.clock.Now)}
+		if options.stallRelay {
+			// No periodic read of the bucket's stream: under the stalled relay, every request the
+			// row reads must be one a list read made (TestTheListsMakeNoNATSReadWhileNATSStalls).
+			watcherOptions = append(watcherOptions, kvwatch.WithStreamProbeInterval(0))
+		}
+		replaceWatcher(t, owner, "watcher", watcherName, wrap, watcherOptions...)
 	}
 	t.Cleanup(func() {
 		registry.StopWatch()
@@ -265,6 +293,8 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	registerListGauges(met, &served)
 	gate := newStartingGate("v1", logger)
 	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, caches: rig.caches, streamName: bus.Stream}
+	// The moment the listener began listening only stamps the open's log line, which the rig
+	// discards.
 	openV1Routes(gate, deps, &served, "test-machine", logger, time.Now())
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", met.Handler())
@@ -384,9 +414,13 @@ func (rig *listRig) assertLists(t *testing.T, ids []string) {
 // awaitServed waits until both lists answer 200.
 func (rig *listRig) awaitServed(t *testing.T, what string) {
 	t.Helper()
-	waitFor(t, what, func() bool {
-		return rig.get("/v1/sessions").StatusCode == http.StatusOK && rig.get("/v1/interests/").StatusCode == http.StatusOK
-	})
+	testwait.Until(t, what, rig.listStatuses)
+}
+
+// listStatuses reads both lists' status codes, and whether both are 200.
+func (rig *listRig) listStatuses() (string, bool) {
+	sessions, interests := rig.get("/v1/sessions").StatusCode, rig.get("/v1/interests/").StatusCode
+	return fmt.Sprintf("GET /v1/sessions %d, GET /v1/interests/ %d", sessions, interests), sessions == http.StatusOK && interests == http.StatusOK
 }
 
 // register stores each session id's session and interest through the rig's stores.
@@ -406,22 +440,19 @@ func (rig *listRig) register(t *testing.T, ids ...string) {
 func (rig *listRig) seed(t *testing.T, ids ...string) {
 	t.Helper()
 	rig.register(t, ids...)
-	waitFor(t, "both lists to hold the seeded sessions", func() bool {
-		if rig.get("/v1/sessions").StatusCode != http.StatusOK || rig.get("/v1/interests/").StatusCode != http.StatusOK {
-			return false
+	testwait.Until(t, fmt.Sprintf("both lists to hold the seeded sessions %v", ids), func() (string, bool) {
+		if statuses, served := rig.listStatuses(); !served {
+			return statuses, false
 		}
-		return slices.Equal(rig.sessionIDs(t), ids) && slices.Equal(rig.interestIDs(t), ids)
+		sessions, interests := rig.sessionIDs(t), rig.interestIDs(t)
+		return fmt.Sprintf("GET /v1/sessions lists %v, GET /v1/interests/ %v", sessions, interests), slices.Equal(sessions, ids) && slices.Equal(interests, ids)
 	})
 }
 
 // awaitDisconnect waits until the disconnect hooks have run for the disconnect the test caused.
 func (rig *listRig) awaitDisconnect(t *testing.T) {
 	t.Helper()
-	select {
-	case <-rig.disconnected:
-	case <-time.After(listenerWaitBound(t)):
-		t.Fatal("the bus never ran its disconnect hooks")
-	}
+	testwait.Receive(t, "the bus to run its disconnect hooks", rig.disconnected)
 }
 
 // newRelease returns a channel heldScanKV holds a scan's nil on, and the func that releases it,
@@ -452,8 +483,9 @@ func TestListsRefuseUntilTheirCopiesCompleteAFirstRead(t *testing.T) {
 	rig.assertBothListsRefilling(t)
 
 	releaseInterest()
-	waitFor(t, "the interest list once its copy's read completed", func() bool {
-		return rig.get("/v1/interests/").StatusCode == http.StatusOK
+	testwait.Until(t, "the interest list once its copy's read completed", func() (int, bool) {
+		status := rig.get("/v1/interests/").StatusCode
+		return status, status == http.StatusOK
 	})
 	if got := rig.interestIDs(t); !slices.Equal(got, ids) {
 		t.Fatalf("GET /v1/interests/ lists %v, want %v", got, ids)
@@ -475,6 +507,7 @@ func TestListsRefuseAfterTheBoundWithAStaleCopy(t *testing.T) {
 	t.Parallel()
 	for _, stale := range []string{"session", "interest"} {
 		t.Run(stale+" copy", func(t *testing.T) {
+			t.Parallel()
 			rig := newListRig(t, listRigOptions{})
 			ids := []string{"ses_stale_a", "ses_stale_b"}
 			rig.seed(t, ids...)
@@ -500,7 +533,7 @@ func TestListsRefuseAfterTheBoundWithAStaleCopy(t *testing.T) {
 				rig.assertNoSample(t, "envoy_active_interests")
 			}
 
-			if err := cache.Rewatch(context.Background(), rig.client.Conn); err != nil {
+			if err := cache.Rewatch(testwait.Context(t), rig.client.Conn); err != nil {
 				t.Fatalf("read the %s bucket again: %v", stale, err)
 			}
 			rig.awaitServed(t, "both lists once the "+stale+" copy read its bucket again")
@@ -523,32 +556,38 @@ func TestACompleteEmptyCopyListsNothingAndCountsZero(t *testing.T) {
 	rig.assertLists(t, []string{})
 }
 
-// A list read answers from the copies alone: with NATS not answering (the connection stays up and
-// every request waits out its deadline), GET /v1/sessions answers at once, a session the interest
-// copy holds nothing for included, where a read-through of that session's interest would wait out
-// its 10 s deadline. GET /v1/interests/ and the gauges read no bucket either.
+// A list read answers from the copies alone: with NATS answering no request (the connection stays
+// up, its core PINGs are answered, and every request waits out its deadline), GET /v1/sessions
+// answers, a session the interest copy holds nothing for included, where a read-through of that
+// session's interest would send a request NATS never answers and wait out its 10 s deadline.
+// GET /v1/interests/ and the gauges read no bucket either.
+//
+// The rig's client reaches NATS through a relay that, once stalled, drops every request and records
+// each one it drops, in the order the client sent them. Once the reads and the scrape have
+// answered, the client publishes a marker, which reaches the relay after every request the reads
+// sent, so the requests the relay dropped before the marker are every one the reads made. The
+// rig's watchers run no periodic read of their buckets' streams (kvwatch.WithStreamProbeInterval),
+// and the stall delivers them no record, so every request the relay drops before the marker is a
+// list's, and the row allows none.
 func TestTheListsMakeNoNATSReadWhileNATSStalls(t *testing.T) {
 	t.Parallel()
-	const bound = 5 * time.Second
-	rig := newListRig(t, listRigOptions{})
+	rig := newListRig(t, listRigOptions{stallRelay: true})
 	rig.seed(t, "ses_stall_joined")
 	if err := rig.sessions.Put("ses_stall_unsubscribed", session.SessionEntry{MachineID: "test-machine", Dir: "/test/unsubscribed", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register a session with no interest: %v", err)
 	}
-	waitFor(t, "the session list to hold the session with no interest", func() bool {
-		return len(rig.sessionIDs(t)) == 2
+	testwait.Until(t, "the session list to hold the session with no interest", func() ([]string, bool) {
+		ids := rig.sessionIDs(t)
+		return ids, len(ids) == 2
 	})
 
-	thaw := rig.server.Freeze(t)
-	defer thaw()
-	started := time.Now()
+	rig.relay.stall("")
+	// Every request reaches NATS again before the cleanups end the watchers.
+	defer rig.relay.stall()
 	response := rig.get("/v1/sessions")
 	var rows []listenerwire.SessionInfo
 	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&rows) != nil {
 		t.Fatalf("GET /v1/sessions while NATS stalls: status %d, want a 200 list", response.StatusCode)
-	}
-	if elapsed := time.Since(started); elapsed > bound {
-		t.Fatalf("GET /v1/sessions while NATS stalls took %s, want under %s: the list read a bucket", elapsed, bound)
 	}
 	topics := map[string][]string{}
 	for _, row := range rows {
@@ -563,8 +602,21 @@ func TestTheListsMakeNoNATSReadWhileNATSStalls(t *testing.T) {
 	}
 	rig.assertSample(t, "envoy_active_sessions", 2)
 	rig.assertSample(t, "envoy_active_interests", 1)
-	if elapsed := time.Since(started); elapsed > bound {
-		t.Fatalf("the list reads and the scrape while NATS stalls took %s, want under %s", elapsed, bound)
+
+	const marker = "test.lists.stall.marker"
+	if err := rig.client.Connection().Publish(marker, nil); err != nil {
+		t.Fatalf("publish the marker after the list reads: %v", err)
+	}
+	var reads []string
+	testwait.Next(t, "the relay to drop the marker published after the list reads", &rig.relay.swallowed, func(subject string) bool {
+		if subject == marker {
+			return true
+		}
+		reads = append(reads, subject)
+		return false
+	})
+	if len(reads) > 0 {
+		t.Fatalf("the list reads and the scrape while NATS stalls sent %v, which NATS never answers: a list read a bucket", reads)
 	}
 }
 
@@ -604,6 +656,7 @@ func TestListsRefuseAfterTheBoundWhileNATSIsDown(t *testing.T) {
 	}
 
 	t.Run("the reconnect hook reads again", func(t *testing.T) {
+		t.Parallel()
 		rig := newListRig(t, listRigOptions{})
 		refuseWhileDown(t, rig)
 		rig.server.Start(t)
@@ -612,6 +665,7 @@ func TestListsRefuseAfterTheBoundWhileNATSIsDown(t *testing.T) {
 	})
 
 	t.Run("the monitor reads what the reconnect left unread", func(t *testing.T) {
+		t.Parallel()
 		failed := make(chan struct{}, 1)
 		rig := newListRig(t, listRigOptions{hookCaches: func(caches []listenerCache) []listenerCache {
 			unread := make([]listenerCache, len(caches))
@@ -622,15 +676,11 @@ func TestListsRefuseAfterTheBoundWhileNATSIsDown(t *testing.T) {
 		}})
 		refuseWhileDown(t, rig)
 		rig.server.Start(t)
-		select {
-		case <-failed:
-		case <-time.After(listenerWaitBound(t)):
-			t.Fatal("the reconnect hook never ran its Rewatch")
-		}
+		testwait.Receive(t, "the reconnect hook to run its Rewatch", failed)
 		var probeErr error
-		waitFor(t, "the self-health probe to report a copy that needs a read", func() bool {
+		testwait.Until(t, "the self-health probe to report a copy that needs a read", func() (string, bool) {
 			probeErr = checkSelfHealth(rig.caches, nil, nil)
-			return errors.Is(probeErr, errCacheNeedsRead)
+			return fmt.Sprint(probeErr), errors.Is(probeErr, errCacheNeedsRead)
 		})
 		for _, c := range rig.caches {
 			if err := c.cache.WatchErr(); err != nil {
@@ -642,12 +692,12 @@ func TestListsRefuseAfterTheBoundWhileNATSIsDown(t *testing.T) {
 		}
 		rig.assertBothListsRefilling(t)
 
-		monitorUntilRecovered(t, "the copies the reconnect left unread", 10*time.Second, 10*time.Millisecond,
+		monitorUntilRecovered(t, "the copies the reconnect left unread", 10*time.Millisecond,
 			func() error { return checkSelfHealth(rig.caches, nil, nil) },
 			func(err error) bool { return isUnrecoverableSelfHealthFailure(err, rig.client, rig.caches) },
 			rig.client.Connected,
 			func() error {
-				return rebuildListenerDependencies(context.Background(), rig.client, rig.caches, nil, "", nil, nil)
+				return rebuildListenerDependencies(testwait.Context(t), rig.client, rig.caches, nil, "", nil, nil)
 			},
 		)
 		rig.awaitServed(t, "both lists once the monitor read the buckets again")

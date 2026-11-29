@@ -48,12 +48,12 @@ type listenerDeps struct {
 	sessions *session.SessionRegistry
 	// clock is what the bounds this listener holds in its own process are measured on: the
 	// budget each /v1 route gives its bus work (sendRequestBudget and the read timeouts beside
-	// it). It is nil in production and in every test that does not drive time, and clk reads it
-	// as clock.Real then; a test that asserts one of those bounds hands a clocktest.Fake here,
-	// reads the bound armed on it (clocktest.Fake.Armed, or SetWhen, which reads and moves under
-	// one hold of the fake's lock) and moves the fake past it, rather than waiting the bound out
-	// on the machine's own clock. What nats.go and the server time for themselves is not here,
-	// nor is /healthz's budget (healthzHandler says why).
+	// it), and the healthzBudget /healthz gives its bus checks. It is nil in
+	// production and in every test that does not drive time, and clk reads it as clock.Real then;
+	// a test that asserts one of those bounds hands a clocktest.Fake here, reads the bound armed on
+	// it (clocktest.Fake.Armed, or SetWhen, which reads and moves under one hold of the fake's
+	// lock) and moves the fake past it, rather than waiting the bound out on the machine's own
+	// clock. What nats.go and the server time for themselves is not here.
 	clock clock.Clock
 	// known is the store of every session that registered in the last 30 days
 	// (session.KnownSessions). It keeps a cache of its own outside caches below, so the
@@ -656,13 +656,13 @@ func sessionHealthFields(sessions *session.SessionRegistry) map[string]interface
 // otherwise read as degraded over every reconnect. The stall is one bus.Client's, naming no
 // cache, so a listener that keeps no CI cache needs no branch of its own.
 //
-// The checks that go to the bus share one healthzBudget taken from the request's own context: the
-// flush, each cache's KV ping and the durable consumer's info read. A ping or that read that has
-// not answered when it ends (healthzPing) is 503 unhealthy naming the dependency and the
-// context's deadline, so a stall in JetStream alone, which the flush's core PING does not see,
-// fails the container health check inside the budget, as the 10 s JetStream wait it replaces
-// failed it by running past the check's timeout. A check that answered with a failure keeps its
-// answer.
+// The checks that go to the bus share one healthzBudget taken from the request's own context and
+// armed on d's clock (d.clk(), the real clock in production): the flush, each cache's KV ping and
+// the durable consumer's info read. A ping or that read that has not answered when it ends
+// (healthzPing) is 503 unhealthy naming the dependency and the context's deadline, so a stall in
+// JetStream alone, which the flush's core PING does not see, fails the container health check
+// inside the budget, as the 10 s JetStream wait it replaces failed it by running past the check's
+// timeout. A check that answered with a failure keeps its answer.
 //
 // The role claim view is reported too, last of all and as a 200 "degraded" naming it
 // (store.Registry.RoleViewErr): until its watcher's first scan has delivered every claim the view
@@ -716,7 +716,7 @@ func healthzHandler(deps *atomic.Pointer[listenerDeps], issuers func() map[strin
 			writeHealth(w, http.StatusOK, map[string]any{"status": "starting"}, issuers)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), healthzBudget)
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), healthzBudget)
 		defer cancel()
 		if err := busAnswers(ctx, d); err != nil {
 			writeHealth(w, http.StatusServiceUnavailable, map[string]any{"status": "unhealthy", "error": "nats unavailable"}, issuers)

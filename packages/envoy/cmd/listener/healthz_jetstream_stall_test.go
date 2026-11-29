@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"io"
 	"net"
@@ -19,24 +18,29 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// healthzWithin is how long /healthz may take to answer a JetStream that stopped answering: its
-// healthzBudget (3 s) and a margin, well inside the JetStream MaxWait (10 s).
+// healthzWithin is a probe's own timeout that /healthz must answer a JetStream that stopped
+// answering inside: its healthzBudget (3 s) and a margin, well inside the JetStream MaxWait (10 s).
 const healthzWithin = 3500 * time.Millisecond
 
 // subjectStallRelay forwards NATS client connections to a server. Once stall names subject
 // prefixes, it drops each PUB or HPUB from the client whose subject starts with one, payload and
 // all, and forwards every other line: the server never sees those requests, so they get no
 // answer, while a core PING still gets its PONG. It is how JetStream alone stops answering.
+// swallowed holds the subject of each request it dropped, in the order the client sent them.
 type subjectStallRelay struct {
 	listener net.Listener
 	target   string
 	relayed  string
+
+	swallowed testwait.Stream[string]
 
 	mu       sync.Mutex
 	prefixes []string
@@ -103,6 +107,7 @@ func (r *subjectStallRelay) relay(client net.Conn) {
 				return
 			}
 			if r.stalls(fields[1]) {
+				r.swallowed.Add(fields[1])
 				continue
 			}
 		}
@@ -141,16 +146,26 @@ func (r *subjectStallRelay) close() {
 // check (`curl -sf`) failed. Each must answer inside /healthz's 3 s budget instead, and still fail
 // that check: 503 unhealthy, naming the dependency and the context's deadline. The negative control
 // is /healthz on the same rig before the stall: 200 healthy.
+//
+// The budget is armed on the listener's clock, a fake here: the request starts, the budget is
+// armed, the relay swallows the request the stall holds, and /healthz has not answered; the fake
+// then moves to the request's arrival plus healthzBudget, and the 503 must come there. A budget
+// armed past that moment is still pending after the move, which fails the row naming the 503 that
+// did not come.
 func TestHealthzAnswersAJetStreamThatStoppedAnsweringInsideItsBudget(t *testing.T) {
-	// Not parallel: it requires /healthz on a stalled JetStream to answer inside healthzWithin
-	// (3.5 s), half a second past its 3 s healthzBudget.
+	t.Parallel()
+	if healthzBudget >= healthzWithin {
+		t.Fatalf("healthzBudget is %s, want it inside a probe's own timeout of %s", healthzBudget, healthzWithin)
+	}
 	for _, stall := range []struct {
 		name     string
 		prefixes []string
-		want     string
+		// request is the subject prefix of the request /healthz makes that the stall holds.
+		request string
+		want    string
 	}{
-		{"every JetStream request", []string{"$JS.", "$KV."}, "interest KV unavailable: context deadline exceeded"},
-		{"the durable consumer's info read", []string{"$JS.API.CONSUMER.INFO."}, "durable consumer unavailable: context deadline exceeded"},
+		{"every JetStream request", []string{"$JS.", "$KV."}, "$JS.API.STREAM.INFO.", "interest KV unavailable: context deadline exceeded"},
+		{"the durable consumer's info read", []string{"$JS.API.CONSUMER.INFO."}, "$JS.API.CONSUMER.INFO.", "durable consumer unavailable: context deadline exceeded"},
 	} {
 		t.Run(stall.name, func(t *testing.T) {
 			t.Parallel()
@@ -162,49 +177,63 @@ func TestHealthzAnswersAJetStreamThatStoppedAnsweringInsideItsBudget(t *testing.
 			t.Cleanup(client.Close)
 			const consumer = "listener-healthz-jetstream-stall"
 			bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
-			registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+			ctx := testwait.Context(t)
+			registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1))
 			if err != nil {
 				t.Fatalf("open the interest registry: %v", err)
 			}
 			t.Cleanup(registry.StopWatch)
-			sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+			sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1))
 			if err != nil {
 				t.Fatalf("open the session registry: %v", err)
 			}
 			t.Cleanup(sessions.StopWatch)
-			ready, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if err := registry.WaitForCacheReady(ready); err != nil {
+			if err := registry.WaitForCacheReady(ctx); err != nil {
 				t.Fatalf("wait for the interest cache: %v", err)
 			}
-			if err := sessions.WaitForCacheReady(ready); err != nil {
+			if err := sessions.WaitForCacheReady(ctx); err != nil {
 				t.Fatalf("wait for the session cache: %v", err)
 			}
+			fake := clocktest.New(time.Unix(0, 0))
 			var state atomic.Pointer[listenerDeps]
-			state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil), consumer: consumer})
-			get := func() (int, map[string]any, time.Duration) {
-				recorder := httptest.NewRecorder()
-				started := time.Now()
-				healthzHandler(&state, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
-				elapsed := time.Since(started)
+			state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil), consumer: consumer, clock: fake})
+			handler := healthzHandler(&state, nil)
+			serve := func() <-chan *httptest.ResponseRecorder {
+				return routeAnswer(t, handler, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+			}
+			read := func(recorder *httptest.ResponseRecorder) (int, map[string]any) {
 				var body map[string]any
 				_ = json.Unmarshal(recorder.Body.Bytes(), &body)
-				return recorder.Code, body, elapsed
+				return recorder.Code, body
 			}
-			if code, body, _ := get(); code != http.StatusOK || body["status"] != "healthy" {
+			if code, body := read(testwait.Receive(t, "/healthz with JetStream answering", serve())); code != http.StatusOK || body["status"] != "healthy" {
 				t.Fatalf("/healthz with JetStream answering = %d %v, want 200 healthy", code, body)
 			}
 
 			relay.stall(stall.prefixes...)
-			code, body, elapsed := get()
-			if elapsed >= healthzWithin {
-				t.Fatalf("/healthz answered after %s (%d %v), want inside %s - a JetStream that stopped answering must be reported inside the budget",
-					elapsed, code, body, healthzWithin)
+			arrived := fake.Now()
+			answered := serve()
+			armed := fake.AwaitArmed(t, "the /healthz budget", 1)
+			testwait.Next(t, "the relay to swallow /healthz's "+stall.request+" request", &relay.swallowed, func(subject string) bool {
+				return strings.HasPrefix(subject, stall.request)
+			})
+			select {
+			case early := <-answered:
+				code, body := read(early)
+				t.Fatalf("/healthz with %s stalled answered %d %v with its budget armed at %v and the fake not moved, want no answer before the budget ends", stall.name, code, body, armed)
+			default:
 			}
+			budgetEnd := arrived.Add(healthzBudget)
+			fake.Set(budgetEnd)
+			if pending := fake.Armed(); len(pending) > 0 {
+				t.Fatalf("/healthz with %s stalled gave no 503 at its budget, %s past its arrival (%s): its deadline is still armed at %v - a JetStream that stopped answering must be reported inside the budget",
+					stall.name, healthzBudget, budgetEnd, pending)
+			}
+			code, body := read(testwait.Receive(t, "/healthz with "+stall.name+" stalled to answer at its budget", answered))
 			if code != http.StatusServiceUnavailable || body["status"] != "unhealthy" || body["error"] != stall.want {
 				t.Fatalf("/healthz with %s stalled = %d %v, want 503 unhealthy with the error %q", stall.name, code, body, stall.want)
 			}
-			t.Logf("/healthz with %s stalled: %d in %s: %v", stall.name, code, elapsed, body["error"])
+			t.Logf("/healthz with %s stalled: %d at its budget: %v", stall.name, code, body["error"])
 		})
 	}
 }

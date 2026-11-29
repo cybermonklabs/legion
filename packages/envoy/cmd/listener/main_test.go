@@ -4776,7 +4776,7 @@ func TestRunSelfHealthMonitor_MovesADeadInterestRegistryToTheLiveConnection(t *t
 		t.Fatal("the registry still answered after its connection closed")
 	}
 
-	monitorUntilRecovered(t, "the registry on the live connection", 5*time.Second, time.Millisecond,
+	monitorUntilRecovered(t, "the registry on the live connection", time.Millisecond,
 		registry.Ping,
 		func(err error) bool { return errors.Is(err, natsgo.ErrConnectionClosed) },
 		client.Connected,
@@ -4843,7 +4843,7 @@ func TestRunSelfHealthMonitor_RebuildsTerminalWatcher(t *testing.T) {
 	}
 
 	var rebuilds atomic.Int32
-	monitorUntilRecovered(t, "the session watcher", 5*time.Second, time.Millisecond,
+	monitorUntilRecovered(t, "the session watcher", time.Millisecond,
 		sessions.Ping,
 		func(err error) bool {
 			return isUnrecoverableSelfHealthFailure(err, client, []listenerCache{{name: "session", cache: sessions}})
@@ -5141,8 +5141,9 @@ func TestRunSelfHealthMonitor_RestartsWithoutItsRoleBucket(t *testing.T) {
 
 // monitorUntilRecovered runs the self-health monitor with the listener's threshold of three over
 // probe, isUnrecoverable, connected and rebuild, until a probe passes. It fails the test when the
-// monitor terminates first or nothing recovers within wait, naming what should have recovered.
-func monitorUntilRecovered(t *testing.T, what string, wait, interval time.Duration, probe func() error, isUnrecoverable func(error) bool, connected func() bool, rebuild func() error) {
+// monitor terminates first, and when nothing recovers, at the shared wait's give-up, naming what
+// should have recovered.
+func monitorUntilRecovered(t *testing.T, what string, interval time.Duration, probe func() error, isUnrecoverable func(error) bool, connected func() bool, rebuild func() error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -5172,15 +5173,18 @@ func monitorUntilRecovered(t *testing.T, what string, wait, interval time.Durati
 			3,
 		)
 	}()
-	select {
-	case <-recovered:
-	case <-terminated:
-		t.Fatalf("the monitor terminated instead of recovering %s", what)
-	case <-time.After(wait):
-		t.Fatalf("the monitor never recovered %s", what)
-	}
+	testwait.Until(t, "the monitor to recover "+what, func() (string, bool) {
+		select {
+		case <-recovered:
+			return "a probe passed", true
+		case <-terminated:
+			t.Fatalf("the monitor terminated instead of recovering %s", what)
+		default:
+		}
+		return "no probe has passed", false
+	})
 	cancel()
-	<-done
+	testwait.Receive(t, "the self-health monitor to stop", done)
 }
 
 // setupTestNATS starts a NATS server dedicated to this test, which ends with it, and a bus client
@@ -5267,7 +5271,7 @@ func TestSelfHealthRebuildsAnInterestWatcherThatEndedWhileConnected(t *testing.T
 		t.Fatalf("recreate the interest bucket: %v", err)
 	}
 
-	monitorUntilRecovered(t, "the interest watcher", 10*time.Second, 10*time.Millisecond,
+	monitorUntilRecovered(t, "the interest watcher", 10*time.Millisecond,
 		func() error { return checkSelfHealth([]listenerCache{{name: "interest", cache: registry}}, nil, nil) },
 		func(err error) bool {
 			return isUnrecoverableSelfHealthFailure(err, client, []listenerCache{{name: "interest", cache: registry}})
