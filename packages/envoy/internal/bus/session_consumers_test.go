@@ -781,23 +781,58 @@ func TestRestartAtFloorWithAMessageAwaitingAnAckCreatesTheConsumerAgain(t *testi
 //
 // so the floor stays at 1 below a last delivery of 3, and the restart creates the consumer at 2
 // and delivers the unanswered message first and the acked one after it.
+//
+// The row runs on an ack wait of 100 ms. INFRA-3149 allows it
+// (dispatch://INFRA-3149/comment/d869808f-f8f3-4b66-a01f-6756a27084db, item 1) on three
+// conditions, and the row meets each. No verdict reads how long the server took: the row judges
+// what the server reports and hands over, and its spans only give the ack wait time to pass.
+// Where the short ack wait can fire on a path the row needs not to fire on, the row reads that as
+// no result and goes again, never as a pass: each attempt runs on a session of its own
+// (ackWaitPassed), through the shared wait. There are two such paths. The ack wait can pass while
+// the first pull still takes deliveries, before its Stop reaches the server: the server's
+// redelivery then goes to that pull and is lost with it, and the next pull reads the message as
+// delivery 3 or later, not 2. And after the restart, the ack wait can pass on the consumer created
+// again before the server delivered the acked message: the message nobody answered is then handed
+// over again ahead of it. Last, the shared wait's give-up names the attempts: the row logs each
+// attempt that decided nothing by its number and why, the failure at the give-up prints that log,
+// and a give-up that falls between two attempts names the last of them as its last reading.
 func TestAMessageWhoseAckWaitPassedStillAwaitsAnAck(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
-	consumers.ackWait = time.Second
+	consumers.ackWait = 100 * time.Millisecond
+	attempts := 0
+	testwait.Until(t, "an attempt to read a message whose ack wait passed that decides", func() (string, bool) {
+		attempts++
+		undecided := ackWaitPassed(t, owner, consumers, fmt.Sprintf("ses_ack_wait_passed_%d", attempts))
+		if undecided == "" {
+			return fmt.Sprintf("attempt %d decided", attempts), true
+		}
+		t.Logf("attempt %d decided nothing: %s; trying again on a session of its own", attempts, undecided)
+		return fmt.Sprintf("attempt %d decided nothing: %s", attempts, undecided), false
+	})
+}
+
+// ackWaitPassed is one attempt of TestAMessageWhoseAckWaitPassedStillAwaitsAnAck on session's
+// consumer. It answers why the attempt decided nothing, or "" once it decided. An attempt decides
+// nothing on the two paths where the ack wait fires where the row needs it not to: the next pull
+// reads the message nobody answered as delivery 3 or later, or, after the restart, that message
+// is handed over again (delivery 2 or later) in place of the acked one. Every other reading that
+// departs from the row's fails it.
+func ackWaitPassed(t *testing.T, owner *Client, consumers *SessionConsumers, session string) string {
+	t.Helper()
 	ctx := context.Background()
-	const session = "ses_ack_wait_passed"
 	agent := contracts.LegacyAgentSubject(session)
 	filters := []string{agent}
-	// A message the consumer does not filter is stored first, so the consumer starts at 2 and the
-	// floor below the unanswered message is a sequence of its own, not the 0 of an empty stream.
+	// A message the consumer does not filter is stored first, so the consumer starts at the
+	// sequence after it, past the stream's last, and the floor below the unanswered message is a
+	// sequence of the attempt's own, never the 0 of an empty stream.
 	publishStored(t, owner, "notifications.github.o.r.push", "before the consumer")
 	if _, err := consumers.Ensure(ctx, session, filters, 0); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
-	// The redelivery the row reads below as the ack wait's own comes a second after the delivery
-	// only on the ack wait the row set; on the default it would come a minute later, which that
-	// read, bounded only by the test's deadline, would take as this one.
+	// The redelivery the row reads below as the ack wait's own comes an ack wait after the
+	// delivery only on the ack wait the row set; on the default it would come a minute later,
+	// which that read, bounded only by the test's deadline, would take as this one.
 	requireAckWait(t, consumers, session, consumers.ackWait)
 	unanswered := publishStored(t, owner, agent, "never answered")
 	pull := pullSession(t, consumers, session)
@@ -825,10 +860,18 @@ func TestAMessageWhoseAckWaitPassedStillAwaitsAnAck(t *testing.T) {
 	}
 
 	// The ack wait did pass: the next pull is delivered the message again with no restart, as its
-	// second delivery. Then the ordinary case, a later message the session takes and acks.
+	// second delivery. A later delivery than that went to the first pull before its Stop reached
+	// the server, and was lost with it. Then the ordinary case, a later message the session takes
+	// and acks.
 	again := pullSession(t, consumers, session)
-	if msg := next(t, again); msg.StreamSeq != unanswered || msg.Delivered != 2 {
-		t.Fatalf("the next pull got seq %d delivery %d, want %d delivery 2: the ack wait's own redelivery", msg.StreamSeq, msg.Delivered, unanswered)
+	first := next(t, again)
+	if first.StreamSeq != unanswered || first.Delivered < 2 {
+		t.Fatalf("the next pull got seq %d delivery %d, want %d delivery 2: the ack wait's own redelivery", first.StreamSeq, first.Delivered, unanswered)
+	}
+	if first.Delivered > 2 {
+		again.Stop()
+		return fmt.Sprintf("the next pull got sequence %d as delivery %d, not 2: its ack wait passed before the first pull's Stop reached the server, and the delivery that went to that pull was lost with it",
+			unanswered, first.Delivered)
 	}
 	later := publishStored(t, owner, agent, "taken and acked")
 	for {
@@ -865,10 +908,17 @@ func TestAMessageWhoseAckWaitPassedStillAwaitsAnAck(t *testing.T) {
 	}
 	restarted := pullSession(t, consumers, session)
 	for _, want := range []uint64{unanswered, later} {
-		if msg := next(t, restarted); msg.StreamSeq != want || msg.Delivered != 1 {
+		msg := next(t, restarted)
+		if want == later && msg.StreamSeq == unanswered && msg.Delivered > 1 {
+			restarted.Stop()
+			return fmt.Sprintf("after the restart sequence %d was handed over again (delivery %d) in place of %d: its ack wait passed on the consumer created again before the server delivered %d",
+				unanswered, msg.Delivered, later, later)
+		}
+		if msg.StreamSeq != want || msg.Delivered != 1 {
 			t.Fatalf("after the restart got seq %d delivery %d, want %d delivery 1", msg.StreamSeq, msg.Delivered, want)
 		}
 	}
+	return ""
 }
 
 // waitUntil waits through the shared wait until ready reports true, naming want, which is what the
@@ -1191,24 +1241,36 @@ func TestEnsureAddsAFilterAtTheConsumersPosition(t *testing.T) {
 // InProgress restarts a message's ack wait: a message kept in progress past several ack waits is
 // not delivered again, and once InProgress stops it is, a wait later.
 //
-// The ack wait runs on nats-server's own clock, which no test moves, so each delivery again is
-// judged against moments this row bounds on its own clock. A restart of the wait comes no earlier
-// than the InProgress that asked for it was sent, and no later than the server's answer to the ack
-// of a marker message sent after it on the same connection (AckSync): the server takes a
-// consumer's acks one after another, in the order the connection sent them
-// (consumer.processInboundAcks in nats-server v2.15.1). A delivery again seen less than an ack
-// wait after the earliest moment of the last restart is one the server cannot lawfully make, and
-// fails the row. An attempt in which the machine held the test so long that a restart's latest
-// moment came an ack wait or more after the earliest moment of the one before, when the server
-// may lawfully have delivered the message again, decides nothing, and is made again on a session
-// of its own (keepInProgress), through the shared wait, whose give-up names the attempts.
+// The row reads no clock, since INFRA-3149's R4 has no test pass or fail because it read a clock:
+// the ack wait runs on nats-server's own clock, which no test moves, so the row judges only what
+// the server hands over. Each attempt (keepInProgress) takes the message and keeps it in progress
+// for six rounds, each holding a span of a quarter of the ack wait once the server took the
+// round's InProgress. The six quarter-spans add up to one and a half ack waits, more than one, so
+// an InProgress that does nothing always sees the message again during the rounds and never
+// decides: every attempt then decides nothing, and the row fails at the shared wait's give-up,
+// with each of them named in the row's log. A machine that holds a round past the ack wait lets
+// the server deliver the message again lawfully, which makes an attempt that decides nothing
+// rather than a failure: the next attempt runs on a session of its own, through the shared wait.
+// An attempt decides once the rounds saw the message no more and it then comes again, as
+// delivery 2.
+//
+// The row runs on an ack wait of 250 ms. INFRA-3149 allows it
+// (dispatch://INFRA-3149/comment/d869808f-f8f3-4b66-a01f-6756a27084db, item 1) on three
+// conditions, and the row meets each. No verdict reads how long the server took. Where the short
+// ack wait can fire on a path the row needs not to fire on, the attempt reads that as no result
+// and goes again, never as a pass: the message handed over again during the rounds, and a marker
+// of the attempt handed over again because its own ack wait passed before the server took its ack
+// (keepInProgress). And the shared wait's give-up names the attempts: the row logs each attempt
+// that decided nothing by its number and why, the failure at the give-up prints that log, and a
+// give-up that falls between two attempts names the last of them as its last reading.
 //
 // The consumer must carry the shortened ack wait the row sets (requireAckWait): on the default
 // SessionConsumerAckWait, the redelivery after InProgress stops would come a minute later, which
-// the read below, bounded only by the test's deadline, would take as this one.
+// the attempt's last read, bounded only by the test's deadline, would take as this one.
 func TestInProgressExtendsTheAckWait(t *testing.T) {
+	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
-	consumers.ackWait = 2 * time.Second
+	consumers.ackWait = 250 * time.Millisecond
 	attempts := 0
 	testwait.Until(t, "an attempt to keep a message in progress past its ack wait that decides", func() (string, bool) {
 		attempts++
@@ -1221,10 +1283,23 @@ func TestInProgressExtendsTheAckWait(t *testing.T) {
 	})
 }
 
-// keepInProgress is one attempt of TestInProgressExtendsTheAckWait on session's consumer: it takes
-// a message, keeps it in progress for six rounds of a quarter of the ack wait each, which outlast
-// the ack wait, and then requires it delivered again once InProgress has stopped. It answers why
-// the attempt decided nothing, or "" once it decided.
+// keepInProgress is one attempt of TestInProgressExtendsTheAckWait on session's consumer. It takes
+// a message, then runs six rounds: an InProgress; a marker message, which the pull must hand over
+// next and whose ack the server answers (AckSync); and a span of a quarter of the ack wait. The
+// marker's answer shows the server took the InProgress before the span begins, since the server
+// takes a consumer's acks one after another, in the order the connection sent them
+// (consumer.processInboundAcks in nats-server v2.15.1). After the six rounds it requires the
+// message delivered again, as delivery 2, once InProgress has stopped. It reads no clock.
+//
+// It answers why the attempt decided nothing, naming the round and the delivery count, or "" once
+// it decided. An attempt decides nothing when the message is handed over again during the rounds,
+// in place of the marker or during a span, which an InProgress that does nothing always causes and
+// a machine that holds a round past the ack wait may. It decides nothing too when a marker it
+// acked is handed over again (delivery 2 or later): the ack wait runs on each marker as well, so a
+// machine that holds the test past it between the marker's delivery and the server's taking of its
+// ack has the server hand the marker over again, ahead of the message's own delivery again when
+// that round's InProgress was taken after the marker's delivery. A delivery of any other sequence
+// fails the row.
 func keepInProgress(t *testing.T, owner *Client, consumers *SessionConsumers, session string) string {
 	t.Helper()
 	agent := contracts.LegacyAgentSubject(session)
@@ -1232,9 +1307,6 @@ func keepInProgress(t *testing.T, owner *Client, consumers *SessionConsumers, se
 		t.Fatalf("ensure: %v", err)
 	}
 	requireAckWait(t, consumers, session, consumers.ackWait)
-	// restarted is the earliest the server can have last started the message's ack wait: before
-	// the message was stored, and then the moment each InProgress the server took was sent.
-	restarted := time.Now()
 	seq := publishStored(t, owner, agent, "held")
 	pull := pullSession(t, consumers, session)
 	defer pull.Stop()
@@ -1242,44 +1314,45 @@ func keepInProgress(t *testing.T, owner *Client, consumers *SessionConsumers, se
 	if msg.StreamSeq != seq || msg.Delivered != 1 {
 		t.Fatalf("got seq %d delivery %d, want %d delivery 1", msg.StreamSeq, msg.Delivered, seq)
 	}
-	// judgeAgain judges a delivery again of the message, which the row saw no later than seen.
-	judgeAgain := func(got SessionMessage, seen time.Time) string {
-		if got.StreamSeq != seq {
-			t.Fatalf("consumer %s delivered sequence %d, want the marker or %d again", pull.name, got.StreamSeq, seq)
+	// markers holds the marker of each round once the server answered its ack.
+	var markers []uint64
+	// handedAgain answers why the attempt decided nothing once got was handed over when, as a
+	// delivery again of the message or of a marker in markers, and fails the row on any other
+	// delivery.
+	handedAgain := func(got SessionMessage, when string) string {
+		t.Helper()
+		if got.StreamSeq != seq && (!slices.Contains(markers, got.StreamSeq) || got.Delivered < 2) {
+			t.Fatalf("consumer %s handed over sequence %d (delivery %d) %s, which is neither the message at %d nor a marker this attempt acked, handed over again",
+				pull.name, got.StreamSeq, got.Delivered, when, seq)
 		}
-		since := seen.Sub(restarted)
-		if since < consumers.ackWait {
-			t.Fatalf("sequence %d was delivered again (delivery %d) %s after its ack wait was last restarted at the earliest, inside the %s ack wait: InProgress did not restart the wait",
-				seq, got.Delivered, since, consumers.ackWait)
-		}
-		return fmt.Sprintf("sequence %d was delivered again (delivery %d) %s after its ack wait was last restarted at the earliest, which the %s ack wait allows",
-			seq, got.Delivered, since, consumers.ackWait)
+		return fmt.Sprintf("sequence %d was handed over again (delivery %d) %s, with the message at %d kept in progress on a %s ack wait",
+			got.StreamSeq, got.Delivered, when, seq, consumers.ackWait)
 	}
-	for range 6 {
-		sent := time.Now()
+	for round := 1; round <= 6; round++ {
 		if err := msg.InProgress(); err != nil {
 			t.Fatalf("in progress: %v", err)
 		}
 		marker := publishStored(t, owner, agent, "marker")
 		got := next(t, pull)
 		if got.StreamSeq != marker {
-			return judgeAgain(got, time.Now())
+			return handedAgain(got, fmt.Sprintf("in round %d, in place of the marker at %d", round, marker))
 		}
 		if err := got.SessionAcker.(sessionAck).msg.AckSync(nats.Context(testwait.Context(t))); err != nil {
 			t.Fatalf("ack the marker at %d: %v", marker, err)
 		}
-		if took := time.Since(restarted); took >= consumers.ackWait {
-			return fmt.Sprintf("the server took an InProgress %s after its ack wait was last restarted at the earliest, the %s ack wait or more", took, consumers.ackWait)
-		}
-		restarted = sent
+		markers = append(markers, marker)
 		if again, handed := nextUntilCancelled(t, pull, func(<-chan nextAnswer) {
 			t.Helper()
 			testwait.Span(t, consumers.ackWait/4, "a delivery again comes once the message's ack wait passes on nats-server's own clock, which InProgress restarts; no state the server reports shows that wait, and a later message would be handed over ahead of a delivery again whatever InProgress did, so the row holds a span of a quarter of the ack wait after each InProgress")
 		}); handed {
-			return judgeAgain(again, time.Now())
+			return handedAgain(again, fmt.Sprintf("during the span of round %d", round))
 		}
 	}
-	if last := next(t, pull); last.StreamSeq != seq || last.Delivered != 2 {
+	last := next(t, pull)
+	if last.StreamSeq != seq {
+		return handedAgain(last, "after round 6, ahead of the message's delivery again")
+	}
+	if last.Delivered != 2 {
 		t.Fatalf("after InProgress stopped got seq %d delivery %d, want %d delivery 2", last.StreamSeq, last.Delivered, seq)
 	}
 	return ""
@@ -1770,13 +1843,21 @@ func TestDeleteAfterAFaultedRestartLeavesNoPendingStart(t *testing.T) {
 
 // The server removes a consumer idle longer than the inactive threshold its configuration
 // carries, which is what frees the slot of a consumer no listener deleted. The threshold here is
-// seconds rather than the hour a deployment runs with (SessionConsumerInactiveThreshold), so the
-// row waits the server out.
+// 100 ms rather than the hour a deployment runs with (SessionConsumerInactiveThreshold), and the
+// row waits the server out: nats-server v2.15.1 arms a pull consumer's removal at the threshold
+// plus 100 ms plus up to 900 ms of jitter (server/consumer.go updateInactiveThreshold, 1524-1525,
+// o.dthresh), so the removal comes 200 ms to 1.1 s after the consumer was last active.
 //
-// The configuration is read back before the removal, which the server may make once the consumer
-// has been idle for the threshold, however long the machine takes between the create and the
-// read: a create whose consumer is gone at its read is made again for a session of its own, until
-// a read finds the consumer its create made.
+// INFRA-3149 allows that threshold
+// (dispatch://INFRA-3149/comment/d869808f-f8f3-4b66-a01f-6756a27084db, item 2) on three
+// conditions, and the row meets each. No verdict reads how long the server took: the row waits
+// for the removal through the shared wait (waitUntil). Where the short threshold can fire on a
+// path the row needs not to fire on, the row reads that as no result and goes again, never as a
+// pass: the configuration is read back before the removal, which the server may make once the
+// consumer has been idle past its threshold, however long the machine takes between the create
+// and the read, so a create whose consumer is gone at its read is made again for a session of its
+// own, until a read finds the consumer its create made. And the shared wait's give-up names the
+// attempts.
 //
 // What this shows nothing about is a clustered hub: nats-server arms this timer in setLeader and
 // returns from deleteNotActive while the consumer is not the leader, so every leader election
@@ -1785,14 +1866,14 @@ func TestDeleteAfterAFaultedRestartLeavesNoPendingStart(t *testing.T) {
 func TestTheServerRemovesAConsumerIdlePastTheInactiveThreshold(t *testing.T) {
 	t.Parallel()
 	_, consumers := sessionConsumersOnStream(t)
-	consumers.inactiveThreshold = 2 * time.Second
+	consumers.inactiveThreshold = 100 * time.Millisecond
 	ctx := context.Background()
 	var (
 		attempts int
 		session  string
 		info     *jetstream.ConsumerInfo
 	)
-	testwait.Until(t, "a consumer created with a 2s inactive threshold to be read back before the server removes it", func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("a consumer created with a %s inactive threshold to be read back before the server removes it", consumers.inactiveThreshold), func() (string, bool) {
 		attempts++
 		session = fmt.Sprintf("ses_idle_%d", attempts)
 		if _, err := consumers.Ensure(ctx, session, []string{contracts.LegacyAgentSubject(session)}, 0); err != nil {
@@ -1800,16 +1881,16 @@ func TestTheServerRemovesAConsumerIdlePastTheInactiveThreshold(t *testing.T) {
 		}
 		read, err := consumers.Info(ctx, session)
 		if errors.Is(err, ErrSessionConsumerNotFound) {
-			return fmt.Sprintf("the consumer of %s was gone at its read, the server's removal before it", session), false
+			return fmt.Sprintf("attempt %d: the consumer of %s was gone at its read, the server's removal before it", attempts, session), false
 		}
 		if err != nil {
 			t.Fatalf("info: %v", err)
 		}
 		info = read
-		return "the consumer of " + session + " read back", true
+		return fmt.Sprintf("attempt %d: the consumer of %s read back", attempts, session), true
 	})
-	if info.Config.InactiveThreshold != 2*time.Second {
-		t.Fatalf("inactive threshold = %s, want the 2s this row created the consumer with", info.Config.InactiveThreshold)
+	if info.Config.InactiveThreshold != consumers.inactiveThreshold {
+		t.Fatalf("inactive threshold = %s, want the %s this row created the consumer with", info.Config.InactiveThreshold, consumers.inactiveThreshold)
 	}
 	waitUntil(t, "the server to remove the idle consumer", func() (bool, string) {
 		_, err := consumers.Info(context.Background(), session)
