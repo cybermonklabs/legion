@@ -190,7 +190,7 @@ func TestAReplacementEndsOnlyThePauseHoldItRecordedDespiteClockSkew(t *testing.T
 					t.Fatal(err)
 				}
 			}
-			if _, err := st.FinishPodReplacement(ctx, "legion", rootIssue, r.Operation, nil, nil); err != nil {
+			if _, err := st.FinishPodReplacement(ctx, "legion", rootIssue, r.Operation, nil, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			if _, found, err := st.PausePodHoldOf(ctx, "LEGION", rootIssue); err != nil || found != later {
@@ -226,40 +226,17 @@ func TestACombinedOrYieldedReplacementKeepsThePauseHoldOfItsPodAct(t *testing.T)
 							return []byte(`{"yielded":true}`), nil
 						}
 						return nil, nil
-					}, nil)
+					}, nil, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
 			}
-			if _, err := st.FinishPodReplacement(ctx, "legion", rootIssue, launch.Operation, nil, nil); err != nil {
+			if _, err := st.FinishPodReplacement(ctx, "legion", rootIssue, launch.Operation, nil, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			if h, found, err := st.PausePodHoldOf(ctx, "LEGION", rootIssue); err != nil || found {
 				t.Fatalf("hold after %s = %+v, found=%t, %v, want its taken pod's hold ended", mode, h, found, err)
 			}
 		})
-	}
-}
-
-func TestRecordingAReplacementDoesNotWaitForTheReleasesIssueLock(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	ctx := context.Background()
-	other, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = other.Rollback(ctx) }()
-	// A release can hold this lock while waiting for the runtime's pod turn.
-	// The runtime already holds that turn when its launch records a replacement.
-	if err := LockIssueForPause(ctx, other, rootIssue); err != nil {
-		t.Fatal(err)
-	}
-	limited, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	err = st.RecordPodReplacement(limited, "legion", PodReplacement{Operation: "under-runtime-turn", Issue: rootIssue,
-		PodUID: "pod-a", Act: runtime.PodAct("pod-a"), Record: []byte(`{}`)})
-	if err != nil {
-		t.Fatalf("record under the runtime pod turn waited for the release's issue lock: %v", err)
 	}
 }

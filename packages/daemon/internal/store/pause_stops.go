@@ -275,8 +275,9 @@ func (s *Store) OwedLaunchesWithNoIssueRecord(ctx context.Context, held Pause) (
 // -infinity where it has neither. A release that gave up took the pod as a recorded one did, and
 // writes no pod_releases row, so a read of pod_releases alone would take a pause's stop before it
 // as what stopped the role last. The close of a resume whose pod went away reads the give-ups too,
-// each against the resume's own time (ClosePodGoneResume). Every other read of the issue's newest
-// release reads pod_releases alone (LatestPodRelease, the release measurements).
+// each against the resume's own time (ClosePodGoneResume). StoppingPauseTx also compares a stop's
+// end with the last deletion of a pod a pause held (heldPodDeleted). Every other read of the
+// issue's newest release reads pod_releases alone (LatestPodRelease, the release measurements).
 const podReleaseEnded = `coalesce(greatest(
 	(select max(r.at) from pod_releases r where r.project = $1 and r.issue = $2),
 	(select max(g.at) from pod_release_give_ups g where g.project = $1 and g.issue = $2)), '-infinity'::timestamptz)`
@@ -293,7 +294,10 @@ const podReleaseEnded = `coalesce(greatest(
 // cancelled stop stopped nothing, and what a taken-over or failed one signals, the claim's state or
 // a later pod release already says. It reads no ready, unlike StoppingPauseTx: a woken agent says
 // it is ready (supervise.SaidReady) before its plugin claims the role's Envoy topic, and the
-// message is still owed in that gap. project is the project token, as pod_releases holds it.
+// message is still owed in that gap. It reads no end of a pause's hold of the pod either, unlike
+// StoppingPauseTx: heldMessageOwed lists every event that ends the debt, and a deletion of the pod
+// that records no release is none of them, so a message a pause held still reaches the role it
+// stopped. project is the project token, as pod_releases holds it.
 func (s *Store) StoppedByAPause(ctx context.Context, project, issue string, token claim.Token) (int64, error) {
 	var pause int64
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -307,26 +311,57 @@ func (s *Store) StoppedByAPause(ctx context.Context, project, issue string, toke
 	return pause, nil
 }
 
+// heldPodDeleted is the moment a pause's hold of issue's pod last ended because the pod was
+// deleted (project_pause_pod_holds.ended_why 'deleted', PausePodHoldDeleted), $1 being the project
+// token and $2 the issue, and -infinity where no hold ended so. Four acts end a hold so, each once
+// the pod is gone: an issue's suspension for a close, a park, a linger or a production check's
+// look, a release's teardown (both through internal/daemon's podDeleted), a tree's cleanup
+// (endTreePausePodHoldsTx), and the finish of a replacement that took the pod
+// (FinishPodReplacement). Of these, only the teardown records a release. A hold's project is the
+// pause's Dispatch key, which the token lowercases.
+const heldPodDeleted = `coalesce((select max(h.ended_at) from project_pause_pod_holds h
+	where lower(h.project) = $1 and h.issue = $2 and h.ended_why = 'deleted'), '-infinity'::timestamptz)`
+
 // StoppingPauseTx is the id of the pause that stopped claim token, through tx: the pause of the
-// claim's newest stop, whatever its end, where that stop ended `stopped` after both the moment
-// issue's pod last went away (podReleaseEnded) and the claim's last ready (claims.last_ready), and
-// 0 otherwise. It is the statement of which pause a wake of the claim belongs to, and a wake of
-// the claim reads it twice over (PodRecords.PauseOfWake): the session the wake brings back is one
-// that pause stopped in a pod it kept, which the wake's task says (decision 16 of
-// dispatch://INFRA-3759, workflow.WakeTask), and a wake taken once that pause has ended can be that
-// pause's held wake, which pairs with no release (decision 15, PodRecords.TakePodWake). A release
-// recorded after that stop took the pod, and the release's words are the true ones. So did a
-// release whose teardown gave up on its record after that stop (SettleUnrecordedRelease): it
-// records no pod release, and the moment it gave up stands in pod_release_give_ups in its place. A
-// ready after that stop is the agent of a launch since, such as the resume's, so something later
-// stopped that session: an idle release suspends the role (its outbox `suspend` row) before its
-// teardown records the release, and a wake taken in between is the release's. The held role
+// claim's newest stop, whatever its end, where that stop ended `stopped` after the moment issue's
+// pod last went away (podReleaseEnded), after the last deletion of a pod a pause held
+// (heldPodDeleted) and after the claim's last ready (claims.last_ready), and 0 otherwise. It is the
+// statement of which pause a wake of the claim belongs to, and a wake of the claim reads it twice
+// over (PodRecords.PauseOfWake): the session the wake brings back is one that pause stopped in a
+// pod it kept, which the wake's task says (decision 16 of dispatch://INFRA-3759,
+// workflow.WakeTask), and a wake taken once that pause has ended can be that pause's held wake,
+// which pairs with no release (decision 15, PodRecords.TakePodWake). A release recorded after that
+// stop took the pod, and the release's words are the true ones. So did a release whose teardown
+// gave up on its record after that stop (SettleUnrecordedRelease): it records no pod release, and
+// the moment it gave up stands in pod_release_give_ups in its place. So did an act that deleted the
+// pod a pause held and ended that hold as `deleted` after that stop (heldPodDeleted): an update
+// round's replacement of a pod no role uses records no release, and that end is its record that the
+// pod went. A ready after that stop is the agent of a launch since, such as the resume's, so something
+// later stopped that session: an idle release suspends the role (its outbox `suspend` row) before
+// its teardown records the release, and a wake taken in between is the release's. The held role
 // message's debt reads StoppedByAPause, through heldMessageOwed, not this. project is the project
 // token, as pod_releases holds it.
+//
+// It first locks the hold that stands on issue's pod, if one does, `for share`. The finish of a
+// replacement that takes that pod ends the hold and retells, in the same transaction, the start of
+// each wake still coming back (FinishPodReplacement). With the lock, a wake that read the hold
+// standing commits before that end writes the hold, so the retell reads the wake's start; and a
+// wake that comes while the finish runs waits for its commit, and then reads the hold ended. Without
+// it, a wake that read the hold standing and committed after the retell would keep the words of a
+// pod the pause kept, in a pod that is gone. Every writer of a hold takes the issue's pause lock
+// (LockIssueForPause) before it writes the hold's row, and no wake that locks the row holds that
+// lock. Of the other locks a writer holds by then, a wake asks only for the fact serializer a
+// tree's cleanup holds (treelifecycle.Serialize), and a workflow wake takes it before the row, so a
+// wait for the row closes no cycle.
 func StoppingPauseTx(ctx context.Context, tx pgx.Tx, project, issue string, token claim.Token) (int64, error) {
+	if _, err := tx.Exec(ctx, `select 1 from project_pause_pod_holds where lower(project) = $1 and issue = $2
+		and ended_at is null for share`, project, issue); err != nil {
+		return 0, fmt.Errorf("lock the pause hold of %s's pod: %w", issue, err)
+	}
 	var pause int64
 	if err := tx.QueryRow(ctx, `select coalesce((select case when s.ended_as = $4
 			and s.ended_at > `+podReleaseEnded+`
+			and s.ended_at > `+heldPodDeleted+`
 			and s.ended_at > coalesce((select c.last_ready from claims c where c.token = $3), '-infinity'::timestamptz)
 			then s.pause_id else 0 end
 		from project_pause_stops s where s.claim = $3 order by s.id desc limit 1), 0)`,
