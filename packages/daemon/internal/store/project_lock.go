@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -31,8 +32,8 @@ var ErrProjectHeld = errors.New("the project is held by another live daemon on t
 // own, its earlier session's aside (ProjectLostError).
 var ErrProjectLost = errors.New("the project's hold was taken by another session on this database")
 
-// holderReads is how many times a take tries the key again when the session that held it has
-// ended by the time the take reads it.
+// holderReads is how many tries in all a take makes of the key while each finds it held by a
+// session that has ended by the time the take reads it.
 const holderReads = 3
 
 // keyFilter is the condition, on a row of pg_locks, that the row is the advisory lock of the key
@@ -55,10 +56,11 @@ type ProjectLockOptions struct {
 	// Log is where the take writes its warning about a server with no idle bound; slog.Default()
 	// where it is nil.
 	Log *slog.Logger
-	// PID and Host are the holder's process id and host name, which its session's name gives:
-	// os.Getpid() and os.Hostname() where they are zero.
-	PID  int
-	Host string
+	// pid and host are the holder's process id and host name, which its session's name gives:
+	// os.Getpid() and os.Hostname() where they are zero. A test sets them to name a holder it reads
+	// back.
+	pid  int
+	host string
 	// serverVersion reads the server's version off a session, serverVersionOf where it is nil. A
 	// test replaces it to stand for an older server.
 	serverVersion func(*pgx.Conn) string
@@ -118,14 +120,11 @@ func (s *Store) TakeProject(ctx context.Context, project string, options Project
 	}
 	hold := &ProjectLock{
 		project:       project,
-		pid:           options.PID,
-		host:          options.Host,
+		pid:           cmp.Or(options.pid, os.Getpid()),
+		host:          options.host,
 		idleBound:     options.IdleBound,
 		serverVersion: options.serverVersion,
 		config:        s.Pool().Config().ConnConfig.Copy(),
-	}
-	if hold.pid == 0 {
-		hold.pid = os.Getpid()
 	}
 	if hold.host == "" {
 		host, err := os.Hostname()
@@ -143,10 +142,7 @@ func (s *Store) TakeProject(ctx context.Context, project string, options Project
 	}
 	hold.conn, hold.key, hold.serverPID = taken.conn, taken.key, taken.serverPID
 	if !taken.idleBound {
-		log := options.Log
-		if log == nil {
-			log = slog.Default()
-		}
+		log := cmp.Or(options.Log, slog.Default())
 		log.Warn("store: the server sets no idle bound on the project's hold, so a silent holder keeps the hold until TCP ends its session",
 			"project", project, "serverVersion", taken.version)
 	}
@@ -186,61 +182,61 @@ func (h *ProjectLock) NameBoot(ctx context.Context, boot int64) error {
 	return err
 }
 
-// CheckState is what a check of a hold found (ProjectLock.Check). Its zero value names none: a
-// check that answers an error answers it.
-type CheckState int
+// ProjectCheckState is what a check of a hold found (ProjectLock.Check). Its zero value names
+// none: a check that answers an error answers it.
+type ProjectCheckState int
 
 const (
-	// CheckHeld is a session that answered, and holds the key.
-	CheckHeld CheckState = iota + 1
-	// CheckTakenAgain is a key the check took again on a new session, after the hold had lost its
-	// own.
-	CheckTakenAgain
-	// CheckOwnEarlierSession is a key held by the session the hold took it on before, which the
-	// server has yet to end; the next check tries again. The server ends that session at the latest
-	// at its idle bound, or at idle_in_transaction_session_timeout where it waits inside a
+	// ProjectCheckHeld is a session that answered, and holds the key.
+	ProjectCheckHeld ProjectCheckState = iota + 1
+	// ProjectCheckTakenAgain is a key the check took again on a new session, after the hold had
+	// lost its own.
+	ProjectCheckTakenAgain
+	// ProjectCheckOwnEarlierSession is a key held by the session the hold took it on before, which
+	// the server has yet to end; the next check tries again. The server ends that session at the
+	// latest at its idle bound, or at idle_in_transaction_session_timeout where it waits inside a
 	// transaction.
-	CheckOwnEarlierSession
-	// CheckNotTaken is a hold with no session that holds the key, whose dial or take failed or did
-	// not answer within the check's bound; the next check tries again.
-	CheckNotTaken
+	ProjectCheckOwnEarlierSession
+	// ProjectCheckNotTaken is a hold with no session that holds the key, whose dial or take failed
+	// or did not answer within the check's bound; the next check tries again.
+	ProjectCheckNotTaken
 )
 
-// CheckOutcome is what one check of a hold found.
-type CheckOutcome struct {
-	State CheckState
+// ProjectCheckOutcome is what one check of a hold found.
+type ProjectCheckOutcome struct {
+	State ProjectCheckState
 	// ServerPID is the backend pid of the session that holds the key: the hold's own for
-	// CheckHeld, its new session's for CheckTakenAgain, the earlier session's for
-	// CheckOwnEarlierSession, and 0 otherwise.
+	// ProjectCheckHeld, its new session's for ProjectCheckTakenAgain, the earlier session's for
+	// ProjectCheckOwnEarlierSession, and 0 otherwise.
 	ServerPID int32
 	// Loss is why this check read the hold's session as lost: no answer within the check's bound,
-	// or an answer that it no longer holds the key. It is nil for CheckHeld, and for a check that
-	// began with no session, an earlier check having lost it.
+	// or an answer that it no longer holds the key. It is nil for ProjectCheckHeld, and for a
+	// check that began with no session, an earlier check having lost it.
 	Loss error
-	// NotTaken is the failure of the dial or the take, for CheckNotTaken.
+	// NotTaken is the failure of the dial or the take, for ProjectCheckNotTaken.
 	NotTaken error
 }
 
 // Check asks the hold's session, under ctx, which the caller bounds, whether pg_locks shows the
 // key granted to that session. A session that gives no answer within the bound, or answers that it
 // does not hold the key, is lost: the check closes it, dials a new one and takes the key again
-// (CheckTakenAgain). A take refused by the session the hold took the key on before is waited for
-// (CheckOwnEarlierSession), and a dial or a take that fails is left to the next check
-// (CheckNotTaken); a check that begins with no session goes straight to the dial. A take refused
-// by any other session is answered as a *ProjectLostError (ErrProjectLost) naming that session,
-// with an outcome whose State is zero and whose Loss says why the check read its session as lost.
-// A check after Release answers an error and does nothing.
-func (h *ProjectLock) Check(ctx context.Context) (CheckOutcome, error) {
+// (ProjectCheckTakenAgain). A take refused by the session the hold took the key on before is
+// waited for (ProjectCheckOwnEarlierSession), and a dial or a take that fails is left to the next
+// check (ProjectCheckNotTaken); a check that begins with no session goes straight to the dial. A
+// take refused by any other session is answered as a *ProjectLostError (ErrProjectLost) naming
+// that session, with an outcome whose State is zero and whose Loss says why the check read its
+// session as lost. A check after Release answers an error and does nothing.
+func (h *ProjectLock) Check(ctx context.Context) (ProjectCheckOutcome, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.released {
-		return CheckOutcome{}, fmt.Errorf("store: project %s's hold was released", h.project)
+		return ProjectCheckOutcome{}, fmt.Errorf("store: project %s's hold was released", h.project)
 	}
 	var loss error
 	if h.conn != nil {
 		held, err := ReadOnly(ctx, h.conn, "check project "+h.project+"'s hold", h.holdsKey)
 		if err == nil && held {
-			return CheckOutcome{State: CheckHeld, ServerPID: h.serverPID}, nil
+			return ProjectCheckOutcome{State: ProjectCheckHeld, ServerPID: h.serverPID}, nil
 		}
 		if err != nil {
 			loss = fmt.Errorf("project %s's hold session, server session %d, gave no answer: %w", h.project, h.serverPID, err)
@@ -253,16 +249,16 @@ func (h *ProjectLock) Check(ctx context.Context) (CheckOutcome, error) {
 	taken, err := h.take(ctx)
 	if err == nil {
 		h.conn, h.key, h.serverPID = taken.conn, taken.key, taken.serverPID
-		return CheckOutcome{State: CheckTakenAgain, ServerPID: taken.serverPID, Loss: loss}, nil
+		return ProjectCheckOutcome{State: ProjectCheckTakenAgain, ServerPID: taken.serverPID, Loss: loss}, nil
 	}
 	var refused *ProjectHeldError
 	switch {
 	case !errors.As(err, &refused):
-		return CheckOutcome{State: CheckNotTaken, Loss: loss, NotTaken: err}, nil
+		return ProjectCheckOutcome{State: ProjectCheckNotTaken, Loss: loss, NotTaken: err}, nil
 	case refused.Holder.ServerPID == h.serverPID:
-		return CheckOutcome{State: CheckOwnEarlierSession, ServerPID: refused.Holder.ServerPID, Loss: loss}, nil
+		return ProjectCheckOutcome{State: ProjectCheckOwnEarlierSession, ServerPID: refused.Holder.ServerPID, Loss: loss}, nil
 	default:
-		return CheckOutcome{Loss: loss}, &ProjectLostError{Project: h.project, Holder: refused.Holder}
+		return ProjectCheckOutcome{Loss: loss}, &ProjectLostError{Project: h.project, Holder: refused.Holder}
 	}
 }
 
@@ -322,9 +318,9 @@ func (h *ProjectLock) name() string {
 	return fmt.Sprintf("legion %s boot %s pid %d host %s", h.project, boot, h.pid, h.host)
 }
 
-// session is a session a take holds the project's key on: its key, its backend pid, the server's
-// version, and whether the session carries the idle bound.
-type session struct {
+// heldSession is a session a take holds the project's key on: its key, its backend pid, the
+// server's version, and whether the session carries the idle bound.
+type heldSession struct {
 	conn      *pgx.Conn
 	key       int64
 	serverPID int32
@@ -335,20 +331,17 @@ type session struct {
 // take dials a session for the hold under ctx, named for the holder (name), and takes the
 // project's key on it, with the idle bound on a server that has one (idleBoundSupported). A key
 // another session holds is answered as a *ProjectHeldError naming that session. A key whose
-// holder has ended by the time the take reads it is tried again, at most holderReads times, each
-// in a transaction of its own, since a transaction reads pg_stat_activity once. Every session
+// holder has ended by the time the take reads it is tried again, up to holderReads tries in all,
+// each in a transaction of its own, since a transaction reads pg_stat_activity once. Every session
 // that did not take the key is closed.
-func (h *ProjectLock) take(ctx context.Context) (session, error) {
+func (h *ProjectLock) take(ctx context.Context) (heldSession, error) {
 	config := h.config.Copy()
-	if config.RuntimeParams == nil {
-		config.RuntimeParams = map[string]string{}
-	}
 	config.RuntimeParams["application_name"] = h.name()
 	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
-		return session{}, fmt.Errorf("store: dial a session for project %s's hold: %w", h.project, err)
+		return heldSession{}, fmt.Errorf("store: dial a session for project %s's hold: %w", h.project, err)
 	}
-	taken := session{conn: conn, version: h.serverVersion(conn)}
+	taken := heldSession{conn: conn, version: h.serverVersion(conn)}
 	idle := ""
 	if idleBoundSupported(taken.version) {
 		// Milliseconds with no unit, the unit this setting counts in, as Open writes its idle bound.
@@ -362,17 +355,17 @@ func (h *ProjectLock) take(ctx context.Context) (session, error) {
 		switch {
 		case err != nil:
 			_ = conn.Close(ctx)
-			return session{}, err
+			return heldSession{}, err
 		case took.took:
 			taken.key, taken.serverPID = took.key, took.serverPID
 			return taken, nil
 		case took.holder != nil:
 			_ = conn.Close(ctx)
-			return session{}, &ProjectHeldError{Project: h.project, Holder: *took.holder}
+			return heldSession{}, &ProjectHeldError{Project: h.project, Holder: *took.holder}
 		}
 	}
 	_ = conn.Close(ctx)
-	return session{}, fmt.Errorf("store: project %s's key was held at each of %d takes, and its holder had ended by each read of it", h.project, holderReads)
+	return heldSession{}, fmt.Errorf("store: project %s's key was held at each of %d takes, and its holder had ended by each read of it", h.project, holderReads)
 }
 
 // takeRead is what one try of a take read: the key, whether the session took it, its backend
@@ -527,15 +520,20 @@ func (h ProjectHolder) describe() string {
 			boot += fmt.Sprintf(" (started %s)", stamp(h.BootStarted))
 		}
 	}
-	pid := "unknown"
-	if h.PID != 0 {
-		pid = strconv.Itoa(h.PID)
-	}
 	host := h.Host
 	if host == "" {
 		host = "unknown"
 	}
-	return fmt.Sprintf("%s, pid %s, host %s, server session %d since %s", boot, pid, host, h.ServerPID, stamp(h.ServerStarted))
+	return fmt.Sprintf("%s, pid %s, host %s, server session %d since %s", boot, h.pidText(), host, h.ServerPID, stamp(h.ServerStarted))
+}
+
+// pidText is the holder's pid as a refusal and a loss print it, "unknown" where its name gives
+// none.
+func (h ProjectHolder) pidText() string {
+	if h.PID == 0 {
+		return "unknown"
+	}
+	return strconv.Itoa(h.PID)
 }
 
 // stamp is a moment as a refusal prints it, UTC to the second, or "an unknown time" for none.
@@ -571,12 +569,8 @@ type ProjectLostError struct {
 }
 
 func (e *ProjectLostError) Error() string {
-	pid := "unknown"
-	if e.Holder.PID != 0 {
-		pid = strconv.Itoa(e.Holder.PID)
-	}
 	return fmt.Sprintf("project %s's hold was taken by another session on this database: application_name %q, pid %s, server session %d since %s",
-		e.Project, e.Holder.ApplicationName, pid, e.Holder.ServerPID, stamp(e.Holder.ServerStarted))
+		e.Project, e.Holder.ApplicationName, e.Holder.pidText(), e.Holder.ServerPID, stamp(e.Holder.ServerStarted))
 }
 
 // Is makes the error ErrProjectLost to errors.Is.

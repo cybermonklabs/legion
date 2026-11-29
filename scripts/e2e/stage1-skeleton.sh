@@ -567,7 +567,6 @@ jq -e '.daemon.boots == 2' "$work/state2.json" || {
 #    again 1, 2 and 4 s later and every 5 s from then on, and logs each refusal, which names the
 #    holder's pid, as a wait of the boot probe `project lock`; A lets the hold go before it exits,
 #    so B takes it at its next try.
-a_pid=$pid
 keep_port second_keeper second_port
 mkdir -p "$work/second-state" "$work/second-xdg"
 # sed takes its script on stdin, as step 2's does.
@@ -611,13 +610,13 @@ await_second() {
   done
 }
 await_second "$second_daemon_pid" 30 \
-  "a wait for project $project's hold naming the first daemon's pid $a_pid" second_waited "$a_pid"
+  "a wait for project $project's hold naming the first daemon's pid $daemon_pid" second_waited "$daemon_pid"
 # B waits and does not serve: it still runs, and a request to its kept port queues unanswered (the
 # keeper's socket listens and no process accepts), so curl's time limit is the answer.
 kill -0 "$second_daemon_pid" 2>/dev/null ||
-  fail "the second daemon exited while the first (pid $a_pid) held project $project; see $work/logs/second_daemon.log"
+  fail "the second daemon exited while the first (pid $daemon_pid) held project $project; see $work/logs/second_daemon.log"
 if curl -fs --max-time 2 "http://127.0.0.1:$second_port/healthz" >/dev/null; then
-  fail "the second daemon answered /healthz on port $second_port while the first (pid $a_pid) held project $project"
+  fail "the second daemon answered /healthz on port $second_port while the first (pid $daemon_pid) held project $project"
 fi
 kill -TERM "$pid"
 stop_daemon SIGTERM

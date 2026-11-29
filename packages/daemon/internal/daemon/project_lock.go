@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -57,14 +58,13 @@ type projectHold struct {
 	lock    *store.ProjectLock
 	project string
 	log     *slog.Logger
-	// every and bound are overrides.projectLockCheck and projectLockCheckBound, or the production
-	// values where they are zero.
-	every, bound time.Duration
+	// every is overrides.projectLockCheck, or the production projectLockCheck where that is zero.
+	every time.Duration
 	// exit ends the process when another daemon took the hold: os.Exit, or
 	// overrides.exitProcess.
 	exit func(code int, holder string)
-	// stopping is overrides.stopping; nil tells no one.
-	stopping func(step string)
+	// holdStep is overrides.holdStep; nil tells no one.
+	holdStep func(step string)
 	// cancel ends the check, and done is closed once its goroutine has returned.
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -109,14 +109,8 @@ func takeProjectHold(ctx context.Context, st *store.Store, project string, o ove
 	log.Info("legion daemon took its project's hold", "project", project, "host", lock.Host(), "pid", lock.PID(), "serverPid", lock.ServerPID())
 	hold := &projectHold{
 		lock: lock, project: project, log: log,
-		every: o.projectLockCheck, bound: o.projectLockCheckBound, exit: o.exitProcess, stopping: o.stopping,
+		every: cmp.Or(o.projectLockCheck, projectLockCheck), exit: o.exitProcess, holdStep: o.holdStep,
 		done: make(chan struct{}),
-	}
-	if hold.every == 0 {
-		hold.every = projectLockCheck
-	}
-	if hold.bound == 0 {
-		hold.bound = projectLockCheckBound
 	}
 	if hold.exit == nil {
 		hold.exit = func(code int, _ string) { os.Exit(code) }
@@ -149,16 +143,16 @@ func (h *projectHold) watch(ctx context.Context) {
 	}
 }
 
-// check checks the hold once, within h.bound (store.ProjectLock.Check), logs what it found, and
-// reports whether the checks go on. A session that answers and holds the key logs nothing. A
-// session lost logs one line naming the loss, then what the take on a new session found: the hold
-// taken again; the daemon's own earlier session still holding the key, which the server ends at
-// its idle bound at the latest; or a dial or take that failed; each of which the next check acts
-// on. Another daemon holding the key logs one error naming it and ends the process at once
-// (h.exit) with no drain, no stamp of the boot and no other write to the store, since that daemon
-// now drives the store; the checks end there.
+// check checks the hold once, within projectLockCheckBound (store.ProjectLock.Check), logs what it
+// found, and reports whether the checks go on. A session that answers and holds the key logs
+// nothing. A session lost logs one line naming the loss, then what the take on a new session
+// found: the hold taken again; the daemon's own earlier session still holding the key, which the
+// server ends at its idle bound at the latest; or a dial or take that failed; each of which the
+// next check acts on. Another daemon holding the key logs one error naming it and ends the process
+// at once (h.exit) with no drain, no stamp of the boot and no other write to the store, since that
+// daemon now drives the store; the checks end there.
 func (h *projectHold) check(ctx context.Context) bool {
-	checking, cancel := context.WithTimeout(ctx, h.bound)
+	checking, cancel := context.WithTimeout(ctx, projectLockCheckBound)
 	outcome, err := h.lock.Check(checking)
 	cancel()
 	h.logLoss(outcome)
@@ -172,44 +166,44 @@ func (h *projectHold) check(ctx context.Context) bool {
 	switch {
 	case err != nil:
 		h.log.Warn("legion daemon could not check its project's hold; the next check tries again", "project", h.project, "error", err)
-	case outcome.State == store.CheckTakenAgain:
+	case outcome.State == store.ProjectCheckTakenAgain:
 		h.log.Warn("legion daemon took its project's hold again after its session ended", "project", h.project, "serverPid", outcome.ServerPID)
-	case outcome.State == store.CheckOwnEarlierSession:
+	case outcome.State == store.ProjectCheckOwnEarlierSession:
 		h.log.Warn("legion daemon's project hold is still held by its own earlier session, which the server has yet to end; the next check takes it again",
 			"project", h.project, "serverPid", outcome.ServerPID)
-	case outcome.State == store.CheckNotTaken:
+	case outcome.State == store.ProjectCheckNotTaken:
 		h.log.Warn("legion daemon could not take its project's hold again; the next check tries again", "project", h.project, "error", outcome.NotTaken)
 	}
 	return true
 }
 
 // logLoss logs why a check read the hold's session as lost, where it did.
-func (h *projectHold) logLoss(outcome store.CheckOutcome) {
+func (h *projectHold) logLoss(outcome store.ProjectCheckOutcome) {
 	if outcome.Loss != nil {
 		h.log.Warn("legion daemon lost its project's hold's session; it takes the hold again on a new one", "project", h.project, "loss", outcome.Loss)
 	}
 }
 
 // nameBoot names the daemon_boot row boot on the hold's session (store.ProjectLock.NameBoot),
-// within h.bound, so a boot the hold refuses names this one. A failure is logged and stops
-// nothing: the hold still refuses a second daemon, whose refusal then names no boot, and a session
-// that no longer answers is the check's to take again, named for the boot.
+// within projectLockCheckBound, so a boot the hold refuses names this one. A failure is logged and
+// stops nothing: the hold still refuses a second daemon, whose refusal then names no boot, and a
+// session that no longer answers is the check's to take again, named for the boot.
 func (h *projectHold) nameBoot(ctx context.Context, boot int64) {
-	naming, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.bound)
+	naming, cancel := context.WithTimeout(context.WithoutCancel(ctx), projectLockCheckBound)
 	defer cancel()
 	if err := h.lock.NameBoot(naming, boot); err != nil {
 		h.log.Warn("legion daemon could not name its boot on its project's hold", "project", h.project, "boot", boot, "error", err)
 	}
 }
 
-// stopCheck stops the check and waits for its goroutine to return, then tells overrides.stopping
+// stopCheck stops the check and waits for its goroutine to return, then tells overrides.holdStep
 // step, where a test set it. A check in flight runs to its end first, within its bound (watch says
 // why). Stopping a stopped check does nothing more than tell step.
 func (h *projectHold) stopCheck(step string) {
 	h.cancel()
 	<-h.done
-	if h.stopping != nil {
-		h.stopping(step)
+	if h.holdStep != nil {
+		h.holdStep(step)
 	}
 }
 

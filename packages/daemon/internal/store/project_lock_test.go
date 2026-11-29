@@ -32,7 +32,7 @@ const letGoBound = 10 * time.Second
 // holderOptions is a hold's options in a row that names no holder of its own: the daemon's idle
 // bound and a holder the row can read back.
 func holderOptions() ProjectLockOptions {
-	return ProjectLockOptions{IdleBound: time.Minute, PID: 4242, Host: "holder.example"}
+	return ProjectLockOptions{IdleBound: time.Minute, pid: 4242, host: "holder.example"}
 }
 
 // otherSession is a bare pgx connection to st's database, outside its pool and outside any hold,
@@ -77,7 +77,7 @@ func takeHeld(t *testing.T, st *Store, project string, options ProjectLockOption
 }
 
 // check is one check of hold under the daemon's bound.
-func check(t *testing.T, hold *ProjectLock) (CheckOutcome, error) {
+func check(t *testing.T, hold *ProjectLock) (ProjectCheckOutcome, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), checkBound)
 	defer cancel()
@@ -219,7 +219,7 @@ func TestASecondTakeOfAProjectIsRefusedNamingItsHolder(t *testing.T) {
 				wantBoot = fmt.Sprintf("daemon_boot row %d (started %s)", boot, started.UTC().Format(time.RFC3339))
 			}
 
-			_, err := st.TakeProject(ctx, row.project, ProjectLockOptions{IdleBound: time.Minute, PID: 5151, Host: "second.example"})
+			_, err := st.TakeProject(ctx, row.project, ProjectLockOptions{IdleBound: time.Minute, pid: 5151, host: "second.example"})
 			if !errors.Is(err, ErrProjectHeld) {
 				t.Fatalf("the second take of %s answered %v, want ErrProjectHeld", row.project, err)
 			}
@@ -318,7 +318,7 @@ func TestASilentHolderLosesItsProjectWithinItsIdleBound(t *testing.T) {
 	// checks 200 ms apart must keep a live one from, is a wall-clock bound the parallel tests' load
 	// could make either side miss.
 	st := emptyStore(t)
-	silent := ProjectLockOptions{IdleBound: time.Second, PID: 4242, Host: "holder.example"}
+	silent := ProjectLockOptions{IdleBound: time.Second, pid: 4242, host: "holder.example"}
 
 	t.Run("no check: a take 2 s later is taken", func(t *testing.T) {
 		takeHeld(t, st, "SILENT", silent)
@@ -345,7 +345,7 @@ func TestASilentHolderLosesItsProjectWithinItsIdleBound(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 				outcome, err := hold.Check(ctx)
 				cancel()
-				if err != nil || outcome.State != CheckHeld {
+				if err != nil || outcome.State != ProjectCheckHeld {
 					unheld = append(unheld, fmt.Sprintf("%+v, %v", outcome, err))
 				}
 			}
@@ -432,7 +432,7 @@ func TestACheckTakesItsProjectAgainAfterItsSessionEnded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the check answered %v", err)
 	}
-	if outcome.State != CheckTakenAgain || outcome.Loss == nil {
+	if outcome.State != ProjectCheckTakenAgain || outcome.Loss == nil {
 		t.Fatalf("the check answered %+v, want the key taken again after a loss", outcome)
 	}
 	if outcome.ServerPID == before || outcome.ServerPID != hold.ServerPID() {
@@ -470,7 +470,7 @@ func TestACheckWaitsOutItsOwnEarlierSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the check while the earlier session holds the key answered %v, want no error", err)
 	}
-	if outcome.State != CheckOwnEarlierSession || outcome.ServerPID != serverPID(earlier) {
+	if outcome.State != ProjectCheckOwnEarlierSession || outcome.ServerPID != serverPID(earlier) {
 		t.Fatalf("the check answered %+v, want a wait for the earlier session %d", outcome, serverPID(earlier))
 	}
 
@@ -482,7 +482,7 @@ func TestACheckWaitsOutItsOwnEarlierSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the check once the earlier session ended answered %v", err)
 	}
-	if outcome.State != CheckTakenAgain {
+	if outcome.State != ProjectCheckTakenAgain {
 		t.Fatalf("the check once the earlier session ended answered %+v, want the key taken again", outcome)
 	}
 	if got := keyHolder(t, observer, "LEGION"); got != outcome.ServerPID || got != hold.ServerPID() {
@@ -524,7 +524,7 @@ func TestTheHoldersNameKeepsItsBootAndPidWhenItsHostIsLong(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	host := "pod-" + strings.Repeat("x", 96)
-	holder := takeHeld(t, st, "LEGION", ProjectLockOptions{IdleBound: time.Minute, PID: 1234567, Host: host})
+	holder := takeHeld(t, st, "LEGION", ProjectLockOptions{IdleBound: time.Minute, pid: 1234567, host: host})
 	boot, err := st.RecordBoot(ctx, "LEGION", time.Now())
 	if err != nil {
 		t.Fatalf("record the holder's boot: %v", err)
@@ -533,7 +533,7 @@ func TestTheHoldersNameKeepsItsBootAndPidWhenItsHostIsLong(t *testing.T) {
 		t.Fatalf("name the holder's boot: %v", err)
 	}
 
-	_, err = st.TakeProject(ctx, "LEGION", ProjectLockOptions{IdleBound: time.Minute, PID: 5151, Host: "second.example"})
+	_, err = st.TakeProject(ctx, "LEGION", ProjectLockOptions{IdleBound: time.Minute, pid: 5151, host: "second.example"})
 	var held *ProjectHeldError
 	if !errors.As(err, &held) {
 		t.Fatalf("the second take answered %v, want a *ProjectHeldError", err)
@@ -583,13 +583,13 @@ func TestACheckOfASessionThatStopsAnsweringReturnsWithinItsBound(t *testing.T) {
 		t.Fatalf("parse the direct DSN: %v", err)
 	}
 	observer := sessionOn(t, direct.ConnConfig, "legion store test observer")
-	hold := takeHeld(t, st, "LEGION", ProjectLockOptions{IdleBound: time.Second, PID: 4242, Host: "holder.example"})
+	hold := takeHeld(t, st, "LEGION", ProjectLockOptions{IdleBound: time.Second, pid: 4242, host: "holder.example"})
 	before := hold.ServerPID()
 
 	outage.Silence()
 	const bound, margin = 300 * time.Millisecond, 2 * time.Second
 	type checked struct {
-		outcome CheckOutcome
+		outcome ProjectCheckOutcome
 		err     error
 	}
 	done := make(chan checked, 1)
@@ -604,7 +604,7 @@ func TestACheckOfASessionThatStopsAnsweringReturnsWithinItsBound(t *testing.T) {
 	if got.err != nil {
 		t.Fatalf("the check answered %v, want no error", got.err)
 	}
-	if got.outcome.State != CheckNotTaken || got.outcome.Loss == nil {
+	if got.outcome.State != ProjectCheckNotTaken || got.outcome.Loss == nil {
 		t.Fatalf("the check answered %+v, want a loss and no take", got.outcome)
 	}
 
@@ -622,7 +622,7 @@ func TestACheckOfASessionThatStopsAnsweringReturnsWithinItsBound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the check once the silenced session ended answered %v", err)
 	}
-	if outcome.State != CheckTakenAgain || outcome.ServerPID == before {
+	if outcome.State != ProjectCheckTakenAgain || outcome.ServerPID == before {
 		t.Fatalf("the check once the silenced session ended answered %+v, want the key taken again on a new backend", outcome)
 	}
 	if got := keyHolder(t, observer, "LEGION"); got != outcome.ServerPID {

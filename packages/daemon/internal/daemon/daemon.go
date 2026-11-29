@@ -241,21 +241,19 @@ type overrides struct {
 	// (takeProjectHold); nil is the production projectLockWait. A test of a refusal gives it a
 	// try or two, milliseconds apart, so it waits out none of the production 92 s.
 	projectLockWait *bootprobe.Retry
-	// projectLockCheck is how often the daemon checks its project's hold, and
-	// projectLockCheckBound the bound of each check (projectHold.watch); zero is the production
-	// projectLockCheck and projectLockCheckBound. The hold's idle bound stays projectIdleBound
-	// whatever they are.
-	projectLockCheck      time.Duration
-	projectLockCheckBound time.Duration
+	// projectLockCheck is how often the daemon checks its project's hold (projectHold.watch);
+	// zero is the production projectLockCheck. The hold's idle bound stays projectIdleBound
+	// whatever it is.
+	projectLockCheck time.Duration
 	// exitProcess ends the process when a check finds another daemon holding the project
 	// (projectHold.check), with code and that daemon's application_name; nil, in production, is
 	// os.Exit(code). A test reads the call in its place.
 	exitProcess func(code int, holder string)
-	// stopping is told each step of the stop around the project's hold, on the goroutine that runs
+	// holdStep is told each step of the stop around the project's hold, on the goroutine that runs
 	// it: "stop" once the stop has begun and the hold's check has stopped, before the drain
 	// (supervision.halt), and "release" just before the hold is let go, last of all
 	// (projectHold.release). nil, in production, tells no one. A step waits for it to return.
-	stopping func(step string)
+	holdStep func(step string)
 	// workflowTokens replaces the GitHub App token manager in a workflow integration test. The
 	// production daemon always mints through appauth.New.
 	workflowTokens appauth.Source
@@ -544,7 +542,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	defer hold.release(ctx)
-	plan.hold = hold
+	plan.projectHold = hold
 	// The boot's budget for the steps after the open. The loops the boot starts take marks of their
 	// own, since they run beside each other (store.ForConcurrentWorker).
 	boot, cancelBoot := bootBudget(ctx)
@@ -1585,10 +1583,10 @@ type plan struct {
 	// totalsClock is overrides.totalsClock, and clock where that is nil: the clock of each read of
 	// an agent's totals (workflowRuntime.readTotals).
 	totalsClock supervise.Clock
-	// hold is the daemon's hold on its project, which run takes before it builds supervision: the
-	// daemon's stop stops its check first (supervision.halt). nil in a supervision a test builds
-	// without run, which takes no hold.
-	hold *projectHold
+	// projectHold is the daemon's hold on its project, which run takes before it builds
+	// supervision: the daemon's stop stops its check first (supervision.halt). nil in a supervision
+	// a test builds without run, which takes no hold.
+	projectHold *projectHold
 }
 
 // appOwners is, for a daemon of runtimeName, the owner accounts the addressing of every launch
@@ -3330,8 +3328,8 @@ func (s *supervision) halt(cause error) {
 	s.haltOnce.Do(func() {
 		now := time.Now()
 		s.stopBy, s.drainBy = now.Add(s.plan.stopBudget), now.Add(drainOf(s.plan.stopBudget))
-		if s.plan.hold != nil {
-			s.plan.hold.stopCheck("stop")
+		if s.plan.projectHold != nil {
+			s.plan.projectHold.stopCheck("stop")
 		}
 		if cause != nil {
 			s.log.Info("legion daemon stopping", "project", s.cfg.Project, "claims", s.supervisor.count(),

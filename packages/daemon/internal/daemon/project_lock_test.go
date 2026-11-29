@@ -12,8 +12,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"strconv"
 	"strings"
@@ -256,23 +254,9 @@ func (b *separateBoot) stop(t *testing.T) error {
 func secondOf(t *testing.T, cfg config.Config) config.Config {
 	t.Helper()
 	second := cfg
-	second.Port = holdPortOn(t, "127.0.0.1")
-	second.DaemonURL = "http://127.0.0.1:" + strconv.Itoa(second.Port)
+	rebindHeldPorts(t, &second)
 	second.StateDir = shortTempDir(t)
 	return second
-}
-
-// answersHealth requires the daemon on port to answer GET /healthz with 200.
-func answersHealth(t *testing.T, port int) {
-	t.Helper()
-	response, err := pollClient.Get("http://127.0.0.1:" + strconv.Itoa(port) + "/healthz")
-	if err != nil {
-		t.Fatalf("GET /healthz of the daemon on %d: %v", port, err)
-	}
-	response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("GET /healthz of the daemon on %d answered %s", port, response.Status)
-	}
 }
 
 // A second daemon of a live daemon's project, on the same database, with a port and a state
@@ -345,7 +329,9 @@ func TestASecondDaemonOfAProjectIsRefusedNamingTheLiveOne(t *testing.T) {
 			if after := projectRows(t, observer, cfg.Project); after != before {
 				t.Errorf("the refused boot changed the store:\nbefore\n%s\nafter\n%s", before, after)
 			}
-			answersHealth(t, live.cfg.Port)
+			if !answersHealthz("http://127.0.0.1:" + strconv.Itoa(live.cfg.Port)) {
+				t.Fatalf("the live daemon on port %d does not answer GET /healthz with 200", live.cfg.Port)
+			}
 		})
 	}
 }
@@ -432,7 +418,9 @@ func TestABootWaitsForTheDaemonBeforeItToLetGo(t *testing.T) {
 			if answer := testwait.Receive(t, "the boot's start once the live daemon stopped", waiting.answers); !errors.Is(answer, errServed) {
 				t.Fatalf("the boot = %v once the live daemon stopped, want it to serve", answer)
 			}
-			answersHealth(t, second.Port)
+			if !answersHealthz("http://127.0.0.1:" + strconv.Itoa(second.Port)) {
+				t.Fatalf("the boot that served on port %d does not answer GET /healthz with 200", second.Port)
+			}
 			if after := projectBoots(t, observer, cfg.Project); len(after) != 2 {
 				t.Errorf("the project's boots are %v, want 2", after)
 			}
@@ -588,7 +576,9 @@ func TestADaemonWhoseLockSessionEndsTakesItAgainAndServes(t *testing.T) {
 		return pid, pid != 0 && pid != session && strings.HasPrefix(name, named)
 	})
 
-	answersHealth(t, cfg.Port)
+	if !answersHealthz("http://127.0.0.1:" + strconv.Itoa(cfg.Port)) {
+		t.Fatalf("the daemon that took its hold again on port %d does not answer GET /healthz with 200", cfg.Port)
+	}
 	foreign := databaseSession(t, cfg.PostgresDSN, foreignHolder)
 	if took, err := tryProjectKey(foreign, cfg.Project); err != nil || took {
 		t.Errorf("a foreign take of the key the daemon took again = %t, %v; want it refused", took, err)
@@ -612,7 +602,7 @@ func TestADaemonWhoseLockSessionEndsTakesItAgainAndServes(t *testing.T) {
 	}
 }
 
-// stopSteps is what a row read at each step of a daemon's stop around its hold (overrides.stopping),
+// stopSteps is what a row read at each step of a daemon's stop around its hold (overrides.holdStep),
 // from the goroutine that ran the step.
 type stopSteps struct {
 	mu    sync.Mutex
@@ -702,7 +692,7 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			o.projectLockCheck = check
 			o.exitProcess = func(int, string) { exits.Add(1) }
-			o.stopping = func(step string) {
+			o.holdStep = func(step string) {
 				var err error
 				switch step {
 				case "stop":
@@ -832,29 +822,10 @@ func TestABootLogsItsHoldBeforeItMigrates(t *testing.T) {
 func TestABootTakesItsHoldBeforeItChecksItsClaims(t *testing.T) {
 	t.Parallel()
 	// The cluster's install check and census pass at once: Agent Sandbox is installed and the
-	// project has no Sandbox of an earlier layout.
-	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		var body map[string]any
-		switch r.URL.Path {
-		case "/apis/apiextensions.k8s.io/v1/customresourcedefinitions/sandboxes.agents.x-k8s.io":
-			body = map[string]any{"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
-				"metadata": map[string]any{"name": "sandboxes.agents.x-k8s.io"},
-				"spec":     map[string]any{"versions": []any{map[string]any{"name": "v1beta1", "served": true}}}}
-		case "/apis/apps/v1/namespaces/agent-sandbox-system/deployments/agent-sandbox-controller":
-			body = map[string]any{"apiVersion": "apps/v1", "kind": "Deployment",
-				"metadata": map[string]any{"name": "agent-sandbox-controller", "namespace": "agent-sandbox-system"},
-				"status":   map[string]any{"availableReplicas": 1}}
-		case "/apis/agents.x-k8s.io/v1beta1/namespaces/legion/sandboxes":
-			body = map[string]any{"apiVersion": "agents.x-k8s.io/v1beta1", "kind": "SandboxList", "metadata": map[string]any{}, "items": []any{}}
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			body = map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": 404}
-		}
-		_ = json.NewEncoder(w).Encode(body)
-	}))
-	defer apiServer.Close()
-	cfg := kubernetesConfig(t, apiServer.URL)
+	// project has no Sandbox of an earlier layout (agentSandboxCluster).
+	var requests []string
+	var requestsMu sync.Mutex
+	cfg := kubernetesConfig(t, agentSandboxCluster(t, &requests, &requestsMu).URL)
 	observer := databaseSession(t, cfg.PostgresDSN, "legion daemon test observer")
 	// A per-claim Sandbox locator of the layout before issue pods, no podUid
 	// (store.HasLegacySandboxClaims), on a claim of the project's token, as the store files claims.

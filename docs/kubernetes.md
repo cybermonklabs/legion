@@ -1960,6 +1960,7 @@ The refusal is one of two texts:
 
 - `project <PROJECT> is held by another live daemon on this database: daemon_boot row <id> (started <time>), pid <pid>, host <host>, server session <server pid> since <time>`
   names the live daemon: its `daemon_boot` row and that row's start, or `a daemon that has not recorded its boot yet` in their place; its process id and host name, from its session's name; and its server session's pid and start, from `pg_stat_activity`.
+  Where the holder's name gives a boot whose row cannot be read, the refusal names `daemon_boot row <id>` alone, with no `(started …)`.
   A part the server does not show reads `unknown`, or `an unknown time` for a time.
   It names no other `daemon_boot` row, not even one with no end that an earlier boot left.
 
