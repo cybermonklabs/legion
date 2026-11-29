@@ -2678,10 +2678,15 @@ type settleReading[T any] struct {
 
 // awaitSettledOn reads until read holds and no clock has a deadline within documentSettleReach.
 // With no clocks, it just waits for read to hold. The quiet wait can call it with its own testing.TB.
-// After each read, it moves each fake to its earliest deadline if that deadline is within reach.
-// A move waits for each AfterFunc it fires to return, so the next read sees what those callbacks did.
-// The wait returns the last value read. Its only bound is testwait.Until's, which reports the
-// last reading and every armed deadline's distance on each clock.
+// After each read, it moves each fake with a deadline within reach to its earliest deadline, or
+// to its present if that deadline has passed. A move waits for each AfterFunc it fires to return,
+// so the next read sees what those callbacks did.
+// The wait returns the last value read. If the reads return but the wait gives up, testwait.Until
+// reports the last reading and each armed deadline's distance on each clock. A settlement runs
+// inside its AfterFunc. If the settlement cannot return, the read stays inside SetWhen.
+// Until cannot report in that case, and clocktest's sharedWait panics at its give-up.
+// Do not call this wait while the test holds a lock that a settlement takes. The same applies
+// to awaitSettledDocuments and awaitQuietDatabase on a server with documentClock.
 func awaitSettledOn[T any](t testing.TB, what string, read func() (T, bool), clocks ...*clocktest.Fake) T {
 	t.Helper()
 	if len(clocks) == 0 {
@@ -2701,7 +2706,11 @@ func awaitSettledOn[T any](t testing.TB, what string, read func() (T, bool), clo
 					ahead[i] = at.Sub(now)
 				}
 				reading.Ahead[index] = ahead
-				return armed[0], ahead[0] <= documentSettleReach
+				target := armed[0]
+				if target.Before(now) {
+					target = now
+				}
+				return target, ahead[0] <= documentSettleReach
 			})
 			moved = moved || moves
 		}
