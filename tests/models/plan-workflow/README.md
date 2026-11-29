@@ -33,10 +33,14 @@ The exhaustive stage runs TLC, which needs Java: it runs in the `formal-models` 
 | --- | --- | --- | --- |
 | CI, exhaustive, on each pull request | `depths.ci.exhaustive` | `plan_workflow.qnt`, module `plan_workflow` | both texts; the setups of `examples.qnt` (`FIXTURES` and `WITNESSES`), each with its own bounds; and the corpus plan INFRA-1232 normal (three tasks, five steps) with one failed report for each step and no other act of the environment or the owner. Legion's own actions run to quiescence (`REDUCE`). R4's CI bound asks for every plan of at least that size and of one level of parts with one failure for each step; how the model reaches it is open (see "Depths") |
 | Deeper exhaustive, on `main` at a set time | `depths.deep.exhaustive` | `deep.qnt`, module `deep` | as CI, with one cleanup commit for each attesting step and one refused merge for each task on INFRA-1232 normal; each TLC run within the manifest's `timeout` (see "Depths") |
-| Simulator, twelve tasks and three levels of parts | `depths.deep.simulate` | `sim_deep.qnt`, module `sim_deep` | the 20 plans of `plans/sim12.qnt` (a seeded sample: Quint typechecks the plans of a module at each start, and the 200 plans an earlier sample held cost about five minutes of each start in the pod) and every corpus plan, seed and samples in the manifest |
+| Simulator, twelve tasks and three levels of parts | `depths.deep.simulate` | `sim_deep.qnt`, module `sim_deep` | every interleaving, every bound 1: the example plans of `examples.qnt`, every corpus plan and the 20 plans of `plans/sim12.qnt` (a seeded sample: Quint typechecks the plans of a module at each start, and the 200 plans an earlier sample held cost about five minutes of each start in the pod), with the setups; seed and samples in the manifest |
 
-`depths.ci.simulate` (`sim_ci.qnt`, module `sim_ci`) is the pipeline's own simulate stage at ci: the runner checks each
-planted fault there, and each witness.
+`depths.ci.simulate` runs Quint's simulator on the same module as `depths.ci.exhaustive`, `plan_workflow`: the runner
+checks each planted fault there and looks for each witness and each `violate` property. Decision 10 of the plan of
+dispatch://INFRA-6551 has its runner let a trace that the simulator finds stand for TLC only where both stages of a depth
+run one module (dispatch://INFRA-6542/comment/2c45ab2b-29bf-404c-b44b-bfacb2d6ea8b). Measured on the model files of head 64e78f642312
+in build Jobs, with the runner at c159825d0, the whole `ci` run took 1,552 s with both stages on `plan_workflow` and
+2,192 s with the simulator on a module of its own that ran every example plan with every bound 1.
 
 ## Files
 
@@ -46,7 +50,7 @@ planted fault there, and each witness.
 | `workflow.qnt` | The state machine: constants, state, actions, rules (`RULES`), monitors, properties and witnesses. No instance. |
 | `examples.qnt` | Hand-written plans: the root spec's two examples, the default steps, nested plans, the first model's small cases, and the setups `FIXTURES` (the fixture each planted fault runs from, and the two of finding 7) and `WITNESSES`. |
 | `drop.qnt` | `DROP` and `FOCUS`, the two values a fault's patch changes. |
-| `plan_workflow.qnt`, `sim_ci.qnt`, `deep.qnt`, `sim_deep.qnt` | The four main modules, each alone in its file (`quint verify` writes every module of its file into one string). |
+| `plan_workflow.qnt`, `deep.qnt`, `sim_deep.qnt` | The three main modules, each alone in its file (`quint verify` writes every module of its file into one string). |
 | `workflow_test.qnt`, `faults_test.qnt` | `quint test`: the plan form, each witness and each finding by fixed actions, and each planted fault by fixed actions, unreduced and reduced. |
 | `faults/*.patch` | One planted fault for each rule, refusal and action that a witness needs, written by `gen/faults.ts`. |
 | `corpus/` | The corpus of real plans, with its own README. |
@@ -264,8 +268,9 @@ R3 asks the README to say, for each such fault, whether a property is missing or
   actions (`startTask`, `acquire`, `settle`, `rejoin`, `tellAttested`, `confirm`, `lastDone`, `startFix`, `runFix`,
   `afterFix`, `ciNotice`, `nextChange`, `close`) while any is enabled, and an act of an agent, the environment or the
   owner only when none is; every choice among Legion's own actions stays. It leaves out an agent's report, a CI result,
-  GitHub's answer or an owner's stop that lands between two of Legion's reactions to one event. The exhaustive checks
-  (`plan_workflow`, `deep`) and the fixtures use it; the simulations (`sim_ci`, `sim_deep`) run every interleaving.
+  GitHub's answer or an owner's stop that lands between two of Legion's reactions to one event. `plan_workflow` and
+  `deep` use it on their plans, each setup says whether it does (`reduce`: the fixtures do, the witness setups do not),
+  and `sim_deep` runs every interleaving of its plans.
   Witness: each planted fault and each finding reaches its violation by fixed actions in both the reduced and the
   unreduced model (`faults_test.qnt`, `workflow_test.qnt`); two faults (`fix-step-order`, `no-open-fix`) need, reduced, a
   plan where the agent is busy with its own fix or another task (`reviewByImplementer`, `sharedImplementer`).
