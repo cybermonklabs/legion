@@ -180,6 +180,19 @@ func Sinks(tasks []Task) []string {
 	return sinks
 }
 
+// firstNeeders maps each needed task's id to the first task in plan order that needs it.
+func firstNeeders(tasks []Task) map[string]string {
+	needed := map[string]string{}
+	for _, task := range tasks {
+		for _, id := range task.Needs {
+			if _, seen := needed[id]; !seen {
+				needed[id] = task.ID
+			}
+		}
+	}
+	return needed
+}
+
 // RoleDef is a role a step can name: its name, the type of the work it does, and the model and
 // the harness its agent starts on. How a step of the role runs is decided by its name alone
 // (RunsAs).

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -387,11 +388,12 @@ func entryRows(issue string, role claim.Role, entries map[PhaseRole]PhaseEntry) 
 // supervise row of every op, and its workerToken, for the rows of the other kinds and the
 // supervise rows its other paths run), a pause lists each row it holds under it (pauseHeldClaim),
 // the run of a role counts a queued supervise row under it (RoleRuns and ClaimQueued, through
-// reachedClaim), admission weighs an owed start against it (admit's finishFencedStarts), the
-// served state and the idle release's notice name a start that waits for its pod by it, and the
-// pod update sweep reads such a start in the slot of the claim it starts (StartClaimsOf;
-// internal/daemon's reachedClaims). Its error is WorkerClaim's, for a role or an issue no token
-// spells, and each caller says what such a row is to it.
+// reachedClaim), admission weighs an owed start against it (admit's finishFencedStarts), and the
+// record's read of the starts that wait for their pod names each by it (Store.StartsWaitingForPod,
+// StartClaimsOf), as does the idle release's notice (StartClaims), so the served state, the pod
+// update sweep and the start's own fence read the slot of the claim a start acts on. Its error is
+// WorkerClaim's, for a role or an issue no token spells, and each caller says what such a row is to
+// it.
 func QueuedClaim(project, issue string, role claim.Role, named claim.Token, rows []PhaseRow) (claim.Token, error) {
 	if named != "" {
 		return named, nil
@@ -407,22 +409,25 @@ func QueuedClaimOf(project, issue string, role claim.Role, named claim.Token, en
 }
 
 // WaitingClaim is a start that waits for its issue's pod with the claim it starts: Role, the role
-// of the start's step, and Token, the claim QueuedClaim gives the start, never "". It is a type of
-// its own, apart from pods.WaitingStart, whose Claim is the claim the start's row names and "" for
-// a row that names none. So a start as the readers of those rows keep it
-// (pods.IdleView.StartsWaitingForPod, Store.StartsWaitingForPod) does not compile where the claim
-// a start acts on is wanted (internal/daemon's podWaitHeldWords): only StartClaims and
-// StartClaimsOf make one.
+// of the start's step, Token, the claim QueuedClaim gives the start, never "", and QueuedAt, the
+// moment the oldest row of that start was queued (pods.WaitingStart.QueuedAt), zero where its rows
+// were read with none. It is a type of its own, apart from pods.WaitingStart, whose Claim is the
+// claim the start's row names and "" for a row that names none. So a start as a reader of those
+// rows keeps it (pods.IdleView.StartsWaitingForPod) does not compile where the claim a start acts
+// on is wanted (internal/daemon's podWaitHeldWords): only StartClaims and StartClaimsOf make one,
+// and the record's read of those rows answers them (Store.StartsWaitingForPod).
 type WaitingClaim struct {
-	Role  claim.Role
-	Token claim.Token
+	Role     claim.Role
+	Token    claim.Token
+	QueuedAt time.Time
 }
 
 // StartClaims is each of starts, starts of issue that wait for its pod (pods.WaitingStart), as the
-// claim it starts (WaitingClaim, QueuedClaim over rows), each once and in the order of starts: a
-// row that names a claim and a row of its role that names none can start one claim, and two rows
-// can be one start queued twice. The readers of those rows keep each row (Store.StartsWaitingForPod,
-// pods.IdleView.StartsWaitingForPod), so this is the one place they are made distinct.
+// claim it starts (WaitingClaim, QueuedClaim over rows), each once and in the order of starts, with
+// the moment its oldest row was queued: a row that names a claim and a row of its role that names
+// none can start one claim, and two rows can be one start queued twice. The readers of those rows
+// read each row (Store.StartsWaitingForPod, pods.IdleView.StartsWaitingForPod), so this is the one
+// place they are made distinct.
 func StartClaims(project, issue string, starts []pods.WaitingStart, rows []PhaseRow) ([]WaitingClaim, error) {
 	return startClaims(issue, starts, func(start pods.WaitingStart) (claim.Token, error) {
 		return QueuedClaim(project, issue, start.Role, start.Claim, rows)
@@ -431,7 +436,7 @@ func StartClaims(project, issue string, starts []pods.WaitingStart, rows []Phase
 
 // StartClaimsOf is StartClaims over entries, a batched read of many issues' phases rows
 // (Store.PhaseEntries), for a pass over the starts of many issues that reads their rows in one
-// statement (internal/daemon's reachedClaims).
+// statement: the record's own read of the starts that wait for their pod (Store.StartsWaitingForPod).
 func StartClaimsOf(project, issue string, starts []pods.WaitingStart, entries map[PhaseRole]PhaseEntry) ([]WaitingClaim, error) {
 	return startClaims(issue, starts, func(start pods.WaitingStart) (claim.Token, error) {
 		return QueuedClaimOf(project, issue, start.Role, start.Claim, entries)
@@ -439,7 +444,8 @@ func StartClaimsOf(project, issue string, starts []pods.WaitingStart, entries ma
 }
 
 // startClaims is StartClaims' rule over queued, the claim QueuedClaim or QueuedClaimOf gives a
-// start: each start as the claim it starts, each once and in the order of starts.
+// start: each start as the claim it starts, each once and in the order of starts, with the earliest
+// moment one of its rows was queued.
 func startClaims(issue string, starts []pods.WaitingStart, queued func(pods.WaitingStart) (claim.Token, error)) ([]WaitingClaim, error) {
 	claims := make([]WaitingClaim, 0, len(starts))
 	for _, start := range starts {
@@ -447,8 +453,12 @@ func startClaims(issue string, starts []pods.WaitingStart, queued func(pods.Wait
 		if err != nil {
 			return nil, fmt.Errorf("the claim of %s's start of %s that waits for its pod: %w", issue, start.Role, err)
 		}
-		if started := (WaitingClaim{Role: start.Role, Token: token}); !slices.Contains(claims, started) {
-			claims = append(claims, started)
+		i := slices.IndexFunc(claims, func(c WaitingClaim) bool { return c.Role == start.Role && c.Token == token })
+		switch {
+		case i < 0:
+			claims = append(claims, WaitingClaim{Role: start.Role, Token: token, QueuedAt: start.QueuedAt})
+		case start.QueuedAt.Before(claims[i].QueuedAt):
+			claims[i].QueuedAt = start.QueuedAt
 		}
 	}
 	return claims, nil

@@ -748,8 +748,8 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, sp
 // appauth.RoleApps.Of reads for a role that is none of Legion's) or a failed read of the Secret is
 // an error the launch retries; only a role that acts as no App (appauth.ErrRoleNotDefined) is read
 // as another App. A failed read is never a slot read as starting another App: that answer ends the
-// launch for the pod's update round (runtime.AwaitsPodUpdate), which a read that failed for a
-// moment must not cost.
+// launch for the pod's update round (runtime.PodRefusal), which a read that failed for a moment
+// must not cost.
 func (r *Runtime) slotAppChanges(ctx context.Context, pod *corev1.Pod, spec runtime.SpawnSpec) (bool, error) {
 	_, acts, err := runtime.Acting(ctx, r.actsAs, spec.Claim)
 	if err != nil || acts {

@@ -3002,9 +3002,12 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic,
 // (`session-store-fault`, workflow's sessionStoreFault); a claim whose turns keep ending in a
 // provider error (`provider-errors`, supervise's tellOfProviderErrors), which the issue's
 // architect is told as well, unless the run is the tree root's architect's own, and a child's own
-// architect's run is told to the architect above that child; one of the controller's own programs
-// its pod's memory guard ended (`memory-guard-kill`, workflow's controllerMemoryGuardKill, once
-// for each kill); the messages the intake gave up, counted in one notice that waits a minute for
+// architect's run is told to the architect above that child; a claim write the store refused for
+// good (`claim-write-refused`, workflow's claimWriteRefused), once for each claim, generation,
+// SQLSTATE and constraint, which reaches the architects a `provider-errors` notice reaches; one of
+// the controller's own programs its pod's memory guard ended (`memory-guard-kill`, workflow's
+// controllerMemoryGuardKill, once for each kill); the messages the intake gave up, counted in one
+// notice that waits a minute for
 // the give-ups after its first (`intake-gave-up`, record's Postgres.GiveUpIntakeMessage), which
 // the controller replays or discards (its replay_give_up and discard_give_up); and the operator's
 // pause and resume of the project (`project-paused` and `project-resumed`, record.ProjectPause,
@@ -4100,15 +4103,17 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		// A launch refused because the issue's pod cannot run it until that pod's update round or
-		// its release replaces it (runtime.ErrAwaitsPodUpdate) left the claim suspended and running
-		// nothing (supervise's podRefused), and a try while that pod stands launches and writes
-		// nothing (podStillRefuses). The row waits for the pod as a start the pod lacks a name of
-		// waits (podWaitPrefix), so the idle view counts it as no delivery and the release rules
-		// may take the pod, and it tries again on its backoff until another pod stands.
+		// its release replaces it (runtime.ErrAwaitsPodUpdate) started nothing and charged nothing:
+		// where the pod lacks the claim's slot or its step's role, the claim waits for the pod's
+		// round, tried again every minute (runtime.AwaitsPodUpdate, supervise's
+		// startWaitsForPodRound); where the launcher of its slot was built before the credential
+		// wait, the claim is left suspended and running nothing (runtime.PodRefusal, supervise's
+		// podRefused), and a try while that pod stands launches and writes nothing
+		// (podStillRefuses). The row waits for the pod as a start the pod lacks a name of waits
+		// (podWaitPrefix), so the idle view counts it as no delivery and the release rules may take
+		// the pod, and it tries again on its backoff until another pod stands.
 		if errors.Is(brought, runtime.ErrAwaitsPodUpdate) {
-			var awaits runtime.AwaitsPodUpdate
-			errors.As(brought, &awaits)
-			prefix, err := r.podWaitPrefix(ctx, row, issue.Key, awaits.Pod, payload.Role, token, "before this start could run in it")
+			prefix, err := r.podWaitPrefix(ctx, row, issue.Key, refusingPod(brought), payload.Role, token, "before this start could run in it")
 			if err != nil {
 				return err
 			}
@@ -5330,14 +5335,32 @@ func (r *outbox) pausedCancel() store.ReleaseCancelPause {
 // claim holds until the turn that takes it ends, so the end of another retro of the tree leaves
 // the architect to the turn it reads the finding in (workflow's retroWakeOwed) rather than suspend
 // it.
+//
+// The resume that carries the retro's run names the role of the retro's claim on that run's walk
+// (workflow.Engine.RetroClaimRole, read in the cancel's transaction): the role the close's own
+// writes name for that claim, the architect where the owner does the retro and the role of the
+// task's last implementation step otherwise, and not role, the role the claim held when the cancel
+// read it: every start that carries the run gives its claim the role it names (the outbox's
+// prepareClaimForStep). A key's agent can hold the role of another step at the cancel, and the
+// close's start of the retro, queued before the cancel, can run before this resume and give the
+// claim the retro's role; a resume in the earlier role would take it back while the claim works
+// the retro. RoundNamed is read of role all the same, since it says what the task carries, and the
+// task of a dropped wake was written for the role the claim held then.
 func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
-	return func(token claim.Token, role claim.Role, generation uint64, wake store.DroppedWake) (store.IdleReleaseRow, error) {
+	return func(ctx context.Context, tx pgx.Tx, token claim.Token, role claim.Role, generation uint64, wake store.DroppedWake) (store.IdleReleaseRow, error) {
 		task := workflow.CancelledWakeTask(wake.Kind, wake.Detail, wake.Task)
 		if wake.RetroWake {
 			task = workflow.TakenOverWakeTask(wake.Kind, wake.Detail, wake.Task)
 		}
 		start := record.SuperviseRequest{Op: "start", Tree: tree, Role: role, Claim: token, Generation: generation, Task: task,
 			RoundNamed: task != "" && role == claim.RoleReviewer, RetroRun: wake.RetroRun}
+		if wake.RetroRun != 0 {
+			retroRole, err := r.retroClaimRole(ctx, tx, issue, wake.RetroRun)
+			if err != nil {
+				return store.IdleReleaseRow{}, fmt.Errorf("name the role of the resume of %s's claim %s for the retro of run %d: %w", issue, token, wake.RetroRun, err)
+			}
+			start.Role = retroRole
+		}
 		if wake.RetroWake {
 			start.RetroWake, start.WakeKind, start.WakeDetail = true, wake.Kind, wake.Detail
 		}
@@ -5347,6 +5370,24 @@ func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
 		}
 		return store.IdleReleaseRow{Kind: string(row.Kind), Payload: row.Payload}, nil
 	}
+}
+
+// retroClaimRole is the role of the claim of the agent of the retro of key's run (run), read in tx
+// on that run's walk by the workflow (workflow.Engine.RetroClaimRole). An issue the record no longer
+// holds, or an outbox with no engine attached, has no walk to read, which is an error the cancel's
+// lane retries rather than a resume in a guessed role.
+func (r *outbox) retroClaimRole(ctx context.Context, tx pgx.Tx, key string, run uint64) (claim.Role, error) {
+	if r.engine == nil {
+		return "", errors.New("the outbox has no workflow engine attached to read the retro's walk")
+	}
+	issue, err := r.records.Issue(ctx, tx, key)
+	if err != nil {
+		return "", err
+	}
+	if issue == nil {
+		return "", fmt.Errorf("the record holds no issue %s", key)
+	}
+	return r.engine.RetroClaimRole(ctx, tx, *issue, run)
 }
 
 // podsProvision is whether the runtime provisions each claim's workspace in the claim's own pod
@@ -5902,22 +5943,22 @@ func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.I
 // roleWaitsForItsPod is the fence a start carries where the issue's live pod was built without
 // slot, the slot the start's claim runs in (claim.Token.Slot): its agent's name, a role's own, or a
 // name no role has that the issue's plan gave a second agent of one role (`implementer-2`); or
-// without role, the role of the start's step (runtime.PodLacks, which asks runtime.IssuePodRoles's
-// PodLacksRole of both, since the pod's launcher of a name serves the slot of that name). A launch
-// needs the slot's launcher, Secret and volumes and the role's own pod resources, its
-// role_config_files overlays among them, and a launch into a pod that lacks either would replace
-// it, ending every agent in it and taking the issue's disk with everything they did not push. A
-// slot is named by its agent, not by its step's role, so the two can differ. It answers a wait,
-// whose text
-// begins with pods.StartWaitsForPodPrefix, names what the pod lacks (runtime.PodLacks), and is
-// runtime.ErrAwaitsPodUpdate too, and the row tries again on its own backoff; once the pod is gone
-// — released, or replaced by its update round, which a pod without a slot of its plan opens by its
-// drift — the start creates the claim, whose launch builds the new pod with every slot. A runtime
-// with no pods answers nothing, and the start goes on as before. For a slot or role the deployment
-// added, the wait is what opens that round: the pod's other roles keep working in it, so such a
-// slot or role is no drift of the pod until a start that needs it waits here, and the sweep then
-// opens the round over the pod at once (waitingStartDrift, which reads the slot of the claim the
-// start reaches, runtime.DriftRoles).
+// before the deployment defined role, the role of the start's step (runtime.PodLacks, which asks
+// runtime.IssuePodRoles's PodLacksRole of both, since the pod's launcher of a name serves the slot
+// of that name). A launch needs the slot's launcher, Secret and volumes and the role's own pod
+// resources, its role_config_files overlays among them, and a launch into a pod that lacks either
+// would replace it, ending every agent in it and taking the issue's disk with everything they did
+// not push. A slot is named by its agent, not by its step's role, so the two can differ, and the
+// plan, not the deployment, names a keyed agent's slot. It answers a wait, whose text begins with
+// pods.StartWaitsForPodPrefix, names what the pod lacks and how it was made (runtime.PodLacks,
+// podMade), and is runtime.ErrAwaitsPodUpdate too, and the row tries again on its own backoff;
+// once the pod is gone — released, or replaced by its update round, which a pod without a slot of
+// its plan opens by its drift — the start creates the claim, whose launch builds the new pod with
+// every slot. A runtime with no pods answers nothing, and the start goes on as before. For any
+// other slot or role the pod lacks, the wait is what opens that round: the pod's other roles keep
+// working in it, so such a slot or role is no drift of the pod until a start that needs it waits
+// here, and the sweep then opens the round over the pod at once (waitingStartDrift, which reads
+// the slot of the claim the start reaches, runtime.DriftRoles).
 //
 // A role the issue's plan defines has no pod resources of its own: it takes none of the settings
 // the deployment keys by its name (runtime.SpawnSpec.PlanRole), and it acts as the App of its type
@@ -5935,47 +5976,48 @@ func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.I
 // controller once, as one pod-wait-held notice in a transaction of its own, and the wait's text
 // then begins with startWaitToldPrefix, so the row's last error is the one record that the
 // notice was written and its next try writes none. Where a claim records a process there, the
-// round asks each role to push, and nothing is told: the round replaces the pod once its read of
-// the workspace finds nothing that origin does not hold, and keeps it while that read finds such
-// work or fails, until a role of the issue starts or runs a turn and the next round's read is
-// clean (keepPodForRound, podKeepStands). A later try that finds that process ended before its
-// round opened tells it then. A try that fails for another cause between two waits replaces the
-// last error, and the next wait that finds no process tells it again. Where the release is on,
-// main's rule ends the wait, and its pass tells an operator's suspension that holds the pod
-// (releaseUnownedPod).
+// round asks each role to push: the round replaces the pod once its read of the workspace finds
+// nothing that origin does not hold, and keeps it while that read finds such work or fails, until
+// a role of the issue starts or runs a turn and the next round's read is clean (keepPodForRound,
+// podKeepStands). A later try that finds that process ended before its round opened tells it
+// then. A try that fails for another cause between two waits replaces the last error, and the
+// next wait that finds no process tells it again. Where the release is on, main's rule ends the
+// wait, and its pass tells an operator's suspension that holds the pod (releaseUnownedPod).
+//
+// Whatever idleReleases is, a decline of the pod on record can hold the wait (startHeldByDecline):
+// the walk opens no round while it stands and its read came after the oldest wait on the pod
+// began (podKeepStands), and with no claim recording a process in the pod or waiting on it, no
+// round can open and the idle release holds the pod for that decline. That wait is told once too,
+// by the same mark, with what the decline found and what ends the wait (podWaitDeclinedWords).
+// podWaitPrefix makes both tellings, for this wait as for every other wait of a start on its pod.
 func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, token claim.Token, slot claim.Agent, role claim.Role) error {
 	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
 	if !ok {
 		return nil
 	}
-	var pod string
-	lacks := func(name claim.Role) bool {
-		uid, lacks := podRoles.PodLacksRole(issue.Key, name)
-		if lacks {
-			pod = uid
-		}
-		return lacks
-	}
 	judged := role
-	if claim.Role(slot) != role && lacks(role) {
-		_, planned, err := planRoleOf(r.supervisor.store).of(ctx, issue.Key, role)
-		if err != nil {
-			return fmt.Errorf("start %s of %s: %w", role, issue.Key, err)
-		}
-		if planned {
-			judged = claim.Role(slot)
+	if claim.Role(slot) != role {
+		if _, lacks := podRoles.PodLacksRole(issue.Key, role); lacks {
+			_, planned, err := planRoleOf(r.supervisor.store).of(ctx, issue.Key, role)
+			if err != nil {
+				return fmt.Errorf("start %s of %s: %w", role, issue.Key, err)
+			}
+			if planned {
+				judged = claim.Role(slot)
+			}
 		}
 	}
-	lacking := runtime.PodLacks(lacks, slot, judged)
+	pod, lacking := livePodLacking(podRoles, issue.Key, slot, judged)
 	if lacking == "" {
 		return nil
 	}
-	prefix, err := r.podWaitPrefix(ctx, row, issue.Key, pod, role, token, "without "+lacking)
+	made := podMade(slot, role, lacking)
+	prefix, err := r.podWaitPrefix(ctx, row, issue.Key, pod, role, token, made)
 	if err != nil {
 		return err
 	}
-	return wait.Errorf("%s%s of %s: the pod %s was built without %s; its update round or its release replaces it: %w",
-		prefix, role, issue.Key, pod, lacking, runtime.ErrAwaitsPodUpdate)
+	return wait.Errorf("%s%s of %s: the pod %s was built %s; its update round or its release replaces it: %w",
+		prefix, role, issue.Key, pod, made, runtime.ErrAwaitsPodUpdate)
 }
 
 // agentLeftItsPlan is whether a start that carries no task, as re-admission's walk starts each
@@ -6017,30 +6059,94 @@ func (r *outbox) agentLeftItsPlan(ctx context.Context, issue string, token claim
 // (waitingStartDrift): the pod lacks the slot or the role the start needs (roleWaitsForItsPod,
 // runtime.DriftRoles), or the start's claim runs in a slot whose launcher was built before the
 // credential wait (reroleWaitsForCredential, and a launch in the new role that pod refused;
-// runtime.DriftCredentialWait). The notice is one pod-wait-held notice in a transaction of its
-// own, which names the start as `legion state` names a claim (api.ClaimNameInIssue) and says how
-// the pod was made (made), and the row's last error is then the one record that it was written, so
-// the row's next try writes none.
+// runtime.DriftCredentialWait). Otherwise, whatever idleReleases is, a try tells it where a decline
+// of the pod on record holds it (startHeldByDecline), for each of those waits alike. The notice is
+// one pod-wait-held notice in a transaction of its own, which says how the pod was made (made:
+// podMade's words, before its launchers waited for a new role's credential, or before this start
+// could run in it) and, where nothing ends the wait, names the start as `legion state` names a
+// claim (api.ClaimNameInIssue), and the row's last error is then the one record that it was
+// written, so the row's next try writes none.
 func (r *outbox) podWaitPrefix(ctx context.Context, row record.OutboxRow, issue, pod string, role claim.Role, token claim.Token, made string) (string, error) {
 	if strings.HasPrefix(row.LastError, startWaitToldPrefix) {
 		return startWaitToldPrefix, nil
-	}
-	if r.idleReleases {
-		return pods.StartWaitsForPodPrefix, nil
 	}
 	claims, err := r.supervisor.Claims(ctx)
 	if err != nil {
 		return "", fmt.Errorf("read the claims of %s for the wait of its %s: %w", issue, role, err)
 	}
-	if podRecorded(claims, issue, pod) {
-		return pods.StartWaitsForPodPrefix, nil
+	var words string
+	if !r.idleReleases && !podRecorded(claims, issue, pod) {
+		words = podWaitWithNoReleaseWords(issue, pod, api.ClaimNameInIssue(role, token), made)
+	} else {
+		held, holds, err := r.startHeldByDecline(ctx, row, issue, role, pod, made, claims)
+		if err != nil {
+			return "", err
+		}
+		if !holds {
+			return pods.StartWaitsForPodPrefix, nil
+		}
+		words = held
 	}
-	notice := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role,
-		Reason: podWaitWithNoReleaseWords(issue, pod, api.ClaimNameInIssue(role, token), made)}
+	notice := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: words}
 	if err := r.enqueueNotice(ctx, issue, notice); err != nil {
 		return "", err
 	}
 	return startWaitToldPrefix, nil
+}
+
+// startHeldByDecline is whether the issue's decline row holds the wait of row, a start of role
+// that waits on pod, the issue's pod made as made says, and what the controller is told of it then
+// (podWaitDeclinedWords). The decline must stand (pods.IdleDecline.Stands, read over the issue's
+// claims as the walk reads them, declineView). Where a claim of the issue records a process in pod
+// or waits on it (podLocator), the walk would open the update round, so the decline holds the wait
+// only where its read came after the oldest wait on the pod began (podKeepStands, waitBegan): this
+// row's own, queued at row.CreatedAt, among the issue's other waiting starts, each as the claim it
+// starts (record.WaitingClaim, as the record names it), and claims. The rule is the walk's for both
+// kinds a start waits on, a slot or role the pod lacks and a launcher before the credential wait.
+// Where no claim records a process in the pod or waits on it, no round can open, and a decline that
+// stands holds the pod against the idle release too (workflow's noRoleDiskHold, LeftPodClose).
+func (r *outbox) startHeldByDecline(ctx context.Context, row record.OutboxRow, issue string, role claim.Role, pod, made string, claims []supervise.Claim) (string, bool, error) {
+	declined, err := r.supervisor.store.IdleDeclineOf(ctx, r.project, issue)
+	if err != nil {
+		return "", false, fmt.Errorf("read the decline of the pod of %s for the wait of its %s: %w", issue, role, err)
+	}
+	group := r.supervisor.waitGroup(claims, issue)
+	if !declined.Stands(declineView(issue, pod, group), time.Now().UTC()) {
+		return "", false, nil
+	}
+	round := slices.ContainsFunc(group, func(c supervise.Claim) bool { return podOf(podLocator(c)) == pod })
+	if round {
+		var waiting map[string][]record.WaitingClaim
+		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			waiting, err = r.records.StartsWaitingForPod(ctx, tx, r.dispatchProject, issue)
+			return err
+		}); err != nil {
+			return "", false, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
+		}
+		began := olderWait(waitBegan(r.supervisor.deps.Runtime, r.supervisor, issue, pod, group, waiting[issue]), row.CreatedAt)
+		if !declined.CheckedSince(began) {
+			return "", false, nil
+		}
+	}
+	return podWaitDeclinedWords(issue, pod, []claim.Role{role}, made, declined, round), true, nil
+}
+
+// waitGroup is each claim of issue in claims that is not retired, as the update round's walk
+// groups them (podUpdateGroups): a claim that records no process carries the pod its launch waits
+// on and since when, read off its machine.
+func (s *supervisor) waitGroup(claims []supervise.Claim, issue string) []supervise.Claim {
+	var group []supervise.Claim
+	for _, c := range claims {
+		if c.Issue != issue || c.State == supervise.StateRetired {
+			continue
+		}
+		if m, ok := s.Machine(c.Token); ok && c.Locator == nil {
+			c.AwaitsPod, c.AwaitsPodSince = m.AwaitsPod(), m.AwaitsPodSince()
+		}
+		group = append(group, c)
+	}
+	return group
 }
 
 // startWaitToldPrefix begins the last error of a start that waits for its pod once the controller
@@ -6057,13 +6163,30 @@ func podRecorded(claims []supervise.Claim, issue, pod string) bool {
 	})
 }
 
+// refusingPod is the uid of the pod that a refusal of a launch by its issue's pod names
+// (runtime.ErrAwaitsPodUpdate): a wait for the pod's round names it by the locator the launch's
+// process in it would have had (runtime.AwaitingPodRound, which runtime.AwaitsPodUpdate is), and a
+// refusal with no such wait by its uid (runtime.PodRefusal); "" for neither.
+func refusingPod(err error) string {
+	var round *runtime.AwaitingPodRound
+	if errors.As(err, &round) {
+		return podOf(&round.Pod)
+	}
+	var refusal runtime.PodRefusal
+	if errors.As(err, &refusal) {
+		return refusal.Pod
+	}
+	return ""
+}
+
 // podWaitWithNoReleaseWords is what the controller is told of a start that waits for the pod of
 // issue under a deployment with no idle release: the pod, the waiting start, named as
 // `legion state` names its claim (start: its role, with the claim's token beside it for a claim not
-// named for that role, since two claims of one issue can hold one role), what the pod was made
-// (made: without what it lacks, in runtime.PodLacks's words, or before its launchers waited for a
-// new role's credential, or before this start could run in it), what is true now, and that the
-// pod's disk can hold work a role did not push. It tells nobody to take the pod away.
+// named for that role, since two claims of one issue can hold one role), how the pod was made
+// (made: before the deployment defined a role it lacks or without a slot it lacks, podMade, or
+// before its launchers waited for a new role's credential, or before this start could run in it),
+// what is true now, and that the pod's disk can hold work a role did not push. It tells nobody to
+// take the pod away.
 func podWaitWithNoReleaseWords(issue, pod, start, made string) string {
 	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s, and no role runs in that pod now. "+
 		"The idle release of this deployment is off (idle_minutes: 0), so the daemon keeps that pod. The start of %s waits until an operator acts. "+

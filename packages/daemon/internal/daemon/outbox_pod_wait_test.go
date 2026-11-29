@@ -135,8 +135,10 @@ func TestAStartOfARoleThePodLacksWaitsAndMakesNoClaim(t *testing.T) {
 // A start reaches the claim its row names, which runs in the slot of its agent, on the role of
 // the step: a keyed agent, `implementer` here, on the step of a role the pod was built before,
 // `checker`. The launch needs both of the pod (the runtime's kept-pod fence reads both), so the
-// start waits on its row where the pod lacks either, its text naming the one it lacks, and asks
-// the runtime for nothing: a launch refused for the role would be charged as a launch failure.
+// start waits on its row where the pod lacks either, its text naming the one it lacks and how the
+// pod was made: before the deployment defined the role, or without the slot, which the plan, not
+// the deployment, names. It asks the runtime for nothing: a launch refused for the role would be
+// charged as a launch failure.
 func TestAKeyedAgentsStartWaitsWhereThePodLacksItsSlotOrTheRoleOfItsStep(t *testing.T) {
 	t.Parallel()
 	implementer, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
@@ -151,11 +153,14 @@ func TestAKeyedAgentsStartWaitsWhereThePodLacksItsSlotOrTheRoleOfItsStep(t *test
 		name  string
 		claim claim.Token
 		role  claim.Role
-		// names is what the wait's text names that the pod lacks.
-		names string
+		// names is what the wait's text says of the pod it lacks, and told what the controller's
+		// notice says of it.
+		names, told string
 	}{
-		{"the pod holds the slot and lacks the role of the step", implementer, "checker", "without checker, the role of its step"},
-		{"the pod lacks the slot and holds the role of the step", checker, claim.RoleTester, "without checker, the slot of the claim's agent"},
+		{"the pod holds the slot and lacks the role of the step", implementer, "checker",
+			"was built before the deployment defined checker, the role of its step", "was made before the deployment defined checker, the role of its step"},
+		{"the pod lacks the slot and holds the role of the step", checker, claim.RoleTester,
+			"was built without checker, the slot of the claim's agent", "was made without checker, the slot of the claim's agent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runner, sup, rt, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
@@ -177,8 +182,8 @@ func TestAKeyedAgentsStartWaitsWhereThePodLacksItsSlotOrTheRoleOfItsStep(t *test
 			}
 			// No claim records a process in the pod and the idle release is off, so the controller
 			// is told of the wait, naming the same.
-			if notices := outboxPodWaitHeld(t, runner, issue.Key); len(notices) != 1 || !strings.Contains(notices[0], tc.names) {
-				t.Errorf("the pod-wait-held notices = %q, want one that names %q", notices, tc.names)
+			if notices := outboxPodWaitHeld(t, runner, issue.Key); len(notices) != 1 || !strings.Contains(notices[0], tc.told) {
+				t.Errorf("the pod-wait-held notices = %q, want one that says %q", notices, tc.told)
 			}
 			// The notice names the start as `legion state` names a claim (api.ClaimNameInIssue):
 			// neither claim here is named for the role of its step, so each is named by that role
@@ -405,4 +410,101 @@ func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 			t.Errorf("the tries queued %d pod-wait-held notices, want none: main's rule ends that wait", len(notices))
 		}
 	})
+}
+
+// A start of the checker that waits on the pod while a decline of that pod stands is told to the
+// controller once, whatever the idle release is, where the walk holds the pod's round back for
+// that decline: a claim records a process in the pod and the decline's read came after the start
+// was queued (podKeepStands), or no claim records a process in the pod or waits on it, so no round
+// can open and the idle release holds the pod for the decline. The notice names the checker, the
+// pod, what the read found and what ends the wait; the row's next try tells nobody. A decline read
+// before the start was queued holds no round back, since the walk opens the round over it, and
+// the start tells nobody. The control is the fence as it stood, which told only a wait under no
+// idle release with no process in the pod, so every case here was silent.
+func TestAStartThatWaitsBehindAStandingDeclineIsToldOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	implementer, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued := time.Now().UTC().Add(-time.Hour)
+	work := runtime.WorkspaceWork{Head: "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128", Commits: []string{"4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"}, Count: 1}
+	for _, tc := range []struct {
+		name         string
+		idleReleases bool
+		recorded     bool
+		declinedAt   time.Time
+		told         bool
+		round        bool
+	}{
+		{name: "a keep read after the start was queued, the idle release on", idleReleases: true, recorded: true,
+			declinedAt: queued.Add(time.Minute), told: true, round: true},
+		{name: "a keep read after the start was queued, the idle release off", recorded: true,
+			declinedAt: queued.Add(time.Minute), told: true, round: true},
+		{name: "a keep read before the start was queued", idleReleases: true, recorded: true,
+			declinedAt: queued.Add(-time.Minute)},
+		{name: "a keep of a pod no claim records a process in, the idle release on", idleReleases: true,
+			declinedAt: queued.Add(-time.Minute), told: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			runner, sup, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
+			runner.idleReleases = tc.idleReleases
+			c := supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
+				TreeEpoch: 1, Generation: 1, State: supervise.StateIdle}
+			if tc.recorded {
+				c.Locator = podUpdateLocator(implementer, issue.Key, "pod-1")
+			} else {
+				c.State, c.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByOperator
+			}
+			if err := sup.store.PutClaim(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sup.store.DeclinePodReplacement(ctx, "legion", issue.Key, declineOf(claim.RoleImplementer, "pod-1", tc.declinedAt, work, nil)); err != nil {
+				t.Fatal(err)
+			}
+			row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: "checker", Task: "Check it.", Generation: issue.Generation}, queued)
+			row.ID, row.CreatedAt = 95, queued
+			try := func() error {
+				err := runner.execute(ctx, row)
+				if err != nil {
+					row.LastError = err.Error()
+				}
+				return err
+			}
+			first := try()
+			notices := outboxPodWaitHeld(t, runner, issue.Key)
+			if !tc.told {
+				if len(notices) != 0 {
+					t.Errorf("the try queued the pod-wait-held notices %q, want none: the walk opens the round over a decline read before the start", notices)
+				}
+				if first == nil || strings.HasPrefix(first.Error(), startWaitToldPrefix) {
+					t.Errorf("the try = %v, want a wait that does not begin %q", first, startWaitToldPrefix)
+				}
+				return
+			}
+			if len(notices) != 1 {
+				t.Fatalf("the first try queued %d pod-wait-held notices (%q), want one", len(notices), notices)
+			}
+			wants := []string{"checker", issue.Key, "pod-1", "work that no branch or tag on origin holds", "starts or runs a turn"}
+			if tc.round {
+				wants = append(wants, "opens the update round")
+			} else {
+				wants = append(wants, "opens no update round", "legion claims resume")
+			}
+			for _, want := range wants {
+				if !strings.Contains(notices[0], want) {
+					t.Errorf("the notice %q does not name %q", notices[0], want)
+				}
+			}
+			if first == nil || !strings.HasPrefix(first.Error(), startWaitToldPrefix) {
+				t.Errorf("the first try = %v, want a wait that begins %q", first, startWaitToldPrefix)
+			}
+			_ = try()
+			if notices := outboxPodWaitHeld(t, runner, issue.Key); len(notices) != 1 {
+				t.Errorf("after the row's second try the outbox holds %d pod-wait-held notices, want the first alone", len(notices))
+			}
+		})
+	}
 }

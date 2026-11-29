@@ -652,7 +652,7 @@ func (e *Engine) finishRetroAfterClose(ctx context.Context, tx pgx.Tx, issue rec
 // stopIssueAfterRetro stops what the retro after issue's close kept of issue, once ended ended it
 // by its report or its bound, root being the tree's root. The retro's agent is done with the
 // issue, so its claim is closed (retired, its session kept), by its token (record.RunRetro.Agent,
-// which can be a key's agent or the owner's), under the role that claim holds (retroClaimRole),
+// which can be a key's agent or the owner's), under the role that claim holds (RetroClaimRole),
 // unless it is the claim of the worker on the step of the role of the issue's open production
 // check, the claim the check's close stops (closeCheck). The pod goes with an IssueSuspend, unless
 // the check is still open: its close writes the suspension.
@@ -672,7 +672,7 @@ func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root
 	}
 	reason := fmt.Sprintf("the retro after %s's close ended %s", issue.Key, ended.Outcome)
 	if ended.Agent != "" && !checks {
-		role, err := e.retroClaimRole(ctx, tx, issue, ended.Generation)
+		role, err := e.RetroClaimRole(ctx, tx, issue, ended.Generation)
 		if err != nil {
 			return err
 		}
@@ -687,11 +687,12 @@ func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root
 	return e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.Generation})
 }
 
-// retroClaimRole is the role of the claim of the agent of the retro after the close of issue's run
-// (retroStood), read on that run's walk (record.Worker.ClaimRole of the retro's place): the
+// RetroClaimRole is the role of the claim of the agent of the retro after the close of issue's run
+// (retroStood), read in tx on that run's walk (record.Worker.ClaimRole of the retro's place): the
 // architect where the owner does the retro, whose claim keeps its role, and the role of the retro's
-// agent otherwise (retroAgentRole).
-func (e *Engine) retroClaimRole(ctx context.Context, tx pgx.Tx, issue record.Issue, run uint64) (claim.Role, error) {
+// agent otherwise (retroAgentRole). It is the role the close's own writes name for that claim, and
+// the role a cancelled release's resume of that claim names (the daemon's releaseResume).
+func (e *Engine) RetroClaimRole(ctx context.Context, tx pgx.Tx, issue record.Issue, run uint64) (claim.Role, error) {
 	w, err := e.walk(ctx, tx, retroStood(issue, run))
 	if err != nil {
 		return "", err
