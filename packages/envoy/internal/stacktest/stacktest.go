@@ -27,6 +27,11 @@ import (
 // stacks at that value: a child run by hand with it set runs the body under the cap it names.
 const maxStackEnv = "ENVOY_TEST_MAX_STACK_BYTES"
 
+// raceOptionsEnv is the race runtime's options, a space-separated list of name=value that it
+// reads in order, so an option named twice takes the later value. A binary built without -race
+// ignores it.
+const raceOptionsEnv = "GORACE"
+
 // childWaitDelay is how long Under's wait for a child it killed gives a process the child
 // started, which still holds the child's output, before it closes that output itself and returns
 // what was read. It bounds nothing a child does while it runs.
@@ -43,6 +48,13 @@ const childWaitDelay = 10 * time.Second
 // moment t's waits give up (testwait.GiveUpAt), and none under -timeout 0: the child's own waits
 // give up by name with the margin to report in before that moment, and a child still running at
 // it is killed, and Under fails t naming it, with what it wrote.
+//
+// The child's GORACE is the parent's with atexit_sleep_ms=0 after it (childRaceOptions). A
+// process built with -race otherwise sleeps atexit_sleep_ms, 1000 by default, as it exits, so a
+// goroutine still running then can race with the exit: a second more for every child, after its
+// test has written its verdict. A race found while the test ran still fails that verdict, and the
+// exit status with it. Go's own tests of race-built child processes set the same option
+// (runtime/race/output_test.go). A child built without -race ignores GORACE.
 func Under(t *testing.T, maxStackBytes int, body func(t *testing.T), env ...string) {
 	t.Helper()
 	if value := os.Getenv(maxStackEnv); value != "" {
@@ -60,7 +72,7 @@ func Under(t *testing.T, maxStackBytes int, body func(t *testing.T), env ...stri
 		guard = time.Until(end)
 	}
 	child := exec.CommandContext(ctx, os.Args[0], "-test.run", runPattern(t.Name()), "-test.v", "-test.count=1", "-test.timeout="+guard.String())
-	child.Env = append(append(os.Environ(), env...), maxStackEnv+"="+strconv.Itoa(maxStackBytes))
+	child.Env = append(append(os.Environ(), env...), maxStackEnv+"="+strconv.Itoa(maxStackBytes), childRaceOptions())
 	child.WaitDelay = childWaitDelay
 	output, err := child.CombinedOutput()
 	if ctx.Err() != nil {
@@ -73,6 +85,14 @@ func Under(t *testing.T, maxStackBytes int, body func(t *testing.T), env ...stri
 	if ran := hasVerdict(string(output), "PASS", t.Name()); err != nil || !ran {
 		t.Fatalf("under a %d-byte stack cap, %s: %v\n%s", maxStackBytes, t.Name(), err, output)
 	}
+}
+
+// childRaceOptions is the GORACE entry of a child's environment: every option of the parent's
+// GORACE, then atexit_sleep_ms=0, which the race runtime reads last and so takes over a value the
+// parent's options name. exec.Cmd takes the last entry of a name in Env, so it stands over the
+// GORACE the child would inherit.
+func childRaceOptions() string {
+	return raceOptionsEnv + "=" + strings.TrimSpace(os.Getenv(raceOptionsEnv)+" atexit_sleep_ms=0")
 }
 
 // hasVerdict reports whether output holds go test's verdict line for the test name. go test ends

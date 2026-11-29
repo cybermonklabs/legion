@@ -740,18 +740,17 @@ func requireEveryPassReadsItsSource(t *testing.T) {
 			t.Fatalf("read %s: %v", file, err)
 		}
 		text := withoutLineComments(string(body))
-		writes := append(projectedWrites(text), storeWriterCalls(text)...)
+		writes := append(projectedWrites(text), storeWriterCall(text)...)
 		for _, match := range writes {
 			key := passKey(file, enclosingFunction(text, match[0]))
-			sides := projectionSides(functionBody(text, match[0]))
 			pass, declared := indexPasses[key]
 			if !declared {
 				t.Errorf("%s writes %q and is in no register of this test; it reads %s: say what it reads, so a reader can tell a writer from a repair",
-					key, strings.TrimSpace(text[match[0]:match[1]]), sides)
+					key, strings.TrimSpace(text[match[0]:match[1]]), projectionSides(functionBody(text, match[0])))
 				continue
 			}
 			if !seen[key] {
-				t.Logf("%s reads %s; its statements read %s", key, pass, sides)
+				t.Logf("%s reads %s; its statements read %s", key, pass, projectionSides(functionBody(text, match[0])))
 			}
 			seen[key] = true
 		}
@@ -849,7 +848,7 @@ func projectedWrites(text string) [][]int {
 	return writes
 }
 
-// storeWriterCalls is every use of the store's writer from outside its package in text, called
+// storeWriterCall is every use of the store's writer from outside its package in text, called
 // or passed on as a value, by its offsets, in the order they stand: a pass that writes the store
 // through graphstore holds no statement of its own, and a scan of SQL alone would never see it.
 // asks.Follow picks graphstore.WriteArms or graphstore.WriteArmsUncaused by its cause and then
@@ -861,7 +860,7 @@ func projectedWrites(text string) [][]int {
 // not a word byte or at the text's end. That is the name the expression's alternation picks:
 // graphstore.WriteArms is a use of WriteArms, past Write, which a word byte follows there. Past
 // its dot a use is a name's letters, so no use starts inside another.
-func storeWriterCalls(text string) [][]int {
+func storeWriterCall(text string) [][]int {
 	const store = "graphstore."
 	var calls [][]int
 	for from := 0; ; {
