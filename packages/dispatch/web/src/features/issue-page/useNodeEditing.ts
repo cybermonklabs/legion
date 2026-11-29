@@ -24,7 +24,6 @@ import {
 } from "./node-caret";
 import { KEY_REPORTS } from "./page-structure";
 import { trackPress } from "./press-focus";
-import { abortOnReaderAct } from "./reader-acts";
 import { rowSelectorOf } from "./tree-focus";
 
 /** The editor the page draws for an edited row, as the row takes it: its ProseMirror view, which

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect, useState } from "react";
@@ -80,8 +80,12 @@ function Page({ marked }: { marked: boolean }) {
 }
 
 /** Draws the page, focuses the row's act, opens the palette from it and closes it with Escape,
- *  once the palette has taken the focus and the act has gone with the row's focus. */
-async function closeAfterTheActWent(marked: boolean): Promise<() => void> {
+ *  once the palette has taken the focus and the act has gone with the row's focus. `beforeEscape`
+ *  is given the row just before the Escape. */
+async function closeAfterTheActWent(
+  marked: boolean,
+  beforeEscape?: (row: HTMLElement) => void
+): Promise<() => void> {
   const user = userEvent.setup();
   const view = render(
     <KeymapProvider>
@@ -96,18 +100,27 @@ async function closeAfterTheActWent(marked: boolean): Promise<() => void> {
     screen.queryByRole("button", { name: "Copy reference" }),
     "the act stayed drawn once the row lost the focus to the palette"
   ).toBeNull();
+  beforeEscape?.(screen.getByRole("treeitem"));
   await user.keyboard("{Escape}");
   expect(screen.queryByRole("dialog"), "Escape left the palette open").toBeNull();
   return () => view.unmount();
 }
 
+// The close gives the focus back without scrolling the page (`preventScroll`), as every return of
+// the focus does: a reader who scrolled while the palette was open stays where they scrolled.
 test("a dialog closed after its act has gone gives the focus to the act's row", async () => {
-  const unmount = await closeAfterTheActWent(true);
+  let rowFocus: { mock: { calls: unknown[][] } } | undefined;
+  const unmount = await closeAfterTheActWent(true, (row) => {
+    rowFocus = spyOn(row, "focus");
+  });
   try {
     expect(
       screen.getByRole("treeitem"),
       `the palette's close left the focus on ${document.activeElement?.tagName}`
     ).toHaveFocus();
+    expect(rowFocus?.mock.calls, "the palette's close scrolled the page to the row").toEqual([
+      [{ preventScroll: true }],
+    ]);
   } finally {
     unmount();
   }

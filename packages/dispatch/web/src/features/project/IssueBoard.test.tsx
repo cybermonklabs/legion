@@ -15,6 +15,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { stubFailedCopy } from "../../__tests__/clipboard";
 import { installCountingStorage } from "../../__tests__/counting-storage";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -2793,6 +2794,31 @@ test("Shift+H of a card with an open child, its question's Move them with it lan
     cleanup();
     patchIssue.mockRestore();
     statusChanges.mockRestore();
+  }
+});
+
+// When neither the clipboard nor the legacy fallback can copy a focused card's reference or key,
+// the board announces that the copy failed rather than saying it copied.
+test("y and Shift+Y announce copy failure rather than Copied when copying fails", async () => {
+  const user = userEvent.setup();
+  const restoreCopy = stubFailedCopy();
+  const { cleanup } = renderBoard({}, undefined, keyboardIssues);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const status = within(board).getByRole("status", { name: "Board announcements" });
+    const alpha = within(board).getByRole("article", { name: "CORE-1 Alpha" });
+    act(() => alpha.focus());
+
+    await user.keyboard("y");
+    await waitFor(() => expect(status.textContent).toBe("Copy failed - dispatch://CORE-1"));
+    expect(status.textContent).not.toContain("Copied");
+
+    await user.keyboard("{Shift>}Y{/Shift}");
+    await waitFor(() => expect(status.textContent).toBe("Copy failed - CORE-1"));
+    expect(status.textContent).not.toContain("Copied");
+  } finally {
+    cleanup();
+    restoreCopy();
   }
 });
 

@@ -11,6 +11,7 @@ import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import { issueResultsQuery } from "../../api/queries";
 import type { IssueDetails, UserState } from "../../api/types";
+import { abortOnReaderAct } from "../../lib/reader-acts";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/classes";
 import { dateKey } from "../activity/activity-model";
 import { scrollElementToTop } from "../doc/scroll-block";
@@ -39,7 +40,6 @@ import {
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
-import { abortOnReaderAct } from "./reader-acts";
 import { nearestScroll, scrollingAncestor } from "./scroll-box";
 
 /** How many events a page of the log holds, as the server answers it. */

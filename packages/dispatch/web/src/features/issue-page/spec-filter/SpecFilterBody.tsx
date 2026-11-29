@@ -16,6 +16,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
 import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
+import { abortOnReaderAct } from "../../../lib/reader-acts";
 import {
   pageDecisionText,
   pageFocusedRow,
@@ -75,7 +76,6 @@ import {
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
 import { RowText, useOutOfTabOrder } from "../RowText";
-import { abortOnReaderAct } from "../reader-acts";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { specSummary } from "../spec-summary";
 import { treeContext } from "../target-naming";

@@ -35,6 +35,7 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
+import { inputMethodKey } from "../../lib/input-method-key";
 import {
   borderDefault,
   borderStrong,
@@ -1228,11 +1229,17 @@ export function MentionComposer({
     const form = formRef.current;
     if (form === null || dormant) return;
     const handleEscape = (event: globalThis.KeyboardEvent) => {
-      // A key that ends an IME composition is the input method's, not the composer's
-      // (`isCompositionKey`): it closes nothing, cancels no reply and asks nothing, as
-      // `NameVersionDialog.tsx`'s Enter does.
-      if (isCompositionKey(event)) return;
       if (event.key !== "Escape") return;
+      // The Escape that ends an input method's composition is the input method's, not the
+      // composer's (`inputMethodKey`): it closes nothing, cancels no reply and asks nothing, as
+      // `NameVersionDialog.tsx`'s Enter does, and the draft stays. It goes no further either. The
+      // page's keymap passes over a key marked `isComposing` only, and Safari's comes unmarked,
+      // so it would reach a binding of Escape beneath the composer: the agents scope's `back`,
+      // which leaves an agent's composer, or an open dialog's close.
+      if (inputMethodKey(event)) {
+        event.stopPropagation();
+        return;
+      }
       // An open picker takes Escape on the field's own listener and stops it there, so this
       // never sees it: Escape shuts the list, and the one after it reaches the composer.
       // The issue page's line stays mounted with its draft whatever ends it, so Escape there
