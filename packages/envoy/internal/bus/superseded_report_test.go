@@ -40,8 +40,7 @@ func (c *steppedClock) Advance(d time.Duration) {
 // and the paging alarm reads the stall's ERROR alone. Past the grace a superseded run writes that
 // ERROR, as a failed one does. Both callers that report a run are held to it: the run after a
 // reconnect (afterReconnect) and the recovery's (recoverUntilHealthy). The clock is the client's
-// own (WithReconnectErrClock), which the hook moves past the grace while its run is under way. The
-// client waits testReconnectWait between its rounds of reconnect attempts.
+// own (WithReconnectErrClock), which the hook moves past the grace while its run is under way.
 func TestSupersededRunsPastTheRepairGraceRaiseTheStallError(t *testing.T) {
 	t.Parallel()
 	const (
@@ -88,7 +87,7 @@ func TestSupersededRunsPastTheRepairGraceRaiseTheStallError(t *testing.T) {
 				srv, uri := testnats.Start(t)
 				clock := &steppedClock{now: time.Now()}
 				logs := captureLogs()
-				client, err := Connect([]string{uri}, WithName(t.Name()), WithReconnectErrClock(clock.Now), WithLogger(logs.logger), WithReconnectWait(testReconnectWait))
+				client, err := Connect([]string{uri}, WithName(t.Name()), WithReconnectErrClock(clock.Now), WithLogger(logs.logger), WithReconnectWait(shortReconnectWait))
 				if err != nil {
 					t.Fatalf("connect: %v", err)
 				}

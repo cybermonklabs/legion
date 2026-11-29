@@ -36,8 +36,8 @@ type watchBuilt struct {
 // watch, and hand what the real watch returned to built as well as to their caller. A row keeps
 // the watch's own consumer create back while the connection earns another request's refusal, and
 // reads what the construction returned even when the call under test stopped waiting for it.
-// release may be called more than once; startHeldWatch also calls it as the test ends, so a row
-// that fails while the create is held leaves no watch waiting.
+// release may be called more than once; startHeldWatchWith also calls it as the test ends, so a
+// row that fails while the create is held leaves no watch waiting.
 type heldWatch struct {
 	jetstream.KeyValue
 	started  chan struct{}

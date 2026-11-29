@@ -252,13 +252,13 @@ func TestDrainSubscriptionEndsWhatARestoreBoundAfterTheSubscriptionEnded(t *test
 // the giving-up client's own reads run over the link under test, and can say nothing while it is
 // down.
 //
-// The giving-up client waits testReconnectWait between its rounds of reconnect attempts: the relay
-// refuses every attempt until the give-up is done, so none can reconnect early.
+// The giving-up client waits shortReconnectWait between its rounds of reconnect attempts: the
+// relay refuses every attempt until the give-up is done, so none can reconnect early.
 func TestDrainSubscriptionWhileTheConnectionIsDownLeavesNoPushBindingBehind(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
 	relay := startRelayProxy(t, uri)
-	client, err := bus.ConnectOwningStream([]string{relay.url()}, bus.WithReconnectWait(testReconnectWait))
+	client, err := bus.ConnectOwningStream([]string{relay.url()}, bus.WithReconnectWait(shortReconnectWait))
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}

@@ -602,8 +602,11 @@ type Client struct {
 	beforeCoreSendFlush func()
 	afterCoreSendFlush  func()
 	// signalledRecordRead, when not nil, runs after each read of the record of refused publishes
-	// that a refusal's signal woke in a send waiting on it (refusedByRecord), outside every lock,
-	// with what that read found: the refusal it took, or nil when the refusal was another send's.
+	// that a refusal's signal woke in a send waiting on it (refusedByRecord), with what that read
+	// found: the refusal it took, or nil when the refusal was another send's. refusedByRecord holds
+	// no lock of its own when it calls it, but a reconnect hook's watch (watchRefused) calls
+	// refusedByRecord with rewatchMu held (rewatch), so a signalledRecordRead that waits for its
+	// test stops that run of the reconnect hooks.
 	// It is nil outside tests: a test sets it, through the option export_test.go defines for it, to
 	// know a waiting send read the record after a refusal was recorded and what it took there, so
 	// it can tell a send the refusal's signal answered from one answered only once its own wait ran

@@ -8,17 +8,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/testport"
 )
-
-// testReconnectWait is the wait between rounds of reconnect attempts that a test sets with
-// bus.WithReconnectWait in place of the bus's second, so its client redials soon after a loss. No
-// verdict depends on it (dispatch://INFRA-3149/comment/769de508-777d-4a13-99c6-e857f3c9c9f5, item
-// 2): each test that sets it waits for the reconnect it needs and reads neither how long it took
-// nor how many attempts it made.
-const testReconnectWait = 20 * time.Millisecond
 
 // relayProxy relays NATS connections to a server, so a test can act on the link between a client
 // and the server. Once hold is called it holds each new connection before it dials the server,

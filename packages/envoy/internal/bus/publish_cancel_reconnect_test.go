@@ -18,7 +18,7 @@ import (
 // reconnectWaitFixture is a client that reaches NATS through a proxy the test can cut, a subscriber
 // on topic connected to NATS directly, and the envelope to publish there. onTick is what the
 // client's reconnect wait runs at each of its passes, its ticks (bus.WithReconnectWaitTick); nil
-// runs nothing. The client waits testReconnectWait between its rounds of reconnect attempts: the
+// runs nothing. The client waits shortReconnectWait between its rounds of reconnect attempts: the
 // proxy closes every dial while refuse is set, and refuse stays set until the test lets the link
 // forward again, so the client reconnects no sooner than the test allows.
 type reconnectWaitFixture struct {
@@ -33,7 +33,7 @@ func newReconnectWaitFixture(t *testing.T, name string) *reconnectWaitFixture {
 	t.Helper()
 	uri := testnats.URL(t)
 	f := &reconnectWaitFixture{proxy: startRelayProxy(t, uri)}
-	client, err := bus.ConnectOwningStream([]string{f.proxy.url()}, bus.WithReconnectWait(testReconnectWait), bus.WithReconnectWaitTick(func() {
+	client, err := bus.ConnectOwningStream([]string{f.proxy.url()}, bus.WithReconnectWait(shortReconnectWait), bus.WithReconnectWaitTick(func() {
 		if tick := f.onTick.Load(); tick != nil {
 			(*tick)()
 		}
@@ -155,7 +155,7 @@ func TestAPublishCancelledWhileWaitingForAReconnectSendsNothing(t *testing.T) {
 
 	// The deadline is the test binary's less testwait's margin, far out, so publishBound's 5 s is the
 	// one PublishCoreContext keeps: still ahead when the cancel lands one tick into the wait and when
-	// the reconnect follows, a round of the client's reconnect attempts (testReconnectWait and
+	// the reconnect follows, a round of the client's reconnect attempts (shortReconnectWait and
 	// nats.go's jitter) later.
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
@@ -236,7 +236,7 @@ func TestAPublishCancelledAsTheReconnectCompletesSendsNothing(t *testing.T) {
 
 	// The deadline is the test binary's less testwait's margin, far out, so publishBound's 5 s is the
 	// one PublishCoreContext keeps, and it is still ahead when the reconnect completes, a round of
-	// the client's reconnect attempts (testReconnectWait and nats.go's jitter) into the wait.
+	// the client's reconnect attempts (shortReconnectWait and nats.go's jitter) into the wait.
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	publishErr := publishAsTheReconnectCompletes(ctx, cancel)

@@ -51,26 +51,37 @@ func connectWithHandler(t *testing.T, hold func(*natsgo.Conn) error, opts ...bus
 }
 
 // A drain lets a delivery already in its handler finish before the connection closes. nats.go's
-// Drain only starts the drain, so returning when it returns would close under the handler. The
-// handler holds its delivery until Drain has begun nats.go's drain of the connection, so the
-// delivery is still in its handler while nats.go drains, and finishes then.
+// Drain only starts the drain, so returning when it returns, or once a flush after it, would close
+// under the handler. The handler holds its delivery until the test releases it. Drain's deadline
+// runs on the client's clock (WithClock), a fake nothing moves, and Drain arms it only once
+// nats.go's Drain has returned: with it armed, only the connection's close, which the held
+// delivery stops, or the fake can end Drain's wait, so a Drain that has returned by then did not
+// wait for the close.
 func TestDrainLetsAnInFlightDeliveryFinish(t *testing.T) {
 	t.Parallel()
-	client, finished := connectWithHandler(t, func(conn *natsgo.Conn) error {
-		// A connection that reads closed has been drained too, or closed under the handler by a
-		// Drain that did not wait for it; the handler then finishes rather than outlive the test.
-		return testwait.InHelper("bus", "Drain to begin nats.go's drain of the connection", func() bool {
-			return conn.IsDraining() || conn.IsClosed()
-		})
-	})
-	if err := client.Drain(5 * time.Second); err != nil {
+	release := make(chan struct{})
+	releaseHandler := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseHandler)
+	start := time.Now()
+	fake := clocktest.New(start)
+	client, finished := connectWithHandler(t, func(*natsgo.Conn) error {
+		<-release
+		return nil
+	}, bus.WithClock(fake))
+	const timeout = 5 * time.Second
+	drained := make(chan error, 1)
+	go func() { drained <- client.Drain(timeout) }()
+	// The handler's subscription is the connection's, not one the client holds, so the client's
+	// deliveries drain at once, on a timer due before the deadline: the timer due at the deadline
+	// is the one Drain arms after nats.go's Drain.
+	fake.AwaitArmedAt(t, "the timer of Drain's wait for the close", start.Add(timeout))
+	bus.RequireNothingYet(t, drained, "Drain's return with the delivery still in its handler")
+	releaseHandler()
+	if err := testwait.Receive(t, "Drain to return once the delivery finished", drained); err != nil {
 		t.Fatalf("drain: %v", err)
 	}
 	select {
-	case err := <-finished:
-		if err != nil {
-			t.Fatalf("the handler's wait for the drain: %v", err)
-		}
+	case <-finished:
 	default:
 		t.Fatal("Drain returned while a delivery was still in its handler")
 	}
@@ -81,9 +92,10 @@ func TestDrainLetsAnInFlightDeliveryFinish(t *testing.T) {
 
 // A drain that cannot finish closes the connection at its deadline, so a handler that never
 // returns cannot keep a shutting-down process alive. The deadline runs on the client's clock
-// (WithClock), a fake the test moves to the deadline once Drain has armed it there. The handler
-// holds its delivery until Drain has returned, so a Drain that waited for it would never return,
-// and the wait for Drain fails.
+// (WithClock), a fake the test stands just before the deadline once Drain has armed it there,
+// where Drain must still be waiting, and then moves to the deadline. The handler holds its
+// delivery until Drain has returned, so a Drain that waited for it would never return, and the
+// wait for Drain fails.
 func TestDrainClosesTheConnectionAtItsDeadline(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
@@ -100,10 +112,7 @@ func TestDrainClosesTheConnectionAtItsDeadline(t *testing.T) {
 	go func() { drained <- client.Drain(timeout) }()
 	// The handler's subscription is the connection's, not one the client holds, so the client's
 	// deliveries drain at once and Drain waits on the connection's own drain, until its deadline.
-	deadline := start.Add(timeout)
-	fake.AwaitArmedAt(t, "Drain's deadline, with the connection's drain held by the handler", deadline)
-	fake.Set(deadline)
-	err := testwait.Receive(t, "Drain to return at its deadline with the delivery still in its handler", drained)
+	err := bus.EndsOnlyAt(t, fake, start.Add(timeout), "the drain of the connection the handler holds", drained)
 	releaseHandler()
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("drain error = %v, want deadline exceeded", err)
@@ -243,11 +252,12 @@ func TestAPublishAfterDrainDoesNotReconnect(t *testing.T) {
 }
 
 // A delivery subscription whose handler outlasts the deadline does not hold the drain: Drain waits
-// for the subscriptions it drains only until the deadline, then closes the connection. The
-// deadline and the deliveries' share of it run on the client's clock (WithClock), a fake the test
-// moves to the deadline once Drain has armed the end of that share. The handler holds its delivery
-// until Drain has returned, so a Drain that waited for it would never return, and the wait for
-// Drain fails.
+// for the subscriptions it drains only until the end of their share of the deadline, then closes
+// the connection. The deadline and the deliveries' share of it run on the client's clock
+// (WithClock), a fake the test stands just before the end of that share once Drain has armed it
+// there, where Drain must still be waiting, and then moves to that end. The handler holds its
+// delivery until Drain has returned, so a Drain that waited for it would never return, and the
+// wait for Drain fails.
 func TestDrainClosesAtItsDeadlineWhileADeliverySubscriptionDrains(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
@@ -277,9 +287,7 @@ func TestDrainClosesAtItsDeadlineWhileADeliverySubscriptionDrains(t *testing.T) 
 	go func() { drained <- client.Drain(timeout) }()
 	// A drain shorter than 10 s keeps 30% of its timeout from its deliveries for the hooks
 	// (drainHookReserve), so the deliveries' share, which the held handler outlasts, ends at 70%.
-	fake.AwaitArmedAt(t, "the end of the deliveries' share of Drain's timeout", start.Add(timeout-timeout*3/10))
-	fake.Set(start.Add(timeout))
-	err = testwait.Receive(t, "Drain to return at its deadline with the delivery still in its handler", drained)
+	err = bus.EndsOnlyAt(t, fake, start.Add(timeout-timeout*3/10), "the deliveries' share of the drain", drained)
 	releaseHandler()
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("drain error = %v, want deadline exceeded", err)
@@ -374,14 +382,14 @@ func TestADrainWhileReconnectingRunsItsHooksOnAnEndedContext(t *testing.T) {
 // budget, would spend it on a subscription that delivers nothing yet. Drain returns once the
 // connection has drained, and the close ends the bind, which binds nothing: nats.go ends a request
 // still waiting at a close with ErrConnectionClosed, where the lost lookup left to itself ends with
-// its context's DeadlineExceeded once its 10 s have passed. The client waits testReconnectWait
+// its context's DeadlineExceeded once its 10 s have passed. The client waits shortReconnectWait
 // between its rounds of reconnect attempts, and the bind's lookup keeps JetStream's 10 s wait, so
 // the lost lookup still holds the bind in flight at the drain.
 func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
 	proxy := startRelayProxy(t, uri)
-	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.WithReconnectWait(testReconnectWait))
+	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.WithReconnectWait(shortReconnectWait))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
