@@ -316,6 +316,39 @@ test("a possible duplicate names the candidate and Create anyway forces the crea
   }
 });
 
+// The spec's design: the dialog keeps the duplicate notice it showed until the create ends, and
+// holds Create anyway while the create runs. A reader who pressed Create anyway still reads why
+// the button is there while its create is out.
+test("the duplicate notice stays while the create that Create anyway sent is out", async () => {
+  const answer = Promise.withResolvers<Issue>();
+  const calls: CreateIssueInput[] = [];
+  const view = renderDialog(userEvent.setup(), async (input) => {
+    calls.push(input);
+    if (input.force !== true) {
+      throw new ApiError(409, {
+        code: "POSSIBLE_DUPLICATE",
+        error: "possible duplicate of CORE-1: Calibrate the astrolabe",
+      });
+    }
+    return answer.promise;
+  });
+  try {
+    await projectPicked();
+    await view.user.click(screen.getByRole("textbox", { name: "Title" }));
+    await view.user.paste("Astrolabe calibration");
+    await view.user.click(screen.getByRole("button", { name: "Create" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("CORE-1");
+
+    await view.user.click(screen.getByRole("button", { name: "Create anyway" }));
+    await waitFor(() => expect(calls.map((call) => call.force)).toEqual([undefined, true]));
+    expect(screen.getByRole("alert")).toHaveTextContent("possible duplicate of CORE-1");
+  } finally {
+    const input = calls[1];
+    if (input !== undefined) await act(async () => answer.resolve(issue(input, "CORE-2")));
+    view.unmount();
+  }
+});
+
 // A create the reader stopped may have made the issue: the dialog says so, and that its Retry
 // asks again under the create's key (`retryLast`), rather than a failure it cannot know of.
 test("a create the reader stopped says Retry asks again under its key, not that it failed", async () => {
