@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -22,12 +23,22 @@ const suggestionOutcomePage = 1000
 // suggestionSchedule is the sweep's pace. minGap is the least time from one pass's start to the
 // next one's, whatever woke it (duty.WokenLoop.MinGap), and how long a pass that failed waits
 // before trying again; settle is how old an event or a newly recorded suggestion must be before a
-// pass judges by it (judgeSuggestionPage); page is suggestionOutcomePage. A test runs the loop
-// faster, or with a smaller page.
+// pass judges by it (judgeSuggestionPage), on the database's clock; page is suggestionOutcomePage.
+// clock measures gaps and due times, real when nil. waiting reports the loop's waits to tests
+// (duty.WokenLoop.Waiting) and is nil in production.
 type suggestionSchedule struct {
-	minGap time.Duration
-	settle time.Duration
-	page   int
+	minGap  time.Duration
+	settle  time.Duration
+	page    int
+	clock   clock.Clock
+	waiting func(at time.Time, ok bool)
+}
+
+func (s suggestionSchedule) timerClock() clock.Clock {
+	if s.clock != nil {
+		return s.clock
+	}
+	return clock.Real()
 }
 
 // suggestionOutcomeSchedule is the server's pace: a minute between passes, the period of the timer
@@ -268,7 +279,7 @@ update suggestion_outcome_cursor set event_id = coalesce($2::bigint, event_id)`
 // sweepSuggestionOutcomePages judges page after page up to safe, each in a transaction of its own
 // (judgeSuggestionPage), until one comes back short, and returns when what it held back for being
 // younger than settle is old enough to judge, or the zero time when it held back nothing.
-func sweepSuggestionOutcomePages(ctx context.Context, pool *store.Pool, safe int64, page int, settle time.Duration) (next time.Time, err error) {
+func sweepSuggestionOutcomePages(ctx context.Context, clk clock.Clock, pool *store.Pool, safe int64, page int, settle time.Duration) (next time.Time, err error) {
 	for {
 		full, settlesIn, err := judgeSuggestionPageInTransaction(ctx, pool, safe, page, settle)
 		switch {
@@ -277,7 +288,7 @@ func sweepSuggestionOutcomePages(ctx context.Context, pool *store.Pool, safe int
 		case full:
 			continue
 		case settlesIn > 0:
-			return time.Now().Add(settlesIn), nil
+			return clk.Now().Add(settlesIn), nil
 		}
 		return time.Time{}, nil
 	}
@@ -422,12 +433,13 @@ func suggestionOutcomePass(ctx context.Context, pool *store.Pool, horizon *event
 			return time.Time{}, fmt.Errorf("await the event log's safe horizon: %w", err)
 		}
 	}
-	next, err := sweepSuggestionOutcomePages(ctx, pool, safe, schedule.page, schedule.settle)
+	clk := schedule.timerClock()
+	next, err := sweepSuggestionOutcomePages(ctx, clk, pool, safe, schedule.page, schedule.settle)
 	if err != nil {
 		return time.Time{}, err
 	}
 	if horizon.Gap() != events.GapNone || horizon.Proven() > safe {
-		return time.Now().Add(schedule.minGap), nil
+		return clk.Now().Add(schedule.minGap), nil
 	}
 	return next, nil
 }
@@ -474,14 +486,17 @@ func RunSuggestionOutcomeSweep(ctx context.Context, pool *store.Pool, horizon *e
 
 func runSuggestionOutcomeSweep(ctx context.Context, pool *store.Pool, horizon *events.Horizon, wake <-chan struct{}, schedule suggestionSchedule) {
 	ctx = store.WithTransactionTracking(ctx)
+	schedule.clock = schedule.timerClock()
 	duty.RunWoken(ctx, duty.WokenLoop{
-		Wake:   wake,
-		MinGap: schedule.minGap,
+		Wake:    wake,
+		MinGap:  schedule.minGap,
+		Clock:   schedule.clock,
+		Waiting: schedule.waiting,
 		Pass: func(ctx context.Context) time.Time {
 			next, err := suggestionOutcomePass(ctx, pool, horizon, schedule)
 			if err != nil && ctx.Err() == nil {
 				slog.Warn("dispatch: suggestion outcome sweep failed", "error", err)
-				next = time.Now().Add(schedule.minGap)
+				next = schedule.clock.Now().Add(schedule.minGap)
 			}
 			if ctx.Err() != nil {
 				return time.Time{}
