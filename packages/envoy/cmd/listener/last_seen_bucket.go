@@ -94,7 +94,8 @@ const (
 	// answer came to within lastSeenOpenBound included, with the bucket, the wait before the next
 	// try (startRetry) and the error.
 	lastSeenOpenFailedLine = "last-seen bucket open failed; retrying"
-	// lastSeenOpenedLine is the INFO of the try that opened the bucket, with the bucket.
+	// lastSeenOpenedLine is the INFO of each try that opens the bucket, the first and each on a
+	// connection the client replaced, with the bucket.
 	lastSeenOpenedLine = "last-seen bucket opened: recording each session's last-seen time in it"
 	// lastSeenNotOpenedLine is the INFO an edge listener logs at its start in place of any try:
 	// its grant holds no call of the bucket (natsgrant.Edge).
@@ -109,6 +110,17 @@ const (
 // opens, so a healthy start has the bucket before the first registration. Until a try opens the
 // bucket the registry keeps last-seen times in its own process, as a listener without the bucket
 // always did, and nothing else waits on it: neither the lease's open nor its join.
+//
+// The handle follows the client's connection (bus.Client.Connection). A handle on a connection the
+// client replaced after its close reaches no server, so every record and read through it would
+// fail until the process restarts. So the loop goes on once the bucket is open: a reconnect hook
+// it adds to client (bus.Client.AddReconnectHook), which sends nothing and answers nil, wakes it at
+// each connection event, and when the client's connection is no longer the one the registry's
+// handle is on it opens the bucket again on the replacement, with the tries, lines and waits of
+// the first open, and gives the registry the new handle. A try there that fails takes the
+// replaced connection's handle from the registry (SetLastSeenBucket with the zero bus.KeyValue),
+// which keeps last-seen times in process again until a try opens the bucket. A reconnect in place
+// keeps the connection, and the handle with it.
 //
 // It never ends the process. A try the NATS grant refuses (bus.ErrPublishDenied, which
 // openLastSeen returns as the refusal arrives) is tried again after the wait logGrantRefusal
@@ -125,17 +137,38 @@ const (
 //
 // Every try and every wait runs under ctx, which the shutdown ends (listenerParts.stopLastSeen):
 // the loop reads ctx as soon as a try returns, before it reads the try's result, so a try the stop
-// cut logs nothing and gives the registry nothing, and a wait the stop cut ends the loop at once.
+// cut logs nothing and gives the registry nothing, and a wait the stop cut, for a try or for a
+// connection event, ends the loop at once.
 func startLastSeenBucket(ctx context.Context, client *bus.Client, replicas int, sessions *session.SessionRegistry, logger *logging.Logger) <-chan struct{} {
 	firstTry := make(chan struct{})
 	tried := sync.OnceFunc(func() { close(firstTry) })
+	reconnected := make(chan struct{}, 1)
+	client.AddReconnectHook(func(context.Context, *nats.Conn) error {
+		select {
+		case reconnected <- struct{}{}:
+		default:
+		}
+		return nil
+	})
 	go func() {
 		defer tried()
 		refusedWait, stateWait := durableBindPoll, durableBindPoll
 		clusterWait := clusterStateWait{next: durableBindPoll}
+		// on is the connection the registry's handle is on, nil while the registry has none.
+		var on *nats.Conn
 		var wait time.Duration
 		for waitUnlessDone(ctx, wait) == nil {
-			kv, err := openLastSeen(ctx, client.Connection(), replicas, lastSeenAge(sessions.LastSeenWindow()))
+			conn := client.Connection()
+			if on != nil && conn == on {
+				select {
+				case <-ctx.Done():
+					return
+				case <-reconnected:
+				}
+				wait = 0
+				continue
+			}
+			kv, err := openLastSeen(ctx, conn, replicas, lastSeenAge(sessions.LastSeenWindow()))
 			if ctx.Err() != nil {
 				return
 			}
@@ -143,7 +176,13 @@ func startLastSeenBucket(ctx context.Context, client *bus.Client, replicas int, 
 				sessions.SetLastSeenBucket(kv)
 				client.KeepBucket(bus.LastSeenBucket)
 				logger.Info(lastSeenOpenedLine, slog.String("bucket", bus.LastSeenBucket))
-				return
+				on, wait = conn, 0
+				tried()
+				continue
+			}
+			if on != nil {
+				sessions.SetLastSeenBucket(bus.KeyValue{})
+				on = nil
 			}
 			bucket := slog.String("bucket", bus.LastSeenBucket)
 			if code, ok := bus.ClusterStateAnswer(err); ok {

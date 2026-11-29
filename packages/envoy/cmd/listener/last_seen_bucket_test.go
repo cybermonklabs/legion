@@ -609,3 +609,103 @@ func TestTheLastSeenBucketsOpenWaitsOutTheClustersStateAndOpensOnceItTakesTheBuc
 		t.Fatalf("read %s's last-seen record once the bucket opened: %v\n%s", after, err, logs.String())
 	}
 }
+
+// The last-seen bucket follows a connection the bus client replaced. When nats.go gives up on the
+// client's connection and the client dials a replacement, the open's loop opens the bucket again
+// on the replacement and gives the registry that handle (startLastSeenBucket), as the registry's
+// own reconnect hook moves its watcher there (session.SessionRegistry.Rewatch): a registration
+// through the replacement records its session's last-seen time, the server's time of the
+// registration write, and once the session lapsed the registry answers its last_seen from that
+// record. A handle left on the closed connection fails every record and every read, so the pod
+// would answer no last_seen until it restarted.
+func TestTheLastSeenBucketFollowsAConnectionTheBusClientReplaced(t *testing.T) {
+	t.Parallel()
+	const machineID = "box-last-seen-replaced"
+	uri := testnats.URL(t)
+	client, err := bus.Connect([]string{uri}, bus.WithName("last-seen-replaced"))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	logs := &cmdtest.LockedBuffer{}
+	logger := logging.NewWithWriter(machineID, logs)
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionLogger(logger.Slog()))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
+	client.AddReconnectHook(sessions.Rewatch)
+	ctx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	tried := startLastSeenBucket(ctx, client, 1, sessions, logger)
+	testwait.Receive(t, "the last-seen bucket's first try to end", tried)
+
+	admin := testnats.Connect(t, uri)
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream()
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	registrations, err := js.KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("open the session bucket: %v", err)
+	}
+	seen, err := js.KeyValue(bus.LastSeenBucket)
+	if err != nil {
+		t.Fatalf("open the last-seen bucket: %v\n%s", err, logs.String())
+	}
+	// register registers sessionID through the registry and answers the time its `seen.` record
+	// holds, or false when the registration failed or the bucket holds no record of it.
+	register := func(sessionID string) (int64, bool) {
+		if err := sessions.Put(sessionID, session.SessionEntry{Port: 4242, MachineID: machineID}); err != nil {
+			return 0, false
+		}
+		entry, err := seen.Get(bus.LastSeenPrefix + dedupe.SessionToken(sessionID))
+		if err != nil {
+			return 0, false
+		}
+		var record struct {
+			At int64 `json:"at"`
+		}
+		if err := json.Unmarshal(entry.Value(), &record); err != nil || record.At == 0 {
+			return 0, false
+		}
+		return record.At, true
+	}
+	if _, ok := register("ses_last_seen_before_replacement"); !ok {
+		t.Fatalf("a registration before the connection was replaced recorded no last-seen time, so the row shows nothing:\n%s", logs.String())
+	}
+
+	closed := client.Connection()
+	closed.Close()
+	testwait.Eventually(t, "the bus client to install a connection in place of the one closed", func() bool {
+		return client.Connection() != closed && client.Connected()
+	})
+	const after = "ses_last_seen_after_replacement"
+	bound := listenerWaitBound(t)
+	var at int64
+	if !testwait.Holds(bound, 100*time.Millisecond, func() bool {
+		var recorded bool
+		at, recorded = register(after)
+		return recorded
+	}) {
+		t.Fatalf("no registration of %s through the replacement connection recorded its last-seen time within %s; the last log line: %s", after, bound, lastOutputLine(logs.String()))
+	}
+	written, err := registrations.Get(after)
+	if err != nil {
+		t.Fatalf("read %s's registration: %v", after, err)
+	}
+	if want := written.Created().UnixMilli(); at != want {
+		t.Fatalf("%s's last-seen record holds %d, want the server's time of its registration write, %d", after, at, want)
+	}
+	if err := registrations.Delete(after); err != nil {
+		t.Fatalf("take %s's registration out of the session bucket: %v", after, err)
+	}
+	testwait.Eventually(t, after+" to lapse in the registry", func() bool {
+		_, err := sessions.Get(after)
+		return errors.Is(err, natsgo.ErrKeyNotFound)
+	})
+	if got := sessions.LastSeen(t.Context(), after); got != at {
+		t.Fatalf("the registry answers the lapsed %s with last_seen %d, want its record's %d; the last log line: %s", after, got, at, lastOutputLine(logs.String()))
+	}
+}

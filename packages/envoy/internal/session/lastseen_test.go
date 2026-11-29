@@ -340,6 +340,137 @@ func TestALastSeenReadBackThatFindsANewerWriteRecordsNothing(t *testing.T) {
 	}
 }
 
+// behindGetKV is a session bucket whose direct get a copy one write behind the stream's leader
+// answers, as nats-server may hand a direct get to a copy that is 90% caught up (bus.KeyValue.Get):
+// Get answers a key put through it as the key stood before that put, no record for a key that
+// held none. It is no bus.LeaderReads, so a read from the leader goes to the stream.
+type behindGetKV struct {
+	natsgo.KeyValue
+	mu     sync.Mutex
+	before map[string]natsgo.KeyValueEntry
+}
+
+func (b *behindGetKV) Put(key string, value []byte) (uint64, error) {
+	before, err := b.KeyValue.Get(key)
+	if err != nil && !errors.Is(err, natsgo.ErrKeyNotFound) {
+		return 0, err
+	}
+	revision, err := b.KeyValue.Put(key, value)
+	if err == nil {
+		b.mu.Lock()
+		b.before[key] = before
+		b.mu.Unlock()
+	}
+	return revision, err
+}
+
+func (b *behindGetKV) Get(key string) (natsgo.KeyValueEntry, error) {
+	b.mu.Lock()
+	before, put := b.before[key]
+	b.mu.Unlock()
+	switch {
+	case !put:
+		return b.KeyValue.Get(key)
+	case before == nil:
+		return nil, natsgo.ErrKeyNotFound
+	}
+	return before, nil
+}
+
+// unansweredLeaderKV is behindGetKV whose stream's leader answers no read either (bus.LeaderReads).
+type unansweredLeaderKV struct {
+	*behindGetKV
+}
+
+var errLeaderUnanswered = errors.New("injected leader read with no answer")
+
+func (unansweredLeaderKV) NewestFromLeader(context.Context, string) (natsgo.KeyValueEntry, error) {
+	return nil, errLeaderUnanswered
+}
+
+// A registration write whose read back a copy behind the session bucket's leader answers is read
+// again from the leader and recorded. With ENVOY_NATS_REPLICAS above 1 such a copy can answer the
+// direct get (bus.KeyValue.Get) one write behind: no record for a first registration, the previous
+// write for a later one. Neither means a newer write replaced this one, so recordSeen reads the key
+// from the stream's leader, which holds every write, and records the server's time of this write,
+// with no WARN. A leader read that gets no answer either records nothing and is the WARN that
+// names the read back.
+func TestALastSeenReadBackThatACopyBehindAnswersIsReadAgainFromTheLeader(t *testing.T) {
+	client := setupNATS(t)
+	var logs syncBuffer
+	state := lastSeenBucket(t, client.Conn)
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1),
+		WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	reg.SetLastSeenBucket(state)
+	t.Cleanup(reg.StopWatch)
+	value, err := encodeSessionEntry(SessionEntry{Port: 4242, MachineID: "box-a"})
+	if err != nil {
+		t.Fatalf("encode the registration: %v", err)
+	}
+	stored := reg.watcher.KV()
+	behind := &behindGetKV{KeyValue: stored.Legacy(), before: map[string]natsgo.KeyValueEntry{}}
+	kv := bus.NewKeyValue(behind, stored.WatchHandle(), stored.Streams())
+
+	for _, row := range []struct {
+		name, sessionID string
+		// earlier is how many registrations of the session the bucket held before the one recorded.
+		earlier int
+	}{
+		{"a first registration, which the copy holds no record of", "ses_behind_first", 0},
+		{"a later registration, whose previous write the copy answers", "ses_behind_later", 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			for range row.earlier {
+				if _, err := stored.Put(row.sessionID, value); err != nil {
+					t.Fatalf("write an earlier registration of %s: %v", row.sessionID, err)
+				}
+			}
+			written, err := kv.Put(row.sessionID, value)
+			if err != nil {
+				t.Fatalf("write the registration of %s: %v", row.sessionID, err)
+			}
+			if entry, err := kv.Get(row.sessionID); err == nil && entry.Revision() >= written || err != nil && !errors.Is(err, natsgo.ErrKeyNotFound) {
+				t.Fatalf("UNKNOWN: the copy answers %s's revision %d with %v (%v), not a write behind, so the row reads nothing", row.sessionID, written, entry, err)
+			}
+			reg.recordSeen(context.Background(), kv, row.sessionID, written)
+			entry, err := state.Get(lastSeenKey(row.sessionID))
+			if err != nil {
+				t.Fatalf("read %s's last-seen record: %v\nregistry log:\n%s", row.sessionID, err, logs.String())
+			}
+			registration, err := stored.Get(row.sessionID)
+			if err != nil || registration.Revision() != written {
+				t.Fatalf("UNKNOWN: the session bucket answers %s with %v (%v), not the registration at revision %d", row.sessionID, registration, err, written)
+			}
+			var record seenRecord
+			if err := json.Unmarshal(entry.Value(), &record); err != nil || record.At != registration.Created().UnixMilli() {
+				t.Fatalf("last-seen record %q (%v), want the registration write's timestamp %d", entry.Value(), err, registration.Created().UnixMilli())
+			}
+			if got := logs.String(); strings.Contains(got, "level=WARN") {
+				t.Fatalf("the registry warned:\n%s", got)
+			}
+		})
+	}
+
+	t.Run("a leader read that gets no answer either", func(t *testing.T) {
+		const sessionID = "ses_behind_unanswered"
+		kv := bus.NewKeyValue(unansweredLeaderKV{behind}, stored.WatchHandle(), stored.Streams())
+		written, err := kv.Put(sessionID, value)
+		if err != nil {
+			t.Fatalf("write the registration of %s: %v", sessionID, err)
+		}
+		reg.recordSeen(context.Background(), kv, sessionID, written)
+		if entry, err := state.Get(lastSeenKey(sessionID)); !errors.Is(err, natsgo.ErrKeyNotFound) {
+			t.Fatalf("the unread write recorded %v, %v; want no last-seen record", entry, err)
+		}
+		if got := logs.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, "the registration write could not be read back") || !strings.Contains(got, errLeaderUnanswered.Error()) {
+			t.Fatalf("no WARN naming the read back that got no answer:\n%s", got)
+		}
+	})
+}
+
 // A write of the gap mark alone (SetRepositoryGap, ClearRepositoryGap) leaves the session's
 // last-seen time where its last registration put it, and a renewal of the stored entry
 // (RenewWithin) moves it to the renewal's stamp: the mark says nothing of whether the session

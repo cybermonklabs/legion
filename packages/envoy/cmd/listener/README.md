@@ -424,7 +424,7 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
   A longer session TTL raises the age: `ENVOY_SESSION_MAX_AGE`, or a session bucket that already keeps its records longer, at 6 h makes it 12 h 15 min (`lastSeenAge`).
   Each try of the bucket's open asks for that age, raises a bucket that keeps its keys for less (`bus.RaiseMaxAge`) and lowers none, and a TTL raised while the pods run reaches the bucket at the next pod's open.
   The records are in a bucket of their own so that their age keeps no lease or ledger record: `envoy_listener` keeps its keys 20 minutes.
-  The bucket is opened on the main client's connection, by a loop of its own that never ends the process ("Start" above); until it opens, at the start or later, the pod keeps last-seen times in its own process, which a restart forgets.
+  The bucket is opened on the main client's connection, by a loop of its own that never ends the process ("Start" above), and opened again on each connection the client dials to replace a closed one, so the records and reads follow the client's connection; until it opens, at the start or later, and after a try on such a replacement failed, until a later try opens it, the pod keeps last-seen times in its own process, which a restart forgets.
   With no record in the bucket - it was never written, a bucket with a shorter age removed it, or it could not be read within the request's budget - no pod answers one.
 
 - **Role-claim grace** counts from the machine's service start, `service_since` in the lease record:
@@ -512,7 +512,7 @@ The same grants hold the `envoy_last_seen` bucket, every session's last-seen rec
 A hub's users gain it only when envoy-infra renders their grant again; a pod whose grant lacks it serves all the same, keeping last-seen in its own process, and opens the bucket once the grant carries it ("Start" above).
 The grant reads each of the listener's other buckets by key too, a direct get on the key's own subject, and on every bucket it refuses a get by revision, a direct get on the stream's bare subject.
 So the listener reads back each write it must stamp, the lease's acquiring write and a session registration in `envoy_sessions`, by key, and counts it as its own only at the revision it wrote;
-another revision there means a newer write landed first.
+another revision there means a newer write landed first, except that a registration's read back that finds an older revision or no record, which a copy behind the stream's leader can answer, reads the key again from the leader, a stream message get the grant holds on `envoy_sessions` (`session.SessionRegistry`'s `recordSeen`).
 A listener whose grant refuses `envoy_listener` does not exit: it logs one ERROR, `listener lease unavailable: the NATS user lacks the grant for KV bucket envoy_listener; delivering without a lease`, with the `retry_in` of its next try, and delivers as the machine's one deliverer, receiving from the durable only while no other subscriber holds it push-bound and waiting for as long as one does.
 `/healthz` says so in `lease`: `"lease":"unavailable: missing NATS grant for KV bucket envoy_listener"`.
 The shared state above falls back to the pod's own: the ledger is in process, and the role-claim grace counts from the pod's own start.

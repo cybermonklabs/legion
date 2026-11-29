@@ -29,6 +29,11 @@ import (
 // lapsed session from the bucket's record alone, as every other pod of the fleet does: the times
 // this process kept before (seenLocal), those its watcher delivered before the call included,
 // answer nothing more, and each goes at its own deadline.
+//
+// The handle is on one NATS connection. The listener calls this again with a handle on each
+// connection its bus client dials to replace a closed one, and with the zero bus.KeyValue when a
+// try on that replacement fails: a registry given the zero value has no bucket and keeps
+// last-seen times in process again, as before its first call, until a later call gives it one.
 func (r *SessionRegistry) SetLastSeenBucket(kv bus.KeyValue) {
 	r.mu.Lock()
 	r.seen = kv
@@ -129,11 +134,18 @@ func lastSeenKey(sessionID string) string {
 // previous write's time, except after a put that ctx's end or the loss of its connection
 // abandoned, which may still land and record this write's time. The read is by key, a direct get
 // on the key's own subject, which the listener's grant allows; a get by revision is a direct get
-// on the stream's bare subject, which it does not.
-// A read that finds another revision, or no record, means a newer write replaced this one. A
-// registration's newer write records its own time; a rewrite of the stored entry
-// (rewriteStoredEntry: a gap mark, its clear, or a renewal) records none, so the record keeps the
-// time an earlier registration recorded until the next registration write records its own.
+// on the stream's bare subject, which it does not. With ENVOY_NATS_REPLICAS above 1 a copy up to
+// one write behind the stream's leader may answer that direct get (bus.KeyValue.Get), with the
+// revision before this write or, for a first registration, no record. So a read that finds an
+// older revision or no record reads the key again from the leader (bus.KeyValue.NewestFromLeader,
+// a stream message get, which the listener's grant allows on the session bucket as on every
+// bucket natsgrant.KVWrite grants), which holds every write the bucket took; a leader's answer
+// that holds neither this write nor a newer one, like a failed read, is the WARN.
+// A read that finds a newer revision, a deregistration's delete marker among them, means a newer
+// write replaced this one. A registration's newer write records its own time; a rewrite of the
+// stored entry (rewriteStoredEntry: a gap mark, its clear, or a renewal) records none, so the
+// record keeps the time an earlier registration recorded until the next registration write
+// records its own.
 func (r *SessionRegistry) recordSeen(ctx context.Context, kv bus.KeyValue, sessionID string, written uint64) {
 	r.mu.RLock()
 	seen := r.seen
@@ -142,8 +154,14 @@ func (r *SessionRegistry) recordSeen(ctx context.Context, kv bus.KeyValue, sessi
 		return
 	}
 	stored, _, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(sessionID) })
-	if errors.Is(err, nats.ErrKeyNotFound) || err == nil && stored.Revision() != written {
+	if errors.Is(err, nats.ErrKeyNotFound) || err == nil && stored.Revision() < written {
+		stored, _, err = bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.NewestFromLeader(ctx, sessionID) })
+	}
+	if err == nil && stored.Revision() > written {
 		return
+	}
+	if err == nil && stored.Revision() < written {
+		err = fmt.Errorf("the session bucket stream's leader holds revision %d of the key", stored.Revision())
 	}
 	if err != nil {
 		r.logger().Warn("session last-seen not recorded: the registration write could not be read back",

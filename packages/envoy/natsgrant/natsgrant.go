@@ -557,11 +557,13 @@ func keyedBucketCalls(bucket string, keys ...string) []string {
 // are the rights every machine's grant held on the `seen.` records when they were in the listener
 // state bucket. Each call is named by its function, as ListenerState's are. The listener opens
 // the bucket on its bus client's connection (cmd/listener/last_seen_bucket.go, openLastSeen): at
-// main's start, and at each later try of startLastSeenBucket until one opens it, for a pod whose
-// grant refused the bucket or whose cluster or account could not take it. The session registry's
-// last-seen records use that handle (session.SessionRegistry.SetLastSeenBucket); the bus client's
-// keeper takes only the bucket's name (bus.Client.KeepBucket) and raises it through the client's
-// own connection, as it raises the listener state bucket.
+// main's start, at each later try of startLastSeenBucket until one opens it, for a pod whose
+// grant refused the bucket or whose cluster or account could not take it, and again, with the
+// same calls, on each connection the client dials to replace a closed one. The session registry's
+// last-seen records use the handle on the client's connection of the moment
+// (session.SessionRegistry.SetLastSeenBucket); the bus client's keeper takes only the bucket's
+// name (bus.Client.KeepBucket) and raises it through the client's own connection, as it raises
+// the listener state bucket.
 //
 //   - $JS.API.STREAM.INFO.KV_envoy_last_seen: the open's lookups and its read of a found bucket,
 //     the copy and leader waits, the handle's open, the age raise's read (bus.RaiseMaxAge, from
