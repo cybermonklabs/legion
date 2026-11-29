@@ -457,7 +457,7 @@ func TestARoleMarkedSendKeptWhileTheDeployedStreamLacksTheKeptLaneAnswers503AndS
 // listener's client reads a narrowing between the two, is answered as the refusals above are: the
 // not-sent 503 recorded subject_not_deployed, whose line names no sender, and which leaves the
 // sender's count holding the message it had, so its next message is not refused for its rate. The
-// role's wake was reported before the keep, and the refusal forgives it (senderCharge.published).
+// role's wake was reported before the keep, and the refusal forgives it (senderCharge.keepFailed).
 // That holds for the role publish's keep (roleSend.noHolder) and for a role-marked send's
 // (keepRoleSend). The keep's publish is a stand-in that answers the error the bus answers, since
 // no narrowing can be timed to land between the question and the publish; it is asked once, and
@@ -510,21 +510,22 @@ func TestAKeepTheBusRefusesAfterTheWakeAnswers503AndCostsNothing(t *testing.T) {
 	}
 }
 
-// A keep whose publish no JetStream answers stored nothing and was not refused for the role: the
-// deployed stream does not capture the role's kept lane, as during a hub move's quiesce, and no
-// read of its subjects made for the request confirms that, so nothing refuses the publish before
-// it goes through JetStream, where no stream answers it (nats.ErrNoStreamResponse). It is
-// answered the 503 with Retry-After: 1 that says the message bus did not answer, recorded
-// bus_unavailable, never the not-sent text or the text of bus.ErrSubjectNotDeployed, since only
-// such a read may say that no subject captures the lane, and with no maybe_stored code. It costs
-// the sender nothing, the role's wake reported before the keep included, so its line names no
-// sender and its next message is not refused for its rate. The lane holds nothing, and no
-// exception goes out on any exception lane. That holds for the role publish's keep
-// (roleSend.noHolder) and for a role-marked send's (keepRoleSend). The publish is the real bus's
-// (bus.Client.PublishStoredAck): the kept lane is narrowed behind the listener's back, and its
-// client, which reads the deployed subjects on its own only every hour, still holds subjects that
-// capture the lane (narrowKeptLaneUnread), so neither the question before the wake nor the keep's
-// publish asks for a read.
+// A keep whose publish reaches JetStream, where no stream answers it (nats.ErrNoStreamResponse),
+// stored nothing and was not refused for the role: the deployed stream does not capture the role's
+// kept lane, as during a hub move's quiesce, no read of its subjects made for the request confirms
+// that, so nothing refuses the publish, and the listener holds its NATS connection, so the publish
+// goes through JetStream. It is answered the 503 with Retry-After: 1 that says the message bus did
+// not answer, recorded bus_unavailable, never the not-sent text or the text of
+// bus.ErrSubjectNotDeployed, since only such a read may say that no subject captures the lane, and
+// with no maybe_stored code. It costs the sender nothing, the role's wake reported before the keep
+// included, since neither send made a forward before its keep, so its line names no sender and its
+// next message is not refused for its rate. The lane holds nothing, and no exception goes out on
+// any exception lane. That holds for the role publish's keep (roleSend.noHolder) and for a
+// role-marked send's (keepRoleSend). The publish is the real bus's (bus.Client.PublishStoredAck):
+// the kept lane is narrowed behind the listener's back, and its client, which reads the deployed
+// subjects on its own only every hour, still holds subjects that capture the lane
+// (narrowKeptLaneUnread), so neither the question before the wake nor the keep's publish asks for
+// a read.
 func TestAKeepNoJetStreamAnswersDuringANarrowingNoFreshReadConfirmsAnswers503AndCostsNothing(t *testing.T) {
 	t.Parallel()
 	for _, path := range []struct {

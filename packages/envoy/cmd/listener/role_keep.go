@@ -716,10 +716,18 @@ func keepsNothing(cfg listenerDeliveryHandlerConfig, role string) error {
 // publish is refused by the publish itself, on a read of its own, which each give-up answers with
 // the same 503 and no charge, though its wake has gone out. A narrowing no read made for the
 // request confirms - the subjects the client holds still capture the lane, or the read cannot be
-// made - refuses nothing, and the keep's publish goes through JetStream, where no stream answers
-// it (keepUnanswered): each give-up answers that with the 503 with Retry-After: 1 that says the
-// message bus did not answer, since only such a read may say that no subject captures the lane,
-// and with no charge either, its wake included.
+// made - refuses nothing. While the listener holds its NATS connection, or gets it back within
+// the keep's window (roleKeepPublishWindow), the keep's publish then goes through JetStream, where
+// no stream answers it (keepUnanswered): each give-up answers that with the 503 with
+// Retry-After: 1 that says the message bus did not answer, since only such a read may say that no
+// subject captures the lane, and with no charge either, its wake included. With no connection for
+// the whole of that window, the keep's publish waits for a reconnect and fails having sent
+// nothing, as every keep made while NATS is down does: the publish route answers it with the 404
+// unclaimed or holder_lapsed and raises its refusal exception (roleSend.noHolder,
+// publishRefusalException), a role-marked send answers it with the bus-unavailable 503 with
+// Retry-After: 1 (keepRoleSend), and on both the wake costs the sender one. On the publish route
+// a send whose earlier forward failed with no refusal costs one whatever its keep meets, since
+// that forward may have stored the message (sendToRole).
 func keptLaneRefusal(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) error {
 	if keepsNothing(cfg, role) != nil {
 		return nil
@@ -730,13 +738,17 @@ func keptLaneRefusal(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 // keepUnanswered reports whether a keep that failed with err (keepForNextHolder) stored nothing
 // because no JetStream answered its publish (nats.ErrNoStreamResponse, nats.go's answer to a
 // JetStream publish no stream takes, after its retries of the no-responders status): the deployed
-// stream does not capture the role's kept lane and no read of its subjects made for the keep
-// confirmed that (keptLaneRefusal), so the publish went through JetStream. No send of it went out
-// unanswered (mayHaveStored) and no earlier publish under its message id was in process
-// (earlierAttemptInProcess), so the lane holds nothing of it. The two give-up paths that answer a
-// sender, the publish route's (roleSend.noHolder) and a role-marked send's (keepRoleSend), answer
-// it with the bus-unavailable 503 with Retry-After: 1 (requestRecord.refuseBusUnavailable) and
-// charge nothing for it, the wake reported before it included.
+// stream does not capture the role's kept lane, no read of its subjects made for the keep
+// confirmed that (keptLaneRefusal), and the listener held its NATS connection, or got it back,
+// within the keep's window (roleKeepPublishWindow), so the publish went through JetStream. No send
+// of it went out unanswered (mayHaveStored) and no earlier publish under its message id was in
+// process (earlierAttemptInProcess), so the lane holds nothing of it. A keep with no connection
+// for the whole of that window fails with its wait for a reconnect instead, which this does not
+// report. The two give-up paths that answer a sender, the publish route's (roleSend.noHolder) and
+// a role-marked send's (keepRoleSend), answer it with the bus-unavailable 503 with Retry-After: 1
+// (requestRecord.refuseBusUnavailable) and forgive the wake reported before it
+// (senderCharge.keepFailed), which leaves standing the mark of an earlier forward of the same
+// send that may have stored the message (sendToRole).
 func keepUnanswered(err error) bool {
 	return errors.Is(err, nats.ErrNoStreamResponse) && !mayHaveStored(err) && !earlierAttemptInProcess(err)
 }

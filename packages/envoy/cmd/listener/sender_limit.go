@@ -152,12 +152,16 @@ func (l *senderLimit) admit(w http.ResponseWriter, r *http.Request, record *requ
 }
 
 // senderCharge is one message's take from its sender's count (senderLimit.take). The route marks
-// it as it goes, with two marks that a repeat verdict treats differently. woke marks a wake
-// reported for the message, and forgive, where the stream or the role's kept lane answers that the
-// message repeats one already stored, cancels it: such a repeat costs nothing, also after a wake
-// report. stored marks a message the route stored, may have stored, or answered 504 for, and
-// nothing cancels it, since a repeat verdict after a send that may have stored the message may
-// name that send's own copy. A message the route may have stored is a publish the stream did not
+// it as it goes, with two marks that forgive treats differently. woke marks a wake reported for
+// the message, and forgive cancels it, so the message costs nothing, also after a wake report: a
+// repeat of one already stored that the stream or the role's kept lane answers (published,
+// roleSend.kept, keepRoleSend), a publish the bus refused before it sent anything because the
+// deployed stream does not capture its topic (published, bus.ErrSubjectNotDeployed), and a keep
+// for the role's next holder whose publish no JetStream answered (keepFailed, keepUnanswered).
+// stored marks a message the route stored, may have stored, or answered 504 for, and nothing
+// cancels it, forgive included, since a repeat verdict after a send that may have stored the
+// message may name that send's own copy, and a keep that stored nothing after such a send leaves
+// that copy where it is. A message the route may have stored is a publish the stream did not
 // acknowledge, a duplicate verdict that answers the bus's resend after a closed connection
 // (published), and a role forward that failed with no refusal (sendToRole).
 //
@@ -196,8 +200,11 @@ func (c *senderCharge) stored() {
 	}
 }
 
-// forgive marks the message as a repeat of one already stored, which costs nothing, also after a
-// wake report (woke). It leaves a stored mark standing.
+// forgive marks the message as one that costs nothing, also after a wake report (woke): a repeat
+// of one already stored that the stream or the role's kept lane answers, a publish the bus refused
+// before it sent anything (published, bus.ErrSubjectNotDeployed), and a keep for the role's next
+// holder whose publish no JetStream answered (keepFailed, keepUnanswered). It leaves a stored mark
+// standing, so a message the route stored or may have stored still costs one.
 func (c *senderCharge) forgive() {
 	if c != nil {
 		c.forgiven = true
@@ -207,10 +214,9 @@ func (c *senderCharge) forgive() {
 // published marks the charge by the stream's answer to the route's publish of the message
 // (bus.Client.PublishAckWithin for the send route and bus.Client.PublishAckOn for the topic
 // publish, through publishPastInProcess), the one rule the send route and the topic publish
-// share. A role-marked send's keep that failed is charged by it too (keepRoleSend), and so is the
-// publish route's keep the bus refused before it sent anything (roleSend.noHolder). A publish that
-// may have stored the message (mayHaveStored) costs one whatever the route answers. A publish the
-// bus refused because the deployed stream does not capture a topic this build stores
+// share. A keep for the role's next holder that failed is charged by it too, through keepFailed.
+// A publish that may have stored the message (mayHaveStored) costs one whatever the route answers.
+// A publish the bus refused because the deployed stream does not capture a topic this build stores
 // (bus.ErrSubjectNotDeployed) sent nothing and costs nothing, a wake reported for it included: the
 // route answers it 503 with Retry-After: 1, and a sender that sends it again once the stream
 // captures the topic must not meet a 429 for a message nothing took. The send route asks the bus
@@ -237,6 +243,22 @@ func (c *senderCharge) published(ack bus.StoredAck, err error) {
 		c.forgive()
 	default:
 		c.stored()
+	}
+}
+
+// keepFailed marks the charge for a keep for the role's next holder (keepForNextHolder) that
+// failed with err: every failure of a role-marked send's keep (keepRoleSend), and the publish
+// route's keep the bus refused before it sent anything or no JetStream answered
+// (roleSend.noHolder). The keep's publish is charged by the rule every publish is (published):
+// one that may have stored the copy costs one, one the bus refused before it sent anything
+// (bus.ErrSubjectNotDeployed) is forgiven, and any other marks nothing, which leaves the wake
+// reported before the keep to cost one. A publish no JetStream answered (keepUnanswered) stored
+// nothing, so it is forgiven too. A forgiven keep costs nothing, the wake included, unless a
+// stored mark stands (forgive).
+func (c *senderCharge) keepFailed(err error) {
+	c.published(bus.StoredAck{}, err)
+	if keepUnanswered(err) {
+		c.forgive()
 	}
 }
 

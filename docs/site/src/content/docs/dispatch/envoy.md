@@ -285,14 +285,22 @@ stores an expiry notice for Dispatch instead (below). The one failed keep that i
 keep while the stream does not capture the role's kept lane `notifications.envoy.kept.role.<role>`,
 as during a hub move's quiesce. When a read of its subjects made for the request confirms that, the
 listener sends nothing and answers the `503` with `Retry-After: 1` that says the message was not
-sent and may be sent again later; when no such read confirms it, no JetStream answers the keep,
-and the listener answers the `503` with `Retry-After: 1` that says the message bus did not answer.
-Neither costs the sender anything or raises an exception. It asks before it raises the role's wake
-report,
+sent and may be sent again later. When no such read confirms it, because the subjects the listener
+holds still capture the lane or the read cannot be made, and the listener is connected to NATS
+within the two seconds a keep may take, the keep goes through JetStream, where no stream answers
+it, and the listener answers the `503` with `Retry-After: 1` that says the message bus did not
+answer.
+Neither costs the sender anything or raises an exception, unless an earlier forward of the same
+send failed without a refusal: that forward may have stored the message, so the send costs one. The
+listener asks before it raises the role's wake report,
 so a refusal it finds then raises none. A send that Dispatch marks with a role, which the listener
 would keep, is answered the same way. The same message sent again is kept once the stream captures
 the kept lane again. A dead letter refused so is sent
-again by a later walk, and a repeated wake report by the next sweep. If the holder does not take
+again by a later walk, and a repeated wake report by the next sweep. A keep made while the listener
+has no connection to NATS, and gets none back within those two seconds, sends nothing whatever the
+stream captures: the role publish is the `404` above, with its exception, and a send that Dispatch
+marks with a role is the `503` with `Retry-After: 1` that says the message bus did not answer. Each
+costs the sender one, for the role's wake report. If the holder does not take
 the message's delivery mode, the refusal is
 `403`; and if the stream has not stored the forward to a live holder within four seconds, it is
 `504` naming the holder, with the reason `delivery_failed`, and that message is not kept: send it
@@ -895,21 +903,25 @@ messages that has a sender. A caller that writes its own request can give anothe
 limit is not a security boundary.
 
 A counted message costs one when the listener stores it, may have stored it or reports a wake for
-it, whatever the answer is. A role send answered `504` costs one whether or not a forward went
-out, also when the window ended before the first forward. The listener does not tell a `504` that
-forwarded nothing from one whose forward the stream may hold. A `503` after the listener sent the
+it, whatever the answer is, except where this section says it costs nothing. A role send answered
+`504` costs one whether or not a forward went out, also when the window ended before the first
+forward. The listener does not tell a `504` that forwarded nothing from one whose forward the
+stream may hold. A `503` after the listener sent the
 message to the stream, such as a write whose acknowledgement did not arrive in time, costs one
 too, since the stream may hold it. A message the listener refuses before any store or wake report
 costs nothing, such as a `400`, a `403`, a `413` or a `503` before the listener sent anything,
 one while it waits for NATS to reconnect among them. A repeat that the listener recognises costs
 nothing too: one the stream answers as a `duplicate`, a repeat of a role message kept for the
 role's next holder, and a repeat of a role forward the route made in the last 10 minutes. So does
-an echo, a role message from the session that holds the role. A `duplicate` that answers the
+an echo, a role message from the session that holds the role. So does a role message whose keep
+for the role's next holder stored nothing because the stream does not capture the role's kept lane,
+answered with a `503` as above, though its wake report went out. A `duplicate` that answers the
 listener's own second send, made after its connection to NATS closed under the first, costs one,
-since the first may have stored the message. A role send's echo, repeat or `403` costs nothing
-only while the send has made no forward. After an earlier forward of the same send it costs one,
-as any answer then does, since that forward may have stored the message. A repeat that finds the
-count at 0 is refused as a new message is, because the listener reads the count first.
+since the first may have stored the message. A role send's echo, repeat, `403` or keep that stored
+nothing costs nothing only while the send has made no forward. After an earlier forward of the same
+send it costs one, as any answer then does, since that forward may have stored the message. A
+repeat that finds the count at 0 is refused as a new message is, because the listener reads the
+count first.
 
 Each listener process keeps its counts in its own memory. So each replica of a listener keeps its
 own count for a session, and a restart fills each count again. The start log states the limit in

@@ -210,7 +210,7 @@ attempt:
 | The server denies the publish under this listener's own grant (`bus.ErrPublishDenied`) | `403 {"error":"envoy: the message bus denied the publish under this listener's own permissions: <reason>"}` with no `Retry-After`, recorded `publish_denied` (below) |
 | NATS was reconnecting: the publish waited for the connection until the budget ended, or the connection dropped under the publish after that wait (`bus.ErrReconnecting`) | `503 {"error":"envoy: the message bus did not answer: <reason>"}` with `Retry-After: 1`, whose reason says `bus: NATS is reconnecting`; nothing was sent, and nothing is sent later, unless the reason also says that the stream did not acknowledge the publish, so it may hold the message (`bus.ErrUnacknowledged`): an earlier send of it went out before the connection closed |
 | A clustered stream refuses the publish because an earlier publish under the same message id is still in process (`bus.ErrDuplicateInProcess`) | The listener publishes again every 50 ms until the stream names the earlier copy, and answers that copy as the duplicate rows above do (`publishPastInProcess`, `publishHeld`); a request whose budget ends first gets `503 {"error":"envoy: an earlier attempt of this message is still being stored: <reason>","code":"maybe_stored"}` with `Retry-After: 1`, recorded `earlier_attempt_in_process`, which costs its sender nothing unless a send of its own went out unanswered |
-| The deployed stream does not capture the subject the send is published on, a subject this build stores, as during a hub move's quiesce, as a read of its subjects made for the request confirms (`bus.ErrSubjectNotDeployed`; a read that cannot be made refuses nothing): the target's agent subject; for a send the hand-off row above takes, the hand-off subject `notifications.legion.<legion_project>.agents.<session>`; or, for a send marked with a `role` that the listener keeps for the role's next holder (`202` with `kept`, in the route table above), the role's kept lane `notifications.envoy.kept.role.<role>`, which the listener asks of the bus before it reports the role's wake (`keptLaneRefusal`), so a refusal found then reports no wake | `503 {"error":"envoy: the message was not sent, and may be sent again later: <reason>"}` with `Retry-After: 1`, recorded `subject_not_deployed`, with nothing sent or stored, and no charge to the sender; the prefix is `MESSAGE_NOT_SENT_PREFIX` in `packages/contracts`, which `envoy-client` reads as a message nothing stored, so the caller may send it again later; a keep on the role's kept lane that no such read confirms, so that no JetStream answers its publish (`keepUnanswered`), is instead the next row's `503` that says the message bus did not answer, with `Retry-After: 1`, recorded `bus_unavailable`, with nothing stored and no charge to the sender, its wake included |
+| The deployed stream does not capture the subject the send is published on, a subject this build stores, as during a hub move's quiesce, as a read of its subjects made for the request confirms (`bus.ErrSubjectNotDeployed`; a read that cannot be made refuses nothing): the target's agent subject; for a send the hand-off row above takes, the hand-off subject `notifications.legion.<legion_project>.agents.<session>`; or, for a send marked with a `role` that the listener keeps for the role's next holder (`202` with `kept`, in the route table above), the role's kept lane `notifications.envoy.kept.role.<role>`, which the listener asks of the bus before it reports the role's wake (`keptLaneRefusal`), so a refusal found then reports no wake | `503 {"error":"envoy: the message was not sent, and may be sent again later: <reason>"}` with `Retry-After: 1`, recorded `subject_not_deployed`, with nothing sent or stored, and no charge to the sender; the prefix is `MESSAGE_NOT_SENT_PREFIX` in `packages/contracts`, which `envoy-client` reads as a message nothing stored, so the caller may send it again later; a keep on the role's kept lane that no such read confirms, whose publish then reaches JetStream because the listener holds its NATS connection or gets it back within the keep's 2 s, where no stream answers it (`keepUnanswered`), is instead the next row's `503` that says the message bus did not answer, with `Retry-After: 1`, recorded `bus_unavailable`, with nothing stored and no charge to the sender, its wake included; a keep made while the listener has no NATS connection for the whole of the keep's 2 s sends nothing, whatever the stream captures, and is the `503` that says the message bus did not answer, with `Retry-After: 1`, with its wake charged |
 | Any other publish failure | `503` with the prefix `envoy: the message bus did not answer` and `Retry-After: 1`, carrying the bus's own reason |
 | Before the store read, the sending agent session's count under the operator's sender limit holds no message (below) | `429` with `Retry-After`, recorded `sender_rate_limited`, with nothing read, reported or stored |
 
@@ -242,12 +242,19 @@ quiesce, as a read of its subjects made for the request confirms, is the send ro
 `503` with `Retry-After: 1`, recorded `subject_not_deployed`. The route asks the bus before it
 reports the role's wake (`keptLaneRefusal`), so such a refusal reports no wake; a narrowing the
 stream takes after that question and before the keep's publish is refused by the publish itself,
-on a read of its own (`bus.Client.PublishStoredAck`), after the wake. A keep whose publish no
-JetStream answers, because the stream does not capture the lane and no read made for the request
-confirms that (`keepUnanswered`), is the `503` with `Retry-After: 1` whose error begins
-`envoy: the message bus did not answer`, recorded `bus_unavailable`. Neither keeps anything or
-raises a refusal exception, and neither costs the sender anything, a wake reported before the keep
-included (`roleSend.keepNotSent`). A role topic's send then runs on within its own
+on a read of its own (`bus.Client.PublishStoredAck`), after the wake. A keep whose publish
+reaches JetStream, where no stream answers it, because the stream does not capture the lane and no
+read made for the request confirms that (`keepUnanswered`), is the `503` with `Retry-After: 1`
+whose error begins `envoy: the message bus did not answer`, recorded `bus_unavailable`; its
+publish reaches JetStream when the listener holds its NATS connection, or gets it back within the
+keep's 2 s, and the subjects the listener holds still capture the lane or the read cannot be made.
+Neither keeps anything or raises a refusal exception, and neither costs the sender anything, a
+wake reported before the keep included (`roleSend.keepNotSent`, `senderCharge.keepFailed`),
+unless an earlier forward of the same send failed with no refusal, which may have stored the
+message, so the send costs one (`sendToRole`). A keep made while the listener has no NATS
+connection for the whole of the keep's 2 s is neither: its publish waits for a reconnect and sends
+nothing, whatever the stream captures, and it is a keep that failed, the 404 above with its
+refusal exception, whose wake costs the sender one. A role topic's send then runs on within its own
 4 s and answers its 200, 202, 403 `capability` or 504 as "Role delivery and exceptions" says.
 
 A publish the server denies under this listener's own grant (`bus.ErrPublishDenied`) is the
@@ -308,9 +315,13 @@ message id, and nothing for a hand-off refused before anything was sent because 
 stream does not capture the hand-off subject, as a read of its subjects made for the hand-off's
 publish confirms (`bus.ErrSubjectNotDeployed`). A role send whose keep the bus refused before anything was sent,
 because the deployed stream does not capture the role's kept lane, costs nothing, on the publish
-route and for a send marked with a `role` alike, also when the refusal came after the role's wake
-(`senderCharge.published`), and so does one whose keep no JetStream answered because no read made
-for the request confirmed that, though its wake has gone out (`keepUnanswered`). A role send's
+route and for a send marked with a `role` alike, also when the refusal came after the role's wake,
+and so does one whose keep reached JetStream, where no stream answered it, because no read made
+for the request confirmed that, though its wake has gone out (`senderCharge.keepFailed`,
+`keepUnanswered`). On the publish route either costs one after an earlier forward of the same send
+that failed with no refusal, since that forward may have stored the message (`sendToRole`). A keep
+made while the listener has no NATS connection for the whole of the keep's 2 s sends nothing and
+costs one on both routes, since the role's wake has gone out. A role send's
 `504` costs one whether or not a forward went
 out, also when the window ended before the first forward (`roleSend.timedOut`), and so does its
 `503` for a window that ended with its forward in process (`roleSend.maybeStored`). A role send
@@ -565,10 +576,14 @@ was refused or failed, but for two keeps of a role's kept lane that the deployed
 capture. A keep the bus refused before it sent anything, as a read of its subjects made for the
 request confirms (`bus.ErrSubjectNotDeployed`), is the not-sent `503` recorded
 `subject_not_deployed` ("Send and publish answers"), with no wake reported when the listener found
-the refusal before the wake (`keptLaneRefusal`). A keep whose publish no JetStream answered,
-because no such read confirmed it (`keepUnanswered`), is the `503` with `Retry-After: 1` that says
-the message bus did not answer, recorded `bus_unavailable`. Neither costs the sender anything, a
-wake reported before the keep included. A publish that names no `source_session` is not kept, because the dead
+the refusal before the wake (`keptLaneRefusal`). A keep whose publish reached JetStream, where no
+stream answered it, because no such read confirmed the narrowing while the listener held its NATS
+connection, or got it back within the keep's 2 s (`keepUnanswered`), is the `503` with
+`Retry-After: 1` that says the message bus did not answer, recorded `bus_unavailable`. Neither
+costs the sender anything, a wake reported before the keep included, unless an earlier forward of
+the same send failed with no refusal, which may have stored the message. A keep made while the
+listener has no NATS connection for the whole of the keep's 2 s is neither: its publish waits for a
+reconnect and sends nothing, and it is the `404`, whose wake costs the sender one. A publish that names no `source_session` is not kept, because the dead
 letter of a copy that expires goes to that session and there is none: its 404's `error` names the
 role and says that nothing was kept and why, and the listener reads that the role has no live
 holder from the role bucket stream's leader and the holder's registration from the session bucket

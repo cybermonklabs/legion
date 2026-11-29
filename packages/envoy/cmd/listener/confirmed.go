@@ -158,10 +158,10 @@ func forwardRequest(item contracts.Envelope) string {
 // which the stream may have stored for the holder it went to, and a window that ended cost one.
 // The mark of a forward that may have been stored stands whatever the send answers next
 // (senderCharge.stored): a forward refused, an echo, a repeat the route's own record or the kept
-// lane answers, and a 403. A repeat the kept lane answers is forgiven, which cancels the wake's
-// mark alone, and so is a keep whose own publish the bus refused before it sent anything
-// (senderCharge.published); every other answer marks nothing, so where no forward may have been
-// stored the route's deferred settle gives the take back.
+// lane answers, a 403, and a keep that failed. A repeat the kept lane answers is forgiven, which
+// cancels the wake's mark alone, and so is a keep whose own publish the bus refused before it sent
+// anything or no JetStream answered (senderCharge.keepFailed); every other answer marks nothing,
+// so where no forward may have been stored the route's deferred settle gives the take back.
 type roleSend struct {
 	w      http.ResponseWriter
 	record *requestRecord
@@ -417,16 +417,22 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 // refuses before it sends anything, because the deployed stream does not capture that lane
 // (bus.ErrSubjectNotDeployed), as during a hub move's quiesce, as a read of its subjects that
 // started after the question asked confirms. It is asked before the wake (keptLaneRefusal) and
-// answered the not-sent 503 recorded subject_not_deployed, with no wake, no refusal exception and
-// no charge (keepNotSent). A keep whose own publish (bus.Client.PublishStoredAck) the bus refuses
-// so, on a read of its own after a narrowing since that question, is answered the same 503 and
-// costs nothing, though its wake has gone out (senderCharge.published). The other is a keep whose
-// publish no JetStream answers, because the stream does not capture the lane and no read made for
-// the request confirms that, so nothing refused the publish before it went through JetStream
-// (keepUnanswered). It is answered the bus-unavailable 503 with Retry-After: 1, recorded
+// answered the not-sent 503 recorded subject_not_deployed, with no wake and no refusal exception
+// (keepNotSent). A keep whose own publish (bus.Client.PublishStoredAck) the bus refuses so, on a
+// read of its own after a narrowing since that question, is answered the same 503, though its wake
+// has gone out. The other is a keep whose publish reaches JetStream, where no stream answers it
+// (keepUnanswered): the listener holds its NATS connection, or gets it back within the keep's
+// window (roleKeepPublishWindow), and no read made for the request confirms that the stream does
+// not capture the lane, since the subjects the client holds still capture it or the read could
+// not be made. It is answered the bus-unavailable 503 with Retry-After: 1, recorded
 // bus_unavailable, whose text does not say that the stream does not capture the lane, since only
-// such a read may say that. It raises no refusal exception and costs nothing, though its wake has
-// gone out (keepNotSent).
+// such a read may say that, and it raises no refusal exception (keepNotSent). Neither costs the
+// sender anything, a wake reported before the keep included (senderCharge.keepFailed), unless an
+// earlier forward of the same send failed with no refusal, which may have stored the message for
+// the holder it went to and marked the charge so (sendToRole): such a send costs one. A keep made
+// while the listener has no NATS connection for the whole of the keep's window is neither: its
+// publish waits for a reconnect and fails having sent nothing, and it is answered as a keep that
+// failed is, the 404 above with its refusal exception, and its wake costs the sender one.
 //
 // A send whose keep would tell nobody (keepTellsNobody: no source session, and no Dispatch post
 // delivered) keeps nothing and gets that same 404, with the same reason, holder fields and
@@ -486,16 +492,10 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		} else if kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item); err == nil {
 			s.kept(result, kept)
 			return
-		} else if notSent(err) {
-			// A narrowing the client read after keptLaneRefusal: the keep sent nothing, so it
-			// costs nothing, its wake included.
-			s.record.charge.published(bus.StoredAck{}, err)
-			s.keepNotSent(err)
-			return
-		} else if keepUnanswered(err) {
-			// A narrowing no read confirmed: the keep's publish went through JetStream and nothing
-			// answered it, so it stored nothing and costs nothing, its wake included.
-			s.record.charge.forgive()
+		} else if notSent(err) || keepUnanswered(err) {
+			// The keep stored nothing: it costs nothing, its wake included, unless an earlier
+			// forward may have stored the message (senderCharge.keepFailed).
+			s.record.charge.keepFailed(err)
 			s.keepNotSent(err)
 			return
 		}
@@ -516,9 +516,10 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 // refused before it sent anything, because the deployed stream does not capture that lane, as a
 // read of its subjects made for the question confirms (keptLaneRefusal, or the keep's own publish,
 // bus.Client.PublishStoredAck), is the not-sent 503 with Retry-After: 1, recorded
-// subject_not_deployed (requestRecord.refuseBusUnavailable, notSent). A keep whose publish no
-// JetStream answered, because no such read confirmed it (keepUnanswered), is the bus-unavailable
-// 503 with Retry-After: 1 under busUnansweredPrefix, recorded bus_unavailable.
+// subject_not_deployed (requestRecord.refuseBusUnavailable, notSent). A keep whose publish went
+// through JetStream and no stream answered, as no such read confirmed that the stream does not
+// capture the lane (keepUnanswered), is the bus-unavailable 503 with Retry-After: 1 under
+// busUnansweredPrefix, recorded bus_unavailable.
 func (s *roleSend) keepNotSent(err error) {
 	s.record.refuseBusUnavailable(s.w, err)
 	s.settle(sendFailed)
