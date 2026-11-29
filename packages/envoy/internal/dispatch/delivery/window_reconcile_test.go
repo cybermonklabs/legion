@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -45,17 +46,20 @@ func (c *windowTestCI) set(state cistore.State, present bool, err error) {
 // windowTestGitHub is a fake of the reads the window reconcile makes of GitHub: the merge queue,
 // the approval search, which answers pulls, and the direct read, which answers direct by number
 // and null with a NOT_FOUND error for a number it lacks, as GitHub answers a pull request it
-// refuses. It fails the test on a query that asks for a check rollup.
+// refuses. A REST read of a pull request, which only the repair of a missing head row makes,
+// answers rest by number and 404 for a number it lacks. It fails the test on a query that asks
+// for a check rollup.
 type windowTestGitHub struct {
 	mu           sync.Mutex
 	pulls        []map[string]any
 	direct       map[int]map[string]any
+	rest         map[int]map[string]any
 	failSearchOf string // a repository whose search GitHub refuses as a whole
 	stackRefused bool   // the search refuses its first node's stack fields
 	beforeQueue  func()
 	queue        []any // the merge queue's entries; none when nil
 	directReads  int
-	restPulls    int // REST reads of a pull request, which the window never makes
+	restPulls    int // REST reads of a pull request
 }
 
 func windowTestPull(number int, base string) map[string]any {
@@ -78,7 +82,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 	pool, ctx := deliveryTestPool(t)
 	seedWindowHead(t, ctx, pool, "acme/widgets", 7, "main")
 	fake := newFakeGitHub(t)
-	state := &windowTestGitHub{pulls: []map[string]any{windowTestPull(7, "main")}, direct: map[int]map[string]any{}}
+	state := &windowTestGitHub{pulls: []map[string]any{windowTestPull(7, "main")}, direct: map[int]map[string]any{}, rest: map[int]map[string]any{}}
 	fake.handle("POST /graphql", func(w http.ResponseWriter, req *http.Request) {
 		var body struct {
 			Query     string         `json:"query"`
@@ -157,11 +161,21 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			map[string]any{"type": "code_scanning", "parameters": map[string]any{"code_scanning_tools": []any{map[string]any{"tool": "CodeQL"}}}},
 		})
 	})
-	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}", func(w http.ResponseWriter, _ *http.Request) {
+	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}", func(w http.ResponseWriter, req *http.Request) {
 		state.mu.Lock()
+		defer state.mu.Unlock()
 		state.restPulls++
-		state.mu.Unlock()
-		http.Error(w, "the window reads a pull request's stack through GraphQL", http.StatusInternalServerError)
+		number, _ := strconv.Atoi(req.PathValue("number"))
+		pull, ok := state.rest[number]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			mustEncode(t, w, map[string]any{"message": "Not Found"})
+			return
+		}
+		mustEncode(t, w, pull)
+	})
+	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{})
 	})
 	r := NewWindowReconcile(pool, fake.newTestClient(), ci, repos, nil)
 	r.wait = func(context.Context, time.Duration) error { return nil }
@@ -434,11 +448,13 @@ func TestWindowReconcileReadsAStackItsEventsMissed(t *testing.T) {
 
 // A reconcile read never undoes an event that reached the row after the read began: the queue
 // read answers no entry, and #7's enqueue event lands while that read is held, so #7 stays queued.
+// The search answers nothing, so only the queue read could take #7 out.
 func TestAReconcileWriteDoesNotUndoANewerEvent(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	entered, release := make(chan struct{}), make(chan struct{})
 	fake.mu.Lock()
+	fake.pulls = nil
 	fake.beforeQueue = sync.OnceFunc(func() { close(entered); <-release })
 	fake.mu.Unlock()
 	done := make(chan error, 1)
@@ -456,7 +472,7 @@ func TestAReconcileWriteDoesNotUndoANewerEvent(t *testing.T) {
 	}
 }
 
-// A read that fails as a whole marks nothing unread (Decision 8): the facts the events wrote stand,
+// A read that fails as a whole marks nothing unread: the facts the events wrote stand,
 // and the repository's read_at stays at its last complete read, from which the evaluator says
 // how long GitHub has not been read. One repository's failure does not stop the pass reading the
 // next.
@@ -623,13 +639,17 @@ func TestAnIncompleteStackMarksOnlyItsStackUnread(t *testing.T) {
 	}
 }
 
-// A merge queue entry GitHub answers with no pull request names no pull request to mark, so the
-// pass leaves every queue flag as it was rather than taking the others out of the queue, records
-// the entries it could read, and goes on. A complete queue read then takes #7 out.
-func TestAQueueEntryWithNoPullRequestLeavesTheQueueAsItWas(t *testing.T) {
+// A merge queue entry GitHub answers with no pull request names no pull request to take out of
+// the queue: the pass records the entries it could read and goes on, and each pull request held
+// as queued has its queue place unread until its own read says it. #8 was enqueued by an event;
+// while GitHub refuses #8's direct read, #8 is Not judged rather than ready on a queue place the
+// read could not confirm; once the direct read answers #8 in the queue it is queued and read; and
+// once the queue reads whole without it, and its direct read answers it out, it is out.
+func TestAQueueEntryWithNoPullRequestMarksTheQueuedRowsUnread(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-	if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, `{"kind":"pr","action":"enqueued","repo":"acme/widgets","number":"7","head_sha":"head-7"}`); err != nil {
+	seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "main")
+	if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, `{"kind":"pr","action":"enqueued","repo":"acme/widgets","number":"8","head_sha":"head-8","draft":"false"}`); err != nil {
 		t.Fatal(err)
 	}
 	fake.mu.Lock()
@@ -642,17 +662,88 @@ func TestAQueueEntryWithNoPullRequestLeavesTheQueueAsItWas(t *testing.T) {
 	if err != nil || read.Repository == nil || !slices.Equal(read.MergeGroups, []string{"group-9"}) {
 		t.Fatalf("after a partial queue: repository %+v, groups %v, %v; want the read recorded and group-9", read.Repository, read.MergeGroups, err)
 	}
-	if !windowFactsOf(t, r, 7).Facts.Queued {
-		t.Fatal("a queue entry GitHub answered without its pull request took #7 out of the queue")
+	facts := windowFactsOf(t, r, 8).Facts
+	ready := mergewindow.Ready(mergewindow.PullRequest{Number: 8, Head: "head-8", FactsHead: facts.HeadSHA, Queued: facts.Queued, Unread: facts.Unread}, []string{"ci-ok"})
+	if !facts.Queued || !slices.Contains(facts.Unread, mergewindow.UnreadQueue) || ready.Ready || ready.Unread == "" {
+		t.Fatalf("#8 after a partial queue and a refused direct read = %+v, Ready %+v; want queued, its queue unread, and Not judged", facts, ready)
 	}
+	inQueue := windowTestPull(8, "main")
+	inQueue["isInMergeQueue"] = true
 	fake.mu.Lock()
-	fake.queue = nil
+	fake.direct[8] = inQueue
 	fake.mu.Unlock()
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("Pass: %v", err)
 	}
-	if windowFactsOf(t, r, 7).Facts.Queued {
-		t.Fatal("a complete queue read with no entry left #7 queued")
+	if got, want := factsRow(t, r, 8), "head=head-8 queued=true failed=[] checks=head-8 unread=[]"; got != want {
+		t.Fatalf("#8 once its direct read answers it in the queue = %s, want %s", got, want)
+	}
+	fake.mu.Lock()
+	fake.queue = nil
+	fake.direct[8] = windowTestPull(8, "main")
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	if windowFactsOf(t, r, 8).Facts.Queued {
+		t.Fatal("a complete queue read with no entry, and a direct read out of the queue, left #8 queued")
+	}
+}
+
+// An open pull request the read returns and no event wrote a head row for gets one, as the
+// delivery reconcile writes it, so the window reads it: without the row it would be no subject
+// and hold nothing.
+func TestAPullRequestNoEventReachedGetsItsHeadRow(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{windowTestPull(11, "main")}
+	fake.rest[11] = map[string]any{
+		"number": 11, "title": "an approved change", "body": "", "html_url": "https://github.com/acme/widgets/pull/11",
+		"state": "open", "merged": false, "updated_at": "2026-03-01T00:00:00Z",
+		"head": map[string]any{"ref": "branch-11", "sha": "head-11", "repo": map[string]any{"full_name": "acme/widgets"}},
+		"base": map[string]any{"ref": "main"},
+	}
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	p := windowFactsOf(t, r, 11)
+	if p.Head.HeadSHA != "head-11" || p.Head.BaseRef != "main" || len(p.Reviews) != 1 {
+		t.Fatalf("#11 = %+v; want its head row at head-11 on main and alice's approval", p)
+	}
+	fake.mu.Lock()
+	reads := fake.restPulls
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.restPulls != reads {
+		t.Fatalf("a second pass read #11 over REST again (%d reads, want %d): its head row is written", fake.restPulls, reads)
+	}
+}
+
+// A merge group GitHub destroyed while a queue read that still listed it was in flight stays
+// destroyed: the read's record of the group cannot open it again, and ReadWindow answers no
+// destroyed group.
+func TestADestroyedMergeGroupStaysDestroyed(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	fake.mu.Lock()
+	fake.queue = []any{map[string]any{"headCommit": map[string]any{"oid": "group-9"}, "pullRequest": map[string]any{"number": 7, "headRefOid": "head-7"}}}
+	fake.beforeQueue = sync.OnceFunc(func() {
+		if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, `{"kind":"merge_group","action":"destroyed","repo":"acme/widgets","head_sha":"group-9","head_ref":"queue","base_sha":"base"}`); err != nil {
+			t.Error(err)
+		}
+	})
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	if read, err := ReadWindow(t.Context(), r.pool, "acme/widgets"); err != nil || len(read.MergeGroups) != 0 {
+		t.Fatalf("the merge groups after a queue read that listed a group destroyed during it = %v, %v; want none", read.MergeGroups, err)
 	}
 }
 

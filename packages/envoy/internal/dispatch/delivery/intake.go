@@ -57,9 +57,8 @@ type Intake struct {
 	pool   *store.Pool
 	github *githubapp.Client
 	events *events.Broker
-	// windowRepos is the merge window's repositories, which route also records each pull request,
-	// push, review, settlement and merge group envelope for (RecordWindowEnvelope); StartIntakes
-	// sets it, and empty records none.
+	// windowRepos is the merge window's repositories, whose envelopes route also records for the
+	// window (recordWindowFields); StartIntakes sets it, and empty records none.
 	windowRepos []string
 	// pushes is what a push of a branch is handed to (handlePushEnvelope): the architecture
 	// importer in the server, which StartIntakes sets. nil hands pushes nowhere. A field, and not
@@ -145,32 +144,32 @@ func (in *Intake) Run(ctx context.Context) {
 
 // route dispatches one envelope payload by its kind field: a pull request to
 // handlePullRequestEnvelope, a workflow run to routeWorkflowEnvelope, a push to
-// handlePushEnvelope, any other kind nowhere. It is the whole filter: the durable is handed every
-// GitHub notification on the bus (githubIntakeSubject), CI settlements and comments among them,
-// and an envelope with no payload, which a NATS user granted the lane can still put there (the
-// listener's publish route refuses GitHub's lane by name). The payload is decoded once, into its
-// fields. An empty payload, or one of a kind route
-// does not handle, is discarded before any GitHub call or write, whatever its other fields hold (a
-// CI settlement's hold arrays, cistore.Summary); only a pull request's, a workflow run's or a
-// push's string fields are read, as the flat string map its handler takes (flatPayload), and every
-// other member is skipped. settings is what the settings cache holds when the envelope arrives,
-// nil while no delivery_settings row is saved: a pull request is handed to its handler either
-// way, since its head row reads no setting, and a workflow run is the delivery timeline's alone,
-// so with no settings it is discarded before any GitHub call (routeWorkflowEnvelope). handled
-// reports whether the kind is one route hands to a handler of the delivery timeline, whatever
-// that handler then decides, so deliver records the event's time for a pull request that was not
-// merged or another repository's run as well; with no settings it is false, since the event
-// freshness is a column of the delivery_settings row (RecordEventAt). A push is no delivery fact:
-// route hands it to its handler and answers it not handled, with the handler's error, so it
-// records no issue.deployed and does not move the Delivery page's event freshness. A payload that
-// is not a JSON object, and a kind that is not a string, are errMalformedPayload.
+// handlePushEnvelope, and no other kind to a handler of the delivery timeline. It is the whole
+// filter: the durable is handed every GitHub notification on the bus (githubIntakeSubject), CI
+// settlements and comments among them, and an envelope with no payload, which a NATS user granted
+// the lane can still put there (the listener's publish route refuses GitHub's lane by name). The
+// payload is decoded once, into its fields, which the handler and the merge window share. An
+// empty payload is discarded before any GitHub call or write; the handlers read only a payload's
+// string fields, as the flat string map they take (flatPayload). settings is what the settings
+// cache holds when the envelope arrives, nil while no delivery_settings row is saved: a pull
+// request is handed to its handler either way, since its head row reads no setting, and a
+// workflow run is the delivery timeline's alone, so with no settings it is discarded before any
+// GitHub call (routeWorkflowEnvelope). handled reports whether the kind is one route hands to a
+// handler of the delivery timeline, whatever that handler then decides, so deliver records the
+// event's time for a pull request that was not merged or another repository's run as well; with
+// no settings it is false, since the event freshness is a column of the delivery_settings row
+// (RecordEventAt). A push is no delivery fact: route hands it to its handler and answers it not
+// handled, with the handler's error, so it records no issue.deployed and does not move the
+// Delivery page's event freshness. A payload that is not a JSON object, and a kind that is not a
+// string, are errMalformedPayload.
 //
-// Every pull request, push, review, checks settlement and merge group envelope is also handed to
-// the merge window (RecordWindowEnvelope), which records nothing outside its repositories
-// (windowRepos): a pull request's and a push's after their own handler, and the rest alone.
-// None of these is a delivery fact, so a review, a settlement and a merge group are answered not
-// handled; a window write that fails is joined to the route's error, which deliver logs, and the
-// window's reconcile repairs it within five minutes.
+// Every envelope is then handed to the merge window (recordWindowFields), which records a pull
+// request's, a push's, a review's, a checks settlement's and a merge group's facts for its
+// repositories (windowRepos) and ignores every other kind and repository. It comes after the
+// handler, so the head row the window reads is this event's. None of its facts is a delivery
+// fact, so a review, a settlement and a merge group are answered not handled. A window write that
+// fails is logged and changes neither answer, so the envelope's delivery facts and freshness stand
+// and the window's reconcile repairs the facts within five minutes.
 //
 // An envelope whose handler stored a fact the issue.deployed rule reads (a pull request's row, a
 // run, its jobs) ends with recordDeployed, whether or not the handler then failed: a run written
@@ -197,25 +196,21 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, raw str
 	case "workflow":
 		handle = in.routeWorkflowEnvelope
 	case "push":
-		pushErr := in.handlePushEnvelope(ctx, flatPayload(fields))
-		_, windowErr := RecordWindowEnvelope(ctx, in.pool, in.windowRepos, raw)
-		return false, errors.Join(pushErr, windowErr)
-	case "review", "checks", "merge_group":
-		_, err := RecordWindowEnvelope(ctx, in.pool, in.windowRepos, raw)
-		return false, err
-	default:
-		return false, nil
+		err = in.handlePushEnvelope(ctx, flatPayload(fields))
 	}
-	wrote, err := handle(ctx, settings, flatPayload(fields))
-	if wrote {
-		in.recordDeployed(ctx, *settings)
+	if handle != nil {
+		var wrote bool
+		wrote, err = handle(ctx, settings, flatPayload(fields))
+		if wrote {
+			in.recordDeployed(ctx, *settings)
+		}
+		handled = settings != nil
 	}
-	if kind == "pr" {
-		// After the head write, so the head row the window reads is this event's.
-		_, windowErr := RecordWindowEnvelope(ctx, in.pool, in.windowRepos, raw)
-		err = errors.Join(err, windowErr)
+	if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, fields); windowErr != nil {
+		in.tuning.log.Error("dispatch delivery: record the merge window's facts; the window's reconcile repairs them",
+			"kind", kind, "error", windowErr)
 	}
-	return settings != nil, err
+	return handled, err
 }
 
 // handlePushEnvelope hands a push of a branch to the importer (PushImports): the payload's repo,

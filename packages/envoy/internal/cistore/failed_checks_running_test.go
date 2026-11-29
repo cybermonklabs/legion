@@ -1,14 +1,12 @@
 package cistore
 
-// From the acceptance of cybermonklabs/legion#6267. It pins a clause of c-ready that no test
-// drove: a running or queued check, and a pending status, are no failed checks, so a pull request
-// stays ready while its required checks run (spec R2).
-
 import (
 	"slices"
 	"testing"
 )
 
+// A running, queued or waiting check, and a pending status, are no failed checks, so a pull
+// request stays ready while its required checks run.
 func TestFailedChecksLeavesOutRunningAndQueuedChecks(t *testing.T) {
 	t.Parallel()
 	s := State{

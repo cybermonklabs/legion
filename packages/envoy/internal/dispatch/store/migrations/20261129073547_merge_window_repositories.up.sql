@@ -1,9 +1,10 @@
 -- 20261129073547_merge_window_repositories.up.sql
 --
--- The merge window's repositories (dispatch://INFRA-6534): what the reconcile read of each one.
+-- The merge window's repositories: what the reconcile read of each one.
 --   repo              the repository, as DISPATCH_MERGE_WINDOW_REPOS names it.
 --   default_branch    its default branch.
---   base_sha          that branch's head; a push event to it moves it between reads.
+--   base_sha          that branch's head; a push event moves it, only from the commit the push
+--                     extends, between reads.
 --   required_checks   the names its rulesets require: each required_status_checks context and
 --                     each code_scanning rule's tools.
 --   read_at           when the reconcile's last complete read of the repository began.

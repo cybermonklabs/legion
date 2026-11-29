@@ -1,11 +1,21 @@
 // Package mergewindow judges whether a pull request may merge now or must wait for a ready pull
-// request of higher delivery rank whose merge it would conflict with (dispatch://INFRA-6534).
-// This file holds the model the verdict reads; ready.go holds the readiness rule.
+// request of higher delivery rank whose merge it would conflict with. This file holds the model
+// the verdict reads; ready.go holds the readiness rule.
 package mergewindow
 
 // CheckRunName is the name of the check run the window posts, and its one home: delivery never
 // names it.
 const CheckRunName = "merge-window"
+
+// The facts a pull request's Unread can name: each one whose last read failed, until a read or
+// an event carries it again. Dispatch's facts row stores them by these names.
+const (
+	UnreadState   = "state"   // the head the facts were read at and its draft flag
+	UnreadReviews = "reviews" // the reviewers' opinions
+	UnreadChecks  = "checks"  // the failed checks at the head
+	UnreadStack   = "stack"   // the GitHub stack the pull request is in
+	UnreadQueue   = "queue"   // whether it is in the merge queue
+)
 
 // DeliveryRank is a pull request's place in the delivery order: its issue's resolved priority,
 // then the issue's board rank. Known is false while the issue could not be read, and Unread then

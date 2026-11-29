@@ -487,8 +487,8 @@ func TestIntakeRoutesByTheSettingsInForceWhenAnEnvelopeArrives(t *testing.T) {
 // another, the rows exactly after each: a review approved at h1; a settlement at h1 that failed
 // ci-ok, cancelled a run and failed a status; the queue's enqueue and dequeue; a push to h2 that
 // read the pull request's stack; that head's settlement; a merge group asked checks of and then
-// destroyed. A late settlement of h1 does not replace h2's checks, and an envelope of a
-// repository outside the setting writes nothing.
+// destroyed, whose row stays, marked destroyed. A late settlement of h1 does not replace h2's
+// checks, and an envelope of a repository outside the setting writes nothing.
 func TestTheIntakeRecordsWindowFacts(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -526,7 +526,7 @@ func TestTheIntakeRecordsWindowFacts(t *testing.T) {
 			"facts head=h2 draft=false queued=false failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\ngroup group gh-readonly-queue/main/pr-7 base\nreview alice 12 APPROVED h1"},
 		{"the merge group destroyed",
 			map[string]any{"kind": "merge_group", "action": "destroyed", "head_sha": "group"},
-			"facts head=h2 draft=false queued=false failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\nreview alice 12 APPROVED h1"},
+			"facts head=h2 draft=false queued=false failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\ngroup group gh-readonly-queue/main/pr-7 base destroyed\nreview alice 12 APPROVED h1"},
 	}
 	for _, step := range steps {
 		step.payload["repo"], step.payload["number"] = "acme/widgets", "7"
@@ -574,5 +574,18 @@ func TestTheRouteRecordsWindowFacts(t *testing.T) {
 		if got := windowRows(t, ctx, pool); got != want {
 			t.Fatalf("the window's rows with window repositories %v:\n%s\nwant\n%s", repos, got, want)
 		}
+	}
+}
+
+// A window write that fails changes neither of route's answers: it is logged, so a delivery
+// handler's own write, and the event freshness deliver records for it, stand, and the window's
+// reconcile repairs the facts. A review whose payload names no review id is answered not handled
+// with no error.
+func TestAFailedWindowWriteIsLoggedNotReturned(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	in := &Intake{pool: pool, attributor: unrenamed(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: newIntakeTuning()}}
+	if handled, err := in.route(ctx, nil, `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice"}`); err != nil || handled {
+		t.Fatalf("route of a review the window cannot record = %t, %v; want not handled and no error", handled, err)
 	}
 }

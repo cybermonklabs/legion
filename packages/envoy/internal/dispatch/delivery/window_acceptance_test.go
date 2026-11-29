@@ -1,13 +1,7 @@
 package delivery
 
-// Tests from the acceptance of cybermonklabs/legion#6267 (plan task T3 of dispatch://INFRA-6534).
-// At 4e471861e6a1, TestABotReviewerIsOneRowWhicheverPathWroteIt,
-// TestAReviewWithNoAuthorMarksOnlyItsPullRequestUnread and TestALatePushDoesNotMoveTheBaseBack
-// failed, each on a defect the change after it fixed; TestASettlementsRunningChecksAreNoFailedChecks
-// passed there and pins a clause of c-ready that no test drove (a running or queued check is no
-// failed check).
-
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,10 +10,9 @@ import (
 
 // GitHub names a bot reviewer two ways: the pull_request_review webhook's review.user.login is
 // "legion-reviewer[bot]" (REST spelling), and GraphQL's author.login is "legion-reviewer" (the
-// reconcile's search; testdata/window_search.json holds 20 such reviews of cybermonklabs/legion).
-// pull_request_reviews is keyed by reviewer, so after a reconcile pass the bot's next opinion
-// lands in a second row and its approval stands beside its later request for changes: the pull
-// request reads as approved, and Ready calls it ready, until the next pass.
+// reconcile's search; testdata/window_search.json holds such reviews of cybermonklabs/legion).
+// The bot is one row whichever path wrote it, so its later request for changes replaces its
+// approval, and the pull request is not ready.
 func TestABotReviewerIsOneRowWhicheverPathWroteIt(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -65,14 +58,12 @@ func TestABotReviewerIsOneRowWhicheverPathWroteIt(t *testing.T) {
 	}
 }
 
-// One pull request whose review GitHub answers with no author (GraphQL's PullRequestReview.author
-// is nullable; an account deleted since it reviewed is answered null) fails the whole read of
-// the repository at head: readPull answers "an opinionated review of #8 is incomplete", so no
-// pass ever records the repository's read again, and after 15 minutes every verdict that needs a
-// GitHub fact is Not judged (plan-window-md Decision 8). The README's rule is that a read GitHub
-// answers but cannot be used for one pull request marks that pull request's facts unread and
-// leaves the rest; this test holds the pass to it.
-func TestAReviewWithNoAuthorMarksOnlyItsPullRequestUnread(t *testing.T) {
+// A review GitHub answers with no author is no opinion: GraphQL's PullRequestReview.author is
+// nullable, and an account deleted since it reviewed is answered null, holds no write access and
+// so cannot approve. The pass reads the repository whole, keeps no row for that review, and
+// leaves #8's reviews read, not unread, so #8 is not ready for want of an approval rather than
+// Not judged on every pass; #7, beside it, is read as ever.
+func TestAReviewWithNoAuthorIsNoOpinion(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "main")
@@ -83,25 +74,34 @@ func TestAReviewWithNoAuthorMarksOnlyItsPullRequestUnread(t *testing.T) {
 	fake.mu.Lock()
 	fake.pulls = []map[string]any{windowTestPull(7, "main"), authorless}
 	fake.mu.Unlock()
-	if err := r.Pass(t.Context()); err != nil {
-		t.Fatalf("one pull request's authorless review failed the read of the whole repository: %v", err)
+	for range 2 {
+		if err := r.Pass(t.Context()); err != nil {
+			t.Fatalf("a pull request's authorless review failed the read of the repository: %v", err)
+		}
 	}
 	read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
 	if err != nil || read.Repository == nil {
 		t.Fatalf("the repository after the pass = %+v, %v; want its complete read recorded", read.Repository, err)
 	}
-	if got := factsRow(t, r, 8); !strings.Contains(got, "unread=[") || !strings.Contains(got[strings.Index(got, "unread="):], "reviews") {
-		t.Fatalf("#8's facts = %q; want its reviews unread", got)
+	if got, want := factsRow(t, r, 8), "head=head-8 queued=false failed=[] checks= unread=[]"; got != want {
+		t.Fatalf("#8's facts = %q, want %q: its reviews read, and no checks read for a pull request nobody approved", got, want)
 	}
-	if p := windowFactsOf(t, r, 7); len(p.Reviews) != 1 {
-		t.Fatalf("#7's reviews = %+v; want alice's approval read beside #8", p.Reviews)
+	var reviews int
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_reviews where repo = 'acme/widgets' and number = 8`).Scan(&reviews); err != nil || reviews != 0 {
+		t.Fatalf("#8 keeps %d reviews (%v), want none: an authorless review is no opinion", reviews, err)
+	}
+	ready := mergewindow.Ready(mergewindow.PullRequest{Number: 8, Head: "head-8", FactsHead: "head-8", ChecksHead: "head-8"}, []string{"ci-ok"})
+	if ready.Ready || ready.Unread != "" {
+		t.Fatalf("Ready(#8) = %+v, want not ready with nothing unread", ready)
+	}
+	if p := windowFactsOf(t, r, 7); len(p.Reviews) != 1 || slices.Contains(p.Facts.Unread, mergewindow.UnreadReviews) {
+		t.Fatalf("#7 = %+v; want alice's approval read beside #8", p)
 	}
 }
 
 // A settlement's running and queued checks are no failed checks: the pull request stays ready
-// while its required checks run (spec R2, c-ready's negative control "a running required check
-// makes it not ready"). No test at 4e471861e6a1 can fail on this: a settlementFailedChecks or
-// cistore.FailedChecks that took running or queued checks as failed passes every window test.
+// while its required checks run (c-ready's negative control "a running required check makes it
+// not ready").
 func TestASettlementsRunningChecksAreNoFailedChecks(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -118,12 +118,9 @@ func TestASettlementsRunningChecksAreNoFailedChecks(t *testing.T) {
 }
 
 // GitHub does not deliver webhooks in order, and Dispatch's redelivery sweep sends a failed one
-// again minutes later. A push to the default branch that arrives after a newer one moves
-// merge_window_repositories.base_sha back to the older commit, and the window asks its conflict
-// questions against that older main until the next complete reconcile pass. Driven live in the
-// acceptance: the real push of cybermonklabs/legion's 7246af3563dd, posted after a pass recorded
-// 824cea7ea76f, set base_sha to 7246af3563dd. A push whose before is not the base the row holds
-// is not the next move of that base; the reconcile, not the event, settles it.
+// again minutes later. A push whose before is not the base the row holds is not the next move of
+// that base, so a push of b1 delivered after the push of b2 leaves the base at b2; the reconcile,
+// not the event, settles a base no push extends.
 func TestALatePushDoesNotMoveTheBaseBack(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

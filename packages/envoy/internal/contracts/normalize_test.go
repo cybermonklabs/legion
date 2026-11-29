@@ -4381,7 +4381,7 @@ func TestFirstSkipsLeadingBlankLines(t *testing.T) {
 	}
 }
 
-// The merge window's fields (dispatch://INFRA-6534): a pull request's payload carries its draft
+// The merge window's fields: a pull request's payload carries its draft
 // flag and stack_read, and its stack where GitHub put one in the event; with none, stack_read
 // alone, which says the listener read no stack. A review's payload carries the author's
 // association. A merge group asked checks of, and one destroyed, is one envelope on the

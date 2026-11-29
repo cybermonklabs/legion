@@ -1,13 +1,6 @@
 {
   "about": "GitHub's answer to the merge window reconcile's queue read, captured on 2026-11-29 by TestWindowReconcileLive (DISPATCH_WINDOW_LIVE=1) through gh's user token, not Dispatch's App installation token: `gh api graphql --include --input -`, with request on its standard input.",
-  "command": [
-    "gh",
-    "api",
-    "graphql",
-    "--include",
-    "--input",
-    "-"
-  ],
+  "command": ["gh", "api", "graphql", "--include", "--input", "-"],
   "request": {
     "query": "query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner defaultBranchRef{name target{oid}} mergeQueue{entries(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{headCommit{oid} pullRequest{number headRefOid}}}}}rateLimit{cost remaining}}",
     "variables": {

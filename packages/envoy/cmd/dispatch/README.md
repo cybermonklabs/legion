@@ -703,7 +703,7 @@ a run against a NATS that requires a user needs `NATS_NKEY_SEED_FILE`.
 
 ## Merge window
 
-`DISPATCH_MERGE_WINDOW_REPOS` is a comma-separated list of `owner/name` repositories whose merge window facts Dispatch records and reads again (dispatch://INFRA-6534).
+`DISPATCH_MERGE_WINDOW_REPOS` is a comma-separated list of `owner/name` repositories whose merge window facts Dispatch records and reads again.
 Empty turns the window off; a name that is not `owner/name`, or a list beside `DISPATCH_NATS_DISABLED=1`, refuses the start, since the facts come through NATS.
 No project setting adds a repository.
 
@@ -711,22 +711,27 @@ Roll the listener before Dispatch.
 The listener's pull request payload carries `draft`, `stack_read` and the pull request's stack (`stack_number`, `stack_base_ref`, `stack_position`, `stack_size`), its review payload `author_association`, and it publishes each merge group GitHub asks checks of or destroys on `notifications.github.<owner>.<repo>.merge_group`.
 A payload of an older listener carries no `draft` and no `stack_read`: Dispatch then keeps the pull request's state unread and its stack as it was until the reconcile reads them.
 
-Four tables hold the facts, beside `pull_request_heads`, which stays the one record of a pull request's head and branches and which the window only reads:
-`pull_request_reviews` (each reviewer's latest opinion, by submission time and then review id, keyed by GraphQL's spelling of the login, so the webhook's `name[bot]` of an App is `name` and one reviewer is one row whichever writer wrote it), `pull_request_window_facts` (draft, queue, failed checks at a head, stack at a head and base, and the facts whose last read failed, `unread`), `merge_window_repositories` (the default branch, its head, the required check names and when the last complete read began) and `merge_window_merge_groups` (the merge groups GitHub holds open).
+Four tables hold the facts, beside `pull_request_heads`, which stays the one record of a pull request's head and branches:
+`pull_request_reviews` (each reviewer's latest opinion, by submission time and then review id, keyed by GraphQL's spelling of the login, so the webhook's `name[bot]` of an App is `name` and one reviewer is one row whichever writer wrote it), `pull_request_window_facts` (draft, queue, whether the head branch is a fork's, failed checks at a head, stack at a head and base, and the facts whose last read failed, `unread`), `merge_window_repositories` (the default branch, its head, the required check names and when the last complete read began) and `merge_window_merge_groups` (the merge groups GitHub opened, each marked once GitHub destroys it).
 Each write to one of them notifies `dispatch_merge_window` (`delivery.MergeWindowChannel`).
-The intake records reviews, checks settlements, queue moves, draft flags, stacks, merge groups and pushes to the default branch as they come (`delivery.RecordWindowEnvelope`); a settlement of an older head never replaces the checks of the head the row is at, and a push moves the recorded base only from the commit it extends (its `before`), so a push GitHub delivers late or again never moves the base back.
+The intake records reviews, checks settlements, queue moves, draft flags, forks, stacks, merge groups and pushes to the default branch as they come (`delivery.RecordWindowEnvelope`).
+A `pull_request` event older than the newest one applied, by GitHub's `updated_at`, writes none of its facts; a settlement of an older head never replaces the checks of the head the row is at, and only a settlement at that head clears its checks from unread; and a push moves the recorded base only from the commit it extends (its `before`).
+So an event GitHub delivers late or again never moves a fact back.
+A stack's chain of base branches steps onto no fork's pull request, since a fork's head branch can share a layer's name.
 
-The merge window reconcile (lease `merge-window-reconcile`, `delivery.WindowReconcile`) reads each repository from GitHub at start and every five minutes, so an event that never arrived is repaired at the next pass:
-the merge queue, every page of the default branch's rules (each `required_status_checks` context and each `code_scanning` tool), a search of the approved open pull requests with their opinionated reviews and their stacks, and a direct read, twenty to a query, of each pull request Dispatch holds as approved or queued that the search did not return and whose head row is not closed.
+The merge window reconcile (lease `merge-window-reconcile`, `delivery.WindowReconcile`) reads each repository from GitHub at start and every five minutes, within five minutes a pass, so an event that never arrived is repaired at the next pass:
+the merge queue, the default branch's rules (each `required_status_checks` context and each `code_scanning` tool, at most ten pages), a search of the approved open pull requests with their opinionated reviews, queue places, forks and stacks, and a direct read, twenty to a query, of each pull request Dispatch holds as approved or queued that the search did not return and whose head row is not closed.
 The search index can trail an approval, so only a direct read changes such a row, and one that finds the pull request closed removes its reviews, so it is read once.
+An open pull request the read returns that has no open head row gets one, as the delivery reconcile writes it (`Attributor.RefreshPullRequestHead`), since the window starts from the head rows.
 The stack comes from GraphQL's own `stack` and `stackEntry` fields in the same reads, so no pull request is read over REST for it; a stack field GitHub refuses marks the stack unread, never no stack.
-No write of the reconcile replaces a fact an event wrote after its read began, on the database's clock.
+No write of the reconcile replaces a fact an event wrote after its read began, on the database's clock, and a merge group GitHub destroyed stays destroyed.
 Failed checks come from the listener's CI record (`envoy_ci_state`, `cistore.Reader`), read for each open pull request approved at any commit or queued; no query asks GitHub for a check rollup.
 An absent record, one past its 7 days, or a read that failed writes no checks fact and marks checks unread, since an absent record is no proof that nothing failed.
 
 A read that fails as a whole marks nothing unread: the facts the events wrote stand, and `merge_window_repositories.read_at` stays where the last complete read put it, from which the window says how long GitHub has not been read.
-A read GitHub answers but cannot be used for one pull request marks that pull request's facts unread and leaves the rest: a review with no author, commit or time marks its reviews unread, a stack with no number or trunk its stack, and a queue entry with no pull request leaves every queue flag as it was (`queue_entries_unread` in the pass's log line).
-One repository's failed read does not stop the next one's; a rate limit ends the pass.
+A read GitHub answers but cannot be used for one pull request marks that pull request's facts unread and leaves the rest: a stack with no number or trunk marks its stack unread, and a queue entry with no pull request marks the queue place of each pull request held as queued unread until its own read in the same pass says it (`queue_entries_unread` in the pass's log line).
+A review GitHub answers with no author, commit or time is no opinion and is left out: GitHub names no author for an account deleted since it reviewed, and counts no approval without write access.
+One repository's failed read does not stop the next one's; a rate limit, on a GraphQL or a REST read, ends the pass.
 
 Each window query is followed by a wait of twice its duration, so the reconcile takes 20 seconds of GraphQL time a minute (`delivery.WindowGraphQLTimePerMinute`), the CI reconcile 30, and 10 are left for delivery's search and other reads, inside GitHub's 60 seconds a minute for the App ([GitHub's GraphQL limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)).
 A query without a mutation costs one point of GitHub's secondary limit of 2,000 a minute, and a pass's queries cost one primary point each, of an installation's 5,000 an hour (more as the organization grows, up to 12,500, or 10,000 on Enterprise Cloud).

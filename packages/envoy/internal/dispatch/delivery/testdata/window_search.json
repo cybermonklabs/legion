@@ -1,13 +1,6 @@
 {
   "about": "GitHub's answer to the merge window reconcile's search read, captured on 2026-11-29 by TestWindowReconcileLive (DISPATCH_WINDOW_LIVE=1) through gh's user token, not Dispatch's App installation token: `gh api graphql --include --input -`, with request on its standard input.",
-  "command": [
-    "gh",
-    "api",
-    "graphql",
-    "--include",
-    "--input",
-    "-"
-  ],
+  "command": ["gh", "api", "graphql", "--include", "--input", "-"],
   "request": {
     "query": "query($query:String!,$cursor:String){search(type:ISSUE,query:$query,first:20,after:$cursor){pageInfo{hasNextPage endCursor} nodes{... on PullRequest{number state headRefOid headRefName baseRefName isDraft isInMergeQueue stack{number baseRefName size} stackEntry{position} latestOpinionatedReviews(first:20){pageInfo{hasNextPage endCursor} nodes{databaseId state submittedAt author{login} commit{oid}}}}}}rateLimit{cost remaining}}",
     "variables": {

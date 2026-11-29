@@ -28,9 +28,7 @@
     },
     {
       "parameters": {
-        "allowed_merge_methods": [
-          "squash"
-        ],
+        "allowed_merge_methods": ["squash"],
         "dismiss_stale_reviews_on_push": false,
         "dismissal_restriction": {
           "allowed_actors": [],

@@ -1321,7 +1321,8 @@ func main() {
 	case appCtx.GitHub() == nil:
 		slog.Info("dispatch: merge window reconcile off: it needs the GitHub App private key", "repositories", boot.MergeWindowRepos)
 	default:
-		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, boot.MergeWindowRepos, slog.Default())
+		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, boot.MergeWindowRepos, slog.Default()).
+			WithHeads(attributor, broker)
 		go duty.RunLeased(ctx, windowReconcileLeases, "merge-window-reconcile", delivery.WindowReconcileInterval, duty.TickAtStart, func(ctx context.Context) {
 			if err := window.Pass(ctx); err != nil {
 				slog.Error("dispatch: merge window reconcile", "error", err)
