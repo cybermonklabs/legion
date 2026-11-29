@@ -30,9 +30,21 @@ const BUTTON = `rounded-lg border text-sm ${controlPadding.toolbar} ${borderDefa
  * and Cancel wrap inside the form where the line cannot hold them. Cancel and Add priority put the
  * keyboard focus back on New priority, the button that opened the form, before the form goes,
  * with no scroll of the engine's own (`landWhole`), so the focus never falls to the page's body
- * and the row's hand-off has no loss to answer.
+ * and the row's hand-off has no loss to answer; after the empty page's first Add, the page hands
+ * it on to the table's New priority, found by `data-new-priority`, as the empty state goes
+ * (`onAdd`).
  */
-export function NewPriority(): ReactNode {
+export function NewPriority({
+  onAdd,
+  onRefused,
+}: {
+  /** Told as Add priority sends a priority, once the focus is back on New priority: the empty
+   *  page's, which hands the focus on to the table's New priority as the empty state goes
+   *  (`PrioritiesPage`). */
+  onAdd?: () => void;
+  /** Told where Dispatch refuses the priority sent last, while this New priority is drawn. */
+  onRefused?: () => void;
+}): ReactNode {
   const { add, canWrite } = usePriorityWrites();
   const [adding, setAdding] = useState(false);
   const [title, setTitle] = useState("");
@@ -42,6 +54,7 @@ export function NewPriority(): ReactNode {
     <>
       <button
         className={BUTTON}
+        data-new-priority=""
         onClick={() => setAdding((was) => !was)}
         ref={opener}
         type="button"
@@ -57,10 +70,11 @@ export function NewPriority(): ReactNode {
             event.preventDefault();
             const named = title.trim();
             if (named === "") return;
-            add.mutate({ title: named });
+            add.mutate({ title: named }, { onError: onRefused });
             setTitle("");
             setAdding(false);
             if (opener.current !== null) landWhole(opener.current);
+            onAdd?.();
           }}
         >
           <input

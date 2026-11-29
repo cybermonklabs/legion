@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useMemo } from "react";
+import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { prioritiesQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
+import { focusLost, landWhole } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { Tabs, tabButtonId } from "../../components/Tabs";
@@ -198,6 +199,29 @@ export function PrioritiesPage(): ReactNode {
   );
   // Whether this reader may write the first priority, which the empty tab then offers.
   const canWrite = useIsHuman();
+  // The reader's own Add of the first priority, from the empty state, while its plan stands
+  // (`focusAfterFirst`): Add priority lands the focus on that state's New priority
+  // (`NewPriority`), and the read that brings the priority takes the state away with that button
+  // as the table takes its place. Once the table is drawn the focus goes to the New priority its
+  // control row draws, the one in the panel then, with no scroll of the engine's own
+  // (`landWhole`), and only while the focus stands where that going left it: on the body, or on
+  // the button that has left the page (`focusLost`). So a Tab, a click or a tab chosen meanwhile
+  // keeps the focus where the reader put it. The table's first draw ends the plan whether or not
+  // it moves the focus, and Dispatch's refusal of the Add drops it, so a draw of the table no Add
+  // of this reader's brought - a reload, Back, a tab switch, a live update, another person's
+  // first priority - moves nothing. The plan is the page's, the one place that draws both the
+  // empty state and the table, as the Board keeps one across a card's remount (`IssueBoard`'s
+  // `focusAfterMove`).
+  const focusAfterFirst = useRef(false);
+  const orderPanel = useRef<HTMLDivElement>(null);
+  const written = (priorities.data?.priorities?.length ?? 0) > 0;
+  useEffect(() => {
+    if (!written || !focusAfterFirst.current) return;
+    focusAfterFirst.current = false;
+    if (!focusLost()) return;
+    const opener = orderPanel.current?.querySelector<HTMLElement>("[data-new-priority]") ?? null;
+    if (opener !== null) landWhole(opener);
+  }, [written]);
   if (priorities.isPending) return <LoadingSkeleton label="Loading priorities" />;
   if (priorities.isError)
     return (
@@ -218,6 +242,7 @@ export function PrioritiesPage(): ReactNode {
       className="mt-3"
       hidden={tab !== id}
       id={`${TABS_ID}-${id}-panel`}
+      ref={id === "order" ? orderPanel : undefined}
       role="tabpanel"
     >
       {tab === id ? content : null}
@@ -262,7 +287,14 @@ export function PrioritiesPage(): ReactNode {
             action={
               canWrite ? (
                 <div className="flex flex-wrap items-center justify-center gap-2">
-                  <NewPriority />
+                  <NewPriority
+                    onAdd={() => {
+                      focusAfterFirst.current = true;
+                    }}
+                    onRefused={() => {
+                      focusAfterFirst.current = false;
+                    }}
+                  />
                 </div>
               ) : undefined
             }

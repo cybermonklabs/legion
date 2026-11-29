@@ -27,6 +27,7 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, priorityPatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import type { DisplayTree, IssueSummary, Priorities, Priority, PriorityRow } from "../../api/types";
+import { CONTROL, controlIn } from "../../components/control-names";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { DocumentRuntime } from "../doc/runtime";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -682,6 +683,55 @@ test("with no priority the page says so, and offers a writer the way to add the 
   await user.click(screen.getByRole("button", { name: "Add priority" }));
   await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
   expect(create.mock.calls[0]?.[0]).toEqual({ title: "First" });
+});
+
+// Add priority lands the focus on the empty state's New priority, and the read that brings the
+// first priority takes that state away with the button as the table takes its place. The page
+// then hands the focus to the New priority the table's control row draws (`focusAfterFirst`);
+// left alone, the focus fell to the page's body with the button.
+test("the first priority added from the empty page leaves the keyboard focus on the table's New priority", async () => {
+  const user = userEvent.setup();
+  const { create, priorities } = page(body({ empty: "No priority has been written yet." }));
+  // The server holds the priority once its create lands, so the read after it answers it.
+  create.mockImplementation(async () => {
+    priorities.mockResolvedValue(body({ priorities: [priority("first", { title: "First" })] }));
+    return saved("first");
+  });
+  await screen.findByText("No priority has been written yet.");
+  await user.click(screen.getByRole("button", { name: "New priority" }));
+  await user.type(
+    screen.getByRole("textbox", { name: "Title of the new priority" }),
+    "First{Enter}"
+  );
+  await screen.findByRole("row", { name: "#1 First" });
+  expect(screen.queryByText("No priority has been written yet.")).toBeNull();
+  const row = controlIn(screen.getByRole("region", { name: "Priorities" }), CONTROL.controlRow);
+  if (row === null) throw new Error("the priorities table draws no control row");
+  expect(document.activeElement).toBe(within(row).getByRole("button", { name: "New priority" }));
+});
+
+// Dispatch's refusal of the first priority keeps the empty state, so the focus stays on its New
+// priority, where Add priority landed it, once the read after the refusal has answered none.
+test("a first priority Dispatch refuses leaves the empty page and the keyboard focus on its New priority", async () => {
+  const user = userEvent.setup();
+  const { client, create } = page(body({ empty: "No priority has been written yet." }));
+  create.mockRejectedValue(
+    new ApiError(409, { code: "PRIORITY_EXISTS", error: "A priority first exists." })
+  );
+  await screen.findByText("No priority has been written yet.");
+  const opener = screen.getByRole("button", { name: "New priority" });
+  await user.click(opener);
+  await user.type(
+    screen.getByRole("textbox", { name: "Title of the new priority" }),
+    "First{Enter}"
+  );
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(client.getQueryState(prioritiesQuery().queryKey)?.dataUpdateCount).toBe(2)
+  );
+  expect(screen.getByText("No priority has been written yet.")).toBeDefined();
+  expect(screen.queryByRole("table", { name: "Priorities table" })).toBeNull();
+  expect(document.activeElement).toBe(opener);
 });
 
 test("with no priority a reader who may not write one is shown only the sentence", async () => {
