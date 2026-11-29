@@ -120,7 +120,8 @@ type treeSnapshot struct {
 // was written with: the record half (workflow.TreeCatchUp), the notice's reason, and Decided.
 // withheld is whether that Decided leaves out the kept approval the row claims because the told
 // standing alone withholds it (workflow.KeptApprovalWithheld), which the row's payload does not
-// carry and the telling records (toldKept).
+// carry and the delivery marks under the row's key before it publishes that Decided
+// (withheldKept).
 type recomposedCatchUp struct {
 	tree     record.CatchUpTree
 	reason   string
@@ -151,10 +152,13 @@ type recomposedCatchUp struct {
 // for one row. A kept approval that the told standing alone withholds from the text
 // (workflow.KeptApprovalWithheld) has a row that nothing has ended, and the settling keeps it
 // (settleTold). Whether Decided withheld it so is answered here, of the gates Decided is written
-// from and in the same snapshot, so the answer is the text's own; the settling cannot ask the
-// gates again, since the owed digest can settle the step between this read and the settling. A
-// catch-up an earlier release queued with Decided and no Kept is told as its row holds it. It is
-// nil for every other notice. The transaction stays read-only.
+// from and in the same snapshot, so the answer is this attempt's text's own, and the delivery
+// marks it before that text is published (withheldKept). The settling cannot ask the gates again,
+// since the owed digest can settle the step between this read and the settling, nor take this
+// attempt's answer alone: every attempt writes Decided again, and the listener answers a repeat of
+// the row's key from the forward it stored first, so the text the architect read can be an earlier
+// attempt's. A catch-up an earlier release queued with Decided and no Kept is told as its row
+// holds it. It is nil for every other notice. The transaction stays read-only.
 func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, payload record.Notice) (record.Issue, treeSnapshot, *recomposedCatchUp, error) {
 	var issue record.Issue
 	var tree treeSnapshot

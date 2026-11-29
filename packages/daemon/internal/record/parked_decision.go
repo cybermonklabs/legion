@@ -245,16 +245,22 @@ type KeptDecisions struct {
 // delivery (supervise.Claim.DeliveredRows).
 const KeptToldSource = "kept-told"
 
-// KeptApprovalWithheldSource is the processed-event source a catch-up marks beside KeptToldSource,
-// under the same dedupe key and in the same transaction, when the text its publish told the
-// architect did not name the kept approval its row claims because the told standing alone withheld
-// it (workflow.KeptApprovalWithheld). Only the key's first telling writes it: one key is one
-// telling, and a session that has that forward drops a later copy under the same key, so the text
-// the architect read is the first one. The row's payload cannot say it, since the text is written
+// KeptApprovalWithheldSource is the processed-event source a catch-up marks under the dedupe key
+// its publish goes out on (Notice.Published, which a re-held copy shares with the row it copies),
+// before that publish and in a transaction of its own, when the text of that publish leaves out
+// the kept approval its row claims because the told standing alone withholds it
+// (workflow.KeptApprovalWithheld) and the key has no KeptToldSource mark yet (the daemon's
+// withheldKept). The mark cannot wait for the publish's answer: each attempt of the row, and each
+// re-held copy, writes the text again from the gates as they stand then, and the listener answers
+// a repeat of a key from the forward it stored for the first attempt that reached it, so the text
+// the architect read can be any attempt's up to the telling, not only the one the daemon saw
+// answered. Written before each publish, the mark stands for every such attempt that withheld the
+// approval, whatever answer came back. The row's payload cannot say it, since the text is written
 // again at each delivery and the row carries the payload it was queued with, and the gates cannot
-// say it later, since the owed digest can settle the step between the telling and the settle. The
-// settle of any row of that telling reads the mark and leaves the approval's row KEPT (the
-// daemon's settleTold).
+// say it later, since the owed digest can settle the step between the publish and the settle. The
+// settle of any row of a told key reads the mark and leaves the approval's row KEPT (the daemon's
+// settleTold): the worst case is a second telling, where an attempt that withheld the approval
+// never reached the session and a later one named it, never a loss.
 const KeptApprovalWithheldSource = "kept-approval-withheld"
 
 func (k KeptDecisions) validate() error {

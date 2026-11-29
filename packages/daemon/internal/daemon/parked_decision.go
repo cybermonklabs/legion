@@ -289,25 +289,47 @@ func (r *outbox) settleUnderFacts(ctx context.Context, write func(context.Contex
 // it named and the next start or catch-up would tell it a second time. The mark goes under the
 // telling's dedupe key, which a re-held copy shares with the row it copies
 // (record.Notice.Published), since one key is one telling however many rows publish it. A start
-// needs none: its claim records the row with the delivery (supervise.Claim.DeliveredRows).
-//
-// withheld is whether the text that publish carried leaves out the kept approval the row claims
-// because the told standing alone withholds it (readNoticeTree, workflow.KeptApprovalWithheld).
-// The same transaction then marks that too, under the same key
-// (record.KeptApprovalWithheldSource), and only where this publish is the key's first telling:
-// the text the architect read is that one, since a session that has a forward drops a later copy
-// under its key, so a later publish that names or withholds the approval otherwise changes
-// nothing of what the first one recorded.
-func (r *outbox) toldKept(ctx context.Context, root, key string, withheld bool) error {
+// needs none: its claim records the row with the delivery (supervise.Claim.DeliveredRows). It marks
+// the telling alone: whether a text published under the key withheld the kept approval was marked
+// before that publish (withheldKept).
+func (r *outbox) toldKept(ctx context.Context, root, key string) error {
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		first, err := r.records.MarkProcessed(ctx, tx, record.KeptToldSource, key)
-		if err != nil || !first || !withheld {
+		_, err := r.records.MarkProcessed(ctx, tx, record.KeptToldSource, key)
+		return err
+	}); err != nil {
+		return fmt.Errorf("record that the catch-up of %s told the decisions it named: %w", root, err)
+	}
+	return nil
+}
+
+// withheldKept records, before a catch-up publishes under key, that the text of that publish
+// leaves out the kept approval its row claims because the told standing alone withholds it
+// (readNoticeTree, workflow.KeptApprovalWithheld): it marks key under
+// record.KeptApprovalWithheldSource in a transaction of its own, which commits before the publish,
+// so the settle of every row of that key leaves the approval's row KEPT (settleTold). The mark
+// cannot wait for the answer: each attempt of the row, and each re-held copy under the same key,
+// writes the text again from the gates as they stand then, and the listener answers a repeat of a
+// key from the forward it stored for the first attempt that reached it, so the text the architect
+// read can be an earlier attempt's than the one the daemon saw answered — an attempt whose answer
+// was lost, or one an older listener answered `receipt_timeout` after it forwarded it. Written
+// before each publish, the mark stands for every attempt that withheld the approval, whatever
+// answer came back. A key already told (record.KeptToldSource) is marked no more: every attempt up
+// to that telling was published while the key was not told, so the mark already stands for each
+// of them that withheld the approval; a later publish under the key is answered from the forward
+// the listener stored, or dropped by a session that holds a forward under it, and the settle after
+// the telling may have forgotten the approval's row already. The worst case is a second telling,
+// an attempt that withheld the approval never reaching the session and a later one naming it,
+// never a loss. A failure returns an error before anything is published, so the row retries.
+func (r *outbox) withheldKept(ctx context.Context, root, key string) error {
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
+		if err != nil || told {
 			return err
 		}
 		_, err = r.records.MarkProcessed(ctx, tx, record.KeptApprovalWithheldSource, key)
 		return err
 	}); err != nil {
-		return fmt.Errorf("record that the catch-up of %s told the decisions it named: %w", root, err)
+		return fmt.Errorf("record that the catch-up of %s withholds the kept approval it claims: %w", root, err)
 	}
 	return nil
 }
@@ -323,19 +345,22 @@ func (r *outbox) toldKept(ctx context.Context, root, key string, withheld bool) 
 // decision. A failure returns an error, so the row retries and tells again; a telling of what is
 // already gone deletes nothing.
 //
-// One row it does not forget: the kept approval, where the telling recorded that its text
-// withheld it by the told standing alone (record.KeptApprovalWithheldSource, which toldKept marks
-// from the delivery's own read, workflow.KeptApprovalWithheld). Nothing has ended that row: the
-// architect was not told the approval, no later decision superseded it, and the gate did not
-// stand open on it. So the rest of what the row named is forgotten, and the claim the row still
-// holds then, which is that approval's, is released (record.Store.ReleaseKeptClaims): the
-// approval is KEPT at once for the next start or ready to name, as a compose in that window
-// leaves it (workflow.ParkedDecisionTask). The mark is read, not the gates: the mark is the
-// answer of the read that wrote the text the architect was given, and the owed digest can settle
-// the step before this runs, after which the gates of an approval that text withheld read as
-// those of one it named. An approval the text left out for any other reason is forgotten with
-// the rest, as it always was: it no longer stands, or the gate stood open on it, and either ends
-// its row.
+// One row it does not forget: the kept approval, where the key is marked as withholding it by the
+// told standing alone (record.KeptApprovalWithheldSource, which the delivery writes before a
+// publish whose own read withholds it, withheldKept, workflow.KeptApprovalWithheld). Such a text
+// may be the one the architect read, since the listener answers a repeat of a key from the first
+// forward it stored, and nothing has ended that row: no later decision superseded the approval,
+// and the gate did not stand open on it. So the rest of what the row named is forgotten, and the
+// claim the row still holds then, which is that approval's, is released
+// (record.Store.ReleaseKeptClaims): the approval is KEPT at once for the next start or ready to
+// name, as a compose in that window leaves it (workflow.ParkedDecisionTask). Where the text the
+// architect read named the approval after all, the attempt that withheld it never having reached
+// the session, the approval is told a second time, which is the worst case here, never a loss. The
+// mark is read, not the gates: the mark is the answer of the read that wrote each text that
+// withheld the approval, and the owed digest can settle the step before this runs, after which the
+// gates of an approval such a text withheld read as those of one it named. An approval a text left
+// out for any other reason is forgotten with the rest, as it always was: it no longer stands, or
+// the gate stood open on it, and either ends its row.
 func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
 	if payload.CatchUp == nil || payload.CatchUp.Kept == nil {
 		return nil

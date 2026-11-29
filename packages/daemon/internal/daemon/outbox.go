@@ -2051,12 +2051,13 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // reads the claim from memory and writes its copy outside ApplyFact's lock, so it can lose the
 // race to a ready and commit an older copy after the fresh catch-up. A catch-up that publishes
 // records the telling and forgets the decisions it named (toldKept, settleTold), but for a kept
-// approval that the told standing alone withheld from the text it published, whose row it leaves
-// kept; one a newer catch-up superseded hands them to a fresh catch-up instead (supersededKept),
-// since the newer one was composed without them; one that finishes any other way leaves them
-// claimed until its row's deletion releases them, for the architect's next ready to name. However
-// the row ends, a catch-up that told its decisions in any run forgets them here rather than let
-// its ending release what the architect has already heard.
+// approval that the told standing alone withheld from a text published under its key before that
+// telling, which the delivery marks before each such publish (withheldKept), and whose row it
+// leaves kept; one a newer catch-up superseded hands them to a fresh catch-up instead
+// (supersededKept), since the newer one was composed without them; one that finishes any other
+// way leaves them claimed until its row's deletion releases them, for the architect's next ready
+// to name. However the row ends, a catch-up that told its decisions in any run forgets them here
+// rather than let its ending release what the architect has already heard.
 //
 // A row the wake pacing held to its turn (record.Notice.PacedAt) writes the line a wake writes,
 // once, on the attempt that publishes it (noticeAnswered's wakeRan, notice_exceptions.go):
@@ -2148,8 +2149,10 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 // the settling that follows the publish (settleTold, supersededKept) is keyed to what the row
 // claimed, not to what a read at delivery would name. The one thing the settling takes from the
 // read is whether Decided leaves out the kept approval because the told standing alone withholds
-// it (recomposedCatchUp.withheld), which the answer to the publish records with the telling
-// (noticeAnswered, toldKept).
+// it (recomposedCatchUp.withheld). That is marked under the key before the publish, on every
+// attempt whose text withholds it until the key is told (withheldKept), and not with the answer:
+// the listener answers a repeat of a key from the forward it stored first, so the text the
+// architect read can be an earlier attempt's than the one whose answer the daemon sees.
 func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
 	if r.notices == nil {
 		return errors.New("notice executor has no Envoy publisher")
@@ -2279,8 +2282,13 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		return fmt.Errorf("%w: %s's notice row %d waits behind its row %d", errNoticeWaits, architect, row.ID, earlier)
 	}
+	if withheld {
+		if err := r.withheldKept(ctx, tree.root.Key, key); err != nil {
+			return err
+		}
+	}
 	published := r.publish(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, key)
-	return r.noticeAnswered(ctx, row, payload, tree, withheld, architect, published)
+	return r.noticeAnswered(ctx, row, payload, tree, architect, published)
 }
 
 // roleMessage publishes one message to a role's topic, keyed by the row so a retried row is one

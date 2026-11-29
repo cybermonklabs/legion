@@ -2946,9 +2946,9 @@ type Store interface {
 	// and reports the tree each released row is owed to now, by key: the hand-over's first step,
 	// since the row told no architect what it named, and what says which trees' architects the
 	// hand-over must write a fresh catch-up to (workflow.HandOverKept). It is also the last step
-	// of the settle of a catch-up whose telling withheld the kept approval: what the row still
-	// claims after the forget of the rest is that approval, which the release leaves KEPT (the
-	// daemon's settleTold).
+	// of the settle of a catch-up whose key is marked as withholding the kept approval
+	// (KeptApprovalWithheldSource): what the row still claims after the forget of the rest is that
+	// approval, which the release leaves KEPT (the daemon's settleTold).
 	ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) ([]string, error)
 	// ReleaseHeldDecisions clears the hold the delivery of claim token holds on the rows marks
 	// names, and reports the tree each released row is owed to now, by key: the send-time drop of
@@ -3532,13 +3532,14 @@ type Store interface {
 	// fresh catch-up, written in the same transaction, to name again — telling the architect that
 	// already has the publish in its hands a person's decision twice. Such a row is left for its own
 	// ending to settle what it claims: its publish forgets exactly what it named
-	// (ForgetKeptDecisions), but for a kept approval that the told standing alone withheld from the
-	// text it published, which it leaves KEPT (workflow.KeptApprovalWithheld), a newer catch-up that
-	// supersedes it hands those rows over (workflow.HandOverKept), and every other ending leaves
-	// them to the row's deletion, for the architect's next ready to name. A claim of one of the
-	// issue's catch-ups and this drop are serialized by an advisory lock keyed by the issue, which
-	// ClaimRow takes too: a claim either commits before the drop reads the leases, and is seen, or
-	// it waits for the drop and claims nothing when the drop deleted its row
+	// (ForgetKeptDecisions), but for a kept approval that the told standing alone withheld from a
+	// text published under its key before the telling (KeptApprovalWithheldSource), which it leaves
+	// KEPT (workflow.KeptApprovalWithheld), a newer catch-up that supersedes it hands those rows
+	// over (workflow.HandOverKept), and every other ending leaves them to the row's deletion, for
+	// the architect's next ready to name. A claim of one of the issue's catch-ups and this drop are
+	// serialized by an advisory lock keyed by the issue, which ClaimRow takes too: a claim either
+	// commits before the drop reads the leases, and is seen, or it waits for the drop and claims
+	// nothing when the drop deleted its row
 	// (TestDroppingCatchUpsLeavesTheRowALaneIsLeasing,
 	// TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued). The drop locks no outbox row before
 	// its delete, since a lane finishing a catch-up waits on the decisions its caller holds
