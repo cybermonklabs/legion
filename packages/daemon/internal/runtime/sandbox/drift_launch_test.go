@@ -197,7 +197,7 @@ func TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted(t *testing.T) {
 				}
 				runtimeClass := gvisor
 				if tc.key.sandbox == SandboxMicroVM {
-					runtimeClass = r2.sandboxConfig.MicroVM.runtimeClass()
+					runtimeClass = r2.sandboxConfig.MicroVM.RuntimeClass
 				}
 				if got := pod.Spec.RuntimeClassName; got == nil || *got != runtimeClass {
 					t.Errorf("the controller's new pod runs under the RuntimeClass %s, want %s", runtimeClassText(got), runtimeClass)

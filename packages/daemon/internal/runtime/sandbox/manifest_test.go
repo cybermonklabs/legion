@@ -375,7 +375,7 @@ func checkGolden(t *testing.T, name string, manifest any) {
 // (contractAnnotation), which a later daemon reads against its floor (floorDrift); under a
 // configured leak check setting, the checker it was built under (leakCheckerAnnotation), which a
 // launch keeping the pod tells its role; and, for a pod in a microVM alone, the guest memory it
-// asks Kata for (kataDefaultMemoryAnnotation), 256 MiB under testMicroVM's block, which names none.
+// asks Kata for (kataDefaultMemoryAnnotation), testMicroVM's 256 MiB.
 func TestEveryIssueAndControllerPodIsProtectedFromAutoscalerEviction(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -1418,6 +1418,30 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 				o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: &MicroVM{ComputeClass: testComputeClass}}
 			},
 			"no storage class for the disks of the issue pods that run in a microVM",
+		},
+		"a microVM block with no runtime class": {
+			func(o *Options) {
+				block := testMicroVM()
+				block.RuntimeClass = ""
+				o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: block}
+			},
+			"no runtime class for the pods that run in a microVM",
+		},
+		"a canary's microVM block with no guest memory": {
+			func(o *Options) {
+				block := testMicroVM()
+				block.DefaultMemory = 0
+				o.Sandbox = SandboxConfig{CanaryIssues: []string{testTree}, MicroVM: block}
+			},
+			"no guest memory for the pods that run in a microVM: 0 MiB is not a positive amount",
+		},
+		"a microVM block with a negative guest memory": {
+			func(o *Options) {
+				block := testMicroVM()
+				block.DefaultMemory = -256
+				o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: block}
+			},
+			"no guest memory for the pods that run in a microVM: -256 MiB is not a positive amount",
 		},
 		"broker no url": {
 			func(o *Options) { o.AgentSecrets, o.Dispatch.Broker = exchangeEnrolled(), true },
@@ -2548,10 +2572,14 @@ func TestTheControllersClaimTemplateCarriesItsProjectAndRoleAlone(t *testing.T) 
 
 // The microVM block the tests configure, each name a placeholder: the ComputeClass whose nodes run
 // the microVM pods, their disks' own StorageClass, and the metadata endpoint's Workload Identity
-// pool and identity provider.
+// pool and identity provider. testRuntimeClass and testDefaultMemory are what the loader settles a
+// block that names no runtime_class and no default_memory to: GKE Sandbox's own microVM
+// RuntimeClass and 256 MiB of guest memory, which the goldens record.
 const (
 	testComputeClass        = "example-microvm"
 	testMicroVMStorageClass = "example-microvm-rwo"
+	testRuntimeClass        = "microvm"
+	testDefaultMemory       = 256
 	testWorkloadPool        = "example-project.svc.id.goog"
 	testIdentityProvider    = "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster"
 )
@@ -2560,6 +2588,7 @@ const (
 func testMicroVM() *MicroVM {
 	return &MicroVM{
 		ComputeClass: testComputeClass, StorageClass: testMicroVMStorageClass,
+		RuntimeClass: testRuntimeClass, DefaultMemory: testDefaultMemory,
 		Metadata: &MetadataEndpoint{WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider},
 	}
 }
@@ -2612,12 +2641,11 @@ func computeClassToleration(class string) corev1.Toleration {
 var metadataFlags = []string{"--metadata-workload-pool", "--metadata-identity-provider"}
 
 // renderedSandbox is the sandbox template's pod runs in, read from each mark a microVM pod carries
-// and a gVisor pod does not: the RuntimeClass of testMicroVM's block, which names none, so the
-// runtime's default, the selector and the toleration of testComputeClass, the sandbox label, and
-// --microvm on the launcher's command. A pod with every
-// mark runs in a microVM, and one with none in gVisor, whose RuntimeClass must then be gVisor's and
-// whose labels must hold no sandbox label at all; a pod with some marks and not others fails the
-// test.
+// and a gVisor pod does not: the RuntimeClass of testMicroVM's block, the selector and the
+// toleration of testComputeClass, the sandbox label, and --microvm on the launcher's command. A pod
+// with every mark runs in a microVM, and one with none in gVisor, whose RuntimeClass must then be
+// gVisor's and whose labels must hold no sandbox label at all; a pod with some marks and not
+// others fails the test.
 func renderedSandbox(t *testing.T, template podTemplate) SandboxType {
 	t.Helper()
 	pod := template.Spec
@@ -3053,7 +3081,7 @@ func keptReadings(t *testing.T, s sandbox) (decoded, stored bool) {
 // shape in a microVM, and the checker it was built under
 // (TestEveryIssueAndControllerPodIsProtectedFromAutoscalerEviction): the sandbox it runs in changes
 // nothing of what asks the autoscaler to leave its node alone. Beside them it carries one of its
-// own, the guest memory it asks Kata for, 256 MiB under testMicroVM's block, which names none
+// own, the guest memory it asks Kata for, testMicroVM's 256 MiB
 // (TestAMicroVMPodCarriesTheKataDefaultMemoryAnnotation).
 func TestAMicroVMPodKeepsTheStopEvictionAnnotations(t *testing.T) {
 	t.Parallel()
@@ -3071,12 +3099,12 @@ func TestAMicroVMPodKeepsTheStopEvictionAnnotations(t *testing.T) {
 }
 
 // A microVM pod, an issue's and the controller's, runs under the RuntimeClass the microvm block
-// names (runtime.kubernetes.sandbox.microvm.runtime_class), and under GKE Sandbox's own, microvm,
-// where the block names none, so a deployment can give its microVMs a class whose fixed overhead
-// leaves room for the guest's memory (legion-microvm-roomy). The pod's recorded shape names the
-// class it runs under, so a change of it replaces the pod (drift_test.go). An issue pod the canary
-// list puts in gVisor, a repository cache pod and the image probe's pod run under gVisor's whatever
-// the block names.
+// names (runtime.kubernetes.sandbox.microvm.runtime_class): GKE Sandbox's own, microvm, which the
+// loader settles a block that names none to, or one a deployment names so that its microVMs get a
+// class whose fixed overhead leaves room for the guest's memory (legion-microvm-roomy). The pod's
+// recorded shape names the class it runs under, so a change of it replaces the pod
+// (drift_test.go). An issue pod the canary list puts in gVisor, a repository cache pod and the
+// image probe's pod run under gVisor's whatever the block names.
 func TestAMicroVMPodRendersTheConfiguredRuntimeClass(t *testing.T) {
 	t.Parallel()
 	roomy := testMicroVM()
@@ -3085,7 +3113,7 @@ func TestAMicroVMPodRendersTheConfiguredRuntimeClass(t *testing.T) {
 		block *MicroVM
 		want  string
 	}{
-		"a block that names no runtime class":     {testMicroVM(), "microvm"},
+		"a block that names microvm":              {testMicroVM(), "microvm"},
 		"a block that names legion-microvm-roomy": {roomy, "legion-microvm-roomy"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -3130,10 +3158,11 @@ func TestAMicroVMPodRendersTheConfiguredRuntimeClass(t *testing.T) {
 
 // A microVM pod, an issue's and the controller's, asks its Kata hypervisor for the guest memory the
 // microvm block names (runtime.kubernetes.sandbox.microvm.default_memory), in MiB, by the
-// annotation io.katacontainers.config.hypervisor.default_memory, and for 256 where the block names
-// none. No gVisor pod carries the annotation: not an issue pod the canary list puts in gVisor, not
-// the pods of a gVisor project beside a block that names a memory, which run under gVisor's
-// RuntimeClass, and not a repository cache pod or the image probe's pod.
+// annotation io.katacontainers.config.hypervisor.default_memory: 256 in a block the loader settled
+// with no default_memory, or another amount a deployment names. No gVisor pod carries the
+// annotation: not an issue pod the canary list puts in gVisor, not the pods of a gVisor project
+// beside a block that names a memory, which run under gVisor's RuntimeClass, and not a repository
+// cache pod or the image probe's pod.
 func TestAMicroVMPodCarriesTheKataDefaultMemoryAnnotation(t *testing.T) {
 	t.Parallel()
 	sized := testMicroVM()
@@ -3145,7 +3174,7 @@ func TestAMicroVMPodCarriesTheKataDefaultMemoryAnnotation(t *testing.T) {
 		// project, and in gVisor on a gVisor project.
 		memory, class string
 	}{
-		"a microVM project whose block names no default memory": {
+		"a microVM project whose block names 256": {
 			SandboxConfig{Type: SandboxMicroVM, CanaryIssues: []string{"LEGION-209"}, MicroVM: testMicroVM()}, "256", "microvm",
 		},
 		"a microVM project whose block names 512": {

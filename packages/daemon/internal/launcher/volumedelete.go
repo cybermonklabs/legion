@@ -400,11 +400,9 @@ func (r *containedRemover) close() {
 // the volume at all. The paths it does resolve are the ones its namespace replaces and `.` under a
 // descriptor it was handed, which opens that directory again as the one a removal is made from
 // (openPassedDir). It refuses to run anywhere but where the trimmer starts it, before it
-// covers anything: run by hand it holds no descriptor of the volume, and the refusal says so
-// rather than leaving a process that has covered nothing reading requests. Told it runs in a
-// microVM pod (microVM, MicroVMFlag), it refuses unless it runs in the one-uid user namespace the
-// launcher's clone makes (requireLauncherNamespace); otherwise unless it is the init of a PID
-// namespace of its own.
+// covers anything (requireLaunched, told it runs in a microVM pod by microVM): run by hand it
+// holds no descriptor of the volume, and the refusal says so rather than leaving a process that
+// has covered nothing reading requests.
 //
 // The cover it is given is the one role-init is given, whole (RoleCover): the trimmer passes it
 // as the launcher built it, so that a role cannot have the deletions reach what no role reaches.
@@ -412,12 +410,8 @@ func VolumeTrimDelete(cover RoleCover, microVM bool, requests io.Reader, replies
 	if err := cover.validate("volume-trim-delete"); err != nil {
 		return err
 	}
-	if microVM {
-		if err := requireLauncherNamespace("volume-trim-delete"); err != nil {
-			return err
-		}
-	} else if os.Getpid() != 1 {
-		return errors.New("volume-trim-delete: not the init of a PID namespace of its own")
+	if err := requireLaunched("volume-trim-delete", microVM); err != nil {
+		return err
 	}
 	if err := containDeletions(cover, microVM); err != nil {
 		return fmt.Errorf("volume-trim-delete: %w", err)

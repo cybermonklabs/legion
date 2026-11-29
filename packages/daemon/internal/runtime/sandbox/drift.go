@@ -110,8 +110,8 @@ type podShapeRecord struct {
 }
 
 // sandboxShape is the sandbox a microVM pod runs in, as its shape records it: the RuntimeClass it
-// runs under and the guest memory it asks Kata for (MicroVM.runtimeClass, MicroVM.defaultMemory:
-// what the pod renders, the runtime's defaults where the block names none), the ComputeClass whose
+// runs under and the guest memory it asks Kata for (MicroVM.RuntimeClass, MicroVM.DefaultMemory),
+// the ComputeClass whose
 // nodes run it, the StorageClass its disk is on (diskSpec), whether it keeps its volume
 // (keptVolume), and the metadata endpoint its launcher serves, nil for none — each
 // runtime.kubernetes.sandbox.microvm's own (MicroVM). The StorageClass
@@ -166,7 +166,7 @@ func podShape(r *Runtime, kind podKind, microVM *MicroVM) string {
 	var where *sandboxShape
 	if microVM != nil {
 		where = &sandboxShape{
-			RuntimeClass: microVM.runtimeClass(), DefaultMemory: microVM.defaultMemory(),
+			RuntimeClass: microVM.RuntimeClass, DefaultMemory: microVM.DefaultMemory,
 			ComputeClass: microVM.ComputeClass, StorageClass: microVMDiskClass(kind, microVM), KeepVolume: keptVolume(kind, microVM),
 		}
 		if endpoint := microVM.Metadata; endpoint != nil {

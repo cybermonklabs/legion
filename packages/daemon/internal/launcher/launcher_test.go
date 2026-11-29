@@ -717,28 +717,20 @@ func newFleetDialedOf(t *testing.T, cfg Config, roles ...string) *fleet {
 		fixed: filepath.Join(scratch, "fixed"), result: make(chan error, 1), stderr: &lockedBuffer{},
 		conns: map[string]*roleConn{}, tokens: map[string]string{},
 	}
-	for _, name := range []string{RoleGHDir, RolePrivateDir, RoleStateDir, RoleAgentSecretsDir} {
-		if err := os.MkdirAll(filepath.Join(f.fixed, name), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
 	for _, dir := range []string{f.home, filepath.Join(scratch, "home-mounts")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	tokens := make([]string, 0, len(roles))
+	written := make(map[string]string, len(roles))
 	for _, role := range roles {
-		for _, name := range []string{RoleLauncherDir, RoleGHDir, RolePrivateDir, RoleStateDir, RoleAgentSecretsDir} {
-			if err := os.MkdirAll(filepath.Join(f.rolesDir, role, name), 0o755); err != nil {
-				t.Fatal(err)
-			}
-		}
 		f.tokens[role] = ownToken("launcher-token-" + role)
 		tokens = append(tokens, f.tokens[role])
-		if err := os.WriteFile(filepath.Join(f.rolesDir, role, RoleLauncherDir, LauncherTokenFile), []byte(f.tokens[role]+"\n"), 0o400); err != nil {
-			t.Fatal(err)
-		}
+		written[role] = f.tokens[role] + "\n"
+	}
+	if err := layOutRoles(f.rolesDir, f.fixed, written); err != nil {
+		t.Fatal(err)
 	}
 	useRoleLayout(t, f.home, filepath.Join(scratch, "home-mounts"), f.fixed)
 	listener := listenForLauncher(t, tokens...)

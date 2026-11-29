@@ -199,11 +199,11 @@ func sandboxBlock(kind SandboxType, canaries ...string) func(*Options) {
 // A pod's recorded shape is the configuration it was built from, in a fixed field order, each
 // value as the operator wrote it: the image, the kind's own reservation, the operator's volumes and
 // mounts, the disk, and, for a microVM pod alone, where it runs — the RuntimeClass and the guest
-// memory it renders (the microvm block's, or the runtime's defaults where the block names none),
-// and the block's ComputeClass, StorageClass, keep_volume where it is on, and metadata endpoint,
-// which a block naming none leaves out. The controller's microVM pod records no StorageClass and no
-// keep_volume: its disk stays on runtime.kubernetes.storage_class (diskSpec), and it keeps the
-// volume its Sandbox owns whatever keep_volume says (keptVolume), so neither key is in its shape. A
+// memory the microvm block names, which it renders, and the block's ComputeClass, StorageClass,
+// keep_volume where it is on, and metadata endpoint, which a block naming none leaves out. The
+// controller's microVM pod records no StorageClass and no keep_volume: its disk stays on
+// runtime.kubernetes.storage_class (diskSpec), and it keeps the volume its Sandbox owns whatever
+// keep_volume says (keptVolume), so neither key is in its shape. A
 // gVisor pod records no sandbox at all, beside a microvm block or without one, keep_volume on or
 // off, so its shape is the one every release before the sandbox setting recorded. It is pinned
 // whole because it is what every later daemon compares a running pod against: a change of
@@ -213,16 +213,12 @@ func TestPodShapeRecordsTheConfigurationAPodIsBuiltFrom(t *testing.T) {
 	withoutMetadata := testMicroVM()
 	withoutMetadata.Metadata = nil
 	// roomy names its own runtime class and guest memory; roomyShape is what a microVM pod under it
-	// records, testMicroVM's defaults replaced by the two it names.
+	// records, testMicroVM's class and memory replaced by the two it names.
 	roomy := testMicroVM()
 	roomy.RuntimeClass, roomy.DefaultMemory = "legion-microvm-roomy", 512
 	roomyShape := func(shape string) string {
 		return strings.Replace(shape, `"runtime_class":"microvm","default_memory":256,`, `"runtime_class":"legion-microvm-roomy","default_memory":512,`, 1)
 	}
-	// defaulted names the runtime class and guest memory the runtime takes where a block names
-	// none, as the loader settles every block it reads: its pods record what testMicroVM's do.
-	defaulted := testMicroVM()
-	defaulted.RuntimeClass, defaulted.DefaultMemory = "microvm", 256
 	for name, tc := range map[string]struct {
 		block SandboxConfig
 		key   podShapeKey
@@ -243,9 +239,6 @@ func TestPodShapeRecordsTheConfigurationAPodIsBuiltFrom(t *testing.T) {
 		},
 		"a gVisor issue pod beside a microvm block that keeps its volume": {
 			SandboxConfig{CanaryIssues: []string{"LEGION-209"}, MicroVM: keptMicroVM()}, issueInGVisor, shapedGVisorShape,
-		},
-		"a microVM issue pod whose block names the default runtime class and guest memory": {
-			SandboxConfig{Type: SandboxMicroVM, MicroVM: defaulted}, issueInMicroVM, shapedMicroVMShape,
 		},
 		"a microVM issue pod whose block names its runtime class and guest memory": {
 			SandboxConfig{Type: SandboxMicroVM, MicroVM: roomy}, issueInMicroVM, roomyShape(shapedMicroVMShape),

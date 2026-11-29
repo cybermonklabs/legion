@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"cmp"
 	"context"
 	"log/slog"
 	"slices"
@@ -64,9 +63,10 @@ type SandboxConfig struct {
 	// issues, so they never move the controller's pod, which has none.
 	CanaryIssues []string
 	// MicroVM is where a microVM pod runs, its disk and its metadata endpoint; nil when the
-	// configuration names none. New refuses a nil one, or one naming no ComputeClass or no
-	// StorageClass, while an issue pod runs in a microVM (AnyMicroVM), which every project whose
-	// controller's pod runs in one has: its type is microvm.
+	// configuration names none. New refuses a nil one, or one naming no ComputeClass, no
+	// StorageClass, no RuntimeClass or no positive DefaultMemory, while an issue pod runs in a
+	// microVM (AnyMicroVM), which every project whose controller's pod runs in one has: its type is
+	// microvm.
 	MicroVM *MicroVM
 }
 
@@ -78,34 +78,18 @@ type SandboxConfig struct {
 // volume; and the metadata endpoint their launchers serve, nil for none.
 type MicroVM struct {
 	ComputeClass, StorageClass string
-	// RuntimeClass is microvm.runtime_class, the RuntimeClass every microVM pod runs under;
-	// runtime.DefaultMicroVMRuntimeClass where it is "", as the loader settles a block that names
-	// none (runtimeClass).
+	// RuntimeClass is microvm.runtime_class, the RuntimeClass every microVM pod runs under, which
+	// the loader settles for a block that names none.
 	RuntimeClass string
 	// DefaultMemory is microvm.default_memory, the guest memory in MiB that every microVM pod asks
-	// its Kata hypervisor for (kataDefaultMemoryAnnotation); runtime.DefaultMicroVMMemory where it
-	// is 0 or less, as the loader settles a block that names none (defaultMemory).
+	// its Kata hypervisor for (kataDefaultMemoryAnnotation), which the loader settles for a block
+	// that names none.
 	DefaultMemory int
 	// KeepVolume is microvm.keep_volume. It applies to an issue pod that runs in a microVM alone:
 	// that pod's volume is then a claim that the issue's Sandbox owns, and the claim outlives the
 	// pod. A gVisor pod and the controller's pod ignore it.
 	KeepVolume bool
 	Metadata   *MetadataEndpoint
-}
-
-// runtimeClass is the RuntimeClass a pod in m's microVM runs under: RuntimeClass, or
-// runtime.DefaultMicroVMRuntimeClass where it names none.
-func (m *MicroVM) runtimeClass() string {
-	return cmp.Or(m.RuntimeClass, runtime.DefaultMicroVMRuntimeClass)
-}
-
-// defaultMemory is the guest memory, in MiB, a pod in m's microVM asks Kata for: DefaultMemory,
-// or runtime.DefaultMicroVMMemory where it names no positive amount.
-func (m *MicroVM) defaultMemory() int {
-	if m.DefaultMemory <= 0 {
-		return runtime.DefaultMicroVMMemory
-	}
-	return m.DefaultMemory
 }
 
 // MetadataEndpoint is runtime.kubernetes.sandbox.microvm.metadata, which a microVM pod's launcher

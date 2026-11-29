@@ -131,6 +131,33 @@ func useRoleLayout(t *testing.T, home, homeMounts, fixed string) {
 	})
 }
 
+// layOutRoles lays out under rolesDir what an issue pod's one container holds of each role tokens
+// names: its launcher directory, holding the role's token in LauncherTokenFile, and its gh,
+// private, state and agent-secrets directories; and, where fixed is not "", the fixed root's mount
+// points of the four directories a role is given its own of there. Every test that lays out an
+// issue pod's roles builds them here.
+func layOutRoles(rolesDir, fixed string, tokens map[string]string) error {
+	for role, token := range tokens {
+		for _, name := range []string{RoleLauncherDir, RoleGHDir, RolePrivateDir, RoleStateDir, RoleAgentSecretsDir} {
+			if err := os.MkdirAll(filepath.Join(rolesDir, role, name), 0o755); err != nil {
+				return err
+			}
+		}
+		if err := os.WriteFile(filepath.Join(rolesDir, role, RoleLauncherDir, LauncherTokenFile), []byte(token), 0o400); err != nil {
+			return err
+		}
+	}
+	if fixed == "" {
+		return nil
+	}
+	for _, name := range []string{RoleGHDir, RolePrivateDir, RoleStateDir, RoleAgentSecretsDir} {
+		if err := os.MkdirAll(filepath.Join(fixed, name), 0o755); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // roleInitHelperLaunch is roleInitLaunch for a test binary: it re-enters self as role-init, with
 // the flags the launcher would pass on the command line carried in roleInitEnv, and extra in its
 // environment besides. Each role-init it starts is a child of t, which ends before t's own

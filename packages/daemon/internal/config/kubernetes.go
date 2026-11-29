@@ -352,12 +352,12 @@ type MicroVMConfig struct {
 	// block no issue pod uses.
 	ComputeClass string
 	// RuntimeClass is `microvm.runtime_class`: the RuntimeClass every microVM pod runs under, an
-	// issue's and the controller's; runtime.DefaultMicroVMRuntimeClass, GKE Sandbox's own, when the
-	// file sets none. A gVisor pod runs under gVisor's whatever this says.
+	// issue's and the controller's; defaultMicroVMRuntimeClass, GKE Sandbox's own, when the file
+	// sets none. A gVisor pod runs under gVisor's whatever this says.
 	RuntimeClass string
 	// DefaultMemory is `microvm.default_memory`: the guest memory, in MiB, that every microVM pod
 	// asks its Kata hypervisor for by the annotation io.katacontainers.config.hypervisor.default_memory;
-	// runtime.DefaultMicroVMMemory when the file sets none. A gVisor pod carries no such annotation.
+	// defaultMicroVMMemory when the file sets none. A gVisor pod carries no such annotation.
 	DefaultMemory int
 	// StorageClass is the class of a microVM issue pod's workspace volume: the file's
 	// `microvm.storage_class`, else Kubernetes.StorageClass, which the loader fills in. The
@@ -1122,6 +1122,12 @@ const (
 	// the key of the taint on them: the RuntimeClass adds the selector and the toleration to a pod
 	// at admission.
 	sandboxRuntimeLabel = "sandbox.gke.io/runtime"
+	// defaultMicroVMRuntimeClass and defaultMicroVMMemory are what a microvm block that names no
+	// runtime_class or no default_memory settles to: GKE Sandbox's own microVM RuntimeClass, and
+	// 256 MiB of guest memory, which the pod asks of its Kata hypervisor before its container's
+	// limit is added. The key table says them as each key's default.
+	defaultMicroVMRuntimeClass = "microvm"
+	defaultMicroVMMemory       = 256
 	// workloadPoolForm and identityProviderForm are the two metadata members' forms, as the
 	// refusals name them.
 	workloadPoolForm     = "<PROJECT_ID>.svc.id.goog"
@@ -1205,10 +1211,10 @@ func readSandbox(value *yaml.Node, storageClass string) (SandboxConfig, error) {
 // readMicroVM reads `runtime.kubernetes.sandbox.microvm`: its compute_class, which readSandbox
 // requires while an issue pod runs in a microVM; its runtime_class, a string a blank value
 // refuses and that must be a RuntimeClass's name (a DNS-1123 subdomain),
-// runtime.DefaultMicroVMRuntimeClass when absent; its default_memory, a positive whole
-// number of MiB, runtime.DefaultMicroVMMemory when absent; its storage_class, storageClass when
-// the block names none; its keep_volume, false when absent and otherwise only true or false, as
-// readTestPostgres reads test_postgres; and its metadata block, nil when absent.
+// defaultMicroVMRuntimeClass when absent; its default_memory, a positive whole number of MiB,
+// defaultMicroVMMemory when absent; its storage_class, storageClass when the block names none;
+// its keep_volume, false when absent and otherwise only true or false, as readTestPostgres reads
+// test_postgres; and its metadata block, nil when absent.
 func readMicroVM(value *yaml.Node, storageClass string) (*MicroVMConfig, error) {
 	if value.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("%s must be a mapping", microVMKey)
@@ -1227,12 +1233,12 @@ func readMicroVM(value *yaml.Node, storageClass string) (*MicroVMConfig, error) 
 	if err := dns1123SubdomainName(microVMKey+".runtime_class", block.RuntimeClass, "RuntimeClass", "a RuntimeClass"); err != nil {
 		return nil, err
 	}
-	block.RuntimeClass = cmp.Or(block.RuntimeClass, runtime.DefaultMicroVMRuntimeClass)
+	block.RuntimeClass = cmp.Or(block.RuntimeClass, defaultMicroVMRuntimeClass)
 	memory, err := readPositiveInteger(fields["default_memory"], microVMKey+".default_memory", 0)
 	if err != nil {
 		return nil, err
 	}
-	block.DefaultMemory = runtime.DefaultMicroVMMemory
+	block.DefaultMemory = defaultMicroVMMemory
 	if memory != nil {
 		block.DefaultMemory = *memory
 	}

@@ -33,12 +33,12 @@ var newGuest = memoryguard.NewGuest
 // the shim's status, sends SIGTERM to every process of its subtree and drains for
 // roleNamespaceDrain, asking whether any is left every namespaceReapPoll, so it sees the drain's
 // end up to one poll and one pass over the container's /proc late, and then sends SIGKILL to each
-// process left in its subtree, again until none is left (runRoleShim, killDescendants,
-// roleinit_linux.go). That lands milliseconds past the drain; the rest of the second is a margin
-// for role-init running late under the memory pressure that raises the counter. A wider bound
-// costs kills of that role left unnamed in a burst that starts within it after the departure, and
-// a wrong name only within the one limit of the guest watch's rule ("What the sign does not show"
-// in docs/kubernetes.md).
+// process left in its subtree, again until none is left (runRoleShim, roleinit_linux.go;
+// killDescendants, process_linux.go). That lands milliseconds past the drain; the rest of the
+// second is a margin for role-init running late under the memory pressure that raises the counter.
+// A wider bound costs kills of that role left unnamed in a burst that starts within it after the
+// departure, and a wrong name only within the one limit of the guest watch's rule ("What the sign
+// does not show" in docs/kubernetes.md).
 const guestSessionDrain = roleNamespaceDrain + time.Second
 
 // controllerSessionDrain is the guest watch's SessionDrain in the controller's pod, whose launcher

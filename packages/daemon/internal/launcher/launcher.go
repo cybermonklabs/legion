@@ -59,14 +59,11 @@ type Config struct {
 	TestPostgres bool
 	// MicroVM says the pod runs in a GKE Sandbox microVM rather than under gVisor (--microvm), in
 	// either form: the daemon renders it on a microVM issue pod's container and on the project
-	// controller's pod where the project's sandbox is a microVM. It decides the pod's memory watch
-	// (runsGuest), the namespaces of an issue pod's role-init (manager.command,
-	// RoleInitConfig.MicroVM) and of each cache trimmer sweep's deleter (serveVolumeTrim,
-	// startRemover), and the session writer token's guard of the agent: Yama's ptrace_scope under
-	// gVisor (requireTraceScope), and in a microVM an agent made not dumpable by its preload
-	// (agentPreloadEnv, sessionPeer.requireNotDumpable). It comes from the pod as built, never from
-	// the daemon's acknowledgement, whose settings are the configuration of the moment: a pod kept
-	// since its issue, or its project, moved to the other sandbox still runs where it was built.
+	// controller's pod where the project's sandbox is a microVM. It comes from the pod as built,
+	// never from the daemon's acknowledgement, whose settings are the configuration of the moment:
+	// a pod kept since its issue, or its project, moved to the other sandbox still runs where it
+	// was built. Its readers are runsGuest, validateMetadata, manager.start, manager.command,
+	// serveVolumeTrim, startSession and sessionPeer.admit.
 	MicroVM bool
 	// Metadata has this launcher serve the pod-local metadata endpoint (metadata.go), which only a
 	// microVM pod's container does (MicroVM set), in either form: a microVM issue pod's roles
@@ -1161,12 +1158,11 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	}
 	if !m.namespaced {
 		m.cleanExitedGeneration()
-	} else if m.cfg.MicroVM {
-		if err := active.sweep(); err != nil {
-			m.logf("launcher: generation %d of role %s: end what is left of the role: %v", active.generation, m.role, err)
-		}
-		active.release()
 	}
+	if err := active.sweep(); err != nil {
+		m.logf("launcher: generation %d of role %s: end what is left of the role: %v", active.generation, m.role, err)
+	}
+	active.release()
 	exit := exitOf(cmd.ProcessState, active.generation)
 	switch {
 	case reported != nil:
@@ -1470,12 +1466,12 @@ func (m *manager) startSession(ctx context.Context, command shimwire.LauncherSta
 		Instance: database.Instance, ImpersonateServiceAccount: database.ImpersonateServiceAccount, NewDialer: m.cfg.SessionDialer,
 		ProofTimeout: m.proofTimeout(), Drain: sessionDrain, Log: m.stderr,
 	}
-	if database.WriterAudience != "" && !m.cfg.MicroVM {
-		if err := requireTraceScope(); err != nil {
-			return nil, "", fmt.Errorf("generation %d: %v", generation, err)
-		}
-	}
 	if database.WriterAudience != "" {
+		if !m.cfg.MicroVM {
+			if err := requireTraceScope(); err != nil {
+				return nil, "", fmt.Errorf("generation %d: %v", generation, err)
+			}
+		}
 		peer, err := newSessionPeer(m, command, env)
 		if err != nil {
 			return nil, "", fmt.Errorf("generation %d: %v", generation, err)

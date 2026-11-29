@@ -51,11 +51,15 @@ func requireTraceScope() error {
 	return nil
 }
 
+// PiLegionRoot is the packed pi-legion the worker image carries, this launcher's own release,
+// whose package.json names its extension, skills and the daemon API contract it speaks: the root
+// every pod loads Legion's extension from (internal/runtime/sandbox's legionPlugin).
+const PiLegionRoot = "/opt/legion/pi-legion"
+
 // AgentPreloadModule is pi-legion's preload module, which makes a microVM role's agent not
-// dumpable (packages/pi-legion/preload/not-dumpable.ts), at the path the worker image carries it:
-// under the packed pi-legion of the image (internal/runtime/sandbox's legionPlugin, which a test
-// there holds this path to), which is this launcher's own release.
-const AgentPreloadModule = "/opt/legion/pi-legion/preload/not-dumpable.ts"
+// dumpable (packages/pi-legion/preload/not-dumpable.ts), at the path the worker image carries it
+// under PiLegionRoot.
+const AgentPreloadModule = PiLegionRoot + "/preload/not-dumpable.ts"
 
 // agentPreloadEnv is what a generation of this launcher is told of the agent's preload. Where the
 // generation runs under role-init in a microVM pod (preloads), shimwire.AgentPreloadVariable names

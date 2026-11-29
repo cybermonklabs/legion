@@ -9,7 +9,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/launcher"
 )
 
 // A Sandbox is named for its issue: each role suffix is stripped before the token becomes a
@@ -62,15 +61,5 @@ func TestIssueClaimNameIsTheControllersClaimName(t *testing.T) {
 		if got := IssueClaimName(token); got != want || got != issueVolume+"-"+SandboxName(token) {
 			t.Errorf("IssueClaimName(%q) = %q, want %q", token, got, want)
 		}
-	}
-}
-
-// The preload a microVM pod's launcher names to each role's agent is pi-legion's preload module
-// under the packed pi-legion the worker image carries, the root every pod loads Legion's extension
-// from: the launcher cannot import this package, so it names the path itself.
-func TestTheAgentsPreloadIsUnderTheImagesPiLegion(t *testing.T) {
-	t.Parallel()
-	if want := legionPlugin + "/preload/not-dumpable.ts"; launcher.AgentPreloadModule != want {
-		t.Fatalf("launcher.AgentPreloadModule = %q, want pi-legion's preload module under the image's %s, %q", launcher.AgentPreloadModule, legionPlugin, want)
 	}
 }

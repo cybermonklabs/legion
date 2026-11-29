@@ -354,9 +354,8 @@ func launcherUIDMap(text string) bool {
 }
 
 // requireLauncherNamespace refuses, naming command, unless this process runs in the one-uid user
-// namespace the launcher's clone makes (launcherUIDMap): the check a microVM pod's role-init and
-// the cache trimmer's deleter make before anything else, so neither run by hand mounts anything
-// or starts anything. The refusal quotes the map it read, each line's columns one space apart.
+// namespace the launcher's clone makes (launcherUIDMap): requireLaunched's check in a microVM pod.
+// The refusal quotes the map it read, each line's columns one space apart.
 func requireLauncherNamespace(command string) error {
 	body, err := os.ReadFile("/proc/self/uid_map")
 	if err != nil {
@@ -373,6 +372,22 @@ func requireLauncherNamespace(command string) error {
 	}
 	return fmt.Errorf("%s: runs only under the launcher, which clones it into a user namespace of its own that maps one uid, `0 <uid> 1`; this process's /proc/self/uid_map reads %q",
 		command, strings.Join(lines, "; "))
+}
+
+// requireLaunched refuses, naming command, a process run anywhere but where the launcher starts
+// it: role-init and the cache trimmer's deleter each make this check before anything else, so
+// neither run by hand mounts anything or starts anything. Told it runs in a microVM pod (microVM,
+// MicroVMFlag), where it is no init, it refuses unless it runs in the one-uid user namespace the
+// launcher's clone makes (requireLauncherNamespace); otherwise unless it is the init of a PID
+// namespace of its own.
+func requireLaunched(command string, microVM bool) error {
+	if microVM {
+		return requireLauncherNamespace(command)
+	}
+	if os.Getpid() != 1 {
+		return fmt.Errorf("%s: not the init of a PID namespace of its own", command)
+	}
+	return nil
 }
 
 // roleStatusFD is the descriptor role-init writes the shim's wait status to: the launcher's one

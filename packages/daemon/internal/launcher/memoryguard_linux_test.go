@@ -849,7 +849,7 @@ func untilStdinEnds() {
 	}
 }
 
-// v5 (4): the guest watch keeps a microVM role's agent that is not dumpable at the score it has had
+// The guest watch keeps a microVM role's agent that is not dumpable at the score it has had
 // since its role-init started, the watch's own starting oom_score_adj, and writes nothing to it:
 // the watch writes a protected process's score only to set it back where it reads above that
 // start (Guest's score), and the agent's preload made it not dumpable before any of Oh My Pi's

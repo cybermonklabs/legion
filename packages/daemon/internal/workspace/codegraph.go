@@ -149,9 +149,11 @@ func WarmCodegraphIndexInBackground(start procgroup.Starter, dir string) {
 // `legion worker-shim --warm-codegraph` runs it under the shim's own lifetime (internal/shim's
 // Config.WarmCodegraph): once its Oh My Pi has exited the shim ends the warm-up and waits for it,
 // so a stop mid-build — role-init's SIGTERM to every process of the role (its kill(-1) as the
-// role's PID 1, internal/launcher's signalGeneration), which ends Oh My Pi and the build, in its own
-// process group, together — never leaves the lease behind for the role's relaunch to read as a
-// live build. A launcher that is not PID 1 signals the shim's group alone, and the shim's end of
+// role's PID 1 in a gVisor pod, internal/launcher's signalGeneration, and in a microVM pod one
+// SIGTERM through a pidfd to each descendant of its own, signalDescendants there), which ends Oh
+// My Pi and the build, in its own process group, together — never leaves the lease behind for the
+// role's relaunch to read as a live build. A launcher that is not PID 1 signals the shim's group
+// alone, and the shim's end of
 // the warm-up then reaches the build (runCodegraph). Since the build can end on that SIGTERM
 // before the shim's own has ended ctx, a build a signal or a non-zero exit ended waits up to
 // codegraphStopSettle for ctx before its end is read as the build's own (warmCodegraphIndexOn).

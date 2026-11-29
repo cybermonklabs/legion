@@ -92,7 +92,7 @@ func listNamespace(root string, held []int) (namespaceProcesses, error) {
 	}
 	parent := make(map[int]int, len(pids))
 	for _, pid := range pids {
-		ppid, pgid, ok := statParentAndGroup(root, pid)
+		_, ppid, pgid, ok := statStateParentAndGroup(root, pid)
 		if !ok {
 			continue
 		}
@@ -115,12 +115,6 @@ func listNamespace(root string, held []int) (namespaceProcesses, error) {
 		}
 	}
 	return listed, nil
-}
-
-// statParentAndGroup is pid's parent and process group (statStateParentAndGroup).
-func statParentAndGroup(root string, pid int) (ppid, pgid int, ok bool) {
-	_, ppid, pgid, ok = statStateParentAndGroup(root, pid)
-	return ppid, pgid, ok
 }
 
 // statStateParentAndGroup is pid's state, parent and process group, as /proc/<pid>/stat holds them
@@ -339,15 +333,11 @@ func reapOrphans(ctx context.Context, signals <-chan os.Signal, managers []*mana
 }
 
 // namespaceReapPoll is how often a wait for a role's processes to go asks again: the span between
-// two passes of reapNamespace, here and in a gVisor role-init's own drain (roleNamespaceDrain,
-// roleinit_linux.go), and between two passes of a microVM role-init's drain and kill
-// (reapDescendants, killDescendants) and of the launcher's sweep of a microVM role
-// (sweepUserNamespace). Ten milliseconds, because what each wait is there for is a git or a jj
-// that leaves on its SIGTERM in milliseconds. A pass costs one read of /proc and one Wait4 per
-// process; a microVM role-init's reads the stat of every process of the pod instead, and a sweep's
-// pass reads the stat and walks the user namespaces of every process of the pod. Each is short
-// enough that a teardown is not held past what its processes need, and cheap enough to run for
-// the whole of a deadline nothing answers inside.
+// two passes of cleanExitedGeneration, of runRoleShim's drain, of killDescendants and of
+// sweepUserNamespace. Ten milliseconds, because what each wait is there for is a git or a jj that
+// leaves on its SIGTERM in milliseconds. A pass is a read of /proc and what it reads of each
+// process, short enough that a teardown is not held past what its processes need, and cheap
+// enough to run for the whole of a deadline nothing answers inside.
 const namespaceReapPoll = 10 * time.Millisecond
 
 // Cleanup finishes before the exit is reported, credentials are removed or a new generation is
@@ -407,11 +397,11 @@ func (m *manager) signalChild(active *child, sig syscall.Signal) error {
 
 // endGeneration stops active's child: SIGTERM, then a kill once grace is over. The first stop's
 // end of grace is recorded (child.stopBy), which bounds a Claude Code keeper's last save (wait).
-// The kill is SIGKILL to the generation (signalChild). A microVM pod's role-init has no PID
-// namespace to take the role's processes with it, so there the kill is first the sweep of the
-// role's user namespace, role-init included (child.sweep), and then that SIGKILL to role-init
-// through its own handle, which reaches it where the launcher holds no namespace to sweep. A sweep
-// that fails still has role-init killed and waited for, and its failure is the answer.
+// The kill is first the sweep of the role's user namespace, role-init included (child.sweep),
+// which is what kills a microVM pod's role, whose role-init has no PID namespace to take the
+// role's processes with it, and does nothing where the launcher holds no namespace to sweep; then
+// SIGKILL to the generation (signalChild). A sweep that fails still has the generation killed and
+// waited for, and its failure is the answer.
 func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	m.mu.Lock()
 	if active.stopBy.IsZero() {
@@ -427,10 +417,8 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	case <-time.After(grace):
 	}
 	var swept error
-	if m.namespaced && m.cfg.MicroVM {
-		if err := active.sweep(); err != nil {
-			swept = fmt.Errorf("end role %s: %w", m.role, err)
-		}
+	if err := active.sweep(); err != nil {
+		swept = fmt.Errorf("end role %s: %w", m.role, err)
 	}
 	if err := m.signalChild(active, syscall.SIGKILL); err != nil {
 		return errors.Join(swept, err)
