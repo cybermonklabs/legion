@@ -3,8 +3,8 @@ package delivery
 // held_durable_takeover.go is the held durable's take-over (heldDurable.takeOver): how an intake
 // that holds its durable's hold makes the durable deliver to it, the bounds on the steps that
 // finish it, and the JetStream requests it sends on the client's connection. Where it creates the
-// durable, and whether it keeps it instead, is takeover_start.go's (takeOverStart, createStart,
-// keptConfig).
+// durable is takeover_start.go's (takeOverStart, createStart); whether it keeps it is decided by
+// takeOver, takeOverStart and keptConfig.
 
 import (
 	"context"
@@ -16,22 +16,13 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// consumerInfo is the take-over's request for the durable's state, on the context call: the
-// request onConnection makes for lookupDurable and readDurable.
+// consumerInfo is the request for the durable's state, on the context call.
 func (d *heldDurable) consumerInfo(call context.Context) (*natsgo.ConsumerInfo, error) {
 	return d.nats.JS().ConsumerInfo(bus.Stream, d.name, natsgo.Context(call))
 }
 
-// onConnection makes request, a JetStream request of the take-over on the client's connection,
-// ending it with bus.ErrRequestLostWithConnection as soon as that connection is lost before the
-// answer comes (bus.RequestOnConnection). nats.go fails no request its connection drops, so one
-// whose reply died with the old socket would otherwise wait out its whole deadline, and the
-// take-over with it, for an answer nothing will send. The take-over's reads of the durable
-// (readDurable) and of the stream's ends (readStreamEnds), through readHeld, and each step of
-// finishTakeOver (retryHeld) send such a request again at once. lookupDurable sends it once, and
-// its callers treat the error as any failed lookup: attempt goes on to the take-over under the
-// consumer lease, whose own read (readDurable) asks again, and check changes nothing and looks
-// again intakeHoldRenew later, at run's next check.
+// onConnection makes request, a JetStream request, on the client's connection
+// (bus.RequestOnConnection, which says how a request lost with its connection ends).
 func onConnection[T any](ctx context.Context, client *bus.Client, request func(context.Context) (T, error)) (T, error) {
 	return bus.RequestOnConnection(ctx, client, request)
 }
@@ -42,9 +33,9 @@ func (d *heldDurable) readDurable(ctx context.Context) (*natsgo.ConsumerInfo, er
 }
 
 // readHeld makes read, one of the take-over's reads under its consumer lease, on the client's
-// connection (onConnection). A read lost with its connection is sent again at once on the
-// connection that came back, while this intake holds its hold: the loss says nothing about what it
-// reads. what names the read in the INFO line that says so.
+// connection (onConnection). A read that ends with bus.ErrRequestLostWithConnection is sent again
+// at once while this intake holds its hold: the loss says nothing about what it reads. what names
+// the read in the INFO line that says so.
 func readHeld[T any](ctx context.Context, d *heldDurable, what string, read func(context.Context) (T, error)) (T, error) {
 	for {
 		answer, err := onConnection(ctx, d.nats, read)
@@ -56,23 +47,19 @@ func readHeld[T any](ctx context.Context, d *heldDurable, what string, read func
 }
 
 // takeOver makes the durable deliver to this intake, under the hold and the durable's consumer
-// lease. A durable that does not exist is created with this build's config, at the start a
-// take-over before this one, or a check that found the durable gone (check), recorded and did not
-// create it again (intakeHoldToken), moved back to the first message the stream holds when it
-// lies past the stream's end (withinStream). With no start recorded, it is created at the stream's
-// next sequence, as an explicit start (takeOverStart says why the start is explicit). A durable
-// bound to a subject no hold recorded is left as it is (boundElsewhere). Any other -- unbound, or
-// bound to the subject the hold records, which is a holder that died or was cut off -- is taken
-// over as takeOverStart reads it. One it keeps, that no subscriber is bound to and whose config an
-// update can move (keptConfig), is updated to keptConfig's config on a fresh deliver subject and
-// keeps its acknowledgement state (keepDurable). Any other is deleted and created again on a fresh
-// deliver subject at the start takeOverStart reads off it, and that start is recorded as the hold's
-// token before the delete. A durable still bound is never kept: nats-server refuses to move a
-// deliver subject that still has interest, which a cut-off holder's dead connection keeps for
-// minutes, and a delete has no such check. The durable's state is read again here, under the
-// lease, since a process of the build before holds can bind it between attempt's read and this
-// one. The stream's ends are read once, after the durable (readStreamEnds, which says why one read
-// is enough).
+// lease. A durable that does not exist is created with this build's config at createStart's
+// start, an explicit one (takeOverStart says why the start is explicit). A durable bound to a
+// subject no hold recorded is left as it is (boundElsewhere). Any other -- unbound, or bound to the
+// subject the hold records, which is a holder that died or was cut off -- is taken over as
+// takeOverStart reads it. One takeOverStart asks to keep, that no subscriber is bound to and whose
+// config an update can move (keptConfig), is updated to keptConfig's config on a fresh deliver
+// subject and keeps its acknowledgement state (keepDurable). Any other is deleted and created
+// again on a fresh deliver subject at the start takeOverStart reads off it, and that start is
+// recorded as the hold's token before the delete. A durable still bound is never kept:
+// nats-server refuses to move a deliver subject that still has interest, and a delete has no such
+// check. The durable's state is read again here, under the lease, since a process of the build
+// before holds can bind it between attempt's read and this one. The stream's ends are read once,
+// after the durable (readStreamEnds, which says why one read is enough).
 //
 // This intake subscribes to the fresh deliver subject before it creates or updates the durable,
 // so the durable is push-bound from the moment it exists or delivers there. A process of the build
@@ -82,8 +69,8 @@ func readHeld[T any](ctx context.Context, d *heldDurable, what string, read func
 // sends its SUB on the client's connection before the create's or the update's request goes out on
 // the same connection, and the server handles one connection's protocol in order, so the subject
 // has interest before the create or the update is even read
-// (TestATakeOverCreatesTheDurableAlreadyBound). Then this intake records the subject alone as the
-// hold's token, still under the lease.
+// (TestATakeOverCreatesTheDurableAlreadyBound holds it for the create). Then this intake records
+// the subject alone as the hold's token, still under the lease.
 //
 // From the delete on -- or from the lookup, when it finds no durable -- the take-over runs to its
 // end inside this one lease (finishTakeOver, which says what a lease given up with the durable
@@ -135,34 +122,21 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 	d.finishTakeOver(create, deleteFirst, plan.pastEnd)
 }
 
-// The bounds on finishTakeOver, the part of a take-over that runs after it has recorded the
-// durable's start, and that must not give up the consumer lease with the durable deleted, and on
-// keepDurable, the part of a take-over that keeps the durable.
+// The bounds on finishTakeOver and keepDurable, the steps of a take-over that make the durable
+// deliver to this intake under its consumer lease.
 //
-// takeOverFinishWithin bounds the whole of it, from its first step to its last try. It is under
-// intakeHoldTTL - intakeHoldMargin (13 s), how long a hold lasts from its taking or its last
-// renewal. A hold takeHold just took has at most 13 s left when attempt reaches these steps, less
-// the lookup of the durable (lookupDurable, up to 5 s), the consumer lease (duty.Exclusive) and
-// takeOver's reads of the durable and of the stream's ends before them: with every renewal after
-// the taking failing, the hold covers most of the 10 s of the steps, not always all of them. A
-// take-over that runs again after a check found the durable delivering elsewhere (check) begins at
-// any point in the renewal cycle of a hold this intake already held, so up to intakeHoldRenew (5 s)
-// after its last renewal: with the renewals from there on failing, about 8 s of the hold are left
-// against the 10 s bound.
-// In both cases retryHeld stops at the hold's deadline. That exit is the safe one -- no step acts
-// once another process can take the hold, and the next attempt takes the durable over again.
-// takeOverFinishWithin is also inside intakeStopBudget, and so inside stopGrace (cmd/dispatch),
-// since a stop that comes meanwhile waits for it to end.
+// takeOverFinishWithin ends the context each of them runs its steps on (retryHeld). It is under
+// intakeHoldTTL - intakeHoldMargin, how long a hold lasts from its taking or its last renewal, and
+// retryHeld starts no try once the hold's loss deadline has passed. It is also inside
+// intakeStopBudget, and so inside stopGrace (cmd/dispatch), since a stop that comes meanwhile
+// waits for it to end.
 //
-// takeOverCallTimeout bounds each try of each step, so that one call that draws no answer -- a
-// JetStream request during a leader change -- leaves room for the tries after it. A JetStream
-// leader election ordinarily ends within it.
+// takeOverCallTimeout is the longest a try's context lasts (retryHeld), so that a call that draws
+// no answer leaves room for the tries after it. A bind's try (subscribeHeld) takes no context, and
+// so no such bound.
 //
-// A failed try waits takeOverFirstRetry before the next one, doubling after each try up to
-// takeOverLastRetry: with calls that fail at once, that is eight tries within takeOverFinishWithin.
-// A try the connection's grant refuses (bus.ErrPublishDenied) is not tried again: the server
-// refuses it again however often it is sent, so the step gives up at once and the consumer lease
-// is released, rather than held for the rest of takeOverFinishWithin.
+// takeOverFirstRetry and takeOverLastRetry are the waits between tries that retryHeld starts at and
+// doubles up to.
 const (
 	takeOverFinishWithin = 10 * time.Second
 	takeOverCallTimeout  = 3 * time.Second
@@ -174,23 +148,16 @@ const (
 // lease its caller (takeOver) holds: it deletes the durable when deleteFirst is set, subscribes
 // to create's deliver subject (subscribeHeld), creates the durable with create, and ends as every
 // take-over that binds the durable ends (recordBound). pastEnd is the start the rules moved back
-// from past the stream's end to create's, 0 when none was (startPlan); once the create has
-// succeeded it is logged at ERROR, as the session consumers log the start they clamp, since the
-// stream was cut or created again and what it held between the two is gone. Each step that fails
-// is tried again (retryHeld) until it succeeds, this intake no longer holds its hold, the grant
-// refuses it, or takeOverFinishWithin has passed. It runs on a context of its own rather than the
-// run's, so a stop that comes while the durable is deleted does not leave it so.
+// from past the stream's end to create's, 0 when none was (startPlan); it is logged at ERROR once
+// the create has succeeded, since the stream was cut or created again (withinStream). Each step
+// runs under retryHeld. It runs on a context of its own rather than the run's, so a stop that
+// comes while the durable is deleted does not leave it so.
 // Every step is safe to try again: a delete of a durable already gone succeeds, and a create of
 // a durable that a timed-out try did create, with this same config, returns that durable.
 //
-// A create that fails after the delete is therefore tried again inside the one consumer lease, so
-// among builds that take holds such a create loses neither the durable nor its start. The lease is
-// given up with the durable absent only when this process is killed between the delete and the
-// create, when it loses its hold, when the grant refuses the create, or when every try fails
-// within takeOverFinishWithin. The start then stays in the hold's token (intakeHoldToken), and the
-// next take-over of this build -- by
-// this intake, or by the process that takes the hold next -- creates the durable at that old ack
-// floor rather than at the stream's next sequence (takeOver). A process of the build before holds
+// When it gives up with the durable absent, the hold's token keeps the start it records
+// (intakeHoldToken), and the next take-over of this build -- by this intake, or by the process
+// that takes the hold next -- reads it there (createStart). A process of the build before holds
 // reconciles the durable under the same lease and never reads the token: finding the durable
 // absent, it creates it at its own default start, the stream's first message for the events
 // durable and the next new message for the jobs durable
@@ -230,7 +197,7 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 	d.recordBound(finish, create, create.OptStartSeq, "start_seq", create.OptStartSeq)
 }
 
-// keepDurable makes the durable takeOverStart keeps deliver to this intake on kept's deliver
+// keepDurable makes the durable takeOver keeps deliver to this intake on kept's deliver
 // subject, under the consumer lease its caller (takeOver) holds and the bounds finishTakeOver runs
 // under (takeOverFinishWithin, retryHeld): it subscribes to that subject (subscribeHeld), updates
 // the durable to kept (updateDurable), and ends as every take-over that binds the durable ends
@@ -251,9 +218,8 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 // The update is sent with action update, so the server refuses it when the durable no longer
 // exists rather than creating it again at its old start, as the create-or-update that nats.go's
 // legacy JetStreamContext.UpdateConsumer sends would. A durable lost between takeOver's read and
-// the update is then created by the next take-over at the start the hold's token records, and
-// after the stream's last message when it records none, as one lost before that read is
-// (createStart). A failed update stops delivering, as a failed create does, and the next attempt
+// the update is then created by the next take-over at createStart's start, as one lost before
+// that read is. A failed update stops delivering, as a failed create does, and the next attempt
 // takes the durable over again.
 func (d *heldDurable) keepDurable(kept natsgo.ConsumerConfig, deployed *natsgo.ConsumerInfo, resumeAt uint64) {
 	finish, cancel := context.WithTimeout(context.Background(), takeOverFinishWithin)
@@ -275,8 +241,7 @@ func (d *heldDurable) keepDurable(kept natsgo.ConsumerConfig, deployed *natsgo.C
 }
 
 // updateDurable sends the update of the durable to config on the intake client's connection, on
-// the context call: the request with action update (bus.Client.UpdateExistingConsumer). It goes
-// out on the connection this intake subscribed on, after that subscribe (keepDurable).
+// the context call: the request with action update (bus.Client.UpdateExistingConsumer).
 func (d *heldDurable) updateDurable(call context.Context, config natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
 	return d.nats.UpdateExistingConsumer(call, bus.Stream, config)
 }
@@ -327,11 +292,11 @@ var errHoldNotHeld = errors.New("the intake no longer holds its hold")
 // and leaves the wait where it was: the loss says nothing about the step. A try the connection's
 // grant refuses (bus.ErrPublishDenied) ends the step at once, since no later try gets past it.
 // Each try runs on a context that ends takeOverCallTimeout after it starts, or at the hold's loss
-// deadline if that comes first, so no step acts once another process can hold the hold. A failed
-// try is logged at WARN as doing what names, and the failure it gives up on at ERROR by
-// failedStep, so a caller writes no step's text a second time and keeps only what it does next.
-// It returns nil once step succeeds, and otherwise the last try's error, or errHoldNotHeld.
-// attributes are the caller's own on that ERROR line.
+// deadline if that comes first, and no try starts once that deadline has passed. A failed try the
+// grant does not refuse is logged at WARN as doing what names, and the failure retryHeld gives up
+// on at ERROR by failedStep, so a caller writes no step's text a second time and keeps only what
+// it does next. It returns nil once step succeeds, and otherwise the last try's error, or
+// errHoldNotHeld. attributes are the caller's own on that ERROR line.
 func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(context.Context) error, attributes ...any) error {
 	wait := takeOverFirstRetry
 	for {

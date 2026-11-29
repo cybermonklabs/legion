@@ -24,9 +24,9 @@ import (
 // seconds, so it starts to take the durable over within one interval of the holder releasing its
 // hold. A release wakes no standby here (the intake listens on no duty.HoldReleasedChannel), and
 // the take-over's own statements and JetStream calls come after that start. When the holder dies
-// it takes the durable over at the hold's lapse (intakeHoldTTL) rather than at the poll after it,
-// which comes up to one interval later: a poll that finds the hold live arms a timer to the lapse
-// it read (heldDurable.run).
+// it starts to take the durable over at the hold's lapse (intakeHoldTTL) rather than at the poll
+// after it, which comes up to one interval later: a poll that finds the hold live arms a timer to
+// the lapse it read (heldDurable.run).
 //
 // Unlike the listener, which gives up at its durableBindDeadline and exits so the runtime starts
 // it again, Dispatch's standby polls for the life of the process: there is no deadline and no
@@ -44,30 +44,12 @@ const standbyLogEvery = 30 * time.Second
 // The hold a process delivers from a durable under (intakeHoldName, duty.Hold): it lasts
 // intakeHoldTTL on the database's clock after each renewal, is renewed every intakeHoldRenew, and
 // reports itself lost intakeHoldMargin before it lapses, so the holder stops delivering before any
-// standby can take it. A holder that dies was replaced within intakeHoldTTL plus one
-// durableBindInterval, a JetStream reply lost with the standby's connection during the take-over
-// included. That bound is measured, and no code holds it. Its hold lapses intakeHoldTTL after the
-// last renewal that landed -- the whole of intakeHoldTTL after the death when the death comes the
-// instant after one -- and a standby tries for it again at the lapse its last poll read
-// (heldDurable.run), so the take-over starts at the lapse and has durableBindInterval to finish
-// in, even at that worst phase, with the standby's poll just before the lapse
-// (TestADeadHolderIsReplacedWithinTheStatedBoundAtTheWorstPhase). The bound holds while
-// Postgres answers: the take-over's statements on its way to the durable commit, the hold's take
-// (takeHold) and, before a delete, the record of the durable's start (takeOver), and they must
-// answer within about durableBindInterval together. A Postgres stall delays the take-over by its
-// length. A Cloud SQL failover, about a minute, delays it by that, and the holder cannot renew its
-// hold meanwhile either, so no process delivers until Postgres answers. A standby that only polls
-// does not keep the bound at the worst phase: its next poll comes a whole interval after the one
-// before the lapse, so its take-over starts just short of the bound and passes it only by the
-// take-over's own statements and JetStream calls, by milliseconds and not in every run. With no
-// lapse timer (lapse.Reset(left) removed), the row takes the durable over about 20.9 s after the
-// death, a known time past the bound (worstPhasePoll says why). A reply lost with the standby's
-// connection costs the take-over the reconnect, nats.go's reconnect wait of about 1 s, which the
-// interval holds too
-// (TestATakeOverThatLosesAReplyWithItsConnectionReplacesADeadHolderWithinTheStatedBound): each of
-// the take-over's JetStream calls ends at that connection's loss and is sent again on the
-// connection that came back at once (onConnection), rather than at its deadline. The holder checks
-// that the durable still delivers to it on the same interval it renews (heldDurable.check).
+// standby can take it. A holder that dies is to be replaced within intakeHoldTTL plus one
+// durableBindInterval of its death. No code holds that bound:
+// TestADeadHolderIsReplacedWithinTheStatedBoundAtTheWorstPhase asserts it at the worst phase, a
+// death the instant after a renewal, whose hold lapses the whole of intakeHoldTTL after the death.
+// The bound holds only while Postgres answers the take-over's statements. The holder checks that
+// the durable still delivers to it on the same interval it renews (heldDurable.check).
 const (
 	intakeHoldTTL    = 15 * time.Second
 	intakeHoldRenew  = 5 * time.Second
@@ -144,9 +126,9 @@ type DurableLeases interface {
 // (internal/bus/nats.go, nats.MaxWait) -- and the lease was held for every second of it; it now
 // ends as the server's refusal arrives (internal/bus/refusal_reads.go), and a take-over step the
 // grant refuses is not tried again once that refusal is read (retryHeld), so the lease is released
-// within milliseconds, while a change that is stuck some other way still holds its lease for as
-// long as it takes. The events intake took the lease again on its next durableBindInterval poll
-// and held it for another 10 s, round after round:
+// then, while a change that is stuck some other way still holds its lease for as long as it takes.
+// The events intake took the lease again on its next durableBindInterval poll and held it for
+// another 10 s, round after round:
 //
 //	17:57:16.232 ERROR dispatch delivery: create NATS consumer name=delivery-events error="context deadline exceeded"
 //	17:57:16.232 INFO  dispatch duty: leased pass ran  lease=delivery-consumers
@@ -194,21 +176,13 @@ func (t *bindThrottle) reportStandby(logger *slog.Logger, name, message string) 
 //   - A standby tries for the hold every durableBindInterval, and again the moment a hold it found
 //     live lapses, and takes it when no holder holds it live: released, lapsed, or never taken.
 //   - Under the hold, and under the durable's consumer lease, it takes the durable over
-//     (takeOver). It keeps the durable where it can (takeOverStart, keptConfig): it subscribes to
-//     a fresh deliver subject, updates the durable to keptConfig's config on it, which keeps every
-//     acknowledgement the durable had, and records the subject alone as the hold's token
-//     (intakeHoldToken). Otherwise, for a durable that exists, it records the start takeOverStart
-//     reads in the hold's token, deletes the durable, subscribes to a fresh deliver subject,
-//     creates the durable again at that start on that subject, and records the subject alone; a
-//     durable that does not exist it creates at createStart's start. Either way the server
-//     redelivers a dead holder's unacked messages at once, and the holder is fenced
-//     off: a subscription its client sends again after a reconnect is on a subject the durable no
-//     longer delivers to. nats-server refuses the update while the old subject still has interest,
-//     which a dead connection keeps for minutes, so a durable still bound is deleted and created
-//     again; a delete has no such check. Subscribing before the create or the update leaves the
-//     durable push-bound from the moment it exists or delivers there. A durable bound to a
-//     subject no hold recorded is a process of the build before holds, which binds by lookup and
-//     holds nothing: it is never taken from it, and the take-over waits until it lets go.
+//     (takeOver): it keeps the durable or creates it, on a fresh deliver subject either way, as
+//     takeOver, takeOverStart and keptConfig decide, and records that subject alone as the
+//     hold's token (intakeHoldToken). The holder before it is fenced off: a subscription its
+//     client sends again after a reconnect is on a subject the durable no longer delivers to. A
+//     durable bound to a subject no hold recorded is a process of the build before holds, which
+//     binds by lookup and holds nothing: it is never taken from it, and the take-over waits until
+//     it lets go.
 //   - The holder stops delivering at once when its hold is lost, and when its check finds the
 //     durable delivering to another subject (check); it does not handle a message it is handed
 //     once its hold's loss deadline has passed, and leaves it with the durable rather than
@@ -216,14 +190,7 @@ func (t *bindThrottle) reportStandby(logger *slog.Logger, name, message string) 
 //     that may still reach the server when the hold is lost has its connection severed, before
 //     any standby can take the durable over, by a watcher of the hold of its own (watchLoss).
 //   - When its process stops, it stops delivering and hands back every message it was delivered
-//     and did not handle. Once no hand-back can begin any more (intakeDelivery.seal), and a flush
-//     of the connection confirms that every one that began, and what its handlers'
-//     acknowledgements had written, reached the server (handBacksReached), it releases the hold
-//     (stop), so a standby takes over at once and is redelivered those messages within seconds
-//     rather than after the ack wait. A stop with a hand-back still pending, or whose flush
-//     cannot confirm that what it sent reached the server, keeps the hold renewing until it has, or
-//     until its connection has closed, and releases it only then (finalizeHandBacks); a hold lost
-//     meanwhile severs that connection instead (severHandBacks).
+//     and did not handle; stop says when it then releases the hold.
 //
 // The run loop owns hold, recorded, subject and resumeAt; mu guards delivering, which
 // StopDelivering reads from any goroutine.
@@ -315,7 +282,7 @@ const intakeHoldLost = "dispatch delivery: the intake's hold is lost; it stops d
 // deadline armed at ctx's end (stopContext), so a take-over under way at that moment spends that
 // budget rather than starting one of its own. At once and each durableBindInterval while it
 // delivers nothing, it tries for the hold and the durable (attempt), and again the moment a hold
-// an attempt found another process holding lapses, by the time that attempt's read left it; each
+// an attempt found held live lapses, by the time that attempt's read left it; each
 // intakeHoldRenew while it delivers, it checks the durable still delivers to it (check); and the
 // moment its hold is lost it stops delivering.
 func (d *heldDurable) run(ctx context.Context) {
@@ -329,7 +296,7 @@ func (d *heldDurable) run(ctx context.Context) {
 	defer binds.Stop()
 	checks := time.NewTicker(intakeHoldRenew)
 	defer checks.Stop()
-	// lapse fires as the hold the last attempt found another process holding live lapses: the
+	// lapse fires as the hold the last attempt found held live lapses: the
 	// time that attempt's read left it on the database's clock, counted from the read's answer,
 	// so it fires after the lapse and never before. A standby whose holder died tries again then
 	// rather than at its next poll, which can come up to durableBindInterval after the lapse. The
@@ -402,8 +369,7 @@ func (d *heldDurable) stopDeliveringWithin(budget time.Duration) {
 // no other process holds it live, then takes the durable over under it (takeOver). A durable
 // bound to a subject no hold recorded is read first outside the consumer lease, so a holder that
 // waits for a process of the build before holds to let go takes no lease on every poll. It
-// answers how long the hold another process holds live has left, as its read found it
-// (takeHold), and zero when this intake holds the hold, or found it free, or could not read it.
+// answers what takeHold answers while this intake does not hold the hold, and zero once it does.
 func (d *heldDurable) attempt(ctx context.Context) (left time.Duration) {
 	if d.hold == nil {
 		if left = d.takeHold(ctx); d.hold == nil {
@@ -432,8 +398,8 @@ func (d *heldDurable) lookupDurable(ctx context.Context) (*natsgo.ConsumerInfo, 
 const heldElsewhere = "dispatch delivery: NATS consumer held by another process; standing by"
 
 // takeHold takes the durable's hold when no holder holds it live, keeping the token its row
-// records, and sets d.hold once this intake holds it. While another process holds it live, it
-// answers how long that hold has left on the database's clock, as the read found it, and zero
+// records, and sets d.hold once this intake holds it. When its read finds the hold held live, it
+// answers how long the hold has left on the database's clock, as the read found it, and zero
 // otherwise. duty.TryHold records its own token as it takes a lapsed hold, so the lapsed hold's
 // token is read first (duty.HoldToken), in the read that says how long the hold has left.
 func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
@@ -554,17 +520,17 @@ func (d *heldDurable) recordLoss(ctx context.Context) {
 
 // stop is the end of run: it stops delivering under ctx, the run's stop deadline, and releases the
 // hold once every hand-back, and what its handlers' acks had written, reached the server
-// (handBacksReached), so a standby takes the durable over at once, reads the ack floor those
-// acknowledgements moved, and is redelivered whatever this intake handed back. A hold whose token
-// still records a take-over's start (intakeHoldToken) is lapsed instead, which frees it as Release
-// does and keeps the row, so the next holder reads that start. The release runs on a context of
-// its own: it is one statement, and it must reach the database even when the stop's budget has run
-// out.
+// (handBacksReached), so a standby takes the durable over without waiting for the hold to lapse,
+// reads the ack floor those acknowledgements moved, and is redelivered whatever this intake
+// handed back. A hold whose token still records a take-over's start (intakeHoldToken) is lapsed
+// instead, which frees it as Release does and keeps the row, so the next holder reads that start.
+// The release runs on a context of its own: it is one statement, and it must reach the database
+// even when the stop's budget has run out.
 //
 // A hand-back still pending when the stop's context ends does not keep Run past that context, and
 // does not give the hold up either. A hand-back is a publish at the message's reply subject, which
 // names the durable rather than the consumer: one that reached the server after a standby had taken
-// the durable over, created again under the same name or kept, would move that message's pending
+// the durable over, created again under the same name or kept, can move that message's pending
 // entry on the standby's consumer and have it delivered a second time. So the hold keeps renewing
 // on a goroutine of its own (finalizeHandBacks) until that hand-back lands and a flush on its own
 // connection confirms it, or the intake client's connection closes. A socket that carries an
@@ -575,7 +541,7 @@ func (d *heldDurable) recordLoss(ctx context.Context) {
 // A stop that handed nothing back, whose flush of its acknowledgements does not answer within
 // intakeFlushWait, keeps the hold renewing on that goroutine too, until a flush answers or the
 // connection closes.
-// A hold lost before the hand-back is confirmed -- its renewals failing, as when the
+// A hold lost before a hand-back is confirmed -- its renewals failing, as when the
 // database is out of reach -- cannot be kept, so the intake client's connection is severed instead
 // (severHandBacks), before the row lapses and a standby can take the durable over.
 func (d *heldDurable) stop(ctx context.Context) {
@@ -823,12 +789,11 @@ func (d *heldDurable) releaseHold(hold *duty.Hold, lapse bool) {
 // standby is then delivered the message again. An acknowledgement nats.go had not taken when its
 // handler went on without it (callNATS) is not waited for: nothing counts it, and the flush can be
 // written before it. The same flush waits for a hand-back of an earlier delivery: a take-over the
-// intake made again under the same hold -- after a create, an update or a token write that failed,
-// or a check that found the durable elsewhere -- leaves an earlier, stopped delivery, whose
-// hand-back can still sit in the socket's kernel send queue; the release waits for it as for the
-// latest delivery's own, since the flush confirms only once every marked hand-back of every
-// delivery has been taken and reached the server (bus.Client.ConfirmMarked). A flush that does not
-// answer within intakeFlushWait is false here (stop says what follows).
+// intake made again under the same hold can leave an earlier, stopped delivery, whose hand-back
+// can still sit in the socket's kernel send queue; the release waits for it as for the latest
+// delivery's own, since the flush confirms only once every marked hand-back of every delivery has
+// been taken and reached the server (bus.Client.ConfirmMarked). A flush that does not answer
+// within intakeFlushWait is false here (stop says what follows).
 func (d *heldDurable) handBacksReached(ctx context.Context, delivery *intakeDelivery, hold *duty.Hold) bool {
 	if delivery == nil || !delivery.handedBack() {
 		return d.flushHandBacks()
