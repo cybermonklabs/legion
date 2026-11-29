@@ -21,12 +21,12 @@ type mergeResult struct {
 // another comparison is using, including the labels written into conflict text.
 func (g *gitRunner) merge(ctx context.Context, options []string, leftName, leftSHA, rightName, rightSHA string) (mergeResult, error) {
 	for _, ref := range [][2]string{{leftName, leftSHA}, {rightName, rightSHA}} {
-		if _, err := g.run(ctx, nil, "update-ref", "refs/heads/"+ref[0], ref[1]); err != nil {
+		if _, err := g.run(ctx, nil, "update-ref", "--", "refs/heads/"+ref[0], ref[1]); err != nil {
 			return mergeResult{}, err
 		}
 	}
 	args := append([]string{"merge-tree", "--write-tree", "-z"}, options...)
-	args = append(args, leftName, rightName)
+	args = append(args, "--", leftName, rightName)
 	out, err := g.run(ctx, nil, args...)
 	if err != nil && !exitOne(err) {
 		return mergeResult{}, err
@@ -83,7 +83,7 @@ func (g *gitRunner) merge(ctx context.Context, options []string, leftName, leftS
 // squash writes tree as one commit on parent. The runner fixes the author, the committer and the
 // date, so a squash of the same tree on the same parent has the same SHA every time.
 func (g *gitRunner) squash(ctx context.Context, parent, tree string) (string, error) {
-	out, err := g.run(ctx, []byte("priority-conflicts\n"), "commit-tree", tree, "-p", parent)
+	out, err := g.run(ctx, []byte("priority-conflicts\n"), "commit-tree", "-p", parent, "--", tree)
 	return strings.TrimSpace(string(out)), err
 }
 
@@ -108,7 +108,7 @@ func (g *gitRunner) judge(ctx context.Context, base string, q Question) (string,
 		if err != nil {
 			return "", nil, err
 		}
-		fork, err := g.run(ctx, nil, "merge-base", q.Below, q.Head)
+		fork, err := g.run(ctx, nil, "merge-base", "--", q.Below, q.Head)
 		if err != nil {
 			return "", nil, err
 		}
@@ -272,7 +272,7 @@ func (c *comparison) unlabelled(ctx context.Context, tree, path string) ([]byte,
 // readRenames is the script's read_renames: each path the change renamed, mapped to the path it
 // renamed it from.
 func (c *comparison) readRenames(ctx context.Context, base, change string) (map[string]string, error) {
-	out, err := c.g.run(ctx, nil, "diff", "--find-renames", "--name-status", "-z", base, change)
+	out, err := c.g.run(ctx, nil, "diff", "--find-renames", "--name-status", "-z", base, change, "--")
 	if err != nil {
 		return nil, err
 	}
@@ -303,7 +303,7 @@ func (c *comparison) readRenames(ctx context.Context, base, change string) (map[
 // from step 3's, the labels of conflict markers aside, and each conflict git writes no markers for
 // whose stages differ from step 2's for the same path and for the path the change renamed it from.
 func (c *comparison) compare(ctx context.Context, base, change string, ours, before, applied mergeResult) (map[string]bool, error) {
-	out, err := c.g.run(ctx, nil, "diff", "--no-renames", "--name-only", "-z", applied.tree, ours.tree)
+	out, err := c.g.run(ctx, nil, "diff", "--no-renames", "--name-only", "-z", applied.tree, ours.tree, "--")
 	if err != nil {
 		return nil, err
 	}

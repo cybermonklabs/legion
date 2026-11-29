@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -16,20 +17,53 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
+// Each field reaches a path or a git argument only after its check, so a request with a field
+// outside its rule is refused 400 before the worker runs git or makes a directory.
 func TestWorkerRefusesMalformedRequestsBeforeGit(t *testing.T) {
 	t.Parallel()
-	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), "file:///unreadable", 1))
+	gitDir := t.TempDir()
+	server := httptest.NewServer(conflicts.NewHandler(gitDir, "file:///unreadable", 1))
 	defer server.Close()
 	sha := strings.Repeat("a", 40)
-	for _, path := range []string{"/v1/conflicts", "/v1/forward-merges"} {
-		for _, body := range []string{
-			`{`,
-			`{}`,
-			`{"repo":"../x","base":"` + sha + `"}`,
-			`{"repo":"o/..","base":"` + sha + `"}`,
-			`{"repo":".home/x","base":"` + sha + `"}`,
-			`{"repo":"o/r","base":"--upload-pack=bad"}`,
-		} {
+	request := func(repo, base string) string {
+		return `{"repo":` + strconv.Quote(repo) + `,"base":` + strconv.Quote(base) + `}`
+	}
+	shared := []string{
+		`{`,
+		`{}`,
+		request("../x", sha),
+		request("o/..", sha),
+		request("o/../x", sha),
+		request("/abs/x", sha),
+		request("o/r/x", sha),
+		request(".home/x", sha),
+		request("-o/r", sha),
+		request("o/-r", sha),
+		request("o/.r", sha),
+		request("o/r", "--upload-pack=bad"),
+		request("o/r", sha[:12]),
+		request("o/r", strings.ToUpper(sha)),
+		request("o/r", "HEAD"),
+	}
+	question := func(below, head, protected string) string {
+		return `{"repo":"o/r","base":"` + sha + `","questions":[{"below":` + strconv.Quote(below) + `,"head":` + strconv.Quote(head) + `,"protected":` + strconv.Quote(protected) + `}]}`
+	}
+	pair := func(from, to string) string {
+		return `{"repo":"o/r","base":"` + sha + `","pairs":[{"from":` + strconv.Quote(from) + `,"to":` + strconv.Quote(to) + `}]}`
+	}
+	for path, bodies := range map[string][]string{
+		"/v1/conflicts": append(shared,
+			question("", sha[:7], sha),
+			question("", sha, "-"+sha[1:]),
+			question("main", sha, sha),
+			question(sha+"^", sha, sha),
+		),
+		"/v1/forward-merges": append(shared,
+			pair(sha[:7], sha),
+			pair(sha, "--output=/tmp/x"),
+		),
+	} {
+		for _, body := range bodies {
 			res, err := server.Client().Post(server.URL+path, "application/json", strings.NewReader(body))
 			if err != nil {
 				t.Fatal(err)
@@ -39,6 +73,9 @@ func TestWorkerRefusesMalformedRequestsBeforeGit(t *testing.T) {
 				t.Fatalf("%s %s = %d, want 400", path, body, res.StatusCode)
 			}
 		}
+	}
+	if entries, err := os.ReadDir(gitDir); err != nil || len(entries) != 0 {
+		t.Fatalf("the refused requests left %d entries in the git directory (%v), want none: no git ran", len(entries), err)
 	}
 	tooMany := conflicts.Request{Repo: "o/r", Base: sha, Questions: make([]conflicts.Question, 65)}
 	for i := range tooMany.Questions {

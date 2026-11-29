@@ -48,23 +48,33 @@ type gitRunner struct {
 	shared     bool
 }
 
-// repository answers the clone of repo, which validRequest has checked. An owner never starts
-// with a dot, so the clones cannot meet the worker's own .home and .comparisons directories.
-func (h *handler) repository(repo string) *repository {
+// repository answers the clone of repo, refusing a repo that is not exactly <owner>/<name>
+// (parseRepo) or whose directory would leave the git root. An owner never starts with a dot, so
+// the clones cannot meet the worker's own .home and .comparisons directories.
+func (h *handler) repository(repo string) (*repository, error) {
+	repo, err := parseRepo(repo)
+	if err != nil {
+		return nil, err
+	}
 	h.reposMu.Lock()
 	defer h.reposMu.Unlock()
 	if r := h.repos[repo]; r != nil {
-		return r
+		return r, nil
+	}
+	owner, name, _ := strings.Cut(repo, "/")
+	dir := filepath.Join(h.gitDir, owner, name)
+	if rel, err := filepath.Rel(h.gitDir, dir); err != nil || !filepath.IsLocal(rel) || rel != filepath.Join(owner, name) {
+		return nil, errors.New("repo's clone directory would leave the worker's git directory")
 	}
 	r := &repository{
-		dir:        filepath.Join(h.gitDir, filepath.FromSlash(repo)),
+		dir:        dir,
 		scratch:    filepath.Join(h.gitDir, ".comparisons"),
 		home:       filepath.Join(h.gitDir, ".home"),
 		url:        h.origin + "/" + repo + ".git",
 		fileOrigin: strings.HasPrefix(h.origin, "file://"),
 	}
 	h.repos[repo] = r
-	return r
+	return r, nil
 }
 
 // prepare makes the clone on first use and fetches each commit it does not hold, with its history
@@ -79,11 +89,11 @@ func (r *repository) prepare(ctx context.Context, token string, shas ...string) 
 	}
 	g := gitRunner{repo: r, dir: r.dir, token: token}
 	if _, err := os.Stat(filepath.Join(r.dir, "HEAD")); errors.Is(err, os.ErrNotExist) {
-		if _, err := g.run(ctx, nil, "init", "--bare", "--quiet", "--template=", r.dir); err != nil {
+		if _, err := g.run(ctx, nil, "init", "--bare", "--quiet", "--template=", "--", r.dir); err != nil {
 			return err
 		}
 		for _, pair := range [][2]string{{"remote.origin.url", r.url}, {"remote.origin.promisor", "true"}, {"remote.origin.partialclonefilter", "blob:none"}} {
-			if _, err := g.run(ctx, nil, "config", pair[0], pair[1]); err != nil {
+			if _, err := g.run(ctx, nil, "config", "--", pair[0], pair[1]); err != nil {
 				return err
 			}
 		}
@@ -98,7 +108,7 @@ func (r *repository) prepare(ctx context.Context, token string, shas ...string) 
 		}
 		seen[sha] = true
 		// A probe must not let the promisor fetch before the explicit filtered fetch.
-		if _, err := g.execute(ctx, nil, []string{"GIT_NO_LAZY_FETCH=1"}, "cat-file", "-e", sha+"^{commit}"); err != nil {
+		if _, err := g.execute(ctx, nil, []string{"GIT_NO_LAZY_FETCH=1"}, "cat-file", "-e", "--", sha+"^{commit}"); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -106,7 +116,7 @@ func (r *repository) prepare(ctx context.Context, token string, shas ...string) 
 		}
 	}
 	if len(missing) > 0 {
-		_, err := g.run(ctx, nil, append([]string{"fetch", "--no-tags", "--filter=blob:none", "origin"}, missing...)...)
+		_, err := g.run(ctx, nil, append([]string{"fetch", "--no-tags", "--filter=blob:none", "--", "origin"}, missing...)...)
 		return err
 	}
 	return nil
@@ -135,7 +145,7 @@ func (r *repository) judgeShared(ctx context.Context, token, base string, q Ques
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	g := &gitRunner{repo: r, dir: dir, token: token, shared: true}
-	if _, err := g.run(ctx, nil, "init", "--bare", "--quiet", "--template=", dir); err != nil {
+	if _, err := g.run(ctx, nil, "init", "--bare", "--quiet", "--template=", "--", dir); err != nil {
 		return "", nil, err
 	}
 	return g.judge(ctx, base, q)

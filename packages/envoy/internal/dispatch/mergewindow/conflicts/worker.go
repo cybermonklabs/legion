@@ -6,6 +6,7 @@ import (
 	"container/list"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -122,14 +123,88 @@ func NewHandler(gitDir, origin string, parallel int) http.Handler {
 	return mux
 }
 
-// A GitHub owner is letters, digits and inner hyphens; a repository name is letters, digits,
-// '.', '-' and '_', and never "." or "..". Neither starts with a dot, so a clone's directory
-// never meets the worker's own .home and .comparisons.
-var repoRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*$`)
+// A GitHub owner is letters, digits and hyphens; a repository name is letters, digits, '.', '-'
+// and '_'. Neither may start with '.' or '-', so neither is "." or "..", neither reads as an
+// option, and a clone's directory never meets the worker's own .home and .comparisons.
+var ownerRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
+var nameRule = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+
+// A commit is its full SHA-1 in lowercase hex: no ref name, no abbreviation, nothing an option.
 var shaRule = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-func validRequest(repo, base string) bool {
-	return repoRule.MatchString(repo) && shaRule.MatchString(base)
+// parseRepo answers repo when it is exactly <owner>/<name>, and an error naming what it is not.
+// Every path and git argument the worker builds from a repository comes from its answer.
+func parseRepo(repo string) (string, error) {
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok || !ownerRule.MatchString(owner) || !nameRule.MatchString(name) {
+		return "", errors.New("repo is not <owner>/<name> in GitHub's characters, with neither part starting with '.' or '-'")
+	}
+	return owner + "/" + name, nil
+}
+
+// parseCommit answers sha when it is a full commit SHA, and an error naming field when it is not.
+// Every git argument the worker builds from a commit comes from its answer.
+func parseCommit(field, sha string) (string, error) {
+	if !shaRule.MatchString(sha) {
+		return "", fmt.Errorf("%s is not a full commit SHA (40 lowercase hex digits)", field)
+	}
+	return sha, nil
+}
+
+// parseConflicts answers req with every field checked, or the first field's error.
+func parseConflicts(req Request) (Request, error) {
+	if len(req.Questions) > maxQuestions {
+		return Request{}, fmt.Errorf("a request carries at most %d questions, and this one carries %d", maxQuestions, len(req.Questions))
+	}
+	repo, err := parseRepo(req.Repo)
+	if err != nil {
+		return Request{}, err
+	}
+	base, err := parseCommit("base", req.Base)
+	if err != nil {
+		return Request{}, err
+	}
+	checked := Request{Repo: repo, FetchToken: req.FetchToken, Base: base, Questions: make([]Question, len(req.Questions))}
+	for i, q := range req.Questions {
+		var c Question
+		if c.Head, err = parseCommit(fmt.Sprintf("questions[%d].head", i), q.Head); err != nil {
+			return Request{}, err
+		}
+		if c.Protected, err = parseCommit(fmt.Sprintf("questions[%d].protected", i), q.Protected); err != nil {
+			return Request{}, err
+		}
+		if q.Below != "" {
+			if c.Below, err = parseCommit(fmt.Sprintf("questions[%d].below", i), q.Below); err != nil {
+				return Request{}, err
+			}
+		}
+		checked.Questions[i] = c
+	}
+	return checked, nil
+}
+
+// parseForwardMerges answers req with every field checked, or the first field's error.
+func parseForwardMerges(req ForwardMergeRequest) (ForwardMergeRequest, error) {
+	repo, err := parseRepo(req.Repo)
+	if err != nil {
+		return ForwardMergeRequest{}, err
+	}
+	base, err := parseCommit("base", req.Base)
+	if err != nil {
+		return ForwardMergeRequest{}, err
+	}
+	checked := ForwardMergeRequest{Repo: repo, FetchToken: req.FetchToken, Base: base, Pairs: make([]ForwardMergePair, len(req.Pairs))}
+	for i, p := range req.Pairs {
+		var c ForwardMergePair
+		if c.From, err = parseCommit(fmt.Sprintf("pairs[%d].from", i), p.From); err != nil {
+			return ForwardMergeRequest{}, err
+		}
+		if c.To, err = parseCommit(fmt.Sprintf("pairs[%d].to", i), p.To); err != nil {
+			return ForwardMergeRequest{}, err
+		}
+		checked.Pairs[i] = c
+	}
+	return checked, nil
 }
 
 func decode(w http.ResponseWriter, r *http.Request, value any) bool {
@@ -152,23 +227,14 @@ func respond(w http.ResponseWriter, value any) {
 }
 
 func (h *handler) conflicts(w http.ResponseWriter, r *http.Request) {
-	var req Request
-	if !decode(w, r, &req) {
+	var raw Request
+	if !decode(w, r, &raw) {
 		return
 	}
-	if !validRequest(req.Repo, req.Base) {
-		http.Error(w, "expected repo as owner/name and base as a full commit SHA", http.StatusBadRequest)
+	req, err := parseConflicts(raw)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
-	}
-	if len(req.Questions) > maxQuestions {
-		http.Error(w, fmt.Sprintf("a request carries at most %d questions, and this one carries %d", maxQuestions, len(req.Questions)), http.StatusBadRequest)
-		return
-	}
-	for _, q := range req.Questions {
-		if !shaRule.MatchString(q.Head) || !shaRule.MatchString(q.Protected) || (q.Below != "" && !shaRule.MatchString(q.Below)) {
-			http.Error(w, "expected each question's head, protected and any below as full commit SHAs", http.StatusBadRequest)
-			return
-		}
 	}
 	started := time.Now()
 	response := Response{Answers: make([]Answer, len(req.Questions))}
@@ -204,7 +270,11 @@ func (h *handler) answer(ctx context.Context, req Request, q Question) Answer {
 	if a, ok := h.cached(key); ok {
 		return a
 	}
-	repo := h.repository(req.Repo)
+	repo, err := h.repository(req.Repo)
+	if err != nil {
+		answer.Error = err.Error()
+		return answer
+	}
 	if err := repo.prepare(ctx, req.FetchToken, req.Base, q.Below, q.Head, q.Protected); err != nil {
 		answer.Error = err.Error()
 		return answer
@@ -260,19 +330,14 @@ func (h *handler) remember(key cacheKey, answer Answer) {
 }
 
 func (h *handler) forwardMerges(w http.ResponseWriter, r *http.Request) {
-	var req ForwardMergeRequest
-	if !decode(w, r, &req) {
+	var raw ForwardMergeRequest
+	if !decode(w, r, &raw) {
 		return
 	}
-	if !validRequest(req.Repo, req.Base) {
-		http.Error(w, "expected repo as owner/name and base as a full commit SHA", http.StatusBadRequest)
+	req, err := parseForwardMerges(raw)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
-	}
-	for _, p := range req.Pairs {
-		if !shaRule.MatchString(p.From) || !shaRule.MatchString(p.To) {
-			http.Error(w, "expected each pair's from and to as full commit SHAs", http.StatusBadRequest)
-			return
-		}
 	}
 	started := time.Now()
 	response := ForwardMergeResponse{Answers: make([]ForwardMergeAnswer, len(req.Pairs))}
@@ -307,20 +372,23 @@ func (h *handler) forward(ctx context.Context, req ForwardMergeRequest, pair For
 		return false, err
 	}
 	defer h.release()
-	repo := h.repository(req.Repo)
+	repo, err := h.repository(req.Repo)
+	if err != nil {
+		return false, err
+	}
 	if err := repo.prepare(ctx, req.FetchToken, req.Base, pair.From, pair.To); err != nil {
 		return false, err
 	}
 	repo.objects.RLock()
 	defer repo.objects.RUnlock()
 	g := gitRunner{repo: repo, dir: repo.dir, token: req.FetchToken}
-	if _, err := g.run(ctx, nil, "merge-base", "--is-ancestor", pair.From, pair.To); err != nil {
+	if _, err := g.run(ctx, nil, "merge-base", "--is-ancestor", "--", pair.From, pair.To); err != nil {
 		if exitOne(err) {
 			return false, nil
 		}
 		return false, err
 	}
-	nonmerges, err := g.run(ctx, nil, "rev-list", "--no-merges", pair.From+".."+pair.To, "--not", req.Base)
+	nonmerges, err := g.run(ctx, nil, "rev-list", "--no-merges", pair.From+".."+pair.To, "--not", req.Base, "--")
 	if err != nil {
 		return false, fmt.Errorf("read forward-merge commits: %w", err)
 	}

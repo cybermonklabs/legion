@@ -154,7 +154,9 @@ questions for Dispatch: `POST /v1/conflicts` asks whether landing a pull request
 the layer below it in a stack, adds a conflict to another pull request's head, by the method of
 `.github/scripts/priority-conflicts.sh` at `MethodVersion`; `POST /v1/forward-merges` asks
 whether a head's new commits only merge the base in; `GET /livez` answers while it serves. A
-request carries at most 64 questions, and an answer is `clean`, `conflict` (with the files git
+request carries at most 64 questions; a repository that is not `<owner>/<name>` in GitHub's
+characters, or a commit that is not a full 40-digit SHA, is refused `400` before any git runs.
+An answer is `clean`, `conflict` (with the files git
 names), `change_conflicts_base` or `error`. The worker keeps up to 200,000 verdicts in memory,
 keyed by `MethodVersion` and the commits, and keeps no `error`: the next request asks git again.
 
