@@ -214,7 +214,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	for _, durable := range deliveryDurables {
 		for !processes[1].logged(bound, "name="+durable) {
 			if time.Since(released) > budgetTakeOverWithin {
-				t.Fatalf("the standby did not bind %s within %v of taking its hold, with both durables' take-overs under way at once: its take-over stalled on a lease pool of its budget\n%s",
+				t.Fatalf("the standby did not bind %s within %v of taking its hold, with both durables' take-overs under way at once\n%s",
 					durable, budgetTakeOverWithin, processes[1].Output.String())
 			}
 			time.Sleep(50 * time.Millisecond)

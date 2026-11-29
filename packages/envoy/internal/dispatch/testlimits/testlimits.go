@@ -76,8 +76,7 @@ func PoolBudget(maxConnections, reserved int) (int, error) {
 		"Restart the server with -c max_connections=%d or more (testlimits.MinServerConnections plus the reserve). "+
 		"From %d (testlimits.FullSizeServerConnections plus the reserve), as every CI lane's server allows "+
 		"(.github/scripts/postgres-service-settings.sh, which .github/scripts/pg-connection-ceiling.sh checks), "+
-		"every process runs production's pool sizes; below that, "+
-		"each runs pools scaled to its share",
+		"PoolBudget gives no budget",
 		maxConnections, reserved, MaxProcessesAtOnce, max(budget, 0), SuiteHeadroom, store.MinBudget(),
 		MinServerConnections()+reserved, FullSizeServerConnections+reserved)
 }

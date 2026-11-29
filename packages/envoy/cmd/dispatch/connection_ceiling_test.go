@@ -32,7 +32,7 @@ import (
 // for a free one. And a server that allows less than testlimits.FullSizeServerConnections beyond
 // its superuser reserve, such as a pod's test server (legion-testpg's), cannot serve that many
 // processes at production's pool sizes, the test hooks' listener counted, so
-// requireConnectionCeiling fits each start to the server it meets.
+// requireConnectionCeiling checks each start against the server it meets.
 //
 // Each check reads max_connections, not the slots in use: a server whose slots other clients hold
 // (this binary's own pools, another test binary, any other program) passes it and refuses the
@@ -89,8 +89,7 @@ func serverPoolBudget(t *testing.T, databaseURL string) int {
 	budget, err := testlimits.PoolBudget(ceiling.maxConnections, ceiling.reserved)
 	if err != nil {
 		t.Fatalf("this test would run Dispatch processes against a Postgres too small for the suite's smallest "+
-			"pools: %v. A server smaller still does not fail here but later, as 53300 refusals inside a room, a "+
-			"lease or a socket.", err)
+			"pools: %v.", err)
 	}
 	return budget
 }
@@ -117,10 +116,9 @@ func requireRoomAtProductionSizes(t *testing.T, databaseURL, binary string, proc
 		"this test binary, which this check counts as %d connections, store.ConnectionsPerProcess=%d for each, "+
 		"without the test hooks' listener each one holds (store.ConnectionsPerTestProcess=%d with it), against "+
 		"a Postgres that allows %d with %d of them reserved for superusers. The server must allow at least %d "+
-		"for this start, and %d for the whole suite (testlimits.ServerConnections + the reserve: all "+
-		"testlimits.MaxProcessesAtOnce=%d processes at store.ConnectionsPerProcess, beside "+
-		"testlimits.SuiteHeadroom=%d). A smaller one does not fail here but later, as 53300 refusals inside a "+
-		"room, a lease or a socket. Restart the server with -c max_connections=%d or more.",
+		"for this start; testlimits.ServerConnections plus the reserve, %d, counts all "+
+		"testlimits.MaxProcessesAtOnce=%d processes the same way, beside testlimits.SuiteHeadroom=%d. "+
+		"Restart the server with -c max_connections=%d or more.",
 		binary, processes, opened, store.ConnectionsPerProcess, store.ConnectionsPerTestProcess,
 		ceiling.maxConnections, ceiling.reserved, need, suite, testlimits.MaxProcessesAtOnce,
 		testlimits.SuiteHeadroom, suite)
