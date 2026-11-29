@@ -344,15 +344,15 @@ const (
 // as that claim's own record says (store.Registry.RenewRoleClaims). So, once the claim's renewal
 // is older than the window, three states of this listener refuse the claim, each with an error
 // that names it, nothing claimed and nothing written. None of the three makes a bucket call. The
-// first answers roleHolderUnread, which the route answers as the bus-unavailable 503, as every
-// route answers a role claim view that cannot be served, and on which a relaunched Legion pane's
-// claim boot makes the claim again after a growing wait (claimRoleAgainOnBusy,
-// packages/pi-shared/src/legion-claim-core.ts); the other two are the grant guard's own and
-// answer roleGrantGuarded, which the route answers as it answers roleHeldByAnotherProcess, with
-// the 409 naming the claimant's own session id as the holder, and with an error under
-// grantGuardPrefix, since the bus answered every read they rest on. The claimant waits that 409
-// out as it waits out a standing claim of another process (writeGrantGuardRefusal, which says why
-// it is no 503).
+// first answers roleHolderUnread, which the route answers as the bus-unavailable 503, as the
+// session routes (GET /v1/sessions, GET /v1/registry/<session_id>) answer a role claim view that
+// cannot be served, and on which a relaunched Legion pane's claim boot makes the claim again after
+// a growing wait (claimRoleAgainOnBusy, packages/pi-shared/src/legion-claim-core.ts); the other
+// two are the grant guard's own and answer roleGrantGuarded, which the route answers as it answers
+// roleHeldByAnotherProcess, with the 409 naming the claimant's own session id as the holder, and
+// with an error under grantGuardPrefix, since the bus answered every read they rest on. The
+// claimant waits that 409 out as it waits out a standing claim of another process
+// (writeGrantGuardRefusal, which says why it is no 503).
 //
 //   - The role claim view cannot be served (store.Registry.RoleViewErr): there is no watcher, its
 //     watcher ended terminally, or its copy is refilling - the state a listener restart leaves for
