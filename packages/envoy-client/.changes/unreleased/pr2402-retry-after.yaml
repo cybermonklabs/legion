@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+  `DispatchClient` waits out a refusal Dispatch sends before the request runs and sends the same
+  request again, in `#send`, which sends a read, a PUT, a DELETE and `sendRoute`'s write
+  (`dispatch api --method`): any of them answered `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, and a
+  GET answered `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`. Each wait is the answer's
+  `Retry-After` (delay-seconds or an HTTP date; 1 s when it is missing, unreadable, `0` or a date
+  already past) plus up to 250 ms of jitter. Because of these refusals one request goes at most
+  three times, and no wait is taken that ends past the client's deadline
+  (`DISPATCH_TOOL_DEADLINE_MS`, 60 s from the client's construction unless its maker names
+  another). After the last refusal the caller gets a `DispatchServiceError` with that refusal's
+  code and status and the answer's `Retry-After` in `retryAfterMs`, its message adding how many
+  attempts Dispatch refused and the wait it asks for, e.g. `Dispatch refused 3 attempts with 429
+  OVERLOADED, waiting out its Retry-After between them, so wait 1 s (Retry-After) and try again`,
+  or that waiting the time it asks for would pass the client's deadline. A PUT or a DELETE
+  answered either 503 comes back as before, a `DispatchWriteUnsettledError`, since it carries no
+  key and may have committed; `sendRoute`'s POST or PATCH, which carries no key either, is sent
+  again after a 429 alone and comes back as before after a 503. The waits are taken on the timer
+  the constructor's `writeRetry` carries (`pause`), which a test replaces.
+time: 2026-11-29T13:09:18Z
+custom:
+  Issue: INFRA-6613

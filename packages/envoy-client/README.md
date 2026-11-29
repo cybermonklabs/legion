@@ -1795,9 +1795,13 @@ query after `?`. The spec refuses, before anything is sent, a path that does not
 ASCII, one that holds `"`, `<`, `>`, `^`, `` ` ``, `{` or `}` before its query, which a URL parser
 would send percent-encoded, and one with a `.` or `..` segment, plain or percent-encoded, since a
 URL parser would resolve any of those out of `/api/v1`; each refusal names the path, so the
-credential goes to no other server and no other route. It sends the request once, and once more
-only after Dispatch answers that the token it presented is not live (Dispatch authenticated
-nothing, so nothing ran), with no redirect followed and no `Idempotency-Key`. A write may or may
+credential goes to no other server and no other route. It sends the request again after
+`429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
+GET also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, each time once the answer's
+`Retry-After` passes (1 s where it names none), at most three sends and no wait past the
+command's deadline; and once more after Dispatch answers that the token it presented is not live
+(Dispatch authenticated nothing, so nothing ran). It follows no redirect and sends no
+`Idempotency-Key`. A write may or may
 not have taken effect when it failed in transport after it went out, its answer's body broke off
 after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx
 other than its `503 BROKER_UNAVAILABLE`: it
