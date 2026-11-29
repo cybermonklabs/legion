@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -31,16 +32,25 @@ const daemonThreadSigningKey = "daemon-thread-key"
 // (docs.DaemonThreadStarted), as a reader of the process's output matches it.
 const daemonThreadStartedMatch = `msg="` + docs.DaemonThreadStarted + `"`
 
+// daemonThreadLineMatch is how every line the step logs begins (docs.DaemonThreadStep): its start
+// after the listen, each node a run moved, a pass's counts and a pass's failure.
+const daemonThreadLineMatch = `msg="dispatch: daemon-thread replacement`
+
+// daemonThreadPassMatch is the line a pass of the step logs once it has moved or given up a node,
+// beside its trigger, listen or reconciliation, and its counts moved and given_up.
+const daemonThreadPassMatch = daemonThreadLineMatch + `"`
+
 // daemonThreadFixtureSpec is the spec of the fixture's issue: two criteria and a requirement, each
 // a block a parent pointer can place.
 const daemonThreadFixtureSpec = ":::criterion{#crit}\nI want the urgent asks first.\n:::\n\n" +
 	":::requirement{#req}\nAn urgent ask comes first.\n:::\n\n:::criterion{#late}\nI want it quick.\n:::\n"
 
-// daemonThreadFixture is an issue a process of this build wrote and then left: its key, the reply
-// a person wrote in the thread the Legion daemon's session began on it, the node of that reply's
-// first block, and the node address of each block of its spec, by block id.
+// daemonThreadFixture is an issue a process of this build wrote and then left: its key, the
+// artifact id of its spec, the reply a person wrote in the thread the Legion daemon's session
+// began on it, the node of that reply's first block, and the node address of each block of its
+// spec, by block id.
 type daemonThreadFixture struct {
-	issue             string
+	issue, spec       string
 	reply, replyBlock string
 	blocks            map[string]string
 }
@@ -71,7 +81,7 @@ func seedDaemonThreadFixture(t *testing.T, database *store.Store, databaseURL st
 	root := posted("the daemon's message", seeder.send(t, http.MethodPost, messages, encodedBody(t, map[string]any{
 		"body": "READY: the issue is claimed.", "actor": map[string]string{"kind": "session", "id": "legion-daemon:CORE"},
 	}), agentBearer()))
-	fixture := daemonThreadFixture{issue: key, blocks: map[string]string{}}
+	fixture := daemonThreadFixture{issue: key, spec: spec, blocks: map[string]string{}}
 	fixture.reply = posted("alice's reply in the daemon's thread", seeder.send(t, http.MethodPost, messages, encodedBody(t, map[string]any{
 		"body": "Hold it until Friday.", "in_reply_to": root,
 	}), asUser(dispatchTestLogin)))
@@ -148,25 +158,79 @@ func daemonThreadParents(t *testing.T, database *store.Store) int {
 
 // daemonThreadWritten is what a census must leave as it found it: how many tuples the store
 // holds and the newest of them, how many versions and reviews, and the approval requests as they
-// stand.
+// stand; a digest of every row of the tuples, of the versions and their renders
+// (version_renders, whose record digest the approval read reads), of the reviews and of the
+// approval requests, so a census that changes a row in place, adding none, changes one too; and
+// the approval read's answer for the fixture's spec (daemonThreadApproval).
 type daemonThreadWritten struct {
 	tuples, newestTuple int64
 	versions, reviews   int64
 	requests            string
+
+	// The digests of every row of the tuples, of the versions, of their renders, of the reviews
+	// and of the approval requests.
+	tupleRows, versionRows, renderRows, reviewRows, requestRows string
+
+	approval string
 }
 
-func readDaemonThreadWritten(t *testing.T, database *store.Store) daemonThreadWritten {
+func readDaemonThreadWritten(t *testing.T, database *store.Store, spec string) daemonThreadWritten {
 	t.Helper()
 	var written daemonThreadWritten
 	if err := database.Pool.QueryRow(context.Background(), `
 		select (select count(*) from graph_tuples), (select coalesce(max(seq), 0) from graph_tuples),
 		       (select count(*) from artifact_versions), (select count(*) from artifact_reviews),
 		       (select coalesce(md5(string_agg(a.id::text || a.state || coalesce(a.approval::text, ''), ',' order by a.id)), '')
-		        from asks a where a.kind = 'approval')
-	`).Scan(&written.tuples, &written.newestTuple, &written.versions, &written.reviews, &written.requests); err != nil {
+		        from asks a where a.kind = 'approval'),
+		       (select coalesce(md5(string_agg(t::text, E'\n' order by t.seq)), '') from graph_tuples t),
+		       (select coalesce(md5(string_agg(v::text, E'\n' order by v::text)), '') from artifact_versions v),
+		       (select coalesce(md5(string_agg(r::text, E'\n' order by r::text)), '') from version_renders r),
+		       (select coalesce(md5(string_agg(r::text, E'\n' order by r::text)), '') from artifact_reviews r),
+		       (select coalesce(md5(string_agg(a::text, E'\n' order by a.id)), '') from asks a where a.kind = 'approval')
+	`).Scan(&written.tuples, &written.newestTuple, &written.versions, &written.reviews, &written.requests,
+		&written.tupleRows, &written.versionRows, &written.renderRows, &written.reviewRows, &written.requestRows); err != nil {
 		t.Fatalf("read the tuples, versions and approvals of the database: %v", err)
 	}
+	written.approval = daemonThreadApproval(t, database, spec)
 	return written
+}
+
+// daemonThreadApprovalStatement is the newest review of the document $1 names, with what the gate
+// compares of it (docs.ReviewStandJoin, docs.ReviewStandColumns): the row the approval read's
+// latest-review statement reads for one document (api/reviews.go).
+const daemonThreadApprovalStatement = `
+	select ` + docs.ReviewReadColumns + `, ` + docs.ReviewStandColumns + `
+	from artifact_reviews` + docs.ReviewStandJoin + `
+	where artifact_reviews.artifact_id = $1::uuid
+	order by ` + model.ReviewOrder + `
+	limit 1`
+
+// daemonThreadApproval is the approval read's answer for the document spec names, by the rule
+// applyApprovals (api/reviews.go) reads its newest review with: changes_requested, approved where
+// that review stands (docs.ApprovalStand.Approves), and else stale; with the review's version and
+// writer, and what the stand compared - the document's newest version, whether it is a query node
+// of a converted issue, whether it is retired, the digest the review stands on and the current one.
+func daemonThreadApproval(t *testing.T, database *store.Store, spec string) string {
+	t.Helper()
+	review, stand, err := docs.ScanReviewStand(database.Pool.QueryRow(context.Background(), daemonThreadApprovalStatement, spec))
+	if err != nil {
+		t.Fatalf("read the approval of the spec %s: %v", spec, err)
+	}
+	state := "stale"
+	switch {
+	case review.State == "changes_requested":
+		state = review.State
+	case !stand.Retired && stand.Approves(review.Version, stand.Latest):
+		state = "approved"
+	}
+	digest := func(sum *string) string {
+		if sum == nil {
+			return "null"
+		}
+		return *sum
+	}
+	return fmt.Sprintf("%s at version %d by %s %s beside latest version %d (query %t, retired %t, pin %s, current %s)",
+		state, review.Version, review.Actor.Kind, review.Actor.ID, stand.Latest, stand.Query, stand.Retired, digest(stand.Pin), digest(stand.Current))
 }
 
 // TestDaemonThreadReplacementRunsAfterListenAndOnReconciliation holds R2's daemon-thread step
@@ -180,17 +244,22 @@ func readDaemonThreadWritten(t *testing.T, database *store.Store) daemonThreadWr
 // requirement under a block of it, as a parent pointer written before R2's rule placed them. The
 // pre-deploy command, `envoy-dispatch census`, exits 0, prints `daemon_thread_parent=2` and the
 // addresses of exactly those two nodes, and leaves the store's tuples, the versions, the reviews
-// and the approval requests as it found them.
+// and the approval requests as it found them, row for row, and the approval read of the spec
+// answering as it did.
 //
 // Then the lifecycle, on a second fixture written the same way. A real server starts over it. Its
 // output holds the line that says it listens and, after it, the line the step logs as its first
 // run starts: a step started before the listener was ready fails here as "daemon-thread
-// replacement started before the server listened". That run moves the two placements, each under
-// the issue by a part_of the step wrote, so the census kind reads zero. The test then places a
-// third node under the reply, with the server running, and the census kind reads zero again within
-// three intervals of the block-index reconciliation, with no restart: a server whose
-// reconciliation does not call the step fails here as "daemon_thread_parent=1 after
-// reconciliation tick, want 0".
+// replacement started before the server listened". No other line of the step stands before the
+// listening line either: a tick of the block-index reconciliation that comes before the listen
+// runs nothing, and one that ran the step fails here as "daemon-thread replacement ran before the
+// server listened". The run after the listen moves the two placements, each under the issue by a
+// part_of the step wrote, so the census kind reads zero, and the first pass the step logs is that
+// run's, naming trigger=listen and moved=2: a run after the listen that moved nothing, leaving the
+// nodes to a tick, fails here as "the step's first pass logged". The test then places a third node
+// under the reply, with the server running, and the census kind reads zero again within three
+// intervals of the block-index reconciliation, with no restart: a server whose reconciliation does
+// not call the step fails here as "daemon_thread_parent=1 after reconciliation tick, want 0".
 func TestDaemonThreadReplacementRunsAfterListenAndOnReconciliation(t *testing.T) {
 	t.Parallel()
 
@@ -199,7 +268,7 @@ func TestDaemonThreadReplacementRunsAfterListenAndOnReconciliation(t *testing.T)
 	dryRun := seedDaemonThreadFixture(t, censused, censusedURL)
 	placeUnderDaemonThread(t, censused, dryRun.blocks["crit"], string(refs.ItemMessage), dryRun.reply)
 	placeUnderDaemonThread(t, censused, dryRun.blocks["req"], refs.ItemMessage.BlockKind(), dryRun.replyBlock)
-	before := readDaemonThreadWritten(t, censused)
+	before := readDaemonThreadWritten(t, censused, dryRun.spec)
 	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch"), censusedURL, "census")
 	if code != 0 {
 		t.Fatalf("envoy-dispatch census exited %d over a migrated database that holds two such placements, want 0: the dry run refuses nothing:\n%s", code, out)
@@ -229,8 +298,10 @@ func TestDaemonThreadReplacementRunsAfterListenAndOnReconciliation(t *testing.T)
 	if counted != "2" || !slices.Equal(addresses, want) {
 		t.Errorf("envoy-dispatch census printed daemon_thread_parent=%s and the nodes %v, want daemon_thread_parent=2 and %v:\n%s", counted, addresses, want, out)
 	}
-	if after := readDaemonThreadWritten(t, censused); after != before {
+	if after := readDaemonThreadWritten(t, censused, dryRun.spec); after != before {
 		t.Errorf("envoy-dispatch census changed the store: tuples, versions and approvals read %+v after it and %+v before", after, before)
+	} else {
+		t.Logf("envoy-dispatch census left the store as it found it: %+v", before)
 	}
 	if owed := daemonThreadParents(t, censused); owed != 2 {
 		t.Errorf("the census kind reads daemon_thread_parent=%d after the dry run, want the two placements still there", owed)
@@ -253,6 +324,11 @@ func TestDaemonThreadReplacementRunsAfterListenAndOnReconciliation(t *testing.T)
 		t.Fatalf("daemon-thread replacement started before the server listened: the step's first run starts at byte %d of the output and the listening line at %d:\n%s",
 			started, listening, output)
 	}
+	if first := strings.Index(output, daemonThreadLineMatch); first < listening {
+		line, _, _ := strings.Cut(output[first:], "\n")
+		t.Fatalf("daemon-thread replacement ran before the server listened: the step logged %q at byte %d of the output and the listening line stands at %d:\n%s",
+			line, first, listening, output)
+	}
 	settled := func(within time.Duration) int {
 		t.Helper()
 		deadline := time.Now().Add(within)
@@ -274,6 +350,22 @@ func TestDaemonThreadReplacementRunsAfterListenAndOnReconciliation(t *testing.T)
 	for _, id := range []string{"crit", "req"} {
 		requireUnderTheIssue(t, database, fixture, id)
 	}
+	var passes []string
+	for deadline := time.Now().Add(time.Minute); ; {
+		if passes = process.logLines(daemonThreadPassMatch); len(passes) > 0 || time.Now().After(deadline) {
+			break
+		}
+		select {
+		case <-process.Exited:
+			t.Fatalf("the server exited while the test waited for the step's first pass:\n%s", process.Output.String())
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	if len(passes) == 0 || !strings.Contains(passes[0], " trigger=listen ") || !strings.Contains(passes[0], " moved=2 ") {
+		t.Fatalf("the step's first pass logged %q, want the run after the listen to move the fixture's two placements, trigger=listen moved=2:\n%s",
+			passes, process.Output.String())
+	}
+	t.Logf("the step's first pass: %s", passes[0])
 
 	placeUnderDaemonThread(t, database, fixture.blocks["late"], string(refs.ItemMessage), fixture.reply)
 	if owed := settled(3 * docs.BlockIndexReconcileInterval); owed != 0 {

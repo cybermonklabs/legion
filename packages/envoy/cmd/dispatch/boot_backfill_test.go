@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"reflect"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -82,14 +84,21 @@ var projectMovedCount = regexp.MustCompile(` project_moved=(\d+)\b`)
 //
 // The record succeeds in the first four calls. A run with no error logs the done line. A run whose
 // error joins two failures, each graphstore.ErrProjectMoved, as Backfill answers rows whose node the
-// store holds in another project, logs the done line and the count 2 beside it. A run that fails
-// otherwise logs its error and no done line, and so does a run that answers two project-moved errors
-// joined again with another, the shape Backfill answers where a pass fails after project-moved rows
-// (errors.Join(moved, err)), which errors.Is alone would read as project-moved. In the fifth call the
-// record fails: the function logs that error, calls no run and logs no done line. In the sixth the
-// record ends at its bound, as an error that wraps context.DeadlineExceeded and names the oldest
-// writer of the event log, backend pid 4242, open 31 s: the function logs the skip line with that
-// pid and that age, calls no run and logs no done line.
+// store holds in another project, logs the done line and the count 2 beside it, as a finding (the
+// line's finding attribute). A run that fails otherwise logs its error and no done line, and so
+// does a run that answers two project-moved errors joined again with another, the shape Backfill
+// answers where a pass fails after project-moved rows (errors.Join(moved, err)), which errors.Is
+// alone would read as project-moved. In the fifth call the record fails: the function logs that
+// error, calls no run and logs no done line. In the sixth the record ends at its bound, as an error
+// that wraps context.DeadlineExceeded and names the oldest writer of the event log, backend pid
+// 4242, open 31 s: the function logs the skip line with that pid and that age, calls no run and
+// logs no done line.
+//
+// The shapes the second and the fourth runs answer are graphcensus.Backfill's own
+// (backfillOverProjectMovedRows): over a store that holds two rows whose node it holds in another
+// project, Backfill answers two errors joined, each wrapping graphstore.ErrProjectMoved, and once a
+// pass after the one that leaves those rows fails, it answers that join joined again with the
+// pass's error.
 func TestTheBootBackfillRunLogsItsOutcome(t *testing.T) {
 	if boot := reflect.TypeOf(runBootBackfill); boot.NumOut() != 0 {
 		results := make([]string, boot.NumOut())
@@ -126,6 +135,8 @@ func TestTheBootBackfillRunLogsItsOutcome(t *testing.T) {
 			n = count[1]
 		}
 		t.Errorf("the boot backfill logged the count %s, want 2", n)
+	} else if !strings.Contains(done[0], " finding=") {
+		t.Errorf("the boot backfill logged the count %s with no finding beside it, want 2 as a finding: %s", count[1], done[0])
 	}
 
 	failed := callBootBackfill(t, recorded, other)
@@ -174,6 +185,77 @@ func TestTheBootBackfillRunLogsItsOutcome(t *testing.T) {
 	if len(skipped.holding(bootBackfillDoneMatch)) != 0 {
 		t.Errorf("the boot backfill logged a done line after its record of the horizon reached its bound")
 	}
+
+	movedBackfill, besideBackfill := backfillOverProjectMovedRows(t)
+	t.Logf("graphcensus.Backfill over two project-moved rows answered %q; once a later pass failed, %q", movedBackfill, besideBackfill)
+	if count, only := graphcensus.OnlyProjectMoved(movedBackfill); !only || count != 2 {
+		t.Errorf("graphcensus.Backfill answered %v over two rows whose node the store holds in another project, want two errors joined, each wrapping graphstore.ErrProjectMoved", movedBackfill)
+	}
+	if !movedJoinedWithAnother(besideBackfill) {
+		t.Errorf("graphcensus.Backfill answered %v where a later pass failed after two project-moved rows, want errors.Join(moved, err): the two project-moved errors joined, joined again with that pass's error", besideBackfill)
+	}
+}
+
+// backfillOverProjectMovedRows is what graphcensus.Backfill answers over a store of its own that
+// holds two rows whose node it holds in another project - the documents a-md and c-md of ORPH-1,
+// in project ORPH, whose nodes stand gone in project ELSEWHERE, as graphcensus'
+// TestTheBackfillRunsEveryPassPastARowWhoseNodeStandsInAnotherProject seeds one - and then what it
+// answers over the same store once a pass after the object pass fails: the Keep pass, whose table,
+// decision_keeps, the test renames first.
+func backfillOverProjectMovedRows(t *testing.T) (moved, failedBeside error) {
+	t.Helper()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	at := time.Now().UTC().Add(-time.Hour)
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			insert into projects (key, name, default_assignee) values ('ORPH', 'Orphans', 'alice'), ('ELSEWHERE', 'Elsewhere', 'alice');
+			insert into issues (key, project_key, number, title, created_by, rank)
+			values ('ORPH-1', 'ORPH', 1, 'One', '{"kind":"user","id":"alice"}', 'U')
+		`); err != nil {
+			return err
+		}
+		if err := graphstore.Write(ctx, tx, []graphstore.Node{graphstore.IssueNode("ORPH-1", "ORPH", alice, at)}, nil); err != nil {
+			return err
+		}
+		for _, slug := range []string{"a-md", "c-md"} {
+			elsewhere := graphstore.ArtifactNode("ORPH-1/"+slug, "ELSEWHERE", "", alice, at)
+			if err := graphstore.Write(ctx, tx, []graphstore.Node{elsewhere}, nil); err != nil {
+				return err
+			}
+			elsewhere.State, elsewhere.MadeAt = graphstore.StateGone, at.Add(time.Minute)
+			if err := graphstore.Write(ctx, tx, []graphstore.Node{elsewhere}, nil); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(ctx, `
+			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+			values ('ORPH-1', 'ORPH', 'a-md', 'A', 'doc', '{"kind":"user","id":"alice"}'),
+			       ('ORPH-1', 'ORPH', 'c-md', 'C', 'doc', '{"kind":"user","id":"alice"}')
+		`)
+		return err
+	}); err != nil {
+		t.Fatalf("seed two rows whose node the store holds in another project: %v", err)
+	}
+	_, moved = graphcensus.Backfill(ctx, database, io.Discard)
+	if _, err := database.Pool.Exec(ctx, `alter table decision_keeps rename to decision_keeps_set_aside`); err != nil {
+		t.Fatalf("set aside the table the Keep pass reads: %v", err)
+	}
+	_, failedBeside = graphcensus.Backfill(ctx, database, io.Discard)
+	return moved, failedBeside
+}
+
+// movedJoinedWithAnother reports whether err is errors.Join(moved, other): a join of two errors,
+// the first two errors joined, each wrapping graphstore.ErrProjectMoved, and the second none.
+func movedJoinedWithAnother(err error) bool {
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok || len(joined.Unwrap()) != 2 {
+		return false
+	}
+	members := joined.Unwrap()
+	count, only := graphcensus.OnlyProjectMoved(members[0])
+	return only && count == 2 && !errors.Is(members[1], graphstore.ErrProjectMoved)
 }
 
 // A prepared transaction holds no backend, so the read of the oldest writer of the event log
@@ -249,7 +331,19 @@ func TestTheBootBackfillHoldsNoPodsReadiness(t *testing.T) {
 	unheld := startDispatchProcessWith(t, databaseURL, dispatchOptions{SigningKey: bootBackfillSigningKey,
 		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1"}})
 	unheld.waitHealthy(t)
-	unheld.waitForLog(t, 300*time.Second, bootBackfillDoneMatch)
+	for deadline := time.Now().Add(300 * time.Second); !unheld.logged(bootBackfillDoneMatch); {
+		select {
+		case <-unheld.Exited:
+			if !unheld.logged(bootBackfillDoneMatch) {
+				t.Fatalf("the boot backfill logged no done line within 300 s: the process exited:\n%s", unheld.Output.String())
+			}
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the boot backfill logged no done line within 300 s:\n%s", unheld.Output.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	t.Logf("the process without the hold: %s", unheld.logLines(bootBackfillDoneMatch)[0])
 	stopProcess(t, unheld)
 

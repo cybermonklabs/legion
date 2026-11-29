@@ -147,7 +147,8 @@ func keepSumCensus(t *testing.T, databaseURL string) int64 {
 // before its boot backfill's done line. D1's row and its kept_text_sum then hold the text_sha256
 // the Decisions read answers for D1, kept by alice and waiting for no review; D2's hold the sum the
 // test wrote, and D2 waits for review. The census reads 0. A third process's Keep pass rewrites 0
-// Keeps, and neither Keep's stored sums move.
+// Keeps, and neither Keep's stored sums move: a move of D1's row or kept_text_sum, or of D2's,
+// fails as the second boot's reads of them fail.
 func TestTheBootBackfillRecomputesTheKeepSumsOfShapedDecisions(t *testing.T) {
 	database := storetest.Open(t)
 	databaseURL := database.Pool.Config().ConnString()
@@ -278,12 +279,17 @@ func TestTheBootBackfillRecomputesTheKeepSumsOfShapedDecisions(t *testing.T) {
 	if rewrote := backfilled(third); rewrote != 0 {
 		t.Errorf("the Keep pass rewrote %d Keeps, want %d", rewrote, 0)
 	}
+	entries = keepSumDecisions(t, third, key)
 	stopProcess(t, third)
-	for _, kept := range []struct{ block, node, row, value string }{
-		{"d1", d1.Node.ID, d1Row, d1Value}, {"d2", d2.Node.ID, d2Row, d2Value},
-	} {
-		if row, value := stored(kept.block, kept.node); row != kept.row || value != kept.value {
-			t.Errorf("the third boot's Keep pass moved the Keep of %s from %s and %s to %s and %s", kept.node, kept.row, kept.value, row, value)
-		}
+	d1RowNow, d1ValueNow := stored("d1", d1.Node.ID)
+	if read := entries["d1"]; d1RowNow != d1Row {
+		t.Errorf("the Keep of %s reads waiting_review %t after the boot backfill, stored %s, want %s (its Keep %+v)",
+			d1.Node.ID, read.WaitingReview, d1RowNow, d1Row, read.Kept)
+	}
+	if d1ValueNow != d1Value {
+		t.Errorf("the kept_text_sum of %s reads %s after the boot backfill, want %s", d1.Node.ID, d1ValueNow, d1Value)
+	}
+	if row, value := stored("d2", d2.Node.ID); row != d2Row || value != d2Value {
+		t.Errorf("the Keep pass rewrote the Keep of %s, which did not match: %s to %s and %s", d2.Node.ID, d2Row, row, value)
 	}
 }
