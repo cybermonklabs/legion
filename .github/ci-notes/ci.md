@@ -2871,7 +2871,7 @@ env). In envoy-go-checks they are queued right after the Go cache restore and th
 step that queued it), longest first. Two plain steps stand after the fourth harness's step, when
 the first four hold every slot: the one that generates en_US.UTF-8 where the runner lacks it, and
 the one that pulls the Compose 2.12.2 image the deploy tests take. envoy-session-stall queues its
-fourteen stack suites the same way, after the contracts build they all import and the build of the
+sixteen stack suites the same way, after the contracts build they all import and the build of the
 Go commands they build that the go-envoy entry does not hold
 (#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack).
 
@@ -3940,6 +3940,27 @@ envoy-client job sets up neither, so a suite gated on LEGION_E2E_DISPATCH_STACK 
 there for ever. The filter envoy_session_stall already selects packages/envoy/** and
 packages/envoy-client/**, so the suite brings no new path into this job's closure.
 
+The rig is three rigs in one file (packages/envoy-client/test/session-stall.ts), each a step that
+picks it by name with `-t`, so each starts a stack of its own and the pool runs them beside each
+other.
+The first is the states themselves, the step "Session state rig of a stalled session".
+The second, "Session state rig across an outage of the bus", stalls two sessions, one holding a
+role and the other an issue in a real Dispatch on the stack's own bus, stops natsd for twenty
+seconds and starts it again on the same ports and store (test/envoy-stack.ts's restartNats):
+neither claim is released, and Dispatch, which reads a claim holder's session by windows of its
+own, reads the holder unresponsive rather than live because the stack gives it the listener's
+windows (test/dispatch-stack.ts's sessionWindows).
+The third is the envoy-session-stall-hosts job's, a second job of the same called file: it runs
+the pinned Oh My Pi and Claude Code themselves against a model stand-in, for what a host does
+with the session it leaves — Oh My Pi's `new_session` and Claude Code's `/clear` each leave the
+id they replace gone at once, and `claude --resume` gets its topics back.
+It runs on ubuntu-24.04 (x64), because the pinned Oh My Pi .github/actions/install-omp installs
+ships linux-x64 alone, and it carries neither Postgres nor the Dispatch stack, which that rig
+does not use. It reports as `envoy-session-stall / envoy-session-stall-hosts`, a leg of
+envoy-session-stall with the five-minute bound at the 90th percentile, and its result reaches
+ci-ok through the one envoy-session-stall job of ci.yaml that calls the file, whose own result is
+both jobs'.
+
 Each of these suites, the role topics and CI-result suites and the role takeover smoke beside
 them starts a stack of its own (test/envoy-stack.ts, test/dispatch-stack.ts,
 test/ci-results-stack.ts, packages/pi-envoy/scripts/smoke-role-takeover.sh): its binaries built
@@ -3976,6 +3997,9 @@ the CI-result suite 56.3 s, queued after claude-envoy's stall, and the role topi
 refused result 17.0 s, queued after the comment mention. The result-role suite joined the job
 after that job and has no wall measured in the pool yet; it is queued last, after the
 moved-approval advice, the suite whose rows it is built like.
+The bus-outage rig, which this file's session-stall step was split from, has no wall measured in
+the pool yet either; it is queued right after the session state rig it was part of, since it
+waits out the same windows, a twenty-second outage and a Dispatch server's boot beside them.
 
 ## Why a Go test step runs its go test under gotestsum, and a merge group runs a failed test once more
 

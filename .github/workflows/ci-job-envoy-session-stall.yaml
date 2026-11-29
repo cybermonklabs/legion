@@ -7,7 +7,15 @@ name: CI job envoy-session-stall
 # The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
 # these steps selects this job alone, where a change to ci.yaml selects every job.
 #
-# The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
+# Two jobs: envoy-session-stall, which queues every stack suite on ubuntu-24.04-arm, and
+# envoy-session-stall-hosts, which runs the session-stall rig of the two real hosts' own sessions
+# on ubuntu-24.04 (x64), because the pinned Oh My Pi .github/actions/install-omp installs ships
+# linux-x64 alone. They share this file and ci.yaml's one envoy-session-stall job, whose filter
+# selects both; the hosts job reports as `envoy-session-stall / envoy-session-stall-hosts`, a leg
+# of envoy-session-stall with the five-minute bound at the 90th percentile.
+# why: .github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
+#
+# Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
@@ -120,9 +128,24 @@ jobs:
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/nats-stall.test.ts ../../.github/scripts/bun_test_run.py nats-stall bun test src/__tests__/nats-stall.test.ts
         working-directory: packages/envoy-client
       # A path, not a filter: bun test discovers only names holding ".test" or ".spec", and takes
-      # this one as a file because of the leading "./".
+      # this one as a file because of the leading "./". `-t` matches a literal name against a
+      # test's whole name, the describe blocks and the test joined by spaces
+      # (.github/scripts/bun_test_record.py, which keeps the pattern beside the report and tells
+      # a test the pattern left out from a test.skip): a describe's title and a space is every
+      # test of that describe and no other. So this step runs the first rig of that file, the
+      # session states themselves, and the step below it the second, so that the two stacks they
+      # start run beside each other in the pool rather than one after the other in one suite. The
+      # third rig is the envoy-session-stall-hosts job's, and neither step here loads a host.
       - name: Session state rig of a stalled session
-        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/test/session-stall.ts ../../.github/scripts/bun_test_run.py session-stall bun test ./test/session-stall.ts
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/test/session-stall.ts ../../.github/scripts/bun_test_run.py session-stall bun test ./test/session-stall.ts -t "a session its box stalls "
+        working-directory: packages/envoy-client
+      # The second rig: two stalled sessions, one holding a role and the other an issue in a real
+      # Dispatch on the stack's own bus, across an outage of that bus (test/envoy-stack.ts's
+      # restartNats). It needs the Dispatch stack, so it runs here rather than in the hosts job.
+      # The pool takes it under the same suite name as the step above, the one file both run;
+      # each keeps a log and a bun test report of its own (session-stall, session-stall-outage).
+      - name: Session state rig across an outage of the bus
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/test/session-stall.ts ../../.github/scripts/bun_test_run.py session-stall-outage bun test ./test/session-stall.ts -t "what a stalled session keeps "
         working-directory: packages/envoy-client
       - name: Stall test of claude-envoy
         run: ../../.github/scripts/harness-pool.sh start packages/claude-envoy/tests/envoy-channel-stall.test.ts ../../.github/scripts/bun_test_run.py stall bun test tests/envoy-channel-stall.test.ts
@@ -250,6 +273,75 @@ jobs:
         if: always()
         continue-on-error: true
         uses: ./.github/actions/harness-times-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: envoy-session-stall
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  # The third rig of packages/envoy-client/test/session-stall.ts: what the two real hosts do with
+  # the session they leave (Oh My Pi's new_session, Claude Code's /clear and its resume), against
+  # a model stand-in and a listener and natsd built from this checkout. It needs no Postgres and
+  # no Dispatch, so it carries neither; it needs the two hosts, which the job above installs
+  # nowhere, and an x64 runner for the pinned Oh My Pi.
+  envoy-session-stall-hosts:
+    runs-on: ubuntu-24.04
+    # The rig's two rows at their own bounds, 300 s and 420 s, plus the stack's build and the two
+    # installs: 15 minutes holds them with room, and the leg's bound is 5 minutes at the 90th
+    # percentile (the header above).
+    timeout-minutes: 15
+    env:
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      LEGION_E2E_ENVOY_STACK: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      # The rig runs the pinned Oh My Pi and Claude Code themselves, and fails on GitHub Actions
+      # without either (hostGate in the rig). The pins are .omp-pin and .claude-code-pin, the
+      # repository's one copy of each; the actions export LEGION_TEST_OMP and LEGION_TEST_CLAUDE,
+      # and install-claude-code needs the Bun above.
+      - uses: ./.github/actions/install-omp
+      - uses: ./.github/actions/install-claude-code
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # go-envoy: the listener and natsd test/envoy-stack.ts builds, as the job above does.
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
+      # Both plugins the rig loads import @legion/contracts: packages/pi-envoy/extensions/envoy.ts,
+      # which Oh My Pi loads from the checkout, and the claude-envoy bundle the rig builds for
+      # Claude Code with packages/claude-envoy/scripts/build.ts.
+      - name: Build contracts for the host rigs
+        run: bun run build
+        working-directory: packages/contracts
+      # The rig alone, by name: the file's other two rigs are the job above's, and this run loads
+      # them without starting them (`-t` matches a literal name against a test's whole name, the
+      # describe blocks and the test joined by spaces, so a describe's title and a space is every
+      # test of that describe and no other). The listener and natsd are built by
+      # test/envoy-stack.ts on the Go above.
+      - name: Session state rig of the real hosts' own sessions
+        run: ../../.github/scripts/bun_test_run.py session-stall-hosts bun test ./test/session-stall.ts -t "the real hosts' own sessions "
+        working-directory: packages/envoy-client
+      - name: Keep the bun test reports
+        if: always()
+        uses: ./.github/actions/bun-test-reports-upload
         with:
           check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run

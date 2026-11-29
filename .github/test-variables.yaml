@@ -164,16 +164,16 @@ variables:
     why: The capture of a daemon's GET /legion/v1/state BenchmarkTheLegionReadMatchesACapturedDaemonState reads, which the person running it hands it.
   LEGION_TEST_CLAUDE:
     class: set
-    jobs: [claude-envoy]
-    why: The Claude Code binary install-claude-code puts in claude-envoy's environment.
+    jobs: [claude-envoy, envoy-session-stall]
+    why: The Claude Code binary install-claude-code puts in claude-envoy's environment, and in the environment of envoy-session-stall's hosts job, which runs the session-stall rig of the real hosts' own sessions.
   LEGION_TEST_NATS_URL:
     class: set
     jobs: [pi-envoy, pi-legion, pi-legion-build]
     why: The NATS service of the jobs that run the Oh My Pi extension tests.
   LEGION_TEST_OMP:
     class: set
-    jobs: [pi-envoy, pi-legion, pi-legion-build]
-    why: The Oh My Pi binary install-omp puts in the environment of the jobs that run the Oh My Pi extension tests.
+    jobs: [envoy-session-stall, pi-envoy, pi-legion, pi-legion-build]
+    why: The Oh My Pi binary install-omp puts in the environment of the jobs that run the Oh My Pi extension tests, and of envoy-session-stall's hosts job, which runs the session-stall rig of the real hosts' own sessions.
   LEGION_TEST_PG_DSN:
     class: set
     jobs: [daemon-go, envoy-go]

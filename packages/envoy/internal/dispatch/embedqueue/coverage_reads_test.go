@@ -1,5 +1,7 @@
 package embedqueue
 
+// legion: tool - measures the shared buffers the coverage route's read reads against those main's route statement read, on the seeded measurement database, for a person who changes that read and must know it still reads fewer; run with DISPATCH_BENCH_DATABASE_URL=<the seeded measurement database (cmd/dispatch-seed)> go test -count=1 -v -run '^$' -bench '^BenchmarkCoverageReadsOfMainAndTheHead$' -benchtime 1x ./internal/dispatch/embedqueue
+
 import (
 	"context"
 	"encoding/json"
@@ -15,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// coverageReadRuns is how many times TestTheCoverageReadsOfMainAndTheHead explains each side.
+// coverageReadRuns is how many times BenchmarkCoverageReadsOfMainAndTheHead explains each side.
 const coverageReadRuns = 3
 
 // coverageReadBuffers is what one run of a coverage statement under `explain (analyze, buffers,
@@ -42,8 +44,8 @@ type coverageReadSide struct {
 	plan      func(context.Context, pgx.Tx) error
 }
 
-// TestTheCoverageReadsOfMainAndTheHead measures the shared buffers the coverage route's read reads
-// against those main's route statement read, on the seeded measurement database
+// BenchmarkCoverageReadsOfMainAndTheHead measures the shared buffers the coverage route's read
+// reads against those main's route statement read, on the seeded measurement database
 // (cmd/dispatch-seed) that DISPATCH_BENCH_DATABASE_URL names, gated as BenchmarkStatementTimings is
 // (benchtime.Open): CI leaves it unset, so CI runs no measurement. It fills the counts first
 // (FillCoverage), since the route's read answers nothing until a fill has ended; a database a
@@ -57,20 +59,21 @@ type coverageReadSide struct {
 // It prints one line that starts `coverage-reads:` for each run of each side, with its shared hit
 // and read blocks, their sum and its times, and last a line that starts `coverage-reads: pass` or
 // `coverage-reads: FAIL`. It fails when the head's read reads as many buffers as main's statement
-// or more in any run, each run of one side held to the same run of the other.
-func TestTheCoverageReadsOfMainAndTheHead(t *testing.T) {
-	t.Parallel()
+// or more in any run, each run of one side held to the same run of the other. The tool line at the
+// head of this file is the command that runs it.
+func BenchmarkCoverageReadsOfMainAndTheHead(b *testing.B) {
+	// Not parallel, and run once: it reads buffer counts, and its verdict rests on them.
 	databaseURL := os.Getenv(benchtime.DatabaseURLEnv)
-	runner := benchtime.Open(t, databaseURL)
+	runner := benchtime.Open(b, databaseURL)
 	identity := runner.Subjects().EmbeddingModel
 	ctx := context.Background()
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
-		t.Fatalf("open the measurement database: %v", err)
+		b.Fatalf("open the measurement database: %v", err)
 	}
-	t.Cleanup(database.Pool.Close)
+	b.Cleanup(database.Pool.Close)
 	started := time.Now()
-	fillCounts(t, database)
+	fillCounts(b, database)
 	fmt.Printf("coverage-reads: the fill took %s; both sides read for the identity %q\n", inMilliseconds(time.Since(started)), identity)
 
 	sides := []coverageReadSide{
@@ -84,7 +87,7 @@ func TestTheCoverageReadsOfMainAndTheHead(t *testing.T) {
 	runs := make([][]coverageReadBuffers, len(sides))
 	for run := 1; run <= coverageReadRuns; run++ {
 		for i, side := range sides {
-			read := explainCoverageBuffers(t, runner.Conn(), side, identity)
+			read := explainCoverageBuffers(b, runner.Conn(), side, identity)
 			runs[i] = append(runs[i], read)
 			fmt.Printf("coverage-reads: run %d of %d, %s: %s\n", run, coverageReadRuns, side.name, read)
 		}
@@ -106,14 +109,14 @@ func TestTheCoverageReadsOfMainAndTheHead(t *testing.T) {
 	}
 	fmt.Printf("coverage-reads: %s: shared buffers hit and read in runs 1 to %d: %s\n", verdict, coverageReadRuns, strings.Join(summary, "; "))
 	for _, failure := range failures {
-		t.Error(failure)
+		b.Error(failure)
 	}
 }
 
 // explainCoverageBuffers runs side's statement for identity once under `explain (analyze,
 // buffers, format json)`, in a read-only transaction on conn that side.plan has set and that it
 // rolls back, and answers what the run read.
-func explainCoverageBuffers(t *testing.T, conn *pgx.Conn, side coverageReadSide, identity string) coverageReadBuffers {
+func explainCoverageBuffers(t testing.TB, conn *pgx.Conn, side coverageReadSide, identity string) coverageReadBuffers {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})

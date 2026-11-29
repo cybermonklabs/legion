@@ -19,7 +19,7 @@ import (
 
 // fillCounts fills the coverage counts as the counts loop's first run does (FillCoverage),
 // failing the test on an error.
-func fillCounts(t *testing.T, database *store.Store) {
+func fillCounts(t testing.TB, database *store.Store) {
 	t.Helper()
 	if err := FillCoverage(context.Background(), database); err != nil {
 		t.Fatalf("fill the coverage counts: %v", err)
@@ -27,7 +27,7 @@ func fillCounts(t *testing.T, database *store.Store) {
 }
 
 // foldCounts runs one fold (CountsDeps.fold) on the real clock, failing the test on an error.
-func foldCounts(t *testing.T, database *store.Store) {
+func foldCounts(t testing.TB, database *store.Store) {
 	t.Helper()
 	if err := (CountsDeps{Store: database}).fold(context.Background()); err != nil {
 		t.Fatalf("fold the coverage counts: %v", err)
@@ -38,7 +38,7 @@ func foldCounts(t *testing.T, database *store.Store) {
 // base rows: search_coverage_filled refuses the row the fill records itself with, and takes it
 // again once the fill has failed. The counts are then filled in every group but the record that
 // says so, the state a fill a stop or a database error cut off at its end leaves.
-func failFill(t *testing.T, database *store.Store) {
+func failFill(t testing.TB, database *store.Store) {
 	t.Helper()
 	mustExec(t, database.Pool, `alter table search_coverage_filled add constraint fill_refused check (false)`)
 	if err := FillCoverage(context.Background(), database); err == nil {
@@ -132,7 +132,7 @@ func seedRowsCorpus(t *testing.T, database *store.Store, project string, from, t
 // there.
 type coverageRouteState struct {
 	name    string
-	prepare func(t *testing.T, database *store.Store)
+	prepare func(t testing.TB, database *store.Store)
 	deltas  int
 	answers error
 }
@@ -144,8 +144,8 @@ type coverageRouteState struct {
 // the last one more. The filled state's base has had its fold; the state at the bound has had
 // none since its fill.
 var coverageRouteStates = []coverageRouteState{
-	{"filled", func(t *testing.T, database *store.Store) { fillCounts(t, database); foldCounts(t, database) }, coverageDeltaBound, nil},
-	{"not filled", func(*testing.T, *store.Store) {}, coverageDeltaBound, ErrCoverageNotFilled},
+	{"filled", func(t testing.TB, database *store.Store) { fillCounts(t, database); foldCounts(t, database) }, coverageDeltaBound, nil},
+	{"not filled", func(testing.TB, *store.Store) {}, coverageDeltaBound, ErrCoverageNotFilled},
 	{"after a failed fill", failFill, coverageDeltaBound, ErrCoverageNotFilled},
 	{"at the delta bound", fillCounts, coverageDeltaBound, nil},
 	{"above the delta bound", fillCounts, coverageDeltaBound + 1, ErrCoverageFoldBehind},

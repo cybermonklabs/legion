@@ -25,6 +25,12 @@ export interface EnvoyStack {
   readonly natsHostPort: string;
   /** natsd's monitoring base URL, `http://127.0.0.1:<port>` (`/connz`, `/jsz`). */
   readonly monitorUrl: string;
+  /**
+   * Stops natsd, leaves the bus down for `downMs`, and starts it again on the same ports and the
+   * same store, resolving once it holds the `ENVOY_NOTIFICATIONS` stream again: an outage of the
+   * bus under every client of the stack.
+   */
+  restartNats(downMs: number): Promise<void>;
   /** Stops the listener and natsd. Their scratch directory is the caller's, and goes with it. */
   stop(): Promise<void>;
 }
@@ -303,8 +309,18 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
   const { PATH = "" } = process.env;
   const work = options.work;
   const processes: Subprocess[] = [];
+  // natsd is stopped last, after the listener: a restart leaves the newest natsd at the end of
+  // `processes`, behind the listener started before it, and a listener stopped after its bus
+  // would log a reconnect it never needed.
+  const natsProcesses = new Set<Subprocess>();
   const stop = async () => {
-    for (const child of processes.reverse()) await stopProcess(child, "SIGTERM");
+    const order = [...processes].reverse();
+    for (const child of order.filter((one) => !natsProcesses.has(one))) {
+      await stopProcess(child, "SIGTERM");
+    }
+    for (const child of order.filter((one) => natsProcesses.has(one))) {
+      await stopProcess(child, "SIGTERM");
+    }
   };
   try {
     const bin = path.join(work, "bin");
@@ -319,16 +335,23 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
     mkdirSync(natsHome);
     mkdirSync(listenerHome);
     const natsLog = path.join(work, "natsd.log");
+    const natsStore = path.join(work, "nats-store");
     // -1 is nats-server's RANDOM_PORT: natsd binds client (-p) and monitoring (-m) ports the
     // kernel chooses, and logs them. A -p of 0 would mean the default 4222, and an -m of 0 no
-    // monitoring at all.
-    const natsArgs = ["-p", "-1", "-m", "-1", "-store_dir", path.join(work, "nats-store")];
-    const natsd = startServer({
-      command: [path.join(bin, "natsd"), ...natsArgs],
-      env: { ...bunCacheOff, PATH, HOME: natsHome },
-      log: natsLog,
-    });
-    processes.push(natsd);
+    // monitoring at all. A restart is given the ports the first start bound instead
+    // ({@link EnvoyStack.restartNats}), so every client of the stack finds the bus where it was.
+    /** natsd on client port `client` and monitoring port `monitoring`, on the stack's one store. */
+    const spawnNats = (client: string, monitoring: string): Subprocess => {
+      const server = startServer({
+        command: [path.join(bin, "natsd"), "-p", client, "-m", monitoring, "-store_dir", natsStore],
+        env: { ...bunCacheOff, PATH, HOME: natsHome },
+        log: natsLog,
+      });
+      processes.push(server);
+      natsProcesses.add(server);
+      return server;
+    };
+    let natsd = spawnNats("-1", "-1");
     await awaitReady("natsd", natsd, natsLog, ENVOY_READY, async (signal) => {
       const reported = natsdAddresses(natsLog);
       if (reported === undefined) return false;
@@ -342,6 +365,20 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
     const natsHostPort = addresses.client;
     const natsUrl = `nats://${natsHostPort}`;
     const monitor = `http://${addresses.monitor}`;
+    /** Resolves once `server`, the natsd running now, holds the listener's stream. */
+    const awaitStream = (server: Subprocess) =>
+      awaitReady(
+        "natsd's ENVOY_NOTIFICATIONS stream",
+        server,
+        natsLog,
+        ENVOY_READY,
+        async (signal) => {
+          const jsz = await getJson(`${monitor}/jsz?streams=true`, JszSchema, signal);
+          return (jsz?.account_details ?? []).some((account) =>
+            (account.stream_detail ?? []).some((stream) => stream.name === "ENVOY_NOTIFICATIONS")
+          );
+        }
+      );
 
     const listenerLog = path.join(work, "listener.log");
     const { child: listener, port: listenerPort } = await startOnHeldPort(
@@ -374,19 +411,25 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
       async (signal) =>
         (await getJson(`${envoyUrl}/healthz`, StatusSchema, signal))?.status === "healthy"
     );
-    await awaitReady(
-      "natsd's ENVOY_NOTIFICATIONS stream",
-      natsd,
-      natsLog,
-      ENVOY_READY,
-      async (signal) => {
-        const jsz = await getJson(`${monitor}/jsz?streams=true`, JszSchema, signal);
-        return (jsz?.account_details ?? []).some((account) =>
-          (account.stream_detail ?? []).some((stream) => stream.name === "ENVOY_NOTIFICATIONS")
-        );
-      }
-    );
-    return { envoyUrl, natsUrl, natsHostPort, monitorUrl: monitor, stop };
+    await awaitStream(natsd);
+    // The ports the first start bound, which a restart binds again.
+    const clientPort = addresses.client.slice(addresses.client.lastIndexOf(":") + 1);
+    const monitorPort = addresses.monitor.slice(addresses.monitor.lastIndexOf(":") + 1);
+    const restartNats = async (downMs: number): Promise<void> => {
+      await stopProcess(natsd, "SIGTERM");
+      await Bun.sleep(downMs);
+      natsd = spawnNats(clientPort, monitorPort);
+      await awaitReady(
+        "natsd",
+        natsd,
+        natsLog,
+        ENVOY_READY,
+        async (signal) =>
+          (await getJson(`${monitor}/healthz`, StatusSchema, signal))?.status === "ok"
+      );
+      await awaitStream(natsd);
+    };
+    return { envoyUrl, natsUrl, natsHostPort, monitorUrl: monitor, restartNats, stop };
   } catch (error) {
     await stop();
     throw error;

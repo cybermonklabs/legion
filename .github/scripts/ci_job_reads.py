@@ -2757,6 +2757,19 @@ BROWSER_SUITE_STEPS = (
     f"{at_browser(BROWSER_VISUAL_SPECS, BROWSER_VISUAL)}"
 )
 STALL = "envoy-session-stall"
+# The second job of envoy-session-stall's own called file, which runs the session-stall rig of the
+# two real hosts' own sessions on x64. ci.yaml's envoy-session-stall job calls that file and runs
+# both jobs, so both are read under that one gate; a citation of a step of this job names this job
+# and that file (at_stall_hosts), as a citation of a dispatch-browser.yaml step names its job.
+STALL_HOSTS = "envoy-session-stall-hosts"
+STALL_FILE = job_file(STALL)
+STALL_HOSTS_STEP = "Session state rig of the real hosts' own sessions"
+
+
+def at_stall_hosts(step):
+    return at(STALL_HOSTS, step, STALL_FILE)
+
+
 STALL_CLIENT = "Stall test of envoy-client's NATS connection options"
 CI_RESULTS_STEP = "A CI job's result through the real broker and a real Dispatch"
 CI_RESULTS_REFUSAL_STEP = "A CI job's refused result prints no workflow command"

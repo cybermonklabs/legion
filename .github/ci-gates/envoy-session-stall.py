@@ -3,8 +3,9 @@ GATE = gate("envoy_session_stall", STALL, runs=[
     script_run("packages/envoy-client/test/envoy-stack.ts",
                'const spawned = Bun.spawn(["go", "build", "-o", `${build.bin}${path.sep}`, ...build.packages], {',
                f"buildGoBinaries, which both rigs of that directory call; this one's packages are the Envoy "
-               f"stack's, built for {at(STALL, STALL_CLIENT)}, {at(STALL, 'Stall test of pi-envoy')} and "
-               f"{at(STALL, 'Stall test of claude-envoy')}", ENVOY, ["./internal/testnats/cmd/natsd", "./cmd/listener"], mode="build"),
+               f"stack's, built for {at(STALL, STALL_CLIENT)}, {at(STALL, 'Stall test of pi-envoy')}, "
+               f"{at(STALL, 'Stall test of claude-envoy')} and {at_stall_hosts(STALL_HOSTS_STEP)}",
+               ENVOY, ["./internal/testnats/cmd/natsd", "./cmd/listener"], mode="build"),
     script_run("packages/envoy-client/test/dispatch-stack.ts",
                'packages: ["./cmd/dispatch"],',
                f"the packages that rig hands buildGoBinaries, run by "
@@ -47,8 +48,21 @@ GATE = gate("envoy_session_stall", STALL, runs=[
     (".github/scripts/harness_line_times.py",
      f"{at(STALL, HARNESS_POOL_WAIT_STEP)}: .github/scripts/harness-pool.sh starts it beside each suite it runs, on that suite's log"),
     (".github/actions/harness-times-upload/**", at(STALL, "Upload the harness case times")),
+    # The hosts job (STALL_HOSTS), the second job of the same called file: it runs the third rig
+    # of packages/envoy-client/test/session-stall.ts, which starts the two real hosts themselves.
+    # packages/envoy-client/**, packages/pi-envoy/** and packages/claude-envoy/** are its reads
+    # too: the rig loads packages/pi-envoy/extensions/envoy.ts into Oh My Pi and builds the
+    # claude-envoy plugin for Claude Code with packages/claude-envoy/scripts/build.ts, which
+    # reaches these four files outside those trees.
+    (".claude-code-pin", "`.github/actions/install-claude-code/action.yml#pin=$(<.claude-code-pin)`, the release the rig runs"),
+    (".github/actions/install-claude-code/**", at_stall_hosts("./.github/actions/install-claude-code")),
+    ("scripts/third-party-notices.ts", f"{at_stall_hosts(STALL_HOSTS_STEP)}: `packages/claude-envoy/scripts/build.ts#thirdPartyNotices` imports it"),
+    ("scripts/pi-plugin-prepack.sh", f"{at_stall_hosts(STALL_HOSTS_STEP)}: `packages/claude-envoy/scripts/build.ts#buildLegionPlugin` runs it with --stage-skills @sjawhar/pi-legion"),
+    ("packages/pi-legion/agents/**", f"{at_stall_hosts(STALL_HOSTS_STEP)}: `packages/claude-envoy/scripts/build.ts#buildLegionPlugin` reads each agent of it"),
+    ("skills/**", f"{at_stall_hosts(STALL_HOSTS_STEP)}: `packages/claude-envoy/scripts/build.ts#buildLegionPlugin` stages pi-legion's partition of it"),
 ) + ceiling_reads(STALL) + service_settings_reads(STALL) + setup_go(STALL, f"{ENVOY}/go.mod") + bun_job(STALL)
-  + bun_test_run(STALL, "Stall test of envoy-client's NATS connection options"))
+  + bun_test_run(STALL, "Stall test of envoy-client's NATS connection options")
+  + install_omp(STALL_HOSTS, STALL_FILE))
 GATE = with_reads(GATE, [
     Read('packages/envoy/**', "filter envoy_session_stall held packages/envoy/** by hand before the filters were computed: it selected 1962 file(s) no other read of this gate declares", but=('**/*_test.go',)),
     Read('packages/pi-shared/**', "filter envoy_session_stall held packages/pi-shared/** by hand before the filters were computed: it selected 13 file(s) no other read of this gate declares"),

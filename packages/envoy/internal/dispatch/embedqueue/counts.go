@@ -434,8 +434,8 @@ type CountsDeps struct {
 	// default logger and runs beside the package's other tests.
 	Logger *slog.Logger
 	// fillBound and recountBound, when above 0, bound the fill and the recount in place of
-	// coverageFillTimeout and coverageRecountTimeout. TestCoverageStatementScale alone sets them,
-	// to a bound past any run it times, so what it reads is each one's whole length; a field
+	// coverageFillTimeout and coverageRecountTimeout. BenchmarkCoverageStatementScale alone sets
+	// them, to a bound past any run it times, so what it reads is each one's whole length; a field
 	// rather than a package variable, so no test beside it runs under that bound. 0 in
 	// production.
 	fillBound, recountBound time.Duration

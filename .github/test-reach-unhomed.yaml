@@ -154,8 +154,6 @@ unhomed:
     row: "test-value-md 4.1 psql-session.test.ts and the harness-stacks psql row (devbox-tests-md section 4): keep, dispatch-browser; INFRA-5796"
   - finding: "variable: packages/dispatch/e2e/__tests__/psql-session.test.ts: LEGION_TEST_PG_DSN"
     row: "test-value-md 4.1 psql-session.test.ts and the harness-stacks psql row (devbox-tests-md section 4): keep, dispatch-browser; INFRA-5796"
-  - finding: "variable: packages/envoy/internal/dispatch/embedqueue/coverage_reads_test.go: DISPATCH_BENCH_DATABASE_URL"
-    row: "test-value-md 9.35 TestTheCoverageReadsOfMainAndTheHead: tool; INFRA-5796"
   - finding: "script: packages/envoy/scripts/lib/daemon-release-gate-cases-daemons.sh: daemon-release-gate-cases-daemons.sh"
     row: "test-value-md 8.29 daemon-release-gate.test.sh's scenario groups: keep, envoy-go-checks, which runs this file through lib/daemon-release-gate-group.sh by a name the search cannot read until that runner names each group's file; INFRA-5796"
   - finding: "script: packages/envoy/scripts/lib/daemon-release-gate-cases-developer-box.sh: daemon-release-gate-cases-developer-box.sh"
