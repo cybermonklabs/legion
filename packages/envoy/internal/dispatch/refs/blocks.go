@@ -732,7 +732,10 @@ func (b BlockIndexing) retains(blockID string) bool {
 // version writes, retracted (unheldLinks). A tuple another writer states out of a block - a
 // requirement's constrained_by, a changed_by_run - is no such link, and the pass leaves it where
 // it stands. And since that release rewrote the row of each block whose text its version moved
-// and stated no text value, the pass states the text of every block it places (planBlockValues).
+// and stated no text value, the pass states the text of every block it places (planBlockValues),
+// as it does where a build of marking rule 1 indexed the document's latest version after a pass of
+// this build last stated it (blockStand.textsStale): such a build writes store_version, so the
+// stand does not read stale, but it states no text value either.
 // That is no repair: what decides each statement is the version's render, and the store is read
 // only for what it would go on asserting against it, as planBlockParents reads it for the
 // parents. Such a pass also names the node of every block_refs row that survives naming none,
@@ -1214,7 +1217,7 @@ func PlanBlocks(ctx context.Context, q Queryer, index BlockIndex, rule int, now 
 	indexing.stated.State(parents...)
 	// The blocks' values are held as a run the append builds a batch at a time (blockValueRun), in
 	// their place among the pass's facts, rather than as the tuples of every block at once.
-	values, heldValues, err := planBlockValues(ctx, q, index, record, markdown, nodes, placement, changed, stale, fragments)
+	values, heldValues, err := planBlockValues(ctx, q, index, record, markdown, nodes, placement, changed, index.stand.textsStale(), fragments)
 	if err != nil {
 		return BlockIndexing{}, err
 	}

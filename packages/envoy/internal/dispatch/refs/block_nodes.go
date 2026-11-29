@@ -2162,12 +2162,14 @@ type heldBlockValue struct {
 // compared with what that indexing stated of it, which the store holds only once the write phase
 // has run.
 //
-// stale is the BlockIndex's stale stand: another release indexed the document after the store
-// last stated its blocks, and rewrote the rows and the document_block_texts of each block whose
-// text its version moved while stating no text value. The sums the pass compared the render with
-// are that release's, so a block whose text that release moved is in no changed set, and its text
-// value still says what the store last stated. Such a pass states the text of every block it
-// places, as the first index of a document does.
+// textsStale is the BlockIndex's stand read by blockStand.textsStale: another release indexed the
+// document after a pass of this build last stated its blocks - a release that states nothing of
+// them in the store (stale), or a build of marking rule 1, which writes store_version as this
+// build does but no stated_version - and rewrote the rows and the document_block_texts of each
+// block whose text its version moved while stating no text value. The sums the pass compared the
+// render with are that release's, so a block whose text that release moved is in no changed set,
+// and its text value still says what a pass of this build last stated. Such a pass states the
+// text of every block it places, as the first index of a document does.
 func planBlockValues(
 	ctx context.Context,
 	q Queryer,
@@ -2177,7 +2179,7 @@ func planBlockValues(
 	nodes []model.ArtifactBlock,
 	placement blockPlacement,
 	changed map[string]struct{},
-	stale bool,
+	textsStale bool,
 	fragments map[string]fragmentDocument,
 ) (*blockValueRun, map[string]heldBlockValue, error) {
 	standing := maps.Clone(indexed.values)
@@ -2233,7 +2235,7 @@ func planBlockValues(
 		if ranks[index] != held[index].rank {
 			states |= statesRank
 		}
-		if _, wrote := changed[id]; wrote || stale || !held[index].text {
+		if _, wrote := changed[id]; wrote || textsStale || !held[index].text {
 			states |= statesText
 			run.texts[index] = markdown[block.From:block.To]
 		}
