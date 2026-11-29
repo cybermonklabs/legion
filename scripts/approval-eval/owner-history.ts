@@ -1,5 +1,5 @@
 import { recordOf } from "./corpus-io";
-import { isOwnerAct } from "./dispatch-read";
+import { type DispatchActor, isOwnerAct } from "./dispatch-read";
 import type { HistoricalEvent } from "./owner-evidence";
 import type { PrincipleEntry } from "./owner-principles";
 
@@ -8,6 +8,7 @@ export interface OwnerWords {
   source: string;
   text: string;
   decision?: boolean;
+  actor?: DispatchActor | null;
 }
 const metadata = new Set([
   "id",
@@ -135,6 +136,7 @@ export function issueOwnerWords(events: readonly HistoricalEvent[], person: stri
           source: `dispatch://${event.issue_key}/${kind}/${String(payload.id ?? event.id)}`,
           text,
           decision: event.type === "ask.answered",
+          actor: event.actor,
         },
       ];
     });
@@ -148,7 +150,7 @@ export function ownerWordEntries(words: readonly OwnerWords[]): PrincipleEntry[]
       /^(?:Please\s+)?(?:Use|Keep|Do not|Don't|Stop|Approve|Remove|Replace)\b|^(?:I want|We should|You should|You must|We must)\b/i.test(
         word.text
       ),
-    sources: [{ link: word.source, at: word.at }],
+    sources: [{ link: word.source, at: word.at, actor: word.actor ?? null }],
   }));
 }
 // A compact packet measured 2.29 bytes/token; round down for a conservative estimate.

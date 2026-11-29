@@ -199,7 +199,7 @@ test.each(["ask/aaaa", "comment/bbbb"])(
         },
         "/principles"
       );
-      const control = c8DatingControl(row, cache, [], history);
+      const control = c8DatingControl(row, cache, [], history, "owner@example.com");
       if (delegated) expect(control).toBeNull();
       else {
         expect(control?.source).toBe(link);

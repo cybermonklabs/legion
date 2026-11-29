@@ -29,6 +29,9 @@ const history: PrinciplesHistory = [
     createdAt: "2026-01-04T00:00:00Z",
     text: "- Later decision: replace the cache. dispatch://ACME-2/comment/decision",
     recordDates: { "dispatch://ACME-2/comment/decision": "2026-01-04T00:00:00Z" },
+    recordActors: {
+      "dispatch://ACME-2/comment/decision": { kind: "user", id: "owner@example.com" },
+    },
   },
 ];
 const cache: CachedEvidence = {
@@ -42,13 +45,13 @@ const cache: CachedEvidence = {
 };
 
 test("C8 dating control uses the measured builder and catches a no-op dating switch", () => {
-  expect(c8DatingControl(row, cache, [], history)).toMatchObject({
+  expect(c8DatingControl(row, cache, [], history, "owner@example.com")).toMatchObject({
     caseId: "sealed:case",
     laterAt: "2026-01-04T00:00:00.000Z",
     text: "- Later decision: replace the cache. dispatch://ACME-2/comment/decision",
   });
   const broken = () => buildC8Packet(row, cache, [], history, true);
-  expect(c8DatingControl(row, cache, [], history, broken)).toBeNull();
+  expect(c8DatingControl(row, cache, [], history, "owner@example.com", broken)).toBeNull();
   expect(buildC8Packet(row, cache, [], history).packet).not.toContain("Later decision");
 });
 

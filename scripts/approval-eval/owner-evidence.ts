@@ -63,6 +63,7 @@ export const SealedPacket = z.object({
       source: z.string(),
       text: z.string(),
       decision: z.boolean().optional(),
+      actor: CitationActor.nullable().optional(),
     })
   ),
   size: z.object({ bytes: z.number(), estimatedTokens: z.number() }),
@@ -74,7 +75,13 @@ export const SealedPacket = z.object({
         text: z.string(),
         newestAt: z.iso.datetime({ offset: true }),
         directive: z.boolean(),
-        sources: z.array(z.object({ link: z.string(), at: z.iso.datetime({ offset: true }) })),
+        sources: z.array(
+          z.object({
+            link: z.string(),
+            at: z.iso.datetime({ offset: true }),
+            actor: CitationActor.nullable().optional(),
+          })
+        ),
       })
     ),
   }),
@@ -450,7 +457,8 @@ export function packetDatingControl(cut: SealedPacket, uncut: SealedPacket) {
   const later = laterOwnerDecision(
     [...uncut.principles.entries, ...ownerWordEntries(uncut.ownerWords)],
     cut.t,
-    packetText(cut)
+    packetText(cut),
+    cut.owner.email
   );
   if (!later || !packetText(uncut).includes(later.text))
     throw new Error(`No later owner decision exposed for ${cut.id}`);

@@ -54,6 +54,7 @@ The recipe arms are `bare`, `distilled`, `many-shot` and `both`, each on three m
 The Jev arms require `TYPESAFE_API_KEY` through the credential broker.
 `--deadline-seconds <n>` bounds those grants; exit 10 means resume the identical command from its stored rows.
 Retrieval drops terms absent from eligible earlier cases, ranks the remaining terms by corpus rarity, then tries three, two and one terms.
+Corpus frequencies, lexical ranking and query terms share one word splitter, including hyphenated, underscore-separated and digit-prefixed words such as `role-drafts` and `3stage_cache`.
 This shared retrieval also applies to the recipe arms in `run-round.ts`.
 
 ## C8: approvals and questions, beside the previous version
@@ -117,7 +118,7 @@ The report records each case's principles version and entry count and warns if a
 
 The dating negative control uses the measured packet builder twice, with and without dating.
 It fails unless a sourced later decision of the owner appears only in the undated packet, and names that decision, its record link and date.
-Editorial introductions, document publication dates alone and citations carrying a delegated `act` do not qualify.
+The citation must identify the configured owner's email or user id as its direct `user` actor. Other users, missing attribution, delegated `act` records, editorial introductions and document publication dates alone do not qualify.
 The owner-word and principles cuts are active differences; removing neighbour dating alone is a no-op for an already time-cut retrieval cache.
 Outputs are `c8.md`, `c8.json`, `packets.json` and per-attempt transcripts.
 Unreadable or missing documents and other packet-building faults are recorded per case in `c8.json` and `c8.md`; readable cases still run, but any packet fault makes the run incomplete (exit 2).

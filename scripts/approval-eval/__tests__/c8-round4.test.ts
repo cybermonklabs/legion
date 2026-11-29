@@ -76,6 +76,7 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'
         createdAt: "2026-01-04T00:00:00Z",
         text: `- Replace the cache. ${link}`,
         recordDates: { [link]: "2026-01-04T00:00:00Z" },
+        recordActors: { [link]: { kind: "user", id: "owner@example.com" } },
       },
     ])
   );

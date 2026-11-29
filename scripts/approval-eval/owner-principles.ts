@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isOwnerAct } from "./dispatch-read";
 
 export const CitationActor = z.object({
   kind: z.string(),
@@ -106,15 +107,14 @@ export function principleEntries(
 export function laterOwnerDecision(
   entries: readonly PrincipleEntry[],
   before: string,
-  cutText: string
+  cutText: string,
+  person: string
 ) {
   for (const entry of entries) {
     if (!entry.directive || cutText.includes(entry.text)) continue;
     const source = entry.sources.find(
       (source) =>
-        Date.parse(source.at) >= Date.parse(before) &&
-        (source.actor === undefined || source.actor?.kind === "user") &&
-        source.actor?.act == null
+        Date.parse(source.at) >= Date.parse(before) && isOwnerAct(source.actor ?? null, person)
     );
     if (source)
       return { text: entry.text, laterAt: new Date(source.at).toISOString(), source: source.link };

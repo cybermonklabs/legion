@@ -119,6 +119,7 @@ export function c8DatingControl(
   cache: CachedEvidence,
   corpus: readonly CaseRow[],
   history: PrinciplesHistory,
+  person: string,
   build = buildC8Packet
 ) {
   const cut = build(row, cache, corpus, history, true);
@@ -126,7 +127,8 @@ export function c8DatingControl(
   const later = laterOwnerDecision(
     [...uncut.principles.entries, ...ownerWordEntries(uncut.ownerWords)],
     row.answeredAt,
-    cut.packet
+    cut.packet,
+    person
   );
   return later && uncut.packet.includes(later.text)
     ? { caseId: row.caseId, ...later, packet: uncut.packet }
@@ -247,7 +249,7 @@ export async function runC8(argv: string[]): Promise<number> {
       if (!row.issueKey) throw new Error(`Case ${row.caseId} has no issue for owner-word replay`);
       cache.ownerWords = issueOwnerWords(await readIssueEvents(source, row.issueKey), person);
       const built = buildC8Packet(row, cache, corpus.rows, history);
-      const control = c8DatingControl(row, cache, corpus.rows, history);
+      const control = c8DatingControl(row, cache, corpus.rows, history, person);
       console.log(
         `${row.caseId}: principles v${built.principles.version ?? "none"}, ${built.principles.entries.length} entries`
       );

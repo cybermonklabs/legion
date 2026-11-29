@@ -130,12 +130,16 @@ async function searchPage(
   };
 }
 
-/** The words of one case, as the lexical ranker reads them. */
-function tokensOf(row: CaseRow): string[] {
-  const text = [row.question ?? "", ...row.options.map((option) => option.label ?? "")].join(" ");
+function wordsOf(text: string): string[] {
   return (text.toLowerCase().match(/[a-z0-9][a-z0-9_-]*/g) ?? []).filter(
     (token) => token.length >= TOKEN_CHARS
   );
+}
+
+/** The words of one case, as the lexical ranker reads them. */
+function tokensOf(row: CaseRow): string[] {
+  const text = [row.question ?? "", ...row.options.map((option) => option.label ?? "")].join(" ");
+  return wordsOf(text);
 }
 
 function searchQueries(question: string, frequency: ReadonlyMap<string, number>): string[] {
@@ -146,12 +150,9 @@ function searchQueries(question: string, frequency: ReadonlyMap<string, number>)
   );
   const terms = [
     ...new Set(
-      (
-        question
-          .toLowerCase()
-          .replace(/\b(?:site|after|before|inurl|intitle|filetype):\S+/g, " ")
-          .match(/[a-z][a-z0-9_-]{2,}/g) ?? []
-      ).filter((term) => !stop.has(term) && !(/\d/.test(term) && /^[a-f0-9-]{8,}$/.test(term)))
+      wordsOf(question.replace(/\b(?:site|after|before|inurl|intitle|filetype):\S+/gi, " ")).filter(
+        (term) => !stop.has(term) && !(/\d/.test(term) && /^[a-f0-9-]{8,}$/.test(term))
+      )
     ),
   ]
     .filter((term) => (frequency.get(term) ?? 0) > 0)

@@ -43,6 +43,7 @@ const history: PrinciplesHistory = [
     createdAt: "2026-01-04T00:00:00Z",
     text: `How these systems should be built, as of 2026-01-04.\n\n- Replace the cache. ${link}`,
     recordDates: { [link]: "2026-01-04T00:00:00Z" },
+    recordActors: { [link]: { kind: "user", id: "owner@example.com" } },
   },
 ];
 const row = evidence.rowForItem(item, []);
@@ -117,7 +118,7 @@ test("a packet budget refuses and names both case and oversized component", () =
 });
 
 test("both dating controls skip the later introduction and name the cited owner decision", async () => {
-  const c8 = c8DatingControl(row, cache, [], history);
+  const c8 = c8DatingControl(row, cache, [], history, "owner@example.com");
   expect(c8).toMatchObject({ text: `- Replace the cache. ${link}`, source: link });
   const options = {
     item,
@@ -143,7 +144,13 @@ test("both dating controls skip the later introduction and name the cited owner 
     evidence.packetDatingControl(cut, { ...uncut, recordTimes: cut.recordTimes })
   ).toThrow("issue");
   expect(
-    c8DatingControl(row, cache, [], [{ ...history[1], text: "How these systems should be built." }])
+    c8DatingControl(
+      row,
+      cache,
+      [],
+      [{ ...history[1], text: "How these systems should be built." }],
+      "owner@example.com"
+    )
   ).toBeNull();
 });
 
@@ -353,9 +360,20 @@ test("C8 names a later answered owner choice including quoted multi-line words",
   const text = 'Selected: "Keep the cache"\nDo not replace it.';
   const enriched = {
     ...cache,
-    ownerWords: [{ at: "2026-01-04T00:00:00Z", source: link, text, decision: true }],
+    ownerWords: [
+      {
+        at: "2026-01-04T00:00:00Z",
+        source: link,
+        text,
+        decision: true,
+        actor: { kind: "user", id: "owner@example.com" },
+      },
+    ],
   };
-  expect(c8DatingControl(row, enriched, [], [])).toMatchObject({ text, source: link });
+  expect(c8DatingControl(row, enriched, [], [], "owner@example.com")).toMatchObject({
+    text,
+    source: link,
+  });
 });
 
 test("a later owner question about using something is not an owner decision", () => {
@@ -366,10 +384,11 @@ test("a later owner question about using something is not an owner decision", ()
         at: "2026-01-04T00:00:00Z",
         source: link,
         text: "Please explain why the answer is to use that model.",
+        actor: { kind: "user", id: "owner@example.com" },
       },
     ],
   };
-  expect(c8DatingControl(row, enriched, [], [])).toBeNull();
+  expect(c8DatingControl(row, enriched, [], [], "owner@example.com")).toBeNull();
 });
 
 test("shell audit distinguishes executing substitutions and newlines from single-quoted data", async () => {
