@@ -52,8 +52,7 @@ func runnerHoldsWhileItWaits(t *testing.T, store *Store, waited, mode, read stri
 // readWhileTheRunnerWaits reads read and the newest version schema_migrations records, as a
 // request would while the runner waits on another table, and answers the version. The reads run
 // under a lock_timeout of 1 ms, so a read that must wait for a lock - one the runner holds on
-// either table while it waits, which main's read under a one-second statement_timeout failed on
-// once it had waited a second - fails at once, naming the table, however long the machine takes,
+// either table while it waits - fails at once, naming the table, however long the machine takes,
 // and a read that waits for no lock never meets that bound. No other session takes a lock a plain
 // read of either table waits behind: the test's holder holds messages alone, and autovacuum's lock
 // does not conflict with a read.
@@ -90,14 +89,12 @@ func readWhileTheRunnerWaits(t *testing.T, store *Store, read string) int {
 // (runnerHoldsWhileItWaits), and a read of issues and schema_migrations answers without waiting
 // for any lock (readWhileTheRunnerWaits, whose lock_timeout of 1 ms fails a read that waits at
 // once). Both must land inside the runner's wait, so the Timeout is production's, which no slowed
-// step outlasts (dispatch://INFRA-3149/comment/44861a24-bbec-4ee1-8530-54bf97c7427e). The runner's
-// pauses between its attempts run on the fake clock, which the test moves past each
-// (movePastEveryPause), and its give-up is the error it returns after the last. Once the holder
-// has ended, the runner applies the rest of the set, concurrent builds among it, and the test moves
-// the fake past each pause the runner arms between two tries for the migration key once no session
-// holds the key (receiveMovingPastTheKeyPauses): a session the runner closed without freeing the
-// key on can still hold it when the next migration tries, as every concurrent build's could before
-// INFRA-6349's fix, when this test hung in CI.
+// step outlasts. The runner's pauses between its attempts run on the fake clock, which the test
+// moves past each (movePastEveryPause), and its give-up is the error it returns after the last.
+// Once the holder has ended, the runner applies the rest of the set, concurrent builds among it,
+// and the test moves the fake past each pause the runner arms between two tries for the migration
+// key once no session holds the key (receiveMovingPastTheKeyPauses): a session the runner closed
+// without freeing the key on can still hold it when the next migration tries.
 func TestSearchMigrationsLockOneTableAtATime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

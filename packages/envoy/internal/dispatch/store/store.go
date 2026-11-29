@@ -35,10 +35,11 @@ type Store struct {
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	// clock is the clock of the store's lock discipline (locking) and of its wait for the migration
 	// key, read through clk: the runner's pause between two attempts, its lock watch, the bounds of
-	// a holder's diagnosis and lockMigrations' pause between two tries of the advisory key run on
-	// it. closeBounded's bound does not read it and runs on the time package. Nil, which every Store
-	// Open makes leaves it, is the real clock. Only a test sets it, to a clocktest.Fake that it
-	// moves past the timer it waits out, so how long the machine takes decides nothing.
+	// a holder's diagnosis, the bound on the restore of a concurrent build's session settings and
+	// lockMigrations' pause between two tries of the advisory key run on it. closeBounded's bound
+	// does not read it and runs on the time package. Nil, which every Store Open makes leaves it, is
+	// the real clock. Only a test sets it, to a clocktest.Fake that it moves past the timer it waits
+	// out, so how long the machine takes decides nothing.
 	clock clock.Clock
 	// lockTimeout is the Timeout of the store's lock discipline (locking): the lock_timeout each
 	// lock wait of the runner and of the store's census runs under. Zero, which every Store Open
@@ -58,12 +59,13 @@ func (s *Store) clk() clock.Clock {
 }
 
 // locking is the store's one lock discipline: lockTimeout as its Timeout and the store's clock
-// (clk) as its Clock, on which the runner's pause between two attempts, its lock watch and the
-// bounds of a holder's diagnosis run. Every step of the runner reads it (prepareVersionTable,
-// applyMigration, applyMigrationOnce, applyNonTransactionalMigration), and so does a test's census
-// of the store's database (censusUnder), and the bound on the close of a connection the runner ends
-// (closeBounded) is its Timeout, so none of them runs under another timeout. A Store Open returns
-// runs the zero Locking's discipline, production's: pgmigrate.LockTimeout on clock.Real().
+// (clk) as its Clock, on which the runner's pause between two attempts, its lock watch, the bounds
+// of a holder's diagnosis and the bound on the restore of a concurrent build's session settings
+// run. Every step of the runner reads it (prepareVersionTable, applyMigration, applyMigrationOnce,
+// applyNonTransactionalMigration), and so does a test's census of the store's database
+// (censusUnder), and the bound on the close of a connection the runner ends (closeBounded) is its
+// Timeout, so none of them runs under another timeout. A Store Open returns runs the zero Locking's
+// discipline, production's: pgmigrate.LockTimeout on clock.Real().
 func (s *Store) locking() pgmigrate.Locking {
 	return pgmigrate.Locking{Timeout: s.lockTimeout, Clock: s.clk()}
 }
@@ -434,9 +436,9 @@ func (s *Store) closeBounded(ctx context.Context, conn *pgx.Conn) {
 // (closeBounded). The unlock is what has the key free when the step returns. A close alone frees
 // it only once Postgres has ended the connection's backend, which pgx's Close does not wait for, so
 // the runner's next step, or a boot after this one, could be refused the key and wait in
-// lockMigrations' poll for a session whose client is gone (INFRA-6349). The close follows
-// whatever the unlock answers: the build's session state is unknown after it, and the connection
-// never goes back to the pool.
+// lockMigrations' poll for a session whose client is gone. The close follows whatever the unlock
+// answers: the build's session state is unknown after it, and the connection never goes back to
+// the pool.
 //
 // The unlock runs under a duty.LeaseCall of its own, the bound unlockMigrations' unlock has, and
 // never on ctx, so a cancelled boot's key is freed too. It cannot free the key on a connection pgx

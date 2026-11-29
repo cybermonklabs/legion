@@ -193,12 +193,7 @@ func TestMigrateTransactionalFailureStillRollsBackTheWholeMigration(t *testing.T
 // timeout on every attempt, and a migration that fails, transactional or a concurrent build. Each
 // step frees the key with pg_advisory_unlock before it returns (unlockMigrations,
 // freeKeyThenClose). A close alone frees it only once Postgres has ended the connection's backend,
-// which pgx's Close does not wait for. Before INFRA-6349's fix a concurrent build freed the key that
-// way, and this test's concurrent-build row, run 300 times in the pod without -race (-count=300),
-// found the build's session still holding the key the moment migrate returned in 13 of them, and
-// in none of 300 after the fix; a boot that tried the key then was refused it and waited a pause of
-// lockMigrations, which on a fake clock that no test moved hung
-// TestSearchMigrationsLockOneTableAtATime in CI.
+// which pgx's Close does not wait for.
 //
 // Each row reads pg_locks on a connection of its own, opened before migrate starts, the moment
 // migrate returns, and fails naming each session that still holds the key, beside the sessions the
@@ -610,7 +605,7 @@ func TestWindowOwnerMigrationBuildsAValidPartialIndex(t *testing.T) {
 // The store runs under production's Timeout, 5 s, on a fake clock. Under a shorter Timeout a
 // runner whose build gives up sooner passes - one that sets a shorter lock_timeout after its pin,
 // builds NOWAIT, or bounds the wait by anything else short of 5 s - and no assertion that ends
-// sooner fails on each of those. So the test waits out the 5 s, an exception to the 1 s bar: the
+// sooner fails on each of those. So the test waits out the 5 s: the
 // build's wait for the writer, read on the database's clock from the moment pg_locks gives as its
 // start (lockWaitBegan) to the runner's pause after it (waitedSince), lasts at least 5 s, which
 // each of those runners fails. The wall clock from migrate's start would not do: where the runner's
@@ -766,13 +761,8 @@ func TestWindowOwnerMigrationDropsAnInvalidLeftoverAndRebuilds(t *testing.T) {
 // the key free (receiveEveryRunnerMovingPastTheKeyPauses). Measured on the pod (two CPUs,
 // -race, GOMAXPROCS=2) against PostgreSQL 18.7, with the transactional path's wait for the key
 // made blocking again (inMigrationLockTx taking it with pg_advisory_lock in place of
-// lockMigrations' poll): with the test moving the store's fake clock as it does now, 59 races of 60
-// caught it; with the boots pausing on the real clock, as main's form of this test does, 40 of 60.
-// So one race of this form catches it more often than one of main's, and the test keeps main's
-// twenty races: fewer would check less than main's twenty (INFRA-6349's plan: a race keeps its
-// rounds), and a race of this form takes less time than one of main's, about 6 s against 10 s on
-// the pod. Its time is its rounds, which INFRA-6349's pull request lists as an exception to the
-// 1 s bar with this reason.
+// lockMigrations' poll): with the test moving the store's fake clock as it does, 59 races of 60
+// caught it. The test runs twenty races: fewer would check less. Its time is its rounds.
 //
 // The races run one at a time, because two pools and a whole migration set for each race at once
 // are a load of their own on a server the rest of the package shares, and tests beside this one

@@ -29,7 +29,7 @@ import (
 // arrival then waits for nothing, though that writer is between its owner lock and its write too.
 //
 // The arrival is read waiting for the gate as the writer is first between its lock and its write
-// (awaitGateWait), and then must not end for 300 ms, main's span (testwait.Quiet): a wait that a
+// (awaitGateWait), and then must not end for 300 ms (testwait.Quiet): a wait that a
 // timer ends - a lock_timeout the arrival's gate function sets and catches, or a timeout that ends
 // the writer's session and so lets the gate go - ends only once that time has passed, and no state
 // the test reads shows a timer that has not fired, so no read of one instant stands in for the

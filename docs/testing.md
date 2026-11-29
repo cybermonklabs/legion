@@ -1199,8 +1199,7 @@ inside verdict, up to a minute. A slow machine changes which verdict a try asser
 it holds. A statement that judges later than the database's clock by the span that reached the
 inside verdict, a minute at most, fails the row on any machine, and one that judges earlier by
 more than the time from the staging to the call fails it too: either way the row catches a shift
-of a minute wherever the call starts within a minute of the staging, about the shift main's rows
-caught, which dated a cutoff a minute from the clock.
+of a minute wherever the call starts within a minute of the staging.
 
 A pgx pool a daemon test opens holds four connections, unless `LEGION_TEST_PG_DSN` sets a size of
 its own (`pool_max_conns`), which it keeps. pgx sizes a pool with no size of its own at the greater

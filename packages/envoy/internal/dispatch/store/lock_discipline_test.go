@@ -21,26 +21,26 @@ import (
 
 // shortLockTimeout is the Timeout a test gives the one store it runs (underLocking) where no
 // verdict reads the lock watch: Postgres's own lock_timeout, a timer of the server that no clock of
-// the module reaches, which INFRA-3149 lets a test shorten where no verdict depends on how short it
-// is (dispatch://INFRA-3149/comment/769de508-777d-4a13-99c6-e857f3c9c9f5, item 3). A lock_timeout
-// counts only the time a statement waits for a lock another session holds, and each such test runs
-// on a database of its own, where the one lock its runner or census waits for is the lock the test
-// holds until it has read the outcome. So a slow server only makes the timeout fire later: it
-// neither lets the held wait through nor ends a wait the test did not set up, since none comes.
-// Autovacuum, the one session the test does not start, takes no lock on these tables: a database
-// copied from a template has no statistics, from which autovacuum reads what a table owes, and a
-// table a test creates holds a few rows, short of autovacuum's thresholds. A row whose verdict
-// reads the lock or the holder a *pgmigrate.LockTimeoutError names keeps production's Timeout
-// (zero) instead (watchReadsTheWait says why), and so does a row whose verdict depends on the
-// Timeout itself: under a shorter one, a wait that NOWAIT, a shorter lock_timeout set after the
-// pin or another bound short of 5 s ends passes too, so such a row keeps the 5 s and reads that
-// its wait lasted it, as TestMigrateBoundsTheWaitForALockAnotherTransactionHolds does.
+// the module reaches, which a test may shorten where no verdict depends on how short it is. A
+// lock_timeout counts only the time a statement waits for a lock another session holds, and each
+// such test runs on a database of its own, where the one lock its runner or census waits for is the
+// lock the test holds until it has read the outcome. So a slow server only makes the timeout fire
+// later: it neither lets the held wait through nor ends a wait the test did not set up, since none
+// comes. Autovacuum, the one session the test does not start, takes no lock on these tables: a
+// database copied from a template has no statistics, from which autovacuum reads what a table owes,
+// and a table a test creates holds a few rows, short of autovacuum's thresholds. A row whose
+// verdict reads the lock or the holder a *pgmigrate.LockTimeoutError names keeps production's
+// Timeout (zero) instead (watchReadsTheWait says why), and so does a row whose verdict depends on
+// the Timeout itself: under a shorter one, a wait that NOWAIT, a shorter lock_timeout set after the
+// pin or another bound short of 5 s ends passes too, so such a row keeps the 5 s and reads that its
+// wait lasted it, as TestMigrateBoundsTheWaitForALockAnotherTransactionHolds does.
 const shortLockTimeout = 100 * time.Millisecond
 
 // underLocking gives store the lock discipline a test runs it under (Store.locking): timeout as its
 // Timeout, zero for production's, and a clocktest.Fake as its clock, which the runner's pause
-// between two attempts, its lock watch and the bounds of a holder's diagnosis run on. It returns the
-// fake, which moves only where the test moves it.
+// between two attempts, its lock watch, the bounds of a holder's diagnosis and the bound on the
+// restore of a concurrent build's session settings run on. It returns the fake, which moves only
+// where the test moves it.
 func underLocking(store *Store, timeout time.Duration) *clocktest.Fake {
 	fake := clocktest.New(time.Unix(0, 0).UTC())
 	store.clock = fake
@@ -83,8 +83,8 @@ func movePastEveryPause(t *testing.T, fake *clocktest.Fake) {
 // the fake to that tick. The reading must land before Postgres ends the wait at the Locking's
 // Timeout, so a row that calls this runs under production's Timeout (zero): a row whose verdict
 // needs a step to finish inside a shortened server bound keeps production's value, which no slowed
-// step outlasts (dispatch://INFRA-3149/comment/44861a24-bbec-4ee1-8530-54bf97c7427e). The steps
-// inside it are the test's read of pg_locks, this move and the watch's one dial and query.
+// step outlasts. The steps inside it are the test's read of pg_locks, this move and the watch's one
+// dial and query.
 func watchReadsTheWait(t *testing.T, store *Store, fake *clocktest.Fake, relation, mode string) {
 	t.Helper()
 	waitForQueuedLock(t, store, relation, mode)
@@ -183,11 +183,8 @@ func migrationKeyHeld(t *testing.T, store *Store) bool {
 // runner can go on and try the key while the server still holds it for a session whose client is
 // gone. A try refused that way arms lockMigrations' pause on the store's clock. On the real clock
 // that is one pause of migrationLockFirstPause; on a fake one the runner waits until the test moves
-// the fake, and a test that never does hangs to the test binary's timeout. Before INFRA-6349's fix
-// every concurrent build freed the key by that close alone, and the second Migrate of
-// TestSearchMigrationsLockOneTableAtATime hung so for 30 minutes in CI (run 46210899402): the
-// runner was refused the key at 20261110214252, the migration after the concurrent build
-// 20261110155257. This wait gives up at testwait's give-up instead, naming the key.
+// the fake, and a test that never does hangs to the test binary's timeout. This wait gives up at
+// testwait's give-up instead, naming the key.
 func awaitTheMigrationKeyFree(t *testing.T, store *Store) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("no session of this database to hold the migration key %d", migrationLockKey), func() (string, bool) {
@@ -347,7 +344,7 @@ func TestAStoreOpenReturnsRunsProductionsLockDiscipline(t *testing.T) {
 	}
 }
 
-// #5951's defect, at the store's runner: a context that ends a migration after its lock wait ended,
+// At the store's runner: a context that ends a migration after its lock wait ended,
 // while the migration runs a statement that waits on no lock, cut no lock wait, so Migrate returns
 // the context's error and no *pgmigrate.LockTimeoutError, and its error names no holder. One would
 // name the lock the migration already holds and a holder that has left, and tell whoever reads the

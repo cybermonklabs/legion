@@ -139,8 +139,8 @@ func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.
 // what the lock watch read, and its reading must land inside the wait (watchReadsTheWait). Under
 // a shorter Timeout a runner whose wait gives up sooner passes - one that sets a shorter
 // lock_timeout after its pin, locks NOWAIT, or bounds the wait by anything else short of 5 s - and
-// no assertion that ends sooner fails on each of those. So the test waits out every attempt's 5 s,
-// an exception to the 1 s bar: read on the database's clock from the moment pg_locks gives as the
+// no assertion that ends sooner fails on each of those. So the test waits out every attempt's 5 s:
+// read on the database's clock from the moment pg_locks gives as the
 // start of the first attempt's wait for the table (lockWaitBegan) to migrate's return
 // (waitedSince), migrate gives up no sooner than every attempt's 5 s after that wait began, which
 // each of those fails, and no later than 10 s past them, which a longer bound fails. The wall clock

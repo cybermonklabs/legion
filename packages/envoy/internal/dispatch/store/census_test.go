@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	neturl "net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1393,14 +1394,16 @@ func TestCensusAdmitsTheBackfillIndexes(t *testing.T) {
 //
 // The database is a copy of the newest template, which many tests take, with each version's down
 // file run and its row taken out of schema_migrations: each builds one index, its down file drops
-// that index, and no other migration names it, so the copy holds what applying every other
-// migration in order holds. In an issue pod the two dumped the same schema (pg_dump
-// --schema-only), recorded the same rows of schema_migrations, and took the same census, word for
-// word (INFRA-6349). Applying them in order needed a template at the version before the first,
-// which no other test asks for, and the 50 migrations above it, one at a time.
+// that index, and no other migration names it, which the test checks first
+// (lateIndexNamedElsewhere), so the copy holds what applying every other migration in order holds.
+// Applying them in order needed a template at the version before the first, which no other test
+// asks for, and the 50 migrations above it, one at a time.
 func requireCensusAdmitsLateIndexes(t *testing.T, versions ...int) {
 	t.Helper()
 	ctx := context.Background()
+	if err := lateIndexNamedElsewhere(migrationFiles, versions); err != nil {
+		t.Fatal(err)
+	}
 	late := map[int]bool{}
 	for _, version := range versions {
 		late[version] = true
@@ -1453,11 +1456,62 @@ func requireCensusAdmitsLateIndexes(t *testing.T, versions ...int) {
 	}
 }
 
+// downDropsIndex is the statement of a late version's down file: its drop of the version's index,
+// on a line of its own, so a comment that mentions DROP INDEX is no match.
+var downDropsIndex = regexp.MustCompile(`(?im)^\s*drop\s+index\s+(?:concurrently\s+)?(?:if\s+exists\s+)?([a-z_][a-z0-9_]*)`)
+
+// lateIndexNamedElsewhere answers an error naming each file under files' migrations/ that names,
+// as a whole word, the index a version of versions drops in its down file, the version's own up
+// and down files aside, and an error naming a version whose down files are not one, or whose down
+// file drops no index or more than one. requireCensusAdmitsLateIndexes runs each version's down
+// file over a copy of the newest template, which holds what applying every other migration in
+// order holds only while no other migration names that index.
+func lateIndexNamedElsewhere(files fs.FS, versions []int) error {
+	var problems []error
+	for _, version := range versions {
+		downs, err := fs.Glob(files, fmt.Sprintf("migrations/%d_*.down.sql", version))
+		if err != nil || len(downs) != 1 {
+			problems = append(problems, fmt.Errorf("the down files of %d are %v (%v), want one", version, downs, err))
+			continue
+		}
+		down, err := fs.ReadFile(files, downs[0])
+		if err != nil {
+			problems = append(problems, err)
+			continue
+		}
+		drops := downDropsIndex.FindAllSubmatch(down, -1)
+		if len(drops) != 1 {
+			problems = append(problems, fmt.Errorf("%s drops %d indexes, want one", downs[0], len(drops)))
+			continue
+		}
+		index := string(drops[0][1])
+		own := map[string]bool{downs[0]: true, strings.TrimSuffix(downs[0], ".down.sql") + ".up.sql": true}
+		names := regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(index) + `\b`)
+		err = fs.WalkDir(files, "migrations", func(name string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() || own[name] {
+				return err
+			}
+			body, err := fs.ReadFile(files, name)
+			if err != nil {
+				return err
+			}
+			if names.Match(body) {
+				problems = append(problems, fmt.Errorf("%s names %s, the index %s drops, so a copy of the newest template with that down file run no longer holds what applying every other migration in order holds", name, index, downs[0]))
+			}
+			return nil
+		})
+		if err != nil {
+			problems = append(problems, err)
+		}
+	}
+	return errors.Join(problems...)
+}
+
 // blockRefsIndexCensus is the census of the two migrations of block_refs' index of targets - the
 // build of block_refs_to_source (blockRefsSourceIndex) and the drop of block_refs_to, the index it
 // replaces (dropBlockRefsTargetIndex) - over store's database, a copy of the template at
 // beforeBlockRefsSourceIndex, a version before them, under options; every migration numbered
-// between the two is pending there too, from 20261118115645 to 20261120122700, main's
+// between the two is pending there too, from 20261118115645 to 20261120122700,
 // 20261120021308_search_text_versions and the backfill's four indexes (20261119020700 to
 // 20261119021000) among them.
 // Only version's entry is read, never the verdict of the whole set, for the reason
@@ -1772,8 +1826,8 @@ func TestCensusRefusesATouchedTableWhoseReadOutlastsTheStatementTimeout(t *testi
 // census refuses a census naming what its schema lacks, so a shipped one that did would refuse
 // every deploy carrying it; this catches it at review instead.
 //
-// One database walking every census in turn took 111.6 s on CI and ended its leg alone
-// (INFRA-6349), so the censuses are split into storeTestParallelism runs of consecutive ones, each
+// One database walking every census in turn took 111.6 s on CI and ended its leg alone, so the
+// censuses are split into storeTestParallelism runs of consecutive ones, each
 // a parallel subtest named by the versions of its first and last census. A run's database is a
 // copy of the ladder's template migrated through its first census's version less one
 // (openMigratedTestStore), and it walks as the one database did: before each census it applies the
@@ -2082,16 +2136,15 @@ func waitUntilAloneAndOpenFor(t *testing.T, store *Store, pid uint32, open time.
 // database of the server queues (ProcessCatchupInterrupt, sinval.c), and pg_stat_activity shows
 // that session idle with a transaction start at the start of its last statement (StartTransaction,
 // xact.c). So, beside such a load, a census listed the pool's connection, idle since create table
-// untouched, as a transaction open longer than the bound beside the holder (INFRA-6349, CI job
-// 140945482465). The census lists such a session by design, since an idle session can hold a
-// transaction that a migration waits for
+// untouched, as a transaction open longer than the bound beside the holder. The census lists such
+// a session by design, since an idle session can hold a transaction that a migration waits for
 // (TestCensusListsAnIdleSessionHeldInATransactionByNotificationsItDoesNotRead), so the test leaves
 // the database no client session but the holder.
 //
 // The first census keeps a bound of a second, since its verdict reads every transaction open on
 // the test's database, and an autovacuum worker visits a database soon after it is created: at
 // oldTransaction, 4 of 200 runs in an issue pod beside a load of DDL listed a worker that had been
-// open 113 to 215 ms beside the holder (INFRA-6349). The second census reads only refusals, which
+// open 113 to 215 ms beside the holder. The second census reads only refusals, which
 // an autovacuum worker's age does not cause, so it takes oldTransaction.
 func TestCensusRefusesALockHeldOnATouchedTableByAnOldTransaction(t *testing.T) {
 	t.Parallel()
@@ -2248,11 +2301,11 @@ func censusWaitingOnALock(t *testing.T, store *Store, url string, set fs.FS) (*p
 // the SQLSTATE and the holder, and the census still finishes its report: the wait gave up inside a
 // savepoint, so it left the transaction usable.
 //
-// The census reads under production's lock_timeout, 5 s, the zero Locking's that census gives it,
-// as main's did. Under a shorter one a census whose read gives up sooner passes - one that sets a
+// The census reads under production's lock_timeout, 5 s, the zero Locking's that census gives it.
+// Under a shorter one a census whose read gives up sooner passes - one that sets a
 // shorter lock_timeout after its own, reads NOWAIT, or bounds the read by anything else short of
-// 5 s - and no assertion that ends sooner fails on each of those. So the test waits out the 5 s,
-// an exception to the 1 s bar: the refusal names 5s, and the census's wait for things lasts at
+// 5 s - and no assertion that ends sooner fails on each of those. So the test waits out the 5 s:
+// the refusal names 5s, and the census's wait for things lasts at
 // least 5 s on the database's clock, from the start pg_locks gives it to the census's return
 // (censusWaitingOnALock), which each of those fails. The wall clock from the census's start would
 // not do: where the census is the test binary's first parse, it holds the compile of the census's
@@ -2337,7 +2390,7 @@ func TestCensusChecksTheTablesAForeignKeyReachesFromARowTheMigrationWrites(t *te
 	// The second census waits for the lock the test holds on ask_followers under production's
 	// lock_timeout, 5 s, for the reason TestCensusRefusesATouchedTableItCannotReadWithinTheLockTimeout
 	// gives: no assertion that ends sooner fails on every census whose read gives up sooner. So it
-	// waits out the 5 s, an exception to the 1 s bar, and its wait lasts at least that on the
+	// waits out the 5 s, and its wait lasts at least that on the
 	// database's clock (censusWaitingOnALock). The test holds that one lock until the census has
 	// returned, so the refusal is the server's 55P03 at that bound however slowly the server runs.
 	// The first census waited for no lock: the row lock the old transaction held leaves every read

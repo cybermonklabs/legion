@@ -6,22 +6,23 @@
 # gives it, the same in every leg, and this file is written again to put it where its time belongs:
 # .github/scripts/go_legs_groups.py, from a run of the package on the runner the legs run on.
 # Times: throwaway runs 46045787549 (main 45c293ad, ubuntu-24.04-arm, job 140664593832: `go test -json -race` of the package beside delivery, 630 s) and 46045787166 (the package in two groups, each a leg of its own, jobs 140664592757 and 140664592533).
-# A time marked (pod) is a test INFRA-6349 changed or added after those runs, timed in its pod (`go test -race -p=1`, GOMAXPROCS=2, by name, the greatest Elapsed of the test and its subtests); TestCensusListsAnIdleSessionHeldInATransactionByNotificationsItDoesNotRead's is run 46194541002's (0f4c2f94, envoy-go-race leg 6, job 141134193998, 0.61 s, where it failed), whose log prints no other test's time.
-# Modelled leg time, serial tests' sum plus parallel tests' sum over 8, from the times below and the tests that call t.Parallel() first at this head: group 1 190 s, group 2 231 s.
+# A time marked (pod) is a test changed or added after those runs, timed in a pod (`go test -race -p=1`, GOMAXPROCS=2, by name, the greatest Elapsed of the test and its subtests); TestCensusListsAnIdleSessionHeldInATransactionByNotificationsItDoesNotRead's is run 46194541002's (0f4c2f94, envoy-go-race leg 6, job 141134193998, 0.61 s, where it failed), whose log prints no other test's time.
+# A time marked (87671021) is a test added after those runs, timed by CI's runner in route B run 46247661664 at 87671021's own tree (envoy-go-race legs 5 and 6, jobs 141298380305 and 141298380124), the greatest Elapsed of the test and its subtests.
+# Modelled leg time, serial tests' sum plus parallel tests' sum over 8, from the times below and the tests that call t.Parallel() first at 87671021: group 1 191 s, group 2 231 s.
 1:
   - TestABootCancelledWaitingForTheKeyClosesItsConnectionOutOfThePool  # 0.1 s
-  - TestACancelAfterTheRunnersLockWaitEndedIsNoLockTimeout  # 0.0 s
+  - TestACancelAfterTheRunnersLockWaitEndedIsNoLockTimeout  # 0.3 s (87671021)
   - TestAClaimedMachineLoginRevocationIsSendableWithinItsWindow  # 4.4 s
   - TestAConcurrentWorkerKeepsAMarkOfItsOwn  # 0.0 s
   - TestADeletedProjectTakesItsSessionRowsWithIt  # 4.5 s
   - TestAFailedBuildEndsThePartAtItsStatement  # 0.0 s
-  - TestALadderAskWaitsForNoBuildItDoesNotStartFrom  # 0.0 s
+  - TestALadderAskWaitsForNoBuildItDoesNotStartFrom  # 0.6 s (87671021)
   - TestAMultiVersionInsertReVectorsItsIssueOnce  # 4.7 s
   - TestARowInsertedAsTheReleaseBeforeThisOneInsertsItCarriesItsProject  # 10.9 s
-  - TestARunJudgesTheVersionsAnotherBootRecordsBetweenTwoOfItsMigrations  # 0.0 s
+  - TestARunJudgesTheVersionsAnotherBootRecordsBetweenTwoOfItsMigrations  # 0.4 s (87671021)
   - TestASecondRenamePassOnAWrittenDatabaseRunsNoLine  # 4.5 s
-  - TestAStoreOpenReturnsKeepsTheRealClock  # 0.0 s
-  - TestAStoreOpenReturnsRunsProductionsLockDiscipline  # 0.0 s
+  - TestAStoreOpenReturnsKeepsTheRealClock  # 0.2 s (87671021)
+  - TestAStoreOpenReturnsRunsProductionsLockDiscipline  # 0.3 s (87671021)
   - TestATextCutToFitIsIndexedByWholeWords  # 0.7 s
   - TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder  # 0.5 s
   - TestAWriteThatClearsTheOwnerIsRefused  # 4.6 s
@@ -57,7 +58,7 @@
   - TestGraphEdgesCarryBlockMentionsAndPartOf  # 0.3 s
   - TestGraphEdgesUnionsMentionsWithEveryStructuralRelation  # 0.5 s
   - TestHealthyAnswersWhileCloseWaitsForAConnectionInUse  # 1.6 s
-  - TestHealthyOnEndsItsProbeAtTheBoundArmedOnItsClock  # 0.0 s
+  - TestHealthyOnEndsItsProbeAtTheBoundArmedOnItsClock  # 0.6 s (87671021)
   - TestIssuesSearchSpecMigrationReindexesTheIssuesStoredBeforeIt  # 15.6 s
   - TestItemBlockArmsAreGraphEdges  # 0.3 s
   - TestListenerIsServedWhileTheSharedPoolIsFullyAcquired  # 0.1 s
@@ -141,8 +142,8 @@
   - TestTheKeywordRelationAnswersTheContractColumns  # 1.7 s
   - TestTheKeywordRelationGivesOneVersionPerItemAtEachTime  # 11.8 s
   - TestTheKeywordRelationUsesItsIndexes  # 11.4 s
-  - TestTheLadderBuildsOneTemplateForTwoAsksOfOneVersion  # 0.0 s
-  - TestTheLadderDropLeavesNoTemplateAndNamesOneItCannotDrop  # 0.0 s
+  - TestTheLadderBuildsOneTemplateForTwoAsksOfOneVersion  # 0.3 s (87671021)
+  - TestTheLadderDropLeavesNoTemplateAndNamesOneItCannotDrop  # 0.4 s (87671021)
   - TestTheLeasePoolIsCompleteOnlyAtOneCallerPerConnection  # 0.1 s
   - TestTheLeasePoolRefusesACallerNameTwice  # 0.0 s
   - TestTheLockAuditAcceptsWhatTheCensusReads  # 1.4 s
@@ -163,7 +164,7 @@
   - TestTheStorePrintsNoPartOfTheDatabasePassword  # 8.7 s
   - TestTitleLexemesFillEveryStoredTitleAndFollowEveryRetitle  # 12.9 s
   - TestTouchedTablesOfEveryMigrationAreTheTablesItLocks  # 6.2 s
-  - TestTwoOpenTestStoresAreTwoDatabases  # 0.0 s
+  - TestTwoOpenTestStoresAreTwoDatabases  # 0.5 s (87671021)
   - TestTwoPresentationsOfOneProofAtOnceLeaveExactlyOneUnused  # 10.8 s
   - TestTwoTitledWritesOfOneSessionInOppositeLockOrdersBothCommit  # 0.3 s
   - TestUserThreadsCatchUpCountsAReplyTheSeedRaced  # 14.4 s
@@ -173,7 +174,7 @@
   - TestWindowOwnerMigrationDropsAnInvalidLeftoverAndRebuilds  # 1.3 s
 2:
   - TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild  # 0.3 s (pod)
-  - TestABootJudgesOnlyTheMigrationsItsPrepareDidNotReadAsRecorded  # 0.0 s
+  - TestABootJudgesOnlyTheMigrationsItsPrepareDidNotReadAsRecorded  # 0.4 s (87671021)
   - TestACancelledMigrationEndsTheKeyWithItsSessionAndLogsNoError  # 0.2 s
   - TestAClaimOfAnEarlierGenerationIsNotSettledAfterTheClockStepsBack  # 4.5 s
   - TestAClaimTooSoonAfterItsRemovalIsNotSettled  # 4.5 s
@@ -190,7 +191,7 @@
   - TestAnInsertWithNoOwnerTakesTheDefaultAssignee  # 4.5 s
   - TestAnOlderBuildsWriteLeavesTheAskBlocksOwed  # 0.2 s
   - TestAnUnlockThatDoesNotLandLogsAtErrorAndEndsItsConnection  # 0.1 s
-  - TestAnXidWindowIsOpenFromItsHookToTheEndOfItsTransaction  # 0.0 s
+  - TestAnXidWindowIsOpenFromItsHookToTheEndOfItsTransaction  # 0.2 s (87671021)
   - TestAskReplyBackfillsMoveOnlyTheRepliesTheyOwn  # 3.9 s
   - TestAskReplyBackfillsTerminateOnACyclicReplyChain  # 2.2 s
   - TestBlockRefListedFindsItsTargetByTheNodeIDIndex  # 1.4 s
@@ -265,7 +266,7 @@
   - TestMigrationRefusesAnIssueMoreThan32LinksBelowItsRoot  # 3.5 s
   - TestMigrationSetTakesNumbersThenTimestamps  # 0.5 s
   - TestMigrationTurnsTheProductionJobIntoAList  # 2.5 s
-  - TestMomentOnHandsNoMomentWithoutAClockAndTheClocksReadingWithOne  # 0.0 s
+  - TestMomentOnHandsNoMomentWithoutAClockAndTheClocksReadingWithOne  # 0.0 s (87671021)
   - TestPgPeopleStoreConfirmKeepsTheRowOfAnotherGoogleAccount  # 12.0 s
   - TestPgPeopleStoreEndsTheSessionsOfAnAddressAnotherGoogleAccountSignsInTo  # 4.6 s
   - TestPgPeopleStoreReadsARefreshTokenThatDoesNotOpenAsNone  # 2.4 s
@@ -280,7 +281,7 @@
   - TestRoomAppendsIsAPoolOfItsOwnThatUseCounts  # 0.1 s
   - TestSearchTextMigrationKeepsEveryRowShapesVector  # 14.0 s
   - TestSearchVectorRunsInAQueryPostgresWouldRunInParallel  # 0.3 s
-  - TestStatementTimeoutSettingWritesWholeMilliseconds  # 0.0 s
+  - TestStatementTimeoutSettingWritesWholeMilliseconds  # 0.2 s (87671021)
   - TestTextPastTheSearchVectorLimitIsWrittenAndIndexedFromItsOpening  # 2.4 s
   - TestTheBlockIndexTriggersOweWhatAnyBuildWrites  # 0.3 s
   - TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts  # 31.4 s
