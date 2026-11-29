@@ -705,8 +705,9 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	// The owner told is the claim that owns the issue's run now (owningArchitect): the issue's own
 	// architect while its claim holds its role, else the nearest one above it that does, else the
 	// tree root's. A phase the architect itself holds (accepting) is that same architect's
-	// acceptance, so it is told once, as the owner; and an architect this settlement woke would be
-	// the issue's own released claim, which holds its role and so is that owner too.
+	// acceptance, so it is told once, as the owner; and an architect this settlement woke is that
+	// owner, which the same walk named in this transaction (settlementWaker), so its wake task tells
+	// it.
 	var addressed []addressedRole
 	if woken != claim.RoleArchitect {
 		owner, err := e.owningArchitect(ctx, tx, *issue)
@@ -740,31 +741,38 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	return nil
 }
 
-// owningArchitect is the claim that owns issue's run now: the owner of the task the run is on
-// (record.RunOwnerClaim), whose answer for a task of the top level and for an issue with no plan
-// rows is the architect of the end of the owner walk from issue itself, as the outbox routes a
-// notice of issue's phase, over the architect claims of issue's tree this transaction reads
-// (record.ReadOwnerWalk). That is issue's own architect while its claim holds its role, else the
-// nearest one above it whose claim does, else the tree root's. A tree root is the end of its own
-// walk without a read.
+// owningArchitect is the claim that owns issue's run now (owningClaim).
 func (e *Engine) owningArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue) (claim.Token, error) {
+	owner, _, err := e.owningClaim(ctx, tx, issue)
+	return owner, err
+}
+
+// owningClaim is the claim that owns issue's run now, and the key of the issue whose architect is
+// the end of the owner walk from issue itself: the owner of the task the run is on
+// (record.RunOwnerClaim), whose answer for a task of the top level and for an issue with no plan
+// rows is the architect of that end, as the outbox routes a notice of issue's phase, over the
+// architect claims of issue's tree this transaction reads (record.ReadOwnerWalk). That is issue's
+// own architect while its claim holds its role, else the nearest one above it whose claim does,
+// else the tree root's. A tree root is the end of its own walk without a read.
+func (e *Engine) owningClaim(ctx context.Context, tx pgx.Tx, issue record.Issue) (claim.Token, string, error) {
 	owner := issue.Tree
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		project, err := claim.ProjectToken(issue.Project)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		walk, err := record.ReadOwnerWalk(ctx, e.store, tx, project, issue.Tree)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		owner = walk.Owner(issue, false)
 	}
 	architect, err := stepClaim(issue, owner, claim.RoleArchitect)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return record.RunOwnerClaim(ctx, e.store, tx, issue, architect)
+	token, err := record.RunOwnerClaim(ctx, e.store, tx, issue, architect)
+	return token, owner, err
 }
 
 // answerSkew bounds how far GitHub's clock, which stamps a review's submission, and the daemon's,

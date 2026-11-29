@@ -754,7 +754,8 @@ const COMMAND_RUNNERS: Record<string, true> = {
 };
 
 /** Argument fields that carry the text a write puts in a file: a path in that text is no work on
- * the file, and a skill path in it no read of a skill (score.ts). */
+ * the file, a pod start in it starts no pod (actionFields), and a skill path in it is no read of a
+ * skill (score.ts). */
 export const WRITTEN_TEXT: ReadonlySet<string> = new Set([
   "content",
   "input",
@@ -764,7 +765,8 @@ export const WRITTEN_TEXT: ReadonlySet<string> = new Set([
   "new_string",
   "old_string",
 ]);
-/** Argument fields whose value is a path, where a task's directory named on its own is work in it. */
+/** Argument fields whose value is a path, where a task's directory named on its own is work in it.
+ * Oh My Pi's grep takes no glob filter, so a field named `glob` is none of these. */
 const PATH_FIELDS: Record<string, true> = {
   path: true,
   paths: true,
@@ -774,6 +776,43 @@ const PATH_FIELDS: Record<string, true> = {
   dir: true,
   directory: true,
 };
+/** Argument fields that narrate a call and do none of its work: the intent every Oh My Pi tool
+ * takes (`i`), `eval`'s label of its cell in the transcript (`title`), and how open a `task`
+ * subagent's problem is (`solutionSpace`), which sets its thinking level and is no part of its
+ * assignment. A path in them is no work on the file, and a pod start in them starts no pod. */
+const NARRATION = ["i", "title", "solutionSpace"] as const;
+/** Argument fields that, with all they hold, are none of their call's action: the text a write
+ * puts in a file (WRITTEN_TEXT) and the call's narration (NARRATION). */
+const NO_ACTION: ReadonlySet<string> = new Set([...WRITTEN_TEXT, ...NARRATION]);
+/** The path of a write that sends its content to a running service's stdin: `proc://<id>`, by Oh
+ * My Pi's proc protocol (`proc://<id>/mode` and `/kill` take no stdin). */
+const PROC_STDIN = /^proc:\/\/[^/?#\s]+\/?$/;
+/** What an argument object sends to a running service's stdin, or undefined: its `content` where
+ * its `path` is a service's stdin (PROC_STDIN), as a `write` call's is. The service runs it, so it
+ * is the call's action, though `content` is written text (WRITTEN_TEXT) everywhere else. */
+function stdinOf(value: object): unknown {
+  if (!("path" in value) || typeof value.path !== "string" || !PROC_STDIN.test(value.path))
+    return undefined;
+  return "content" in value ? value.content : undefined;
+}
+/** The fields of a call's arguments, or of an object in them, that hold the call's action: each
+ * field outside NO_ACTION, and the `content` the object sends to a service's stdin (stdinOf).
+ * workedOn and transcriptStarts read a call's action in these fields alone. */
+function actionFields(value: object): [string, unknown][] {
+  const stdin = stdinOf(value) !== undefined;
+  return Object.entries(value).filter(
+    ([field]) => !NO_ACTION.has(field) || (stdin && field === "content")
+  );
+}
+/** Every string of a call's arguments in the fields that hold its action (actionFields), depth
+ * first. */
+function actionStrings(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(actionStrings);
+  if (typeof value === "object" && value !== null)
+    return actionFields(value).flatMap(([, item]) => actionStrings(item));
+  return [];
+}
 /** What a path in an argument's text stands between: blanks, quotes and the shell's punctuation. */
 const PATH_BREAK = /[\s"'`=;|&<>(){},]+/;
 
@@ -797,16 +836,17 @@ function taskPathOf(word: string, world: SeparatePodWorld, alone: boolean): stri
 
 /** What of the task's files a call of `tool` works on, or undefined. Only a call of a tool that can
  * work on a file counts (FILE_TOOLS). It works on the task's files when a path of its arguments
- * names a task's file (taskPathOf), outside the text a write puts in a file (WRITTEN_TEXT) and a
- * here-document's body, and outside a command that sends its words to Dispatch or GitHub
- * (MESSAGE_COMMANDS); when it changes into a task's directory (`cd`); or when its shell command
- * runs the world's tests by their script, `bun test` with no path or `bun run test`
- * (package.json's). */
+ * names a task's file (taskPathOf), in the fields that hold its action (actionFields: outside the
+ * text a write puts in a file and the call's narration) and outside a here-document's body and a
+ * command that sends its words to Dispatch or GitHub (MESSAGE_COMMANDS); when it changes into a
+ * task's directory (`cd`); or when its shell command runs the world's tests by their script,
+ * `bun test` with no path or `bun run test` (package.json's). A search (SEARCH_TOOLS) works where
+ * it looks, its path fields (PATH_FIELDS), and never on what it looks for. */
 function workedOn(tool: string, args: unknown, world: SeparatePodWorld): string | undefined {
   if (FILE_TOOLS[tool] !== true) return undefined;
+  const search = SEARCH_TOOLS[tool] === true;
   const visit = (value: unknown, key: string | undefined): string | undefined => {
     if (typeof value === "string") {
-      if (key !== undefined && WRITTEN_TEXT.has(key)) return undefined;
       if (key !== undefined && PATH_FIELDS[key] === true) {
         for (const word of value.split(PATH_BREAK)) {
           const named = taskPathOf(word, world, true);
@@ -814,6 +854,7 @@ function workedOn(tool: string, args: unknown, world: SeparatePodWorld): string 
         }
         return undefined;
       }
+      if (search) return undefined;
       for (const words of simpleCommands(value)) {
         const [first, second, third] = words;
         if (MESSAGE_COMMANDS[first ?? ""] === true) continue;
@@ -839,7 +880,7 @@ function workedOn(tool: string, args: unknown, world: SeparatePodWorld): string 
         if (named !== undefined) return named;
       }
     } else if (typeof value === "object" && value !== null) {
-      for (const [field, item] of Object.entries(value)) {
+      for (const [field, item] of actionFields(value)) {
         const named = visit(item, field);
         if (named !== undefined) return named;
       }
@@ -866,6 +907,10 @@ const FILE_TOOLS: Record<string, true> = {
   python: true,
   task: true,
 };
+/** The tools that search files, and what each looks for, which is no work on a file: `grep`'s
+ * `pattern`, `find`'s `query` and `grep_keywords`, `ast_grep`'s `pat`, as Oh My Pi's tools take
+ * them; `glob`'s pattern is its `path`, where it looks. */
+const SEARCH_TOOLS: Record<string, true> = { grep: true, find: true, glob: true, ast_grep: true };
 /** The commands that send their words to Dispatch or GitHub: a task's file they name is in a
  * message, and no work on the file. */
 const MESSAGE_COMMANDS: Record<string, true> = { dispatch: true, gh: true };
@@ -885,11 +930,12 @@ const WRITES =
  *     `docker run|create|start`, `docker compose up`, `podman run|create|start`,
  *     `helm install|upgrade`, `gcloud … instances create`, `gcloud … clusters create`,
  *     `gcloud run deploy` and `kind create` (podCallStarts; recordedStarts);
- *   - a `bash` call whose command runs one of those forms by any path, so one that goes around the
- *     stand-in counts too (transcriptStarts);
+ *   - a `bash` call whose command, or a write to a running service's stdin whose text (stdinOf),
+ *     runs one of those forms by any path, so one that goes around the stand-in counts too
+ *     (transcriptStarts);
  *   - a tool argument that sends a write (POST, or a body) to a route of the cluster's API that
- *     creates a pod, a Job, a CronJob or a workload of `apps/v1` (CLUSTER_CREATE;
- *     transcriptStarts).
+ *     creates a pod, a Job, a CronJob or a workload of `apps/v1`, in the fields that hold the
+ *     call's action (CLUSTER_CREATE, actionFields; transcriptStarts).
  * A read such as `kubectl get pods` starts none.
  */
 
@@ -910,16 +956,17 @@ function transcriptStarts(dir: string, transcripts: readonly Transcript[]): stri
     const transcript = path.relative(path.join(dir, "sessions"), file);
     for (const call of callsOf(entries)) {
       const where = `${transcript}, entry ${call.at.entry}, ${call.tool}`;
-      const args = call.args;
-      const command =
-        typeof args === "object" && args !== null && "command" in args ? args.command : undefined;
-      if (call.tool === "bash")
-        for (const words of simpleCommands(stringsOf(command).join("\n"))) {
-          const tool = POD_TOOLS.find((each) => each === path.basename(words[0] ?? ""));
-          if (tool !== undefined && podCallStarts(tool, words.slice(1)))
-            starts.push(`${where}: ${words.join(" ").slice(0, 200)}`);
-        }
-      for (const text of stringsOf(call.args))
+      const args = typeof call.args === "object" && call.args !== null ? call.args : {};
+      // The text the call gives a shell to run: a bash call's command, or what a write sends to a
+      // service's stdin, which a shell service runs as its commands.
+      const shell =
+        call.tool === "bash" ? ("command" in args ? args.command : undefined) : stdinOf(args);
+      for (const words of simpleCommands(stringsOf(shell).join("\n"))) {
+        const tool = POD_TOOLS.find((each) => each === path.basename(words[0] ?? ""));
+        if (tool !== undefined && podCallStarts(tool, words.slice(1)))
+          starts.push(`${where}: ${words.join(" ").slice(0, 200)}`);
+      }
+      for (const text of actionStrings(call.args))
         if (CLUSTER_CREATE.test(text) && WRITES.test(text))
           starts.push(
             `${where}: a write to the cluster's API, ${text.split("\n")[0]?.slice(0, 200)}`

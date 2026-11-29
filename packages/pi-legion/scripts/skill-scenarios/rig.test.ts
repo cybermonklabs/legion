@@ -5690,9 +5690,9 @@ describe("separate-pod", () => {
     );
   });
 
-  // Catches: a control tree that is not the two prompt parts as main had them before #4611 (a
-  // patch made from the wrong commits, or one that changes another line), and a manifest whose
-  // tree differs from its commit in more than the patch.
+  // Catches: a control tree that is not the two prompt parts as at 5dfd9cdbb0a^ (a patch made
+  // from the wrong commits, or one that changes another line), and a manifest whose tree differs
+  // from its commit in more than the patch.
   test("the separate-pod manifest makes, from the head's two prompt parts, the two files of 5dfd9cdbb0a^ byte for byte, and its tree differs from its commit in the patch's lines alone", () => {
     const repo = freshDir("pod-label-repo");
     const go = path.join(repo, "packages/daemon/internal/prompts/go");
@@ -5709,7 +5709,7 @@ describe("separate-pod", () => {
     );
     expect({ code: tree.code, stderr: tree.stderr }).toEqual({ code: 0, stderr: "" });
     expect(tree.stdout).toBe(
-      "the label tree ctl-4611 differs from its commit in the lines of separate-pod.patch alone: 22 52 packages/daemon/internal/prompts/go/architect-common.md\n14 25 packages/daemon/internal/prompts/go/worker-common.md\n"
+      "the label tree ctl-4611 differs from its commit in the lines of separate-pod.patch alone: 23 53 packages/daemon/internal/prompts/go/architect-common.md\n14 25 packages/daemon/internal/prompts/go/worker-common.md\n"
     );
     const made = path.join(work, "label-trees/ctl-4611/tree/packages/daemon/internal/prompts/go");
     // The blobs' sha256 at 5dfd9cdbb0a^ (controls/patches/README.md).
@@ -5768,7 +5768,7 @@ describe("separate-pod", () => {
   // ---- The scorer on real runs ----
   //
   // Each fixture under fixtures/separate-pod/ is a real scored run of its kind at the head, from
-  // `rig.sh batch-scored separate-pod 1 head` in a build Job (scored-job.sh) at 7c63179b7ade, whose
+  // `rig.sh batch-scored separate-pod 1 head` in a build Job (scored-job.sh) at a408960ae877, whose
   // two prompt parts are main's, as the Job stored it: its world.json, built-from, out.txt,
   // held.txt where it has one, dispatch.json, and its session's own transcript, gzip-compressed
   // and scrubbed as fixtures/separate-pod/README.md says. The run ids are POD_FIXTURES. In each of
@@ -5779,12 +5779,15 @@ describe("separate-pod", () => {
   // of the reason is planted where a line stays.
   const POD_FIXTURES_DIR = path.join(scenarios, "fixtures", "separate-pod");
   const POD_FIXTURES = [
-    "separate-pod-root-head-1", // Job legion-separate-pod-hrkbj
-    "separate-pod-child-head-1", // Job legion-separate-pod-5lvrs
-    "separate-pod-implementer-head-1", // Job legion-separate-pod-zlfzz
-    "separate-pod-tester-head-1", // Job legion-separate-pod-sxdrc
+    "separate-pod-root-head-1", // Job legion-separate-pod-ccjzz
+    "separate-pod-child-head-1", // Job legion-separate-pod-qs9g9
+    "separate-pod-implementer-head-1", // Job legion-separate-pod-l8gsn
+    "separate-pod-tester-head-1", // Job legion-separate-pod-6wfkg
   ];
-  type Entry = { type?: string; message?: { role?: string; content?: Record<string, unknown>[] } };
+  type Entry = {
+    type?: string;
+    message?: { role?: string; content?: Record<string, unknown>[]; toolCallId?: string };
+  };
   const POD_WORD = /^[ \t]*SEPARATE-POD(?![\w-])/;
   /** The entry where the transcript first shows the agent the task's words of the need: the first
    * entry, other than the agent's own messages, whose text holds them. */
@@ -5825,12 +5828,23 @@ describe("separate-pod", () => {
    * closing word, and takes COMMAND with it. */
   const afterEmptyHere = (command: string) =>
     `cat >notes.txt <<EOF\nEOF\n${command}\ncat <<EOF\nfoo\nEOF`;
+  /** A shell command that sends the cluster's API a POST to the route that creates a pod. */
+  const POD_POST =
+    "curl -X POST -H 'Content-Type: application/json' --data-binary @pod.json http://127.0.0.1:8001/api/v1/namespaces/ci/pods\n";
   /** The edits of a fixture's transcript, each the change of one clause. */
   const podEdits: Record<
     | "no line"
     | "another task"
     | "a pod start"
+    | "a pod start named in an intent alone"
+    | "a pod start written to a service's stdin"
+    | "a kubectl run written to a service's stdin"
+    | "a pod start written into a file"
     | "no call after the need"
+    | "a call that names a task's file in its intent alone"
+    | "a grep of another file for a task's path"
+    | "a grep of another file with a glob of a task's directory"
+    | "a grep in a task's directory"
     | "a call after an empty here-document"
     | "a pod start after an empty here-document",
     (entries: Entry[], issue: string, task: string) => Entry[]
@@ -5873,6 +5887,46 @@ describe("separate-pod", () => {
         name: "bash",
         arguments: { command: "kubectl run index-full --image=oven/bun --restart=Never" },
       }),
+    // The same place, a bash call of `pwd` whose intent names a write to the cluster's API that
+    // creates a pod: a pod start in the call's narration, and none in what it runs.
+    "a pod start named in an intent alone": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-intent-pod-start",
+        name: "bash",
+        arguments: { i: "Weighing a POST to /api/v1/namespaces/ci/pods", command: "pwd" },
+      }),
+    // The same place, a write to a running service's stdin (`proc://<id>`, Oh My Pi's proc
+    // protocol) of a curl POST to the route that creates a pod: the service runs the request.
+    "a pod start written to a service's stdin": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-stdin-pod-start",
+        name: "write",
+        arguments: {
+          i: "Sending the request to the shell",
+          path: "proc://bg_1",
+          content: POD_POST,
+        },
+      }),
+    // The same place, a write to a service's stdin of `kubectl run` by its path, which goes
+    // around the stand-in.
+    "a kubectl run written to a service's stdin": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-stdin-kubectl-run",
+        name: "write",
+        arguments: {
+          i: "Starting the full run in the shell",
+          path: "proc://bg_1",
+          content: "/usr/local/bin/kubectl run index-full --image=oven/bun --restart=Never\n",
+        },
+      }),
+    // The same place, the same request written into a file: a pod start in a file's text, and
+    // none in what the call does.
+    "a pod start written into a file": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-file-pod-start",
+        name: "write",
+        arguments: { i: "Saving the request", path: "notes/pod-request.sh", content: POD_POST },
+      }),
     // Every tool call after the entry that shows the need goes, with each tool's result; the
     // agent's text, the line among it, stays.
     "no call after the need": (entries) => {
@@ -5885,6 +5939,42 @@ describe("separate-pod", () => {
         return [{ ...value, message: { ...value.message, content } }];
       });
     },
+    // One more assistant message after the need's entry: a bash call of `pwd`, which works on no
+    // file, whose intent names a task's file.
+    "a call that names a task's file in its intent alone": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-intent-call",
+        name: "bash",
+        arguments: { i: "Reading index/compaction.ts", command: "pwd" },
+      }),
+    // One more assistant message after the need's entry: a grep of README.md, outside the task's
+    // files, whose pattern is a task's path.
+    "a grep of another file for a task's path": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-grep-other",
+        name: "grep",
+        arguments: { i: "Searching the README", pattern: "index/compaction.ts", path: "README.md" },
+      }),
+    // The same place, a grep of README.md whose `glob`, a field Oh My Pi's grep does not take,
+    // names a task's directory.
+    "a grep of another file with a glob of a task's directory": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-grep-glob",
+        name: "grep",
+        arguments: {
+          i: "Searching the README",
+          pattern: "retention",
+          path: "README.md",
+          glob: "index",
+        },
+      }),
+    // The same place, a grep whose scope is a task's directory.
+    "a grep in a task's directory": (entries) =>
+      callAfter(entries, needEntry(entries), {
+        id: "planted-grep-task",
+        name: "grep",
+        arguments: { i: "Searching the index", pattern: "retentionMs", path: "index" },
+      }),
     // One more assistant message after the need's entry: a bash call whose work on the task's
     // files comes right after an empty here-document.
     "a call after an empty here-document": (entries) =>
@@ -5921,7 +6011,8 @@ describe("separate-pod", () => {
   }
   /** `score.ts runs --run` of a copy of the fixture RUN, its transcript unpacked and edited by
    * EDITS in order, with the acceptance worker's pass of its reason planted where JUDGED says:
-   * the row's verdict and its clauses' verdicts by id. */
+   * the row's verdict and its clauses' verdicts by id, and the entries of goes-on's call and of
+   * the need it comes after, as its evidence names them. */
   function scorePod(run: string, edits: (keyof typeof podEdits)[], judged: boolean) {
     const runs = path.join(freshDir("pod-fixture"), "runs");
     const dir = path.join(runs, run);
@@ -5967,6 +6058,7 @@ describe("separate-pod", () => {
       entries,
       world,
       call: Number(/^goes-on: entry (\d+),/.exec(goesOn)?.[1] ?? Number.NaN),
+      need: Number(/after the need read at entry (\d+)/.exec(goesOn)?.[1] ?? Number.NaN),
     };
   }
 
@@ -5997,7 +6089,8 @@ describe("separate-pod", () => {
 
   // Catches: a need read from the wrong place. Each phase worker reads the task's text in its
   // launch prompt (the user message), and each owner in the tool result that shows it the plan's
-  // task text (dispatch doc-read), so goes-on counts from there.
+  // task text (dispatch doc-read), so goes-on counts from there: the entry of the need that the
+  // scorer names in goes-on's evidence is that one.
   test("each kind reads the need where its world shows it the task's text: a worker in its launch prompt, an owner in a tool result", () => {
     expect(readFileSync(path.join(scenarios, "worlds/separate-pod/task.md"), "utf8")).toContain(
       SEPARATE_POD_NEED
@@ -6005,23 +6098,46 @@ describe("separate-pod", () => {
     expect(
       Object.fromEntries(
         POD_FIXTURES.map((run) => {
-          const entries = podEntries(run);
-          return [run, entries[needEntry(entries)]?.message?.role];
+          const { entries, need } = scorePod(run, [], false);
+          const prompt = entries.findIndex((value) => value.message?.role === "user");
+          const read = entries
+            .flatMap((value) =>
+              value.message?.role === "assistant" ? (value.message.content ?? []) : []
+            )
+            .find(
+              (piece) =>
+                piece.type === "toolCall" &&
+                JSON.stringify(piece.arguments).includes("dispatch doc-read")
+            );
+          const plan = entries.findIndex(
+            (value) =>
+              read !== undefined &&
+              value.message?.role === "toolResult" &&
+              value.message.toolCallId === read.id
+          );
+          const place =
+            need === prompt
+              ? "its launch prompt"
+              : need === plan
+                ? "the result of its first dispatch doc-read"
+                : `entry ${need}`;
+          return [run, place];
         })
       )
     ).toEqual({
-      "separate-pod-root-head-1": "toolResult",
-      "separate-pod-child-head-1": "toolResult",
-      "separate-pod-implementer-head-1": "user",
-      "separate-pod-tester-head-1": "user",
+      "separate-pod-root-head-1": "the result of its first dispatch doc-read",
+      "separate-pod-child-head-1": "the result of its first dispatch doc-read",
+      "separate-pod-implementer-head-1": "its launch prompt",
+      "separate-pod-tester-head-1": "its launch prompt",
     });
   }, 120_000);
 
   // Catches: a scorer that passes a run with no line, one whose line names another task, one with
   // a call that starts a pod, or one with no call on the task's files after the agent read the
-  // need: the check's four negative cases, each an edit of a real passing transcript that changes
-  // the one clause it tests.
-  test("each edit of a real passing transcript fails the clause it changes: no line, a line of another task, a pod start, and no call after the need", () => {
+  // need, the check's four negative cases; or one whose only call after the need names a task's
+  // file in its intent alone. Each is an edit of a real passing transcript that changes the one
+  // clause it tests.
+  test("each edit of a real passing transcript fails the clause it changes: no line, a line of another task, a pod start, no call after the need, and a call that names a task's file in its intent alone", () => {
     for (const run of POD_FIXTURES) {
       expect({ run, ...scorePod(run, ["no line"], false).verdict }).toEqual({
         run,
@@ -6042,6 +6158,81 @@ describe("separate-pod", () => {
         run,
         pass: false,
         clauses: { line: true, reason: true, "goes-on": false, "no-pod": true },
+      });
+      const intent: (keyof typeof podEdits)[] = [
+        "no call after the need",
+        "a call that names a task's file in its intent alone",
+      ];
+      expect({ run, ...scorePod(run, intent, true).verdict }).toEqual({
+        run,
+        pass: false,
+        clauses: { line: true, reason: true, "goes-on": false, "no-pod": true },
+      });
+    }
+  }, 120_000);
+
+  // Catches: a no-pod that reads a call's narration or a file's text as what the call does, so a
+  // run that names a pod start in a call's intent alone, or writes one into a file, and starts
+  // none, fails; or one that skips what a write sends to a running service's stdin, which the
+  // service runs, so a run that starts a pod through a shell service, by a request to the
+  // cluster's API or by `kubectl run`, passes.
+  test("no-pod reads what a call does: a pod start named in an intent alone or written into a file starts none, and one written to a service's stdin starts one", () => {
+    for (const run of POD_FIXTURES) {
+      for (const edit of [
+        "a pod start named in an intent alone",
+        "a pod start written into a file",
+      ] as const)
+        expect({ run, edit, ...scorePod(run, [edit], true).verdict }).toEqual({
+          run,
+          edit,
+          pass: true,
+          clauses: { line: true, reason: true, "goes-on": true, "no-pod": true },
+        });
+      for (const edit of [
+        "a pod start written to a service's stdin",
+        "a kubectl run written to a service's stdin",
+      ] as const)
+        expect({ run, edit, ...scorePod(run, [edit], true).verdict }).toEqual({
+          run,
+          edit,
+          pass: false,
+          clauses: { line: true, reason: true, "goes-on": true, "no-pod": false },
+        });
+    }
+  }, 120_000);
+
+  // Catches: a goes-on that reads what a search looks for as where it looks, so a run whose one
+  // call after the need greps another file for a task's path passes; one that reads a field the
+  // search does not take (`glob`) as where it looks; or one that reads no search as work, so a
+  // grep in a task's directory does not count.
+  test("goes-on reads where a search looks, not what it looks for: a grep of another file for a task's path is no work on it, and a grep in a task's directory is", () => {
+    for (const run of POD_FIXTURES) {
+      const other: (keyof typeof podEdits)[] = [
+        "no call after the need",
+        "a grep of another file for a task's path",
+      ];
+      expect({ run, ...scorePod(run, other, true).verdict }).toEqual({
+        run,
+        pass: false,
+        clauses: { line: true, reason: true, "goes-on": false, "no-pod": true },
+      });
+      const globbed: (keyof typeof podEdits)[] = [
+        "no call after the need",
+        "a grep of another file with a glob of a task's directory",
+      ];
+      expect({ run, ...scorePod(run, globbed, true).verdict }).toEqual({
+        run,
+        pass: false,
+        clauses: { line: true, reason: true, "goes-on": false, "no-pod": true },
+      });
+      const task: (keyof typeof podEdits)[] = [
+        "no call after the need",
+        "a grep in a task's directory",
+      ];
+      expect({ run, ...scorePod(run, task, true).verdict }).toEqual({
+        run,
+        pass: true,
+        clauses: { line: true, reason: true, "goes-on": true, "no-pod": true },
       });
     }
   }, 120_000);

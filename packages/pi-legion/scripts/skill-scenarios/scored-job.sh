@@ -23,9 +23,10 @@
 #   separate-pod
 #     head      the label `head`, the checkout itself: every kind
 #     controls  ctl-4611, the tree of controls/separate-pod.txt: every kind, with the two prompt
-#               parts that hold the SEPARATE-POD line as main had them before #4611 added it. Its
-#               tree must differ from its commit in the lines of controls/patches/separate-pod.patch
-#               alone (rig.sh unpatch-holds), or the Job stops before any run.
+#               parts that hold the SEPARATE-POD line as at 5dfd9cdbb0a^, the commit before the line
+#               was added. Its tree must differ from its commit in the lines of
+#               controls/patches/separate-pod.patch alone (rig.sh unpatch-holds), or the Job stops
+#               before any run.
 # A Job builds the trees and profiles of its cases' labels alone: a Job of form E's cases builds no
 # ctl-d, so it runs at a label checkout where D's patch does not apply.
 # --case runs one case of the group: <kind>-<form>-<family> of owner-walk, of a form of the group,
