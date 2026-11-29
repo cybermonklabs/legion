@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -268,23 +269,27 @@ func run(ctx context.Context, deps Deps, sched schedule) {
 	}
 	ctx = store.WithTransactionTracking(ctx)
 	held := &duty.Backoff{First: horizonRetry, Max: PassRetry}
+	// The loop's timer and each due time a pass answers read one clock (duty.WokenLoop.Clock), so
+	// a retry the pass asks for falls where the loop's timer waits for it.
+	loopClock := clock.Real()
 	duty.RunWoken(ctx, duty.WokenLoop{
 		Lease:  Lease,
 		Leases: deps.Leases,
 		Wake:   duty.MergeWakes(ctx, deps.Events, deps.Observations, deps.Deliveries, deps.Workflow.wakes()),
 		Retry:  PassRetry,
-		Pass:   func(ctx context.Context) time.Time { return runPass(ctx, deps, sched, held) },
+		Clock:  loopClock,
+		Pass:   func(ctx context.Context) time.Time { return runPass(ctx, deps, sched, held, loopClock) },
 	})
 }
 
-// runPass is one pass as the loop runs it (pass), and the due time it answers the loop, on the
-// wall clock the loop's timer runs on rather than sched's, which a test stands still: PassRetry
-// on for a pass that failed, as the suggestion outcomes retry theirs, held's next wait on for a
-// pass that held an input back (PassRetry), and the zero time for every other pass, which begins
-// held's waits again. A failed pass left its cursors where they were, so the event whose wake
-// started it is still unread, and with no retry it would wait for an unrelated wake. A pass whose
-// context ended answers the zero time: the loop is stopping.
-func runPass(ctx context.Context, deps Deps, sched schedule, held *duty.Backoff) time.Time {
+// runPass is one pass as the loop runs it (pass), and the due time it answers the loop, on c, the
+// clock the loop's timer runs on (duty.WokenLoop.Clock), rather than sched's, which a test stands
+// still: PassRetry on for a pass that failed, as the suggestion outcomes retry theirs, held's next
+// wait on for a pass that held an input back (PassRetry), and the zero time for every other pass,
+// which begins held's waits again. A failed pass left its cursors where they were, so the event
+// whose wake started it is still unread, and with no retry it would wait for an unrelated wake. A
+// pass whose context ended answers the zero time: the loop is stopping.
+func runPass(ctx context.Context, deps Deps, sched schedule, held *duty.Backoff, c clock.Clock) time.Time {
 	changed, heldBack, err := pass(ctx, deps, sched)
 	if ctx.Err() != nil {
 		return time.Time{}
@@ -294,10 +299,10 @@ func runPass(ctx context.Context, deps Deps, sched schedule, held *duty.Backoff)
 	}
 	if err != nil {
 		slog.Warn("dispatch: the Legion facts pass failed", "error", err)
-		return time.Now().Add(PassRetry)
+		return c.Now().Add(PassRetry)
 	}
 	if heldBack {
-		return time.Now().Add(held.Next())
+		return c.Now().Add(held.Next())
 	}
 	held.Reset()
 	return time.Time{}

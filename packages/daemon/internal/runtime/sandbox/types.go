@@ -378,9 +378,12 @@ type Options struct {
 	// ProbeInterval is how often every watched claim is evaluated again, beyond the evaluation
 	// each change to its Sandbox or pod triggers (probe_interval_seconds).
 	ProbeInterval time.Duration
-	// AdoptTimeout bounds a working-copy adoption (slow_command_timeout_seconds).
-	AdoptTimeout time.Duration
-	Tokens       ProvisionTokens
+	// SlowCommandTimeout bounds each request a role's shim or a pod's launcher answers by running jj
+	// over the issue's working copy (slow_command_timeout_seconds): the adoption of a working copy,
+	// and the read of whether the workspace holds work that origin does not hold. Both snapshot the
+	// same working copy.
+	SlowCommandTimeout time.Duration
+	Tokens             ProvisionTokens
 	// GitHubRefreshInterval is how often the runtime's gh refresher ticks once it starts
 	// (refreshGitHubCredentialsEvery): the role Secrets, the caches' tokens and their health read.
 	// Zero is gitHubRefreshInterval, a minute, which the daemon's own runtime runs at. A test sets
