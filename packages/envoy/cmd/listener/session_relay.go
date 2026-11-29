@@ -187,7 +187,7 @@ const (
 	relayEnded relayOutcome = iota
 	// relayRetry: a consumer call or the pull failed; the relay restarts at the ack floor after a
 	// wait while it is still this listener's. A run whose pull itself failed (pullEnded) keeps
-	// that pull, detached, and its frames, as one whose pull ended with relayReconnected does
+	// that pull and its frames, as one whose pull ended with relayReconnected does
 	// (relayRun.lost), and a restart that failed keeps those of a pull that ended before it. A
 	// relayRetry because the stream's identity was unread, a frame could not be published, or a
 	// message too large to relay could not be acknowledged forgets the frames and stops the pull
@@ -199,8 +199,8 @@ const (
 	// consumer's. The relay restarts at the ack floor at once, with no wait, and its retry backoff
 	// starts again from relayRetryFirst: the failures before this reconnect say nothing about the
 	// calls and the pull the new connection makes (sessionRelays.relay). A run whose pull ended so
-	// keeps that pull, detached, and its frames until a restart starts its next pull or the run
-	// returns (relayRun.lost), so a run that loses its session meanwhile still hands them over.
+	// keeps that pull and its frames until a restart starts its next pull or the run returns
+	// (relayRun.lost), so a run that loses its session meanwhile still hands them over.
 	relayReconnected
 	// relayPaused: the session answered no frame within relayReceiptWait; the relay restarts at the
 	// ack floor after the pause backoff, or at a registration of the session, or, at the edge, a
@@ -551,11 +551,13 @@ type relayRun struct {
 	outstanding map[string]*relayFrame
 	unanswered  []*relayFrame
 	// lost is the last pull the run started, once that pull itself ended (pullEnded), lost with
-	// its connection (relayReconnected) or failed (relayRetry): detached and kept with the run's
-	// frames until the run's next restart starts a pull, which forgets those frames and stops it
-	// (relayNATS), or until the run returns, which hands them over when the run lost its session
-	// (sessionRelays.relay, sessionRelays.handOver); nil otherwise. Only the run's own goroutine
-	// reads or writes it.
+	// its connection (relayReconnected) or failed (relayRetry): kept with the run's frames until
+	// the run's next restart starts a pull, which forgets those frames and stops it (relayNATS),
+	// or until the run returns, which hands them over when the run lost its session
+	// (sessionRelays.relay, sessionRelays.handOver); nil otherwise. It is detached at once where
+	// its connection is connected, and otherwise by the run's next restart once that connection
+	// is back, before the restart reads the consumer (sessionRelays.restart), or by a hand-over.
+	// Only the run's own goroutine reads or writes it.
 	lost *bus.SessionPull
 	// exitMu orders the run's return against the loop's wakes. exiting is set under it once the
 	// run returns, and a wake the loop sends after that is refused (relayRun.wake), so the loop starts
