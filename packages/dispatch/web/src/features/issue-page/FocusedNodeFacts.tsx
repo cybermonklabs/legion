@@ -32,6 +32,8 @@ import {
   duplicateText,
   failureGuidance,
   isSafeRetry,
+  keptForRole,
+  keptForRoleParts,
   queuedParts,
   rowAnsweredWithError,
   withGuidance,
@@ -297,6 +299,9 @@ function AskThreadFacts({
 interface Delivery extends DeliveryOutcome {
   readonly error: string | null;
   readonly key: string;
+  /** Whether the attempt, read while it is queued, was kept for its role's next session rather
+   *  than stored for a session (`keptForRole`). */
+  readonly keptForRole: boolean;
   readonly recipient: AgentPart;
   readonly retry: (bounds: WriteBounds) => Promise<unknown>;
   readonly surface: "card" | "mention";
@@ -424,6 +429,7 @@ function ItemControls({
         duplicate: row.duplicate,
         error: row.error,
         key: `${row.target}:${row.attempt}`,
+        keptForRole: keptForRole(row.target, row.session_id),
         recipient: recipient(row.session_id, undefined, row.target),
         retry: (bounds: WriteBounds) =>
           api.createCommentDelivery(row.comment_id, row.target, mode, bounds),
@@ -439,6 +445,7 @@ function ItemControls({
         duplicate: row.duplicate,
         error: row.error,
         key: `${row.message_id}:${index}`,
+        keptForRole: keptForRole(message?.target, row.session_id),
         recipient: recipient(row.session_id, undefined, message?.target ?? undefined),
         retry: (bounds: WriteBounds) => api.createMessageDelivery(row.message_id, mode, bounds),
         state: deliveryOutcomeState(row.state),
@@ -575,10 +582,17 @@ function ItemControls({
               >
                 <span>
                   <AgentParts parts={[delivery.recipient]} /> ·{" "}
-                  {/* A queued attempt waits for a session that is not running, which is what
-                      the sender acts on, so it is read before a duplicate. */}
+                  {/* A queued attempt waits for a session that is not running, or for its role's
+                      next session, which is what the sender acts on, so it is read before a
+                      duplicate. */}
                   {delivery.state === "queued" ? (
-                    <AgentParts parts={queuedParts(delivery.recipient)} />
+                    <AgentParts
+                      parts={
+                        delivery.keptForRole
+                          ? keptForRoleParts(delivery.recipient)
+                          : queuedParts(delivery.recipient)
+                      }
+                    />
                   ) : delivery.duplicate === true ? (
                     duplicateText
                   ) : (
