@@ -22,9 +22,9 @@ type retagDuringRead struct {
 	err    *error
 }
 
-func (r retagDuringRead) Read(ctx context.Context, source string) (string, error) {
+func (r retagDuringRead) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
 	r.once.Do(func() { *r.err = r.during(ctx) })
-	return r.Reader.Read(ctx, source)
+	return r.Reader.Read(ctx, source, secretstore.ReadOptions{})
 }
 
 // TestAPlainGrantRacingATypeRetagNeverReleasesWhatTheTypeStores: a grant made while its secret was

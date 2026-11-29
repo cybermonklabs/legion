@@ -1,13 +1,10 @@
 import { type ReactNode, type RefCallback, type RefObject, useLayoutEffect, useRef } from "react";
 
-import type { InboxRow } from "../../api/types";
 import { focusVisibleRing, linkHoverText, linkText } from "../../theme/classes";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { closestMatching } from "../shell/roving";
 import { ROW_SELECTOR } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
-import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
-import { useControlName } from "./useControlName";
 
 /** The reading column's own scroller: `l` hands it focus and Escape takes it back to the list. */
 export const PANE_SCROLLER_SELECTOR = '[data-testid="inbox-pane-scroller"]';
@@ -67,12 +64,15 @@ function landingIn(view: HTMLElement, askId: string, target: ReadingViewTarget):
  * draws the target, and never on the view's Inbox control in its place, whose own Enter closes
  * the view. A reader who has put the focus somewhere of their own meanwhile keeps it there, and
  * a selection that moves to another row first drops the landing. Beside the list (`columns`) a
- * pick lands nowhere: the reader stays in the list.
+ * pick lands nowhere: the reader stays in the list. A target the view keeps out of sight (a
+ * phone's More holds the head's Snooze and Copy reference) is reached through `reach`, which
+ * shows it before the landing acts on it.
  */
 export function useReadingViewLanding({
   columns,
   open,
   openId,
+  reach,
   viewRef,
 }: {
   columns: boolean;
@@ -80,6 +80,8 @@ export function useReadingViewLanding({
   open: (id: string) => void;
   /** The row the reading view shows this commit (`PaneSelection.id`). */
   openId: string | undefined;
+  /** Acts on an element of the view once the reader can see it. */
+  reach: (element: HTMLElement, act: (element: HTMLElement) => void) => void;
   /** The reading view, or the column beside the list: where the target is looked up. */
   viewRef: RefObject<HTMLElement | null>;
 }): (id: string, target?: ReadingViewTarget) => void {
@@ -106,8 +108,8 @@ export function useReadingViewLanding({
       const landing = landingIn(view, want.id, want.target);
       if (landing === null) return false;
       pending.current = null;
-      if ("press" in landing) landing.press.click();
-      else landing.focus.focus({ preventScroll: true });
+      if ("press" in landing) reach(landing.press, (control) => control.click());
+      else reach(landing.focus, (stop) => stop.focus({ preventScroll: true }));
       return true;
     };
     if (land()) return;
@@ -123,50 +125,26 @@ export function useReadingViewLanding({
   };
 }
 
-/** The reading view's own mark for a question, named as the question's row names it
- *  (`useControlName`): the question's plain-text line, with `reads` mounted beside it to read the
- *  names of the references it holds. */
-function AskReadingViewMark({
-  ask,
-  marked,
-  onMark,
-}: {
-  ask: InboxRow;
-  marked: boolean;
-  onMark: (id: string) => void;
-}): ReactNode {
-  const { name, reads } = useControlName(ask, undefined);
-  return (
-    <>
-      {reads}
-      <MarkCheckbox caption="Select" id={ask.id} marked={marked} name={name} onMark={onMark} />
-    </>
-  );
-}
-
 /**
- * Below 1280 px, the row the reader opened, read in place of the list and its header, in three
- * named groups in this order:
+ * From 768 px to 1280 px, the row the reader opened, read in place of the list and its header,
+ * in two named groups in this order (a phone's is `PhoneReadingView`):
  *
  * - **Back**: the Inbox control, which returns to the list at the row the reader left, as the
  *   browser's Back and Escape do.
- * - **Mark**: the row's own checkbox, which `x` ticks here as on the row. Back and Mark share the
- *   first line; too narrow for both, Mark moves whole to a line of its own.
  * - **Body**: the row's reading pane (`children`), the same one the column beside the list draws
- *   from 1280 px, in the height left under the first line, scrolling in itself.
+ *   from 1280 px, in the height left under Back, scrolling in itself.
+ *
+ * Neither draws the row's checkbox: the opened item is the one row there is. `x` marks it, and
+ * so does its row's checkbox in the list.
  */
 export function ReadingView({
   children,
-  marked,
   onBack,
-  onMark,
   row,
   viewRef,
 }: {
   children: ReactNode;
-  marked: boolean;
   onBack: () => void;
-  onMark: (id: string) => void;
   row: InboxListRow;
   /** The view's box, where the Inbox's keys act while it shows (`holdPane`). */
   viewRef: RefCallback<HTMLDivElement>;
@@ -180,7 +158,7 @@ export function ReadingView({
       data-testid="inbox-reading-view"
       ref={viewRef}
     >
-      <div className="flex flex-wrap items-center gap-x-4">
+      <div className="flex items-center">
         <button
           aria-label="Back to the Inbox list"
           className={`inline-flex min-h-11 items-center gap-1 rounded text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`}
@@ -191,17 +169,6 @@ export function ReadingView({
           <span aria-hidden="true">←</span>
           Inbox
         </button>
-        {row.kind === "ask" ? (
-          <AskReadingViewMark ask={row.ask} marked={marked} onMark={onMark} />
-        ) : (
-          <ThreadMarkCheckbox
-            caption="Select"
-            marked={marked}
-            onMark={onMark}
-            row={row}
-            thread={row.thread}
-          />
-        )}
       </div>
       <div className="min-h-0 min-w-0">{children}</div>
     </div>
