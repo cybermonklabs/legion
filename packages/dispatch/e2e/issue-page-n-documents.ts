@@ -260,8 +260,8 @@ export function filterBox(page: Page): Locator {
 
 /** The filter by words' small control at the right end of the filter row, which opens its box
  *  with the caret in it; `t f` does the same (`IssuePresets.tsx`). It is the control the row
- *  draws: from 1280 px, where it does not fit, it is in More, where `heldFilterControl` finds it
- *  and `pressRowTool` presses its item. */
+ *  draws: from 1280 px, where it does not fit, it is in More, whose menu `pressRowTool` presses
+ *  and `expectRowToolOffered` reads. */
 export function filterControl(page: Page): Locator {
   return issuePage(page).getByRole("button", { exact: true, name: CONTROL_LABELS.filter });
 }
@@ -269,7 +269,9 @@ export function filterControl(page: Page): Locator {
 /** The filter by words' small control wherever the row holds it: drawn on the row, or, from
  *  1280 px where it does not fit, in More, where the row keeps it mounted but drawn `visibility:
  *  hidden` (`row-fit.ts`'s `IN_MORE`), so no role finds it there. It is the one button its holder
- *  carries directly (`ROW_CONTROL_ATTRIBUTE`), never one inside the open words box. */
+ *  carries directly (`ROW_CONTROL_ATTRIBUTE`), never one inside the open words box. A reading
+ *  that the row draws no Filter counts it (`toHaveCount(0)`), which a Filter in More fails too;
+ *  whether a reader can reach a Filter the row draws is `expectRowToolOffered`'s reading. */
 export function heldFilterControl(page: Page): Locator {
   return filterRow(page).locator(`[${ROW_CONTROL_ATTRIBUTE}="filter"] > button`);
 }
@@ -297,22 +299,58 @@ export function moreControl(page: Page): Locator {
  *  fit (`ROW_CONTROL_ATTRIBUTE`), each drawn with its `CONTROL_LABELS` word. */
 export type RowTool = "version" | "filter" | "keys";
 
-/** Presses the view row's small control `tool` as a reader does: on the row where the row draws
- *  it, or else, from 1280 px where it does not fit, its item in More's menu, which opens it as the
- *  row's control does (part N's R4). Which of the two the page shows is read once it shows one. */
-export async function pressRowTool(page: Page, tool: RowTool): Promise<void> {
-  const name = CONTROL_LABELS[tool];
-  const onRow = filterRow(page).getByRole("button", { exact: true, name });
-  const shown = await settledState(`the view row's ${name}`, [
-    ["on the row", onRow],
+/** The view row's small control `tool` drawn on the row, as a reader sees and presses it. */
+function rowToolOnRow(page: Page, tool: RowTool): Locator {
+  return filterRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS[tool] });
+}
+
+/** Where the view row offers its small control `tool`, read once the page shows one of the two:
+ *  drawn on the row, or, from 1280 px where the row does not draw it, More, whose menu holds it.
+ *  `what` names the reading, for the failure. */
+function rowToolPlace(page: Page, tool: RowTool, what: string): Promise<"on the row" | "in More"> {
+  return settledState(what, [
+    ["on the row", rowToolOnRow(page, tool)],
     ["in More", moreControl(page)],
   ]);
-  if (shown === "on the row") {
-    await onRow.click();
+}
+
+/** Presses the view row's small control `tool` as a reader does: on the row where the row draws
+ *  it, or else, from 1280 px where it does not fit, its item in More's menu, which opens it as the
+ *  row's control does (part N's R4). */
+export async function pressRowTool(page: Page, tool: RowTool): Promise<void> {
+  const name = CONTROL_LABELS[tool];
+  if ((await rowToolPlace(page, tool, `the view row's ${name}`)) === "on the row") {
+    await rowToolOnRow(page, tool).click();
     return;
   }
   await moreControl(page).click();
   await openMenu(page).getByRole("menuitem", { exact: true, name }).click();
+}
+
+/**
+ * Fails unless the view row offers its small control `tool` where part N's R4 puts it, saying
+ * `message`: drawn on the row, or, from 1280 px where it does not fit, an item of More's menu
+ * once More is opened - a control in More is mounted but drawn hidden, so it being attached says
+ * nothing of whether a reader can reach it. Where it is in More, More's menu is shut again by
+ * Escape before this returns. More's menu takes that press as its own (`IssuePresets.tsx` marks
+ * it in the capture phase, and the page's keymap leaves a marked key alone), so none of the
+ * page's own Escape steps runs; the focus is then on More, and a caller whose next step reads
+ * the focus puts it back where that step needs it.
+ */
+export async function expectRowToolOffered(
+  page: Page,
+  tool: RowTool,
+  message: string
+): Promise<void> {
+  const name = CONTROL_LABELS[tool];
+  if ((await rowToolPlace(page, tool, `${message}: ${name}`)) === "on the row") return;
+  await moreControl(page).click();
+  await expect(
+    openMenu(page).getByRole("menuitem", { exact: true, name }),
+    `${message}: More's menu holds no ${name}`
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(openMenu(page), `${message}: Escape leaves More's menu open`).toHaveCount(0);
 }
 
 /** Opens the version control as a reader does, unless it is open: from its small control at the

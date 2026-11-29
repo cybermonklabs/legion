@@ -183,6 +183,7 @@ import { IPHONE_13, MEASURED_TITLE, viewportAt } from "./issue-page-p";
 import { expectThreadsDrawn, threadsView } from "./issue-page-threads";
 import { TYPEFACE, typefaceStatuses } from "./issue-page-typeface";
 import { sql } from "./psql";
+import { settledState } from "./settled";
 import {
   type Browser,
   type BrowserContext,
@@ -903,7 +904,15 @@ test("the view row draws every control whole with a view on and long counts", as
     /** Reads the box of the row and of its toolbar, and each control the row draws, logging every
      *  control's box, and reads that each is whole and the row one line. Answers the controls. */
     const readDrawn = async (where: string): Promise<DrawnControl[]> => {
+      // The reading is of the row as a reader presses it, and above 760 px the row scrolls away
+      // with the header: a view's load can leave the page scrolled past it, where no point of a
+      // control is on the screen to read what is drawn there. So it is brought on screen first.
+      await filterRow(page).scrollIntoViewIfNeeded();
+      await nextFrames(page);
+      // The caller waited for every count, each tool and the face, and the frames above for the
+      // scroll, so this box is the row's settled one.
       const row = await filterRow(page).boundingBox();
+      // The toolbar is settled for the same reason: nothing it holds waits for a read any more.
       const toolbar = await presetToolbar(page).boundingBox();
       if (row === null || toolbar === null) throw new Error(`${where}: the view row draws no box`);
       const controls = await drawnRowControls(page);
@@ -956,10 +965,18 @@ test("the view row draws every control whole with a view on and long counts", as
       expect
         .soft(onRow, `${where}: the order of the controls left on the row is not the row's own`)
         .toEqual(order.slice(0, onRow.length));
+      // More is drawn where a control is in it; where none is, the row's last control is drawn
+      // on the row, since the controls move into More from the row's end.
+      const more = await settledState(`${where}: More or the row's last control`, [
+        ["drawn", moreControl(page)],
+        ["not drawn", filterRow(page).locator(`[${ROW_CONTROL_ATTRIBUTE}="${tools.at(-1)}"]`)],
+      ]);
       let inMore: MoreItem[] = [];
-      if (await moreControl(page).isVisible()) {
+      if (more === "drawn") {
         await moreControl(page).click();
         await expect(openMenu(page), `${where}: More opens no menu`).toBeVisible();
+        // The menu was read drawn just above, and it draws every item in the commit that opens
+        // it, so one read finds each of them.
         inMore = await moreMenuItems(page);
         await page.keyboard.press("Escape");
         await expect(openMenu(page), `${where}: Escape leaves More's menu open`).toBeHidden();
@@ -1046,6 +1063,8 @@ test("the view row draws every control whole with a view on and long counts", as
         items.first(),
         `${walk}: Space on More does not open its menu with the focus on its first item`
       ).toBeFocused();
+      // The menu's first item holds the focus just above, and the menu draws every item in the
+      // commit that opens it, so one read finds each of them.
       const names = (await moreMenuItems(page)).map(({ control }) => control);
       for (const [at, name] of names.entries()) {
         if (at > 0) await page.keyboard.press("ArrowDown");
@@ -1157,7 +1176,10 @@ test("the view row draws no More where every control fits", async ({ browser }) 
       .toEqual(["loaded"]);
     await nextFrames(page);
     await expect(moreControl(page), "More is drawn where every control fits").toBeHidden();
+    // The counts, the tools and the face have answered above, so this box is the row's settled
+    // one; at 1920 px the load leaves the row on the screen.
     const row = await filterRow(page).boundingBox();
+    // The toolbar is settled for the same reason: nothing it holds waits for a read any more.
     const toolbar = await presetToolbar(page).boundingBox();
     if (row === null || toolbar === null) throw new Error("the view row draws no box");
     const controls = await drawnRowControls(page);

@@ -143,9 +143,9 @@ import {
   documentsRows,
   expectActiveControl,
   expectDashboardDrawn,
+  expectRowToolOffered,
   filterBox,
   firstDocumentLink,
-  heldFilterControl,
   openedArtifact,
   openedEditor,
   openPageState,
@@ -1278,14 +1278,21 @@ test("Escape leaves the caret, then closes a document, then clears the words, th
     await page.keyboard.press("Escape");
     await expect(page).toHaveURL(new RegExp(`/issues/${seeded.key}/spec$`));
     // The box shuts into its Filter control as its words go (part N's R4: it is drawn while it
-    // holds words or has the caret), where the source's box stayed drawn and empty. The control
-    // stands on the row, or, at this project's 1280 px where the row does not hold it with the
-    // Spec view on, in More.
+    // holds words or has the caret), where the source's box stayed drawn and empty. The control is
+    // offered where R4 puts it: on the row, or, at this project's 1280 px where the row does not
+    // hold it with the Spec view on, in More's menu, which the reading opens and shuts again by an
+    // Escape that is the menu's own.
     await expect(filterBox(page), "the words box is drawn with no words in it").toHaveCount(0);
-    await expect(
-      heldFilterControl(page),
-      "the emptied box did not shut into its Filter control, on the row or in More"
-    ).toBeAttached();
+    await expectRowToolOffered(
+      page,
+      "filter",
+      "the emptied box did not shut into its Filter control, on the row or in More's menu"
+    );
+    // An Escape that shut More's menu turned nothing off, and left the focus on More: the focus
+    // goes back to the row the reader stood on, which the next Escape reads.
+    await expect(page).toHaveURL(new RegExp(`/issues/${seeded.key}/spec$`));
+    await row.focus();
+    expect(await focusedRow(page), "the reader is not back on the row they stood on").toBe(on);
     await expectActivePreset(page, PRESET_NAMES.spec);
 
     // Then the filter: every filter off, with the reader on the same node of the outline, at
