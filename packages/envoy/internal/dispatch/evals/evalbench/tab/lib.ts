@@ -11,16 +11,19 @@
 // architect's ruling on T33's split, dispatch://INFRA-2918/comment/b286546b-9d3c-4361-a987-dc1b3fdc4018).
 //
 // The rule the times are judged by is INFRA-979's ruling on the first screen and the machine
-// (dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0), as k4 and k19 of the
-// Verification document (v23) state it. Every page is 1440×900 at device scale 1, at the top of
+// (dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0) as its ruling of 2026-11-29
+// amends it (dispatch://INFRA-2918/comment/1d5d8c4f-0ea7-40ec-9f90-65715eabf0e6), as k4 and k19 of
+// the Verification document (v24) state it. Every page is 1440×900 at device scale 1, at the top of
 // the page (VIEWPORT), and the first paint ends at its first screen (screenPaint): each section
 // with any part in the viewport has drawn its numbers and charts, each other section its header and
 // its box. The browser's work is judged at the speed of a reader's computer, a Lighthouse
 // BenchmarkIndex of 1500 (REFERENCE_INDEX), and the server's time as measured: each run measures
-// the host's index in the same Chromium (benchmarkIndex); above 1500 it slows the page's CPU at
-// index ÷ 1500 (throttle) and judges each time as measured, and at or below 1500 it runs
-// unthrottled and judges each time as its waits plus its main-thread time × index ÷ 1500 (speedOf,
-// judge), the main-thread time read from a trace of the paint (mainThreadTasks, busyIn).
+// the host's index in the same Chromium (benchmarkIndex), runs every page with no CPU throttling,
+// whatever the index, and judges each time as its waits plus its main-thread time × index ÷ 1500
+// (speedOf, judge), the main-thread time read from a trace of the load (mainThreadTasks, busyIn). The
+// reader's Chromium keeps one profile on disk (launchReader), so a load after two others of the
+// tab runs the code V8 stored for the app's scripts, which the load's trace shows (codeCacheOf).
+// Only the both-ways run, which judges nothing, slows a page's CPU (throttle).
 import { readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
@@ -62,9 +65,14 @@ export function numberOf(given: Map<string, string>, name: string, fallback: num
  *  opening (instrument), and the reads of the server's debug lines, which only a server at debug
  *  writes. */
 export function splitOf(given: Map<string, string>): boolean {
-  const value = given.get("split") ?? "0";
+  return switchOf(given, "split");
+}
+
+/** Whether a flag that is 1 or 0 is on (`--<name> 1`; `--<name> 0` or none is off). */
+export function switchOf(given: Map<string, string>, name: string): boolean {
+  const value = given.get(name) ?? "0";
   if (value !== "0" && value !== "1")
-    throw new Error(`--split is 1 or 0, not ${JSON.stringify(value)}`);
+    throw new Error(`--${name} is 1 or 0, not ${JSON.stringify(value)}`);
   return value === "1";
 }
 
@@ -141,6 +149,10 @@ export function ms(value: number | null | undefined): string {
 interface Playwright {
   chromium: {
     launch(options: Record<string, unknown>): Promise<Browser>;
+    launchPersistentContext(
+      userDataDir: string,
+      options: Record<string, unknown>
+    ): Promise<BrowserContext>;
   };
 }
 
@@ -160,6 +172,8 @@ export interface Browser {
 export interface BrowserContext {
   addInitScript(script: { content: string }): Promise<void>;
   newPage(): Promise<Page>;
+  /** The browser the context is one of: a persistent context's own (launchReader) among them. */
+  browser(): Browser | null;
   /** A Chrome DevTools Protocol session attached to one page of the context (Chromium alone). */
   newCDPSession(page: Page): Promise<CDPSession>;
   request: {
@@ -198,19 +212,54 @@ function dispatchDir(): string {
   );
 }
 
-/** Launches Chromium, headless, through the Playwright packages/dispatch locks: the build
- *  Playwright installed (`bunx playwright install chromium`), or the one EVALBENCH_CHROMIUM names. */
-export async function launchChromium(): Promise<Browser> {
+/** The Playwright packages/dispatch locks, imported by the path packages/dispatch resolves: Bun's
+ *  isolated linker installs Playwright under that package alone, so no static import from this
+ *  directory finds it. */
+async function playwrightOf(): Promise<Playwright> {
   const requireFromDispatch = createRequire(join(dispatchDir(), "package.json"));
-  // Imported by the path packages/dispatch resolves: Bun's isolated linker installs Playwright
-  // under that package alone, so no static import from this directory finds it.
-  const playwright: Playwright = await import(requireFromDispatch.resolve("@playwright/test"));
+  return import(requireFromDispatch.resolve("@playwright/test"));
+}
+
+/** How every Chromium of the bench is launched: headless, the build Playwright installed
+ *  (`bunx playwright install chromium`) or the one EVALBENCH_CHROMIUM names. */
+function launchOptions(): Record<string, unknown> {
   const executablePath = process.env.EVALBENCH_CHROMIUM;
-  return playwright.chromium.launch({
+  return {
     headless: true,
     ...(executablePath ? { executablePath } : {}),
     args: ["--disable-dev-shm-usage"],
+  };
+}
+
+/** Launches Chromium, headless, through the Playwright packages/dispatch locks (launchOptions):
+ *  each context it makes is held in memory and gone when it closes. */
+export async function launchChromium(): Promise<Browser> {
+  return (await playwrightOf()).chromium.launch(launchOptions());
+}
+
+/** A reader's Chromium whose one context keeps its profile on disk in the directory `profile`
+ *  (Chromium's --user-data-dir, through Playwright's launchPersistentContext), launched as
+ *  launchChromium launches one: the script files the app loads, and the code V8 compiled for them
+ *  and stored beside them, stay in that profile for the next load of the tab, in this browser or
+ *  in the next one launched on the same directory (the ruling of 2026-11-29: the header). The
+ *  context is a reader's, as readerContext makes one. Closing the context closes the browser. */
+export async function launchReader(
+  profile: string,
+  base: string,
+  login: string,
+  split: boolean
+): Promise<{ browser: Browser; context: BrowserContext }> {
+  const context = await (await playwrightOf()).chromium.launchPersistentContext(profile, {
+    ...launchOptions(),
+    ...readerOptions(base),
   });
+  const browser = context.browser();
+  if (browser === null) {
+    await context.close();
+    throw new Error(`Playwright answered no browser for the persistent context in ${profile}`);
+  }
+  await readerSetup(context, base, login, split);
+  return { browser, context };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -287,49 +336,49 @@ export async function benchmarkIndex(browser: Browser): Promise<number | null> {
   }
 }
 
-/** How a host's times are judged at the reference's speed (the ruling's B4): above
- *  REFERENCE_INDEX the page's CPU is throttled at `throttle`, index ÷ 1500, and each time is judged
- *  as measured (`scale` null); at or below it the page runs unthrottled (`throttle` null) and each
- *  time's main-thread part is judged at `scale`, index ÷ 1500. */
+/** How a host's times are judged at the reference's speed (the ruling of 2026-11-29, its point 2):
+ *  on every host the page runs with no CPU throttling, and each time's main-thread part is judged
+ *  at `scale`, index ÷ 1500. */
 export interface Speed {
   index: number;
-  throttle: number | null;
-  scale: number | null;
+  scale: number;
 }
 
 /** The Speed of a host whose index is `index`; null where no index was read. */
 export function speedOf(index: number | null): Speed | null {
   if (index === null || !Number.isFinite(index) || index <= 0) return null;
-  const ratio = index / REFERENCE_INDEX;
-  return index > REFERENCE_INDEX
-    ? { index, throttle: ratio, scale: null }
-    : { index, throttle: null, scale: ratio };
+  return { index, scale: index / REFERENCE_INDEX };
 }
 
 /** One moment's time from the navigation, in milliseconds: as measured (`raw`) and as judged, and
- *  where the page ran unthrottled the two parts it is judged from: its waits (the raw time less the
- *  main thread's busy time before the moment) and its main-thread time. */
+ *  the two parts it is judged from: its waits (the raw time less the main thread's busy time
+ *  before the moment) and its main-thread time. */
 export interface Judged {
   raw: number;
   judged: number;
-  waits: number | null;
-  main: number | null;
+  waits: number;
+  main: number;
 }
 
 /** Judges a moment `raw` ms after the navigation whose main thread was busy `main` ms before it, on
- *  a host of `speed`: throttled, as measured; unthrottled, its waits plus its main-thread time ×
- *  index ÷ 1500. Null where the moment, the speed or, unthrottled, the main-thread time is unread. */
-export function judge(raw: number | null, main: number | null, speed: Speed | null): Judged | null {
-  if (raw === null || !Number.isFinite(raw) || speed === null) return null;
-  if (speed.scale === null) return { raw, judged: raw, waits: null, main: null };
+ *  a host of `speed`, in a page whose CPU ran throttled at `throttled` (null where it ran with
+ *  none): its waits plus its main-thread time × index ÷ 1500. Null where the moment, the speed or
+ *  the main-thread time is unread, and where the page ran under CPU throttling, whose main-thread
+ *  time is not the host's own: a load run so has no judged time. */
+export function judge(
+  raw: number | null,
+  main: number | null,
+  speed: Speed | null,
+  throttled: number | null
+): Judged | null {
+  if (raw === null || !Number.isFinite(raw) || speed === null || throttled !== null) return null;
   if (main === null || !Number.isFinite(main)) return null;
   const waits = raw - main;
   return { raw, judged: waits + main * speed.scale, waits, main };
 }
 
 /** A moment's fields on a RESULT line, each named `<name>_<part>_ms`: its raw time, its judged
- *  time (`none` where it was not judged), and its waits and main-thread time (`none` where the page
- *  was throttled or the moment was not judged). */
+ *  time, its waits and its main-thread time (each `none` where the moment was not judged). */
 export function judgedFields(name: string, raw: number | null, moment: Judged | null): string {
   return (
     `${name}_raw_ms=${ms(raw)} ${name}_judged_ms=${ms(moment?.judged)} ` +
@@ -337,21 +386,20 @@ export function judgedFields(name: string, raw: number | null, moment: Judged | 
   );
 }
 
-/** The speed's fields on a RESULT line: the index, the throttling rate or the scale, each in full
- *  so index ÷ 1500 can be checked, and the node with its machine type (job.sh), `unread` where the
- *  run read none. */
+/** The speed's fields on a RESULT line: the index and the scale, each in full so index ÷ 1500 can
+ *  be checked, and the node with its machine type (job.sh), `unread` where the run read none. */
 export function speedFields(speed: Speed | null, node: string, instanceType: string): string {
   return (
-    `index=${speed?.index ?? "none"} reference_index=${REFERENCE_INDEX} ` +
-    `throttle_rate=${speed?.throttle ?? "none"} scale=${speed?.scale ?? "none"} ` +
+    `index=${speed?.index ?? "none"} reference_index=${REFERENCE_INDEX} scale=${speed?.scale ?? "none"} ` +
     `node=${node === "" ? "unnamed" : node} instance_type=${instanceType === "" ? "unread" : instanceType}`
   );
 }
 
 /** Slows `page`'s CPU at `rate` before its navigation through a DevTools session, as Lighthouse's
- *  DevTools throttling does (core/lib/emulation.js of v13.6.0: `Emulation.setCPUThrottlingRate`).
- *  The session holds the throttling for as long as it is attached, so its caller keeps it until the
- *  page closes; null where Chromium refused it. */
+ *  DevTools throttling does (core/lib/emulation.js of v13.6.0: `Emulation.setCPUThrottlingRate`):
+ *  the both-ways run's throttled load alone, which judges nothing (paint.ts's header). The session
+ *  holds the throttling for as long as it is attached, so its caller keeps it until the page
+ *  closes; null where Chromium refused it. */
 export async function throttle(
   context: BrowserContext,
   page: Page,
@@ -698,27 +746,39 @@ export function busyWithin(record: Instrumented, from: number, to: number): numb
 // ---------------------------------------------------------------------------------------------
 // The page's main thread, from Chromium's trace
 
+/** The category of V8's events, among them each compile of a script and the code cache it
+ *  consumed (codeCacheOf): every timed load's trace holds it (the ruling of 2026-11-29: the proof
+ *  that the timed load is hot). */
+export const V8_CATEGORY = "v8";
+
 /** What a split run traces: every task each thread runs (`toplevel`), what each task ran, as
  *  DevTools' Performance panel draws it (`devtools.timeline` and its detail: script, style and
- *  layout, paint and garbage collection), and the user timing marks, among them the navigation's
- *  start. */
+ *  layout, paint and garbage collection), the user timing marks, among them the navigation's
+ *  start, and V8's events (V8_CATEGORY). */
 export const TRACE_CATEGORIES: readonly string[] = [
   "toplevel",
   "devtools.timeline",
   "disabled-by-default-devtools.timeline",
   "blink.user_timing",
+  V8_CATEGORY,
 ];
 
-/** What a plain run traces where its host's index is at or below 1500, so that each moment's
- *  main-thread time can be judged (judge): the tasks each thread runs (`toplevel`) and the user
- *  timing marks, among them the navigation's start, which is all mainThreadTasks and busyIn read.
- *  The DevTools `Performance` domain's task durations would cost less still, but they are a running
+/** What a plain run traces in every timed load, on every host, so that each moment's main-thread
+ *  time can be judged (judge) and the load's compiles read (codeCacheOf): the tasks each thread
+ *  runs (`toplevel`) and the user timing marks, among them the navigation's start, which is all
+ *  mainThreadTasks and busyIn read, and V8's events (V8_CATEGORY), which codeCacheOf reads. The
+ *  DevTools `Performance` domain's task durations would cost less still, but they are a running
  *  total read when asked, which cannot tell the time before a moment from the time after it. This
  *  trace costs the page little beside the split's: Chromium writes the events of a task as the
- *  task begins and ends, into a buffer of the thread that runs it, and none of what the task ran
- *  (no event of script, style, layout or paint, none with arguments to serialise), so the split's
- *  per-call detail, its costly part, is left out. */
-export const LIGHT_TRACE_CATEGORIES: readonly string[] = ["toplevel", "blink.user_timing"];
+ *  task begins and ends, into a buffer of the thread that runs it, and of what the task ran only
+ *  V8's own events (each compile and each call the page makes into V8), none of style, layout or
+ *  paint, so the split's per-call detail, its costly part, is left out. Every load of a case pays
+ *  that cost alike, and its judged time holds it. */
+export const LIGHT_TRACE_CATEGORIES: readonly string[] = [
+  "toplevel",
+  "blink.user_timing",
+  V8_CATEGORY,
+];
 
 /** What a task of the main thread spent its time on: the page's script (event handlers, timers,
  *  animation frame callbacks, microtasks, compiles), style and layout, paint (pre-paint, paint,
@@ -882,21 +942,11 @@ function startedBy(inside: readonly Span[], parts: Record<TaskPart, number>): st
   return TASK_PARTS.reduce((most, part) => (parts[part] > parts[most] ? part : most), "other");
 }
 
-/**
- * Every task of the page's main thread from the navigation to the trace's end, from a trace of
- * TRACE_CATEGORIES: the main thread is the one that marked the navigation's start
- * (`navigationStart`) of the last document whose address holds `path`, and each task is one the
- * thread ran from then on, outside any other (Chromium nests a task in a task where one runs
- * another), each time in milliseconds from that start, which is the page's
- * `performance.timeOrigin`. Null where the trace marks no such navigation. `events` counts the
- * trace's events.
- */
-export function mainThreadTasks(
-  trace: unknown,
-  path: string
-): { events: number; tasks: Task[] } | null {
-  const events = traceEvents(trace);
-  const origin = events
+/** The mark of the navigation's start (`navigationStart`) of the last document of a trace's
+ *  events whose address holds `path`: its thread is the page's main thread, its process the
+ *  page's renderer, and its moment the page's `performance.timeOrigin`. */
+function navigationOf(events: readonly TraceEvent[], path: string): TraceEvent | undefined {
+  return events
     .filter(
       (event) =>
         event.name === "navigationStart" &&
@@ -904,6 +954,22 @@ export function mainThreadTasks(
     )
     .sort((a, b) => a.ts - b.ts)
     .at(-1);
+}
+
+/**
+ * Every task of the page's main thread from the navigation to the trace's end, from a trace of
+ * TRACE_CATEGORIES: the main thread is the one that marked the navigation's start
+ * (navigationOf), and each task is one the thread ran from then on, outside any other (Chromium
+ * nests a task in a task where one runs another), each time in milliseconds from that start,
+ * which is the page's `performance.timeOrigin`. Null where the trace marks no such navigation.
+ * `events` counts the trace's events.
+ */
+export function mainThreadTasks(
+  trace: unknown,
+  path: string
+): { events: number; tasks: Task[] } | null {
+  const events = traceEvents(trace);
+  const origin = navigationOf(events, path);
   if (origin === undefined) return null;
   const spans = spansOf(
     events.filter((event) => event.pid === origin.pid && event.tid === origin.tid)
@@ -955,22 +1021,97 @@ export function busyIn(
   return { ms: busy, parts };
 }
 
-/** A signed-in reader's browser context: pages of the reader's viewport (VIEWPORT, at device scale
- *  1), the instrument on every page it opens, a split run's where `split`, and the session cookie
- *  of the server's dev sign-in (signIn), so no page loads before the tab. */
+/** The names Chromium gives the compile of a script in its `v8` category, by the kind of script:
+ *  a classic script's and a module script's, the app's own scripts being modules
+ *  (third_party/blink/renderer/bindings/core/v8/v8_script_runner.cc, CompileScript and
+ *  CompileModule). The compile's end carries its data, which holds the code cache it consumed
+ *  where it consumed one (`consumedCacheSize`, and `cacheRejected` where V8 refused it,
+ *  inspector_compile_script_event::Data in core/inspector/inspector_trace_events.cc). */
+const COMPILES: Readonly<Record<string, "classic" | "module">> = {
+  "v8.compile": "classic",
+  "v8.compileModule": "module",
+};
+
+/** A load's compiles of scripts, from its trace (V8_CATEGORY): how many the page's renderer made
+ *  from its navigation on (`compiles`), how many of those ran on code V8 had stored for the script
+ *  (`hot`: a consumedCacheSize above 0 that V8 did not reject), how many of the hot were classic
+ *  scripts' (`v8.compile`) and how many modules' (`v8.compileModule`), the bytes of stored code they
+ *  consumed, and how many found stored code that V8 rejected. */
+export interface CodeCache {
+  compiles: number;
+  hot: number;
+  hotClassic: number;
+  hotModule: number;
+  consumedBytes: number;
+  rejected: number;
+}
+
+/** The compiles of the page whose navigation `path` names (CodeCache), from a trace of
+ *  V8_CATEGORY: each compile event of the process that marked that navigation's start
+ *  (navigationOf), from then on, that carries its data. Null where the trace marks no such
+ *  navigation. A load is hot where `hot` is above 0. */
+export function codeCacheOf(trace: unknown, path: string): CodeCache | null {
+  const events = traceEvents(trace);
+  const origin = navigationOf(events, path);
+  if (origin === undefined) return null;
+  const out: CodeCache = {
+    compiles: 0,
+    hot: 0,
+    hotClassic: 0,
+    hotModule: 0,
+    consumedBytes: 0,
+    rejected: 0,
+  };
+  for (const event of events) {
+    const kind = COMPILES[event.name];
+    const data = event.args?.data;
+    if (kind === undefined || data === undefined || event.pid !== origin.pid) continue;
+    if (event.ts < origin.ts) continue;
+    out.compiles++;
+    const size = typeof data.consumedCacheSize === "number" ? data.consumedCacheSize : 0;
+    if (data.cacheRejected === true) out.rejected++;
+    else if (size > 0) {
+      out.hot++;
+      if (kind === "module") out.hotModule++;
+      else out.hotClassic++;
+      out.consumedBytes += size;
+    }
+  }
+  return out;
+}
+
+/** The options of a reader's context: pages of the reader's viewport (VIEWPORT, at device scale
+ *  1) on the server at `base`. */
+function readerOptions(base: string): Record<string, unknown> {
+  return {
+    baseURL: base,
+    viewport: { width: VIEWPORT.width, height: VIEWPORT.height },
+    deviceScaleFactor: 1,
+  };
+}
+
+/** Makes `context` a reader's: the instrument on every page it opens, a split run's where `split`,
+ *  and the session cookie of the server's dev sign-in (signIn), so no page loads before the tab. */
+async function readerSetup(
+  context: BrowserContext,
+  base: string,
+  login: string,
+  split: boolean
+): Promise<void> {
+  await context.addInitScript({ content: instrument(split) });
+  await signIn(context, base, login);
+}
+
+/** A signed-in reader's browser context in `browser`, held in memory (readerOptions,
+ *  readerSetup). */
 export async function readerContext(
   browser: Browser,
   base: string,
   login: string,
   split: boolean
 ): Promise<BrowserContext> {
-  const context = await browser.newContext({
-    baseURL: base,
-    viewport: { width: VIEWPORT.width, height: VIEWPORT.height },
-    deviceScaleFactor: 1,
-  });
-  await context.addInitScript({ content: instrument(split) });
-  await signIn(context, base, login);
+  const context = await browser.newContext(readerOptions(base));
+  await readerSetup(context, base, login, split);
   return context;
 }
 

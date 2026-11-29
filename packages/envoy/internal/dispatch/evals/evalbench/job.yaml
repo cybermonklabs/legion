@@ -15,10 +15,11 @@
 # negative controls) or k14 (this commit over the fixture with the two k14 projects added: k14's
 # writes with pages open and the two projects' first paints, run.sh's k14, with the GitHub stand-in
 # the driver runs on loopback for the server's App), tab (the Evals tab of dispatch://INFRA-2918,
-# T27, in Chromium over the full fixture, job.sh tab: the paint's three cases, each after a restart,
-# and the recompute under INFRA-2916's write drive, k4 with TEN_TIMES=0 and k19 with TEN_TIMES=1;
-# each case measures the host's Lighthouse BenchmarkIndex first and judges its browser times at an
-# index of 1500, by INFRA-979's ruling, as run.sh's header says)
+# T27, in Chromium over the full fixture, job.sh tab: the paint's three cases, each timed on its
+# third load in one browser profile, after a restart, and the recompute under INFRA-2916's write
+# drive, k4 with TEN_TIMES=0 and k19 with TEN_TIMES=1; each case measures the host's Lighthouse
+# BenchmarkIndex first and judges its browser times at an index of 1500, by INFRA-979's ruling, as
+# run.sh's header says)
 # or k22 (job.sh base over the one-project fixture at the base the checks name, legion/INFRA-978
 # 82380570f8, which captures its timeline to /scratch/base-timeline.json, then job.sh head over
 # the same fixture, which compares this commit's pages with that capture). BASE is the base: main
@@ -75,6 +76,14 @@
 #                          a plain run's numbers and cost the page and the server time of their own
 #                          (EVALBENCH_SPLIT, run.sh's tab); unset or 0, a plain run, which judges
 #                          every bound
+#   FRESH_PROFILE          (optional, mode tab alone) 1 for the negative control of k4 and k19, each
+#                          load on a fresh browser profile, whose timed loads then fail their proof
+#                          of a hot run (EVALBENCH_FRESH_PROFILE, run.sh's tab); unset or 0, one
+#                          profile a case
+#   BOTH_WAYS              (optional, mode tab alone) 1 for the one-off both-ways run, which
+#                          judges nothing: each case once more with its CPU throttled at index ÷
+#                          1500 beside the scaled times (EVALBENCH_BOTH_WAYS, run.sh's tab); unset
+#                          or 0, none
 #   OMP_SESSION OMP_SESSION_TITLE      the session that runs it, as the farm's policy reads it
 #   LABEL_DOMAIN           the build farm's label domain, under which its policy reads a Job's
 #                          session, cost, branch, head and CPU class
@@ -240,6 +249,8 @@ spec:
         - {name: EVALBENCH_PAINT_RUNS, value: "${PAINT_RUNS}"}
         - {name: EVALBENCH_CATCHUP, value: "${CATCHUP}"}
         - {name: EVALBENCH_SPLIT, value: "${SPLIT}"}
+        - {name: EVALBENCH_FRESH_PROFILE, value: "${FRESH_PROFILE}"}
+        - {name: EVALBENCH_BOTH_WAYS, value: "${BOTH_WAYS}"}
         - {name: EVALBENCH_NODE, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
         - {name: EVALBENCH_COMPUTE_CLASS, value: "${COMPUTE_CLASS}"}
         - {name: EVALBENCH_GATING_CLASS, value: "${GATING_CLASS}"}

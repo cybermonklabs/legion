@@ -1,45 +1,57 @@
-// The Evals tab's first paint in a browser that has loaded the app's JavaScript, against a server
+// The Evals tab's first paint in a browser that has opened the tab twice before, against a server
 // just restarted (dispatch://INFRA-2918, T27, checks k4 and k19 of the Verification document's
-// v23, measured as INFRA-979's ruling on the first screen and the machine says,
-// dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0, with the restart of the
-// ruling of ledger item 62): run by evalbench/run.sh's `tab` command, once per case. The script
-// first measures the host's Lighthouse BenchmarkIndex in its own Chromium (lib.ts's
-// benchmarkIndex), which sets how each time of the case is judged (lib.ts's header and speedOf):
-// above 1500 every page of the case runs with its CPU throttled at index ÷ 1500 and each time is
-// judged as measured; at or below 1500 the pages run unthrottled, the timed navigation is traced
-// (lib.ts's LIGHT_TRACE_CATEGORIES in a plain run, the split's trace in a split run), and each time
-// is judged as its waits plus its main-thread time × index ÷ 1500 (lib.ts's judge). A signed-in
-// reader's Chromium context, every page 1440×900 at device scale 1 and never scrolled, then opens
-// the tab once on the server the script has just started, which loads the app's JavaScript into
-// the context's cache: that navigation's first paint and its time to every section drawn (the
-// cold-browser times), the bundle's size and its load time are recorded. The script then restarts
-// the server (the handshake below), and a new page of the same context, its JavaScript cached, is
-// timed from its navigation to its first paint, to every section drawn and, in the author case, to
-// the narrowed cards drawn. The first paint ends at the first screen (lib.ts's screenPaint): once
-// each section with any part in the viewport has drawn its numbers and charts (the app's mark
-// `dispatch:evals-section:<id>`, with the CI section's job lists drawn) and each other section
-// shows its header and its box (the mark `dispatch:evals-section-box:<id>`, or the drawing's where
-// the app sets none), each time the browser presented it (lib.ts's instrument); which sections lie
-// in the first screen is read once every section is drawn, when no box moves any more. Each
-// section's box is held to one size from when it is first shown to when its section is drawn
-// (lib.ts's boxChange, over the sizes the page's ResizeObserver reported). The page's live frames
-// give the first payload, the four evals snapshots, the CI section's two items snapshots and the
-// header's legion-read snapshot, compressed; and pg_stat_statements, reset before the navigation
-// and read once every section is drawn, gives the paint's database time, less the statements a
-// quiet window before it shows the server's background loops run (measure paint's catalogue). The
-// page's boot, from its navigation to its first subscribe, is one `RESULT tab paint boot` line a
-// case, read from the browser's own navigation and resource timings once the paint is done, which
-// cost the paint nothing: when the document's response ended, when the document was interactive
-// and its DOMContentLoaded handlers had run, when each script the page loaded ended loading, the
-// route's chunk (ProjectPage's) among them, and each API request it made before its first frame
-// with when it began and ended.
+// v24, measured as INFRA-979's ruling on the first screen and the machine says,
+// dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0, as its ruling of 2026-11-29
+// amends it, dispatch://INFRA-2918/comment/1d5d8c4f-0ea7-40ec-9f90-65715eabf0e6): run by
+// evalbench/run.sh's `tab` command, once per case.
+//
+// The loads. A signed-in reader's Chromium keeps one profile on disk (lib.ts's launchReader, under
+// --profile), every page 1440×900 at device scale 1 and never scrolled, and opens the tab three
+// times in a new page, each the first reader of a server just started (the handshake below), each
+// after a wait of --quiet seconds for the server's start to settle: the cold load, while the
+// profile is still empty; the warm run, after that one load; and the timed load, after those two.
+// V8 compiles a script on its first run, compiles it again and stores the code beside the cached
+// script on its second (a warm run), and runs that stored code on the third (a hot run:
+// https://v8.dev/blog/code-caching-for-devs), so the timed load is a hot run, the one a reader who
+// has opened the tab twice since a deploy gets. The case judges the timed load alone. The cold
+// load and the warm run are each judged the same way and bound by nothing: each prints a `RECORD
+// tab paint load=cold|warm-run` line, and its first paint goes on the case's line beside the
+// timed one. The cold load also loads the app's JavaScript into the profile: its line gives the
+// bundle's size and its load time.
+//
+// The machine. Before the loads the script measures the host's Lighthouse BenchmarkIndex in the
+// reader's Chromium (lib.ts's benchmarkIndex). Every load runs with no CPU throttling, whatever
+// the index, and is traced from just before its navigation until every section, and in the author
+// case the narrowed cards, have been drawn (lib.ts's LIGHT_TRACE_CATEGORIES in a plain run, the
+// split's TRACE_CATEGORIES in a split run, both with category v8); each of its times is judged as
+// its waits plus its main-thread time × index ÷ 1500 (lib.ts's judge), the main-thread time the
+// trace's busy time before the moment (lib.ts's mainThreadTasks, busyIn). A load run under CPU
+// throttling has no judged time, so a timed load run so fails the case.
+//
+// The proof that the timed load is hot: its trace holds at least one compile of a script that ran
+// on code V8 had stored for it (lib.ts's codeCacheOf): `hot_compiles`, of which `hot_v8_compile`
+// are classic scripts' v8.compile events and `hot_v8_compile_module` module scripts'
+// v8.compileModule events (the app's own scripts are modules), with the stored code's bytes
+// (`cache_consumed_bytes`), each compile whose stored code V8 rejected (`cache_rejected`) and every
+// compile of the page (`compiles`). A timed load with none fails. Every load's line carries the
+// same fields. With --fresh-profile 1 (run.sh's EVALBENCH_FRESH_PROFILE=1), the checks' negative
+// control, each load runs in a Chromium of its own on a fresh profile, so no load has stored code
+// to run and the timed load's FAIL line shows.
+//
+// The both-ways run (--both-ways 1, run.sh's EVALBENCH_BOTH_WAYS=1), which judges nothing: after
+// the timed load, once more the first reader of a restarted server, a fourth load runs with its CPU
+// throttled at index ÷ 1500 (lib.ts's throttle) and each time taken as measured, and a `RECORD tab
+// paint both-ways` line sets its times beside the timed load's scaled judged times. On a host whose
+// index is at or below 1500, which no throttling slows to the reference, that line says so and no
+// fourth load runs. A plain run makes no fourth load.
 //
 // Each case's `RESULT tab paint machine` line, and every line that states a judged time, carries
-// the index, the throttling rate (index ÷ 1500, above 1500) or the scale (index ÷ 1500, at or
-// below 1500), each in full, the node (--node) and its node.kubernetes.io/instance-type
-// (--instance-type, `unread` where the run read none: its reader records the type from outside).
-// Each moment is stated as `<moment>_raw_ms`, `<moment>_judged_ms` and, unthrottled, the two parts
-// it is judged from, `<moment>_waits_ms` and `<moment>_main_ms`, each rounded to 0.1 ms.
+// the index and the scale (index ÷ 1500), each in full, the node (--node) and its
+// node.kubernetes.io/instance-type (--instance-type, `unread` where the run read none: its reader
+// records the type from outside). Each moment is stated as `<moment>_raw_ms`, `<moment>_judged_ms`
+// and the two parts it is judged from, `<moment>_waits_ms` and `<moment>_main_ms`, each rounded to
+// 0.1 ms; each load's line states the CPU throttling it ran under (`cpu_throttle_rate`, none for
+// every load but the both-ways run's fourth).
 //
 // A split run (`--split 1`, run.sh's EVALBENCH_SPLIT=1) explains the numbers a plain run judges,
 // and runs instruments that cost the page and the server time of their own (lib.ts's instrument,
@@ -60,13 +72,12 @@
 // the paint, its start and its length. The server's times are its debug lines (lib.ts's LOGGED) in
 // the log --server-log names.
 //
-// A split run also traces Chromium from the timed navigation until every section is drawn (and the
-// narrowed cards, in the author case), with the split's categories, and its `RESULT tab paint main`
-// line splits the page's main thread from the navigation to the first paint, every task of it
-// however short, where the long tasks show none under 50 ms; it tests whether the page's handling
-// and drawing of each frame, each under 50 ms, holds the next frame's message event back (T33): how
-// long the thread was busy and how long idle, by part (script, style and layout, paint, garbage
-// collection, parse, other);
+// A split run's trace of the timed load holds the split's categories, and its `RESULT tab paint
+// main` line splits the page's main thread from the navigation to the first paint, every task of
+// it however short, where the long tasks show none under 50 ms; it tests whether the page's
+// handling and drawing of each frame, each under 50 ms, holds the next frame's message event back
+// (T33): how long the thread was busy and how long idle, by part (script, style and layout, paint,
+// garbage collection, parse, other);
 // every React commit's moment; for each frame of the first payload, in the order they arrived, how
 // long the page's own handlers of it ran, how long the thread was busy, by part, between its write
 // and its arrival, and, from its arrival to the next frame's (the paint's, for the last), the time
@@ -75,14 +86,18 @@
 // else what started it, lib.ts's mainThreadTasks).
 //
 //   bun paint.ts --url <server> --database <url> --project INFRA --case <84d-compare|28d|84d-author> \
-//     [--warmed <file> --restarted <file>] [--split 1 --server-log <file>] [--rate stated|ten] \
+//     --profile <dir> [--restarts <dir>] [--fresh-profile 1] [--both-ways 1] \
+//     [--split 1 --server-log <file>] [--rate stated|ten] \
 //     [--node <node>] [--instance-type <machine type>] \
 //     [--quiet 30] [--catalog 65] [--timeout 120] [--author <login>] \
 //     [--sections cards,legion,ci,deploys,logged] [--login alice]
 //
-// The handshake: with --warmed, once the cold navigation is done the step writes that file and
-// waits for the one --restarted names, which run.sh writes once the restarted server serves, then
-// signs in to it again; with neither, the timed navigation follows on the same server.
+// --profile names the directory the reader's profile is kept in, empty before the case: one
+// profile for every load (`reader` beneath it), or with --fresh-profile 1 one a load (its name
+// beneath it). The handshake: with --restarts, before each load but the first the step writes
+// `restart-<n>` in that directory, for the n-th restart, and waits for `restarted-<n>`, which
+// run.sh writes once the restarted server serves, then signs in to it again; with none, every
+// load runs on the same server.
 //
 // The cases: 84d-compare, 84 days with the compare range the header defaults to (the 84 days
 // before); 28d, the default 28 days with the compare range off; 84d-author, 84 days with a compare
@@ -105,28 +120,33 @@
 // delivery view's snapshot arrived and was parsed), the server's time for its read and its
 // snapshot's (its statements and the server's own work between them, from the snapshot's begin to
 // its commit), and when its snapshot arrived and was parsed (the ruling's item 3).
-// Budgets (spec R4, R17; k4 and k19), each time the judged one: the first paint within 400 ms of
-// the navigation; every section drawn within 2 s of it, with no scroll; the narrowed cards drawn
-// within 2 s of it; no section's box a size other than the one it was first shown at by the time
-// its section is drawn; the first payload at most 300 KB compressed; and, at the stated rate, at
-// most 150 ms of database time at 84 days with a compare range and 60 ms at 28 days with none, as
-// measured. At ten times the stated rate (--rate ten) the database time counts inside the judged
-// 0.4 s and has no bound of its own: over 150 or 60 ms it prints a RECORD line, which fails
-// nothing. A case fails besides when it has no index, a page refused its throttling rate, a moment
-// has no judged time, or the page was not 1440×900 at device scale 1 at its top; an unread machine
-// type fails nothing. A bundle load alone over 400 ms fails nothing: its line goes to the architect
-// with its numbers (ledger item 62). Each line is a RESULT, each missed budget a FAIL, and the step
-// exits 1 when any FAIL was printed; the boot's, the split's and the narrowed read's fields judge
-// nothing.
-import { existsSync, writeFileSync } from "node:fs";
+// Budgets (spec R4, R17; k4 and k19), each time the timed load's judged one: the first paint
+// within 400 ms of the navigation; every section drawn within 2 s of it, with no scroll; the
+// narrowed cards drawn within 2 s of it; no section's box a size other than the one it was first
+// shown at by the time its section is drawn; the first payload at most 300 KB compressed; and, at
+// the stated rate, at most 150 ms of database time at 84 days with a compare range and 60 ms at 28
+// days with none, as measured. At ten times the stated rate (--rate ten) the database time counts
+// inside the judged 0.4 s and has no bound of its own: over 150 or 60 ms it prints a RECORD line,
+// which fails nothing. A case fails besides when it has no index, a moment of its timed load has
+// no judged time (a timed load run under CPU throttling among them), its timed load's trace holds
+// no compile that ran stored code, the cold load or the warm run did not draw, or the page was not
+// 1440×900 at device scale 1 at its top; an unread machine type fails nothing. A bundle load alone
+// over 400 ms fails nothing: its line goes to the architect with its numbers (ledger item 62). Each
+// line is a RESULT, each missed budget a FAIL, and the step exits 1 when any FAIL was printed; the
+// boot's, the split's, the narrowed read's and the RECORD lines' fields judge nothing.
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 import {
+  type Browser,
+  type BrowserContext,
   benchmarkIndex,
   boxChange,
   busyIn,
   busyWithin,
-  type CDPSession,
+  type CodeCache,
   type Counted,
+  codeCacheOf,
   counted,
   database,
   exitStatus,
@@ -138,13 +158,14 @@ import {
   gzipBytes,
   type Instrumented,
   inFirstScreen,
+  type Judged,
   judge,
   judgedFields,
   LIGHT_TRACE_CATEGORIES,
   LiveLog,
   LOGGED,
   type Logged,
-  launchChromium,
+  launchReader,
   logSize,
   mainThreadTasks,
   mark,
@@ -155,7 +176,6 @@ import {
   type Page,
   REFERENCE_INDEX,
   type Rect,
-  readerContext,
   readInstrument,
   recomputes,
   recordLine,
@@ -170,6 +190,7 @@ import {
   speedFields,
   speedOf,
   splitOf,
+  switchOf,
   TASK_PARTS,
   type Task,
   type TaskPart,
@@ -189,20 +210,20 @@ const catalogMs = numberOf(given, "catalog", 65) * 1000;
 const timeoutMs = numberOf(given, "timeout", 120) * 1000;
 const sections = (given.get("sections") ?? "cards,legion,ci,deploys,logged").split(",");
 const login = given.get("login") ?? "alice";
-const warmedFile = given.get("warmed");
-const restartedFile = given.get("restarted");
+const profileDir = need(given, "profile");
+const restartsDir = given.get("restarts");
+const freshProfile = switchOf(given, "fresh-profile");
+const bothWays = switchOf(given, "both-ways");
 const split = splitOf(given);
 const serverLog = given.get("server-log");
 const node = given.get("node") ?? "";
 const instanceType = given.get("instance-type") ?? "";
-if ((warmedFile === undefined) !== (restartedFile === undefined))
-  throw new Error(
-    "--warmed and --restarted name the handshake's two files, together or not at all"
-  );
 if (serverLog !== undefined && !split)
   throw new Error(
     "--server-log is read by a split run alone (--split 1), whose server logs at debug"
   );
+/** How each load's line names the profile it ran in: one kept on disk, or a fresh one a load. */
+const profileKind = freshProfile ? "fresh" : "kept";
 
 const BUDGET_PAINT_MS = 400;
 const BUDGET_EVERY_SECTION_MS = 2000;
@@ -345,94 +366,267 @@ function bootOf(page: Page): Promise<Boot> {
   );
 }
 
-const browser = await launchChromium();
-// The host's speed, measured in this Chromium before the case (the ruling's B4), which sets how
-// every time of the case is judged (the header).
-const speed = speedOf(await benchmarkIndex(browser));
+/** A reader's Chromium and its one context, which keeps its profile on disk (lib.ts's
+ *  launchReader). */
+interface Reader {
+  browser: Browser;
+  context: BrowserContext;
+}
+// Declared wide, so the step's end reads the reader readerFor left, not the null it starts as.
+let reader = null as Reader | null;
+
+/** The reader a load runs in, signed in to the server that runs now: the case's one Chromium on
+ *  its one profile (`reader` beneath --profile), launched for the first load; or, with
+ *  --fresh-profile 1, a Chromium of the load's own on a fresh profile (the load's name beneath
+ *  --profile), the last load's closed first. A profile that holds anything before its first load
+ *  is refused, since that load would not be cold. */
+async function readerFor(load: string): Promise<Reader> {
+  if (reader !== null && !freshProfile) {
+    await signIn(reader.context, base, login);
+    return reader;
+  }
+  await reader?.context.close();
+  const profile = join(profileDir, freshProfile ? load : "reader");
+  mkdirSync(profile, { recursive: true });
+  if (readdirSync(profile).length > 0)
+    throw new Error(`the profile ${profile} holds files before its first load, which is not cold`);
+  reader = await launchReader(profile, base, login, split);
+  return reader;
+}
+
+let restarts = 0;
+
+/** The handshake (the header): asks run.sh to restart the server, waits until the new process
+ *  serves, and answers once it does; with no --restarts the next load runs on the same server. */
+async function restartServer(): Promise<void> {
+  if (restartsDir === undefined) return;
+  restarts++;
+  writeFileSync(join(restartsDir, `restart-${restarts}`), `${new Date().toISOString()}\n`);
+  const restarted = join(restartsDir, `restarted-${restarts}`);
+  const deadline = Date.now() + RESTART_WAIT_MS;
+  while (!existsSync(restarted)) {
+    if (Date.now() > deadline)
+      throw new Error(`run.sh wrote no ${restarted} within ${RESTART_WAIT_MS} ms`);
+    await sleep(200);
+  }
+}
+
+const first = await readerFor("cold");
+// The host's speed, measured in the reader's Chromium before the loads (the ruling's B4), which
+// sets how every time of the case is judged (the header).
+const speed = speedOf(await benchmarkIndex(first.browser));
 const machine = speedFields(speed, node, instanceType);
-const traceCategories = split
-  ? TRACE_CATEGORIES
-  : speed !== null && speed.scale !== null
-    ? LIGHT_TRACE_CATEGORIES
-    : null;
+const traceCategories = split ? TRACE_CATEGORIES : LIGHT_TRACE_CATEGORIES;
 mark(
-  `paint case=${which}: Chromium ${browser.version()}, ${base}${path}${split ? " (a split run)" : ""}, ${machine}`
+  `paint case=${which}: Chromium ${first.browser.version()}, ${base}${path}${split ? " (a split run)" : ""}, ${machine}, ` +
+    `${freshProfile ? "a fresh profile for each load (the negative control)" : "one profile kept on disk"}${bothWays ? ", both ways" : ""}`
 );
 result(
-  `tab paint machine case=${which} rate=${rate} ${machine} ` +
-    `cpu=${speed === null ? "none" : speed.throttle !== null ? "throttled" : "unthrottled"} ` +
-    `main_thread_from=${speed === null || speed.scale === null ? "none" : split ? "split_trace" : "light_trace"}`
+  `tab paint machine case=${which} rate=${rate} ${machine} cpu=unthrottled ` +
+    `main_thread_from=${speed === null ? "none" : split ? "split_trace" : "light_trace"} ` +
+    `profile=${profileKind} both_ways=${bothWays}`
 );
 if (speed === null)
   fail(
     `tab paint case=${which} rate=${rate}: the host's BenchmarkIndex was not measured, so no time of the case is judged`
   );
-const context = await readerContext(browser, base, login, split);
-// The DevTools sessions that hold each page's CPU throttling, kept until the pages close.
-const sessions: CDPSession[] = [];
 
-/** Throttles `one`'s CPU at index ÷ 1500 where the host is above the reference: whether its
- *  times are judged as measured, false (and a FAIL) where Chromium refused the rate. */
-async function throttled(one: Page, what: string): Promise<boolean> {
-  if (speed === null || speed.throttle === null) return true;
-  const session = await throttle(context, one, speed.throttle);
-  if (session !== null) {
-    sessions.push(session);
-    return true;
+/** What one load's navigation read: when the step called it and when it saw every section drawn
+ *  (0 where they did not all draw), where `readDatabase` the database's statements then and once
+ *  the narrowed cards drew (none for a load that reads no database), the instrument's record and
+ *  the screen, and from the load's trace its main thread and its compiles, with the CPU
+ *  throttling the page ran under (`throttled`, null where it ran with none). */
+interface Navigation {
+  called: number;
+  paintedAt: number;
+  paintReadAt: number;
+  atPaint: Counted[];
+  atNarrowed: Counted[] | null;
+  record: Instrumented;
+  screen: Screen;
+  main: { events: number; tasks: Task[] } | null;
+  cache: CodeCache | null;
+  throttled: number | null;
+}
+
+/** Navigates `page` of `one` to the tab, traced (traceCategories) from just before its navigation
+ *  until every section is drawn and, in the author case, the narrowed cards. `whose` names the
+ *  load in what `missed` prints where a wait ran out. */
+async function navigate(
+  one: Reader,
+  page: Page,
+  whose: string,
+  missed: (line: string) => void,
+  readDatabase: boolean,
+  throttled: number | null
+): Promise<Navigation> {
+  await one.browser.startTracing(page, { categories: traceCategories, screenshots: false });
+  const called = Date.now();
+  await page.goto(`${base}${path}`, { waitUntil: "commit", timeout: timeoutMs });
+  // When the step saw every section drawn: the first payload and the paint's database time are
+  // cut there.
+  let paintedAt = 0;
+  try {
+    await page.waitForFunction(drawnAll, undefined, { polling: 25, timeout: timeoutMs });
+    paintedAt = Date.now();
+  } catch (error) {
+    missed(
+      `tab paint case=${which} rate=${rate}: ${whose} sections did not all draw within ${timeoutMs} ms: ${String(error).slice(0, 200)}`
+    );
   }
-  fail(
-    `tab paint case=${which} rate=${rate}: Chromium refused the CPU throttling rate ${speed.throttle} (index ${speed.index} ÷ ${REFERENCE_INDEX}) on the ${what} page, so its times are not judged`
-  );
-  return false;
+  const paintReadAt = Date.now();
+  const atPaint = readDatabase ? await counted(db) : [];
+  const screen = await screenOf(page);
+  let atNarrowed: Counted[] | null = null;
+  if (chosen.narrowed && paintedAt > 0) {
+    try {
+      await page.waitForFunction(
+        "(() => { const n = window.__evalbench.narrowing; return n.narrowed !== undefined && n.narrowed.painted !== undefined; })()",
+        undefined,
+        { polling: 25, timeout: timeoutMs }
+      );
+      atNarrowed = readDatabase ? await counted(db) : [];
+    } catch (error) {
+      missed(
+        `tab paint case=${which} rate=${rate}: ${whose} narrowed cards did not draw within ${timeoutMs} ms of every section's drawing: ${String(error).slice(0, 200)}`
+      );
+    }
+  }
+  const trace: unknown = JSON.parse((await one.browser.stopTracing()).toString("utf8"));
+  return {
+    called,
+    paintedAt,
+    paintReadAt,
+    atPaint,
+    atNarrowed,
+    record: await readInstrument(page),
+    screen,
+    main: mainThreadTasks(trace, path),
+    cache: codeCacheOf(trace, path),
+    throttled,
+  };
 }
 
-// The cold navigation: the tab opened once in the new context, which loads the app's JavaScript
-// into the context's cache, its first paint and its time to every section drawn, the bundle's size
-// and its load time recorded (ledger item 62), throttled as the timed page is.
-const cold = await context.newPage();
-await throttled(cold, "cold");
-await cold.goto(`${base}${path}`, { waitUntil: "commit", timeout: timeoutMs });
-let coldPaint: { firstPaint: number | null; everySection: number | null } = {
-  firstPaint: null,
-  everySection: null,
-};
-try {
-  await cold.waitForFunction(drawnAll, undefined, { polling: 25, timeout: timeoutMs });
-  coldPaint = paintTimes(await readInstrument(cold), await screenOf(cold));
-} catch (error) {
-  fail(
-    `tab paint case=${which} rate=${rate}: the cold browser's sections did not all draw within ${timeoutMs} ms: ${String(error).slice(0, 200)}`
+/** A load's moments from its navigation (paintTimes), in the author case the narrowed cards' too,
+ *  each judged (lib.ts's judge): its main-thread time is the trace's busy time before it. */
+function momentsOf(navigation: Navigation) {
+  const times = paintTimes(navigation.record, navigation.screen);
+  const narrowedAt = chosen.narrowed
+    ? times.since(navigation.record.narrowing.narrowed?.painted)
+    : null;
+  const { main } = navigation;
+  const judgedAt = (moment: number | null) =>
+    judge(
+      moment,
+      moment === null || main === null ? null : busyIn(main.tasks, 0, moment).ms,
+      speed,
+      navigation.throttled
+    );
+  return {
+    ...times,
+    narrowedAt,
+    firstPaintJudged: judgedAt(times.firstPaint),
+    everySectionJudged: judgedAt(times.everySection),
+    narrowedJudged: judgedAt(narrowedAt),
+  };
+}
+
+/** A load's compiles on its line (lib.ts's codeCacheOf), each `none` where its trace marks no
+ *  navigation of the tab. */
+function cacheFields(cache: CodeCache | null): string {
+  return (
+    `hot_compiles=${cache?.hot ?? "none"} hot_v8_compile=${cache?.hotClassic ?? "none"} ` +
+    `hot_v8_compile_module=${cache?.hotModule ?? "none"} cache_consumed_bytes=${cache?.consumedBytes ?? "none"} ` +
+    `cache_rejected=${cache?.rejected ?? "none"} compiles=${cache?.compiles ?? "none"}`
   );
 }
-const coldBundle = await bundleOf(cold);
-await cold.close();
+
+/** A load recorded beside the timed one (the header): its navigation, the bundle its page loaded,
+ *  and its moments, raw and judged (momentsOf). */
+interface RecordedLoad {
+  navigation: Navigation;
+  bundle: Bundle;
+  firstPaint: number | null;
+  firstPaintJudged: Judged | null;
+  everySection: number | null;
+  everySectionJudged: Judged | null;
+  narrowedAt: number | null;
+  narrowedJudged: Judged | null;
+}
+
+/** Runs the load `name` in a new page of `one`, its CPU throttled at `throttled` where that is
+ *  not null (the both-ways run's fourth load, whose caller holds the throttling), after the quiet
+ *  wait for the server's start to settle; `missed` prints a wait that ran out. */
+async function recordLoad(
+  name: string,
+  one: Reader,
+  page: Page,
+  throttled: number | null,
+  missed: (line: string) => void
+): Promise<RecordedLoad> {
+  await sleep(quietMs);
+  const navigation = await navigate(one, page, `the ${name} load's`, missed, false, throttled);
+  const bundle = await bundleOf(page);
+  await page.close();
+  const moments = momentsOf(navigation);
+  return {
+    navigation,
+    bundle,
+    firstPaint: moments.firstPaint,
+    firstPaintJudged: moments.firstPaintJudged,
+    everySection: moments.everySection,
+    everySectionJudged: moments.everySectionJudged,
+    narrowedAt: moments.narrowedAt,
+    narrowedJudged: moments.narrowedJudged,
+  };
+}
+
+/** Prints a recorded load's RECORD line (the header): its judged moments, its compiles and its CPU
+ *  throttling, after `before` loads in its profile. */
+function recordLoadLine(name: string, before: number, load: RecordedLoad): void {
+  recordLine(
+    `tab paint load=${name} case=${which} rate=${rate} loads_before=${before} profile=${profileKind} ` +
+      `${judgedFields("first_paint", load.firstPaint, load.firstPaintJudged)} ` +
+      `${judgedFields("every_section", load.everySection, load.everySectionJudged)} ` +
+      `${chosen.narrowed ? `${judgedFields("narrowed_cards", load.narrowedAt, load.narrowedJudged)} ` : ""}` +
+      `${cacheFields(load.navigation.cache)} cpu_throttle_rate=${load.navigation.throttled ?? "none"} ${machine}`
+  );
+}
+
+// The cold load: the tab opened in the profile while it is empty, which loads the app's
+// JavaScript into it; its times, the bundle's size and its load time (ledger item 62).
+const coldLoad = await recordLoad("cold", first, await first.context.newPage(), null, fail);
+const coldBundle = coldLoad.bundle;
 const bundleOver = coldBundle.loadedMs !== null && coldBundle.loadedMs > BUDGET_PAINT_MS;
 result(
-  `tab paint case=${which} rate=${rate} cold_first_paint_raw_ms=${ms(coldPaint.firstPaint)} ` +
-    `cold_every_section_raw_ms=${ms(coldPaint.everySection)} bundle_files=${coldBundle.files} ` +
+  `tab paint case=${which} rate=${rate} cold_first_paint_raw_ms=${ms(coldLoad.firstPaint)} ` +
+    `cold_every_section_raw_ms=${ms(coldLoad.everySection)} bundle_files=${coldBundle.files} ` +
     `bundle_bytes=${coldBundle.decoded} bundle_encoded_bytes=${coldBundle.encoded} bundle_transfer_bytes=${coldBundle.transfer} ` +
-    `bundle_load_ms=${ms(coldBundle.loadedMs)} bundle_load_over_${BUDGET_PAINT_MS}_ms=${bundleOver} server_restarted_after=${warmedFile !== undefined} ${machine}`
+    `bundle_load_ms=${ms(coldBundle.loadedMs)} bundle_load_over_${BUDGET_PAINT_MS}_ms=${bundleOver} server_restarted_after=${restartsDir !== undefined} ${machine}`
 );
+recordLoadLine("cold", 0, coldLoad);
 if (bundleOver)
   mark(
     `paint case=${which}: the bundle alone loads in ${ms(coldBundle.loadedMs)} ms, over ${BUDGET_PAINT_MS} ms: this goes to the architect with its numbers (ledger item 62)`
   );
 
-// The handshake: run.sh restarts the server, and the reader signs in to the new process.
-if (warmedFile !== undefined && restartedFile !== undefined) {
-  writeFileSync(warmedFile, `${new Date().toISOString()}\n`);
-  const deadline = Date.now() + RESTART_WAIT_MS;
-  while (!existsSync(restartedFile)) {
-    if (Date.now() > deadline)
-      throw new Error(`run.sh wrote no ${restartedFile} within ${RESTART_WAIT_MS} ms`);
-    await sleep(200);
-  }
-  await signIn(context, base, login);
-}
+// The warm run: the first reader of a restarted server after one load in the profile.
+await restartServer();
+const warmReader = await readerFor("warm-run");
+const warmLoad = await recordLoad(
+  "warm-run",
+  warmReader,
+  await warmReader.context.newPage(),
+  null,
+  fail
+);
+recordLoadLine("warm-run", 1, warmLoad);
 
-const page = await context.newPage();
-// A page above the reference whose throttling Chromium refused has no judged time.
-const judgedSpeed = (await throttled(page, "timed")) ? speed : null;
+// The timed load: the first reader of a restarted server after two loads in the profile, the
+// one the case judges.
+await restartServer();
+const hot = await readerFor("hot");
+const page = await hot.context.newPage();
 const live = new LiveLog(true);
 live.listen(page);
 const requests: { url: string; at: number }[] = [];
@@ -449,65 +643,29 @@ result(
   `tab paint case=${which} rate=${rate} catalog_statements=${catalog.size} catalog_calls=${background.reduce((n, one) => n + one.calls, 0)} catalog_db_ms=${ms(background.reduce((n, one) => n + one.ms, 0))}`
 );
 
-// The paint: pg_stat_statements reset, the navigation in the warm browser, every section drawn,
-// and pg_stat_statements read then; the server's log is read from here on. Where the page runs
-// unthrottled, or in a split run, Chromium is traced (traceCategories) from just before the
-// navigation until every section, and in the author case the narrowed cards, have been drawn.
+// The paint: pg_stat_statements reset, the timed navigation, every section drawn, and
+// pg_stat_statements read then; the server's log is read from here on (navigate).
 const logFrom = serverLog === undefined ? 0 : logSize(serverLog);
 await resetStatements(db);
-if (traceCategories !== null)
-  await browser.startTracing(page, { categories: traceCategories, screenshots: false });
-const called = Date.now();
-await page.goto(`${base}${path}`, { waitUntil: "commit", timeout: timeoutMs });
-// When the step saw every section drawn: the first payload and the paint's database time are cut
-// there.
-let paintedAt = 0;
-try {
-  await page.waitForFunction(drawnAll, undefined, { polling: 25, timeout: timeoutMs });
-  paintedAt = Date.now();
-} catch (error) {
-  fail(
-    `tab paint case=${which} rate=${rate}: the sections did not all draw within ${timeoutMs} ms: ${String(error).slice(0, 200)}`
-  );
-}
-const paintReadAt = Date.now();
-const atPaint = await counted(db);
-const screen = await screenOf(page);
-let atNarrowed: Counted[] | null = null;
-if (chosen.narrowed && paintedAt > 0) {
-  try {
-    await page.waitForFunction(
-      "(() => { const n = window.__evalbench.narrowing; return n.narrowed !== undefined && n.narrowed.painted !== undefined; })()",
-      undefined,
-      { polling: 25, timeout: timeoutMs }
-    );
-    atNarrowed = await counted(db);
-  } catch (error) {
-    fail(
-      `tab paint case=${which} rate=${rate}: the narrowed cards did not draw within ${timeoutMs} ms of every section's drawing: ${String(error).slice(0, 200)}`
-    );
-  }
-}
-const trace = traceCategories === null ? null : await browser.stopTracing();
-const record: Instrumented = await readInstrument(page);
-const warmBundle = await bundleOf(page);
+const timed = await navigate(hot, page, "the", fail, true, null);
+const { called, paintedAt, paintReadAt, atPaint, atNarrowed, record, screen, main } = timed;
+const hotBundle = await bundleOf(page);
 const boot = await bootOf(page);
 const timelineState = await page.evaluate<string | null>(
   `(() => { const e = document.querySelector('[data-section="timeline"]'); return e ? e.getAttribute("data-state") : null; })()`
 );
 
-const { firstPaint, everySection, listTimes, perSection, since } = paintTimes(record, screen);
-// The page's main thread from the navigation, from the trace, and each moment judged by it
-// (lib.ts's judge): its busy time before the moment is the moment's main-thread time.
-const main = trace === null ? null : mainThreadTasks(JSON.parse(trace.toString("utf8")), path);
-const judgedAt = (moment: number | null) =>
-  judge(
-    moment,
-    moment === null || main === null ? null : busyIn(main.tasks, 0, moment).ms,
-    judgedSpeed
-  );
-const firstPaintJudged = judgedAt(firstPaint);
-const everySectionJudged = judgedAt(everySection);
+const {
+  firstPaint,
+  everySection,
+  listTimes,
+  perSection,
+  since,
+  narrowedAt,
+  firstPaintJudged,
+  everySectionJudged,
+  narrowedJudged,
+} = momentsOf(timed);
 // Each section's box, from when it was first shown (its drawing, where the app set no box mark)
 // to when its section was drawn, in the page's own moments (lib.ts's boxChange).
 const boxes = perSection.map((one) => {
@@ -668,7 +826,7 @@ if (chosen.narrowed) {
     routeQuery.set("from", from);
     routeQuery.set("to", to);
     await resetStatements(db);
-    const answer = await context.request.get(
+    const answer = await hot.context.request.get(
       `${base}/api/v1/projects/${encodeURIComponent(project)}/evals?${routeQuery}`,
       {}
     );
@@ -728,8 +886,11 @@ result(
     `scroll=${screen.scrollX},${screen.scrollY} navigation_called_before_start_ms=${ms(record.start - called)} ` +
     `sections=[${perSection.map((one) => `${one.id}=${ms(one.shown)}/${ms(one.drawn)}${one.inView ? "(first screen)" : ""}`).join(" ")}] ` +
     `job_lists=[${listTimes.map(([id, at, bad]) => `${id}=${ms(at)}${bad ? "(failed)" : ""}`).join(" ")}] timeline=${timelineState} ` +
-    `warm_bundle_transfer_bytes=${warmBundle.transfer} warm_bundle_load_ms=${ms(warmBundle.loadedMs)} ` +
-    `cold_first_paint_raw_ms=${ms(coldPaint.firstPaint)} cold_every_section_raw_ms=${ms(coldPaint.everySection)}`
+    `hot_bundle_transfer_bytes=${hotBundle.transfer} hot_bundle_load_ms=${ms(hotBundle.loadedMs)} ` +
+    `${cacheFields(timed.cache)} cpu_throttle_rate=${timed.throttled ?? "none"} loads_before=2 profile=${profileKind} ` +
+    `cold_first_paint_raw_ms=${ms(coldLoad.firstPaint)} cold_first_paint_judged_ms=${ms(coldLoad.firstPaintJudged?.judged)} ` +
+    `cold_every_section_raw_ms=${ms(coldLoad.everySection)} ` +
+    `warm_run_first_paint_raw_ms=${ms(warmLoad.firstPaint)} warm_run_first_paint_judged_ms=${ms(warmLoad.firstPaintJudged?.judged)}`
 );
 result(
   `tab paint boxes case=${which} rate=${rate} box_marks=${boxes.filter((one) => one.marked).length} ` +
@@ -900,8 +1061,6 @@ if (split) {
   result(`tab paint main case=${which} rate=${rate} ${mainFields.join(" ")}`);
 }
 
-const narrowedAt = chosen.narrowed ? since(record.narrowing.narrowed?.painted) : null;
-const narrowedJudged = judgedAt(narrowedAt);
 if (chosen.narrowed) {
   const cardsAt = since(record.sections.cards?.drawn?.painted);
   const minus = (a: number | null, b: number | null) => (a === null || b === null ? null : a - b);
@@ -956,6 +1115,12 @@ judgedBound("the first paint", firstPaint, firstPaintJudged, BUDGET_PAINT_MS);
 judgedBound("every section's drawing", everySection, everySectionJudged, BUDGET_EVERY_SECTION_MS);
 if (chosen.narrowed)
   judgedBound("the narrowed cards' drawing", narrowedAt, narrowedJudged, BUDGET_NARROWED_MS);
+// The proof that the timed load is hot (the header): a compile in its trace that ran on code V8
+// had stored for the script.
+if (timed.cache === null || timed.cache.hot === 0)
+  fail(
+    `tab paint case=${which} rate=${rate}: the timed load's trace holds no v8.compile or v8.compileModule event that consumed V8's code cache (${cacheFields(timed.cache)}; profile=${profileKind}), so the timed load was not a hot run`
+  );
 for (const one of boxes) {
   if (one.changed === null)
     fail(
@@ -1008,6 +1173,41 @@ if (timelineState !== "closed")
     `tab paint case=${which} rate=${rate}: the merge timeline is ${timelineState}, not closed, on the first paint`
   );
 
-await browser.close();
+// The both-ways run (the header), which judges nothing: a fourth load, the first reader of a
+// restarted server after the timed one, its CPU throttled at index ÷ 1500 and each time taken as
+// measured, set beside the timed load's scaled judged times.
+if (bothWays) {
+  if (speed === null || speed.scale <= 1)
+    recordLine(
+      `tab paint both-ways case=${which} rate=${rate} ${machine} throttle_rate=none: the host's index is ${speed === null ? "unread" : `at or below ${REFERENCE_INDEX}`}, so no throttling slows its page to the reference, and no throttled load ran`
+    );
+  else {
+    await page.close();
+    await restartServer();
+    const one = await readerFor("throttled");
+    const throttledPage = await one.context.newPage();
+    // The DevTools session that holds the page's CPU throttling, kept until the page closes.
+    const session = await throttle(one.context, throttledPage, speed.scale);
+    if (session === null) {
+      await throttledPage.close();
+      recordLine(
+        `tab paint both-ways case=${which} rate=${rate} ${machine} throttle_rate=refused: Chromium refused the CPU throttling rate ${speed.scale}, so no throttled load ran`
+      );
+    } else {
+      const throttled = await recordLoad("throttled", one, throttledPage, speed.scale, recordLine);
+      recordLoadLine("throttled", 3, throttled);
+      recordLine(
+        `tab paint both-ways case=${which} rate=${rate} ${machine} throttle_rate=${speed.scale} ` +
+          `first_paint_scaled_judged_ms=${ms(firstPaintJudged?.judged)} first_paint_throttled_judged_ms=${ms(throttled.firstPaint)} ` +
+          `every_section_scaled_judged_ms=${ms(everySectionJudged?.judged)} every_section_throttled_judged_ms=${ms(throttled.everySection)}` +
+          (chosen.narrowed
+            ? ` narrowed_cards_scaled_judged_ms=${ms(narrowedJudged?.judged)} narrowed_cards_throttled_judged_ms=${ms(throttled.narrowedAt)}`
+            : "")
+      );
+    }
+  }
+}
+
+await reader?.context.close();
 await db.close();
 process.exit(exitStatus());

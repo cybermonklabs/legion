@@ -53,12 +53,18 @@
 # tab is the Evals tab in Chromium (evalbench/tab, through the Playwright packages/dispatch locks),
 # at the run rate its last argument names, which its lines carry: once the consumers have caught
 # up, for each of the paint's three cases (84 days with a compare range, 28 days with none, and 84
-# days from an address that sets the author facet) the server starts, tab/paint.ts opens the tab
-# once in a new browser, which loads the app's JavaScript (the cold-browser time, the bundle's size
-# and its load time), the server starts again, and the tab's first reader is timed in that warm
-# browser (the ruling of dispatch://INFRA-2918's ledger item 62: paint.ts writes --warmed once the
-# cold navigation is done, and this script writes --restarted once the new process serves); then
-# the server starts once more and INFRA-2916's write drive, phases A to D, runs with the tab open
+# days from an address that sets the author facet) the server starts and tab/paint.ts opens the tab
+# three times in one Chromium whose profile it keeps on disk (--profile, empty before the case),
+# each time as the first reader of a server just started: the cold load, in the empty profile
+# (which loads the app's JavaScript: the bundle's size and its load time); the warm run, after that
+# one load; and the timed load, after those two, which runs the code V8 stored for the app's
+# scripts on the load before (a hot run: the ruling of
+# dispatch://INFRA-2918/comment/1d5d8c4f-0ea7-40ec-9f90-65715eabf0e6, two warm loads, a restart,
+# then the timed load). Before each load but the first, paint.ts asks for a restart (restart-<n>
+# in --restarts), and this script restarts the server under it and answers (restarted-<n>) once
+# the new process serves. The case judges the timed load; the cold load's and the warm run's
+# times are RECORD lines beside it. Then the
+# server starts once more and INFRA-2916's write drive, phases A to D, runs with the tab open
 # on two pages and the merge timeline open on each (tab/recompute.ts). The server serves the built
 # web app (EVALBENCH_WEB_DIST) and signs its readers in through dev sign-in, with the cookie
 # identity a deployment uses. A plain run judges every bound and runs no instrument of the split's;
@@ -70,19 +76,24 @@
 # slowest writes state.
 #
 # The tab's browser times are judged by INFRA-979's ruling on the first screen and the machine
-# (dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0; k4 and k19 of the
-# Verification document's v23; tab/lib.ts's header): every page is 1440×900 at device scale 1, at
-# the top of the page; the first paint ends at the first screen, within 0.4 s, and every section is
-# drawn within 2 s, with no scroll, each box at one size from when it is shown to when its section
-# draws. Each paint case first measures the host's Lighthouse BenchmarkIndex in its own Chromium:
-# above 1500 its pages run with the CPU throttled at index ÷ 1500 and each time is judged as
-# measured, and at or below 1500 they run unthrottled and each time is judged as its waits plus its
-# main-thread time × index ÷ 1500, from a trace of the paint. The server's time (the waits, the
-# database time, the payload, the narrowed read and the recompute) counts as measured, so the
-# drive is not throttled. Each case's lines carry the index, the throttling rate or the scale, the
-# node (EVALBENCH_NODE) and its machine type (EVALBENCH_INSTANCE_TYPE, `unread` where job.sh read
-# none, whose type the run's reader records from outside). At ten times the stated rate the first
-# paint's database time counts inside the judged 0.4 s and over 150 or 60 ms prints a RECORD line.
+# (dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0, as its ruling of 2026-11-29
+# above amends it; k4 and k19 of the Verification document's v24; tab/lib.ts's header): every
+# page is 1440×900 at device scale 1, at the top of the page; the first paint ends at the first
+# screen, within 0.4 s, and every section is drawn within 2 s, with no scroll, each box at one size
+# from when it is shown to when its section draws. Each paint case first measures the host's
+# Lighthouse BenchmarkIndex in its own Chromium; every load runs with no CPU throttling, whatever the
+# index, and each time is judged as its waits plus its main-thread time × index ÷ 1500, from a trace
+# of the load (with category v8). The timed load's trace must hold a compile that ran on code V8 had
+# stored (`hot_compiles` above 0), or the case fails. The server's time (the waits, the database
+# time, the payload, the narrowed read and the recompute) counts as measured, so the drive is not
+# scaled. Each case's lines carry the index, the scale, the node (EVALBENCH_NODE) and its machine
+# type (EVALBENCH_INSTANCE_TYPE, `unread` where job.sh read none, whose type the run's reader
+# records from outside). At ten times the stated rate the first paint's database time counts inside
+# the judged 0.4 s and over 150 or 60 ms prints a RECORD line. EVALBENCH_FRESH_PROFILE=1 is the
+# checks' negative control: each load gets a fresh profile, so the timed load runs no stored code
+# and its FAIL line shows. EVALBENCH_BOTH_WAYS=1, which judges nothing, adds to each case a fourth
+# load after the timed one, after one more restart, with the CPU throttled at index ÷ 1500 on a
+# host above 1500, and a RECORD line that sets its times beside the timed load's scaled ones.
 #
 # capture-base is k22's capture at the base head (legion/INFRA-978 82380570f8) over the
 # one-project fixture: once the consumers have caught up, GET /api/v1/delivery/timeline for the 84
@@ -133,6 +144,11 @@
 #                         packages/dispatch, and the built web app the server serves
 #   EVALBENCH_RECOMPUTE_ARGS  tab: more flags for tab/recompute.ts (its phases' sizes)
 #   EVALBENCH_SPLIT       tab: 1 for a split run (the tab's header above), 0 or unset for a plain one
+#   EVALBENCH_FRESH_PROFILE   tab: 1 for the checks' negative control, each load of a case on a
+#                         fresh profile (tab/paint.ts's --fresh-profile 1), 0 or unset for one profile
+#                         kept on disk for the case's loads
+#   EVALBENCH_BOTH_WAYS   tab: 1 for the one-off both-ways run (tab/paint.ts's --both-ways 1), which
+#                         judges nothing, 0 or unset for none
 #   EVALBENCH_BASE_TIMELINE   capture-base and pages: the capture's file
 #   EVALBENCH_PAGES       pages: the built timelinepages command
 #
@@ -233,6 +249,15 @@ if [ "$command" = tab ]; then
   web_dist=$EVALBENCH_WEB_DIST
   if [ "$split" = 1 ]; then
     server_env=(DISPATCH_LOG_LEVEL=debug)
+  fi
+  fresh_profile=${EVALBENCH_FRESH_PROFILE:-0} both_ways=${EVALBENCH_BOTH_WAYS:-0}
+  if [ "$fresh_profile" != 0 ] && [ "$fresh_profile" != 1 ]; then
+    echo "FAIL run.sh: EVALBENCH_FRESH_PROFILE is 1 or 0, not $fresh_profile"
+    exit 2
+  fi
+  if [ "$both_ways" != 0 ] && [ "$both_ways" != 1 ]; then
+    echo "FAIL run.sh: EVALBENCH_BOTH_WAYS is 1 or 0, not $both_ways"
+    exit 2
   fi
 fi
 
@@ -379,24 +404,36 @@ tab_drive_status() {
 
 if [ "$command" = tab ]; then
   for paint_case in 84d-compare 28d 84d-author; do
-    warmed=$work/paint-$paint_case.warmed restarted=$work/paint-$paint_case.restarted
-    rm -f "$warmed" "$restarted"
-    start_server "$work/server-warm-$paint_case.log"
+    # The case's profile, which paint.ts keeps on disk for the case's loads (empty before them),
+    # and the directory of its handshake: before each load but the first it writes restart-<n>
+    # there, and this script restarts the server and writes restarted-<n> once the new process
+    # serves. Every server process of the case logs to one file, which a split run's --server-log
+    # reads from the timed load's navigation on.
+    profile=$work/paint-$paint_case.profile restarts=$work/paint-$paint_case.restarts
+    server_log=$work/server-paint-$paint_case.log
+    rm -rf "$profile" "$restarts"
+    mkdir -p "$profile" "$restarts"
+    start_server "$server_log"
     split_flags=(--split "$split")
     if [ "$split" = 1 ]; then
-      split_flags+=(--server-log "$work/server-paint-$paint_case.log")
+      split_flags+=(--server-log "$server_log")
     fi
     bun "$EVALBENCH_TAB/paint.ts" --url "$url" --database "$database_url" --project INFRA --case "$paint_case" --rate "$mode" \
-      --quiet "${EVALBENCH_TAB_QUIET:-30}" --catalog "${EVALBENCH_TAB_CATALOG:-65}" --warmed "$warmed" --restarted "$restarted" \
+      --quiet "${EVALBENCH_TAB_QUIET:-30}" --catalog "${EVALBENCH_TAB_CATALOG:-65}" --profile "$profile" --restarts "$restarts" \
+      --fresh-profile "$fresh_profile" --both-ways "$both_ways" \
       --node "${EVALBENCH_NODE:-}" --instance-type "${EVALBENCH_INSTANCE_TYPE:-}" "${split_flags[@]}" &
     paint_pid=$!
-    # The cold navigation loads the app into the browser; then the server starts again under it.
-    until [ -e "$warmed" ] || ! kill -0 "$paint_pid" 2>/dev/null; do sleep 0.2; done
-    stop_server
-    if [ -e "$warmed" ]; then
-      start_server "$work/server-paint-$paint_case.log"
-      touch "$restarted"
-    fi
+    # Each load but the first is the first reader of a server started again under it: two
+    # restarts, before the warm run and before the timed load, and one more for the both-ways run.
+    restart=1
+    while :; do
+      until [ -e "$restarts/restart-$restart" ] || ! kill -0 "$paint_pid" 2>/dev/null; do sleep 0.2; done
+      [ -e "$restarts/restart-$restart" ] || break
+      stop_server
+      start_server "$server_log"
+      touch "$restarts/restarted-$restart"
+      restart=$((restart + 1))
+    done
     # A drive exits 3 (tab/lib.ts's MISSED_EXIT) where it ran to its end and printed FAIL lines, and
     # any other status but 0 where it ended in an error, which prints no FAIL line of its own: a case
     # it did not measure fails by name, never only through the exit status.
@@ -404,6 +441,7 @@ if [ "$command" = tab ]; then
     wait "$paint_pid" || drive=$?
     tab_drive_status paint.ts "--case $paint_case" "$drive"
     stop_server
+    rm -rf "$profile"
   done
   start_server "$work/server-recompute.log"
   split_flags=(--split "$split")

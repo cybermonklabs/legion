@@ -1,13 +1,16 @@
 // The split run's reading of Chromium's trace (lib.ts's mainThreadTasks and busyIn), over a trace
-// written by hand in Chromium's JSON form; and the rule each time is judged by (INFRA-979's ruling,
-// dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0): the host's speed and each
-// moment's judged time (speedOf, judge), the first screen (inFirstScreen, screenPaint) and a
-// section box's size (boxChange).
+// written by hand in Chromium's JSON form; the compiles of a load and the code cache they consumed
+// (codeCacheOf); and the rule each time is judged by (INFRA-979's ruling,
+// dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0, as its ruling of 2026-11-29
+// amends it, dispatch://INFRA-2918/comment/1d5d8c4f-0ea7-40ec-9f90-65715eabf0e6): the host's speed
+// and each moment's judged time (speedOf, judge), the first screen (inFirstScreen, screenPaint) and
+// a section box's size (boxChange).
 import { describe, expect, test } from "bun:test";
 
 import {
   boxChange,
   busyIn,
+  codeCacheOf,
   inFirstScreen,
   judge,
   mainThreadTasks,
@@ -108,31 +111,105 @@ describe("busyIn", () => {
   });
 });
 
-describe("speedOf and judge", () => {
-  test("above 1500 the page is throttled at index ÷ 1500 and each time is judged as measured", () => {
-    const speed = speedOf(2400);
-    expect(speed).toEqual({ index: 2400, throttle: 1.6, scale: null });
-    expect(judge(500, 300, speed)).toEqual({ raw: 500, judged: 500, waits: null, main: null });
-    // Throttled, no main-thread time is needed.
-    expect(judge(500, null, speed)?.judged).toBe(500);
+describe("codeCacheOf", () => {
+  /** A compile's end in the page's renderer (pid 7) or another (pid 8), times in microseconds, with
+   *  the data Chromium writes there. */
+  const compile = (name: string, ts: number, data: Record<string, unknown>, pid = 7) => ({
+    name,
+    ph: "E",
+    ts,
+    pid,
+    tid: 1,
+    args: { data: { url: "http://127.0.0.1:58111/assets/index.js", ...data } },
+  });
+  const loaded = {
+    traceEvents: [
+      ...trace.traceEvents,
+      // A compile's begin carries no data, so it is not counted twice.
+      {
+        name: "v8.compileModule",
+        ph: "B",
+        ts: 1_001_000,
+        pid: 7,
+        tid: 1,
+        args: { fileName: "index.js" },
+      },
+      // A module that ran on stored code, a classic script that did, one that found none, and one
+      // whose stored code V8 rejected.
+      compile("v8.compileModule", 1_002_000, { consumedCacheSize: 120_000, cacheRejected: false }),
+      compile("v8.compile", 1_003_000, { consumedCacheSize: 4_000, cacheRejected: false }),
+      compile("v8.compileModule", 1_004_000, {}),
+      compile("v8.compileModule", 1_005_000, { consumedCacheSize: 9_000, cacheRejected: true }),
+      // Before the page's navigation, and in another process: neither is the page's.
+      compile("v8.compileModule", 900_000, { consumedCacheSize: 50_000, cacheRejected: false }),
+      compile(
+        "v8.compileModule",
+        1_006_000,
+        { consumedCacheSize: 50_000, cacheRejected: false },
+        8
+      ),
+    ],
+  };
+
+  test("the page's compiles from its navigation, and those that ran on stored code", () => {
+    expect(codeCacheOf(loaded, PATH)).toEqual({
+      compiles: 4,
+      hot: 2,
+      hotClassic: 1,
+      hotModule: 1,
+      consumedBytes: 124_000,
+      rejected: 1,
+    });
   });
 
-  test("at or below 1500 each time is its waits plus its main-thread time × index ÷ 1500", () => {
-    const speed = speedOf(1200);
-    expect(speed).toEqual({ index: 1200, throttle: null, scale: 0.8 });
-    const judged = judge(500, 300, speed);
+  test("a load with no stored code to run is not hot, the negative control", () => {
+    const cold = {
+      traceEvents: [...trace.traceEvents, compile("v8.compileModule", 1_002_000, {})],
+    };
+    expect(codeCacheOf(cold, PATH)?.hot).toBe(0);
+    expect(codeCacheOf(trace, PATH)).toEqual({
+      compiles: 0,
+      hot: 0,
+      hotClassic: 0,
+      hotModule: 0,
+      consumedBytes: 0,
+      rejected: 0,
+    });
+  });
+
+  test("a trace that marks no navigation of the page answers none", () => {
+    expect(codeCacheOf(loaded, "/projects/OTHER/evals")).toBeNull();
+  });
+});
+
+describe("speedOf and judge", () => {
+  test("on every host each time is its waits plus its main-thread time × index ÷ 1500", () => {
+    // A host above 1500 is scaled, not throttled.
+    const fast = speedOf(2400);
+    expect(fast).toEqual({ index: 2400, scale: 1.6 });
+    expect(judge(500, 300, fast, null)).toEqual({ raw: 500, judged: 680, waits: 200, main: 300 });
+    const slow = speedOf(1200);
+    expect(slow).toEqual({ index: 1200, scale: 0.8 });
+    const judged = judge(500, 300, slow, null);
     expect(judged).toEqual({ raw: 500, judged: 440, waits: 200, main: 300 });
-    // Not the main-thread time × 1500 ÷ index, the checks' negative control: 200 + 375.
+    // Not the main-thread time × 1500 ÷ index, the checks' negative control: 200 + 375, and above
+    // 1500 200 + 187.5.
     expect(judged?.judged).not.toBe(575);
-    // The reference itself runs unthrottled and is judged as measured.
-    expect(speedOf(1500)).toEqual({ index: 1500, throttle: null, scale: 1 });
-    expect(judge(500, 300, speedOf(1500))?.judged).toBe(500);
+    expect(judge(500, 300, fast, null)?.judged).not.toBe(387.5);
+    // The reference is judged as measured.
+    expect(speedOf(1500)).toEqual({ index: 1500, scale: 1 });
+    expect(judge(500, 300, speedOf(1500), null)?.judged).toBe(500);
+  });
+
+  test("a page run under CPU throttling has no judged time", () => {
+    expect(judge(500, 300, speedOf(2400), 1.6)).toBeNull();
+    expect(judge(500, 300, speedOf(1200), 1)).toBeNull();
   });
 
   test("a moment's main-thread time is the trace's busy time before it", () => {
     const tasks = mainThreadTasks(trace, PATH)?.tasks ?? [];
     // 35 ms busy of the first 55 (busyIn above), at index 750: 20 + 35 × 0.5.
-    expect(judge(55, busyIn(tasks, 0, 55).ms, speedOf(750))).toEqual({
+    expect(judge(55, busyIn(tasks, 0, 55).ms, speedOf(750), null)).toEqual({
       raw: 55,
       judged: 37.5,
       waits: 20,
@@ -140,13 +217,14 @@ describe("speedOf and judge", () => {
     });
   });
 
-  test("no index, no moment, or unthrottled no main-thread time: no judged time", () => {
+  test("no index, no moment, or no main-thread time: no judged time", () => {
     expect(speedOf(null)).toBeNull();
     expect(speedOf(0)).toBeNull();
     expect(speedOf(Number.NaN)).toBeNull();
-    expect(judge(500, 300, null)).toBeNull();
-    expect(judge(null, 300, speedOf(1200))).toBeNull();
-    expect(judge(500, null, speedOf(1200))).toBeNull();
+    expect(judge(500, 300, null, null)).toBeNull();
+    expect(judge(null, 300, speedOf(1200), null)).toBeNull();
+    expect(judge(500, null, speedOf(1200), null)).toBeNull();
+    expect(judge(500, null, speedOf(2400), null)).toBeNull();
   });
 });
 
