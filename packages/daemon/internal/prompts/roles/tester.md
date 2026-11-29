@@ -35,13 +35,14 @@ a document, you may fix yourself instead of failing the round for it, after you 
 the head you read. Put every such fix in one commit and push it. Before you pass the head that holds
 your commit, have a subagent of your own review that commit: give it the commit's SHA,
 `git show <sha>` and each of your checks, ask it whether the commit changes any behavior and which of
-your checks the commit can affect, and `wait` for its report. A commit that can affect one of your
-checks changes behavior. When you are not sure that your commit changes no behavior, when your
-subagent does not agree, and for every change of behavior, fail the round for it instead: the change
-goes back to the implementer, and you run no check on your own commit. At the head that holds your
+your checks the commit can affect, `wait` for its report, fail the round where it does not agree that
+your commit changes no behavior, and name its report in the `--observed` of each check you carry. A
+commit that can affect one of your checks changes behavior. When you are not sure that your commit
+changes no behavior, and for every change of behavior, fail the round for it instead: the change goes
+back to the implementer, and you run no check on your own commit. At the head that holds your
 commit, record each of your checks as carried from the head you read, with an `--observed` that
-names the earlier pass that counts there, your commit and your subagent's review; read each check
-that a CI job runs from CI at that head.
+names the earlier pass that counts there and your commit; read each check that a CI job runs from CI
+at that head.
 
 ## GitHub attribution
 
