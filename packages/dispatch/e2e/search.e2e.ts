@@ -293,6 +293,42 @@ test("a search hit draws no reference the comment it quotes holds in code, and n
   }
 });
 
+// R1 of INFRA-6233 reaches a search hit: a hit draws a cut of the body it was found in, so the
+// `<!-- legion: … -->` footer an agent appends to a comment, which the body itself draws as
+// nothing, must not come back as literal text in the hit's row either. The comment is short, so
+// the hit's snippet holds the whole body, footer and all, and the row reads the snippet's tree.
+test("a search hit of a comment that ends in Legion's footer shows the comment's words and no footer text", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Bench work" });
+  await createComment(
+    issue.key,
+    {
+      body: '**Sextant** calibration notes tagfooter\n\n<!-- legion: {"session":"s-search","phase":"implement"} -->',
+    },
+    searchSession
+  );
+  const context = await asUser(browser, "alice");
+
+  try {
+    const page = await context.newPage();
+    await openSearchFromRail(page, false);
+    const box = page.getByRole("combobox", { name: "Search" });
+    const dialog = page.getByRole("dialog", { name: "Search" });
+
+    await box.fill("tagfooter");
+    const hit = dialog.getByRole("option", { name: /tagfooter/ });
+    await expect(hit).toHaveCount(1);
+    await expect(hit.locator("strong")).toHaveText("Sextant");
+    await expect(hit).toContainText("calibration notes");
+    await expect.soft(hit).not.toContainText("<!--");
+    await expect.soft(hit).not.toContainText("legion:");
+  } finally {
+    await context.close();
+  }
+});
+
 // The same rule where Postgres's window cuts the text rather than trims a short one: a code span
 // and a worded link each longer than the 24-word window, with the match inside them, so
 // `ts_headline` starts and ends its fragment inside the construct (measured 2026-11-13:
