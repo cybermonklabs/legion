@@ -2681,16 +2681,12 @@ type settleReading[T any] struct {
 }
 
 // awaitSettledOn reads until read holds and no clock has a deadline within documentSettleReach.
+// With no clocks, it just waits for read to hold. The quiet wait can call it with its own testing.TB.
 // After each read, it moves each fake to its earliest deadline if that deadline is within reach.
-// A move waits for each AfterFunc it fires to return, so the next read sees what settlement did.
+// A move waits for each AfterFunc it fires to return, so the next read sees what those callbacks did.
 // The wait returns the last value read. Its only bound is testwait.Until's, which reports the
 // last reading and every armed deadline's distance on each clock.
-func awaitSettledOn[T any](t *testing.T, what string, read func() (T, bool), clocks ...*clocktest.Fake) T {
-	t.Helper()
-	return awaitSettledOnTB(t, what, read, clocks...)
-}
-
-func awaitSettledOnTB[T any](t testing.TB, what string, read func() (T, bool), clocks ...*clocktest.Fake) T {
+func awaitSettledOn[T any](t testing.TB, what string, read func() (T, bool), clocks ...*clocktest.Fake) T {
 	t.Helper()
 	if len(clocks) == 0 {
 		return testwait.Until(t, what, read)
@@ -2745,7 +2741,7 @@ func awaitSettledDocuments(t *testing.T, database *store.Store) {
 // (docs.Service.IdleForTest). It then reads the database once: another backend's xid and, where
 // settled, a pending settlement. A read that finds work says which, and the wait reads again at
 // testwait's pace, so a writer that starts while it waits is waited for too. In either mode the wait
-// moves the fake document clocks registered on database when it begins (awaitSettledOnTB).
+// moves the fake document clocks registered on database when it begins (awaitSettledOn).
 // Its one bound is the shared wait's, whose failure names what the last read found busy and any
 // deadlines on those clocks. A database with no registered server fails at once, naming it.
 func awaitQuietDatabase(t *testing.T, database *store.Store, settled bool) {
@@ -2785,7 +2781,7 @@ func awaitQuiet(t testing.TB, database *store.Store, settled bool, heard func(qu
 	if settled {
 		what = "every document to settle, " + what
 	}
-	awaitSettledOnTB(t, what, func() (string, bool) {
+	awaitSettledOn(t, what, func() (string, bool) {
 		busy := quietBusy(t, ctx, database, name, settled, heard)
 		heard(quietRead{busy: busy})
 		return busy, busy == ""
