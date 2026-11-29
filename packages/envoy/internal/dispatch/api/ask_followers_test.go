@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func followerSessions(followers []model.AskFollower) []string {
@@ -246,10 +246,11 @@ func TestApprovalHandBackFollowsItsActorWithoutChangingTheRequester(t *testing.T
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		// The service's clock is a fake nothing moves, so no settlement the revision below arms
-		// ever runs: the document's versions are the ones the routes this test calls write.
+		// The service's clock is a fake that nothing moves and that is registered for no wait
+		// (registerQuietServerUntil), so no settlement the revision below arms ever runs: the
+		// document's versions are the ones the routes this test calls write.
 		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Approval hand-back followers", "A spec")
@@ -312,11 +313,12 @@ func TestAskBlockWrittenBySessionFollowsThatSession(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
+	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
 	issue := createInteractionIssue(t, handler, "TEST", "Ask block followers", "Context\n")
 	edited := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s-writer"},

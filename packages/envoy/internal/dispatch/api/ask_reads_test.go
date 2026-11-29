@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type askIdentity struct {
@@ -535,11 +536,12 @@ func TestIssueDetailAttachesTheBlockArtifactToEveryBlockAsk(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
+	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
 	issue := createInteractionIssue(t, handler, "TEST", "Three decisions", strings.Join([]string{
 		"Context\n",
 		":::ask{#ask-one urgency=\"med\" multiple=\"false\"}\nShip one?\n:::\n",

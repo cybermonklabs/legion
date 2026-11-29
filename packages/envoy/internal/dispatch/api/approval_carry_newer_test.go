@@ -52,11 +52,12 @@ func useNewerAskManifest(t *testing.T) {
 // newerBuildDocuments is a second Dispatch process on database, with its own document service and
 // routes, as a newer build serving the same database during a release runs. Its document service
 // runs on documentClock, with production's settle delay, and settles only when the test moves that
-// fake (awaitSettledOn).
+// fake (awaitSettledOn); its server is registered with that fake (registerQuietServerUntil), so
+// awaitSettled and the quiet waits move it too.
 func newerBuildDocuments(t *testing.T, database *store.Store, documentClock *clocktest.Fake) (http.Handler, *docs.Service) {
 	t.Helper()
 	service := docs.New(docs.Deps{Store: database, Clock: documentClock})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), service) })
+	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 	deps, err := NewDeps(DepsInput{
 		Store:       database,
 		Identity:    headerIdentity(database),
@@ -68,9 +69,10 @@ func newerBuildDocuments(t *testing.T, database *store.Store, documentClock *clo
 		t.Fatalf("new API dependencies of the newer build: %v", err)
 	}
 	mux := http.NewServeMux()
-	background := Register(mux, t.Context(), deps)
+	served := register(mux, t.Context(), deps)
+	registerQuietServerUntil(t.Cleanup, database, served, service, documentClock)
 	t.Cleanup(func() {
-		testwait.Returns(t, "the newer build's background work to return once the test's context ended", background.Wait)
+		testwait.Returns(t, "the newer build's background work to return once the test's context ended", served.waitBackground)
 	})
 	return mux, service
 }
@@ -88,11 +90,13 @@ func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReads
 	// Each build's document service runs on a fake clock of its own, as each process's timers are
 	// its own, and each wait below moves the clock of the build whose settlement it waits for.
 	thisClock, newerClock := clocktest.New(time.Now()), clocktest.New(time.Now())
-	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		service := docs.New(docs.Deps{Store: database, Clock: thisClock})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), service) })
-		return service
+	var thisService *docs.Service
+	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
+		thisService = docs.New(docs.Deps{Store: database, Clock: thisClock})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), thisService) })
+		return thisService
 	})
+	registerQuietServerUntil(t.Cleanup, database, served, thisService, thisClock)
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "TEST", "Approved newer content", "Context\n\n"+regionAsk)
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "region", "Which region goes first?", thisClock)

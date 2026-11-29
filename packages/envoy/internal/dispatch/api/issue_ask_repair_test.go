@@ -41,6 +41,9 @@ type repairFixture struct {
 	documents *docs.Service
 	deps      Deps
 	served    *server
+	// documentClock is the fake the document service settles on, nil for the real clock: the
+	// clock a test of the fixture hands the waits that take clocks.
+	documentClock *clocktest.Fake
 }
 
 func newRepairFixture(t *testing.T) repairFixture {
@@ -52,14 +55,14 @@ func newRepairFixture(t *testing.T) repairFixture {
 // settle.
 func newRepairFixtureSettlingAfter(t *testing.T, settle time.Duration) repairFixture {
 	t.Helper()
-	return newRepairFixtureWith(t, settle, nil, "")
+	return newRepairFixtureWith(t, settle, nil, "", nil)
 }
 
 // newRepairFixtureFrom is newRepairFixtureSettlingAfter on a server whose setting names specRoots
 // as the roots of The Spec (DISPATCH_SPEC_ROOTS), "" for none.
 func newRepairFixtureFrom(t *testing.T, settle time.Duration, specRoots string) repairFixture {
 	t.Helper()
-	return newRepairFixtureWith(t, settle, nil, specRoots)
+	return newRepairFixtureWith(t, settle, nil, specRoots, nil)
 }
 
 // repairRoomsNeverIdleOut is the repair fixture's room idle timeout (docs.Deps.RoomIdleTimeout):
@@ -74,19 +77,31 @@ const repairRoomsNeverIdleOut = time.Duration(1<<63 - 1)
 // waited out once the test ends, as Register's Wait waits it out.
 func newRepairFixtureOn(t *testing.T, settle time.Duration, tracer pgx.QueryTracer) repairFixture {
 	t.Helper()
-	return newRepairFixtureWith(t, settle, tracer, "")
+	return newRepairFixtureWith(t, settle, tracer, "", nil)
 }
 
 // newRepairFixtureWith is the fixture on a pool tracer traces (nil for none) and a server whose
-// setting names specRoots as the roots of The Spec ("" for none).
-func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTracer, specRoots string) repairFixture {
+// setting names specRoots as the roots of The Spec ("" for none). A nil documentClock is the real
+// clock with settle as given. With a fake documentClock, the document service runs on it
+// (docs.Deps.Clock) and production's settle (docs.DefaultSettle), which the test moves the fake
+// through, so settle must be zero, as newRegisteredTestServer requires of
+// testServerOptions.documentClock; the server is registered with that fake, so the quiet wait
+// (awaitQuietDatabase) moves it too.
+func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTracer, specRoots string, documentClock *clocktest.Fake) repairFixture {
 	t.Helper()
 	database := storetest.Open(t)
 	if tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
 	}
-	documents := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle, RoomIdleTimeout: repairRoomsNeverIdleOut})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
+	documentDeps := docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle, RoomIdleTimeout: repairRoomsNeverIdleOut}
+	if documentClock != nil {
+		if settle != 0 {
+			t.Fatalf("newRepairFixtureWith sets settle %s beside a fake document clock: a fixture on a fake settle clock runs production's settle, so leave settle zero", settle)
+		}
+		documentDeps.Clock = documentClock
+	}
+	documents := docs.New(documentDeps)
+	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documents) })
 	// A close or reopen reaches the document rooms from its commit (migration 20261101181500's
 	// trigger), whoever wrote it, an older release's SQL below included.
 	runDocumentRoomSync(t, database, documents)
@@ -104,11 +119,11 @@ func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 	}
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
-	registerQuietServer(t, database, served, documents)
+	registerQuietServerUntil(t.Cleanup, database, served, documents, documentClock)
 	t.Cleanup(func() {
 		testwait.Returns(t, "the server's background work to return once the test's context ended", served.waitBackground)
 	})
-	return repairFixture{handler: mux, database: database, documents: documents, deps: deps, served: served}
+	return repairFixture{handler: mux, database: database, documents: documents, deps: deps, served: served, documentClock: documentClock}
 }
 
 // repairActor is a session actor with every field an actor carries, so a record naming it proves
@@ -276,9 +291,9 @@ func captureLogs(t *testing.T) *storetest.LockedLog {
 // them.
 func TestRepairWithdrawsTheOpenAsksOfAnIssueClosedWithoutWithdrawing(t *testing.T) {
 	t.Parallel()
-	f := newRepairFixture(t)
+	f := newRepairFixtureWith(t, 0, nil, "", clocktest.New(time.Now()))
 	issue := createInteractionIssue(t, f.handler, "TEST", "Closed by an older release", closeDecision)
-	awaitIndexedAskBlock(t, f.handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
+	awaitIndexedAskBlock(t, f.handler, issue.PrimaryArtifactID, "close-decision", "Ship it?", f.documentClock)
 	blockAsk := requireBlockAsk(t, f.handler, issue.Key, issue.PrimaryArtifactID, "close-decision")
 	plainAsk := createSessionAsk(t, f.handler, issue.Key, "Which region?")
 	approvalAsk := requestApproval(t, f.handler, issue.PrimaryArtifactID).ID
@@ -371,9 +386,9 @@ func TestRepairWithdrawsTheOpenAsksOfAnIssueClosedWithoutWithdrawing(t *testing.
 // Two repairs started together serialise on the issue's row: each ask is withdrawn once.
 func TestTwoRepairsAtOnceWithdrawEachAskOnce(t *testing.T) {
 	t.Parallel()
-	f := newRepairFixture(t)
+	f := newRepairFixtureWith(t, 0, nil, "", clocktest.New(time.Now()))
 	issue := createInteractionIssue(t, f.handler, "TEST", "Repaired twice at once", closeDecision)
-	awaitIndexedAskBlock(t, f.handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
+	awaitIndexedAskBlock(t, f.handler, issue.PrimaryArtifactID, "close-decision", "Ship it?", f.documentClock)
 	asks := []string{
 		requireBlockAsk(t, f.handler, issue.Key, issue.PrimaryArtifactID, "close-decision"),
 		createSessionAsk(t, f.handler, issue.Key, "Which region?"),
@@ -417,7 +432,7 @@ func TestTwoRepairsAtOnceWithdrawEachAskOnce(t *testing.T) {
 // its asks open, writing nothing.
 func TestRepairSkipsAClosedIssueWithNoClosingEvent(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
-	f := newRepairFixture(t)
+	f := newRepairFixtureWith(t, 0, nil, "", clocktest.New(time.Now()))
 	issue := createInteractionIssue(t, f.handler, "TEST", "Closed with no event", "Context\n")
 	ask := createSessionAsk(t, f.handler, issue.Key, "Which region?")
 	// The creation's settlement is done before the close: one still running at the close would
@@ -448,9 +463,9 @@ func TestRepairSkipsAClosedIssueWithNoClosingEvent(t *testing.T) {
 // later editor.
 func TestRepairRestoresTheWithdrawnAsksOfAnIssueReopenedWithoutRestoring(t *testing.T) {
 	t.Parallel()
-	f := newRepairFixture(t)
+	f := newRepairFixtureWith(t, 0, nil, "", clocktest.New(time.Now()))
 	issue := createInteractionIssue(t, f.handler, "TEST", "Reopened by an older release", closeDecision)
-	awaitIndexedAskBlock(t, f.handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
+	awaitIndexedAskBlock(t, f.handler, issue.PrimaryArtifactID, "close-decision", "Ship it?", f.documentClock)
 	asks := []string{
 		requireBlockAsk(t, f.handler, issue.Key, issue.PrimaryArtifactID, "close-decision"),
 		createSessionAsk(t, f.handler, issue.Key, "Which region?"),
@@ -512,26 +527,29 @@ func TestRepairRestoresTheWithdrawnAsksOfAnIssueReopenedWithoutRestoring(t *test
 
 // A browser on another process's room - one that never hears of the close, as a process of an
 // older build does not, or has not yet when its room stores the write - writes an ask block into a
-// closed issue's document, leaving it owing a settlement that the other process, whose settle
-// delay is an hour, does not run here. The repair gives that issue the close's final sweep, so the
-// block reads resolved, and the sweep's write arms this process's settlement of the document,
-// which runs on the closed issue as on an open one and saves what the sweep wrote: the block still
-// has no ask, the latest version shows it resolved, and the one event the issue gains is that
-// version's artifact.version, which notifies nobody. A closed issue whose document owes no
-// settlement is not touched.
+// closed issue's document, leaving it owing a settlement that the other process, whose document
+// service runs on a fake clock nothing moves, does not run here. The repair gives that issue the
+// close's final sweep, so the block reads resolved, and the sweep's write arms this process's
+// settlement of the document, which runs on the closed issue as on an open one and saves what the
+// sweep wrote: the block still has no ask, the latest version shows it resolved, and the one event
+// the issue gains is that version's artifact.version, which notifies nobody. A closed issue whose
+// document owes no settlement is not touched.
 func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) {
 	t.Parallel()
-	f := newRepairFixture(t)
+	f := newRepairFixtureWith(t, 0, nil, "", clocktest.New(time.Now()))
 	swept := createInteractionIssue(t, f.handler, "TEST", "Written after its close", "Context\n")
 	untouched := createInteractionIssue(t, f.handler, "OTHER", "Settled after its close", "Context\n")
 	awaitSettled(t, f.database, swept.PrimaryArtifactID, untouched.PrimaryArtifactID)
-	// The other process's append gate keeps a close margin of pastTheRun (docs.Deps.CloseMargin):
-	// it stands for a process that never hears of the close, whose rooms store the writes below. On
-	// the deployment's two seconds (the docs package's closeMargin) a loaded machine that took that
+	// The other process's document service runs on a fake clock that nothing moves and that is
+	// registered for no wait (registerQuietServerUntil), so the settlement its rooms' writes owe
+	// never runs there while the test does.
+	// Its append gate keeps a close margin of pastTheRun (docs.Deps.CloseMargin): it stands for a
+	// process that never hears of the close, whose rooms store the writes below. On the
+	// deployment's two seconds (the docs package's closeMargin) a loaded machine that took that
 	// long over the closes' answers and the writes had the gate refuse a write, which was then never
 	// stored and never owed, and the row failed for nothing the repair did.
-	other := docs.New(docs.Deps{Store: f.database, Identity: headerIdentity(f.database), Settle: time.Hour, CloseMargin: pastTheRun})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), other) })
+	other := docs.New(docs.Deps{Store: f.database, Identity: headerIdentity(f.database), Clock: clocktest.New(time.Now()), CloseMargin: pastTheRun})
+	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), other) })
 	peers := map[string]*syncedPeer{
 		swept.PrimaryArtifactID:     connectBrowserPeer(t, other, swept.PrimaryArtifactID),
 		untouched.PrimaryArtifactID: connectBrowserPeer(t, other, untouched.PrimaryArtifactID),
@@ -592,14 +610,15 @@ func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) 
 // it is swept.
 func TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass(t *testing.T) {
 	t.Parallel()
-	f := newRepairFixture(t)
+	f := newRepairFixtureWith(t, 0, nil, "", clocktest.New(time.Now()))
 	stale := createInteractionIssue(t, f.handler, "TEST", "Marked before the bound", "Context\n")
 	fresh := createInteractionIssue(t, f.handler, "OTHER", "Marked after the bound", "Context\n")
 	awaitSettled(t, f.database, stale.PrimaryArtifactID, fresh.PrimaryArtifactID)
-	// The other process's close margin is pastTheRun, as in
+	// The other process's document service runs on a fake clock nothing moves, registered for no
+	// wait, and its close margin is pastTheRun, as in
 	// TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess.
-	other := docs.New(docs.Deps{Store: f.database, Identity: headerIdentity(f.database), Settle: time.Hour, CloseMargin: pastTheRun})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), other) })
+	other := docs.New(docs.Deps{Store: f.database, Identity: headerIdentity(f.database), Clock: clocktest.New(time.Now()), CloseMargin: pastTheRun})
+	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), other) })
 	peers := map[string]*syncedPeer{
 		stale.PrimaryArtifactID: connectBrowserPeer(t, other, stale.PrimaryArtifactID),
 		fresh.PrimaryArtifactID: connectBrowserPeer(t, other, fresh.PrimaryArtifactID),
@@ -654,8 +673,11 @@ func TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass(t *testing
 // either document, and leave each document's owed settlement marked when it was.
 func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T) {
 	t.Parallel()
-	// An hour, so the only settlement is the one the close through PATCH runs.
-	f := newRepairFixtureSettlingAfter(t, time.Hour)
+	// The fixture's document service runs on a fake clock no wait of this test moves: the fixture
+	// registers it, and the test calls none of the waits that move a registered clock
+	// (awaitSettled, awaitQuietDatabase), so the only settlement is the one the close through PATCH
+	// runs.
+	f := newRepairFixtureWith(t, 0, nil, "", clocktest.New(time.Now()))
 	closed := createInteractionIssue(t, f.handler, "TEST", "Closed by this release", closeDecision)
 	older := createInteractionIssue(t, f.handler, "OTHER", "Closed by an older release", "Context\n")
 	if response := dispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+closed.Key, map[string]string{"status": "done"}, "alice"); response.Code != http.StatusOK {
@@ -757,8 +779,11 @@ func (d *issueAskFailingDocs) takeWrites() map[string]int {
 // one marked again, never the third.
 func TestARepairPassThatFailsOneIssueStillMovesTheWindowAndRetriesIt(t *testing.T) {
 	t.Parallel()
-	// An hour, so the only settlement is the one each close through PATCH runs.
-	f := newRepairFixtureSettlingAfter(t, time.Hour)
+	// The fixture's document service runs on a fake clock no wait of this test moves: the fixture
+	// registers it, and the test calls none of the waits that move a registered clock
+	// (awaitSettled, awaitQuietDatabase), so the only settlement is the one each close through
+	// PATCH runs.
+	f := newRepairFixtureWith(t, 0, nil, "", clocktest.New(time.Now()))
 	failing := createInteractionIssue(t, f.handler, "FAIL", "Fails every pass", closeDecision)
 	remarked := createInteractionIssue(t, f.handler, "MARK", "Marked again", closeDecision)
 	untouched := createInteractionIssue(t, f.handler, "LEFT", "Left as it is", closeDecision)
@@ -821,9 +846,9 @@ func TestARepairPassThatFailsOneIssueStillMovesTheWindowAndRetriesIt(t *testing.
 // its dispatch://KEY/spec#b- reference.
 func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.T) {
 	t.Parallel()
-	f := newRepairFixture(t)
+	f := newRepairFixtureWith(t, 0, nil, "", clocktest.New(time.Now()))
 	issue := createInteractionIssue(t, f.handler, "TEST", "Closed by an older release", closeDecision)
-	awaitIndexedAskBlock(t, f.handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
+	awaitIndexedAskBlock(t, f.handler, issue.PrimaryArtifactID, "close-decision", "Ship it?", f.documentClock)
 	ask := requireBlockAsk(t, f.handler, issue.Key, issue.PrimaryArtifactID, "close-decision")
 	awaitSettled(t, f.database, issue.PrimaryArtifactID)
 	closer := repairActor("session-older-closer")
@@ -866,7 +891,10 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 		stopLoop()
 		testwait.Receive(t, "the block index reconciliation to return once stopped", loopDone)
 	}()
-	testwait.Until(t, "the block-index loop to index the closed issue's document, with no document owed (its indexed version and the count owed)", func() (string, bool) {
+	// The wait moves the fixture's fake clock after each read, so the settlement the repair left
+	// owed runs while the loop runs: the loop leaves the document to that settlement while its live
+	// text is ahead of its version, and that settlement's version is the one it ends indexed at.
+	awaitSettledOn(t, "the block-index loop to index the closed issue's document, with no document owed (its indexed version and the count owed)", func() (string, bool) {
 		var indexed *int
 		var owed int
 		if err := f.database.Pool.QueryRow(ctx, `
@@ -879,7 +907,7 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 			return fmt.Sprintf("not indexed, %d owed", owed), false
 		}
 		return fmt.Sprintf("indexed at %d, %d owed", *indexed, owed), owed == 0
-	})
+	}, f.documentClock)
 	awaitSettled(t, f.database, issue.PrimaryArtifactID)
 	settled := latest + 1
 	if got := latestVersion(t, f.database, issue.PrimaryArtifactID).Number; got != settled {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -40,7 +41,7 @@ func TestClosingAnIssueAgainstAConcurrentResolveLeavesOneRecord(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			f := newCloseAsksFixture(t)
+			f := newCloseAsksFixtureSettlingAfter(t, 0, clocktest.New(time.Now()))
 			ask := f.personAsk
 			if block {
 				ask = f.blockAsk
@@ -61,7 +62,7 @@ func TestClosingAnIssueAgainstAConcurrentResolveLeavesOneRecord(t *testing.T) {
 				<-start
 				closed = closer.send(t, f.handler, f.issue, map[string]any{"status": "done"})
 			}()
-			awaitRequests(t, &requests, start, "the resolve and the close")
+			awaitRequests(t, &requests, start, "the resolve and the close", f.documentClock)
 
 			if closed.Code != http.StatusOK {
 				t.Fatalf("close: status=%d body=%s", closed.Code, closed.Body.String())
@@ -121,19 +122,20 @@ func (d *afterCloseSettlementDocs) SettleIssueDocuments(ctx context.Context, iss
 
 // A decision resolved after the close's settlement ran and before the close took the issue's row
 // is the order a resolve released beside a close commits in when it wins. The resolution marks
-// the decision's copy in the issue's other document owed a settlement, which the settle delay of
-// an hour keeps from running here, and the close withdraws nothing of an ask already resolved.
-// The close's sweep writes the copy from its source's row instead, so it reads resolved, as the
-// source does, without waiting for that settlement.
+// the decision's copy in the issue's other document owed a settlement, which the service's fake
+// clock, which nothing moves, keeps from running here, and the close withdraws nothing of an ask
+// already resolved. The close's sweep writes the copy from its source's row instead, so it reads
+// resolved, as the source does, without waiting for that settlement.
 func TestADecisionResolvedJustBeforeTheCloseTakesTheIssueLeavesItsCopyResolved(t *testing.T) {
 	t.Parallel()
 	var documents *docs.Service
 	wrapper := &afterCloseSettlementDocs{}
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		// An hour, so the only settlements are the ones this test runs: the one the resolution
-		// arms for the copy never fires while the test runs.
-		documents = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
+		// The service's clock is a fake that nothing moves and that is registered for no wait
+		// (registerQuietServerUntil), so the only settlements are the ones this test runs: the one
+		// the resolution arms for the copy never fires while the test runs.
+		documents = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documents) })
 		wrapper.API = documents
 		return wrapper
 	})
@@ -153,13 +155,16 @@ func TestADecisionResolvedJustBeforeTheCloseTakesTheIssueLeavesItsCopyResolved(t
 
 // A decision resolved within the settle delay before a release older than the withdrawal closed
 // its issue leaves its copy in the issue's other document owing the settlement that shows the
-// resolution, which the settle delay of an hour keeps from running here. The repair's sweep of
-// that closed issue writes the copy from its source's row, as the close's own sweep does, so it
-// reads resolved without waiting for that settlement.
+// resolution, which the fixture's fake clock, which no wait here moves, keeps from running. The
+// repair's sweep of that closed issue writes the copy from its source's row, as the close's own
+// sweep does, so it reads resolved without waiting for that settlement.
 func TestTheRepairSweepLeavesTheCopyOfAResolvedDecisionResolved(t *testing.T) {
 	t.Parallel()
-	// An hour, so the settlement the resolution arms for the copy never fires while the test runs.
-	f := newRepairFixtureSettlingAfter(t, time.Hour)
+	// The fixture's document service runs on a fake clock that no wait of this test moves: the
+	// fixture registers it, and the test calls none of the waits that move a registered clock
+	// (awaitSettled, awaitQuietDatabase), so the settlement the resolution arms for the copy never
+	// fires while the test runs.
+	f := newRepairFixtureWith(t, 0, nil, "", clocktest.New(time.Now()))
 	issue, decision, copied := decisionWithCopy(t, f.handler, f.documents)
 	if resolved := resolveAsSession(t, f.handler, decision); resolved.Code != http.StatusOK {
 		t.Fatalf("resolve: status=%d body=%s", resolved.Code, resolved.Body.String())
@@ -177,20 +182,21 @@ func TestTheRepairSweepLeavesTheCopyOfAResolvedDecisionResolved(t *testing.T) {
 // A decision answered after the close's settlement ran and before the close took the issue's row
 // is the order an answer released beside a close commits in when it wins. The answer writes the
 // decision's own block and marks its copy in the issue's other document owed a settlement, which
-// the settle delay of an hour keeps from running here, and the close withdraws nothing of an ask
-// already answered. The close's sweep writes the copy from its source's row instead, so it reads
-// answered, naming who answered and when, with the answer itself left out; the decision's own
-// block is left as the answer route wrote it. The settlement the reopen leaves owed writes the
-// answer into the copy.
+// the service's fake clock, which nothing moves, keeps from running here, and the close withdraws
+// nothing of an ask already answered. The close's sweep writes the copy from its source's row
+// instead, so it reads answered, naming who answered and when, with the answer itself left out;
+// the decision's own block is left as the answer route wrote it. The settlement the reopen leaves
+// owed writes the answer into the copy.
 func TestADecisionAnsweredJustBeforeTheCloseTakesTheIssueLeavesItsCopyAnswered(t *testing.T) {
 	t.Parallel()
 	var documents *docs.Service
 	wrapper := &afterCloseSettlementDocs{}
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		// An hour, so the only settlements are the ones this test runs: the one the answer arms
-		// for the copy never fires while the test runs.
-		documents = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
+		// The service's clock is a fake that nothing moves and that is registered for no wait
+		// (registerQuietServerUntil), so the only settlements are the ones this test runs: the one
+		// the answer arms for the copy never fires while the test runs.
+		documents = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documents) })
 		wrapper.API = documents
 		return wrapper
 	})
@@ -217,14 +223,17 @@ func TestADecisionAnsweredJustBeforeTheCloseTakesTheIssueLeavesItsCopyAnswered(t
 
 // A decision answered within the settle delay before a release older than the withdrawal closed
 // its issue leaves its copy in the issue's other document owing the settlement that shows the
-// answer, which the settle delay of an hour keeps from running here. The repair's sweep of that
-// closed issue writes the copy from its source's row, as the close's own sweep does, so it reads
-// answered with the answer left out, and leaves the decision's own block as the answer route
-// wrote it.
+// answer, which the fixture's fake clock, which no wait here moves, keeps from running. The
+// repair's sweep of that closed issue writes the copy from its source's row, as the close's own
+// sweep does, so it reads answered with the answer left out, and leaves the decision's own block
+// as the answer route wrote it.
 func TestTheRepairSweepLeavesTheCopyOfAnAnsweredDecisionAnswered(t *testing.T) {
 	t.Parallel()
-	// An hour, so the settlement the answer arms for the copy never fires while the test runs.
-	f := newRepairFixtureSettlingAfter(t, time.Hour)
+	// The fixture's document service runs on a fake clock that no wait of this test moves: the
+	// fixture registers it, and the test calls none of the waits that move a registered clock
+	// (awaitSettled, awaitQuietDatabase), so the settlement the answer arms for the copy never
+	// fires while the test runs.
+	f := newRepairFixtureWith(t, 0, nil, "", clocktest.New(time.Now()))
 	issue, decision, copied := decisionWithCopy(t, f.handler, f.documents)
 	answered := answerDecision(t, f.handler, f.database, issue.PrimaryArtifactID, decision)
 	closer := repairActor("session-closer")
@@ -244,9 +253,10 @@ func TestClosingAnIssueLeavesTheSettledAnswerInADecisionsCopy(t *testing.T) {
 	t.Parallel()
 	var documents *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		// An hour, so the only settlements are the ones this test runs.
-		documents = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
+		// The service's clock is a fake that nothing moves and that is registered for no wait
+		// (registerQuietServerUntil), so the only settlements are the ones this test runs.
+		documents = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documents) })
 		return documents
 	})
 	issue, decision, copied := decisionWithCopy(t, handler, documents)
@@ -322,9 +332,9 @@ func requireAnsweredDecisionAndCopy(t *testing.T, handler http.Handler, database
 const sessionResolution = "Settled in the meeting."
 
 // decisionWithCopy creates an issue whose spec holds closeDecision, settled as an open ask, and a
-// second document holding a copy of it, settled as that copy. documents' settle delay is an hour:
-// it settles them here, on demand. It answers the issue, the decision's ask and the copy's
-// document.
+// second document holding a copy of it, settled as that copy. documents' settlement timer does not
+// fire while the test runs (its clock is a fake no wait moves): it settles them here, on demand. It
+// answers the issue, the decision's ask and the copy's document.
 func decisionWithCopy(t *testing.T, handler http.Handler, documents *docs.Service) (issue struct {
 	Key               string `json:"key"`
 	PrimaryArtifactID string `json:"primary_artifact_id"`
@@ -383,6 +393,7 @@ func requireResolvedDecisionAndCopy(t *testing.T, handler http.Handler, database
 // closed issue and writes exactly one version more, the newest, holding the block resolved.
 func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) {
 	t.Parallel()
+	fake := clocktest.New(time.Now())
 	var documents *docs.Service
 	// hold names the document whose next settlement is held once it holds its owner lock (its
 	// issue's), until release.
@@ -391,20 +402,21 @@ func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) 
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	releaseSettlement := func() { releaseOnce.Do(func() { close(release) }) }
-	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documents = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
+	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
+		documents = docs.New(docs.Deps{Store: database, Clock: fake})
 		documents.AfterSettleLockForTest(func(room string) {
 			if target := hold.Load(); target != nil && *target == room && hold.CompareAndSwap(target, nil) {
 				close(held)
 				<-release
 			}
 		})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documents) })
 		// Registered after the shutdown, so it runs before it: a test that fails while the
 		// settlement is held still lets it finish.
 		t.Cleanup(releaseSettlement)
 		return documents
 	})
+	registerQuietServerUntil(t.Cleanup, database, served, documents, fake)
 	issue := createInteractionIssue(t, handler, "TEST", "A decision settling as it closes", "Context\n")
 	spec := issue.PrimaryArtifactID
 	awaitSettled(t, database, spec)
@@ -421,6 +433,12 @@ func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) 
 	if edited.Code != http.StatusOK {
 		t.Fatalf("write the decision block: status=%d body=%s", edited.Code, edited.Body.String())
 	}
+	// The block's settlement holds inside its timer's function until the test releases it, so the
+	// move that fires it runs off the test goroutine (StartMove), and the test joins that move once
+	// it has released the settlement.
+	due := fake.Now().Add(docs.DefaultSettle)
+	fake.AwaitArmedAt(t, "the decision block's settlement", due)
+	join := fake.StartMove("the move to the decision block's settlement", due)
 	testwait.Receive(t, "the decision block's settlement to start", held)
 	if id := findBlockAsk(t, handler, issue.Key, spec, "late-decision"); id != "" {
 		t.Fatalf("the decision block is ask %s while its settlement is held", id)
@@ -444,6 +462,7 @@ func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) 
 	default:
 	}
 	releaseSettlement()
+	join(t)
 	testwait.Receive(t, "the close's answer once the settlement was released", closing)
 	if closed.Code != http.StatusOK {
 		t.Fatalf("close: status=%d body=%s", closed.Code, closed.Body.String())
@@ -500,14 +519,16 @@ func TestAClientHangingUpOnItsCloseStillLetsTheDocumentsSettle(t *testing.T) {
 	var cancelOn atomic.Pointer[string]
 	var cancelClose atomic.Pointer[context.CancelFunc]
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		// An hour, so the only settlement is the close's own.
-		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		// The service's clock is a fake that nothing moves and that is registered for no wait
+		// (registerQuietServerUntil), so the only settlement is the close's own, and awaitSettled
+		// below only reads that the document owes none once it ran.
+		documents := docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
 		documents.AfterSettleLockForTest(func(room string) {
 			if target := cancelOn.Load(); target != nil && *target == room && cancelOn.CompareAndSwap(target, nil) {
 				(*cancelClose.Load())()
 			}
 		})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documents) })
 		return documents
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "A close its client hangs up on", "Context\n")
@@ -548,10 +569,14 @@ func TestAClientHangingUpOnItsCloseStillLetsTheDocumentsSettle(t *testing.T) {
 	awaitSettled(t, database, spec)
 }
 
-// awaitRequests releases start, then waits for requests to answer. Its one bound is the test
-// binary's deadline (testwait.Receive): a deadlock between them fails the test by name, and a pair
-// a loaded machine merely slows still answers.
-func awaitRequests(t *testing.T, requests *sync.WaitGroup, start chan struct{}, what string) {
+// awaitRequests releases start, then waits for requests to answer. clocks are the fake clocks of
+// the document services under test: while the requests run, the wait moves each one to its
+// earliest deadline within reach after each read, so a settlement a request's write arms runs
+// beside the other request, as on the real clock, and it returns only once the requests have
+// answered and no clock has a deadline left within reach (awaitSettledOn). Its one bound is the
+// test binary's deadline (testwait.Until): a deadlock between them fails the test by name, and a
+// pair a loaded machine merely slows still answers.
+func awaitRequests(t *testing.T, requests *sync.WaitGroup, start chan struct{}, what string, clocks ...*clocktest.Fake) {
 	t.Helper()
 	answered := make(chan struct{})
 	go func() {
@@ -559,7 +584,14 @@ func awaitRequests(t *testing.T, requests *sync.WaitGroup, start chan struct{}, 
 		close(answered)
 	}()
 	close(start)
-	testwait.Receive(t, what+" both to answer", answered)
+	awaitSettledOn(t, what+" both to answer (whether they have)", func() (string, bool) {
+		select {
+		case <-answered:
+			return "answered", true
+		default:
+			return "still running", false
+		}
+	}, clocks...)
 }
 
 // holdLock opens a transaction that runs lock and keeps it until the returned release runs, so a

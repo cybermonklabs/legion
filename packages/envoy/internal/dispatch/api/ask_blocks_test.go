@@ -15,17 +15,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAnswerBlockAskWritesItsServerStateIntoTheDocument(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		// The service's clock is a fake nothing moves, so the settlement the block's write arms
-		// never runs and the block keeps the ask this test attaches to it by hand: what the
-		// document reads afterwards is what the answer route wrote.
+		// The service's clock is a fake that nothing moves and that is registered for no wait
+		// (registerQuietServerUntil), so the settlement the block's write arms never runs and the
+		// block keeps the ask this test attaches to it by hand: what the document reads afterwards
+		// is what the answer route wrote.
 		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Answer typed ask", "Before\n")
@@ -61,11 +63,12 @@ func TestSearchAskBlockOptionDescription(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
+	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
 	issue := createInteractionIssue(t, handler, "TEST", "Agent written ask", "Context\n")
 	edited := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": sessionActor(),
@@ -127,11 +130,12 @@ func TestAskBlockWithoutOptionsSettles(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
+	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
 	issue := createInteractionIssue(t, handler, "TEST", "No-option ask", "Context\n")
 	edited := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": sessionActor(),
@@ -259,11 +263,12 @@ func TestDocumentEditRejectsInvalidAskBlockAtomically(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
-	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
+	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
 	issue := createInteractionIssue(t, handler, "TEST", "Reject malformed ask edit", "Context\n")
 	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": sessionActor(),
@@ -395,11 +400,12 @@ func TestAskBlocksInCreatedSpecAreIndexed(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
+	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
 	issue := createInteractionIssue(t, handler, "TEST", "Seeded decisions",
 		"Context\n\n:::ask{#seeded-ask urgency=\"med\" multiple=\"false\"}\nShip the seeded decision?\n\n- Ship: Now.\n- Hold: Later.\n:::\n")
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "seeded-ask", "Ship the seeded decision?", fake)
@@ -411,11 +417,12 @@ func TestAskBlocksInUploadedSpecVersionAreIndexed(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
+	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
 	issue := createInteractionIssue(t, handler, "TEST", "Uploaded decisions", "Before\n")
 	uploaded := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 		"actor":        sessionActor(),
@@ -437,11 +444,12 @@ func TestAnUploadedCopyOfASpecOpensNoAskForItsCopiedBlocks(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
-	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
+	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
 	spec := "Context\n\n" +
 		":::ask{#rec-answered urgency=\"med\" multiple=\"false\"}\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::\n\n" +
 		":::ask{#rec-resolved urgency=\"med\" multiple=\"false\"}\nWrite the changelog?\n:::\n\n" +
@@ -495,8 +503,8 @@ func TestAnUploadedCopyOfASpecOpensNoAskForItsCopiedBlocks(t *testing.T) {
 	}, fake)
 	// A settlement is what would open the copy's asks: once the copy owes none, no later pass runs
 	// over it that the read below could come before. The wait above has run every settlement
-	// within reach on the fake. newInteractionHandler registers no server, so awaitSettled finds no
-	// clock to move and only reads that the copy owes no settlement.
+	// within reach on the fake, and awaitSettled, which moves the fake registered on the database,
+	// reads that the copy owes no settlement.
 	awaitSettled(t, database, copied)
 	var onCopy []string
 	all := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")
@@ -564,11 +572,12 @@ func TestAnsweringOrResolvingACopysSourceSettlesTheCopy(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
-	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
+	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
 	spec := "Context\n\n" +
 		":::ask{#later-answered urgency=\"med\" multiple=\"false\"}\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::\n\n" +
 		":::ask{#later-resolved urgency=\"med\" multiple=\"false\"}\nWrite the changelog?\n:::\n"
@@ -630,11 +639,12 @@ func TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk(t *testing.T
 	t.Parallel()
 	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
-	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
+	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
 	spec := "Context\n\n:::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::\n"
 	issue := createInteractionIssue(t, handler, "TEST", "Source reworded after its copy", spec)
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "ship", "Ship on Monday?", fake)
@@ -697,11 +707,12 @@ func TestAnUploadRewordingAnAnsweredAskLeavesItDecidedAndItsCopyOpensItsOwnAsk(t
 	t.Parallel()
 	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
+	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
 	monday := "Context\n\n:::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::\n"
 	tuesday := "Context\n\n:::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on Tuesday?\n\n- Tuesday: Ship it.\n- No: Later.\n:::\n"
 	issue := createInteractionIssue(t, handler, "TEST", "Answered ask reworded by upload", monday)
@@ -752,11 +763,12 @@ func TestOptionlessAskBlockCarriesEmptyOptionsNotNull(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
+	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
 	issue := createInteractionIssue(t, handler, "TEST", "Free-text decision", "Context\n")
 	edited := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": sessionActor(),
@@ -830,11 +842,12 @@ func TestBlockAskIndexedAfterEditKeepsTheWritingActor(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Clock: fake})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
+	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
 	issue := createInteractionIssue(t, handler, "TEST", "Attributed decision",
 		"Context\n\n:::ask{#seeded urgency=\"med\" multiple=\"false\"}\nSeeded question?\n:::\n")
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "seeded", "Seeded question?", fake)

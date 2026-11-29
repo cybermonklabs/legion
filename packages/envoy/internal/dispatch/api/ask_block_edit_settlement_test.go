@@ -30,15 +30,17 @@ import (
 //
 // clocks holds at most one fake, the service's clock (docs.Deps.Clock): on it the service settles
 // production's delay (docs.DefaultSettle) after a write, and only when a wait moves the fake
-// (awaitSettledOn). With no clock it settles 20 ms after a write on the real clock. More than one
-// clock fails the test, since the service runs on one.
+// (awaitSettledOn). The server is then registered with that fake (registerQuietServerUntil), so
+// awaitSettled and the quiet waits move it too. With no clock it settles 20 ms after a write on the
+// real clock, and the server is registered for no wait. More than one clock fails the test, since
+// the service runs on one.
 func blockAskHandlerWithDocuments(t *testing.T, clocks ...*clocktest.Fake) (http.Handler, *store.Store, *docs.Service) {
 	t.Helper()
 	if len(clocks) > 1 {
 		t.Fatalf("blockAskHandlerWithDocuments: given %d clocks, want at most one, the document service's", len(clocks))
 	}
 	var documentService *docs.Service
-	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 		deps := docs.Deps{Store: database, Identity: headerIdentity(database)}
 		if len(clocks) == 1 {
 			deps.Clock = clocks[0]
@@ -46,9 +48,12 @@ func blockAskHandlerWithDocuments(t *testing.T, clocks ...*clocktest.Fake) (http
 			deps.Settle = 20 * time.Millisecond
 		}
 		documentService = docs.New(deps)
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
+	if len(clocks) == 1 {
+		registerQuietServerUntil(t.Cleanup, database, served, documentService, clocks[0])
+	}
 	return handler, database, documentService
 }
 
@@ -1189,13 +1194,14 @@ func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) 
 	t.Parallel()
 	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{
 			Store: database, Clock: fake, Identity: headerIdentity(database),
 		})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
+	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
 	issue, askID := seedBlockAsk(t, handler, "Block ask second list", "decision", transportAsk, "Which transport?", fake)
 	indexed := readBlockAsk(t, handler, askID).Options
 
