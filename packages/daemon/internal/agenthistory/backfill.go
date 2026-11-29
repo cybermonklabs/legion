@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -18,16 +19,23 @@ import (
 
 // Backfill records, at boot, the conversations the daemon's agents had before their registrations
 // were recorded, each found by the title its session gave itself (Title). A conversation is
-// recorded, as a scanned one, only when its title names an issue role and issue (never the
-// controller's) and the session itself claimed that role's token for this project in its last
-// envoy-role-claim entry. A subagent's session is skipped: pi-legion's session_start
-// (packages/pi-legion/extensions/legion.ts) returns for a subagent's session before it titles the
-// session and before the session claims its Envoy role, so its title names no Legion role and issue
-// and it claims no role. Its parentSession header does not tell it from an agent's own session: Oh
-// My Pi sets that header on a fork, on a branch into a new file and on a move to a sibling file too,
-// and such a session of an agent carries the agent's title and role claim, so it is recorded. Every
-// other conversation is skipped with one log line naming its path and why. A conversation already
-// recorded is never rewritten (store.Store.ScanConversation).
+// recorded, as a scanned one, only when its session is no subagent's, its title names an issue role
+// and issue (never the controller's), and the session itself claimed that role's token for this
+// project in its last envoy-role-claim entry. A subagent's session is told by where it lies, under
+// session files (Files) and in Oh My Pi's session table (Table) alike: Oh My Pi keeps a subagent's
+// session inside a directory named after its parent session's file minus `.jsonl`, so the path of
+// the directory it lies in plus `.jsonl` is its parent's session (oh-my-pi
+// packages/coding-agent/src/session/session-manager.ts, resolveBreadcrumbToInteractiveRoot; Legion's
+// own reader of that layout is transcriptSaysSubagent in packages/pi-shared/src/subagent-session.ts).
+// Only a subagent's session lies there: a fork of a session lies in the sessions directory beside
+// it, and a move lies in the directory of the file it moved from, never in another session's
+// directory. Neither a subagent's title nor its role claim tells it from an agent's own session: a
+// seance consult is a subagent's session forked from the session it consults, and copies that
+// session's title and entries, its envoy-role-claim among them. Nor does its parentSession header,
+// which Oh My Pi also sets on a fork, on a branch into a new file and on a move to a sibling file of
+// an agent's own session. Every other conversation is skipped with one log line naming its path and
+// why, a subagent's whatever its title and role claim say. A conversation already recorded is never
+// rewritten (store.Store.ScanConversation).
 type Backfill struct {
 	// Project is the Legion project token (claim.ProjectToken) every token is built with.
 	Project string
@@ -36,15 +44,27 @@ type Backfill struct {
 	Log     *slog.Logger
 }
 
-// Table backfills from Oh My Pi's session table (omp_session_files) under a database store: each
-// session's title from the row's title column or its content's head (ompsessions.Titles), and its
-// role claim from its whole content, read only for a session whose title and header qualify it.
+// Table backfills from Oh My Pi's session table (omp_session_files) under a database store. A row
+// whose path's directory plus `.jsonl` is another row's path is a subagent's session (Backfill),
+// skipped before its title is weighed; ompsessions.Titles lists every row, so the paths it lists
+// tell that. Each other session's title comes from the row's title column or its content's head
+// (ompsessions.Titles), and its role claim from its whole content, read only for a session whose
+// title and header qualify it.
 func (b Backfill) Table(ctx context.Context, conn *ompsessions.Conn) error {
 	titled, err := ompsessions.Titles(ctx, conn)
 	if err != nil {
 		return err
 	}
+	sessions := make(map[string]struct{}, len(titled))
 	for _, session := range titled {
+		sessions[session.Path] = struct{}{}
+	}
+	for _, session := range titled {
+		parent := enclosingSession(session.Path)
+		if _, subagent := sessions[parent]; subagent {
+			b.skip(session.Path, subagentSession(parent))
+			continue
+		}
 		role, issue, why := b.qualify(session.Description)
 		if why != "" {
 			b.skip(session.Path, why)
@@ -72,10 +92,14 @@ func (b Backfill) Table(ctx context.Context, conn *ompsessions.Conn) error {
 }
 
 // Files backfills from the Oh My Pi session files under dir, the pane home's sessions directory
-// (`<profile root>/agent/sessions`, ompdirs.ProfileRoot over the pane environment), at any depth: a
-// subagent's session lies in its parent's directory and is skipped for its title (Backfill), and a
-// fork or a move of an agent's session lies beside the session it came from. A dir that does not
-// exist holds nothing.
+// (`<profile root>/agent/sessions`, ompdirs.ProfileRoot over the pane environment), at any depth. A
+// file whose directory's path plus `.jsonl` is a regular file lies in that session's directory,
+// where Oh My Pi lays out a subagent's session (resolveBreadcrumbToInteractiveRoot; pi-shared's
+// transcriptSaysSubagent reads the same layout), so it is a subagent's session (Backfill) and is
+// skipped before its title is read, whatever its title and role claim would say; a file for which
+// that could not be checked is skipped too. A fork or a move of an agent's session lies beside the
+// file it came from, in no session's directory, so its title and role claim decide it as they
+// decide any agent's own session. A dir that does not exist holds nothing.
 func (b Backfill) Files(ctx context.Context, dir string) error {
 	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -89,6 +113,15 @@ func (b Backfill) Files(ctx context.Context, dir string) error {
 			return ctx.Err()
 		}
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+			return nil
+		}
+		parent := enclosingSession(path)
+		switch info, err := os.Stat(parent); {
+		case err == nil && info.Mode().IsRegular():
+			b.skip(path, subagentSession(parent))
+			return nil
+		case err != nil && !errors.Is(err, fs.ErrNotExist):
+			b.skip(path, fmt.Sprintf("whether it is a subagent's session could not be checked: %v", err))
 			return nil
 		}
 		head, err := ompsessions.DescribeFile(path, false)
@@ -112,6 +145,15 @@ func (b Backfill) Files(ctx context.Context, dir string) error {
 		return fmt.Errorf("backfill the Oh My Pi sessions under %s: %w", dir, err)
 	}
 	return nil
+}
+
+// enclosingSession is the session file in whose directory a session at path lies, if that file
+// exists: path's directory plus `.jsonl`, Oh My Pi's layout for a subagent's session (Backfill).
+func enclosingSession(path string) string { return filepath.Dir(path) + ".jsonl" }
+
+// subagentSession is why a session lying in the directory of the session parent is skipped.
+func subagentSession(parent string) string {
+	return "it is a subagent's session: it lies in the directory of the session " + parent
 }
 
 // qualify is what an Oh My Pi session's title and header say before its role claim is read: the
