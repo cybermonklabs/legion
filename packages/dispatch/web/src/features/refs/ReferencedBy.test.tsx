@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
+import { pressHeld } from "../../__tests__/held-press";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { api } from "../../api/client";
 import type { GraphEdge, GraphReferences } from "../../api/types";
@@ -80,6 +81,34 @@ let restore: (() => void) | undefined;
 afterEach(() => {
   restore?.();
   restore = undefined;
+});
+
+test("Retry keeps the focus while the references are read again", async () => {
+  const unavailable = new Error("References unavailable.");
+  const answer = Promise.withResolvers<GraphReferences>();
+  const getReferences = spyOn(api, "getReferences")
+    .mockRejectedValueOnce(unavailable)
+    .mockImplementation(() => answer.promise);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ReferencedBy reference="dispatch://CORE-1" />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    await pressHeld(userEvent.setup(), retry, {
+      name: "Retry",
+      sent: () => getReferences.mock.calls.length - 1,
+    });
+  } finally {
+    await act(async () => answer.reject(unavailable));
+    view.unmount();
+    client.clear();
+    getReferences.mockRestore();
+  }
 });
 
 test("an answers edge is labelled Answer", async () => {

@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import type { ButtonHTMLAttributes, Ref, RefObject } from "react";
+import type { Ref, RefObject } from "react";
 import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import {
   borderDefault,
   linkHoverText,
@@ -425,17 +426,9 @@ export function ReferencedBy({
     ) => ReactNode;
   };
   reference: string;
-  /** Notes the reader's press of Retry for the hand-off of its host (`useFocusHandOff`'s
-   *  `pressed`): set as Retry is pressed, and forgotten where the list still reads as failed once
-   *  the read the press sent, or joined, has ended, since that press then took nothing away. Where
-   *  it is passed, the failure line stands while the list holds no answer and a read of it has
-   *  failed (`standsFailed`), in place of the loading line, as Details' own lines do, so the line
-   *  stays while the read Retry sent is out, and Retry keeps its focus then: it is drawn
-   *  `aria-disabled`, in place of `disabled`, since Chromium moves the focus of a control that
-   *  turns disabled to the page's body, and a press while the read is out joins it
-   *  (`cancelRefetch: false`) and sends nothing new. The new issue page's Details passes it.
-   *  Elsewhere the line stands while the last read failed, and Retry is `disabled` while its read
-   *  is out. */
+  /** Notes the reader's press of Retry for its host's focus hand-off (`useFocusHandOff`).
+   *  It is set when the reader presses Retry, and cleared if the read fails and the line stays.
+   *  Details passes it and keeps the list without a failure line if a refresh fails. */
   retried?: RefObject<boolean>;
   /** Takes Retry, so the host can hand the focus it holds on as it goes (`useFocusHandOff`). */
   retryRef?: Ref<HTMLButtonElement>;
@@ -480,31 +473,15 @@ export function ReferencedBy({
     const card = row?.closest("[data-reference-card]");
     return card?.querySelector(marked) === row ? card : row;
   };
-  // Retry's attributes where the host notes its press (`retried`), spread over the ones it has on
-  // every page.
-  const retryInDetails:
-    | Pick<ButtonHTMLAttributes<HTMLButtonElement>, "aria-disabled" | "disabled" | "onClick">
-    | undefined =
-    retried === undefined
-      ? undefined
-      : {
-          "aria-disabled": query.isFetching || undefined,
-          disabled: false,
-          onClick: () => {
-            retried.current = true;
-            void query.refetch({ cancelRefetch: false }).then((answer) => {
-              if (answer.isError) retried.current = false;
-            });
-          },
-        };
-  // Where the host notes Retry's press - Details - the line stands while the read stands failed
-  // (`standsFailed`), as Details says each of its own reads failed: a refresh that fails over the
-  // list keeps the list and draws no line over it, and the line stays while Retry's read is out,
-  // so Retry keeps its focus. While the line stands in Details it takes the place of the loading
-  // line, as Details' own lines do while their Retry's read is out. Every other page draws the
-  // line while the last read failed, which is never while the read is pending, so the loading line
-  // there is as before.
-  const failed = retried === undefined ? query.isError : standsFailed(query);
+  const retry = () => {
+    if (retried !== undefined) retried.current = true;
+    void query.refetch({ cancelRefetch: false }).then((answer) => {
+      if (retried !== undefined && answer.isError) retried.current = false;
+    });
+  };
+  // Keep the failure line and its focused Retry in place even when a repeat of the first
+  // read puts the query back in pending. Outside Details, keep showing refresh errors too.
+  const failed = standsFailed(query) || (retried === undefined && query.isError);
 
   return (
     <section aria-label="Referenced by" className={`space-y-2 ${className ?? ""}`} id={toggle?.id}>
@@ -521,9 +498,7 @@ export function ReferencedBy({
           <span>Referenced by unavailable.</span>
           <button
             className={`font-medium underline ${tokens.link}`}
-            disabled={query.isFetching}
-            onClick={() => void query.refetch()}
-            {...retryInDetails}
+            {...heldPress(query.isFetching, retry)}
             ref={retryRef}
             type="button"
           >

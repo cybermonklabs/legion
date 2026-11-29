@@ -1,11 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
 import type { Agent, AskFollower } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { AskRecipients, reachLabel, reachRows } from "./AskRecipients";
 import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
 
@@ -223,6 +224,58 @@ test("AskRecipients adds the issue's subscribers once each, removes one through 
   } finally {
     page.unmount();
     unsubscribeIssueSession.mockRestore();
+  }
+});
+
+test.each([
+  ["Unfollow keeps the focus once its confirm closes while the unfollow runs", "Unfollow"],
+  [
+    "Unsubscribe keeps the focus once its confirm closes while the unsubscription runs",
+    "Unsubscribe",
+  ],
+] as const)("%s", async (_title, action) => {
+  const answer = Promise.withResolvers<void>();
+  let writes = 0;
+  const remove = () => {
+    writes += 1;
+    return answer.promise;
+  };
+  const page = await renderRecipients({
+    props: { followers: [followers[0] as AskFollower] },
+    removeFollower: remove,
+    subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+  });
+  const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockImplementation(remove);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    const opener = await screen.findByRole("button", { name: action });
+    act(() => opener.focus());
+    await page.user.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: action });
+    const confirm = within(dialog).getByRole("button", { name: "Confirm" });
+    act(() => confirm.focus());
+    await page.user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(writes).toBe(1);
+      expect(opener.matches(':disabled, [aria-disabled="true"]')).toBe(true);
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(document.activeElement === opener ? action : document.activeElement?.tagName).toBe(
+      action
+    );
+    expect(opener).toHaveAttribute("aria-disabled", "true");
+
+    await page.user.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await page.user.click(opener);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(writes).toBe(1);
+    expect(opener).toHaveFocus();
+  } finally {
+    stopFocusFixup();
+    await act(async () => answer.resolve());
+    page.unmount();
+    unsubscribe.mockRestore();
   }
 });
 
