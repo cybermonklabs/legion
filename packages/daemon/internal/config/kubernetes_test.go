@@ -80,6 +80,8 @@ func TestLoadForValidationSettlesEveryMemberOfTheKubernetesBlock(t *testing.T) {
       canary_issues: [LEGSMOKE-7]
       microvm:
         compute_class: example-microvm
+        runtime_class: legion-microvm-roomy
+        default_memory: 512
         metadata:
           workload_pool: `+testWorkloadPool+`
           identity_provider: `+testIdentityProvider+`
@@ -192,9 +194,10 @@ provider_keys: {ANTHROPIC_API_KEY: anthropic_api_key}
 		},
 		IdleRelease: IdleReleaseConfig{IdleMinutes: 20, BackstopMinutes: 120},
 		// A microVM project whose one canary runs in gVisor. The microvm block names no storage
-		// class, so its pods' is runtime.kubernetes.storage_class.
+		// class, so its pods' is runtime.kubernetes.storage_class, and names its own runtime class
+		// and guest memory.
 		Sandbox: SandboxConfig{Type: SandboxMicroVM, CanaryIssues: []string{"LEGSMOKE-7"}, MicroVM: &MicroVMConfig{
-			ComputeClass: "example-microvm", StorageClass: "gp2",
+			ComputeClass: "example-microvm", RuntimeClass: "legion-microvm-roomy", DefaultMemory: 512, StorageClass: "gp2",
 			Metadata: &MetadataConfig{WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider},
 		}},
 		// The file sets no memory_guard block, so the guard settles on at the wire's defaults.

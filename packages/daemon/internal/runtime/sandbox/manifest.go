@@ -85,15 +85,26 @@ const (
 	gvisor  = "gvisor"
 )
 
-// A microVM pod's placement (placement): GKE Sandbox's microVM RuntimeClass, which adds the
+// A microVM pod's placement (placement): the RuntimeClass the microvm block names
+// (MicroVM.runtimeClass), GKE Sandbox's own microVM class where it names none, which adds the
 // node affinity and the toleration of the sandbox's own nodes (sandbox.gke.io/runtime) to the pod
 // at admission, on the nodes of the ComputeClass the pod names by computeClassKey. That key is the
 // node label of a custom ComputeClass and the key of the taint GKE puts on the class's nodes,
 // `cloud.google.com/compute-class=<class>:NoSchedule`, which the pod tolerates itself: GKE's pages
 // say the RuntimeClass adds the sandbox's own toleration, and not that anything adds the class's.
 const (
-	microVMRuntimeClass = "microvm"
-	computeClassKey     = "cloud.google.com/compute-class"
+	defaultMicroVMRuntimeClass = "microvm"
+	computeClassKey            = "cloud.google.com/compute-class"
+)
+
+// kataDefaultMemoryAnnotation is the pod annotation by which a microVM pod, an issue's or the
+// controller's, asks its Kata hypervisor for the guest memory, in MiB, that the guest boots with
+// before its container's limit is added (MicroVM.defaultMemory): defaultMicroVMMemory where the
+// microvm block names none. podTemplate sets it on a microVM pod alone; a gVisor pod, the image
+// probe's and a repository cache's carry none.
+const (
+	kataDefaultMemoryAnnotation = "io.katacontainers.config.hypervisor.default_memory"
+	defaultMicroVMMemory        = 256
 )
 
 // doNotDisruptAnnotation and safeToEvictAnnotation are the autoscaler annotation keys:
@@ -1104,7 +1115,8 @@ func (r *Runtime) sandboxManifest(l launch) sandbox {
 // (launch.shapeKey): the one write of it, so that a later sweep can read what a pod was built from
 // without rebuilding the launch that built it (drift.go). A microVM pod's labels carry
 // labelSandbox beside its kind's, on the template alone, so the Sandbox and its Secrets carry
-// exactly the labels a gVisor pod's do.
+// exactly the labels a gVisor pod's do, and its annotations carry the guest memory it asks Kata
+// for (kataDefaultMemoryAnnotation), which no gVisor pod carries.
 func (r *Runtime) podTemplate(l launch) podTemplate {
 	_, providersMounts := r.providers()
 	runtimeClass, selector, tolerations := r.placement(l)
@@ -1135,12 +1147,13 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 		kubeletLiteral(&spec.Containers[i])
 	}
 	labels := r.labels(l)
-	if l.microVM != nil {
-		labels[labelSandbox] = string(SandboxMicroVM)
-	}
 	annotations := map[string]string{
 		doNotDisruptAnnotation: "true", safeToEvictAnnotation: "false",
 		podShapeAnnotation: r.podShapes[l.shapeKey()],
+	}
+	if l.microVM != nil {
+		labels[labelSandbox] = string(SandboxMicroVM)
+		annotations[kataDefaultMemoryAnnotation] = strconv.Itoa(l.microVM.defaultMemory())
 	}
 	if r.leakCheck.Configured() {
 		annotations[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
@@ -2166,7 +2179,8 @@ func (r *Runtime) tolerations() []corev1.Toleration {
 // gVisor pod's are every other pod's (the repository cache pods' and the image probe's, which run
 // in gVisor whatever the sandbox block says): gVisor, under the operator's selector and
 // tolerations alone (nodeSelector, tolerations), on the cluster's general nodes. A microVM pod
-// (launch.microVM), an issue's or the controller's, runs under microVMRuntimeClass on the nodes of
+// (launch.microVM), an issue's or the controller's, runs under the microvm block's RuntimeClass
+// (MicroVM.runtimeClass, defaultMicroVMRuntimeClass where the block names none) on the nodes of
 // its ComputeClass: its selector is the gVisor pod's with computeClassKey set to that class, in
 // place of any class the operator's selector names, and its tolerations are the gVisor pod's, less
 // any the operator gave of computeClassKey, which tolerates the class being replaced, then the
@@ -2186,7 +2200,7 @@ func (r *Runtime) placement(l launch) (runtimeClass string, selector map[string]
 	tolerations = append(tolerations, corev1.Toleration{
 		Key: computeClassKey, Operator: corev1.TolerationOpEqual, Value: class, Effect: corev1.TaintEffectNoSchedule,
 	})
-	return microVMRuntimeClass, selector, tolerations
+	return l.microVM.runtimeClass(), selector, tolerations
 }
 
 // restrictedContainer is the Pod Security "restricted" container context

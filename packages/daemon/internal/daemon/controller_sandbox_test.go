@@ -45,15 +45,17 @@ import (
 
 // The names the Sandbox runtime puts on the controller's pod and in its launcher's private
 // directory, written out because they are package sandbox's own (manifest.go's gvisor,
-// microVMRuntimeClass and computeClassKey, names.go's labelSandbox and bootTokenKey, drift.go's
-// podShapeAnnotation, podkind.go's --microvm): a test of what the daemon renders reads them off the
-// pod the fake cluster made, as an operator reads them off the cluster.
+// defaultMicroVMRuntimeClass, the class of a microvm block that names none, as this test's does,
+// and computeClassKey, names.go's labelSandbox and bootTokenKey, drift.go's podShapeAnnotation,
+// podkind.go's --microvm): a test of what the daemon renders reads them off the pod the fake
+// cluster made, as an operator reads them off the cluster.
 const (
 	controllerSandboxComputeKey    = "cloud.google.com/compute-class"
 	controllerSandboxLabel         = "legion.dev/sandbox"
 	controllerSandboxShapeKey      = "legion.dev/pod-shape"
 	controllerSandboxGVisorClass   = "gvisor"
 	controllerSandboxMicroVMClass  = "microvm"
+	controllerSandboxDefaultMemory = 256
 	controllerSandboxBootTokenFile = "LEGION_BOOT_TOKEN"
 	controllerSandboxMicroVMFlag   = "--microvm"
 )
@@ -146,9 +148,10 @@ type controllerSandboxPlacement struct {
 // placement is the controller's pod a daemon on s renders: under microvm, the microvm
 // RuntimeClass, the operator's selector with the block's ComputeClass in place of Scale-Out, the
 // operator's other toleration and the class's, Scale-Out's dropped, the label, the flag, and the
-// recorded runtime and compute class (the block names no metadata endpoint, and the controller's
-// shape records no disk class); under gvisor, the pod as the operator's scheduling is written,
-// with none of those.
+// recorded runtime class, guest memory and compute class (the block names no runtime class and no
+// guest memory, so the shape records the runtime's defaults, names no metadata endpoint, and the
+// controller's shape records no disk class); under gvisor, the pod as the operator's scheduling is
+// written, with none of those.
 func (s controllerSandboxSetting) placement() controllerSandboxPlacement {
 	dedicated := controllerSandboxToleration("dedicated", "legion")
 	if s.microVM() {
@@ -157,7 +160,10 @@ func (s controllerSandboxSetting) placement() controllerSandboxPlacement {
 			nodeSelector: map[string]string{"kubernetes.io/arch": "amd64", controllerSandboxComputeKey: controllerSandboxComputeClass},
 			tolerations:  []corev1.Toleration{dedicated, controllerSandboxToleration(controllerSandboxComputeKey, controllerSandboxComputeClass)},
 			microVM:      true,
-			shape:        map[string]any{"runtime_class": controllerSandboxMicroVMClass, "compute_class": controllerSandboxComputeClass},
+			shape: map[string]any{
+				"runtime_class": controllerSandboxMicroVMClass, "default_memory": float64(controllerSandboxDefaultMemory),
+				"compute_class": controllerSandboxComputeClass,
+			},
 		}
 	}
 	return controllerSandboxPlacement{

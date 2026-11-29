@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"slices"
@@ -72,15 +73,39 @@ type SandboxConfig struct {
 // MicroVM is runtime.kubernetes.sandbox.microvm: the GKE ComputeClass whose nodes run the microVM
 // pods; the StorageClass of the microVM issue pods' disks, runtime.kubernetes.storage_class where
 // the block names none, which the loader fills in (the controller's disk stays on
-// runtime.kubernetes.storage_class in either sandbox, diskSpec); whether an issue pod keeps its
+// runtime.kubernetes.storage_class in either sandbox, diskSpec); the RuntimeClass and the guest
+// memory of every microVM pod, an issue's and the controller's; whether an issue pod keeps its
 // volume; and the metadata endpoint their launchers serve, nil for none.
 type MicroVM struct {
 	ComputeClass, StorageClass string
+	// RuntimeClass is microvm.runtime_class, the RuntimeClass every microVM pod runs under;
+	// defaultMicroVMRuntimeClass where it is "", as the loader settles a block that names none
+	// (runtimeClass).
+	RuntimeClass string
+	// DefaultMemory is microvm.default_memory, the guest memory in MiB that every microVM pod asks
+	// its Kata hypervisor for (kataDefaultMemoryAnnotation); defaultMicroVMMemory where it is 0 or
+	// less, as the loader settles a block that names none (defaultMemory).
+	DefaultMemory int
 	// KeepVolume is microvm.keep_volume. It applies to an issue pod that runs in a microVM alone:
 	// that pod's volume is then a claim that the issue's Sandbox owns, and the claim outlives the
 	// pod. A gVisor pod and the controller's pod ignore it.
 	KeepVolume bool
 	Metadata   *MetadataEndpoint
+}
+
+// runtimeClass is the RuntimeClass a pod in m's microVM runs under: RuntimeClass, or
+// defaultMicroVMRuntimeClass where it names none.
+func (m *MicroVM) runtimeClass() string {
+	return cmp.Or(m.RuntimeClass, defaultMicroVMRuntimeClass)
+}
+
+// defaultMemory is the guest memory, in MiB, a pod in m's microVM asks Kata for: DefaultMemory,
+// or defaultMicroVMMemory where it names no positive amount.
+func (m *MicroVM) defaultMemory() int {
+	if m.DefaultMemory <= 0 {
+		return defaultMicroVMMemory
+	}
+	return m.DefaultMemory
 }
 
 // MetadataEndpoint is runtime.kubernetes.sandbox.microvm.metadata, which a microVM pod's launcher
