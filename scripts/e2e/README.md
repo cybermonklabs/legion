@@ -2864,7 +2864,7 @@ Each item below names a checkpoint, then what it holds; an item that names no ch
 
   tree 2's completed planner is idle with no pending task while its implementer owns `implementing`;
   the driver records its session, process incarnation and pod UID and ends only the planner's generation, once (`end_claim_process kill`:
-  in the pod's one `roles` container, the role-init of the planner's generation is found by its argv and its worker-shim's process group gets SIGKILL;
+  in the pod's one `roles` container, the role-init of the planner's generation is found by its argv and its worker-shim alone gets SIGKILL, after which role-init sends SIGTERM to the role's other processes, waits up to 2 s for them to go and kills what is left;
   the launcher, every role's PID 1, runs on).
   The kill is seen landing on the planner alone:
   that generation's role-init leaves the container while the pod's uid, the `roles` container's id and restart count, and every other role's role-init (role, generation, pid) stay as they were, any change aborting the run by name.
