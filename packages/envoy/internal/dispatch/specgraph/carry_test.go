@@ -157,43 +157,17 @@ func TestAnUnplaceableFailingExampleCountsAtItsOwnCommitAlone(t *testing.T) {
 		{name: "no planted_on, and its own commit is not the subject's", change: func(r *Result) { r.PlantedOn = "" }, want: passed},
 		{name: "control: no planted_on, and its own commit is the subject's", change: func(r *Result) { r.PlantedOn, r.Commit = "", "c2" },
 			want: CheckState{State: "unknown", Reason: "no_planted_on"}},
+		// A planted_on added to that record moves no state toward true. One that names c9, which the
+		// history does not hold, leaves the record at c2, and the check still reads unknown there
+		// (the second row above). One that names c1, which the history holds, moves the record to c1,
+		// so the subject's own records decide: that move is the right that
+		// TestAddingAMemberMovesNoStateTowardTrue grants such a member (plantedOnElsewhere).
+		{name: "a planted_on that names c1, which the history holds, moves the record away from c2",
+			change: func(r *Result) { r.Commit, r.PlantedOn = "c2", "c1" }, want: passed},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			s := unplaceableCase(t, row.change)
-			want := row.want
-			want.ID = checkStateCheck.ID
-			states := checkStates(t, s.input())
-			if i := slices.IndexFunc(states, func(c CheckState) bool { return c.ID == want.ID }); i < 0 || states[i] != want {
-				t.Errorf("deriveChecks = %+v\nwant %+v", states, want)
-			}
-		})
-	}
-}
-
-// A member added to a record moves no state toward true. A record with no planted_on whose own
-// commit is the subject's reads the check unknown there; a planted_on added to it that names a
-// commit the history does not hold leaves it at its own commit, so the check still reads unknown,
-// now for the reason that names what the record lacks. Its control is the same planted_on naming
-// a commit the history holds, c1, which moves the record there, so that the subject's own records
-// decide: that move is the right that TestAddingAMemberMovesNoStateTowardTrue grants such a
-// member (plantedOnElsewhere).
-func TestAPlantedOnOutsideTheHistoryKeepsARecordAtItsOwnCommit(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name      string
-		plantedOn string
-		want      CheckState
-	}{
-		{name: "no planted_on", want: CheckState{State: "unknown", Reason: "no_planted_on"}},
-		{name: "a planted_on added that names c9, which the history does not hold", plantedOn: "c9",
-			want: CheckState{State: "unknown", Reason: "planted_on_outside_history", Detail: "c9"}},
-		{name: "control: a planted_on added that names c1, which the history holds", plantedOn: "c1",
-			want: CheckState{State: "true", Reason: "passed", From: "c2"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			s := unplaceableCase(t, func(r *Result) { r.Commit, r.PlantedOn = "c2", row.plantedOn })
 			want := row.want
 			want.ID = checkStateCheck.ID
 			states := checkStates(t, s.input())

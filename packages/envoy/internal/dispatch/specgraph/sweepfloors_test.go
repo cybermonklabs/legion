@@ -23,7 +23,7 @@ func sweepFloors() map[string]map[string]sweepFloor {
 		"tree": {
 			"carry": {read: 92, refused: 887},
 			"carry with a later failing example planted by no step":                             {read: 104, refused: 934},
-			"carry with a later failing example planted by no step at the subject's own commit": {read: 0, refused: 0},
+			"carry with a later failing example planted by no step at the subject's own commit": {read: 132, refused: 1114},
 			"carry with a later failing example planted on c9, no commit of the history":        {read: 106, refused: 936},
 			"carry with m2's failure and a later pass of m2":                                    {read: 107, refused: 1024},
 			"carry with c2's failure between c1's pass and c1's failing example":                {read: 107, refused: 1010},
@@ -52,7 +52,7 @@ func sweepFloors() map[string]map[string]sweepFloor {
 		"members": {
 			"carry": {read: 103, refused: 22},
 			"carry with a later failing example planted by no step":                             {read: 132, refused: 26},
-			"carry with a later failing example planted by no step at the subject's own commit": {read: 0, refused: 0},
+			"carry with a later failing example planted by no step at the subject's own commit": {read: 228, refused: 39},
 			"carry with a later failing example planted on c9, no commit of the history":        {read: 132, refused: 27},
 			"carry with m2's failure and a later pass of m2":                                    {read: 180, refused: 32},
 			"carry with c2's failure between c1's pass and c1's failing example":                {read: 180, refused: 32},
@@ -81,7 +81,7 @@ func sweepFloors() map[string]map[string]sweepFloor {
 		"texts": {
 			"carry": {read: 188, refused: 387},
 			"carry with a later failing example planted by no step":                             {read: 188, refused: 387},
-			"carry with a later failing example planted by no step at the subject's own commit": {read: 0, refused: 0},
+			"carry with a later failing example planted by no step at the subject's own commit": {read: 188, refused: 387},
 			"carry with a later failing example planted on c9, no commit of the history":        {read: 188, refused: 387},
 			"carry with m2's failure and a later pass of m2":                                    {read: 188, refused: 387},
 			"carry with c2's failure between c1's pass and c1's failing example":                {read: 188, refused: 387},
@@ -110,7 +110,7 @@ func sweepFloors() map[string]map[string]sweepFloor {
 		"left out": {
 			"carry": {read: 17, refused: 43},
 			"carry with a later failing example planted by no step":                             {read: 17, refused: 43},
-			"carry with a later failing example planted by no step at the subject's own commit": {read: 0, refused: 0},
+			"carry with a later failing example planted by no step at the subject's own commit": {read: 17, refused: 43},
 			"carry with a later failing example planted on c9, no commit of the history":        {read: 17, refused: 43},
 			"carry with m2's failure and a later pass of m2":                                    {read: 17, refused: 43},
 			"carry with c2's failure between c1's pass and c1's failing example":                {read: 17, refused: 43},
@@ -139,7 +139,7 @@ func sweepFloors() map[string]map[string]sweepFloor {
 		"refusals": {
 			"carry": {read: 14, refused: 0},
 			"carry with a later failing example planted by no step":                             {read: 16, refused: 0},
-			"carry with a later failing example planted by no step at the subject's own commit": {read: 0, refused: 0},
+			"carry with a later failing example planted by no step at the subject's own commit": {read: 18, refused: 0},
 			"carry with a later failing example planted on c9, no commit of the history":        {read: 18, refused: 0},
 			"carry with m2's failure and a later pass of m2":                                    {read: 16, refused: 0},
 			"carry with c2's failure between c1's pass and c1's failing example":                {read: 16, refused: 0},

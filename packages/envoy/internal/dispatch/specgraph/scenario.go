@@ -127,9 +127,11 @@ const (
 //     and so has each check at a commit that the file does not name. A tie says which paths a
 //     fault planted at its commit may change, and decides nowhere where a result counts: a run of
 //     a check of the code counts only at the commit that it read, a failing example at the commit
-//     that it counts from, its planted_on for a program check of the code, and a run of the test
-//     of a program check of production or of the graph only where the commit of that test is the
-//     subject's (R8);
+//     that it counts from, and a run of the test of a program check of production or of the graph
+//     only where the commit of that test is the subject's (R8). For a program check of the code a
+//     failing example counts from its planted_on when history.json holds that commit, and from its
+//     own commit, which CI tested, otherwise: when it has no planted_on, and when its planted_on
+//     names no commit of the history (unplacedAt);
 //   - results.json, [{"check","check_version","kind","outcome","commit","deploy","graph_tx","job",
 //     "leg","attempt","at","seq","fault_author","test_authors","test_commit","planted_on",
 //     "fault_paths"}]: check_version names an approved version of the check, whose Digest the
