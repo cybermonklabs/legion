@@ -6,7 +6,9 @@ const requestUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
 const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
 
 if (!requestUrl || !requestToken) {
-  console.error("claim-type: ACTIONS_ID_TOKEN_REQUEST_URL and ACTIONS_ID_TOKEN_REQUEST_TOKEN are required");
+  console.error(
+    "claim-type: ACTIONS_ID_TOKEN_REQUEST_URL and ACTIONS_ID_TOKEN_REQUEST_TOKEN are required"
+  );
   process.exit(1);
 }
 
