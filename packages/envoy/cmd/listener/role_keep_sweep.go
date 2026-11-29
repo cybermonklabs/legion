@@ -85,28 +85,30 @@ type keptRoleSweep struct {
 	slots chan struct{}
 	// from is the stream sequence the next pass's walk starts at, 0 for the stream's first
 	// message. Every kept copy below it is one a completed pass of this loop read and found
-	// finished - its lane's cursor, as a head read returned it, past the copy (keptRoleSweep.advance)
-	// - in the stream that pass read: within one stream a copy stored after a read takes a
-	// sequence above every one that read saw. A stream's sequences can go back, though: a stream
-	// created again numbers its messages from 1 under a new identity, and a restore from an older
-	// snapshot, or a one-copy stream that lost its messages, drops its newest messages under the same
-	// identity, and can store past from again before the next pass. So each pass walks from 0 when
-	// it reads another identity or none, a last sequence below from less one, or a message at mark's
-	// sequence that is not mark (readBackStands). Since from only moves on within one stream, the
-	// start rests on what every completed pass since the last reset rested on, and mark is the newest
-	// message any of those passes rested on: each copy a walk read up to from, and each cursor write -
-	// with the dead letter, expiry notice or forward before it - that found a walked copy finished. So
-	// a stream that holds mark, with its sequence and its stored time, holds every message the start
-	// rests on, and a restore that dropped one of them drops mark too. mark never goes back within one
-	// stream; each reset sets it to zero. It also leaves the stream at the stream's age, 72 hours, on a
-	// stream that stored no kept message since or behind a lane that held the walk that long; the walk
-	// from 0 then reads what a walk from from would, as the stream holds no message older than mark.
+	// finished in the stream that pass read, its lane's cursor, as a head read returned it, past
+	// the copy: within one stream a copy stored after a read takes a sequence above every one that
+	// read saw, and advance moves from only on. A stream's sequences can go back, though:
+	// a stream created again numbers its messages from 1 under a new identity, and a restore from an
+	// older snapshot, or a one-copy stream that lost its messages, drops its newest messages under the
+	// same identity and can store past from again. So a pass walks from 0 (reset) when it reads an
+	// identity other than stream, or none, or a stream that no longer holds mark at its sequence with
+	// its stored time (begin). That covers a stream that went back between two passes. A pass reads
+	// the stream once, before it walks, so a stream that goes back while a pass runs - an operator's
+	// restore after one lane's head read, with a later cursor of another lane read after it - can
+	// leave a copy the first cursor finished below the next start, under a mark that stands, and this
+	// loop then never walks that copy again.
 	from uint64
-	// mark is the message the next pass reads back by its sequence before it walks: the newest message
-	// any completed pass since the last reset rested on - the copy a pass set from by (the copy the
-	// next walk starts at when a lane holds it, else the last copy the walk read) or a drain cursor a
-	// head read returned that found a walked copy finished (keptSweepHold.finished) - with its stored
-	// time; its zero value while from is 0.
+	// mark is the message the next pass reads back by its sequence before it walks (begin): the
+	// newest message any completed pass since the last reset rested on, with its stored time - a copy
+	// a pass set from by (the held copy, else the last copy its walk read) or a drain cursor a head
+	// read returned that found a walked copy finished (keptSweepHold.finishedBy), whose write follows
+	// the dead letter, expiry notice or forward that ended the copy. Nothing deletes a message under
+	// the kept prefix and messages leave only by age, so a stream that holds mark holds every message
+	// from rests on, and a restore that dropped one of them dropped mark too. mark never goes back
+	// within one stream, and is zero while from is 0. It leaves the stream at the stream's age, 72
+	// hours, on a stream that stored no kept message since or behind a lane that held the walk that
+	// long; the walk from 0 then reads what a walk from from would, as the stream holds no message
+	// older than mark.
 	mark walkedKeptCopy
 	// stream is the identity (bus.StreamIDMetadataKey) of the stream from counts in, empty until
 	// the loop's first pass reads one and while the stream carries none.
@@ -121,9 +123,9 @@ func newKeptRoleSweep() *keptRoleSweep {
 
 // sweepKeptRoleLanes is one pass of sweep's loop. It hands over every role whose lane holds a kept
 // copy at or after the copy sweep's walk starts at that its cursor has not finished, and every role
-// a takeover record that is not finished names (bus.TakeoverRecords). It reads the stream's
-// identity and last sequence (bus.Client.StreamEnd), walks the kept copies from sweep's from to the
-// stream's end (walkKeptCopies), one stream read for each and one more past the last, and reads every takeover
+// a takeover record that is not finished names (bus.TakeoverRecords). It settles where its walk
+// starts (keptRoleSweep.begin), walks the kept copies from there to the stream's end
+// (walkKeptCopies), one stream read for each and one more past the last, and reads every takeover
 // record; a role the walk read a copy of costs the read of its lane head (readKeptLaneHead, two
 // stream reads), and a lane with copies left a handover of its own. A role with a takeover record
 // that is not finished is handed over whatever its lane head says, its record's passes first
@@ -135,20 +137,12 @@ func newKeptRoleSweep() *keptRoleSweep {
 //
 // The walk is what keeps the pass off the stream's 72 hours: only the stream's leader answers a
 // stored-message read, and each loads the file-store block that holds the message it answers, so a
-// read of the newest copy and the cursor of every lane loaded about every block of the stream into
-// the leader's memory each pass. Once a pass has completed, the next walks only the copies from the
-// oldest one that pass could not say is finished, which a copy waiting inside its hour keeps about
-// an hour and one interval behind the stream's end (keptRoleSweep.advance). A pass after one that
-// left a start reads back the newest message that start rests on (keptRoleSweep.mark,
-// readBackStands): one read, near the stream's end unless a lane holds the walk far back. A pass
-// walks from the stream's first copy when it reads another stream identity than the last pass did,
-// none, a last sequence below from less one, or a stream that no longer holds that message at its
-// sequence with its stored time - a stream whose sequences went back, which dropped a copy or a
-// cursor write the start rests on whether or not it has stored past from again since, or one that
-// message left at its age; all but the first say so at WARN. A pass that cannot read the stream or
-// that message reads nothing more, under a WARN, and the next pass reads again. A walk that fails is
-// reported at WARN and its copies are handed over all the same, and the pass leaves where the next
-// walk starts as it was.
+// read of the newest copy and the cursor of every lane would load about every block of the stream
+// into the leader's memory each pass. A pass walks only from keptRoleSweep.from, which a copy
+// waiting inside its hour keeps about an hour and one interval behind the stream's end. A pass that
+// cannot settle its start reads nothing more, and the next pass reads again. A walk that fails is
+// reported at WARN and its copies are handed over all the same, and only a pass that completed
+// moves the start (keptRoleSweep.advance).
 //
 // The pass waits for a slot of sweep's pool, which its loop shares across passes, before it takes a
 // role's guard: a pass whose pool is full waits for the sweep's work on a role to end, or for ctx,
@@ -177,47 +171,8 @@ func newKeptRoleSweep() *keptRoleSweep {
 // starts is decided from the pass's own lane-head reads, before any handover it started has ended,
 // never from what a handover did.
 func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
-	end, err := cfg.client.StreamEnd(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the stream's identity",
-				slog.String("error", err.Error()))
-		}
+	if !sweep.begin(ctx, cfg) {
 		return
-	}
-	switch {
-	case end.ID == "":
-		// No identity tells this stream from one created again, so the walk starts at its first
-		// copy each pass until a program that keeps the stream gives it one again.
-		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep found the stream carrying no identity, so it walks every kept copy",
-			slog.Uint64("from", sweep.from))
-		sweep.from, sweep.mark, sweep.stream = 0, walkedKeptCopy{}, ""
-	case end.ID != sweep.stream:
-		sweep.from, sweep.mark, sweep.stream = 0, walkedKeptCopy{}, end.ID
-	case sweep.from > end.LastSeq+1:
-		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep's walk start is past the stream's end, so it walks every kept copy",
-			slog.Uint64("from", sweep.from),
-			slog.Uint64("last_seq", end.LastSeq),
-			slog.String("stream", end.ID))
-		sweep.from, sweep.mark = 0, walkedKeptCopy{}
-	}
-	if sweep.from != 0 {
-		stands, err := readBackStands(ctx, cfg.client, sweep.mark)
-		if err != nil {
-			if ctx.Err() == nil {
-				cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read back the message its walk start rests on",
-					slog.Uint64("sequence", sweep.mark.seq),
-					slog.String("error", err.Error()))
-			}
-			return
-		}
-		if !stands {
-			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep's walk start rests on a message the stream no longer holds at its sequence (its sequences went back, or the message left at its age), so it walks every kept copy",
-				slog.Uint64("from", sweep.from),
-				slog.Uint64("sequence", sweep.mark.seq),
-				slog.String("stream", end.ID))
-			sweep.from, sweep.mark = 0, walkedKeptCopy{}
-		}
 	}
 	walk, err := walkKeptCopies(ctx, cfg.client, sweep.from)
 	cfg.roleKeptSweepWalked.Add(int64(walk.copies))
@@ -311,14 +266,11 @@ func walkKeptCopies(ctx context.Context, client *bus.Client, from uint64) (keptC
 	}
 }
 
-// readBackStands reports whether the stream still holds mark, the newest message a sweep's walk
-// start rests on (keptRoleSweep.mark) - a kept copy or a drain cursor - at its sequence and with
-// its stored time: one stored-message read of the first message of the kept prefix at or after
-// mark's sequence (bus.Client.NextStoredMessage on bus.KeptTopicPrefix + ">", which holds the kept
-// copies and their cursors), near the stream's end on every pass but one whose walk a lane holds
-// far back. A stream that went back under the same identity and stored past the walk start again
-// holds another message there, or none. A zero mark, which no pass sets beside a start above 0,
-// stands for nothing. A read that fails returns its error.
+// readBackStands reports whether the stream still holds mark (keptRoleSweep.mark) at its sequence
+// and with its stored time: one stored-message read of the first message of the kept prefix at or
+// after mark's sequence (bus.Client.NextStoredMessage on bus.KeptTopicPrefix + ">", which holds the
+// kept copies and their cursors), near the stream's end unless a lane holds the walk far back. A
+// zero mark stands for nothing. A read that fails returns its error.
 func readBackStands(ctx context.Context, client *bus.Client, mark walkedKeptCopy) (bool, error) {
 	if mark.seq == 0 {
 		return false, nil
@@ -377,15 +329,13 @@ func (h *keptSweepHold) finished(cursor walkedKeptCopy) {
 // next pass's walk (hold) at the oldest of walked, the lane's copies this pass's walk read in stream
 // order, that the read cannot say is finished: the oldest past the cursor, and the oldest of all of
 // a lane whose head read failed. A lane whose head cannot be read is reported as holding none,
-// logged at debug, and the next pass reads it again. A copy at or below the cursor stays finished,
-// since a walk only moves the cursor on, and a copy stored after this pass's walk has a sequence
-// above all walked, so the next walk reads it. The hold is taken from the cursor whatever the head
-// read says is left: a head read that a stream leader answered from older state than the walk read
-// can say a lane holds nothing past its cursor while a walked copy is past it, and that copy holds
-// the walk until a pass reads the lane whole. A role the walk read no copy of - a role a takeover
-// record names, which the sweep hands over whatever its lane holds - costs no read and holds
-// nothing. A cursor that found a walked copy finished is one the next walk start rests on, so it is
-// recorded in hold (keptSweepHold.finished) for the next pass to read back.
+// logged at debug, and the next pass reads it again. The hold is taken from the cursor whatever the
+// head read says is left: a head read that a stream leader answered from older state than the walk
+// read can say a lane holds nothing past its cursor while a walked copy is past it, and that copy
+// holds the walk until a pass reads the lane whole. A role the walk read no copy of - a role a
+// takeover record names, which the sweep hands over whatever its lane holds - costs no read and
+// holds nothing. A cursor that found a walked copy finished is recorded in hold
+// (keptSweepHold.finished), for keptRoleSweep.mark.
 func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, walked []walkedKeptCopy, hold *keptSweepHold) bool {
 	if len(walked) == 0 {
 		return false
@@ -416,14 +366,65 @@ func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	return true
 }
 
-// advance moves where s's next walk starts after a pass that completed - its walk read to the
-// stream's end and ctx did not end - from walk, what that walk read, and hold, what the pass's
-// lane-head reads left: to hold's copy when there is one, past the walk's last copy otherwise, and
-// nowhere when the walk read none. It raises the message the next pass reads back (s.mark) to the
-// newest of itself, the copy it moved the start to and the cursor hold rests on, so mark stays the
-// newest message any completed pass since the last reset rested on and never goes back. A pass that
-// did not complete never moves either. It sets the age of the copy the next walk is held at, by the
-// listener's clock against the time the stream stored it, 0 when no copy holds it
+// reset makes the next walk start at the stream's first copy: from and mark go back to zero
+// together (keptRoleSweep.from).
+func (s *keptRoleSweep) reset() {
+	s.from, s.mark = 0, walkedKeptCopy{}
+}
+
+// begin settles where this pass's walk starts, by keptRoleSweep.from's rules: one read of the
+// stream's identity (bus.Client.StreamID), and, while from is above 0, one read back of mark
+// (readBackStands). A stream that carries no identity (bus.ErrNoStreamID) is walked from its first
+// copy each pass, under a WARN, until a program that keeps the stream gives it one again; a mark the
+// stream no longer holds resets the start under a WARN too. begin reports false, under a WARN, when
+// a read does not answer, and the pass then reads nothing more, with from and mark as they were.
+func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerConfig) bool {
+	stream, err := cfg.client.StreamID(ctx)
+	switch {
+	case errors.Is(err, bus.ErrNoStreamID):
+		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep found the stream carrying no identity, so it walks every kept copy",
+			slog.Uint64("from", s.from))
+		s.reset()
+		s.stream = ""
+		return true
+	case err != nil:
+		if ctx.Err() == nil {
+			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the stream's identity",
+				slog.String("error", err.Error()))
+		}
+		return false
+	case stream != s.stream:
+		s.reset()
+		s.stream = stream
+		return true
+	case s.from == 0:
+		return true
+	}
+	stands, err := readBackStands(ctx, cfg.client, s.mark)
+	if err != nil {
+		if ctx.Err() == nil {
+			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read back the message its walk start rests on",
+				slog.Uint64("sequence", s.mark.seq),
+				slog.String("error", err.Error()))
+		}
+		return false
+	}
+	if !stands {
+		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep's walk start rests on a message the stream no longer holds at its sequence (its sequences went back, or the message left at its age), so it walks every kept copy",
+			slog.Uint64("from", s.from),
+			slog.Uint64("sequence", s.mark.seq),
+			slog.String("stream", stream))
+		s.reset()
+	}
+	return true
+}
+
+// advance moves from and mark after a pass that completed - its walk read to the stream's end and
+// ctx did not end - by their rules (keptRoleSweep.from, keptRoleSweep.mark), from walk, what the
+// walk read, and hold, what the pass's lane-head reads left: from to hold's copy when there is one,
+// past the walk's last copy otherwise, and nowhere when the walk read none; mark to the newest of
+// itself, that copy and the cursor hold rests on. It sets the age of the copy the next walk is held
+// at, by the listener's clock against the time the stream stored it, 0 when no copy holds it
 // (envoy_role_kept_sweep_hold_age_seconds), and names at WARN the role whose lane holds it when that
 // copy is roleKeepSweepHoldWarnAge old or older, once each pass, with the reason it holds the walk.
 func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walk keptCopyWalk, hold keptSweepHold) {

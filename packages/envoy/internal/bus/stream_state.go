@@ -147,29 +147,3 @@ func (c *Client) StreamID(ctx context.Context) (string, error) {
 	}
 	return state.streamID()
 }
-
-// StreamEnd is the stream's identity and the last sequence it stored, as one stream info read
-// them (Client.StreamEnd).
-type StreamEnd struct {
-	// ID is the stream's identity (StreamIDMetadataKey), empty for a stream that carries none.
-	ID string
-	// LastSeq is the sequence of the last message the stream stored, which a sequence of a
-	// message it holds is never above.
-	LastSeq uint64
-}
-
-// StreamEnd reads the stream's identity and its last sequence with the one stream info StreamID
-// reads (readStreamState), within ctx's bound (storedMessageWait when ctx sets none). A stream that
-// carries no identity answers an empty ID and no error, for a caller that goes on without one; a
-// caller that must name a cursor by the identity reads StreamID, which refuses it. The listener's
-// kept-role sweep reads it before each walk of the kept copies: another identity is a stream created
-// again, and a walk start past the sequence after LastSeq is past the stream's end. Neither tells a
-// stream that went back under the same identity and stored past the walk start again; the sweep's
-// read back of the newest message its walk start rests on does (cmd/listener, sweepKeptRoleLanes).
-func (c *Client) StreamEnd(ctx context.Context) (StreamEnd, error) {
-	state, err := c.readStreamState(ctx)
-	if err != nil {
-		return StreamEnd{}, err
-	}
-	return StreamEnd{ID: state.id, LastSeq: state.lastSeq}, nil
-}

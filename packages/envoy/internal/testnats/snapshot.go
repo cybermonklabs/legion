@@ -15,11 +15,6 @@ type StreamSnapshot struct {
 	chunks        [][]byte
 }
 
-// apiError is the error a JetStream API answer carries.
-type apiError struct {
-	Description string `json:"description"`
-}
-
 // SnapshotStream snapshots stream on conn through the raw JetStream API
 // ($JS.API.STREAM.SNAPSHOT), which nats.go does not wrap, acknowledging each chunk. Each request
 // and each chunk waits until ctx ends; the caller sets that bound.
@@ -39,9 +34,9 @@ func SnapshotStream(ctx context.Context, conn *natsgo.Conn, stream string) (Stre
 		return StreamSnapshot{}, fmt.Errorf("snapshot %s: request: %w", stream, err)
 	}
 	var started struct {
-		Config json.RawMessage `json:"config"`
-		State  json.RawMessage `json:"state"`
-		Error  *apiError       `json:"error"`
+		Config json.RawMessage  `json:"config"`
+		State  json.RawMessage  `json:"state"`
+		Error  *natsgo.APIError `json:"error"`
 	}
 	if err := json.Unmarshal(answer.Data, &started); err != nil || started.Error != nil {
 		return StreamSnapshot{}, fmt.Errorf("snapshot %s: %v %s", stream, err, answer.Data)
@@ -80,8 +75,8 @@ func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap S
 		return fmt.Errorf("restore %s: request: %w", stream, err)
 	}
 	var started struct {
-		DeliverSubject string    `json:"deliver_subject"`
-		Error          *apiError `json:"error"`
+		DeliverSubject string           `json:"deliver_subject"`
+		Error          *natsgo.APIError `json:"error"`
 	}
 	if err := json.Unmarshal(answer.Data, &started); err != nil || started.Error != nil {
 		return fmt.Errorf("restore %s: %v %s", stream, err, answer.Data)
@@ -96,7 +91,7 @@ func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap S
 		return fmt.Errorf("restore %s: end of data: %w", stream, err)
 	}
 	var done struct {
-		Error *apiError `json:"error"`
+		Error *natsgo.APIError `json:"error"`
 	}
 	if err := json.Unmarshal(end.Data, &done); err != nil {
 		return fmt.Errorf("restore %s: read the server's answer to the end of the data, %s: %w", stream, end.Data, err)

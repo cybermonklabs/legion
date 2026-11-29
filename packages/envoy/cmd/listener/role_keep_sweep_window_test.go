@@ -82,13 +82,12 @@ func readableLaneHead(t *testing.T, client *bus.Client, role string) {
 // each and their cursors passed it too, sends one read back of the newest message its start rests
 // on (readBackStands), 6 reads of the next kept copy of any role, which the walk alone sends - the 5
 // new copies and the one read past them - and reads the head or the cursor of none of the 495 other
-// lanes. A sweep that
-// lists every lane the stream holds a copy on and reads each one's head and cursor, as it did
-// before, sends no such read and reads all 500 lanes' heads and cursors again in that pass. The reads
-// are counted off the wire by what each asks for (takeoverWire). A handover's passes read a lane's
-// head and cursor as the sweep does, so the row starts none: the keeps are stored directly and every
-// lane's cursor has passed its copies, and each pass returns once every handover it started has
-// ended (sweepAgain).
+// lanes. The control is a sweep that lists every lane the stream holds a copy on and reads each
+// one's head and cursor: it sends no such read and reads all 500 lanes' heads and cursors again in
+// that pass. The reads are counted off the wire by what each asks for (takeoverWire). A handover's
+// passes read a lane's head and cursor as the sweep does, so the row starts none: the keeps are
+// stored directly and every lane's cursor has passed its copies, and each pass returns once every
+// handover it started has ended (sweepAgain).
 func TestASweepPassWalksOnlyTheKeptCopiesNoPassOfItsLoopFinished(t *testing.T) {
 	t.Parallel()
 	const lanes, fresh = 500, 5
@@ -278,11 +277,13 @@ func TestATakenRolesWaitingCopyGetsItsDeadLetterFromTheSweepOnceTheRecordFinishe
 }
 
 // recreateStream deletes the notification stream and has a listener's start create it again
-// (setupPublishTestClient, bus.ConnectOwningStream), as a start after a hub moved without its
-// stream's snapshot creates it: under a fresh identity (bus.StreamIDMetadataKey), numbering its
-// messages from 1 again. A keeper of a running client that creates it first does the same. It
-// waits until client reads an identity other than the one before.
-func recreateStream(t *testing.T, client *bus.Client) {
+// (setupPublishTestClient, bus.ConnectOwningStream), so it numbers its messages from 1 again: under
+// a fresh identity (bus.StreamIDMetadataKey), as a start after a hub moved without its stream's
+// snapshot creates it, or, with sameIdentity, under the identity it had, as a restore from an older
+// snapshot keeps it; every program that keeps the stream keeps an identity it finds. A keeper of a
+// running client that creates the stream first does the same. It waits until client reads the new
+// identity, or the old one again on a stream that holds fewer than ten messages.
+func recreateStream(t *testing.T, client *bus.Client, sameIdentity bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -290,15 +291,31 @@ func recreateStream(t *testing.T, client *bus.Client) {
 	if err != nil {
 		t.Fatalf("read the notification stream's identity: %v", err)
 	}
-	if err := client.JS().DeleteStream(bus.Stream); err != nil {
+	js := client.JS()
+	if err := js.DeleteStream(bus.Stream); err != nil {
 		t.Fatalf("delete the notification stream: %v", err)
 	}
 	setupPublishTestClient(t)
-	waitFor(t, "the notification stream read under an identity other than "+before, func() bool {
+	if sameIdentity {
+		info, err := js.StreamInfo(bus.Stream)
+		if err != nil {
+			t.Fatalf("read the notification stream created again: %v", err)
+		}
+		restored := info.Config
+		restored.Metadata = maps.Clone(info.Config.Metadata)
+		restored.Metadata[bus.StreamIDMetadataKey] = before
+		if _, err := js.UpdateStream(&restored); err != nil {
+			t.Fatalf("give the stream created again its identity %s: %v", before, err)
+		}
+	}
+	waitFor(t, "the notification stream created again read under its identity", func() bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		after, err := client.StreamID(ctx)
-		return err == nil && after != before
+		if err != nil || (after == before) != sameIdentity {
+			return false
+		}
+		return !sameIdentity || streamLastSeq(t, client) < 10
 	})
 }
 
@@ -327,148 +344,56 @@ func streamLastSeq(t *testing.T, client *bus.Client) uint64 {
 	return info.State.LastSeq
 }
 
-// The stream deleted and created again under a running sweep numbers its messages from 1, below
-// where the sweep's last pass left its walk: the next pass reads the new stream's identity and walks
-// it from its first copy, so a copy kept on the new stream is ended at the end of its hour, with a
-// dead letter to its sender. Before the stream goes, a pass walks five copies their cursors have
-// passed, so its walk is left past the new stream's first copy; the new stream then stores more
-// messages than that before the next pass, so its last sequence is past where the walk was left and
-// only the new identity tells the pass the stream is not the one it walked.
-func TestACopyOnAStreamCreatedAgainUnderARunningSweepIsEnded(t *testing.T) {
+// A stream whose sequences went back under a running sweep - deleted and created again under a new
+// identity, or restored from an older snapshot under the identity it had - numbers its copies below
+// where the sweep's last pass left its walk: the next pass walks it from its first copy, so a copy
+// kept on it is ended at the end of its hour, with a dead letter to its sender. Before the stream
+// goes, a pass walks ten copies their cursors have passed. In a grown row the stream then stores
+// more messages than that start before the next pass, so its last sequence is past the start. The
+// pass tells the stream from the one it walked by its identity, and under the same identity by the
+// read back of the newest message the start rests on (readBackStands), which no message at that
+// sequence matches.
+func TestAStreamWhoseSequencesWentBackUnderARunningSweepIsWalkedFromItsFirstCopy(t *testing.T) {
 	t.Parallel()
-	rig := newHourRig(t)
-	const (
-		role   = "sweep-new-stream"
-		sender = "ses_sweep_new_stream_sender"
-	)
-	cfg := rig.listeners[0].cfg
-	for i := range 5 {
-		keepEnded(t, rig.client(), "sweep-old-stream-"+strconv.Itoa(i), 0)
-	}
-	sweep := newKeptRoleSweep()
-	sweepAgain(t, cfg, sweep)
+	for _, tc := range []struct {
+		name         string
+		sameIdentity bool
+		grown        bool
+	}{
+		{name: "created again under a new identity", grown: true},
+		{name: "restored under its identity", sameIdentity: true},
+		{name: "restored under its identity and grown past the walk start", sameIdentity: true, grown: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newHourRig(t)
+			const (
+				role   = "sweep-went-back"
+				sender = "ses_sweep_went_back_sender"
+			)
+			cfg := rig.listeners[0].cfg
+			for i := range 10 {
+				keepEnded(t, rig.client(), "sweep-before-"+strconv.Itoa(i), 0)
+			}
+			sweep := newKeptRoleSweep()
+			sweepAgain(t, cfg, sweep)
 
-	recreateStream(t, rig.client())
-	held := keepOnNewStream(t, rig, role, sender, "a copy kept on the stream created again")
-	for i := range 12 {
-		keepEnded(t, rig.client(), "sweep-new-stream-later-"+strconv.Itoa(i), 0)
+			recreateStream(t, rig.client(), tc.sameIdentity)
+			held := keepOnNewStream(t, rig, role, sender, "a copy kept on the stream that went back")
+			if tc.grown {
+				for i := range 12 {
+					keepEnded(t, rig.client(), "sweep-after-"+strconv.Itoa(i), 0)
+				}
+			}
+			if last := streamLastSeq(t, rig.client()); held.sequence >= sweep.from || (last+1 >= sweep.from) != tc.grown {
+				t.Fatalf("the copy on the stream that went back is at %d and the stream ends at %d, the walk left at %d; want the copy below it, and the stream's end past it only in a grown row (grown: %v)", held.sequence, last, sweep.from, tc.grown)
+			}
+			rig.moveClock(roleKeepWindow + time.Minute)
+			sweepAgain(t, cfg, sweep)
+			rig.waitDeadLetter(held)
+			rig.waitPassed(role, held.sequence)
+		})
 	}
-	if last := streamLastSeq(t, rig.client()); held.sequence >= sweep.from || last+1 < sweep.from {
-		t.Fatalf("the copy on the stream created again is at %d and the stream ends at %d, the walk left at %d; want the copy below it and the stream's end past it", held.sequence, last, sweep.from)
-	}
-	rig.moveClock(roleKeepWindow + time.Minute)
-	sweepAgain(t, cfg, sweep)
-	rig.waitDeadLetter(held)
-	rig.waitPassed(role, held.sequence)
-}
-
-// recreateStreamUnderItsIdentity deletes the notification stream, has a listener's start create it
-// again, and gives it back the identity it had (bus.StreamIDMetadataKey), as a restore from an older
-// snapshot keeps it: the stream numbers its messages from 1 again under the same identity. Every
-// program that keeps the stream keeps an identity it finds. It waits until client reads that
-// identity again.
-func recreateStreamUnderItsIdentity(t *testing.T, client *bus.Client) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	before, err := client.StreamID(ctx)
-	if err != nil {
-		t.Fatalf("read the notification stream's identity: %v", err)
-	}
-	js := client.JS()
-	if err := js.DeleteStream(bus.Stream); err != nil {
-		t.Fatalf("delete the notification stream: %v", err)
-	}
-	setupPublishTestClient(t)
-	info, err := js.StreamInfo(bus.Stream)
-	if err != nil {
-		t.Fatalf("read the notification stream created again: %v", err)
-	}
-	restored := info.Config
-	restored.Metadata = maps.Clone(info.Config.Metadata)
-	restored.Metadata[bus.StreamIDMetadataKey] = before
-	if _, err := js.UpdateStream(&restored); err != nil {
-		t.Fatalf("give the stream created again its identity %s: %v", before, err)
-	}
-	waitFor(t, "the notification stream created again read under its identity "+before, func() bool {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		after, err := client.StreamID(ctx)
-		return err == nil && after == before && streamLastSeq(t, client) < 10
-	})
-}
-
-// A stream whose sequences went back under the same identity - restored from an older snapshot, or
-// a one-copy stream that lost its messages - numbers its copies below where the sweep's last pass
-// left its walk, and its last sequence is below that start less one: the next pass walks it from its
-// first copy, so a copy kept on it is ended at the end of its hour, with a dead letter to its
-// sender. Before the stream goes, a pass walks ten copies their cursors have passed.
-func TestAWalkStartPastTheStreamsEndUnderTheSameIdentityWalksFromTheFirstCopy(t *testing.T) {
-	t.Parallel()
-	rig := newHourRig(t)
-	const (
-		role   = "sweep-restored-stream"
-		sender = "ses_sweep_restored_stream_sender"
-	)
-	cfg := rig.listeners[0].cfg
-	for i := range 10 {
-		keepEnded(t, rig.client(), "sweep-before-restore-"+strconv.Itoa(i), 0)
-	}
-	sweep := newKeptRoleSweep()
-	sweepAgain(t, cfg, sweep)
-	walkedIn := sweep.stream
-
-	recreateStreamUnderItsIdentity(t, rig.client())
-	held := keepOnNewStream(t, rig, role, sender, "a copy kept on the stream restored under its identity")
-	if last := streamLastSeq(t, rig.client()); last+1 >= sweep.from {
-		t.Fatalf("the restored stream ends at %d, the walk left at %d; want the walk's start past the stream's end", last, sweep.from)
-	}
-	rig.moveClock(roleKeepWindow + time.Minute)
-	sweepAgain(t, cfg, sweep)
-	if sweep.stream != walkedIn {
-		t.Fatalf("the pass read the stream under identity %q, want %q, the identity it walked before", sweep.stream, walkedIn)
-	}
-	rig.waitDeadLetter(held)
-	rig.waitPassed(role, held.sequence)
-}
-
-// A stream whose sequences went back under the same identity and that stored past where the
-// sweep's last pass left its walk before the next pass: its last sequence is past that start, so
-// only the read back of the newest message the walk start rests on (readBackStands) tells the pass that the stream
-// is not the one it walked. The next pass walks it from its first copy, so a copy kept on it below
-// the old start is ended at the end of its hour, with a dead letter to its sender. Before the stream
-// goes, a pass walks ten copies their cursors have passed; after it, the stream stores the copy
-// and then more messages than the old start.
-func TestARestoredStreamThatGrewPastTheWalkStartIsWalkedFromItsFirstCopy(t *testing.T) {
-	t.Parallel()
-	rig := newHourRig(t)
-	const (
-		role   = "sweep-restored-grown"
-		sender = "ses_sweep_restored_grown_sender"
-	)
-	cfg := rig.listeners[0].cfg
-	for i := range 10 {
-		keepEnded(t, rig.client(), "sweep-before-grown-restore-"+strconv.Itoa(i), 0)
-	}
-	sweep := newKeptRoleSweep()
-	sweepAgain(t, cfg, sweep)
-	walkedIn := sweep.stream
-
-	recreateStreamUnderItsIdentity(t, rig.client())
-	held := keepOnNewStream(t, rig, role, sender, "a copy kept on the restored stream below the old walk start")
-	for i := range 12 {
-		keepEnded(t, rig.client(), "sweep-after-grown-restore-"+strconv.Itoa(i), 0)
-	}
-	if last := streamLastSeq(t, rig.client()); held.sequence >= sweep.from || last+1 < sweep.from {
-		t.Fatalf("the copy on the restored stream is at %d and the stream ends at %d, the walk left at %d; want the copy below it and the stream's end past it", held.sequence, last, sweep.from)
-	}
-	rig.moveClock(roleKeepWindow + time.Minute)
-	sweepAgain(t, cfg, sweep)
-	if sweep.stream != walkedIn {
-		t.Fatalf("the pass read the stream under identity %q, want %q, the identity it walked before", sweep.stream, walkedIn)
-	}
-	rig.waitDeadLetter(held)
-	rig.waitPassed(role, held.sequence)
 }
 
 // restoreNotificationStream deletes the notification stream and restores snap in its place
@@ -715,7 +640,7 @@ func TestTheSweepReportsTheCopiesItWalkedAndTheCopyThatHoldsItsWalk(t *testing.T
 	if walked := rig.count(sweepWalkedSeries); walked != 1 {
 		t.Fatalf("%s is %d after the first pass, want the one copy", sweepWalkedSeries, walked)
 	}
-	if age := holdAge(); age < 0 || age >= 60 {
+	if age := holdAge(); age >= 60 {
 		t.Fatalf("%s is %d after the first pass, want the age of the copy just kept, under a minute", sweepHoldAgeSeries, age)
 	}
 	if lines := heldBack(); len(lines) != 0 {

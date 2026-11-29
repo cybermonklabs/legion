@@ -14,13 +14,12 @@ body: |-
     hour behind the stream's end, and every copy still ends at the end of its hour. A walk of the
     last 70 minutes of kept copies on that stream allocated 54 MiB and touched 6 blocks. The first
     pass of a listener process walks every kept copy, and so does a pass after the stream was created
-    again (`envoy_stream_id`), a pass over a stream that carries no identity, and a pass over one whose
-    sequences went back under the same identity, whether or not it stored past the old start again:
-    each pass reads back the newest message any completed pass since the last reset rested on - a
-    copy a pass set the walk start by, or a lane's cursor that found a walked copy finished; it never
-    goes back within one stream (one read, near the stream's end unless a lane holds the walk far
-    back) - and walks from the first copy when the stream no
-    longer holds it at its sequence with its stored time.
+    again (`envoy_stream_id`), a pass over a stream that carries no identity, and a pass after the
+    stream's sequences went back under the same identity between two passes: each pass reads back the
+    newest message any completed pass since the last reset rested on - a copy a pass set the walk
+    start by, or a lane's cursor that found a walked copy finished (one read, near the stream's end
+    unless a lane holds the walk far back) - and walks from the first copy when the stream no longer
+    holds it at its sequence with its stored time.
     `envoy_role_kept_sweep_walked_total` counts the copies the walks read,
     `envoy_role_kept_sweep_hold_age_seconds` is the age of the copy the next walk starts at (0 when
     none holds it), and a pass held at a copy two hours old or older names the role at WARN.
