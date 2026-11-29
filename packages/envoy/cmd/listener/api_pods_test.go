@@ -238,8 +238,8 @@ func TestAHeartbeatAndARoleSetKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	client := setupPublishTestClient(t)
-	// The role set below lands, and a claim that lands hands its role's kept lane a drain
-	// (runKeptRoleDrain), so these deps carry the delivery configuration that drain runs on. A
+	// The role set below lands, and a claim that lands hands its role over to its new holder
+	// (runTakenRoleDrain), so these deps carry the delivery configuration that handover runs on. A
 	// heartbeat asks for the session's own consumer, as every registration must since #2603
 	// (2af83d53fc) refused one without delivery.consumer (deliveryReasonNotRequested), so they
 	// carry the session consumers too.

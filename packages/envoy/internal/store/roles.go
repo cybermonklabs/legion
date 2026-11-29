@@ -1079,7 +1079,7 @@ func (e *ErrRoleClaimRevisionMismatch) Error() string {
 // with no claim record returns a zero claim without an error, so a zero revision names a role no
 // record claims, and a JSON record that is not a claim returns ErrMalformedRoleClaim. A value
 // that is not JSON is read as an earlier build's bare holder id (DecodeRoleClaim), not as
-// malformed.
+// malformed, unless it is empty or blank, which names no holder and returns ErrMalformedRoleClaim.
 //
 // That revision is the whole of what the entry the read answered says beyond the claim itself,
 // which is why this hands back no entry: a caller testing whether the bucket holds a record for

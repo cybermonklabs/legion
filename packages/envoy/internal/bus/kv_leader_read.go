@@ -1,6 +1,8 @@
 // The leader-answered reads of one key of a KV bucket, beside their test, each read so because a
 // copy behind the leader, which a direct get may reach, would answer it wrongly, and because only
-// the leader's answer carries the headers the stream stored a message with:
+// the leader's answer reports the sequence a message is stored at and carries no header but those
+// it is stored with (a direct get adds the server's own after them, and nats.go reports the first
+// Nats-Sequence, which a message the server copied under the key carries from its source):
 // KeyValue.GetFromLeader, whose callers decide a delete or a release on the strength of a key
 // being absent (session.SessionRegistry.RefreshFromLeader, for the delete of a session's consumer
 // and the interest and role claim reapers, and internal/session's readForStop, for a conditional

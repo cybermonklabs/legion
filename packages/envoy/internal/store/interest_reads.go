@@ -151,17 +151,19 @@ func (r *Registry) readRow(ctx context.Context, sessionID string, read interestR
 
 // getLatest is readRow for a caller that plans a write over what it read, a record it found
 // missing included (UpsertWithin, PlanInterest, UpsertPlanned): a bucket read that finds no record
-// answers the revision of the key's newest entry beside nats.ErrKeyNotFound
-// (bus.KeyValue.GetLatest). That is a delete or purge marker's for a record one ended, and 0 only
-// for a session whose key holds no entry at all. A write planned on a deleted record therefore
-// lands only over that very delete, and one planned on no entry only where none was stored since:
-// a write at revision 0 is refused over any entry, a marker included (putInterestAt), so a plan
-// that read a marker as revision 0 would be refused until it read the leader. The marker costs a
-// second read of the bucket on every miss, and a failure of that read fails the whole read, which
-// is why a caller that writes nothing over a missing record reads readRow instead. A direct get's
-// marker read reports a marker the server copied from another key's at that key's sequence, as it
-// reports a copied row; the write fenced there is refused, and the plan made again reads the
-// leader (readLeader), which reports the sequence the marker is stored at.
+// answers a revision beside nats.ErrKeyNotFound. GetLatest's (bus.KeyValue.GetLatest) is a delete
+// or purge marker's for a record one ended, and 0 for a session whose key holds no entry at all;
+// latestStored's leader read, made where GetLatest found a value that is no row of the session's,
+// answers 0 over a marker; and readLeader's is a marker's own sequence, and 0 for a key the stream
+// holds no message for. A write planned on a deleted record therefore lands only over that very
+// delete, and one planned on no entry only where none was stored since: a write at revision 0 is
+// refused over any entry, a marker included (putInterestAt), so a plan that read a marker as
+// revision 0 would be refused until it read the leader. The marker costs a second read of the
+// bucket on every miss, and a failure of that read fails the whole read, which is why a caller
+// that writes nothing over a missing record reads readRow instead. A direct get's marker read
+// reports a marker the server copied from another key's at that key's sequence, as it reports a
+// copied row; the write fenced there is refused, and the plan made again reads the leader
+// (readLeader), which reports the sequence the marker is stored at.
 func (r *Registry) getLatest(ctx context.Context, sessionID string, read interestRead) (storedRow, uint64, error) {
 	return r.readInterest(ctx, sessionID, read, true)
 }

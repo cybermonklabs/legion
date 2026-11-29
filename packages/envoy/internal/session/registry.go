@@ -1001,9 +1001,9 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 }
 
 // cachedEntry is sessionID's live cached registration and the revision the copy's fence holds for
-// it, read through a handle of epoch. An entry past its deadline reads as absent, as every read
-// reports it (Get), and so does one whose revision belongs to another epoch, so the write reads the
-// bucket and writes at the revision it finds there.
+// it, read through a handle of epoch. An entry past its deadline reads as absent, as Get, Refresh
+// and RefreshFromLeader report it, and so does one whose revision belongs to another epoch, so the
+// write reads the bucket and writes at the revision it finds there.
 func (r *SessionRegistry) cachedEntry(epoch uint64, sessionID string) (SessionEntry, uint64, bool) {
 	now := r.now()
 	r.mu.RLock()
@@ -1022,14 +1022,17 @@ func (r *SessionRegistry) cachedEntry(epoch uint64, sessionID string) (SessionEn
 // readStored reads sessionID's registration from the bucket, within ctx (readLatest, from the
 // bucket stream's leader where fromLeader asks it), and applies it to the cache as a delivered
 // record is applied (kvwatch.Copy.Apply: the read answers only a stored value, never a delete
-// marker). revision is the revision of the key's newest entry: the stored value's, a delete or
-// purge marker's when that is the newest entry, and 0 when the key holds no entry at all. write
-// reads for a write and writes at that revision, so it lands only over what this read found. A
-// value that does not decode as sessionID's registration (DecodeEntry: one that is no JSON, and one
-// naming another key the server copied under this one) is found false, as the cache, which evicts
-// it, sees no registration either, and so is a put the server wrote, which only the leader's read
-// tells apart (readLatest): write replaces either at its revision, carrying no mark and no field of
-// it.
+// marker). revision is the revision the read reports for the key's newest entry: the stored
+// value's, a delete or purge marker's when that is the newest entry, and 0 when the key holds no
+// entry at all. write reads for a write and writes at that revision, so it lands only over what
+// this read found. A direct get reports a value or a marker the server copied under the key at its
+// source's sequence, from the Nats-Sequence header the copy carries first, so the bucket refuses
+// the write at it, and write's next pass reads the leader, which reports the sequence a message is
+// stored at (bus.KeyValue.NewestFromLeader). A value that does not decode as sessionID's
+// registration (DecodeEntry: one that is no JSON, and one naming another key the server copied
+// under this one) is found false, as the cache, which evicts it, sees no registration either, and
+// so is a put the server wrote, which only the leader's read tells apart (readLatest): write
+// replaces either at the sequence it is stored at, carrying no mark and no field of it.
 func (r *SessionRegistry) readStored(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, fromLeader bool) (SessionEntry, uint64, bool, error) {
 	read, err := readLatest(ctx, kv, sessionID, fromLeader)
 	if errors.Is(err, nats.ErrKeyNotFound) {

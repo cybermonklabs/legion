@@ -2386,12 +2386,13 @@ func TestSubscribeHandlerFailsWhenSessionRegistryPutFails(t *testing.T) {
 	}
 }
 
-// An interest write that loses its compare-and-set on every attempt is a 503 with Retry-After, not
-// a 500: nothing was written and the caller may retry, which envoy-client's backoff reads from the
-// header (packages/envoy-client/src/dispatch-http.ts, retryAfterMs). The interest writer
-// (2af83d53fc, #2603) gives up with store.ErrInterestTopicsNotMerged, so the row names the status
-// and the header rather than the error's spelling. Its control: with
-// that error taken out of writeNATSError's case, the answer is the 500 the caller does not retry.
+// An interest write that loses its compare-and-set on every attempt is a 503 with Retry-After: 1,
+// not a 500: nothing was written, and the row holds the status and the header the listener
+// answers, not a client's reading of them. envoy-client (packages/envoy-client/src/transport.ts)
+// reads no Retry-After and sends a 500 again as it sends a 503, after the same fixed delay. The
+// interest writer (2af83d53fc, #2603) gives up with store.ErrInterestTopicsNotMerged, so the row
+// names the status and the header rather than the error's spelling. Its control: with that error
+// taken out of writeNATSError's case, the answer is a 500 with no Retry-After.
 func TestAnInterestWriteThatGivesUpIsRetryable(t *testing.T) {
 	t.Parallel()
 	recorder := httptest.NewRecorder()

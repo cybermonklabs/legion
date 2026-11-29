@@ -44,13 +44,12 @@ func TestARegistrationWriteLostWithItsConnectionFailsAtTheReconnect(t *testing.T
 
 // A registration write that lost to another write reads the entry again from the bucket stream's
 // leader (session's readLatest, a stream message get), and that read, whose request reached the
-// socket and died with it, fails with bus.ErrRequestLostWithConnection at the reconnect, as the
-// direct get it replaced on that path does, rather than holding the registration for its whole
-// budget for an answer nothing will send. The registry's copy is held at its own write by stopping
-// its watch, and another write of the entry lands behind it, so the registration's first write
-// loses and its next read is the leader's. The relay drops that read's request and then cuts the
-// link. Control: with the leader read made without bus.BoundedOn (readLatest before this row), it
-// waits out the call's context and the row fails.
+// socket and died with it, fails with bus.ErrRequestLostWithConnection at the reconnect, rather
+// than holding the registration for its whole budget for an answer nothing will send. The
+// registry's copy is held at its own write by stopping its watch, and another write of the entry
+// lands behind it, so the registration's first write loses and its next read is the leader's. The
+// relay drops that read's request and then cuts the link. Control: with readLatest's leader read
+// made without bus.BoundedOn, it waits out the call's context and the row fails.
 // It must not run in parallel: the leader read must fail within 500 ms of the reconnect it times.
 func TestARegistrationWritesLeaderReadLostWithItsConnectionFailsAtTheReconnect(t *testing.T) {
 	const sessionID = "ses_registration_leader_read_lost"

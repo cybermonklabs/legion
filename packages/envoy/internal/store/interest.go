@@ -144,12 +144,14 @@ func MergedTopics(sessionID string, roles []string, cur []string, topics []strin
 //
 // Revision is the revision of the key's newest entry the plan read (Registry.getLatest): that of
 // the record it read, the row it merged its topics into among them, or of the delete or purge
-// marker that ended the row, and 0 only where the key holds no entry at all. Registry.UpsertPlanned
-// writes at that revision and refuses the write when another writer has stored the row since
-// (ErrInterestPlanConflict), and the route then plans again from the topics it asked for
-// (Registry.PlanInterestAfterConflict), filters the consumer on the new plan and writes that, so
-// an unsubscribe that landed in the seconds between a plan and its write is not undone and the
-// filter is never left standing for a plan the row does not hold.
+// marker that ended the row; and 0 where the key holds no entry at all, and where the read answers
+// 0 over an entry: a cache hit whose fence belongs to another epoch (kvwatch.Copy.FenceFor), and a
+// marker latestStored's leader read finds. Registry.UpsertPlanned writes at that revision and
+// refuses the write when another writer has stored the row since, and when the bucket holds any
+// entry under a plan at 0 (ErrInterestPlanConflict), and the route then plans again from the
+// topics it asked for (Registry.PlanInterestAfterConflict), filters the consumer on the new plan
+// and writes that, so an unsubscribe that landed in the seconds between a plan and its write is
+// not undone and the filter is never left standing for a plan the row does not hold.
 type InterestPlan struct {
 	Roles    []string
 	Topics   []string

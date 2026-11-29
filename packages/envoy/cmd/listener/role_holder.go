@@ -166,18 +166,21 @@ func writeRoleClaimUnreadable(w http.ResponseWriter, role string, err error) int
 
 // liveSessionEntry is sessionID's record and the state that record puts its session in, for a
 // decision that turns on whether that session is still answering: a soft claim, the reapers, a
-// session lookup, a session-addressed send, an agent delivery and a claim's read of its claimant.
-// accept is the caller's rule about that state, and read the caller's read of the session bucket.
+// session lookup, a session-addressed send, an agent delivery, a claim's read of its claimant, a
+// pass of a handover record and the Legion hand-off. accept is the caller's rule about that
+// state, and read the caller's read of the session bucket.
 //
 // A caller that may act on a session which merely stopped answering passes notGone: the send
 // route, whose message is stored for such a session; the agent delivery path; both reapers
-// (sessionMayBeLive); the claim route's read of its claimant (roleSetHandler); and GET
-// /v1/registry/<id> asked with include=unresponsive. The two that may act only on a session
-// answering now pass sessionIsLive: that same lookup asked without include, and a soft claim
-// weighing the holder it found (roleSupersessionVerdict). A role-holder resolution reads its
-// holder through a roles.SessionLookup of this file (roleHolderSessions,
-// cachedThenLeaderHolderSessions, leaderHolderSessions) instead, which asks the same reads in the
-// order its freshness needs and leaves the judgement to internal/roles.
+// (sessionMayBeLive); the claim route's read of its claimant (roleSetHandler); the Legion
+// hand-off's read of the agent's session (legionHandoff.handOffToLegion); and GET
+// /v1/registry/<id> asked with include=unresponsive. The three that may act only on a session
+// answering now pass sessionIsLive: that same lookup asked without include, a soft claim weighing
+// the holder it found (roleSupersessionVerdict), and a pass of a handover record weighing the
+// session the claimant replaced (sessionLiveNow). A role-holder resolution reads its holder
+// through a roles.SessionLookup of this file (roleHolderSessions, cachedThenLeaderHolderSessions,
+// leaderHolderSessions) instead, which asks the same reads in the order its freshness needs and
+// leaves the judgement to internal/roles.
 //
 // The cache answers when it holds a record accept takes (session.SessionRegistry.Lookup, which
 // judges the record's own age and never its membership of the cache); otherwise the session is
