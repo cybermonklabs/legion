@@ -3621,12 +3621,15 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
   test("the runner kills a dry-run that outlives its limit", async () => {
     // The limit is the runner's own timer, so the row holds the clock and moves it the 100 ms the
     // run was given: the child then ends by the kill, with no exit code of its own. The script
-    // leaves two processes in the group, bash and the `sleep` that holds the child's pipes: a kill
-    // narrowed to bash alone leaves that `sleep` holding `child.stdout`, so the call cannot return
-    // before the row's deadline, and the wait for it fails there naming it. 600 s is past the
-    // command's guard, so a run that kills nothing cannot return either. The `sleep` records its
-    // own pid before it starts, in the subshell that `exec` turns into it, to a pidfile
-    // `childPidFiles` holds: a kill that reaches bash at any moment leaves no `sleep` unrecorded.
+    // leaves two processes in the group, bash and the `sleep` that holds the child's pipes: with
+    // both kills of the group narrowed to bash alone, the runner's (`killGroup`) and the group's
+    // own watch (`kill -- -$$` in `groupWatchedBy`, envoy-client's process-group.ts), that `sleep`
+    // keeps `child.stdout` open, so the call cannot return before the row's deadline, and the wait
+    // for it fails there naming it. Either kill alone still ends the whole group, so narrowing one
+    // of them leaves the row green. 600 s is past the command's guard, so a run that kills nothing
+    // cannot return either. The `sleep` records its own pid before it starts, in the subshell that
+    // `exec` turns into it, to a pidfile `childPidFiles` holds: a kill that reaches bash at any
+    // moment leaves no `sleep` unrecorded.
     // The clock moves only once that pid is written, so the kill finds the `sleep` in the group.
     // The waits' one bound is the row's deadline, read before the clock is held.
     const ownRow = rowCheck();
