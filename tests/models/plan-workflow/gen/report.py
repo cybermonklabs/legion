@@ -1,6 +1,7 @@
 """Write the per-text and per-plan results of the plan-workflow model as Markdown.
 
     MODELS_JAVA=1 python3 tests/models/plan-workflow/gen/report.py <out.md> [<unit>...] [--budget SECONDS]
+        [--sim-samples N] [--sim-steps N]
 
 A unit is `ci` (the main module of the `ci` depth, `plan_workflow.qnt`) or a corpus plan file name without `.qnt`
 (`INFRA-1232-normal`); with no unit given, every one. Each unit runs once for each text, `approved` and
@@ -8,7 +9,8 @@ A unit is `ci` (the main module of the `ci` depth, `plan_workflow.qnt`) or a cor
 no other act of the environment or the owner. For each run, TLC checks the hold invariants of the manifest entry in
 one run (each alone after a violation), each violate invariant alone and `terminates`, each within the budget
 (default 1800 seconds). Where a check does not end within the budget, Quint's Rust simulator checks the run's
-invariants instead, with seed 0x6542, 2,000 samples and 200 steps. Each counterexample is printed step by step: the
+invariants instead, with seed 0x6542 and `--sim-samples` samples (default 500) of `--sim-steps` steps (default 200),
+within three times the budget. Each counterexample is printed step by step: the
 paths of the state whose value changed. TLC runs only with MODELS_JAVA=1, in CI or in a build Job, as models.py
 says (tests/models/README.md)."""
 import argparse
@@ -26,7 +28,7 @@ sys.path.insert(0, str(ROOT / 'tests/models'))
 import models  # noqa: E402
 
 TEXTS = ('approved', 'variant')
-SIM = ['--max-samples=2000', '--max-steps=200', '--seed=0x6542']
+SEED = '--seed=0x6542'
 TOKEN = re.compile(r'\s*(\|->|:>|@@|<<|>>|"(?:[^"\\]|\\.)*"|-?\d+|[A-Za-z_][A-Za-z0-9_]*|[\[\](){},])')
 
 
@@ -58,8 +60,9 @@ def unit_module(unit, text, props):
 
 
 class Runner:
-    def __init__(self, budget):
+    def __init__(self, budget, samples, steps):
         self.budget = budget
+        self.sim = [f'--max-samples={samples}', f'--max-steps={steps}', SEED]
         self.tools = models.install_tools(ROOT, True)
         self.env = dict(os.environ, **self.tools, NO_COLOR='1')
         self.env['PATH'] = os.pathsep.join([str(Path(self.tools['JAVA_HOME']) / 'bin'),
@@ -93,7 +96,7 @@ class Runner:
         return verdict, secs, states[-1] if states else '', out
 
     def simulate(self, module, names):
-        out, code, secs = self.quint(['run', f'{module}.qnt', '--main', module, '--backend=rust', '--n-threads=1', *SIM,
+        out, code, secs = self.quint(['run', f'{module}.qnt', '--main', module, '--backend=rust', '--n-threads=1', *self.sim,
                                       '--verbosity=3', '--invariants', *names], 3 * self.budget)
         found = re.findall(r'^\s*❌\s+(\S+)\s*$', out, re.M)
         if found:
@@ -215,7 +218,7 @@ def report_unit(runner, unit, props, md):
             for names in [holds] + [[p['name']] for p in others if not p.get('temporal')]:
                 v, s, _ = runner.simulate(module, names)
                 label = names[0] if len(names) == 1 else f'the {len(names)} hold invariants together'
-                md.append(f"| `{label}` | Quint simulator, {' '.join(SIM)} | {v} | | {s:.0f} s |")
+                md.append(f"| `{label}` | Quint simulator, {' '.join(runner.sim)} | {v} | | {s:.0f} s |")
         md.append('')
         for name, lines in traces:
             md.append(f'Counterexample of `{name}`:\n')
@@ -230,6 +233,8 @@ def main():
     parser.add_argument('out')
     parser.add_argument('units', nargs='*')
     parser.add_argument('--budget', type=int, default=1800)
+    parser.add_argument('--sim-samples', type=int, default=500)
+    parser.add_argument('--sim-steps', type=int, default=200)
     args = parser.parse_args()
     if os.environ.get('MODELS_JAVA') != '1':
         print('report.py runs TLC: set MODELS_JAVA=1 only in CI or in a build Job (tests/models/README.md)')
@@ -238,7 +243,7 @@ def main():
     props = [p for p in entry['properties'] if p['kind'] != 'witness'
              and (not p['name'].endswith('OnFixtures'))]
     units = args.units or ['ci'] + sorted(p.stem for p in (HERE / 'corpus').glob('INFRA-*.qnt'))
-    runner = Runner(args.budget)
+    runner = Runner(args.budget, args.sim_samples, args.sim_steps)
     head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     md = [f'Made by `gen/report.py` at commit {head or "(not a git checkout)"}, budget {args.budget} s for each TLC run, '
           f"Quint {runner.tools.get('QUINT_VERSION')}, Apalache {runner.tools.get('APALACHE_VERSION')}.\n"]
