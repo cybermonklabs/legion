@@ -1174,8 +1174,8 @@ def strings_of(node, path: tuple = ()):
 
 
 def results_place(document: dict, path: tuple) -> str:
-    """Where the string at `path` of ci-results.yaml stands, for a message: its job and step, when
-    it is in one, and the keys that lead to it there."""
+    """Where a string of CI_RESULTS stands, for a message, given the keys and indexes that lead to
+    it (path): its job and step, when it is in one, and the keys that lead to it there."""
     def keys(parts: tuple) -> str:
         text = ""
         for part in parts:
