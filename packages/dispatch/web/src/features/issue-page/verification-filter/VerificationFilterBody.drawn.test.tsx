@@ -376,7 +376,7 @@ test("the loading line gives way to the view when the reads answer", async () =>
 });
 
 test("a failed read draws its line with Retry, not the loading line", async () => {
-  const { close, coverage, coverageRead, drawn } = holdVerificationReads();
+  const { close, coverage, coverageRead, drawn, results } = holdVerificationReads();
   try {
     expect(drawn.getByRole("status").textContent).toBe(LOADING_VERIFICATION);
     coverage.reject(new Error("refused"));
@@ -387,6 +387,10 @@ test("a failed read draws its line with Retry, not the loading line", async () =
     await userEvent.click(retry);
     expect(retry.getAttribute("aria-busy")).toBe("true");
     expect(document.activeElement).toBe(retry);
+    expect(drawn.queryByRole("status")).toBeNull();
+    next.resolve(NO_COVERAGE);
+    results.resolve(NO_RESULTS);
+    await drawn.findByText("A statement to verify.");
     expect(drawn.queryByRole("status")).toBeNull();
   } finally {
     close();

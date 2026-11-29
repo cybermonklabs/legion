@@ -13,6 +13,7 @@ import {
   type Page,
   type Request,
   type Response,
+  type Route,
   test,
 } from "@playwright/test";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
@@ -147,6 +148,35 @@ export async function pageOffThePalette(page: Page, scheme: "dark" | "light"): P
     await drawnColours(page, [SELECTORS.issuePage, SELECTORS.detailsDrawer], CHOSEN_COLOURS),
     scheme
   );
+}
+
+/** Holds each read of `reads`, by its path, from the page's next request on. `seen` names each
+ *  held read that has gone out; `release` lets them all go, and takes the hold off only once each
+ *  has gone on: a hold taken off while its reads still wait hands them on itself, and the wait's
+ *  own `continue` then finds them handled. */
+export async function holdReads(
+  page: Page,
+  reads: readonly string[]
+): Promise<{ readonly release: () => Promise<void>; readonly seen: ReadonlySet<string> }> {
+  const released = Promise.withResolvers<void>();
+  const seen = new Set<string>();
+  const matchReads = ({ pathname }: URL) => reads.includes(pathname);
+  const going: Promise<void>[] = [];
+  const hold = (route: Route) => {
+    seen.add(new URL(route.request().url()).pathname);
+    const goes = released.promise.then(() => route.continue());
+    going.push(goes);
+    return goes;
+  };
+  await page.route(matchReads, hold);
+  return {
+    release: async () => {
+      released.resolve();
+      await Promise.all(going);
+      await page.unroute(matchReads, hold);
+    },
+    seen,
+  };
 }
 
 // ---------------------------------------------------------------------------------------------

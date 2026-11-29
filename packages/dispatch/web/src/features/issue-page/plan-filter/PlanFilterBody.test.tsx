@@ -1124,7 +1124,7 @@ test("the loading line gives way to the view when the reads answer", async () =>
 });
 
 test("a failed read draws its line with Retry, not the loading line", async () => {
-  const { blocks, close, plan, view } = holdPlanReads();
+  const { blocks, close, plan, spec, view } = holdPlanReads();
   try {
     expect(view.getByRole("status").textContent).toBe(LOADING_PLAN);
     plan.reject(new Error("refused"));
@@ -1135,6 +1135,11 @@ test("a failed read draws its line with Retry, not the loading line", async () =
     await userEvent.click(retry);
     expect(retry.getAttribute("aria-busy")).toBe("true");
     expect(document.activeElement).toBe(retry);
+    expect(view.queryByRole("status")).toBeNull();
+    next.resolve([taskBlock("t1")]);
+    spec.resolve([]);
+    await view.findByRole("button", { name: PLAN_WORDS.steps });
+    expect(rowIds(view.container)).toEqual([D("t1")]);
     expect(view.queryByRole("status")).toBeNull();
   } finally {
     close();

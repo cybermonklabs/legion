@@ -15,7 +15,7 @@ import {
   useState,
 } from "react";
 
-import { userStateQuery, whoAmIQuery } from "../../../api/queries";
+import { userStateQuery } from "../../../api/queries";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
@@ -27,6 +27,7 @@ import { agentRoleWord } from "../agent-role";
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import { FailedReadLine } from "../slots/failed-read-line";
+import { useWhoIsReading } from "../useIssueTree";
 import { ShowNext } from "./ShowNext";
 import { FIRST_CHOICE, type ThreadChoice, ThreadChoices } from "./ThreadChoices";
 import { ThreadRow } from "./ThreadRow";
@@ -376,7 +377,7 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
   const [opened, setOpened] = useState<ReadonlySet<ThreadChoice>>(() => new Set([FIRST_CHOICE]));
   const [shown, setShown] = useState(FIRST_SHOWN);
 
-  const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
+  const viewer = useWhoIsReading();
   const login = viewer.data?.login;
   const replies = useQuery({ ...dashboardRepliesQuery(key), ...EVENT_FRESH });
   const state = useQuery({ ...userStateQuery(), ...EVENT_FRESH });

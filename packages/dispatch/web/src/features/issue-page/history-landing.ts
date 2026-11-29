@@ -1,12 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
 import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 
-import { whoAmIQuery } from "../../api/queries";
-import { EVENT_FRESH } from "../refs/reference-target";
 import { ENTRY_CONTROLS } from "./details-leaves";
 import { type HistoryDay, type HistoryTurn, threadOf } from "./history-model";
 import { useMarginDrawer } from "./margin-slot";
 import { type HeldLanding, LANDING_WAIT_MS, type LandingSight, newOwnNode } from "./outline-writer";
+import { useWhoIsReading } from "./useIssueTree";
 
 /** The turn `id` as the history drawn under `root` draws it, where it has a box: undefined where
  *  it is not drawn yet, and where Details is still closed around the list, which gives it none.
@@ -72,9 +70,9 @@ export function useHistoryLanding({
   const landingAtMount = useRef(landing);
   const endsAtMount = landing === landingAtMount.current && landing?.opensDetails !== true;
   const landingFrom = useRef<LandingSight | undefined>(undefined);
-  // The reader, whose own new turn a landing goes to, as the outline reads them: read only while
-  // a landing waits, and answered by the shell's own read of them.
-  const signedIn = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH, enabled: landing !== undefined });
+  // The reader, whose own new turn a landing goes to, as the outline reads them: the page's one
+  // read of who is reading, which the shell's own read of them answers.
+  const signedIn = useWhoIsReading();
   const reader = signedIn.data?.login;
   useLayoutEffect(() => {
     if (landing === undefined || endLanding === undefined) return;

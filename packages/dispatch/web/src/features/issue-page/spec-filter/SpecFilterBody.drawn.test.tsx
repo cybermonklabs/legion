@@ -464,6 +464,12 @@ test("a failed read draws its line with Retry, not the loading line", async () =
     expect(retry.getAttribute("aria-busy")).toBe("true");
     expect(document.activeElement).toBe(retry);
     expect(specLoading(view)).toBeNull();
+    next.resolve(coverageRead([]));
+    await act(async () => client.setQueryData(issueAsksQuery(KEY).queryKey, []));
+    await view.findByText(EMPTY_STATE_LINES.spec);
+    // No element the page draws holds role="status"; the case's own probes of the focused node
+    // and the address are `<output>`s, whose implicit role is status too.
+    expect(view.container.querySelector('[role="status"]')).toBeNull();
   } finally {
     view.unmount();
     read.mockRestore();

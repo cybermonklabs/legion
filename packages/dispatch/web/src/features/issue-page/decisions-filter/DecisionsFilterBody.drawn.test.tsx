@@ -1020,18 +1020,24 @@ test("the loading line gives way to the view when the reads answer", async () =>
 });
 
 test("a failed read draws its line with Retry, not the loading line", async () => {
-  const { close, decisions, decisionsRead, view } = holdDecisionReads();
+  const { asks, close, decisions, decisionsRead: requestDecisions, view } = holdDecisionReads();
   try {
     expect(decisionsLoading(view)).toBe(LOADING_DECISIONS);
     decisions.reject(new Error("refused"));
     await view.findByText(STATE_LINES.issue_decisions_unreadable);
     const retry = view.getByRole("button", { name: "Retry" });
     const next = Promise.withResolvers<IssueDecisions>();
-    decisionsRead.mockReturnValue(next.promise);
+    requestDecisions.mockReturnValue(next.promise);
     await userEvent.click(retry);
     expect(retry.getAttribute("aria-busy")).toBe("true");
     expect(document.activeElement).toBe(retry);
     expect(decisionsLoading(view)).toBeNull();
+    next.resolve(decisionsRead([]));
+    asks.resolve([]);
+    await view.findByText(EMPTY_LINE);
+    // No element the page draws holds role="status"; the case's own probe of the address is an
+    // `<output>`, whose implicit role is status too.
+    expect(view.container.querySelector('[role="status"]')).toBeNull();
   } finally {
     close();
   }
