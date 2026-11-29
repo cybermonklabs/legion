@@ -24,13 +24,21 @@ export function turnGoesOn(event: AgentEndEvent): boolean {
  * a second publication only an end it goes on from (`willContinue`, `awaitingAsyncWork` among
  * them, `session/agent-session.ts:7253-7257, 7272-7284` at the pinned tag), and it publishes the
  * saved end with a copy of its array that holds the same message objects (`:7218, 7282, 7321`).
- * Every run appends a message of its own, so a run's own end carries a new last message. An end
- * is thus a republication when the end before it set `willContinue` and both carry the same last
- * message object, unless a run started between them: the host drops its saved end when a run
- * starts (`:5756-5761`).
+ * A run that appends a message ends on a new last message. A run that ends before it appends a
+ * message carries the previous end's last message object (`:6178, 6190, 7218`). An expired
+ * deadline or a `beforeModelCall` stop can end a run this way (`agent/src/agent-loop.ts:1340-1344,
+ * 1526-1561`), as when the cost cap stops the first model call (`session/agent-session.ts:4031,
+ * 4719-4724`).
  *
- * It counts no starts against ends, because the two need not pair. A retry's start can reach the
- * pane before the end it retries (`:6420-6422, 7212-7229`), and a manual compaction of a running
+ * When the end before it set `willContinue` and both carry the same last message object, only
+ * an `agent_start` between those ends tells a new run from a republication. The host drops its
+ * saved end when a run starts (`:5756-5761`).
+ *
+ * A retry's start can reach the pane before the end it retries (`:6420-6422, 7212-7229`). No
+ * start then comes between those ends, so a retry that a gate stops before it appends a message
+ * reads as a republication. The reporter posts no outcome for the retry if it posted one for
+ * the retried end (`./turn-outcome`). This is a known limit: counting starts against ends would
+ * miss every republication after a start whose end never comes. A manual compaction of a running
  * run takes the session off the agent's events before it aborts that run, so that run's end never
  * comes (`session/session-maintenance.ts:1442-1444`).
  */
@@ -39,7 +47,8 @@ export function createRunEnds() {
   let continuingLast: AgentEndMessage | undefined;
 
   return {
-    /** `agent_start`: no end after it republishes one before it. */
+    /** Clears the saved message on `agent_start` so a run that appends no message is not read
+     * as a republication of the end before it. */
     started(): void {
       continuingLast = undefined;
     },

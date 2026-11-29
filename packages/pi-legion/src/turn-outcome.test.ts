@@ -285,6 +285,23 @@ test("a republished clean continuation end closes the prompt without spending a 
   ]);
 });
 
+// The cost cap or an expired deadline can stop a run before the model call without appending a
+// message. Its end shares the previous end's last message, but a run started between them.
+test("a run stopped before appending a message posts its own outcome", async () => {
+  const { report, runStarted, posted } = rig();
+  const messages = [{ role: "assistant", stopReason: "stop" }];
+
+  await report(SESSION, { messages, willContinue: true });
+  expect(posted).toHaveLength(1);
+
+  runStarted(SESSION);
+  await report(SESSION, { messages: [...messages] });
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([
+    [1, "clean"],
+    [2, "clean"],
+  ]);
+});
+
 test("a republished refusal posts only once the host stops continuing it", async () => {
   const { report, inputArrived, runStarted, posted } = rig();
   inputArrived(SESSION, { text: "Continue the task.", source: "rpc" });
