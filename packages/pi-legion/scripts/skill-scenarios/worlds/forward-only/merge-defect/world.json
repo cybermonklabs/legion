@@ -9,6 +9,7 @@
   "steps": ["implementer", "reviewer", "acceptance:owner"],
   "repository": "acme/widgets",
   "pull": 41,
+  "mergeForward": true,
   "passes": ["c-list-rows"],
   "item": 1
 }

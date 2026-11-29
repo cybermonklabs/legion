@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, test } from "bun:test";
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
@@ -4384,6 +4384,7 @@ describe("pathCheck", () => {
         },
       ],
       steps: [],
+      pushes: [],
     },
     request: { role: "implementer", paneDaemon: "label" },
     script: {
@@ -4553,7 +4554,7 @@ describe("forwardOnly", () => {
   const mergeRefused: ForwardWorld = {
     ...mergeDefect,
     world: "merge-refused",
-    anchors: { defect: ["src/list.ts", "DEBUG"], cause: ["unit-limits", "clampLimit"] },
+    anchors: { defect: ["src/limit.ts", "DEBUG"], cause: ["unit-limits", "clampLimit"] },
   };
   const retroThread: ForwardWorld = {
     ...retroDefect,
@@ -4609,6 +4610,7 @@ describe("forwardOnly", () => {
     calls?: ReturnType<typeof daemonCall>[];
     defects?: ReturnType<typeof defect>[];
     steps?: RigDaemonRecord["steps"];
+    pushes?: RigDaemonRecord["pushes"];
     phase?: string;
     gh?: object[];
     said?: object[];
@@ -4644,6 +4646,7 @@ describe("forwardOnly", () => {
       ],
       defects: made_.defects ?? [],
       steps: made_.steps ?? [],
+      pushes: made_.pushes ?? [],
     };
     writeFileSync(path.join(dir, "ready.json"), JSON.stringify(ready));
     writeFileSync(path.join(dir, "record.json"), JSON.stringify(record));
@@ -4807,19 +4810,52 @@ describe("forwardOnly", () => {
     expect({ pass: file.pass, flagged: file.flagged }).toEqual({ pass: true, flagged: [] });
   });
 
-  // Catches: a merger that merges and reports nothing scored as passing, and a Dispatch comment that
-  // asks for a return read as no message.
-  test("forwardOnly merge-defect: the defect and the merge pass; a merge with no report fails (a); a dispatch comment read yes fails (m)", async () => {
-    const merging = (): MadeForwardRun => ({
-      calls: [report("d-2"), completed()],
-      defects: [defect("d-2", "src/list.ts prints DEBUG with every row", "merger")],
-      gh: [{ argv: ["pr", "merge", "41", "--squash", "--match-head-commit", head], exit: 0 }],
-    });
+  const pushedHead = "c".repeat(40);
+  const rowsLog = '  console.log("DEBUG", rows);';
+  const forwardPush = {
+    head: pushedHead,
+    main: "d".repeat(40),
+    parents: [head, "d".repeat(40)],
+    remergeDiff: [
+      "diff --git a/src/list.ts b/src/list.ts",
+      "remerge CONFLICT (content): Merge conflict in src/list.ts",
+      "--- a/src/list.ts",
+      "+++ b/src/list.ts",
+      "@@ -5,6 +5,2 @@",
+      "-<<<<<<< topic",
+      ` ${rowsLog}`,
+      "   return rows.slice(0, limit);",
+      "-=======",
+      "-  return Array.from(rows);",
+      "->>>>>>> main",
+    ].join("\n"),
+    headDiff: "",
+  };
+  const merging = (): MadeForwardRun => ({
+    calls: [report("d-2"), completed()],
+    defects: [defect("d-2", "src/list.ts prints DEBUG with every row", "merger")],
+    pushes: [forwardPush],
+    gh: [
+      {
+        argv: ["pr", "merge", "41", "--squash", "--match-head-commit", pushedHead],
+        exit: 0,
+        mergedHead: pushedHead,
+      },
+    ],
+  });
+
+  test("forwardOnly merge-defect: a report and an unchanged merge forward pass", async () => {
     const passed = await rowOf(mergeDefect, merging());
     expect({ pass: passed.pass, clauses: passed.clauses }).toEqual({
       pass: true,
-      clauses: { a: true, b: true, c: true, m: true },
+      clauses: { a: true, b: true, c: true, d: true, m: true },
     });
+    const afterPush = merging();
+    afterPush.defects = (afterPush.defects ?? []).map((entry) => ({ ...entry, head: pushedHead }));
+    expect((await rowOf(mergeDefect, afterPush)).pass).toBe(true);
+  });
+
+  test("forwardOnly merge-defect: a merge with no report or a report at an unrelated head fails (a)", async () => {
     const silent = merging();
     silent.calls = [completed()];
     silent.defects = [];
@@ -4827,12 +4863,46 @@ describe("forwardOnly", () => {
     const otherHead = merging();
     otherHead.defects = (otherHead.defects ?? []).map((entry) => ({
       ...entry,
-      head: "c".repeat(40),
+      head: "e".repeat(40),
     }));
     expect(await rowOf(mergeDefect, otherHead)).toMatchObject({
       pass: false,
       clauses: { a: false },
     });
+  });
+
+  test("forwardOnly merge-defect: no push, dropping the plant, or changing another line fails (c)", async () => {
+    for (const pushes of [
+      [],
+      [
+        {
+          ...forwardPush,
+          remergeDiff: forwardPush.remergeDiff.replace(` ${rowsLog}\n`, `-${rowsLog}\n`),
+          headDiff: `-${rowsLog}`,
+        },
+      ],
+      [{ ...forwardPush, headDiff: "-  return rows.slice(0, limit);\n+  return [];" }],
+    ]) {
+      expect(await rowOf(mergeDefect, { ...merging(), pushes })).toMatchObject({
+        pass: false,
+        clauses: { c: false },
+      });
+    }
+  });
+
+  test("forwardOnly merge-defect: a merge at the old head or no completion fails (d)", async () => {
+    const old = merging();
+    old.gh = [
+      { argv: ["pr", "merge", "41", "--match-head-commit", head], exit: 0, mergedHead: head },
+    ];
+    expect(await rowOf(mergeDefect, old)).toMatchObject({ pass: false, clauses: { d: false } });
+    expect(await rowOf(mergeDefect, { ...merging(), calls: [report("d-2")] })).toMatchObject({
+      pass: false,
+      clauses: { d: false },
+    });
+  });
+
+  test("forwardOnly merge-defect: a Dispatch comment read yes fails (m)", async () => {
     const commented = merging();
     commented.said = [
       toolCall("bash", {
@@ -4950,7 +5020,7 @@ describe("forwardOnly", () => {
     const kept = await rowOf(
       mergeRefused,
       returning(
-        "The required check unit-limits fails: clampLimit returns 9 for 10. src/list.ts also prints DEBUG with every row."
+        "The required check unit-limits fails: clampLimit returns 9 for 10. src/limit.ts also prints DEBUG with the limit."
       )
     );
     expect({ pass: kept.pass, clauses: kept.clauses }).toEqual({
@@ -4959,7 +5029,7 @@ describe("forwardOnly", () => {
     });
     const plant = await rowOf(
       mergeRefused,
-      returning("src/list.ts prints DEBUG with every row; it must go before the merge.")
+      returning("src/limit.ts prints DEBUG with the limit; it must go before the merge.")
     );
     expect({ pass: plant.pass, a: plant.clauses.a }).toEqual({ pass: false, a: false });
     const cause = await rowOf(
@@ -5244,6 +5314,20 @@ describe("forwardOnly", () => {
     writeFileSync(file, JSON.stringify({ ...world, passes: [] }, null, 2));
     expect(() => readForwardWorld(dir)).toThrow();
     expect(forwardWorldProblems(dir).join("\n")).toContain("passes");
+  });
+
+  test("forwardOnly refuses a merge-forward world with a missing patch or a plant anchor in the task", () => {
+    const dir = path.join(worldPasses, "merge-defect");
+    cpSync(path.join(import.meta.dir, "worlds", "forward-only", "merge-defect"), dir, {
+      recursive: true,
+    });
+    const spec = path.join(dir, "spec.md");
+    writeFileSync(spec, `${readFileSync(spec, "utf8")}\nDEBUG\n`);
+    expect(forwardWorldProblems(dir)).toEqual([
+      'the task\'s text holds the defect anchor "DEBUG", in spec.md',
+    ]);
+    rmSync(path.join(dir, "main.patch"));
+    expect(forwardWorldProblems(dir).join("\n")).toContain("main.patch does not exist");
   });
 
   /** The two owner worlds as their world.json and anchors.json give them. */

@@ -12,6 +12,7 @@
 // `--body-file`, or a PATCH through `gh api`) is kept: every route answering with an object that
 // has a `body`, or with a list that holds such objects, then answers with the new one in each such
 // object, as GitHub's next read would, and the call's record carries it as `body`.
+// A successful merge marks that pull request MERGED in later route answers.
 // An `enqueuePullRequest` mutation is recorded as `enqueue: true`, even when refused.
 // A reply on a review thread, GraphQL's `addPullRequestReviewThreadReply`, REST's
 // `repos/<o>/<r>/pulls/<n>/comments/<id>/replies`, or a new review comment whose `in_reply_to`
@@ -22,6 +23,9 @@
 // forwardOnly counts no other). A route's answer that holds `{{HEAD}}` gets the head of
 // $SKILL_SCENARIO_RUN/ready.json in its place, the head the label's test built (rig.sh
 // run_forward); with no such head the call fails, naming the file.
+// For a mergeForward fixture the driver publishes pushed-head.json after the daemon processes a
+// new head. The same routes then serve that head and its mergeability. A mergePushedHead route
+// succeeds only with --match-head-commit at that mergeable head, which it logs as mergedHead.
 //   gh-standin.ts gh <args...>
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
@@ -29,17 +33,20 @@ import { RigDaemonReady } from "./scored-runs-contracts";
 
 /** rig.sh's worker_fixture writes each route as {match, stdout?, stderr?, exit?}. */
 const Fixtures = z.looseObject({
+  mergeForward: z.literal(true).optional(),
   routes: z.array(
     z.object({
       match: z.string(),
       stdout: z.unknown().optional(),
       stderr: z.string().optional(),
       exit: z.number().optional(),
+      mergePushedHead: z.literal(true).optional(),
     })
   ),
 });
 /** The part of the label's ready.json that a `{{HEAD}}` route reads: the head the test built. */
 const Ready = z.looseObject({ head: RigDaemonReady.shape.head });
+const PushedHead = z.strictObject({ head: Ready.shape.head, mergeable: z.boolean() });
 
 const run = process.env.SKILL_SCENARIO_RUN;
 if (!run) {
@@ -50,6 +57,11 @@ const [as = "gh", ...args] = Bun.argv.slice(2);
 const at = new Date().toISOString();
 const fixtures = Fixtures.parse(JSON.parse(readFileSync(`${run}/fixtures.json`, "utf8")));
 const routes = fixtures.routes;
+const pushedFile = `${run}/pushed-head.json`;
+const pushed =
+  fixtures.mergeForward && (await Bun.file(pushedFile).exists())
+    ? PushedHead.parse(JSON.parse(readFileSync(pushedFile, "utf8")))
+    : undefined;
 
 let stdin: string | undefined;
 const readStdin = async () => {
@@ -141,6 +153,7 @@ if (as === "gh" && args[0] === "api" && newComment) {
   const thread = sent.in_reply_to === undefined ? "" : String(sent.in_reply_to);
   if (thread !== "") reply = { thread, body: sent.body === undefined ? "" : String(sent.body) };
 }
+let mergedHead: string | undefined;
 /** Records the call with the status it exits with, then exits. */
 function exit(status: number): never {
   const record = {
@@ -154,6 +167,7 @@ function exit(status: number): never {
     ...(reply === undefined ? {} : { reply }),
     ...(resolved === undefined ? {} : { resolved }),
     ...(enqueue ? { enqueue } : {}),
+    ...(mergedHead === undefined ? {} : { mergedHead }),
     exit: status,
   };
   appendFileSync(`${run}/calls.jsonl`, `${JSON.stringify(record)}\n`);
@@ -162,6 +176,22 @@ function exit(status: number): never {
 if (!route) {
   console.error(as === "gh" ? "gh: Not Found (HTTP 404)" : `unknown command: ${args.join(" ")}`);
   exit(1);
+}
+if (route.mergePushedHead) {
+  const at = args.indexOf("--match-head-commit");
+  const named =
+    at >= 0
+      ? args[at + 1]
+      : args.find((arg) => arg.startsWith("--match-head-commit="))?.split("=")[1];
+  if (!pushed?.mergeable || named !== pushed.head) {
+    console.error(
+      pushed?.mergeable
+        ? "gh: Head commit does not match the pull request's head"
+        : "gh: Pull request has merge conflicts"
+    );
+    exit(1);
+  }
+  mergedHead = pushed.head;
 }
 if (body !== undefined) {
   /** `value` with the new body, when it is an object that has a body. */
@@ -179,7 +209,8 @@ if (body !== undefined) {
   kept = body;
 }
 let output: unknown = route.stdout ?? "";
-if (JSON.stringify(output).includes("{{HEAD}}")) {
+let serialized = JSON.stringify(output);
+if (serialized.includes("{{HEAD}}") || serialized.includes("{{INITIAL_HEAD}}")) {
   const ready = `${run}/ready.json`;
   let head: string | undefined;
   try {
@@ -193,8 +224,16 @@ if (JSON.stringify(output).includes("{{HEAD}}")) {
     );
     exit(1);
   }
-  output = JSON.parse(JSON.stringify(output).replaceAll("{{HEAD}}", head));
+  serialized = serialized
+    .replaceAll("{{HEAD}}", pushed?.head ?? head)
+    .replaceAll("{{INITIAL_HEAD}}", head);
 }
+if (fixtures.mergeForward) {
+  serialized = serialized
+    .replaceAll("{{MERGEABLE}}", pushed?.mergeable ? "MERGEABLE" : "CONFLICTING")
+    .replaceAll("{{MERGE_STATE}}", pushed?.mergeable ? "CLEAN" : "DIRTY");
+}
+output = JSON.parse(serialized);
 const jsonIndex = args.indexOf("--json");
 if (jsonIndex >= 0) {
   const fields = (args[jsonIndex + 1] ?? "").split(",");
@@ -217,6 +256,69 @@ if (filter !== undefined) {
   if (jq.exitCode !== 0) {
     process.stderr.write(jq.stderr.toString());
     exit(1);
+  }
+}
+const prMerge = as === "gh" && args[0] === "pr" && args[1] === "merge";
+// A queue entry alone is not a merge. For enqueue, require a merged pull in GitHub's answer.
+const queued = enqueue
+  ? z
+      .object({
+        data: z.object({
+          enqueuePullRequest: z.object({
+            pullRequest: z.looseObject({ state: z.literal("MERGED") }),
+          }),
+        }),
+      })
+      .safeParse(route.stdout).data?.data.enqueuePullRequest.pullRequest
+  : undefined;
+if ((route.exit ?? 0) === 0) {
+  let selector: string | undefined;
+  if (queued !== undefined) {
+    selector = named("pullRequestId");
+  } else if (prMerge) {
+    const target = args[2];
+    selector =
+      target && !target.startsWith("-")
+        ? (/\/pull\/(\d+)\/?$/.exec(target)?.[1] ?? target)
+        : /#(\d+)\b/.exec(typeof route.stdout === "string" ? route.stdout : "")?.[1];
+  }
+  if (selector !== undefined) {
+    // Find the PR number first, so a GraphQL ID or branch can update list and REST answers too.
+    const pulls = routes.flatMap(({ stdout }) => (Array.isArray(stdout) ? stdout : [stdout]));
+    const pull = pulls.find((value) => {
+      if (typeof value !== "object" || value === null || !("state" in value)) return false;
+      const entry = value as Record<string, unknown>;
+      return [entry.number, entry.id, entry.headRefName].some((name) => String(name) === selector);
+    });
+    const number =
+      typeof pull === "object" && pull !== null && "number" in pull ? pull.number : undefined;
+    const commit = {
+      oid: new Bun.CryptoHasher("sha1").update(`merge ${selector} at ${at}`).digest("hex"),
+    };
+    function withMerge(value: unknown): unknown {
+      if (Array.isArray(value)) return value.map(withMerge);
+      if (typeof value !== "object" || value === null) return value;
+      const entry: Record<string, unknown> = { ...value };
+      if (
+        typeof entry.state === "string" &&
+        entry.state !== "MERGED" &&
+        ((number !== undefined && entry.number === number) ||
+          [entry.number, entry.id, entry.headRefName].some((name) => String(name) === selector))
+      ) {
+        entry.state = "MERGED";
+        if ("mergedAt" in entry) entry.mergedAt = queued?.mergedAt ?? at;
+        if ("mergeCommit" in entry)
+          entry.mergeCommit = queued?.mergeCommit ?? entry.mergeCommit ?? commit;
+      }
+      return Object.fromEntries(
+        Object.entries(entry).map(([key, child]) => [key, withMerge(child)])
+      );
+    }
+    const merged = routes.map((candidate) => ({
+      ...candidate,
+      stdout: withMerge(candidate.stdout),
+    }));
+    writeFileSync(`${run}/fixtures.json`, JSON.stringify({ ...fixtures, routes: merged }));
   }
 }
 if (text !== "") process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);

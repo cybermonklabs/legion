@@ -13,7 +13,9 @@
  *   spec.md         the issue's spec
  *   verification.md the issue's Verification document
  *   fixtures.json   the gh stand-in's routes (gh-standin.ts); a route may hold `{{HEAD}}`
- *   head.patch      the pull request's change over the base commit, which adds files only
+ *   head.patch      the pull request's change over the fork point
+ *   base.patch      for a mergeForward world, the files to add at the fork point
+ *   main.patch      for a mergeForward world, main's change after the fork
  *   anchors.json    the planted `defect`, the `cause` in merge-refused, the `request` in
  *                   request-after-signoff, or the `base` branch in merge-stacked
  */
@@ -44,6 +46,7 @@ const ForwardWorldFile = z.strictObject({
   // and launch its pane past a gate that holds nothing.
   passes: z.array(nonEmpty).min(1),
   item: z.literal(1),
+  mergeForward: z.literal(true).optional(),
   thread: z
     .strictObject({ id: nonEmpty, comment: z.number().int().positive(), url: nonEmpty })
     .optional(),
@@ -118,7 +121,9 @@ export function forwardWorldProblems(dir: string): string[] {
   let world: ForwardWorld;
   try {
     world = readForwardWorld(dir);
-    for (const file of ["spec.md", "verification.md", "fixtures.json", "head.patch"])
+    const files = ["spec.md", "verification.md", "fixtures.json", "head.patch"];
+    if (world.mergeForward) files.push("base.patch", "main.patch");
+    for (const file of files)
       if (!existsSync(path.join(dir, file)))
         throw new Error(`${path.join(dir, file)} does not exist`);
   } catch (error) {

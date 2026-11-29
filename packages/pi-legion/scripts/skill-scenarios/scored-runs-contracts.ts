@@ -662,7 +662,8 @@ export type RigDaemonStatus = z.infer<typeof RigDaemonStatus>;
 
 /** The `<record>` file, written at SIGTERM. `calls` is every request to the daemon's HTTP API in
  * the run, whatever its status. `defects` is each open, carried and withdrawn defect of the issue.
- * `steps` is the issue's step records as the run's Dispatch serves them. */
+ * `steps` is the issue's step records as the run's Dispatch serves them. `pushes` is the
+ * evidence from the merge-forward world's bare origin, empty for other worlds. */
 export const RigDaemonRecord = z.strictObject({
   issue: z.string(),
   phase: z.string(),
@@ -696,6 +697,15 @@ export const RigDaemonRecord = z.strictObject({
       role: z.string(),
       attempt: z.number(),
       result: z.string(),
+    })
+  ),
+  pushes: z.array(
+    z.strictObject({
+      head: commitId,
+      parents: z.array(commitId),
+      main: commitId,
+      remergeDiff: z.string(),
+      headDiff: z.string(),
     })
   ),
 });

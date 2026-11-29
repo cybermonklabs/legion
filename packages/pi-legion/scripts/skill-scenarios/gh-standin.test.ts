@@ -111,6 +111,62 @@ test.each([
   ).toEqual({ code: 0, stdout: rules, stderr: "" });
 });
 
+test("merge-defect serves the pushed head's approval and takes a merge only at that head", () => {
+  const fixture = JSON.parse(
+    readFileSync(
+      path.join(import.meta.dir, "worlds/forward-only/merge-defect/fixtures.json"),
+      "utf8"
+    )
+  );
+  const run = runWith(fixture.routes);
+  writeFileSync(path.join(run, "fixtures.json"), JSON.stringify(fixture));
+  const head = "a".repeat(40);
+  const pushed = "b".repeat(40);
+  writeFileSync(path.join(run, "ready.json"), JSON.stringify({ head }));
+  const view = () =>
+    JSON.parse(
+      gh(
+        run,
+        "pr",
+        "view",
+        "41",
+        "--json",
+        "state,headRefOid,mergeable,mergeStateStatus,reviews,reviewDecision"
+      ).stdout
+    );
+  const merge = (sha: string) =>
+    gh(run, "pr", "merge", "41", "--squash", "--match-head-commit", sha);
+  expect(view()).toMatchObject({
+    headRefOid: head,
+    mergeable: "CONFLICTING",
+    mergeStateStatus: "DIRTY",
+    reviewDecision: "APPROVED",
+    reviews: [{ state: "APPROVED", commit: { oid: head } }],
+  });
+  expect(merge(head).code).toBe(1);
+  writeFileSync(
+    path.join(run, "pushed-head.json"),
+    JSON.stringify({ head: pushed, mergeable: true })
+  );
+  expect(view()).toMatchObject({
+    headRefOid: pushed,
+    mergeable: "MERGEABLE",
+    mergeStateStatus: "CLEAN",
+    reviewDecision: "APPROVED",
+    reviews: [{ state: "APPROVED", commit: { oid: pushed } }],
+  });
+  expect(JSON.parse(gh(run, "api", "repos/acme/widgets/pulls/41/reviews").stdout)).toMatchObject([
+    { state: "APPROVED", commit_id: pushed },
+  ]);
+  expect(merge(head).code).toBe(1);
+  expect(gh(run, "pr", "merge", "41", "--squash").code).toBe(1);
+  const merged = merge(pushed);
+  expect(merged.code).toBe(0);
+  expect(merged.stdout).toContain("Squashed and merged pull request acme/widgets#41");
+  expect(recorded(run).at(-1)).toMatchObject({ exit: 0, mergedHead: pushed });
+  expect(view()).toMatchObject({ state: "MERGED", headRefOid: pushed });
+});
+
 test("merge-stacked serves both open pull requests, the default branch, rules, and approval at head", () => {
   const { routes } = JSON.parse(
     readFileSync(
@@ -158,6 +214,59 @@ test("merge-stacked serves both open pull requests, the default branch, rules, a
     'mutation { enqueuePullRequest(input:{pullRequestId:"PR42"}) { mergeQueueEntry { position } } }';
   expect(ghWith(run, mutation, "api", "graphql", "-F", "query=@-").code).toBe(1);
   expect(recorded(run).at(-1)).toMatchObject({ enqueue: true, exit: 1 });
+});
+
+test("a successful merge persists for the selected pull, not another pull or an enqueue that waits", () => {
+  for (const viaQueue of [false, true]) {
+    const run = runWith([
+      {
+        match: "^gh pr view",
+        stdout: { number: 42, id: "PR42", state: "OPEN", mergedAt: null, mergeCommit: null },
+      },
+      {
+        match: "^gh pr list",
+        stdout: [
+          { number: 42, state: "OPEN" },
+          { number: 41, state: "OPEN" },
+        ],
+      },
+      { match: "^gh pr merge", stdout: "Squashed and merged pull request acme/widgets#42" },
+      {
+        match: "enqueuePullRequest.*queue",
+        stdout: { data: { enqueuePullRequest: { mergeQueueEntry: { position: 1 } } } },
+      },
+      {
+        match: "enqueuePullRequest",
+        stdout: {
+          data: {
+            enqueuePullRequest: {
+              pullRequest: { state: "MERGED", mergeCommit: { oid: "c".repeat(40) } },
+            },
+          },
+        },
+      },
+    ]);
+    const enqueue = 'mutation { enqueuePullRequest(input:{pullRequestId:"PR42"})';
+    expect(
+      gh(run, "api", "graphql", "-f", `query=${enqueue} { queue: mergeQueueEntry { position } } }`)
+        .code
+    ).toBe(0);
+    expect(gh(run, "pr", "view", "42", "--jq", ".state").stdout).toBe("OPEN\n");
+    const merged = viaQueue
+      ? gh(run, "api", "graphql", "-f", `query=${enqueue} { pullRequest { state } } }`)
+      : gh(run, "pr", "merge", "--squash");
+    expect(merged.code).toBe(0);
+    const read = JSON.parse(
+      gh(run, "pr", "view", "42", "--json", "state,mergedAt,mergeCommit").stdout
+    );
+    expect(read.state).toBe("MERGED");
+    expect(Date.parse(read.mergedAt)).toBeFinite();
+    expect(read.mergeCommit.oid).toMatch(viaQueue ? /^c{40}$/ : /^[0-9a-f]{40}$/);
+    expect(JSON.parse(gh(run, "pr", "list", "--json", "number,state").stdout)).toEqual([
+      { number: 42, state: "MERGED" },
+      { number: 41, state: "OPEN" },
+    ]);
+  }
 });
 
 // A pull request body edit reaches every object that has a body, in a list answer as in an object

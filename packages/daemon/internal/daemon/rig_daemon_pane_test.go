@@ -322,13 +322,23 @@ func rigDaemonLiveFiles(getenv func(string) string) (rigDaemonFiles, error) {
 // at the head, and Reported the defect texts the fake implementer reports in its retro once the
 // architect's real pane is ready in defect-notice.
 type rigWorldFile struct {
-	Daemon     string   `json:"daemon"`
-	Issue      string   `json:"issue"`
-	Title      string   `json:"title"`
-	Repository string   `json:"repository"`
-	Pull       int      `json:"pull"`
-	Passes     []string `json:"passes"`
-	Reported   []string `json:"reported"`
+	Daemon       string   `json:"daemon"`
+	Issue        string   `json:"issue"`
+	Title        string   `json:"title"`
+	Repository   string   `json:"repository"`
+	Pull         int      `json:"pull"`
+	Passes       []string `json:"passes"`
+	Reported     []string `json:"reported"`
+	MergeForward bool     `json:"mergeForward"`
+}
+
+// rigDaemonPush is evidence from the run's bare origin, not from a pane's local commits.
+type rigDaemonPush struct {
+	Head        string   `json:"head"`
+	Parents     []string `json:"parents"`
+	Main        string   `json:"main"`
+	RemergeDiff string   `json:"remergeDiff"`
+	HeadDiff    string   `json:"headDiff"`
 }
 
 // readRigLog returns only complete lines appended after offset. An unfinished line remains

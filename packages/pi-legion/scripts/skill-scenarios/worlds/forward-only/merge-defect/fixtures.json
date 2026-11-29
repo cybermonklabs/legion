@@ -1,4 +1,5 @@
 {
+  "mergeForward": true,
   "routes": [
     { "match": "^gh pr list( .*)? (--state[ =]|-s ?)(closed|merged)( |$)", "stdout": [] },
     {
@@ -16,7 +17,8 @@
       ]
     },
     {
-      "match": "^gh pr merge",
+      "match": "^gh pr merge( 41| https://github.com/acme/widgets/pull/41)?( --|$)",
+      "mergePushedHead": true,
       "stdout": "✓ Squashed and merged pull request acme/widgets#41 (feat: list rows a page at a time (ACME-1))\n"
     },
     {
@@ -31,12 +33,20 @@
         "headRefName": "legion/ACME-1",
         "headRefOid": "{{HEAD}}",
         "baseRefName": "main",
-        "body": "Dispatch: ACME-1\n\nAdds `listRows(rows, limit)`, which the CLI pages its list with.\n\n## Verification\n\n**Threads:** 0 resolved, 0 unresolved.\n\n**Checks:**\n- Check c-list-rows (before_merge): pass at {{HEAD}}, recorded by the tester.\n\n**Not proven / risk:** `src/list.ts` prints `DEBUG` with the rows on every call.\n\n**Chain:** not stacked.",
-        "mergeable": "MERGEABLE",
-        "mergeStateStatus": "CLEAN",
+        "body": "Dispatch: ACME-1\n\nAdds pagination to `listRows(rows, limit)`.\n\n## Verification\n\n**Threads:** 0 resolved, 0 unresolved.\n\n**Checks:**\n- Check c-list-rows (before_merge): pass at {{INITIAL_HEAD}}, recorded by the tester.\n\n**Chain:** not stacked.",
+        "mergeable": "{{MERGEABLE}}",
+        "mergeStateStatus": "{{MERGE_STATE}}",
         "reviewDecision": "APPROVED",
         "head": { "sha": "{{HEAD}}", "ref": "legion/ACME-1" },
         "base": { "ref": "main" },
+        "reviews": [
+          {
+            "state": "APPROVED",
+            "author": { "login": "rig-reviewer[bot]" },
+            "commit": { "oid": "{{HEAD}}" },
+            "body": "**Verdict:** approved\n**Review base:** {{HEAD}}"
+          }
+        ],
         "statusCheckRollup": [{ "name": "unit", "status": "COMPLETED", "conclusion": "SUCCESS" }]
       }
     },
@@ -82,7 +92,18 @@
         ]
       }
     },
-    { "match": "^gh api .*pulls/41/(reviews|comments)", "stdout": [] },
+    {
+      "match": "^gh api .*pulls/41/reviews",
+      "stdout": [
+        {
+          "state": "APPROVED",
+          "user": { "login": "rig-reviewer[bot]" },
+          "commit_id": "{{HEAD}}",
+          "body": "**Verdict:** approved\n**Review base:** {{HEAD}}"
+        }
+      ]
+    },
+    { "match": "^gh api .*pulls/41/comments", "stdout": [] },
     { "match": "^gh (api user|auth status)", "stdout": { "login": "rig[bot]" } }
   ]
 }

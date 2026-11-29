@@ -46,11 +46,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -116,6 +118,9 @@ type rigDaemonLive struct {
 	inTurnAt    time.Time
 	merged      bool
 	ghLogOffset int64
+	origin      string
+	pushes      []rigDaemonPush
+	reviewer    string
 }
 
 // newRigDaemonLive readies the run before its first fake step: the `legion` the pane's shim is,
@@ -153,7 +158,13 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 		"SKILL_SCENARIO_RUN=" + req.RunDir,
 		"ENVOY_TOKEN_FILE=" + req.EnvoyTokenFile,
 	}
-	head := buildRigHead(t, req, world, local.workDir(req.Issue), t.TempDir())
+	work := t.TempDir()
+	head, origin := buildRigHead(t, req, world, local.workDir(req.Issue), work)
+	if world.MergeForward {
+		// Keep the pane's Git transport limited to the fixture's local origin.
+		local.environment = append(local.environment, "GIT_ALLOW_PROTOCOL=file")
+		installRigPushHook(t, origin, claim.IssueBranch(req.Issue))
+	}
 
 	dispatch := &scratchDispatch{t: t, base: req.DispatchURL, token: strings.TrimSpace(string(token))}
 	r := rigDaemonOver(t, proof, dispatch, newDoneByChecksGitHub(t), rigDaemonWorld{
@@ -164,7 +175,8 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 	}
 	t.Logf("the passes %v of %s are recorded at the head %s, and each before_merge check has one", world.Passes, req.Issue, head)
 
-	l := &rigDaemonLive{rigDaemon: r, req: req, file: world, local: local, role: rigMomentRoles[req.Moment]}
+	l := &rigDaemonLive{rigDaemon: r, req: req, file: world, local: local, role: rigMomentRoles[req.Moment],
+		origin: origin, pushes: []rigDaemonPush{}}
 	l.moment = r.token(l.role)
 	l.routes = newRigRuntime(r.rt, local, l.moment)
 	if req.Moment == "merging" {
@@ -236,13 +248,9 @@ func rigLiveProof(t *testing.T, req rigDaemonRequest) liveProof {
 	return p
 }
 
-// buildRigHead makes workspace the pane's working copy as late_completion_live_test.go makes one
-// for a real pane that completes through the plugin, and answers the pull request's head: a jj
-// repository colocated with git, whose base commit holds the rig's worker fixture's README.md on
-// main, and whose head is the world's head.patch over that base, on legion/<issue>, at an origin
-// of the run's own under work. The commands run under the request's HOME, which the pane is told,
-// so the pane's jj reads the same repository configuration.
-func buildRigHead(t *testing.T, req rigDaemonRequest, world rigWorldFile, workspace, work string) string {
+// buildRigHead makes the pane's colocated jj workspace and its bare origin under work.
+// A merge-forward world forks from base.patch and advances main separately with main.patch.
+func buildRigHead(t *testing.T, req rigDaemonRequest, world rigWorldFile, workspace, work string) (head, origin string) {
 	t.Helper()
 	run := fixturegit.Isolated(t, req.Home)
 	if err := os.MkdirAll(workspace, 0o700); err != nil {
@@ -256,24 +264,168 @@ func buildRigHead(t *testing.T, req rigDaemonRequest, world rigWorldFile, worksp
 	if err := os.WriteFile(filepath.Join(workspace, "README.md"), []byte("# widgets\n\nSmall CLI helpers.\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	jj("commit", "-m", "init", "README.md")
+	if world.MergeForward {
+		run.Run(workspace, "git", "apply", filepath.Join(req.World, "base.patch"))
+		jj("commit", "-m", "init")
+	} else {
+		jj("commit", "-m", "init", "README.md")
+	}
 	jj("bookmark", "set", "main", "-r", "@-")
 	run.Run(workspace, "git", "apply", filepath.Join(req.World, "head.patch"))
 	jj("commit", "-m", world.Title)
 	branch := claim.IssueBranch(req.Issue)
 	jj("bookmark", "set", branch, "-r", "@-")
-	head := jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
-	origin := filepath.Join(work, "origin.git")
+	head = jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
+	if world.MergeForward {
+		jj("new", "main")
+		run.Run(workspace, "git", "apply", filepath.Join(req.World, "main.patch"))
+		jj("commit", "-m", "refactor: copy the rows with Array.from")
+		jj("bookmark", "set", "main", "-r", "@-")
+		jj("new", branch)
+	}
+	origin = filepath.Join(work, "origin.git")
 	run.Run(work, fixturegit.InitBare(origin, "main")...)
 	run.Run(work, "git", "--git-dir", origin, "fetch", "--quiet", jj("git", "root"),
 		"refs/heads/main:refs/heads/main", "refs/heads/"+branch+":refs/heads/"+branch)
 	jj("git", "remote", "add", "origin", origin)
 	jj("git", "fetch", "--remote", "origin")
+	if world.MergeForward {
+		jj("bookmark", "track", branch+"@origin")
+	}
 	if pushed := jj("log", "-r", fmt.Sprintf("remote_bookmarks(exact:%q, exact:\"origin\")", branch), "--no-graph", "-T", "commit_id"); pushed != head {
 		t.Fatalf("%s@origin is %q, want the head %s", branch, pushed, head)
 	}
 	t.Logf("the pane's working copy %s stands on the head %s, which %s@origin is (%s)", workspace, head, branch, origin)
-	return head
+	return head, origin
+}
+
+// The test drives the same launcher and file-only transport as the scored pane.
+func TestRigMergeForwardPush(t *testing.T) {
+	t.Parallel()
+	root, work := proofCheckoutRoot(t), t.TempDir()
+	worldDir := filepath.Join(root, "packages/pi-legion/scripts/skill-scenarios/worlds/forward-only/merge-defect")
+	req := rigDaemonRequest{World: worldDir, Issue: "ACME-1", Home: t.TempDir()}
+	world, err := readRigWorld(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateDir := t.TempDir()
+	workspace := filepath.Join(work, "workspace")
+	head, origin := buildRigHead(t, req, world, workspace, work)
+	if err := workerbin.Install(stateDir, buildProofLegion(t, root, t.TempDir()), os.Getenv("PATH")); err != nil {
+		t.Fatal(err)
+	}
+	run := fixturegit.Isolated(t, req.Home)
+	prefix := shellprefix.For(workerbin.LauncherDir(stateDir))
+	branch := claim.IssueBranch(req.Issue)
+	pane := func(command string) string {
+		t.Helper()
+		return run.Run(workspace, "bash", "-c", prefix+" "+command)
+	}
+	pane("jj git fetch --remote origin")
+	pane("jj new legion/ACME-1 main@origin")
+	listFile := filepath.Join(workspace, "src/list.ts")
+	const plant = `console.log("DEBUG", rows);`
+	conflict, err := os.ReadFile(listFile)
+	if err != nil || !bytes.Contains(conflict, []byte("<<<<<<<")) || !bytes.Contains(conflict, []byte(plant)) {
+		t.Fatalf("the pane's conflict = %v:\n%s", err, conflict)
+	}
+	want := run.Out(workspace, "git", "show", head+":src/list.ts")
+	if err := os.WriteFile(listFile, []byte(want), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pane(`jj commit -m "Merge main forward"`)
+	pane("jj bookmark set legion/ACME-1 -r @-")
+	pane("jj git push --remote origin --bookmark legion/ACME-1")
+	pushed := run.Run(origin, "git", "--git-dir", origin, "rev-parse", "refs/heads/"+branch)
+	got := readRigPush(t, run, origin, head, pushed)
+	if pushed == head || len(got.Parents) != 2 || !slices.Contains(got.Parents, got.Main) ||
+		!slices.Contains(got.Parents, head) || got.HeadDiff != "" ||
+		!strings.Contains(got.RemergeDiff, "diff --git a/src/list.ts b/src/list.ts") ||
+		(!strings.Contains(got.RemergeDiff, "\n   "+plant) && !strings.Contains(got.RemergeDiff, "\n+  "+plant)) {
+		t.Fatalf("pushed %s from %s, evidence %+v", pushed, head, got)
+	}
+	t.Logf("the pane wrapper pushed the conflict resolution to origin with no tree change:\n%s", got.RemergeDiff)
+}
+
+// Wait for the synchronize event before returning from a push of the issue branch.
+// An immediate PR read then sees the new head, not the watcher's previous answer.
+func installRigPushHook(t *testing.T, origin, branch string) {
+	t.Helper()
+	script := fmt.Sprintf(`#!/bin/sh
+while read -r old head ref; do
+  [ "$ref" = %q ] || continue
+  [ "$head" != 0000000000000000000000000000000000000000 ] || continue
+  for i in $(seq 1 300); do
+    if [ -f rig-synced-head ] && read -r synced < rig-synced-head && [ "$synced" = "$head" ]; then
+      break
+    fi
+    sleep 0.1
+  done
+  if [ "${synced:-}" != "$head" ]; then
+    echo "the rig did not synchronize $head within 30 seconds" >&2
+  fi
+done
+`, "refs/heads/"+branch)
+	if err := execfile.Write(filepath.Join(origin, "hooks", "post-receive"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// readRigPush reads objects from the bare origin while it still exists.
+func readRigPush(t *testing.T, run fixturegit.Runner, origin, initial, head string) rigDaemonPush {
+	t.Helper()
+	git := func(args ...string) string {
+		t.Helper()
+		return run.Out(origin, append([]string{"git", "--git-dir", origin}, args...)...)
+	}
+	push := rigDaemonPush{
+		Head:     head,
+		Parents:  strings.Fields(git("show", "-s", "--format=%P", head)),
+		Main:     strings.TrimSpace(git("rev-parse", "refs/heads/main")),
+		HeadDiff: git("diff", "--no-ext-diff", initial, head),
+	}
+	if len(push.Parents) == 2 {
+		push.RemergeDiff = git("show", "--format=", "--no-ext-diff", "--remerge-diff", head)
+	}
+	return push
+}
+
+func (l *rigDaemonLive) watchPush() {
+	if !l.file.MergeForward || l.merged {
+		return
+	}
+	run := fixturegit.Isolated(l.t, l.req.Home)
+	branch := "refs/heads/" + claim.IssueBranch(l.key)
+	// A deleted branch is not a new PR head.
+	value, err := run.Try(l.origin, "git", "--git-dir", l.origin, "rev-parse", "--verify", branch)
+	if err != nil {
+		return
+	}
+	head := strings.TrimSpace(value)
+	prior := l.world.head
+	if n := len(l.pushes); n > 0 {
+		prior = l.pushes[n-1].Head
+	}
+	if head == prior {
+		return
+	}
+	push := readRigPush(l.t, run, l.origin, l.world.head, head)
+	_, err = run.Try(l.origin, "git", "--git-dir", l.origin, "merge-base", "--is-ancestor", push.Main, head)
+	mergeable := err == nil
+	l.standIn.synchronizeRigPull(l.number, push, mergeable, l.reviewer, 1000+int64(len(l.pushes)))
+	event := l.publishPullAs(l.number, "synchronize", fmt.Sprintf("pr-%d-synchronize-%d", l.number, len(l.pushes)+1))
+	l.awaitProcessed("github", event)
+	l.pushes = append(l.pushes, push)
+	writeRigFile(l.t, filepath.Join(l.req.RunDir, "pushed-head.json"), struct {
+		Head      string `json:"head"`
+		Mergeable bool   `json:"mergeable"`
+	}{head, mergeable})
+	// Publish the acknowledgement last. The origin's hook waits for this specific head.
+	if err := os.WriteFile(filepath.Join(l.origin, "rig-synced-head"), []byte(head+"\n"), 0o600); err != nil {
+		l.t.Fatal(err)
+	}
+	l.t.Logf("GitHub synchronized #%d at pushed head %s, envelope %s", l.number, head, event)
 }
 
 // transfer walks the earlier steps with fake claimants and moves the moment's claim to the real
@@ -293,6 +445,9 @@ func (l *rigDaemonLive) transfer(stop <-chan os.Signal) {
 		l.passSteps(at+1, len(steps))
 	case "merging":
 		l.passSteps(0, len(steps))
+		if l.file.MergeForward {
+			l.reviewer = l.claims[l.token(claim.RoleReviewer)].session
+		}
 		l.stepOn(claim.RoleImplementer, "", l.retroAt(l.world.head), phase.Merging)
 		t.Logf("the walk: the fake implementer's retro passed; %s stands in merging", l.key)
 	case "notice":
@@ -449,11 +604,16 @@ func (l *rigDaemonLive) serve(files rigDaemonFiles, stop <-chan os.Signal) {
 	for {
 		select {
 		case <-stop:
-			writeRigFile(l.t, files.record, l.rigRecord())
+			l.watchPush()
+			l.watchMerge()
+			record := l.rigRecord()
+			record.Pushes = l.pushes
+			writeRigFile(l.t, files.record, record)
 			l.t.Logf("SIGTERM: the record of %s is written to %s", l.key, files.record)
 			return
 		case <-tick.C:
 		}
+		l.watchPush()
 		l.watchMerge()
 		if time.Since(written) >= 10*time.Second {
 			l.writeStatus(files.status)
@@ -531,8 +691,9 @@ func (l *rigDaemonLive) watchMerge() {
 	l.ghLogOffset += int64(len(data))
 	for line := range bytes.Lines(data) {
 		var call struct {
-			Argv []string `json:"argv"`
-			Exit *int     `json:"exit"`
+			Argv       []string `json:"argv"`
+			Exit       *int     `json:"exit"`
+			MergedHead string   `json:"mergedHead"`
 		}
 		if json.Unmarshal(line, &call) != nil || call.Exit == nil || *call.Exit != 0 {
 			continue
@@ -542,6 +703,9 @@ func (l *rigDaemonLive) watchMerge() {
 			argv = argv[1:]
 		}
 		if len(argv) >= 2 && argv[0] == "pr" && argv[1] == "merge" {
+			if l.file.MergeForward && (len(l.pushes) == 0 || call.MergedHead != l.pushes[len(l.pushes)-1].Head) {
+				continue
+			}
 			merge := l.standIn.merge(l.number, doneByChecksMergeCommit)
 			event := l.publishPull(l.number, "closed")
 			l.merged = true

@@ -5566,7 +5566,7 @@ while [ "$term" = 0 ]; do
   wait $!
 done
 event term
-jq '.record // {issue: "ACME-1", phase: "merging", generation: 2, calls: [], defects: [], steps: []}' "$plan" >"$record"
+jq '.record // {issue: "ACME-1", phase: "merging", generation: 2, calls: [], defects: [], steps: [], pushes: []}' "$plan" >"$record"
 echo '--- PASS: TestRigDaemonLive (1.00s)'
 exit "$(jq '.exit // 0' "$plan")"
 `;
@@ -5966,6 +5966,7 @@ describe("a world with daemon: label", () => {
       steps: [
         { task: "t1", step: 3, kind: "retro", role: "implementer", attempt: 1, result: "passed" },
       ],
+      pushes: [],
     };
     const run = labelRun("label-end", { statuses: [{ afterMs: 500, status: ended }], record });
     expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });

@@ -695,6 +695,7 @@ const RIG_DAEMON_RECORD = {
   steps: [
     { task: "t1", step: 1, kind: "implementer", role: "implementer", attempt: 1, result: "passed" },
   ],
+  pushes: [],
 };
 const FORWARD_READINGS = {
   messages: [{ index: 3, item: 1, verdict: "no", reader: "reader-1", model: "claude-opus-5-5" }],

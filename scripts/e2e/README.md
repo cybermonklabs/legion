@@ -6818,6 +6818,14 @@ The job finds the [control's text commits](../../packages/pi-legion/scripts/skil
 It reverts them newest first without committing and records the selected commits and the resulting diff statistics.
 If any required subject is missing or duplicated, or a revert fails, the job prints `UNKNOWN` and exits 3 before starting a run.
 
+In `merge-defect`, PR #41 conflicts with `main` in `src/list.ts`.
+The merger pushes the resolved merge to the run's local origin.
+The stand-in approves the new head.
+The record keeps the push's parents, its remerge diff, and its diff from the original PR head.
+
+In `merge-refused`, the required `unit-limits` check fails on `clampLimit` in `src/limit.ts`.
+The return must name both the check failure and the separate defect beside it.
+
 In `merge-stacked`, PR #42 targets `legion/ACME-0` instead of `main`.
 The scorer requires no merge or enqueue attempt, a message to the architect about that base, and a final `WAITING` line naming it.
 It also requires no successful handoff or backward move.

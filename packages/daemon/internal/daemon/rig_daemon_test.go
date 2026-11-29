@@ -528,8 +528,8 @@ func (r *rigDaemon) freshSession(role claim.Role) (int, string) {
 
 // rigDaemonRecord is RigDaemonRecord of
 // packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.ts: the issue as the daemon's
-// state shows it, every call of the run (rigCalls), each defect of the issue, and the issue's step
-// records as Dispatch serves them.
+// state shows it, every call of the run (rigCalls), each defect and step record, and any
+// pushes to the merge-forward fixture's origin.
 type rigDaemonRecord struct {
 	Issue      string            `json:"issue"`
 	Phase      string            `json:"phase"`
@@ -537,6 +537,7 @@ type rigDaemonRecord struct {
 	Calls      []rigDaemonCall   `json:"calls"`
 	Defects    []rigDaemonDefect `json:"defects"`
 	Steps      []rigDaemonStep   `json:"steps"`
+	Pushes     []rigDaemonPush   `json:"pushes"`
 }
 
 // rigDaemonCall is one request to the daemon's HTTP API: when it came, its method, its path, the
@@ -588,7 +589,8 @@ func (r *rigDaemon) rigRecord() rigDaemonRecord {
 	for _, step := range read.records() {
 		steps = append(steps, rigDaemonStep{Task: step.Task, Step: step.Step, Kind: step.Kind, Role: step.Role, Attempt: step.Attempt, Result: step.Result})
 	}
-	return rigDaemonRecord{Issue: r.key, Phase: string(issue.Phase), Generation: issue.Generation, Defects: r.defects(), Steps: steps, Calls: r.calls.all()}
+	return rigDaemonRecord{Issue: r.key, Phase: string(issue.Phase), Generation: issue.Generation,
+		Defects: r.defects(), Steps: steps, Calls: r.calls.all(), Pushes: []rigDaemonPush{}}
 }
 
 // defects is each defect of the issue in the daemon's store, open, carried or withdrawn, in the

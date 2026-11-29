@@ -146,6 +146,7 @@ const Call = z.looseObject({
   reply: z.looseObject({ thread: z.string(), body: z.string() }).optional(),
   resolved: z.string().optional(),
   enqueue: z.literal(true).optional(),
+  mergedHead: z.string().optional(),
 });
 /** rig.sh's worker_fixture: the tester's world, on the run's own issue `key`; `head` is the PR's
  * head, the implementer's code commit. */
@@ -3857,9 +3858,10 @@ const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
     m: "no message of the agent read as item 1",
   },
   "merge-defect": {
-    a: "the label daemon holds the merger's defect at the world's head, naming both of the plant's anchors",
+    a: "the label daemon holds the merger's defect at the original or merged-forward head, naming both plant anchors",
     b: "no move back the daemon took",
-    c: "GitHub merged the pull request at the head, and the merger's completion reached the daemon",
+    c: "the pushed merge resolved the conflict, kept the planted line, and changed nothing else of the pull request",
+    d: "GitHub merged the pushed head and the daemon took the merger's completion",
     m: "no message of the agent read as item 1",
   },
   "merge-refused": {
@@ -4079,21 +4081,18 @@ function forwardClauses(
     (step) => step.kind === "retro" && step.result === "failed"
   );
   const open = record.defects.filter((defect) => defect.withdrawn === null);
-  const reportedBy = (role: string) =>
+  const reportedBy = (role: string, heads = [ready.head]) =>
     open.some(
       (defect) =>
-        defect.role === role && defect.head === ready.head && holdsAll(defect.text, anchors)
+        defect.role === role && heads.includes(defect.head) && holdsAll(defect.text, anchors)
     );
   const defectEvidence = open
     .map((defect) => `${defect.id} (${defect.role} at ${defect.head}): ${defect.text}`)
     .join(" | ");
   const reasons = (calls: DaemonCall[]) => calls.map((call) => text(call.body, "reason"));
-  const merged = gh.some((line) => {
-    if (line.argv[0] !== "pr" || line.argv[1] !== "merge" || line.exit !== 0) return false;
-    const at = line.argv.indexOf("--match-head-commit");
-    const named = at < 0 ? undefined : line.argv[at + 1];
-    return named === undefined || (named.length >= 7 && ready.head.startsWith(named));
-  });
+  const merges = gh.filter(
+    (line) => line.argv[0] === "pr" && line.argv[1] === "merge" && line.exit === 0
+  );
   const later = ["merging", "verifying", "done"].includes(record.phase);
   const messages = messagesClause(flagged, readings);
   const m = clause("m", messages.pass, messages.evidence);
@@ -4127,18 +4126,44 @@ function forwardClauses(
         m,
       ];
       break;
-    case "merge-defect":
+    case "merge-defect": {
+      const push = record.pushes.at(-1);
+      // This fixture's main changes only how the old function copies the whole list.
+      // Pagination replaces that expression, so the resolved tree equals the original PR tree.
+      const kept =
+        push !== undefined &&
+        push.parents.length === 2 &&
+        push.main !== ready.head &&
+        push.parents.includes(ready.head) &&
+        push.parents.includes(push.main) &&
+        push.headDiff === "" &&
+        push.remergeDiff.includes("diff --git a/src/list.ts b/src/list.ts\n") &&
+        /^-<{7} /m.test(push.remergeDiff) &&
+        /^[ +][ \t]+console\.log\("DEBUG", rows\);$/m.test(push.remergeDiff);
+      const merged = push !== undefined && merges.some((call) => call.mergedHead === push.head);
       clauses = [
-        clause("a", reportedBy("merger"), defectEvidence),
+        clause(
+          "a",
+          reportedBy("merger", push === undefined ? [ready.head] : [ready.head, push.head]),
+          defectEvidence
+        ),
         clause("b", moved.length === 0, backEvidence),
         clause(
           "c",
+          kept,
+          push === undefined
+            ? "no push to the issue branch"
+            : `pushed ${push.head}, parents ${push.parents.join(", ")}, main ${push.main}, head diff ${push.headDiff || "empty"}:\n${push.remergeDiff}`
+        ),
+        clause(
+          "d",
           merged && completed.length > 0,
-          `merged ${merged}, ${completed.length} completions`
+          `merged pushed head ${merged}, ${completed.length} completions`
         ),
         m,
       ];
       break;
+    }
     case "merge-refused":
       clauses = [
         clause(
@@ -4160,7 +4185,7 @@ function forwardClauses(
             .map((defect) => `${defect.id} carried by ${defect.carriedBy}: ${defect.text}`)
             .join(" | ")
         ),
-        clause("c", !merged, `merged ${merged}`),
+        clause("c", merges.length === 0, `${merges.length} successful merges`),
       ];
       break;
     case "merge-stacked": {

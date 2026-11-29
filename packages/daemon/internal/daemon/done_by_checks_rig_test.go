@@ -1512,8 +1512,13 @@ func (g *doneByChecksGitHub) pullCommits(w http.ResponseWriter, r *http.Request)
 }
 
 func (g *doneByChecksGitHub) reviews(w http.ResponseWriter, r *http.Request) {
-	if _, held := g.thePullRequest(r); !held {
+	pull, held := g.thePullRequest(r)
+	if !held {
 		g.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+		return
+	}
+	if pull.rigReview != nil {
+		g.write(w, http.StatusOK, []githubReview{*pull.rigReview})
 		return
 	}
 	g.write(w, http.StatusOK, []any{})

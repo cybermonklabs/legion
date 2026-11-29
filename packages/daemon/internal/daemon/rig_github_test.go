@@ -269,6 +269,9 @@ type rigGitHubPull struct {
 	openedAt           time.Time
 	updatedAt          time.Time
 	mergedAt           time.Time
+	before             string
+	conflicting        bool
+	rigReview          *githubReview
 }
 
 func (p rigGitHubPull) url() string {
@@ -285,12 +288,37 @@ func (p rigGitHubPull) answer(title string, labels []any) map[string]any {
 		"head": map[string]any{"ref": p.branch, "sha": p.head, "repo": map[string]any{"full_name": liveRepo}},
 		"base": map[string]any{"ref": p.base, "repo": map[string]any{"full_name": liveRepo}},
 	}
+	if p.conflicting {
+		answer["mergeable"], answer["mergeable_state"] = false, "dirty"
+	}
 	if p.merged {
 		merged := p.mergedAt.UTC().Format(time.RFC3339)
 		answer["state"], answer["merged"], answer["merged_at"], answer["closed_at"] = "closed", true, merged, merged
 		answer["merge_commit_sha"], answer["mergeable_state"] = p.merge, "unknown"
 	}
 	return answer
+}
+
+// synchronizeRigPull updates the pull and the refs before publishing the webhook.
+func (g *doneByChecksGitHub) synchronizeRigPull(number int, push rigDaemonPush, mergeable bool, reviewer string, reviewID int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	pull := g.pulls[number]
+	pull.before, pull.head, pull.updatedAt = pull.head, push.Head, time.Now().UTC()
+	pull.conflicting = !mergeable
+	g.refs[pull.branch] = push.Head
+	if prior := g.refs["main"]; prior != push.Main {
+		g.parents[push.Main] = []string{prior}
+		g.refs["main"] = push.Main
+	}
+	g.parents[push.Head] = push.Parents
+	pull.rigReview = nil
+	if mergeable {
+		review := &githubReview{ID: reviewID, State: "APPROVED", CommitID: push.Head,
+			SubmittedAt: pull.updatedAt, Body: "Approved the merge forward." + legionFooter(reviewer, push.Head)}
+		review.User.Login = reviewAppLogin
+		pull.rigReview = review
+	}
 }
 
 // publishRigPull publishes the stand-in's pull request observation under envelope ID event.
@@ -301,6 +329,9 @@ func publishRigPull(p *liveProof, pull rigGitHubPull, title, action, event strin
 		"url": pull.url(), "body": "", "author": stepRecordsPerson, "head_ref": pull.branch, "head_sha": pull.head,
 		"head_repo": liveRepo, "base_ref": pull.base, "merged": strconv.FormatBool(pull.merged),
 		"updated_at": pull.updatedAt.UTC().Format(time.RFC3339),
+	}
+	if action == "synchronize" && pull.before != "" {
+		fields["before"] = pull.before
 	}
 	if pull.merged {
 		fields["merge_commit_sha"], fields["merged_by"] = pull.merge, stepRecordsPerson
