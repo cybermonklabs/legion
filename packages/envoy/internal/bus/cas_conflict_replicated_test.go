@@ -46,6 +46,26 @@ func disableDirectGets(t *testing.T, js nats.JetStreamContext, stream string) {
 	}
 }
 
+// TestAWriteThatLosesToAReplicatingWriteOnAClusterOfThreeMembers shares one cluster so the rows
+// wait for nats-server's metadata election only once. The rows run one after another because each
+// freezes the cluster's routes until it releases its held write.
+func TestAWriteThatLosesToAReplicatingWriteOnAClusterOfThreeMembers(t *testing.T) {
+	t.Parallel()
+	cluster := testnats.StartCluster(t, 3)
+	for _, row := range []struct {
+		name  string
+		check func(*testing.T, *testnats.Cluster)
+	}{
+		{"a conditional write is a CAS conflict", checkConditionalWriteLosesIsCASConflict},
+		{"a create over a delete marker is a CAS conflict", checkCreateOverDeleteMarkerLosesIsCASConflict},
+		{"a cursor write is ErrCursorMoved", checkCursorWriteLosesIsCursorMoved},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			row.check(t, cluster)
+		})
+	}
+}
+
 // Each conditional write of a bucket of three copies that loses to a write of its key still being
 // replicated is answered 10164, not the 10071 a bucket of one copy answers, and IsCASConflict counts
 // it a conflict all the same: a Create of the key, an Update at its revision, and a Delete and a
@@ -55,10 +75,7 @@ func disableDirectGets(t *testing.T, js nats.JetStreamContext, stream string) {
 //
 // After its write loses, Create reads the key to check for a delete marker. With direct gets
 // disabled, the connected stream leader answers that read without using a frozen route.
-func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.T) {
-	t.Parallel()
-
-	cluster := testnats.StartCluster(t, 3)
+func checkConditionalWriteLosesIsCASConflict(t *testing.T, cluster *testnats.Cluster) {
 	conn, js := memberJetStream(t, cluster, 0)
 	const bucket = "envoy_replicated_conflict_test"
 	_, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
@@ -143,10 +160,7 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 // under the hold. So this bucket's stream is set to take no direct gets: the read is then the
 // stream leader's message get, answered by the leader the client connects to, and the write path,
 // which is all this row is about, is the same.
-func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *testing.T) {
-	t.Parallel()
-
-	cluster := testnats.StartCluster(t, 3)
+func checkCreateOverDeleteMarkerLosesIsCASConflict(t *testing.T, cluster *testnats.Cluster) {
 	conn, js := memberJetStream(t, cluster, 0)
 	const bucket = "envoy_replicated_marker_test"
 	_, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
@@ -219,10 +233,7 @@ func TestIsCASConflictAnswersNoOtherError(t *testing.T) {
 // one copy answers, and a lost cursor is a lost cursor whichever it answers. Only 10071 was
 // ErrCursorMoved, so a kept role drain that lost its cursor to another listener's write on a
 // replicated stream read the loss as a failed write.
-func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
-	t.Parallel()
-
-	cluster := testnats.StartCluster(t, 3)
+func checkCursorWriteLosesIsCursorMoved(t *testing.T, cluster *testnats.Cluster) {
 	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, WithReplicas(3))
 	if err != nil {
 		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
