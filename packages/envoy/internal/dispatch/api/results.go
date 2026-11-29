@@ -1353,14 +1353,16 @@ func blockWords(node *pmdoc.Node) string {
 // holdsURL reports whether word holds `://` (holdsLink) anywhere but at the scheme of each
 // dispatch:// address in it, where text reads one (text.DispatchSpans): a URL written with a
 // scheme and a host, which blockWords drops, whether it stands beside an address or runs on inside
-// one's span, as `dispatch://CORE-1,https://example.com/x` does, since a span ends only at a blank,
-// a bracket, a quote, a backtick or a pipe. No address Dispatch writes holds `://` past its scheme
-// (text.EncodeBlockID encodes `:` and `/`), so a word whose every `://` opens an address stays.
+// one's span, as `dispatch://CORE-1,https://example.com/x` does. The bare Dispatch scheme is
+// prose, not an external URL.
 func holdsURL(word string) bool {
 	if !holdsLink(word) {
 		return false
 	}
 	const scheme = "dispatch://"
+	if strings.Trim(word, "\"'()[]{}<>`,.;!?") == scheme {
+		return false
+	}
 	at := 0
 	for _, span := range text.DispatchSpans(word) {
 		if holdsLink(word[at:span[0]]) || holdsLink(word[span[0]+len(scheme):span[1]]) {

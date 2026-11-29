@@ -513,7 +513,7 @@ func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 	named := tour.issue(t).Key
 	words := "reads [the link text](https://example.com) and [the spec](dispatch://" + named + "/spec) until dispatch://" +
 		named + " replaces it, see <dispatch://" + named + "/spec#b-r1> too, dispatch://" + named +
-		",https://example.net/x and https://example.org/bare left out."
+		",https://example.net/x and https://example.org/bare left out. The scheme dispatch:// also appears as `dispatch://` in code."
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": tour.project(t), "title": "Addresses in the words",
 		"spec": ":::requirement{#r1}\nThe report " + words + "\n:::\n",
@@ -526,7 +526,7 @@ func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 	tour.issueDocument(t, issue.Key, "verification.md",
 		":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe check "+words+"\n:::\n")
 	kept := "reads the link text and the spec until dispatch://" + named + " replaces it, see dispatch://" + named +
-		"/spec#b-r1 too, and left out."
+		"/spec#b-r1 too, and left out. The scheme dispatch:// also appears as dispatch:// in code."
 	check, requirement := "The check "+kept, "The report "+kept
 	get := func(target string) []byte {
 		t.Helper()
