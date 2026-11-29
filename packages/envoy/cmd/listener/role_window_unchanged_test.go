@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -19,9 +20,11 @@ import (
 // windowRig is a relayRig - the listener's /v1 routes, its session consumers relayed to the
 // stand-ins of the sessions it serves as main relays them - whose session registry judges every
 // record on the compiled windows (session.LiveWindow, session.GoneHorizon) at a clock the test
-// moves (stateClock), with the publish route's confirmation record and the role lane's own
+// holds and moves (a clocktest fake, which reads the moment the rig was built until the test
+// advances it), with the publish route's confirmation record and the role lane's own
 // connection as main opens them (bus.ConnectRoleLane over the harness's role-lane handler), so a
-// core publish on a role topic reaches the lane as it does in production.
+// core publish on a role topic reaches the lane as it does in production. A record's age is that
+// clock against the registry's own stamp, so no real time passes on it however long a row takes.
 //
 // The session bucket keeps a record for windowBucketAge, past the gone horizon, which is the
 // deployed shape (ENVOY_SESSION_MAX_AGE past the gone horizon) in which a holder past the live
@@ -30,7 +33,7 @@ import (
 // live window has passed, and the same holder reads gone.
 type windowRig struct {
 	*relayRig
-	clock *stateClock
+	clock *clocktest.Fake
 }
 
 // windowBucketAge is how long a windowRig's session bucket keeps a record: past the compiled gone
@@ -45,7 +48,7 @@ func newWindowRig(t *testing.T) *windowRig {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	clock := &stateClock{}
+	clock := clocktest.New(time.Now())
 	consumers := newSessionConsumerRigOn(t, client, url, session.WithSessionTTL(windowBucketAge), session.WithSessionClock(clock.Now))
 	relays, err := startSessionRelays(consumers.deps.consumers, consumers.harness.config)
 	if err != nil {
@@ -268,7 +271,7 @@ func TestARoleHolderInsideTheLiveWindowReadsLiveOnEveryRoleRoute(t *testing.T) {
 
 	// Past the live window from here on: the registry judges the same record at a clock moved
 	// past session.LiveWindow, and well inside session.GoneHorizon.
-	rig.clock.advance(session.LiveWindow + 30*time.Second)
+	rig.clock.Advance(session.LiveWindow + 30*time.Second)
 	if age := rig.clock.Now().Sub(time.UnixMilli(entry.UpdatedAt)); age <= session.LiveWindow || age >= session.GoneHorizon {
 		t.Fatalf("the holder's last registration is %s old for the rows past the live window, want more than %s and less than %s", age, session.LiveWindow, session.GoneHorizon)
 	}

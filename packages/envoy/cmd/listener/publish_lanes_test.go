@@ -28,7 +28,7 @@ import (
 // still publish on the same route.
 func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
 		holder = "ses_lane_refusal_holder"
 		role   = "lane-refusal"

@@ -36,7 +36,7 @@ import (
 // the drain that failed and must still be delivered.
 func TestADrainThatFailedAForwardLeavesThatCopyAndTheRestToTheNextDrain(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
 		role   = "kept-forward-failed"
 		holder = "ses_kept_forward_failed"
@@ -84,7 +84,7 @@ func TestADrainThatFailedAForwardLeavesThatCopyAndTheRestToTheNextDrain(t *testi
 	// pass comes after the pause the failed walk earns, waited on the handover's clock, which the
 	// test moves past it once it is armed. That its first walk ended on that forward is what
 	// attempted says below, and what the next drain is handed.
-	ended := startDrain(ctx, failing, role)
+	ended := startDrain(ctx, failing, role, time.Now)
 	testwait.Receive(t, "the first walk's second forward, which fails", failedForward)
 	passHandoverPause(t, clk, roleKeepDrainRetryPause)
 	if err := testwait.Receive(t, "the drain whose second forward failed to end", ended); err != nil {
@@ -124,7 +124,7 @@ func TestADrainThatFailedAForwardLeavesThatCopyAndTheRestToTheNextDrain(t *testi
 // it over once it is past bus.KeptRoleClaimWindow.
 func TestADrainThatEndedBetweenItsForwardAndItsConfirmLeavesTheHolderOneStoredCopy(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
 		role   = "kept-confirm-lost"
 		holder = "ses_kept_confirm_lost"
@@ -210,7 +210,7 @@ func TestADrainThatEndedBetweenItsForwardAndItsConfirmLeavesTheHolderOneStoredCo
 // it cannot be, the copy reaches the role's holder rather than nobody.
 func TestAClaimNoDrainReleasedHoldsTheLaneUntilItsWindowHasPassed(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
 		role   = "kept-claim-abandoned"
 		holder = "ses_kept_claim_abandoned"
@@ -226,6 +226,12 @@ func TestAClaimNoDrainReleasedHoldsTheLaneUntilItsWindowHasPassed(t *testing.T) 
 	if err != nil {
 		t.Fatalf("read role %s's kept lane: %v", role, err)
 	}
+	// The held drain below runs on clk, its walk as well as its pauses, and clk's moment is read
+	// here, before the claim is written: the claim is younger than bus.KeptRoleClaimWindow on it,
+	// and outstanding to that walk (bus.KeptRoleCursor.ClaimOutstanding), however long the row
+	// takes. On the real clock it would read as one no drain can still be forwarding once a minute
+	// had passed, and that walk would take it over and forward the copy.
+	clk := clocktest.New(time.Now())
 	// The cursor a drain leaves when it is killed with a copy claimed: the lane is finished with
 	// nothing, and that copy is claimed and unconfirmed. It is written as the bytes a drain
 	// writes rather than through the drain, so the test pins the body both of them read.
@@ -245,12 +251,11 @@ func TestAClaimNoDrainReleasedHoldsTheLaneUntilItsWindowHasPassed(t *testing.T) 
 	// bus.KeptRoleClaimWindow to walk it again. That pause, waited on the handover's clock, is
 	// armed only for a walk that found the lane busy, and once it is armed the handover is ended
 	// there, since the lane it left alone is the point.
-	clk := clocktest.New(time.Now())
 	held := cfg
 	held.clock = clk
 	heldCtx, cancelHeld := context.WithCancel(ctx)
 	defer cancelHeld()
-	ended := startDrain(heldCtx, held, role)
+	ended := startDrain(heldCtx, held, role, clk.Now)
 	awaitHandoverPause(t, clk, bus.KeptRoleClaimWindow)
 	cancelHeld()
 	if err := testwait.Receive(t, "the drain that found the claim outstanding to end", ended); err != nil {

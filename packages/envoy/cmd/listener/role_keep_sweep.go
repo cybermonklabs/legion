@@ -47,6 +47,7 @@ const roleKeepWakeAge = roleKeepWindow - 20*time.Minute
 // still end at the end of their hour, with a dead letter to their senders. Every interval, at the
 // phase phase in it (startSweep, sweepPhase), this hands over every lane with copies left
 // (sweepKeptRoleLanes), at most roleKeepSweepHandovers at a time across the passes of this one loop.
+// The loop reads the time and waits for each pass on the listener's clock (cfg.clk).
 //
 // An edge listener runs none (cfg.edge) and returns a channel closed already: it hands no lane
 // over (drainKeptRole). The shared listeners' sweeps hand over every lane, the lane of a role held
@@ -58,7 +59,7 @@ func startKeptRoleSweep(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		return done
 	}
 	slots := make(chan struct{}, roleKeepSweepHandovers)
-	return startSweep(ctx, interval, phase, func(ctx context.Context) { sweepKeptRoleLanes(ctx, cfg, slots) })
+	return startSweep(ctx, cfg.clk(), interval, phase, func(ctx context.Context) { sweepKeptRoleLanes(ctx, cfg, slots) })
 }
 
 // sweepKeptRoleLanes hands over every role the stream holds a kept copy on that its cursor has not
@@ -90,8 +91,8 @@ func startKeptRoleSweep(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 //
 // A lane with copies left is handed over in a goroutine of its own, under the guard and the slot
 // the sweep took. The handover reads the lane head again rather than taking this one, as each of
-// its passes opens by reading it (handOverKeptRole). Each handover runs under
-// roleKeepHandoverWindow on the listener's clock (handOverSweptLane). The goroutine gives the
+// its passes opens by reading it (handOverKeptRole). Each handover runs within
+// roleKeepHandoverWindow, a deadline on the real clock (handOverSweptLane). The goroutine gives the
 // role's guard back once the handover has ended, and only then reads for the role's wake report,
 // which it raises again when the handover found no live holder (raiseKeptRoleWake): that read, of
 // up to roleKeepDrainWindow, and the report's publish hold no guard, so a handover of the role
@@ -171,10 +172,10 @@ func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 }
 
 // handOverSweptLane is one handover the sweep started, for a caller holding role's guard: it hands
-// role's kept lane over within roleKeepHandoverWindow on the listener's clock (handOverKeptRole),
-// after the passes of records, the role's takeover records that are not finished as the sweep
-// listed them (handOverTakenRole), logs it where every failed handover is logged
-// (reportKeptRoleDrain), and returns the sequence the role's wake read starts from
+// role's kept lane over (handOverKeptRole) within roleKeepHandoverWindow, a deadline on the real
+// clock (context.WithTimeout), after the passes of records, the role's takeover records that are
+// not finished as the sweep listed them (handOverTakenRole), logs it where every failed handover
+// is logged (reportKeptRoleDrain), and returns the sequence the role's wake read starts from
 // (raiseKeptRoleWake), 0 for a handover after which the role's wake report is not raised again.
 // That sequence is the copy inside its hour the handover's walk with no holder stopped at, when
 // the handover's last pass resolved no live holder - roles.Unclaimed or roles.Lapsed

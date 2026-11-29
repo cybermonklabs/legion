@@ -27,7 +27,7 @@ import (
 // the next drain forwards that copy again under the same stable id.
 func TestAKeptCopyItsDrainNeverForwardedStillReachesTheRolesHolder(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
 		role   = "kept-claimed-then-lost"
 		holder = "ses_kept_claimed_then_lost"
@@ -55,7 +55,7 @@ func TestAKeptCopyItsDrainNeverForwardedStillReachesTheRolesHolder(t *testing.T)
 	lost.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
 		return errors.New("this listener ended between its claim of the copy and its forward")
 	})
-	ended := startDrain(lostCtx, lost, role)
+	ended := startDrain(lostCtx, lost, role, time.Now)
 	awaitHandoverPause(t, clk, roleKeepDrainRetryPause)
 	cancelLost()
 	if err := testwait.Receive(t, "the drain whose forward never completed to end", ended); err == nil {
