@@ -475,9 +475,10 @@ func TestShutdownLeavesASettlementThatMustWriteIntoItsRoomToResume(t *testing.T)
 	}
 }
 
-// newShutdownTestService is a document service whose settlements wait an hour, so a test's
-// Shutdown is the one that runs them, and whose browsers name their person in X-Dispatch-User.
-// appends, when set, stands in for the store's own document persistence.
+// newShutdownTestService is a document service whose settlements are staged past the run
+// (stagedAhead), so a test's Shutdown is the one that runs them, and whose browsers name their
+// person in X-Dispatch-User. appends, when set, stands in for the store's own document
+// persistence.
 func newShutdownTestService(t *testing.T, database *store.Store, appends VersionedStore) *Service {
 	t.Helper()
 	return newShutdownTestServiceOn(t, database, appends, nil, nil)
@@ -491,7 +492,7 @@ func newShutdownTestServiceOn(t *testing.T, database *store.Store, appends Versi
 	service := New(Deps{
 		Store: database, Persistence: appends, Events: events.NewBroker(),
 		Identity: identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
-		Settle:   time.Hour,
+		Settle:   stagedAhead,
 		Clock:    serviceClock,
 		Logger:   logger,
 	})

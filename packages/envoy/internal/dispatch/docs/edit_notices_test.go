@@ -101,7 +101,7 @@ func versionCreatedAt(t *testing.T, database *store.Store, document string, numb
 func TestEditNoticeAPersonsSettledEditOpensAndExtendsTheWindow(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	service.editNoticeQuiet = 30 * time.Second
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
@@ -152,7 +152,7 @@ func TestEditNoticeAPersonsSettledEditOpensAndExtendsTheWindow(t *testing.T) {
 func TestEditNoticeNamesThePersonWhoEditedLast(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	zoe := model.Actor{Kind: "user", ID: "zoe@example.com"}
@@ -173,14 +173,13 @@ func TestEditNoticeNamesThePersonWhoEditedLast(t *testing.T) {
 // a settlement that waited on its locks writes a window that still has its whole quiet time to
 // run, so the card never goes out before the document has been quiet that long. The locks a busy
 // document makes it wait on, the owner's and the advisory ones, come after the transaction began
-// and before the notice's write (requireDueQuietAfterItsWrite). The quiet time is a day, longer
-// than any run of this test, so the notice is still inside it at the read and at the sweep however
-// long the machine takes to reach them.
+// and before the notice's write (requireDueQuietAfterItsWrite). The quiet time is staged past the
+// run (stagedAhead), so the notice is still inside it at the read and at the sweep.
 func TestEditNoticeQuietStartsWhenTheNoticeIsWrittenNotWhenItsTransactionBegan(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	service.editNoticeQuiet = 24 * time.Hour
+	service.settle = stagedAhead
+	service.editNoticeQuiet = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
@@ -204,7 +203,7 @@ func TestEditNoticeQuietStartsWhenTheNoticeIsWrittenNotWhenItsTransactionBegan(t
 func TestEditNoticeAnAgentsNamedVersionNamesThePersonWhoEditedLast(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	zoe := model.Actor{Kind: "user", ID: "zoe@example.com"}
@@ -226,7 +225,7 @@ func TestEditNoticeAnAgentsNamedVersionNamesThePersonWhoEditedLast(t *testing.T)
 func TestEditNoticeASnapshotVersionNamesThePersonWhoEditedLast(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	zoe := model.Actor{Kind: "user", ID: "zoe@example.com"}
@@ -257,7 +256,7 @@ func TestEditNoticeQuietDefaultsToThirtySeconds(t *testing.T) {
 func TestEditNoticeAnAgentsSettledEditOpensNone(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	before := latestVersionNumber(t, service, artifactID)
@@ -277,7 +276,7 @@ func TestEditNoticeAnAgentsSettledEditOpensNone(t *testing.T) {
 func TestEditNoticeANamedVersionByAPersonOverTheirOwnEditOpensTheWindow(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
@@ -301,7 +300,7 @@ func TestEditNoticeANamedVersionByAPersonOverTheirOwnEditOpensTheWindow(t *testi
 func TestEditNoticeAnAgentOnlyNamedVersionOpensNone(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
@@ -323,7 +322,7 @@ func TestEditNoticeAnAgentOnlyNamedVersionOpensNone(t *testing.T) {
 func TestEditNoticeAnAgentsNamedVersionThatCapturesAPersonsEditOpensTheWindow(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
@@ -352,7 +351,7 @@ func TestEditNoticeAnAgentsNamedVersionThatCapturesAPersonsEditOpensTheWindow(t 
 func TestEditNoticeASnapshotVersionThatCapturesAPersonsEditOpensTheWindow(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
@@ -466,7 +465,7 @@ func addPersonsVersion(t *testing.T, database *store.Store, document string, num
 func TestEditNoticeSweepSendsADueNotice(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
@@ -576,14 +575,14 @@ func TestEditNoticeSweepSendsNothingForANoticeMovedBehindItsClaim(t *testing.T) 
 	}
 }
 
-// A notice whose quiet time has not passed stays, and sends nothing. The quiet time is a day,
-// longer than any run of this test, so the notice is still inside it at the sweep however long the
-// machine takes to reach it, where the default thirty seconds could pass on a loaded one.
+// A notice whose quiet time has not passed stays, and sends nothing. The quiet time is staged past
+// the run (stagedAhead), where the default thirty seconds could pass on a loaded machine before
+// the sweep.
 func TestEditNoticeSweepLeavesANoticeThatIsNotDue(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	service.editNoticeQuiet = 24 * time.Hour
+	service.settle = stagedAhead
+	service.editNoticeQuiet = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	editAsConnectedPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "alice@example.com"}, replaceRun("First.", "First, edited."))
@@ -673,8 +672,8 @@ func TestEditNoticeSweepDropsANoticeOnAClosedIssue(t *testing.T) {
 func TestEditNoticeSweepOfTwoServicesSendsEachNoticeOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	first := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	second := New(Deps{Store: storetest.SecondProcess(t, database), Events: events.NewBroker(), Settle: time.Hour})
+	first := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
+	second := New(Deps{Store: storetest.SecondProcess(t, database), Events: events.NewBroker(), Settle: stagedAhead})
 	testcleanup.Add(t, func() {
 		ctx := testwait.Context(t)
 		_ = docstest.Shutdown(t, ctx, first)
@@ -729,7 +728,7 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)
 	service, artifactID := newTestServiceTo(t, logger)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
@@ -1025,7 +1024,7 @@ func TestEditNoticeAPersonsQuestionEditSendsOne(t *testing.T) {
 func TestOutsideReviewColdAgentVersionLastHuman(t *testing.T) {
 	t.Parallel()
 	first, artifactID := newTestService(t)
-	first.settle = time.Hour
+	first.settle = stagedAhead
 	seedServiceText(t, first, artifactID, "First.\n\nSecond.\n\nThird.\n")
 	settleCurrentGeneration(t, first, artifactID)
 	zoe := model.Actor{Kind: "user", ID: "zoe@example.com"}
@@ -1033,7 +1032,7 @@ func TestOutsideReviewColdAgentVersionLastHuman(t *testing.T) {
 	editAsConnectedPeer(t, first, artifactID, 1, zoe, replaceRun("First.", "First, by zoe."))
 	editAsConnectedPeer(t, first, artifactID, 2, adam, replaceRun("Second.", "Second, by adam."))
 	waitForLandedAppends(t, first, artifactID)
-	second := New(Deps{Store: storetest.SecondProcess(t, first.store), Events: events.NewBroker(), Settle: time.Hour})
+	second := New(Deps{Store: storetest.SecondProcess(t, first.store), Events: events.NewBroker(), Settle: stagedAhead})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), second) })
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	if err := joinedWrite(second, func(ctx context.Context) error {
@@ -1061,7 +1060,7 @@ func TestOutsideReviewColdAgentVersionLastHuman(t *testing.T) {
 func TestOutsideReviewJoinedHumanEditLastHuman(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	zoe := model.Actor{Kind: "user", ID: "zoe@example.com"}
@@ -1094,7 +1093,7 @@ func TestEditNoticeTwoConnectedOneEditsNamesNobody(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)
 	service, artifactID := newTestServiceTo(t, logger)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	adam := model.Actor{Kind: "user", ID: "adam@example.com"}
@@ -1118,7 +1117,7 @@ func TestEditNoticeTwoConnectedOneEditsNamesNobody(t *testing.T) {
 func TestEditNoticeASessionPeerEditingBesideAConnectedPersonNamesNobody(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	adam := model.Actor{Kind: "user", ID: "adam@example.com"}
@@ -1141,7 +1140,7 @@ func TestEditNoticeASessionPeerEditingBesideAConnectedPersonNamesNobody(t *testi
 func TestEditNoticeABrowserEditAfterAJoinedWriteNamesTheBrowserEditor(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	adam := model.Actor{Kind: "user", ID: "adam@example.com"}
@@ -1233,7 +1232,7 @@ func recordLatestEditSourceTx(t *testing.T, service *Service, artifactID string,
 func TestEditNoticeAnAgentsCommittedEditAfterAPersonsLandedEditNamesThePerson(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
@@ -1260,7 +1259,7 @@ func TestEditNoticeAnAgentsCommittedEditAfterAPersonsLandedEditNamesThePerson(t 
 func TestEditNoticeAnAgentsNamedVersionAfterItsCommittedEditNamesThePerson(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
@@ -1291,7 +1290,7 @@ func TestEditNoticeAnAgentsNamedVersionAfterItsCommittedEditNamesThePerson(t *te
 func TestEditNoticeAClosedAndReopenedIssueNamesTheLaterBrowserEditor(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	adam := model.Actor{Kind: "user", ID: "adam@example.com"}
@@ -1330,7 +1329,7 @@ func TestEditNoticeAClosedAndReopenedIssueNamesTheLaterBrowserEditor(t *testing.
 func TestEditNoticeAnUnnamedVersionAfterASentNoticeIsInTheNextNotice(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n\nThird.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
@@ -1382,7 +1381,7 @@ func TestEditNoticeAnUnnamedVersionAfterASentNoticeIsInTheNextNotice(t *testing.
 func TestEditNoticeATwoPeerEditThatLandedClearsTheStoredPerson(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}

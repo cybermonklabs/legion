@@ -53,7 +53,7 @@ import (
 func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	loads := watchRoomLoads(service)
 	seedServiceText(t, service, artifactID, "before")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -253,7 +253,7 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 func TestAWriteInsideApplyOutlivesTheRoomsLastPeer(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -345,7 +345,7 @@ func TestAWriteInsideApplyOutlivesTheRoomsLastPeer(t *testing.T) {
 func TestARoomOnlyTheAPITouchesLeavesWithinTheIdleTimeout(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	// Production waits roomIdleTimeout; two seconds keeps the test short, and ygo then sweeps
 	// every second. No room is loaded yet, so ygo's sweeper has not read it.
 	service.srv.RoomIdleTimeout = 2 * time.Second
@@ -468,7 +468,7 @@ func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
 	service, artifactID := newTestServiceTo(t, logger)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	mark := logs.Len()
 
@@ -601,7 +601,7 @@ func TestAnEvictedRoomsReplicaGoesWithIt(t *testing.T) {
 	// Not parallel: it forces collections of the whole process (runtime.GC, in its wait for the
 	// evicted room's document to be collected).
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
 	// A write the room's update observer sees, which makes its replica. The room is resident first,
@@ -671,7 +671,7 @@ func TestAnEvictedRoomsLoadRecordGoesWithIt(t *testing.T) {
 	// Not parallel: it forces collections of the whole process (runtime.GC, in its wait for the
 	// evicted room's document to be collected).
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
 	// The warm loads the room, which is what records the load: keepInstance runs on the load's
@@ -709,7 +709,7 @@ func TestAnEvictedRoomsLoadRecordGoesWithIt(t *testing.T) {
 func TestEditingALiveReadsTreeChangesNoLaterRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, `:::ask{#ask-1}
 Which transport should we expose?
 
@@ -779,7 +779,7 @@ func newRetiringRoomService(t *testing.T) (*Service, *store.Store) {
 		Events:   events.NewBroker(),
 		Identity: headerIdentity(database),
 		Origins:  testOrigins,
-		Settle:   time.Hour,
+		Settle:   stagedAhead,
 	})
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {

@@ -133,14 +133,14 @@ func newSeededProcessPairOn(t *testing.T, markdown string, logger *slog.Logger, 
 	}, markdown)
 }
 
-// newPairProcessOn is one process of a pair on serviceClock (Deps.Clock), its settlements an hour
-// out until a test sets a delay of its own, and appends, when set, standing in for its document
-// persistence; it is shut down through the shared wait when the test ends.
+// newPairProcessOn is one process of a pair on serviceClock (Deps.Clock), its settlements staged
+// past the run (stagedAhead) until a test sets a delay of its own, and appends, when set, standing
+// in for its document persistence; it is shut down through the shared wait when the test ends.
 func newPairProcessOn(t *testing.T, database *store.Store, appends VersionedStore, logger *slog.Logger, serviceClock clock.Clock) *Service {
 	t.Helper()
 	deps := testServiceDeps(database)
 	deps.Persistence = appends
-	deps.Settle = time.Hour
+	deps.Settle = stagedAhead
 	deps.Clock = serviceClock
 	deps.Logger = logger
 	service := New(deps)
