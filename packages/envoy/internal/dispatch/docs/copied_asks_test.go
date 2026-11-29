@@ -334,25 +334,27 @@ func newTestServiceOnFakeClock(t *testing.T) (*Service, *clocktest.Fake, string)
 	return service, fake, artifactID
 }
 
-// runSettlementsArmedSoFar moves fake a settle delay on from the moment it has stood at since
-// newTestServiceOnFakeClock started the service, which runs every settlement the test's writes
-// have armed so far: each document's, which settleCurrentGeneration has settled already. A
-// settlement of a copy that runs after this is one armed after it - the one a retraction arms,
-// not the one the copy's own seed armed, which the move to the retraction's would run as well.
-func runSettlementsArmedSoFar(fake *clocktest.Fake) {
-	fake.Advance(DefaultSettle)
-}
-
-// settleArmedCopies requires the settlement of each of copies armed on service, as a retraction's
-// settlement arms every copy it marked owed once it commits, a settle delay from that settlement on
-// fake, and moves fake there. The source's own edit (editLiveTree, before the retraction's
-// settlement) armed the source's settlement for that same moment, so the wait counts it beside the
-// copies'. The move runs every settlement armed for that moment, each on its timer's goroutine, one
-// after another in the order they were armed, and returns once the last has. The copies' earlier
-// settlements have run (runSettlementsArmedSoFar), so a copy settles at this move only by the
-// arming the retraction made.
-func settleArmedCopies(t *testing.T, service *Service, fake *clocktest.Fake, copies ...string) {
+// cutSourceAndSettleCopies cuts original down to its first keep blocks and settles it: that
+// settlement retracts the ask of each open block the cut took out and, once it commits, arms the
+// settlement of every copy it marked owed, a settle delay on. It requires the settlement of each
+// of copies armed, and moves fake to the moment they are due, which runs them. Before the cut it
+// moves fake a settle delay on from the moment it has stood at since newTestServiceOnFakeClock
+// started the service, which runs every settlement the test's writes have armed so far: each
+// document's, which settleCurrentGeneration has settled already. So a copy settles at the last
+// move only by the arming the retraction made, not by the one its own seed made, which that move
+// would run as well. The cut, a browser's edit (editLiveTree), arms original's own settlement for
+// the moment the copies' are due, as nothing moves fake between the cut and the retraction's
+// commit, so the wait counts that timer beside the copies'. The last move runs every settlement
+// armed for that moment, each on its timer's goroutine, one after another in the order they were
+// armed, and returns once the last has.
+func cutSourceAndSettleCopies(t *testing.T, service *Service, fake *clocktest.Fake, original string, keep int, copies ...string) {
 	t.Helper()
+	fake.Advance(DefaultSettle)
+	editLiveTree(t, service, original, func(tree *pmdoc.Node) *pmdoc.Node {
+		tree.Children = tree.Children[:keep]
+		return tree
+	})
+	settleCurrentGeneration(t, service, original)
 	due := fake.Now().Add(DefaultSettle)
 	for _, copy := range copies {
 		state := service.room(copy)
@@ -368,8 +370,8 @@ func settleArmedCopies(t *testing.T, service *Service, fake *clocktest.Fake, cop
 }
 
 // requireOneOpenAskOn waits for what the settlement a retraction armed on document leaves once that
-// settlement has run (on a fake clock the test runs it with settleArmedCopies): exactly one open
-// ask under blockID on the issue, on document. It fails naming the asks it read last.
+// settlement has run (on a fake clock the test runs it with cutSourceAndSettleCopies): exactly
+// one open ask under blockID on the issue, on document. It fails naming the asks it read last.
 func requireOneOpenAskOn(t *testing.T, service *Service, blockID, document string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("one open ask under %s, on the copy %s", blockID, document), func() ([]string, bool) {
@@ -393,13 +395,7 @@ func TestABlockPastedThenCutOpensItsAskOnTheDocumentItWasPastedInto(t *testing.T
 	if count := asksOn(t, service, pasted); count != 0 {
 		t.Fatalf("the pasted block opened %d asks while its first document held it, want none", count)
 	}
-	runSettlementsArmedSoFar(fake)
-	editLiveTree(t, service, original, func(tree *pmdoc.Node) *pmdoc.Node {
-		tree.Children = tree.Children[:1]
-		return tree
-	})
-	settleCurrentGeneration(t, service, original)
-	settleArmedCopies(t, service, fake, pasted)
+	cutSourceAndSettleCopies(t, service, fake, original, 1, pasted)
 	requireOneOpenAskOn(t, service, "moved", pasted)
 }
 
@@ -414,13 +410,7 @@ func TestACopyOpensItsOwnAskWhenItsOpenSourceLeavesItsDocument(t *testing.T) {
 	seedServiceText(t, service, copied, copiedAsksDocument)
 	settleCurrentGeneration(t, service, copied)
 	requireCopiedStates(t, service, copied, copiedSourceStates(t, service, original, asks)...)
-	runSettlementsArmedSoFar(fake)
-	editLiveTree(t, service, original, func(tree *pmdoc.Node) *pmdoc.Node {
-		tree.Children = tree.Children[:3]
-		return tree
-	})
-	settleCurrentGeneration(t, service, original)
-	settleArmedCopies(t, service, fake, copied)
+	cutSourceAndSettleCopies(t, service, fake, original, 3, copied)
 	requireOneOpenAskOn(t, service, "copy-open", copied)
 	if count := asksOn(t, service, copied); count != 1 {
 		t.Fatalf("the copy holds %d asks, want only the open block's own", count)
@@ -1044,8 +1034,8 @@ func pendingSettlements(t *testing.T, service *Service) int {
 // source settles every copy, the first to settle opens the block's own ask, and the other two are
 // copies of that ask and name it, never the retracted source, so the question waits in one place in
 // one person's Inbox. The retraction arms the three copies' settlements for one moment on the fake,
-// and one move runs them all (settleArmedCopies). Which copy settles first is not fixed, so the
-// test names none.
+// and one move runs them all (cutSourceAndSettleCopies). Which copy settles first is not fixed,
+// so the test names none.
 func TestThreeCopiesOfARetractedAskShareTheOneAskTheFirstOpens(t *testing.T) {
 	t.Parallel()
 	service, fake, original := newTestServiceOnFakeClock(t)
@@ -1063,13 +1053,7 @@ func TestThreeCopiesOfARetractedAskShareTheOneAskTheFirstOpens(t *testing.T) {
 		settleCurrentGeneration(t, service, copies[index])
 		requireCopiedStates(t, service, copies[index], `copied_from="`+source+`"`)
 	}
-	runSettlementsArmedSoFar(fake)
-	editLiveTree(t, service, original, func(tree *pmdoc.Node) *pmdoc.Node {
-		tree.Children = tree.Children[:1]
-		return tree
-	})
-	settleCurrentGeneration(t, service, original)
-	settleArmedCopies(t, service, fake, copies...)
+	cutSourceAndSettleCopies(t, service, fake, original, 1, copies...)
 
 	testwait.Until(t, "one open ask under shared on a copy that the other two name, and no settlement pending", func() (string, bool) {
 		open := openAsksUnder(t, service, "shared")

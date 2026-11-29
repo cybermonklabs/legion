@@ -104,6 +104,14 @@ func markedPair(t *testing.T, markID string, logger *slog.Logger, pairClock cloc
 	return pair
 }
 
+// rereadMark verifies markID on task A again, under WithCommentMarks, in its own joined write.
+func rereadMark(pair processPair, markID string) error {
+	return joinedWrite(pair.taskA, func(ctx context.Context) error {
+		_, err := pair.taskA.VerifyMark(WithCommentMarks(ctx), pair.artifactID, MarkComment, markID)
+		return err
+	})
+}
+
 // On an open issue the anchor waits for the other process's room: its join asks for the flush
 // before it takes any lock of the document's, so task B's held append is durable before the
 // version is captured, and the version the anchor pins holds both the mark and task B's text.
@@ -167,12 +175,7 @@ func TestAMarkAnchorFlushesTheOtherProcessesRoomBeforeTheDocumentsLock(t *testin
 		t.Fatalf("the pinned version reads %q, want the text the mark is in and the other process's edit the flush stored", markdown)
 	}
 	var reread error
-	testwait.Returns(t, "the re-read of the mark the pinned version names to return", func() {
-		reread = joinedWrite(pair.taskA, func(ctx context.Context) error {
-			_, err := pair.taskA.VerifyMark(WithCommentMarks(ctx), pair.artifactID, MarkComment, "c1")
-			return err
-		})
-	})
+	testwait.Returns(t, "the re-read of the mark the pinned version names to return", func() { reread = rereadMark(pair, "c1") })
 	if reread != nil {
 		t.Fatalf("the mark the pinned version names, read again: %v", reread)
 	}
@@ -205,10 +208,7 @@ func TestAMarkAnchorOnAClosedIssueAsksItsFlushBeforeTheDocumentsLock(t *testing.
 	if markdown := versionMarkdown(t, pair.database, pair.artifactID, snapshot.Version.Number); !strings.Contains(markdown, "Alpha") {
 		t.Fatalf("the pinned version reads %q, want the stored document the mark is in", markdown)
 	}
-	if err := joinedWrite(pair.taskA, func(ctx context.Context) error {
-		_, err := pair.taskA.VerifyMark(WithCommentMarks(ctx), pair.artifactID, MarkComment, "c1")
-		return err
-	}); err != nil {
+	if err := rereadMark(pair, "c1"); err != nil {
 		t.Fatalf("the mark the pinned version names, read again: %v", err)
 	}
 }

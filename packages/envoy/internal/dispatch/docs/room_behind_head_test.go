@@ -46,13 +46,14 @@ import (
 // A test whose pair takes a reader - a connection (addConnection, which editAsConnectedPeer,
 // editAsBrowserPeer and so leaveTaskABehind and requireRoomStillWrites make) - crosses the
 // awareness relay's sends, each bounded by roomSyncSendTimeout on the service's clock
-// (relayClock), and a correct test fails where that bound ends one. Such a test runs its pair on
-// a clocktest fake (newProcessPairOnClock) that nothing moves past the bound while a send is in
-// flight: most never move it, and one that moves it to run a settlement moves it once each reader
-// it took has left, and only while the settlement's timer is the one timer due at or before the
-// move's target (settleOnFake). A connection the test registers on a room already loaded carries
-// no awareness and has the relay ask the other process for none (RoomActivated), so the relay has
-// no send in flight for it by then.
+// (relayClock), and that bound is a product timer, which INFRA-3149's rules keep out of every
+// test's reach. Such a test runs its pair on a clocktest fake (newProcessPairOnClock) that
+// nothing moves past the bound while a send is in flight: most never move it, and one that
+// moves it to run a settlement moves it once each reader it took has left, and only while the
+// settlement's timer is the one timer due at or before the move's target (settleOnFake). A
+// connection the test registers on a room already loaded carries no awareness and has the
+// relay ask the other process for none (RoomActivated), so the relay has no send in flight for
+// it by then.
 
 // roomBehind reports whether service's room for artifactID stands behind the document's head.
 func roomBehind(t *testing.T, service *Service, artifactID string) bool {
@@ -170,14 +171,14 @@ func requireRoomStillWrites(t *testing.T, service *Service, artifactID string, c
 // moment it armed it, and a move to or past that timer ends the send (see the top of this file).
 // With no other timer due at or before armed, no send whose bound the move reaches is in flight,
 // whatever moment it armed its bound at. Each reading and the move it decides are one hold of the
-// fake's lock (SetWhen), so no send arms its bound between the two; a send in flight is waited
-// out, through the shared wait.
+// fake's lock (SetWhen), so no send arms its bound between the two. SetWhen hands the deadlines
+// earliest first, which makes their prefix due by armed (dueBy) every timer due at or before
+// armed. A send in flight is waited out, through the shared wait.
 func settleOnFake(t *testing.T, fake *clocktest.Fake, what string, armed time.Time) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%s to be the one timer due at or before %s, and the fake moved there", what, armed.Format(time.RFC3339Nano)), func() (string, bool) {
 		pending, moved := fake.SetWhen(func(_ time.Time, pending []time.Time) (time.Time, bool) {
-			due := slices.DeleteFunc(slices.Clone(pending), func(deadline time.Time) bool { return deadline.After(armed) })
-			return armed, len(due) == 1 && due[0].Equal(armed)
+			return armed, slices.EqualFunc(dueBy(pending, armed), []time.Time{armed}, time.Time.Equal)
 		})
 		return fmt.Sprintf("armed on the fake: %v", pending), moved
 	})
@@ -1219,12 +1220,8 @@ func TestAWriteOpenedAsASettlementStartsArmsItWhenItEnds(t *testing.T) {
 				t.Fatal("the edit armed no settlement, so no settlement starts for a write to take over")
 			}
 			due := fake.Now().Add(DefaultSettle)
-			// No send of the relay is in flight at requireDueAt's move, whatever the send's bound.
-			testwait.Until(t, "the edit's settlement to be the one timer due at or before its deadline", func() (string, bool) {
-				pending := fake.Armed()
-				early := slices.DeleteFunc(slices.Clone(pending), func(deadline time.Time) bool { return deadline.After(due) })
-				return fmt.Sprintf("armed on the fake: %v", pending), len(early) == 1 && early[0].Equal(due)
-			})
+			// requireDueAt's move to a nanosecond short of due ends no relay send: the fake has not
+			// moved, so every send's bound is due or later (roomSyncSendTimeout is DefaultSettle).
 			requireDueAt(t, fake, "the edit's settlement", due)
 
 			if start.byTimer {
