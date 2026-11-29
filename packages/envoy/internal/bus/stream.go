@@ -71,18 +71,20 @@ const (
 	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
 	// webhook's failed deliveries (internal/dispatch/redeliver).
 	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
-	// ListenerStateBucket holds the state every listener pod of a machine shares: the machine's
-	// delivery lease (ListenerLeaseKey), the clean-hand-back marks of its stopping pods
-	// (ListenerHandBackPrefix) and its delivery ledger (ListenerLedgerPrefix). Like LastSeenBucket
-	// it is in no ListenerBuckets list: its grant is narrower than KVWrite
-	// (natsgrant.ListenerState).
+	// ListenerStateBucket is for a machine's delivery lease (ListenerLeaseKey), the clean-hand-back
+	// marks of its stopping pods (ListenerHandBackPrefix) and its delivery ledger
+	// (ListenerLedgerPrefix). No listener of this build opens it yet; the listener of
+	// dispatch://INFRA-557 and dispatch://INFRA-6344 will, so that every listener pod of a machine
+	// shares that state. Like LastSeenBucket it is in no ListenerBuckets list: its grant is
+	// narrower than KVWrite (natsgrant.ListenerState).
 	ListenerStateBucket = "envoy_listener"
-	// LastSeenBucket holds every session's last-seen record (LastSeenPrefix), the one answer every
-	// listener pod of the fleet gives for a lapsed session's last_seen. It is a bucket of its own
-	// because its records must outlive the session's last-seen window, 4 hours at the default
-	// session settings, while the lease records beside them expire much sooner. Like
-	// ListenerStateBucket it is in no ListenerBuckets list: its grant is narrower than KVWrite
-	// (natsgrant.LastSeen).
+	// LastSeenBucket is for each session's last-seen record (LastSeenPrefix). No listener of this
+	// build opens it yet; the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will, so
+	// that every listener pod of the fleet gives one last_seen for a lapsed session. It is a bucket
+	// of its own because that listener gives the two buckets different ages: a last-seen record
+	// must outlive the session's last-seen window, 4 hours at that listener's default session
+	// settings, while the lease records expire much sooner. Like ListenerStateBucket it is in no
+	// ListenerBuckets list: its grant is narrower than KVWrite (natsgrant.LastSeen).
 	LastSeenBucket = "envoy_last_seen"
 	// PrivateProjectsBucket holds one key per private project, its value the repositories
 	// Dispatch names for it, and a key exists exactly while its project is private: Dispatch writes
@@ -110,35 +112,41 @@ func ListenerBuckets() []string {
 }
 
 // LastSeenPrefix begins each session's last-seen record in LastSeenBucket. The listener's grant
-// writes these keys for every session, whichever machine registered it: a role claim
-// (RoleClaimBucket, one bucket for the whole fleet) names its holder session and no machine, so
-// GET /v1/roles/<role> on any listener answers a lapsed holder's last_seen out of that session's
-// record whichever machine the holder registered through. A key scoped to the writing machine
-// would leave every such read with no record to find.
+// (natsgrant.LastSeen) allows a read and a write of these keys for every session, whichever
+// machine registered it, because the listener of dispatch://INFRA-557 and dispatch://INFRA-6344
+// will read them across machines: a role claim (RoleClaimBucket, one bucket for the whole fleet)
+// names its holder session and no machine, so that listener will read a lapsed holder's record on
+// whichever machine the role is asked about, not only on the one the holder registered through.
+// A key scoped to the writing machine would leave such a read with no record to find.
 const LastSeenPrefix = "seen."
 
-// ListenerLeaseKey is the key of machine machineID's delivery lease in ListenerStateBucket. The
-// listener's grant writes this key and no other machine's. The machine's token in it is its
-// durable's name in the bucket's spelling (listenerStateToken).
+// ListenerLeaseKey is the key for machine machineID's delivery lease in ListenerStateBucket. The
+// listener's grant (natsgrant.ListenerState) allows a write of this key and of no other machine's
+// lease key. The machine's token in it is its durable's name in the bucket's spelling
+// (listenerStateToken).
 func ListenerLeaseKey(machineID string) string {
 	return "lease." + listenerStateToken(ListenerDurable(machineID))
 }
 
-// ListenerLedgerPrefix begins each key of the delivery ledger in ListenerStateBucket of the
+// ListenerLedgerPrefix begins each key for the delivery ledger in ListenerStateBucket of the
 // listeners that bind durable (ListenerDurable), durable spelled as one token of the bucket's keys
-// (listenerStateToken). The listener's grant writes its own machine's ledger and no other.
+// (listenerStateToken). The listener's grant (natsgrant.ListenerState) allows a write of its own
+// machine's ledger keys and of no other machine's.
 func ListenerLedgerPrefix(durable string) string {
 	return "delivery." + listenerStateToken(durable) + "."
 }
 
 // ListenerHandBackPrefix begins each clean-hand-back mark in ListenerStateBucket of the listeners
-// that bind durable (ListenerDurable): a pod that stopped gracefully writes
-// `handback.<durable>.<revision>` to vouch for the lease record it released at that revision, and
-// the pod that takes that record reads the mark before it shortens its settle hold. The listener's
-// grant writes its own machine's marks and no other's, and the bucket's MaxAge removes a mark
-// nobody reads. A mark is keyed by the revision it vouches for, not by the machine alone, so a
-// stopping pod writes nothing about the lease record once another pod has taken it. durable is
-// spelled in the key as listenerStateToken spells it.
+// that bind durable (ListenerDurable): the key `handback.<durable>.<revision>` is for a mark that
+// vouches for the lease record released at that revision. No listener of this build writes or
+// reads one yet. In the listener of dispatch://INFRA-557 and dispatch://INFRA-6344, a pod that
+// stops gracefully will write that mark, and the pod that takes the record will read it before it
+// shortens its settle hold. The listener's grant (natsgrant.ListenerState) allows a write of its
+// own machine's marks and of no other machine's, and the MaxAge that listener gives the bucket
+// removes a mark nobody reads. A mark is keyed by the revision it vouches for, not by the machine
+// alone, so a mark that names the revision a stopping pod released says nothing about the record
+// another pod wrote when it took the lease. durable is spelled in the key as listenerStateToken
+// spells it.
 func ListenerHandBackPrefix(durable string) string {
 	return "handback." + listenerStateToken(durable) + "."
 }

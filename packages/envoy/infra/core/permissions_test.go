@@ -186,8 +186,9 @@ func TestListenerHostPermissionsHoldTheConsumerCallsAndEveryTopic(t *testing.T) 
 	}
 }
 
-// A space in the machine id is a hyphen in the durable, the queue and the listener state keys, as
-// the listener names them.
+// A space in the machine id is a hyphen in the durable and the queue, as the listener names them,
+// and in the listener state bucket's keys (bus.ListenerLeaseKey, bus.ListenerHandBackPrefix,
+// bus.ListenerLedgerPrefix).
 func TestListenerPermissionsNameTheDurableAndQueueOfAMachineIDWithASpace(t *testing.T) {
 	p := core.ListenerPermissions("example host")
 	require.Contains(t, p.Publish.Allow, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-host")
