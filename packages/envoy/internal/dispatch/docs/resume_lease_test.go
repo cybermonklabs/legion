@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -18,10 +19,12 @@ import (
 // RunSettlementResumption itself and each on a pool of its own (storetest.SecondProcess), and
 // both tick at once with a settlement owed past settlementResumeAge: one runs the pass and arms
 // it, the other skips, so the owed settlement is resumed once in the period rather than once per
-// process (plan D9, audit finding 9).
+// process (plan D9, audit finding 9). Both tick on one fake clock that nobody moves: each first
+// tick is due at the fake's moment (duty.TickAtStart), so both fall in one period whatever the
+// machine's pace, and neither runner reaches a second tick.
 func TestTwoResumptionRunnersResumeAnOwedSettlementOncePerPeriod(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	database := storetest.Open(t)
 	second := storetest.SecondProcess(t, database)
 	firstLeases, secondLeases := excerptLeases(t, database), excerptLeases(t, second)
@@ -32,15 +35,11 @@ func TestTwoResumptionRunnersResumeAnOwedSettlementOncePerPeriod(t *testing.T) {
 		t.Fatalf("owe the document's settlement: %v", err)
 	}
 	logs, logger := testLogger(slog.LevelInfo)
-	first, _ := newTestServiceInstanceTo(t, database, logger)
-	other, _ := newTestServiceInstanceTo(t, second, logger)
+	ticks := clocktest.New(time.Now())
+	first := newLeasedLoopService(t, database, ticks, logger)
+	other := newLeasedLoopService(t, second, ticks, logger)
 	mark := logs.Len()
 
-	// Both first ticks land in one period of the database's clock, not on either side of a
-	// boundary, where each would serve a period of its own.
-	if untilBoundary := time.Until(time.Now().Truncate(SettlementResumeInterval).Add(SettlementResumeInterval)); untilBoundary < 10*time.Second {
-		time.Sleep(untilBoundary + time.Second)
-	}
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	done := make(chan struct{}, 2)

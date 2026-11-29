@@ -75,7 +75,10 @@ func (p *excerptLeasePassBackend) TraceQueryStart(ctx context.Context, conn *pgx
 
 func (*excerptLeasePassBackend) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func newExcerptLeaseRunner(t *testing.T, database *store.Store, fake *clocktest.Fake, logger *slog.Logger) *Service {
+// newLeasedLoopService is a document service on database whose leased loops tick on fake and
+// write their lease lines to logger (Deps.Logger), as one envoy-dispatch process running them. Its
+// settle delay is an hour, so no settlement a pass arms runs while the test reads the lease.
+func newLeasedLoopService(t *testing.T, database *store.Store, fake *clocktest.Fake, logger *slog.Logger) *Service {
 	t.Helper()
 	deps := testServiceDeps(database)
 	deps.Settle, deps.Clock, deps.Logger = time.Hour, fake, logger
@@ -107,8 +110,8 @@ func TestTwoExcerptReconciliationRunnersNeverPassAtOnceAndBothPass(t *testing.T)
 	boot := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 	firstClock, secondClock := clocktest.New(boot), clocktest.New(boot)
 	started := &excerptLeasePassBackend{pid: make(chan uint32, 1)}
-	first := newExcerptLeaseRunner(t, storetest.TracedStore(t, database, started), firstClock, logger)
-	other := newExcerptLeaseRunner(t, second, secondClock, logger)
+	first := newLeasedLoopService(t, storetest.TracedStore(t, database, started), firstClock, logger)
+	other := newLeasedLoopService(t, second, secondClock, logger)
 	firstPassed := make(chan struct{})
 	reportFirstPass := sync.OnceFunc(func() { close(firstPassed) })
 	first.excerptWaiting = func(at time.Time, ok bool) {
