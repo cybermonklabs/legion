@@ -5764,11 +5764,11 @@ func firstPhaseStart(payload record.SuperviseRequest, row record.PhaseRow) bool 
 // and what may merge is what that review decides (dispatch://INFRA-714/spec R5). It answers a
 // wait for a merger start the gate holds, which waits for the gate to open (record.WaitForGate,
 // dispatch://INFRA-4131/spec#b-r-wait-event) on the capped backoff, and nil for every other role
-// and an open gate. The gate's opening makes the row due at once, and tells every phase worker of
-// the tree and the root's architect as well (workflow's tellGateMoved). The record is read first
-// (mergerHeldOnTheRecord), and only a gate the record shows open is read in Dispatch too
-// (designGateStandsInDispatch): the merge is the merger's own act, so its start is the last moment
-// the daemon can hold it while Dispatch does not show the approval standing.
+// and an open gate. The gate's opening makes the row due at once (workflow's putGateTold), and
+// tells every phase worker of the tree and the root's architect as well (tellGateMoved). The
+// record is read first (mergerHeldOnTheRecord), and only a gate the record shows open is read in
+// Dispatch too (designGateStandsInDispatch): the merge is the merger's own act, so its start is
+// the last moment the daemon can hold it while Dispatch does not show the approval standing.
 //
 // Every held message to a released merger (deliverHeld: a merge-queue removal, a merge forward's
 // hold and landed, and a merge-holds change) reads this same rule before it wakes it, so no such

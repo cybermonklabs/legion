@@ -1154,7 +1154,7 @@ func designGateOpening(t *testing.T, pool *store.Pool, records record.Store, gat
 
 // R6 (E2, E3): a merger's start that its tree's closed design gate holds
 // (mergerWaitsForTheDesignGate) waits for the gate to open on the capped backoff, at most 12 runs
-// an hour once at the cap, and the gate's opening makes it due at once (tellGateMoved). The
+// an hour once at the cap, and the gate's opening makes it due at once (putGateTold). The
 // opening approves a version the merger has not read, so the start then waits for what changed to
 // be recorded, and the reconcile's record of it makes the start due at once (designChanges), which
 // then starts the merger.

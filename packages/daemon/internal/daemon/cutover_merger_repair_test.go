@@ -325,7 +325,7 @@ func TestTheCutoverStartsTheMergersTheOldBuildLeftStopped(t *testing.T) {
 	}
 	// A person approves version 2, which opens the gate. The approval is applied as the daemon
 	// applies a Dispatch event, through the workflow engine, whose opening of the gate makes the
-	// held start due at once (workflow's tellGateMoved, record.WaitForGate): no backoff is waited
+	// held start due at once (workflow's putGateTold, record.WaitForGate): no backoff is waited
 	// out. The start then waits for what changed in version 2 to be recorded, which the reconcile
 	// the opening queued records, and that record makes it due at once again (designChanges,
 	// record.WaitForNews). Dispatch also shows version 2 approved for the read before E's merger
