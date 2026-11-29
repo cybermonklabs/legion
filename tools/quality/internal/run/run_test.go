@@ -111,6 +111,43 @@ func requireReason(t *testing.T, row Row, part string) {
 	}
 }
 
+// TestRowIsPartialWhenTheToolLeftChangedFilesUnread: a tool that ran but could not read some
+// changed files keeps what it read and names each file it did not; PARTIAL is not clean.
+func TestRowIsPartialWhenTheToolLeftChangedFilesUnread(t *testing.T) {
+	env := fakeEnv(t, map[string]string{"a.sh": "shell", "b.sh": "shell"})
+	tool := shellTool()
+	tool.plan = func(context.Context, Env, []string, []string, bool) (Plan, error) {
+		return Plan{Unread: []string{"b.sh"}}, nil
+	}
+	tool.run = func(_ context.Context, _ Env, side Side, _ Plan) (Result, error) {
+		res := Result{Version: "0.11.0", Inputs: 1}
+		if side.Name == "head" {
+			res.Findings = []diag.Finding{shFinding("a.sh", 1, "echo $1")}
+			res.Unread = []string{"a2.sh"}
+		}
+		return res, nil
+	}
+	row := Execute(context.Background(), tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}, {Status: 'M', Path: "b.sh"}})
+	requireStatus(t, row, StatusPartial)
+	if !reflect.DeepEqual(row.Unread, []string{"a2.sh", "b.sh"}) {
+		t.Fatalf("Unread = %v, want [a2.sh b.sh]", row.Unread)
+	}
+	if len(row.Delta.New) != 1 {
+		t.Fatalf("Delta = %+v, want the one finding it read kept as New", row.Delta)
+	}
+}
+
+// TestRowWithUnreadFilesAndNoInputIsStillFailed: zero inputs stay FAILED, whatever is unread.
+func TestRowWithUnreadFilesAndNoInputIsStillFailed(t *testing.T) {
+	env := fakeEnv(t, map[string]string{"a.sh": "shell"})
+	tool := shellTool()
+	tool.run = func(context.Context, Env, Side, Plan) (Result, error) {
+		return Result{Version: "0.11.0", Unread: []string{"a.sh"}}, nil
+	}
+	row := Execute(context.Background(), tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}})
+	requireStatus(t, row, StatusFailed)
+}
+
 func TestNotSelectedToolSaysWhy(t *testing.T) {
 	tool := &fakeTool{name: "golangci-lint", pin: "2.15.0", classes: []string{"go", "go-module"}}
 	env := fakeEnv(t, map[string]string{"README.md": "markdown"})

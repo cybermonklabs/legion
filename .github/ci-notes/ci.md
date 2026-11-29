@@ -2515,23 +2515,24 @@ since every path still has a value, and would leave this step nothing to read an
 in one pattern that leaves the class non-empty is the quality report's to show, as an unknown
 class value. A dispatched run of main skips the step, as it skips the daemon API contract step
 of the same job (`.github/workflows/ci-job-lint.yaml#check-daemon-api-contract.sh`): the change
-has merged, and no base is there to compare with. xargs runs 32 files to a `docker run`, and each
-container runs one ShellCheck process per file, with `--` before the file's name. One ShellCheck
-process over 32 files holds the memory of every file it read: on the run that first read every
-`shell` file (pull request #6297, run 46281498376), the step went silent for 12 minutes on a
-16 GB arm64 runner and exited 123 with no finding printed, and the same command with a 3 GiB cap
-on each container ended two batches with status 137 (killed for memory) and printed nothing
-either. A process per file holds only that file: the largest, scripts/e2e/stage4b-sandbox-tree.sh,
-peaks near 3.7 GiB, so a 3 GiB cap kills it (status 137, measured on 2026-11-29) and a 4 GiB cap
-holds it. Each container gets 4 GiB with no swap and 1 CPU, and as many run at once as the
-runner's available memory holds in 4 GiB parts, at least one and no more than its CPUs, so the
-caps together fit the runner. The whole sweep of 528 files ran in 72 s that way on a workstation.
-The cap keeps one file that grows past it from taking the runner's memory: the kernel kills that
-file's ShellCheck alone, and the loop prints an error naming the file and the status. A file
-with a finding prints it in gcc form, and its status 1 needs no other line. A container that ends
-non-zero makes xargs exit 123, as does a `docker run` that cannot start its container (status
-125); xargs exits 125 when a run is killed and 127 when it cannot start docker at all; each fails
-the step. With no changed `shell` file, xargs runs nothing and exits 0.
+has merged, and no base is there to compare with. Each container runs one ShellCheck process per
+file, with `--` before the file's name, and 1 CPU. One ShellCheck process over 32 files holds the
+memory of every file it read: on the run that first read every `shell` file (pull request #6297,
+run 46281498376), the step went silent for 12 minutes on a 16 GB arm64 runner and exited 123 with
+no finding printed. A process per file holds only that file, but the largest files still need
+more than a share of the runner: measured on that runner (run 46308350999, 2026-11-29), ShellCheck
+peaks at 4,284 MiB on scripts/e2e/stage4b-sandbox-tree.sh and at 1,970 MiB on
+.github/scripts/check-ci-filters.test.sh, and at under 1 GiB on every other file; a 4 GiB cap
+killed the first (status 137, runs 46305080915 and 46305131788). So a file of 400 KiB or more
+runs alone, one after another, capped at the runner's available memory less 1 GiB, and every
+other file runs 32 to a container, capped at 4 GiB with no swap, as many at once as the available
+memory holds in 4 GiB parts, at least one and no more than the CPUs. The caps keep one file that
+grows past them from taking the runner's memory: the kernel kills that file's ShellCheck alone,
+and the loop prints an error naming the file and the status. A file with a finding prints it in
+gcc form, and its status 1 needs no other line. A container that ends non-zero makes xargs exit
+123, as does a `docker run` that cannot start its container (status 125); xargs exits 125 when a
+run is killed and 127 when it cannot start docker at all; each fails the step. With no changed
+`shell` file, xargs runs nothing and exits 0.
 
 ## The quality report in the lint job
 
@@ -2566,11 +2567,16 @@ deadline, and with no time left each selected tool's row is FAILED, naming the j
 runner (`GITHUB_ACTIONS=true`) the report removes none of its worktrees or files, since GitHub
 throws the runner away, so no cleanup runs between the summary and the step's limit. The
 report's verdict is the check run `quality-report`, posted complete through
-.github/scripts/post-check-run.sh, which no ruleset requires: success, or failure when a tool
-could not read its input, ran past its deadline or was not at its pin, or when a path has no
-class or one the table does not hold. A new finding never fails it. A fork's read-only token
-cannot post a check run, so the post step skips a fork's pull request; its job summary still
-holds the report.
+.github/scripts/post-check-run.sh, which no ruleset requires. It is failure when a tool could not
+read its input, ran past its deadline or was not at its pin, or when a path has no class or one
+the table does not hold. It is neutral when a row is PARTIAL: the tool ran, and the change holds
+files it did not read (a TypeScript or JavaScript file in no tsc program, a Go file that the
+default build tags leave out); the row keeps the counts of what it read, and the summary names
+each file it did not, so the row is neither clean nor failed. Otherwise it is success. A new
+finding never fails it. The report writes the conclusion into `conclusion` beside summary.md, and
+the post step posts failure when the file is missing, as it is when the step's limit ended the
+report. A fork's read-only token cannot post a check run, so the post step skips a fork's pull
+request; its job summary still holds the report.
 
 Rule 4 of .github/scripts/check-ci-filters.sh needs a Run of a gate on the lint job to claim the
 build's go command, and no gate file is added for it, since no new Python file is: the Run is in

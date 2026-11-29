@@ -321,12 +321,11 @@ func (golangciTool) Run(ctx context.Context, env run.Env, side run.Side, plan ru
 	if err != nil {
 		return run.Result{}, err
 	}
+	// A changed file the default build tags leave out is one golangci-lint never reads: the side
+	// names it, for a PARTIAL row, and the packages still lint.
 	unread, err := golangciUnread(ctx, side.Root, side.Files, calls)
 	if err != nil {
 		return run.Result{}, err
-	}
-	if len(unread) > 0 {
-		return run.Result{}, &run.Unreadable{Reason: fmt.Sprintf("golangci-lint loads packages with the default build tags, whose constraints leave out %s", strings.Join(unread, ", "))}
 	}
 	bin, err := golangciInstall(ctx, env)
 	if err != nil {
@@ -344,7 +343,7 @@ func (golangciTool) Run(ctx context.Context, env run.Env, side run.Side, plan ru
 	if err != nil {
 		return run.Result{}, err
 	}
-	result := run.Result{Version: version}
+	result := run.Result{Version: version, Unread: unread}
 	for _, call := range calls {
 		findings, err := golangciRunCall(ctx, env, bin, config, root, call)
 		if err != nil {

@@ -277,6 +277,18 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	if err := os.WriteFile(filepath.Join(out, "summary.md"), []byte(summary), 0o644); err != nil {
 		return false, err
 	}
+	// The post step reads the check's conclusion here; a report that never wrote it (one its step
+	// limit ended) is posted as failure.
+	conclusion := "success"
+	switch {
+	case report.Failed(r):
+		conclusion = "failure"
+	case report.Partial(r):
+		conclusion = "neutral"
+	}
+	if err := os.WriteFile(filepath.Join(out, "conclusion"), []byte(conclusion+"\n"), 0o644); err != nil {
+		return false, err
+	}
 	p := textout.Printer{W: stdout}
 	if f.summary == "" {
 		p.Printf("%s", summary)

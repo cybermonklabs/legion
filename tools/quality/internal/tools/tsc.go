@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -69,7 +70,7 @@ func (*tsc) Configs() []string  { return nil }
 // Plan reads the pin from the head's bun.lock, then picks the programs: with whole, every
 // program of either side; else, on each side, the programs whose file list (tsc --listFilesOnly)
 // holds a changed file of that side. The plan is the union. A changed file that no program's list
-// holds is one tsc never reads, so the plan is unreadable and names it.
+// holds is one tsc never reads: the plan names it in Unread, for a PARTIAL row.
 func (t *tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole bool) (run.Plan, error) {
 	lock, err := os.ReadFile(filepath.Join(env.HeadRoot, "bun.lock"))
 	if err != nil {
@@ -78,7 +79,7 @@ func (t *tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole 
 	if t.pin, err = tscLockVersion(lock); err != nil {
 		return run.Plan{}, err
 	}
-	var units []string
+	var units, unread []string
 	for _, side := range []struct {
 		name  string
 		root  string
@@ -117,12 +118,11 @@ func (t *tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole 
 		if err != nil {
 			return run.Plan{}, err
 		}
-		if unlisted := tscUnlisted(lists, real, side.files); len(unlisted) > 0 {
-			return run.Plan{}, &run.Unreadable{Reason: fmt.Sprintf("tsc reads no program on the %s side that holds %s", side.name, strings.Join(unlisted, ", "))}
-		}
+		unread = append(unread, tscUnlisted(lists, real, side.files)...)
 		units = tscUnion(units, tscSelect(lists, real, side.files))
 	}
-	return run.Plan{Units: units, Whole: whole}, nil
+	slices.Sort(unread)
+	return run.Plan{Units: units, Whole: whole, Unread: slices.Compact(unread)}, nil
 }
 
 // Run type-checks each program of the plan that exists on this side, in the side's root, with the
@@ -240,7 +240,11 @@ func tscListFiles(ctx context.Context, compiler, root string, programs []string)
 		if out.Exit != 0 {
 			return &run.Unreadable{Reason: fmt.Sprintf("tsc -p %s --listFilesOnly exited %d: %s", program, out.Exit, lastLines(append(out.Stdout, out.Stderr...), 20))}
 		}
-		lists[i] = strings.Split(strings.TrimSpace(string(out.Stdout)), "\n")
+		files, err := tscListParse(out.Stdout)
+		if err != nil {
+			return &run.Unreadable{Reason: fmt.Sprintf("tsc -p %s --listFilesOnly: %v", program, err)}
+		}
+		lists[i] = files
 		return nil
 	})
 	if err != nil {
@@ -251,6 +255,24 @@ func tscListFiles(ctx context.Context, compiler, root string, programs []string)
 		byProgram[p] = lists[i]
 	}
 	return byProgram, nil
+}
+
+// tscListParse reads a --listFilesOnly list. tsc prints each file as an absolute path on a line
+// of its own, ending in a newline, and the list holds at least the program's default library; a
+// capture cut short (as a pipe was, when Bun exited before it drained) ends inside a line, or
+// holds no file, and is refused rather than read as a shorter list.
+func tscListParse(stdout []byte) ([]string, error) {
+	text := string(stdout)
+	if text == "" || !strings.HasSuffix(text, "\n") {
+		return nil, fmt.Errorf("the list does not end in a newline after a file (%d bytes): a cut capture", len(stdout))
+	}
+	files := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	for _, f := range files {
+		if !filepath.IsAbs(f) {
+			return nil, fmt.Errorf("the list holds %q, not an absolute path", f)
+		}
+	}
+	return files, nil
 }
 
 // tscSelect returns, sorted, each program whose list (absolute paths under root) holds one of the

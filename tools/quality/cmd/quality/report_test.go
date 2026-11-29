@@ -194,6 +194,37 @@ func TestReportExitsOneOnAFailedRow(t *testing.T) {
 	}
 }
 
+// TestReportWritesTheChecksConclusion: the post step reads conclusion beside summary.md: success,
+// neutral for a PARTIAL row (not clean, not failed, exit 0), failure for a FAILED one.
+func TestReportWritesTheChecksConclusion(t *testing.T) {
+	partial := func(_ context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
+		return run.Result{Version: "1.0.0", Inputs: len(side.Files), Unread: []string{"b.sh"}}, nil
+	}
+	unreadable := func(context.Context, run.Env, run.Side, run.Plan) (run.Result, error) {
+		return run.Result{}, &run.Unreadable{Reason: "planted: cannot read"}
+	}
+	for _, c := range []struct {
+		name string
+		run  func(context.Context, run.Env, run.Side, run.Plan) (run.Result, error)
+		code int
+		want string
+	}{{"clean", nil, 0, "success"}, {"partial", partial, 0, "neutral"}, {"failed", unreadable, 1, "failure"}} {
+		t.Run(c.name, func(t *testing.T) {
+			useTools(t, &fakeTool{name: census.ShellCheck, classes: []string{"shell"}, run: c.run})
+			repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
+			out := t.TempDir()
+			code, stdout, stderr := runQuality(t, "report", "--repo", repo, "--out", out)
+			if code != c.code {
+				t.Fatalf("exit %d, want %d; stdout %q stderr %q", code, c.code, stdout, stderr)
+			}
+			got, err := os.ReadFile(filepath.Join(out, "conclusion"))
+			if err != nil || string(got) != c.want+"\n" {
+				t.Fatalf("conclusion = %q (%v), want %q", got, err, c.want)
+			}
+		})
+	}
+}
+
 func TestReportWritesJSONAndSummary(t *testing.T) {
 	useTools(t, &fakeTool{name: census.ShellCheck, classes: []string{"shell"}}, &fakeTool{name: census.Ryl, classes: []string{"yaml"}})
 	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})

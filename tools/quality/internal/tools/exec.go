@@ -3,9 +3,10 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"errors"
+	"io"
+	"log"
 	"os"
 	"os/exec"
 	"strings"
@@ -20,29 +21,68 @@ type output struct {
 // command runs name with args in dir, with env added to this process's environment. A command
 // that exits with any status is a result; one that cannot start, or that the context ends, is an
 // error (the context's own error when the context ended).
+//
+// The child writes its stdout and stderr into regular files, never into pipes: Bun drops what it
+// has not flushed to a pipe when a script exits, so a pipe returned an exact prefix of tsc's file
+// list or diagnostics with exit 0 (3 of 12 captures of one program's list at four at once,
+// measured on 2026-11-29). A write to a regular file completes before it returns.
 func command(ctx context.Context, dir string, env []string, name string, args ...string) (output, error) {
+	stdout, err := os.CreateTemp("", "quality-stdout-*")
+	if err != nil {
+		return output{}, err
+	}
+	defer removeCapture(stdout)
+	stderr, err := os.CreateTemp("", "quality-stderr-*")
+	if err != nil {
+		return output{}, err
+	}
+	defer removeCapture(stderr)
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	if len(env) > 0 {
 		cmd.Env = append(os.Environ(), env...)
 	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	err = cmd.Run()
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return output{}, ctxErr
 	}
-	out := output{Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}
 	var exitErr *exec.ExitError
+	exit := 0
 	switch {
 	case err == nil:
-		return out, nil
 	case errors.As(err, &exitErr) && exitErr.ExitCode() >= 0:
-		out.Exit = exitErr.ExitCode()
-		return out, nil
+		exit = exitErr.ExitCode()
 	default:
 		return output{}, err
+	}
+	out := output{Exit: exit}
+	if out.Stdout, err = readCapture(stdout); err != nil {
+		return output{}, err
+	}
+	if out.Stderr, err = readCapture(stderr); err != nil {
+		return output{}, err
+	}
+	return out, nil
+}
+
+// readCapture reads a capture file from its start.
+func readCapture(f *os.File) ([]byte, error) {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(f)
+}
+
+// removeCapture closes and removes a capture file; a failure to remove it changes no result, and
+// is logged.
+func removeCapture(f *os.File) {
+	if err := f.Close(); err != nil {
+		log.Printf("quality: close %s: %v", f.Name(), err)
+	}
+	if err := os.Remove(f.Name()); err != nil {
+		log.Printf("quality: remove %s: %v", f.Name(), err)
 	}
 }
 

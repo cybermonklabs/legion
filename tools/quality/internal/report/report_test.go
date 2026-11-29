@@ -155,6 +155,44 @@ func TestSummaryNamesTheUnreadClasses(t *testing.T) {
 	}
 }
 
+// TestSummarySaysWhatACensusEditDoes: each side's classes come from its own commit, so a census
+// edit's effect is in the counts, unlike a tool configuration file's, which both sides read from
+// the base.
+func TestSummarySaysWhatACensusEditDoes(t *testing.T) {
+	summary := Markdown(Report{Census: cleanCensus(), ChangedConfigs: []string{".gitattributes", ".ryl.toml"}}, SummaryLimit)
+	census := lineHolding(summary, "`.gitattributes`")
+	if census == "" || strings.Contains(census, "do not include its effect") || !strings.Contains(census, "Fixed") {
+		t.Errorf("the census line is %q; want it to say a file moved out of a tool's class shows its base findings as Fixed", census)
+	}
+	if line := lineHolding(summary, "`.ryl.toml`"); !strings.Contains(line, "do not include its effect") {
+		t.Errorf("the configuration line is %q; want it to say the counts do not include its effect", line)
+	}
+}
+
+// TestPartialRowKeepsItsCountsAndNamesTheUnreadFiles: a PARTIAL row shows what it read, names
+// each file it did not, and makes the check neutral, never success and never failure.
+func TestPartialRowKeepsItsCountsAndNamesTheUnreadFiles(t *testing.T) {
+	row := ranRow(census.Tsc, 1, 0, 0)
+	row.Status = run.StatusPartial
+	row.Unread = []string{"scripts/loose.ts"}
+	r := Report{Census: cleanCensus(), Rows: []run.Row{row}}
+	summary := Markdown(r, SummaryLimit)
+	line := lineHolding(summary, "| tsc |")
+	if !strings.Contains(line, "PARTIAL") || !strings.Contains(line, "| 1 |") {
+		t.Errorf("the tsc row is %q; want PARTIAL with its 1 new finding", line)
+	}
+	if lineHolding(summary, "`scripts/loose.ts`") == "" {
+		t.Error("the summary does not name the file tsc did not read")
+	}
+	if Failed(r) || !Partial(r) {
+		t.Errorf("Failed = %v, Partial = %v; want a PARTIAL row neutral: not failed, partial", Failed(r), Partial(r))
+	}
+	r.Rows = append(r.Rows, run.Row{Tool: census.Ryl, Status: run.StatusFailed, Reason: "x"})
+	if !Failed(r) {
+		t.Error("a FAILED row beside a PARTIAL one does not fail the check")
+	}
+}
+
 func TestSummaryPrintsTheReportsNotes(t *testing.T) {
 	r := Report{Census: cleanCensus(), Notes: []string{"queue wait unknown: GET x: 500 Internal Server Error"}}
 	if lineHolding(Markdown(r, SummaryLimit), "queue wait unknown: GET x: 500 Internal Server Error") == "" {

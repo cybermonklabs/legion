@@ -47,8 +47,9 @@ type Side struct {
 
 // Plan is what both sides of a tool read.
 type Plan struct {
-	Units []string // what both sides read: package directories, tsconfig paths; nil for a per-file tool
-	Whole bool     // a trigger file changed
+	Units  []string // what both sides read: package directories, tsconfig paths; nil for a per-file tool
+	Whole  bool     // a trigger file changed
+	Unread []string // changed files no unit holds, so the tool reads them on neither side
 }
 
 // Result is what a tool read and found on one side.
@@ -56,6 +57,7 @@ type Result struct {
 	Version  string
 	Inputs   int // files, packages, programs or modules the tool read on this side
 	Findings []diag.Finding
+	Unread   []string // changed files of this side the tool ran past without reading
 }
 
 // Unreadable is the error a tool's Run returns when the tool could not read its input.
@@ -78,19 +80,22 @@ type Tool interface {
 // Row is one tool's line of the report.
 type Row struct {
 	Tool, Version string
-	Status        string // "ran", "not applicable", "skipped", "FAILED"
+	Status        string // "ran", "PARTIAL", "not applicable", "skipped", "FAILED"
 	Reason        string
 	Inputs        [2]int // base, head
 	Delta         diag.Delta
 	Dropped       int      // findings on a path outside the tool's classes
 	ConfigNew     []string // configuration files the base lacks, read from the head
 	Deleted       []string // changed paths the head deletes; the summary marks a Fixed finding on one "(file deleted)"
+	Unread        []string // for PARTIAL: the changed files the tool did not read, sorted
 	Elapsed       time.Duration
 }
 
-// The statuses of a Row.
+// The statuses of a Row. PARTIAL is a tool that ran and read some of the change but not all of
+// it: its counts are what it read, Unread names the rest, and it is not clean.
 const (
 	StatusRan           = "ran"
+	StatusPartial       = "PARTIAL"
 	StatusNotApplicable = "not applicable"
 	StatusSkipped       = "skipped"
 	StatusFailed        = "FAILED"
@@ -157,6 +162,7 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 	pin := t.Pin()
 	row.Version = pin
 	var found [2][]diag.Finding
+	unread := slices.Clone(plan.Unread)
 	for i, side := range []Side{{Name: "base", Files: baseFiles}, {Name: "head", Files: headFiles}} {
 		if len(side.Files) == 0 && len(plan.Units) == 0 && !plan.Whole && !whole {
 			continue
@@ -186,8 +192,13 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 			return failed(side.Name + ": " + err.Error())
 		}
 		found[i] = kept
+		unread = append(unread, res.Unread...)
 	}
 	row.Status = StatusRan
+	if len(unread) > 0 {
+		row.Status = StatusPartial
+		row.Unread = slices.Compact(slices.Sorted(slices.Values(unread)))
+	}
 	row.Delta = diag.Compare(found[0], found[1], renames(changes))
 	return row
 }

@@ -50,6 +50,33 @@ func TestCommandReturnsItsOutputsAndExitStatus(t *testing.T) {
 	}
 }
 
+// TestCommandGivesTheChildRegularFiles: Bun drops what it has not yet flushed to a pipe when a
+// script exits (tsc does, after printing its file list or diagnostics), so a pipe returned a
+// silent prefix of tsc's output. A regular file takes every write synchronously.
+func TestCommandGivesTheChildRegularFiles(t *testing.T) {
+	out, err := command(context.Background(), t.TempDir(), nil, "sh", "-c", `for fd in 1 2; do if [ -f /proc/self/fd/$fd ]; then echo "$fd file" >&$fd; else echo "$fd pipe" >&$fd; fi; done`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out.Stdout) != "1 file\n" || string(out.Stderr) != "2 file\n" {
+		t.Fatalf("the child's stdout and stderr are %q and %q, want regular files", out.Stdout, out.Stderr)
+	}
+}
+
+func TestIntegrationCommandKeepsAllOfBunsOutputAtExit(t *testing.T) {
+	requireTools(t, "bun")
+	const n = 1 << 23
+	for i := range 3 {
+		out, err := command(context.Background(), t.TempDir(), nil, "bun", "-e", `process.stdout.write("x".repeat(8388608)); process.exit(0)`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(out.Stdout) != n {
+			t.Fatalf("run %d: command kept %d of the %d bytes Bun wrote before it exited", i, len(out.Stdout), n)
+		}
+	}
+}
+
 func TestCommandThatCannotStartIsAnError(t *testing.T) {
 	_, err := command(context.Background(), t.TempDir(), nil, "quality-no-such-program")
 	if !errors.Is(err, exec.ErrNotFound) {

@@ -1,12 +1,12 @@
 package tools
 
+//ci:reads .golangci.yml TestIntegrationGolangciRunsPastAnUnreadFileAndNamesIt and TestGolangciUnreadNamesAChangedFileTheDefaultTagsLeaveOut put the repository's golangci-lint configuration at ../../../../.golangci.yml in their temporary module
+
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/quality/internal/run"
@@ -25,6 +25,21 @@ func TestTscUnlistedNamesAChangedFileInNoProgram(t *testing.T) {
 	}
 	if got := tscUnlisted(lists, "/root", []string{"packages/a/src/x.ts"}); len(got) != 0 {
 		t.Fatalf("tscUnlisted of a listed file = %v, want none", got)
+	}
+}
+
+// TestTscListParseRefusesACutCapture: a list cut inside a line, or empty, is refused, never read
+// as a shorter list of files.
+func TestTscListParseRefusesACutCapture(t *testing.T) {
+	full := "/r/node_modules/typescript/lib/lib.es5.d.ts\n/r/packages/a/src/x.ts\n"
+	files, err := tscListParse([]byte(full))
+	if err != nil || !reflect.DeepEqual(files, []string{"/r/node_modules/typescript/lib/lib.es5.d.ts", "/r/packages/a/src/x.ts"}) {
+		t.Fatalf("tscListParse(full) = %v, %v", files, err)
+	}
+	for _, cut := range []string{full[:len(full)-1], full[:30], ""} {
+		if _, err := tscListParse([]byte(cut)); err == nil {
+			t.Errorf("tscListParse(%q) gave no error: a cut capture read as a list", cut)
+		}
 	}
 }
 
@@ -61,35 +76,66 @@ func TestDepcruiseAndKnipOnASideWithNoPackageInstallNothing(t *testing.T) {
 	}
 }
 
-// TestGolangciRefusesAChangedFileTheDefaultTagsLeaveOut: golangci-lint loads packages with the
-// default build tags, so a changed file whose constraint needs a tag is never linted; the side is
-// unreadable and names it, rather than reading as clean.
-func TestGolangciRefusesAChangedFileTheDefaultTagsLeaveOut(t *testing.T) {
-	const tagged = "app/p/p_e2e_test.go"
-	repo := testgit.Init(t, map[string]string{
+// golangciTaggedFixture is a module whose package p has one file only the e2e tag builds, and a
+// head that edits that file alone.
+func golangciTaggedFixture(t *testing.T) (env run.Env, repo, tagged string) {
+	t.Helper()
+	config, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".golangci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tagged = "app/p/p_e2e_test.go"
+	repo = testgit.Init(t, map[string]string{
 		".gitattributes": golangciAttributes,
+		".golangci.yml":  string(config),
 		"app/go.mod":     golangciGoMod("example.com/app"),
 		"app/p/p.go":     "package p\n\n// Name is the package's name.\nfunc Name() string { return \"p\" }\n",
 		tagged:           "//go:build e2e\n\npackage p\n\nimport \"testing\"\n\nfunc TestName(t *testing.T) {}\n",
 	})
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
 	head := testgit.Commit(t, repo, map[string]string{tagged: "//go:build e2e\n\npackage p\n\nimport \"testing\"\n\nfunc TestName(t *testing.T) { _ = Name() }\n"}, nil, "edit the e2e test")
-	env := golangciTestEnv(t, repo, base, head)
-	// A cache that is a file: a run that reached the install would fail there, not on the check.
-	cacheFile := filepath.Join(t.TempDir(), "not-a-directory")
-	if err := os.WriteFile(cacheFile, nil, 0o644); err != nil {
+	return golangciTestEnv(t, repo, base, head), repo, tagged
+}
+
+// TestGolangciUnreadNamesAChangedFileTheDefaultTagsLeaveOut: golangci-lint loads packages with
+// the default build tags, so a changed file whose constraint needs a tag is never linted.
+func TestGolangciUnreadNamesAChangedFileTheDefaultTagsLeaveOut(t *testing.T) {
+	env, repo, tagged := golangciTaggedFixture(t)
+	side := run.Side{Name: "head", Root: repo, Files: []string{tagged}}
+	plan, err := NewGolangci().Plan(context.Background(), env, nil, side.Files, false)
+	if err != nil {
 		t.Fatal(err)
 	}
-	env.Cache = cacheFile
+	calls, err := golangciCalls(context.Background(), env, side, plan.Units)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unread, err := golangciUnread(context.Background(), repo, side.Files, calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(unread, []string{tagged}) {
+		t.Fatalf("golangciUnread = %v, want [%s]", unread, tagged)
+	}
+}
+
+// TestIntegrationGolangciRunsPastAnUnreadFileAndNamesIt: the package still lints under the
+// default tags, and the side names the file it left out, for a PARTIAL row.
+func TestIntegrationGolangciRunsPastAnUnreadFileAndNamesIt(t *testing.T) {
+	requireTools(t, "go", "git")
+	env, repo, tagged := golangciTaggedFixture(t)
+	env.Cache = integrationCache(t)
 	tool := NewGolangci()
 	plan, err := tool.Plan(context.Background(), env, nil, []string{tagged}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = tool.Run(context.Background(), env, run.Side{Name: "head", Root: repo, Files: []string{tagged}}, plan)
-	var unreadable *run.Unreadable
-	if !errors.As(err, &unreadable) || !strings.Contains(unreadable.Reason, tagged) {
-		t.Fatalf("Run = %v, want *run.Unreadable naming %s", err, tagged)
+	res, err := tool.Run(context.Background(), env, run.Side{Name: "head", Root: repo, Files: []string{tagged}}, plan)
+	if err != nil {
+		t.Fatalf("Run = %v, want a result that names the unread file", err)
+	}
+	if res.Inputs != 1 || !reflect.DeepEqual(res.Unread, []string{tagged}) {
+		t.Fatalf("Run = %+v, want 1 input and Unread [%s]", res, tagged)
 	}
 }
 

@@ -110,6 +110,18 @@ func Failed(r Report) bool {
 	return false
 }
 
+// Partial reports whether a row is PARTIAL: a tool ran and read some of the change but not all
+// of it. A report that has not failed and is partial is neither clean nor failed, so its check
+// is neutral.
+func Partial(r Report) bool {
+	for _, row := range r.Rows {
+		if row.Status == run.StatusPartial {
+			return true
+		}
+	}
+	return false
+}
+
 // line is one line of the summary.
 type line struct {
 	text    string
@@ -202,10 +214,30 @@ func summaryLines(r Report) []line {
 	for _, n := range r.Notes {
 		notes = append(notes, "- "+text(n))
 	}
+	for _, row := range ordered(r.Rows) {
+		if row.Status != run.StatusPartial {
+			continue
+		}
+		// At most censusNames are named, as for the census, so the table keeps its room.
+		var paths []string
+		for _, p := range row.Unread[:min(len(row.Unread), censusNames)] {
+			paths = append(paths, code(p))
+		}
+		line := "- " + text(row.Tool) + " is PARTIAL, not clean: it did not read " + strings.Join(paths, ", ")
+		if more := len(row.Unread) - censusNames; more > 0 {
+			line += fmt.Sprintf(" and %d more", more)
+		}
+		notes = append(notes, line+".")
+	}
 	for _, p := range r.ChangedPins {
 		notes = append(notes, "- The change edits the tool pin "+code(p)+": the counts do not include its effect.")
 	}
 	for _, p := range r.ChangedConfigs {
+		if p == ".gitattributes" {
+			// Each side's classes come from its own commit, so this edit's effect is in the counts.
+			notes = append(notes, "- The change edits the census, "+code(p)+": each side reads its own commit's classes, so a changed file the edit moves out of a tool's class shows that file's base findings as Fixed.")
+			continue
+		}
 		notes = append(notes, "- The change edits the configuration file "+code(p)+": the counts do not include its effect.")
 	}
 	for _, row := range rows {
@@ -231,7 +263,7 @@ func summaryLines(r Report) []line {
 		add("")
 	}
 	for _, row := range rows {
-		if row.Status != run.StatusRan || len(row.Delta.New)+len(row.Delta.Fixed) == 0 {
+		if (row.Status != run.StatusRan && row.Status != run.StatusPartial) || len(row.Delta.New)+len(row.Delta.Fixed) == 0 {
 			continue
 		}
 		out = append(out, line{text: fmt.Sprintf("<details><summary>%s: %d new, %d fixed</summary>", text(row.Tool), len(row.Delta.New), len(row.Delta.Fixed)), opens: true})
@@ -277,8 +309,11 @@ func tableRow(row run.Row) string {
 	if row.Reason != "" {
 		status += ": " + row.Reason
 	}
+	if row.Status == run.StatusPartial {
+		status += fmt.Sprintf(": did not read %d changed files", len(row.Unread))
+	}
 	cells := []string{cell(row.Tool), orDash(cell(row.Version)), cell(status)}
-	if row.Status == run.StatusRan {
+	if row.Status == run.StatusRan || row.Status == run.StatusPartial {
 		cells = append(cells,
 			fmt.Sprintf("%d → %d", row.Inputs[0], row.Inputs[1]),
 			fmt.Sprint(len(row.Delta.New)), fmt.Sprint(len(row.Delta.Fixed)), fmt.Sprint(len(row.Delta.Unchanged)), fmt.Sprint(row.Dropped))
