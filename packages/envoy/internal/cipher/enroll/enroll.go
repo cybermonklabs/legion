@@ -2902,8 +2902,8 @@ const NoAccountSignInActor = "broker:sign-in-recording-no-account"
 // machine with this key (exchange.PersonSubject), which is the credential the sign-in's own trades
 // minted and no other credential that came to hold the key. Every refusal is store's, unchanged.
 func RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in store.SignInTrade) error {
-	ended, err := store.RecordPersonSignIn(ctx, tx, in)
-	if err != nil || !ended {
+	state, err := store.RecordPersonSignIn(ctx, tx, in)
+	if err != nil || !state.Ended {
 		return err
 	}
 	subject := exchange.PersonSubject(in.Person, in.MachineAccount, in.Thumbprint)
