@@ -5,9 +5,9 @@ body: |-
   heard while it read the page's first answer. Before, the page kept the older verdict, naming
   sources stale after a pass or missing the error a pass recorded, until the next freshness write.
   The live hub's freshness frames now carry the first 1,000 characters of a longer reconcile
-  error, as each freshness notification does, so a reconnect of the hub's listener no longer sends
-  an open page the whole text and the next notification the cut one. A page's first answer and
-  each GET route's answer still carry the whole text.
+  error, as each freshness notification does. Before, while such an error stood, the first
+  notification after the hub's first read sent every open page a frame naming the cut text. A
+  page's first answer and each GET route's answer still carry the whole text.
 time: 2026-11-29T01:01:13Z
 custom:
     Issue: INFRA-6421
