@@ -343,12 +343,11 @@ func (s *Store) SettleUnrecordedRelease(ctx context.Context, project, issue stri
 
 // wakeTakenUnderMark is the rule of which resumes are the wakes taken while a release stood, over
 // the outer tables pod_resumes `r` and issue_releases `m`, the release's mark: a resume of the
-// mark's issue above its wake_row, of a role in its suspended set, with no first turn and not
-// closed. The release's record points these resumes at itself (RecordPodRelease), and the
-// teardown that gives up on that record settles the same resumes (SettleUnrecordedRelease), so the
-// give-up settles exactly the set the record would have pointed at itself.
+// mark's issue above its wake_row, of a role in its suspended set or any role
+// whose unowned pod the mark took, with no first turn and not closed. The record
+// and the teardown that gives up on that record settle the same set of wakes.
 const wakeTakenUnderMark = `r.project = m.project and r.issue = m.issue
-	and r.id > m.wake_row and r.role = any(m.suspended) and r.first_turn_at is null and r.closed_at is null`
+	and r.id > m.wake_row and (m.kind = 'unowned' or r.role = any(m.suspended)) and r.first_turn_at is null and r.closed_at is null`
 
 // lockMarkForRecord takes, through tx, the first steps of a release's record (RecordPodRelease)
 // and of the teardown that gives up on that record (SettleUnrecordedRelease), in their lock order.

@@ -107,11 +107,54 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 			sandbox: true, want: IdleHoldUnownedTreeNotLive,
 		},
 		{
-			// The pause stopped every role and kept the pod; the resume ended the pause, and no
-			// role of the pod has been ready since.
-			name:    "a pause holds the pod",
+			name:    "the resume left an unused pod held",
 			view:    func() pods.IdleView { v := unownedIssue(); v.PauseHeld = true; return v }(),
+			sandbox: true, want: IdleHoldNone,
+		},
+		{
+			name: "a pause still holds the pod",
+			view: func() pods.IdleView {
+				v := unownedIssue()
+				v.PauseHeld, v.Paused = true, true
+				return v
+			}(),
 			sandbox: true, want: IdleHoldUnownedPauseHeld,
+		},
+		{
+			name: "an update round owns the post-pause pod",
+			view: func() pods.IdleView {
+				v := unownedIssue()
+				v.PauseHeld, v.Claims[0].UpdateRound = true, "pod:round"
+				return v
+			}(),
+			sandbox: true, want: IdleHoldUnownedPauseHeld,
+		},
+		{
+			name: "a post-pause claim still records its process",
+			view: func() pods.IdleView {
+				v := unownedIssue()
+				v.PauseHeld, v.Claims[0].HasProcess = true, true
+				return v
+			}(),
+			sandbox: true, want: IdleHoldUnownedClaimProcess,
+		},
+		{
+			name: "a post-pause role waits for a slot",
+			view: func() pods.IdleView {
+				v := unownedIssue()
+				v.PauseHeld, v.Claims[0].State = true, supervise.StateQueued
+				return v
+			}(),
+			sandbox: true, want: IdleHoldUnownedClaimLive,
+		},
+		{
+			name: "a post-pause role is launching",
+			view: func() pods.IdleView {
+				v := unownedIssue()
+				v.PauseHeld, v.Claims[0].State = true, supervise.StateLaunching
+				return v
+			}(),
+			sandbox: true, want: IdleHoldUnownedClaimLive,
 		},
 		{
 			// A pod this rule would release while the project is paused is kept: the release's

@@ -851,12 +851,16 @@ func TestPauseKeepsThePods(t *testing.T) {
 	}
 }
 
-// replacedPods is how many times the runtime was asked to replace issue's pod for an update round,
-// through a claim of the issue.
+// replacedPods counts replacements through a claim or directly by issue.
 func (r *pauseDaemonRig) replacedPods(issue string) int {
 	count := 0
 	for _, call := range r.rt.CallsOf("ReplacePod") {
 		if strings.Contains(string(call.Pod.Claim), "-"+strings.ToLower(issue)+"-") {
+			count++
+		}
+	}
+	for _, call := range r.rt.CallsOf("ReplaceIssuePod") {
+		if call.Issue == issue {
 			count++
 		}
 	}

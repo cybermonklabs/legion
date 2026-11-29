@@ -10,8 +10,8 @@ import (
 // issue pod's launcher makes it where no role process runs (R6 of #5285). A pod
 // update round that replaces the pod without waiting for every role reads it to name what goes
 // with the pod, and the idle release, the release of a pod no claim owns and the close of a left
-// pod read it to take the pod only when it holds no work. Both readers run ReadWork, so they count
-// the same work.
+// pod read it to take the pod only when it holds no work. They use ReadWork,
+// except that an unused post-pause disk requires ReadAllWork's complete proof.
 
 // WorkRevset is the work the read counts: every commit under a workspace's working copy or a
 // local bookmark, less three kinds of commit that are not work.
@@ -38,8 +38,8 @@ import (
 // parent, bookmark.go), which goes uncounted: a round does not name it, and a release does not
 // keep the pod for it.
 //
-// This read is the one the pod update round and every release make, so the work a round names as
-// going with a pod is the work that keeps a release from taking it.
+// This is the ordinary round and release read. A disk retained by a project
+// pause uses ReadAllWork until a role runs again.
 const WorkRevset = `(::(working_copies() | bookmarks()) ~ ::(remote_bookmarks() | tags())) ~ (empty() & description(exact:""))`
 
 // ReadWork runs the read's two jj commands in the workspace dir with jj, through run, which runs
@@ -54,6 +54,35 @@ const WorkRevset = `(::(working_copies() | bookmarks()) ~ ::(remote_bookmarks() 
 // new working-copy commit and the git ref jj keeps for it (refs/jj/keep). The read changes no file
 // of the working copy, moves no bookmark and pushes nothing, and it needs no git.
 func ReadWork(run func(args ...string) (string, error), jj, dir string, global ...string) (head string, changed bool, work []string, err error) {
+	return readWork(run, jj, dir, WorkRevset, global...)
+}
+
+// ReadAllWork includes every visible jj commit and every Git ref, including side
+// heads, tags and nonstandard refs. Origin-reachable and undescribed empty
+// commits do not count as work. It proves an unused post-pause disk clean.
+func ReadAllWork(run func(args ...string) (string, error), jj, dir string, global ...string) (head string, changed bool, work []string, err error) {
+	refs, err := run("git", "-C", dir, "rev-list", "--all", "--no-walk=unsorted")
+	if err != nil {
+		return "", false, nil, fmt.Errorf("read every Git ref: %w", err)
+	}
+	var heads strings.Builder
+	heads.WriteString("all()")
+	for _, id := range OutputLines(refs) {
+		if len(id) != 40 && len(id) != 64 {
+			return "", false, nil, fmt.Errorf("Git answered %q, not a full commit id", id)
+		}
+		for _, c := range id {
+			if !strings.ContainsRune("0123456789abcdef", c) {
+				return "", false, nil, fmt.Errorf("Git answered %q, not a full commit id", id)
+			}
+		}
+		heads.WriteString(` | ::commit_id("` + id + `")`)
+	}
+	revset := `((` + heads.String() + `) ~ ::(remote_bookmarks(remote=exact:"origin") | remote_tags(remote=exact:"origin"))) & (~empty() | ~description(""))`
+	return readWork(run, jj, dir, revset, global...)
+}
+
+func readWork(run func(args ...string) (string, error), jj, dir, revset string, global ...string) (head string, changed bool, work []string, err error) {
 	command := func(args ...string) []string {
 		return append(append([]string{jj}, global...), args...)
 	}
@@ -65,7 +94,7 @@ func ReadWork(run func(args ...string) (string, error), jj, dir string, global .
 	if head == "" || (empty != "true" && empty != "false") {
 		return "", false, nil, fmt.Errorf("jj answered %q for the working copy, not its commit and whether it is empty", at)
 	}
-	listed, err := run(command("log", "-R", dir, "--ignore-working-copy", "-r", WorkRevset, "--no-graph", "-T", `commit_id ++ "\n"`)...)
+	listed, err := run(command("log", "-R", dir, "--ignore-working-copy", "-r", revset, "--no-graph", "-T", `commit_id ++ "\n"`)...)
 	if err != nil {
 		return "", false, nil, err
 	}

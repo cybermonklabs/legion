@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -288,6 +289,77 @@ func TestPodUpdateRoundWaitsOverAPodAPauseHoldsAndItsBoundMovesByTheHeldTime(t *
 	rig.awaitReplacement(1, "at the bound the held ten minutes moved")
 	if notices := rig.notices(); len(notices) != 0 {
 		t.Fatalf("the controller was told %+v of a round the moved bound ended", notices)
+	}
+}
+
+func TestAPostPauseUpdateRoundReadsAnArchitectOnlyPodBeforeItReplacesIt(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		dirty  bool
+		unread bool
+	}{
+		{name: "the disk is clean"},
+		{name: "an unpushed head keeps the disk", dirty: true},
+		{name: "the complete read failed", unread: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRig(t, readyWorker(claim.RoleArchitect))
+			rig.drifts(podUpdateDrift)
+			rig.tick()
+			rig.awaitRound(claim.RoleArchitect, podUpdateRound)
+			pause := openLegionPause(t, rig.pool, rig.clock.Now())
+			holdLegionPod(t, rig.st, pause, podUpdateIssue, rig.clock.Now())
+			rig.suspendBy(claim.RoleArchitect, supervise.SuspendedByReleased)
+			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+			rig.clock.advance(2 * podUpdateGrace)
+			rig.tick()
+			if got := len(rig.rt.CallsOf("PodWorkspaceWork")); got != 0 {
+				t.Fatalf("made %d disk reads while the project was paused, want none", got)
+			}
+			endLegionPause(t, rig.pool, pause, rig.clock.Now())
+			group, err := rig.sup.Claims(rig.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			holds, err := rig.s.podPauseHolds(rig.ctx, group, rig.clock.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			sweep := rig.s.readPodUpdateSweep(rig.clock.Now(), map[string][]supervise.Claim{podUpdateIssue: group})
+			clock := rig.s.roundClockAt(rig.clock.Now(), holds[podUpdateIssue])
+			step := rig.s.openPodUpdateUnderLimits(rig.ctx, &sweep, podUpdateIssue, group, podUpdatePod,
+				podUpdateDrift, ghrepo.MustParse(podUpdateRepo), clock)
+			if step.pauseHeld {
+				t.Fatal("the ended pause's hold still refuses this unused pod's round in openPodUpdateUnderLimits")
+			}
+			if tc.dirty {
+				rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverHead}, Count: 1})
+			}
+			if tc.unread {
+				rig.rt.FailWorkspaceWork(podUpdateIssue, errors.New("the old launcher cannot prove every head on the disk"))
+			}
+			rig.awaitSwept(claim.RoleArchitect, "the post-pause round to read its disk and end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+			if got := len(rig.rt.CallsOf("PodWorkspaceWork")); got == 0 {
+				t.Fatal("the round ended without a workspace read")
+			}
+			want := 1
+			if tc.dirty || tc.unread {
+				want = 0
+			}
+			if got := len(rig.rt.CallsOf("ReplaceIssuePod")); got != want {
+				t.Fatalf("replaced the issue pod %d times, want %d", got, want)
+			}
+			if got := len(rig.rt.CallsOf("Resume")) + len(rig.rt.CallsOf("Spawn")); got != 0 {
+				t.Fatalf("the round started %d role processes, want none", got)
+			}
+			if got := len(rig.rows(record.OutboxKindNotice)); got != 0 {
+				t.Fatalf("queued %d notices, want none to wake the stopped architect", got)
+			}
+			if (tc.dirty || tc.unread) && !strings.Contains(rig.logs.String(), "post_pause_round_keep") {
+				t.Fatalf("no post-pause disk-retention reason in the log: %s", rig.logs.String())
+			}
+		})
 	}
 }
 

@@ -96,12 +96,15 @@ func TestALauncherThatRefusesTheReadIsAReadThatCouldNotBeMade(t *testing.T) {
 	t.Parallel()
 	const commit = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
 	for _, tc := range []struct {
-		name    string
-		answer  shimwire.WorkspaceWorkResult
-		refused string
+		name     string
+		answer   shimwire.WorkspaceWorkResult
+		refused  string
+		allHeads bool
 	}{
-		{"a_refusal", shimwire.WorkspaceWorkResult{OK: false, Error: "jj answered: the working copy is stale"}, "the working copy is stale"},
-		{"control:_a_read_that_found_work", shimwire.WorkspaceWorkResult{OK: true, Head: commit, Count: 1, Commits: []string{commit}}, ""},
+		{"a_refusal", shimwire.WorkspaceWorkResult{OK: false, Error: "jj answered: the working copy is stale"}, "the working copy is stale", false},
+		{"control:_a_read_that_found_work", shimwire.WorkspaceWorkResult{OK: true, Head: commit, Count: 1, Commits: []string{commit}}, "", false},
+		{"an_older_launcher_did_not_read_every_head", shimwire.WorkspaceWorkResult{OK: true, Head: commit}, "did not affirm", true},
+		{"control:_an_all_head_read_that_found_work", shimwire.WorkspaceWorkResult{OK: true, Head: commit, Count: 1, Commits: []string{commit}, AllHeads: true}, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			launchers := testLaunchers()
@@ -133,12 +136,15 @@ func TestALauncherThatRefusesTheReadIsAReadThatCouldNotBeMade(t *testing.T) {
 					answered <- &unexpectedFrame{frame}
 					return
 				}
+				if request.AllHeads != tc.allHeads {
+					t.Errorf("launcher was asked for allHeads=%t, want %t", request.AllHeads, tc.allHeads)
+				}
 				result := tc.answer
 				result.ID = request.ID
 				answered <- shimwire.NewWriter(peer).WriteFrame(result)
 			}()
 			ctx := testwait.Context(t)
-			work, err := (&Runtime{launchers: launchers}).launcherWorkspaceWork(ctx, testTree, "pod-a")
+			work, err := (&Runtime{launchers: launchers}).launcherWorkspaceWork(ctx, testTree, "pod-a", tc.allHeads)
 			if sent := <-answered; sent != nil {
 				t.Fatalf("the launcher's side of the read: %v", sent)
 			}
@@ -146,7 +152,7 @@ func TestALauncherThatRefusesTheReadIsAReadThatCouldNotBeMade(t *testing.T) {
 				t.Fatalf("the read names pod %q, want pod-a, the pod it read", work.PodUID)
 			}
 			if tc.refused != "" {
-				if err == nil || !strings.Contains(err.Error(), "refused") || !strings.Contains(err.Error(), tc.refused) {
+				if err == nil || !strings.Contains(err.Error(), tc.refused) {
 					t.Fatalf("the read of a launcher that refused = %+v, %v; want an error naming the refusal and its reason", work, err)
 				}
 				if work.HoldsWork() || work.Count != 0 {
@@ -176,7 +182,7 @@ func TestAReadOfAPodTheRuntimeCannotNameOrHoldsNoneOfIsAReadThatCouldNotBeMade(t
 		{"no_pod", "LEGION-999", "the runtime holds no pod of the issue"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			work, err := g.r.PodWorkspaceWork(ctx, tc.issue)
+			work, err := g.r.PodWorkspaceWork(ctx, tc.issue, false)
 			if err == nil || !strings.Contains(err.Error(), tc.says) || work.PodUID != "" || work.HoldsWork() || work.Head != "" {
 				t.Fatalf("the read of %q = %+v, %v; want an error that says %q and names no pod", tc.issue, work, err, tc.says)
 			}
@@ -185,7 +191,7 @@ func TestAReadOfAPodTheRuntimeCannotNameOrHoldsNoneOfIsAReadThatCouldNotBeMade(t
 	t.Run("control:_a_pod_whose_launcher_reads_no_workspace", func(t *testing.T) {
 		loc := g.spawn(workerSpec(t))
 		pod := loc.Sandbox.PodUID
-		work, err := g.r.PodWorkspaceWork(ctx, testTree)
+		work, err := g.r.PodWorkspaceWork(ctx, testTree, false)
 		if err == nil || !strings.Contains(err.Error(), "no launcher of pod "+pod) || work.PodUID != pod || work.HoldsWork() {
 			t.Fatalf("the read of %s = %+v, %v; want an error that names its pod %s", testTree, work, err, pod)
 		}

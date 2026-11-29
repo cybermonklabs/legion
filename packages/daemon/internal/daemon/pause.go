@@ -562,12 +562,13 @@ func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause) {
 // pod is already in the state a released pod's wake leaves it in. Each hold is ended in a short
 // transaction of its own under its issue's lock, and the live role is read under that lock, so a
 // stop transaction of a role of the same pod commits first and the read sees it. A hold whose pod
-// has no live role stays until a role of it is ready again or the pod is deleted. A failed end is
-// logged and the hold stays.
+// has no live role keeps its durable disk hold: a ready role or a successful
+// release ends it. Unused post-pause pods require the complete all-head disk
+// proof before deletion. A failed end is logged and the hold stays.
 func (p *projectPause) endLiveHolds(ctx context.Context, ended store.Pause) {
 	holds, err := p.store.OpenPausePodHolds(ctx, p.project)
 	if err != nil {
-		p.log.Error("pause: the resume could not read the pods a pause holds; their holds stay until a role of each is ready",
+		p.log.Error("pause: the resume could not read the held pods; their durable disk holds stay for a ready role or a proven-safe release",
 			"pause", ended.ID, "error", err)
 		return
 	}
@@ -575,7 +576,7 @@ func (p *projectPause) endLiveHolds(ctx context.Context, ended store.Pause) {
 		released, err := p.store.EndLivePausePodHold(ctx, p.token, hold.Issue, store.PausePodHoldResumed, p.now().UTC())
 		switch {
 		case err != nil:
-			p.log.Error("pause: the resume could not end a pod's hold; it stays until a role of the pod is ready",
+			p.log.Error("pause: the resume could not end a pod's hold; a ready role or a proven-safe release must end it",
 				"pause", ended.ID, "issue", hold.Issue, "held_by", hold.Pause, "error", err)
 		case released:
 			p.log.Info("pause: the resume ended a pod's hold; a role of the pod is live", "pause", ended.ID,

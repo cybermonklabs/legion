@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -155,11 +156,11 @@ const (
 	// IdleHoldPaused: the daemon's project is paused (pods.IdleView.Paused), and a pause starts
 	// no release.
 	IdleHoldPaused
-	// IdleHoldPauseHeld: a pause holds the pod. The pause stopped its roles and kept it, and it
-	// stays until a role of it is ready again or something deletes it (decision 13).
+	// IdleHoldPauseHeld: the ordinary claim release keeps a pause-held pod.
+	// UnownedPodRelease decides the safe release of an unused post-pause disk.
 	IdleHoldPauseHeld
-	// IdleHoldUnownedPauseHeld: a pause holds the pod no claim can use now. Its roles are the
-	// pause's to bring back in this pod, so the second rule leaves it to them.
+	// IdleHoldUnownedPauseHeld: the pause is still active or an update round
+	// owns the held pod. Other unused post-pause pods need an all-head disk read.
 	IdleHoldUnownedPauseHeld
 
 	// IdleHoldUnownedUnpushedWork: the hold of a pod with no live claim whose disk a decline of the
@@ -289,9 +290,8 @@ func (d IdleDecision) TurnsOnKeptVolume() bool {
 //     only where it is the retro's agent or a root's own architect (RetroWakeOf);
 //
 //   - the daemon's project is not paused (IdleHoldPaused), and no pause holds the pod
-//     (IdleHoldPauseHeld). A pause keeps every pod of its project and starts no release, and a
-//     pod it held stays after the resume until a role of it is ready again (decision 12 of
-//     dispatch://INFRA-3759);
+//     (IdleHoldPauseHeld). After resume, the unowned-pod rule can prove an unused
+//     held pod's disk clean without starting its stopped roles;
 //
 //   - the pod is not a root's that waits on an answer a person has not given. A root whose answer
 //     has come waits only for the pass that resumes it on its slot and qualifies, and the children of a root that waits on a
@@ -705,9 +705,9 @@ func leftUnderRunningTree(view pods.IdleView) bool {
 //   - the runtime holds the issue's Sandbox. Where it does not, the pod this rule would release
 //     is already gone and nothing of it is reserved (IdleHoldUnownedSandboxGone);
 //
-//   - no pause holds the pod (pods.IdleView.PauseHeld). A pause stopped its roles and kept it,
-//     and it stays until a role of it is ready again or something deletes it
-//     (IdleHoldUnownedPauseHeld);
+//   - a pause-held pod is neither still paused nor in an open update round
+//     (IdleHoldUnownedPauseHeld). After resume, an otherwise unused held pod can
+//     be released only with its disk kept or an all-head read finding no work;
 //
 //   - no claim records a process (pods.IdleClaim.HasProcess). A stopped claim that still records
 //     a locator is one the teardown's own fence refuses (claimMayRun in internal/store/claims.go,
@@ -785,7 +785,7 @@ func UnownedPodRelease(view pods.IdleView, now time.Time, idle time.Duration, sa
 	if !sandboxPresent {
 		return IdleDecision{Hold: IdleHoldUnownedSandboxGone}
 	}
-	if view.PauseHeld {
+	if view.PauseHeld && (view.Paused || slices.ContainsFunc(view.Claims, func(c pods.IdleClaim) bool { return c.UpdateRound != "" })) {
 		return IdleDecision{Hold: IdleHoldUnownedPauseHeld}
 	}
 	for _, c := range view.Claims {

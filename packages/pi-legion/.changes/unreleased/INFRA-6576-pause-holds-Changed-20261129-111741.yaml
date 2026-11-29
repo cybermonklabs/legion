@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The replace_pod tool explains when a project pause holds a pod. After resume, an unused pod can enter an update round without first starting a role. Its disk requires a complete read before replacement.
+time: 2026-11-29T11:17:41Z
+custom:
+    Issue: INFRA-6576

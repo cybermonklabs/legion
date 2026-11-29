@@ -375,16 +375,6 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 			// answer, and the rule takes it rather than asking the runtime again. So is the pod a
 			// decline on record is read against.
 			view.PodUID = podUID
-			// A pause keeps unpushed work, not an unused pod forever. After the pause
-			// ends, let the ordinary workspace check prove whether this disk can go.
-			// Keep the durable hold until teardown succeeds; a failed or dirty read
-			// must keep both the pod and its hold. A queued launch or open round is
-			// still using the pod and must not be bypassed this way.
-			if view.PauseHeld && !view.Paused && !slices.ContainsFunc(view.Claims, func(c pods.IdleClaim) bool {
-				return c.Live() || c.HasProcess || c.UpdateRound != ""
-			}) {
-				view.PauseHeld = false
-			}
 			decision = workflow.UnownedPodRelease(view, now, w.idlePeriod, true)
 			if decision.TurnsOnKeptVolume() {
 				// Whether the Sandbox keeps a volume the issue's next pod mounts, which the release
@@ -967,13 +957,14 @@ func unownedReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now 
 	pod := ""
 	if decision.Read {
 		check := launcherCheck(view)
+		check.AfterPause = view.PauseHeld
 		pod = check.PodUID
 		if err := rows.add(check, false); err != nil {
 			return store.IdleReleaseMark{}, err
 		}
 	}
 	if err := rows.add(record.IssueRelease{Tree: view.Tree, Generation: view.Generation,
-		TreeGeneration: view.Root.Generation, PodUID: pod}, true); err != nil {
+		TreeGeneration: view.Root.Generation, PodUID: pod, AfterPause: view.PauseHeld}, true); err != nil {
 		return store.IdleReleaseMark{}, err
 	}
 	return store.IdleReleaseMark{Generation: view.Generation, SuspendsNoRole: true, Rows: rows.rows}, nil

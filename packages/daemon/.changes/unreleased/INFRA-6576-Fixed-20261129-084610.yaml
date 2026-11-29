@@ -1,9 +1,11 @@
 kind: Fixed
 body: |-
     Release unused issue pods after a project pause ends without waking idle roles.
-    The existing launcher read keeps pod-owned disks with unpushed or unreadable
-    work; Sandbox-owned volumes stay with their suspended Sandbox. Queued launches,
-    recorded processes and open update rounds keep their pods.
+    Read every jj head and Git ref before deleting a pause-held disk, retaining
+    unpushed or unreadable work without a notice waking the architect. Keep
+    Sandbox-owned volumes and queued held messages. Let pre-pause update rounds
+    finish over an unused clean disk, and correct wakes taken before its release
+    records so they do not say the deleted pod was kept.
 time: 2026-11-29T08:46:10Z
 custom:
     Issue: INFRA-6576

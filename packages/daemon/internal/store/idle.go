@@ -77,9 +77,9 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 // start of this predicate: a wake's own start of a role the release recorded, with a wake since
 // the mark (wakeStartRow, IssueRelease). That start waits for the teardown and starts the role in
 // the pod that comes back.
-const idleWaitingRow = `kind = any($2) and not (kind = 'supervise' and coalesce(payload->>'news', '') = 'true')
+const idleWaitingRow = `(held_by_pause is not null or (kind = any($2) and not (kind = 'supervise' and coalesce(payload->>'news', '') = 'true')
 	and not (` + slotWaitingStart + `)
-	and not (` + heldMessageForNoClaimThisPodAnswers + `)`
+	and not (` + heldMessageForNoClaimThisPodAnswers + `)))`
 
 // slotWaitingStart is the predicate, over an outbox row the statement names `outbox`, of a worker
 // start marked as waiting for its issue's admission slot (record.SuperviseRequest.NeedsSlot, which

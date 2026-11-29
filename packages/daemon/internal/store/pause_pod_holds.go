@@ -64,6 +64,10 @@ const (
 type PausePodHold struct {
 	ID    int64
 	Pause int64
+	// UnusedSince is the ended pause's moment while its durable hold still
+	// stands, no claim uses the pod and no held delivery or launch is owed.
+	// A round can count past this moment only with an all-head disk read.
+	UnusedSince time.Time
 	// Project is the pause's project, the Dispatch key.
 	Project string
 	Issue   string
@@ -227,15 +231,23 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 	var holds []PausePodHold
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `select h.id, h.pause_id, h.project, h.issue, h.held_at, h.ended_at, coalesce(h.ended_why, ''),
-				l.let_out, l.owed_roles
+				l.let_out, l.owed_roles,
+				case when h.ended_at is null and p.ended_at is not null
+					and cardinality(l.owed_roles) = 0
+					and not exists (select 1 from project_pauses active where active.project = h.project and active.ended_at is null)
+					and not exists (select 1 from claims c where c.project = lower(h.project) and c.issue = h.issue
+						and (c.state <> all($4::text[]) or c.locator is not null))
+					and not exists (select 1 from outbox o where o.issue = h.issue and o.held_by_pause is not null)
+					then p.ended_at end
 			from project_pause_pod_holds h
+			join project_pauses p on p.id = h.pause_id
 			left join lateral (select max(case when r.queued and r.first_turn_at is null and r.closed_at is null
 						then $3::timestamptz else r.clock_at end) as let_out,
 					coalesce(array_agg(r.role order by r.role) filter (where r.first_turn_at is null and r.closed_at is null and r.pod_ready_at is null), '{}') as owed_roles
 				from pod_resumes r
 				where r.project = lower(h.project) and r.issue = h.issue and r.pause_id = h.pause_id) l on true
 			where h.project = $1 and (h.ended_at is null or h.ended_at > $2 or l.let_out > $2 or cardinality(l.owed_roles) > 0)
-			order by h.issue, h.held_at`, project, since, now)
+			order by h.issue, h.held_at`, project, since, now, supervise.GoneStates())
 		if err != nil {
 			return err
 		}
@@ -243,12 +255,13 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 		for rows.Next() {
 			var h PausePodHold
 			var end string
-			var ended, letOut *time.Time
+			var ended, letOut, unused *time.Time
 			var owedRoles []string
-			if err := rows.Scan(&h.ID, &h.Pause, &h.Project, &h.Issue, &h.HeldAt, &ended, &end, &letOut, &owedRoles); err != nil {
+			if err := rows.Scan(&h.ID, &h.Pause, &h.Project, &h.Issue, &h.HeldAt, &ended, &end, &letOut, &owedRoles, &unused); err != nil {
 				return err
 			}
 			h.End, h.EndedAt, h.LetOut = PausePodHoldEnd(end), orZero(ended), orZero(letOut)
+			h.UnusedSince = orZero(unused)
 			if len(owedRoles) > 0 {
 				h.Owed = make([]claim.Role, len(owedRoles))
 				for i, role := range owedRoles {

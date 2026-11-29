@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -24,9 +25,9 @@ import (
 
 // roundKeeps is whether read, the read of the workspace before one of a round's replacements,
 // keeps the pod: it found work that no branch or tag on origin holds, or it could not be made, and
-// the round is over a drift the pod's roles can keep working under (its recorded reasons, which
-// reasons is, do not open on runtime.BreakingDrift: runtime.Breaks). A kept volume that the issue's
-// next pod mounts is no exception: R7 keeps such a pod as it keeps any other, since a replacement
+// the round is over a drift the pod's roles can keep working under, or the read
+// protects an unused post-pause disk even over breaking drift (read.allHeads).
+// A kept volume that the next pod mounts is no exception: R7 keeps the pod since a replacement
 // would stop the turn that runs at the bound and its subagents although the volume keeps the files.
 // A round over a drift that breaks the pod (a reason of a kind runtime.DriftDeclarations declares
 // breaks, which the round records opening on runtime.BreakingDrift: the pod's service account, its
@@ -38,7 +39,7 @@ import (
 // open: a drift that breaks the pod and comes while a round is open is the next round's, which the
 // keep of this round's read holds back no more than any other.
 func roundKeeps(reasons string, read workspaceRead) bool {
-	return !read.clean() && !runtime.Breaks(reasons)
+	return !read.clean() && (read.allHeads || !runtime.Breaks(reasons))
 }
 
 // keepPodForRound ends round with no replacement, because the read before its replacement found
@@ -58,6 +59,12 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 	if err == nil {
 		var told bool
 		if told, err = s.recordPodKept(ctx, issue, round, pod, reasons, read, group, keep.Phase); err == nil {
+			if read.allHeads {
+				s.log.Info("supervise: kept an unused pod after its project's pause; its complete disk read found unpushed work or failed, and the round ended without starting a role",
+					append([]any{"issue", issue, "round", round, "pod", pod, "reasons", reasons, "cause", "post_pause_round_keep"}, read.attrs()...)...)
+				s.endPodUpdates(issue, group, round)
+				return
+			}
 			s.log.Info("supervise: the read of this update round's pod found work that no branch or tag on origin holds, or could not be made; the round ends with no replacement, and the pod and its roles keep working on the old image and settings",
 				append([]any{"issue", issue, "round", round, "pod", pod, "reasons", reasons, "told", told}, read.attrs()...)...)
 			s.endPodUpdates(issue, group, round)
@@ -99,6 +106,11 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 		return false, fmt.Errorf("read the claims of %s once the read of its pod is made: %w", issue, err)
 	}
 	at := keptMoment(read.at, append(slices.Clone(group), s.noticeGroup(claimsOf(after, issue))...))
+	if read.allHeads {
+		decline := declineOf(claim.RoleArchitect, pod, at, read.work, read.err)
+		decline.Kept = true
+		return s.supervisor.store.DeclinePodReplacement(ctx, s.plan.project, issue, decline)
+	}
 	if worker, live := openPhaseWorker(group, round, issuePhase); live && read.err == nil {
 		message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(worker.Token), Body: podKeptMessage(issue, pod, reasons, read.work)}, at)
 		if err != nil {

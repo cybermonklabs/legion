@@ -69,8 +69,9 @@ const (
 	// ReleaseCauseNone: the decision is not a cancel.
 	ReleaseCauseNone ReleaseCause = iota
 	// ReleaseCauseOvertaken: the pod was given work after its release was marked — a claim of it
-	// started, resumed or holds a process, or, at the boundary, a task, notice, message or start
-	// reached a role of the pod.
+	// started, resumed or holds a process, a task or delivery reached it, or the
+	// controller opened a round over an unused post-pause pod while its read ran
+	// (postRequestedPodUpdate, openPodUpdateUnderLimits in internal/daemon).
 	ReleaseCauseOvertaken
 	// ReleaseCauseUnauthorized: the run the release was taken against has moved on, the issue has
 	// left the workflow, its tree lingers, or its cleanup is reserved. None of those is a
@@ -634,9 +635,10 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		if !may {
 			return nil
 		}
-		// The post-pause repair must not take a round's pod. If a round
-		// appeared after its workspace read, cancel rather than reusing that
-		// read after the round replaces the pod.
+		// The controller's postRequestedPodUpdate can open a round over an unused
+		// post-pause pod through openPodUpdateUnderLimits. Its disk hold remains
+		// durable until replacement, so cancel a marked release whose read lost
+		// that race rather than taking the new round's pod.
 		if decision.SuspendsNoRole {
 			var updating bool
 			if err := tx.QueryRow(ctx, `select exists (select 1 from claims c

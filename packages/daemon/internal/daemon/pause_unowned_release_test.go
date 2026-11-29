@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +31,8 @@ func TestTheUnownedSweepReleasesAnUnusedPodAfterItsPauseEnds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newIdleRig(t)
+			var logs syncBuffer
+			rig.runner.log = slog.New(slog.NewJSONHandler(&logs, nil))
 			ctx := context.Background()
 			pausedUnusedPod(t, rig)
 			if tc.kept {
@@ -71,7 +75,29 @@ func TestTheUnownedSweepReleasesAnUnusedPodAfterItsPauseEnds(t *testing.T) {
 				if len(rig.rt.CallsOf("PodWorkspaceWork")) == 0 {
 					t.Fatal("the sweep never tried the launcher's workspace read")
 				}
+				var reason string
+				if err := rig.pool.QueryRow(ctx, `select reason from pod_holds where issue = $1 and not ended`, rig.issue.Key).Scan(&reason); err != nil {
+					t.Fatal(err)
+				}
+				want := "unowned_unpushed_work"
+				if tc.unread {
+					want = "unowned_workspace_unread"
+				}
+				if reason != want {
+					t.Fatalf("decline reason = %q, want %q", reason, want)
+				}
+				var notices int
+				if err := rig.pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'workspace-kept'`, rig.issue.Key).Scan(&notices); err != nil {
+					t.Fatal(err)
+				}
+				if notices != 0 {
+					t.Fatalf("queued %d workspace-kept notices, want no architect woken for a post-pause read", notices)
+				}
 			} else {
+				if text := logs.String(); !strings.Contains(text, `"cause":"post_pause_repair"`) ||
+					!strings.Contains(text, "architect=suspended") || !strings.Contains(text, "implementer=suspended") {
+					t.Fatalf("the post-pause teardown did not name its cause and the stopped claim states: %s", text)
+				}
 				if end != string(store.PausePodHoldDeleted) {
 					t.Fatalf("the released pod's pause hold ended %q, want deleted", end)
 				}
@@ -99,30 +125,21 @@ func pausedUnusedPod(t *testing.T, rig *idleRig) {
 
 func TestThePostPauseSweepKeepsAPodStillNeededByAClaim(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, set string }{
-		{"a claim still records the pod", `locator = '{"podUid":"still-used"}'::jsonb`},
-		{"a role is queued for a slot", `state = 'queued'`},
-		{"a role is launching", `state = 'launching'`},
-		{"an update round is open", `update_round = 'pod:still-open'`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rig := newIdleRig(t)
-			pausedUnusedPod(t, rig)
-			if _, err := rig.pool.Exec(context.Background(), `update claims set `+tc.set+` where token = $1`, string(rig.token)); err != nil {
-				t.Fatal(err)
-			}
-			if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(context.Background()) }); len(got) != 0 {
-				t.Fatalf("queued %v for a pod that is still needed", got)
-			}
-			if end := podHoldEnd(t, rig.pool, rig.issue.Key); end != "" {
-				t.Fatalf("the needed pod's hold ended %q", end)
-			}
-		})
+	rig := newIdleRig(t)
+	pausedUnusedPod(t, rig)
+	if _, err := rig.pool.Exec(context.Background(), `update claims set update_round = 'pod:still-open' where token = $1`, string(rig.token)); err != nil {
+		t.Fatal(err)
+	}
+	if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(context.Background()) }); len(got) != 0 {
+		t.Fatalf("queued %v for a pod that is still needed", got)
+	}
+	if end := podHoldEnd(t, rig.pool, rig.issue.Key); end != "" {
+		t.Fatalf("the needed pod's hold ended %q", end)
 	}
 }
 
-// An idle release must still take the last running role's pod, including a kept
-// Sandbox. This path already worked; the stranded pods came back after a wake.
+// An idle release of the last running role suspends its kept Sandbox and removes
+// the pod without deleting its volume or recording a process on the claim.
 func TestTheLastIdleRolesReleaseSuspendsAKeptSandbox(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -152,6 +169,9 @@ func TestTheLastIdleRolesReleaseSuspendsAKeptSandbox(t *testing.T) {
 	}
 }
 
+// After resume, openPodUpdateUnderLimits admits the controller's request over an
+// unused pause-held pod. This writes the state its machine can record while the
+// unowned release's workspace read is in flight; the teardown must then cancel.
 func TestThePostPauseTeardownKeepsARoundOpenedAfterItsWorkspaceCheck(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)

@@ -17,9 +17,10 @@ import (
 // nothing that origin does not hold. No role process runs in such a pod, so no role's shim can
 // read it; the launcher runs there for the pod's whole life, and its working directory is the
 // issue's workspace (internal/runtime/sandbox's rolesDirLauncher, WorkingDir). It makes the read a
-// shim makes (workspace.ReadWork), so the two count the same work, and answers on the connection
-// of the role the daemon asked through. Its hello says it answers (shimwire.LauncherHello's
-// ReadsWorkspace), since a launcher before it closes its connection on the frame.
+// shim makes (workspace.ReadWork), or the complete read of every jj head and Git
+// ref (workspace.ReadAllWork) when AllHeads is requested. Its hello says it
+// answers (shimwire.LauncherHello.ReadsWorkspace); an older launcher may answer
+// only the ordinary read, so a complete reply must affirm AllHeads.
 
 // The read's first command snapshots the working copy, which writes a commit, and every jj command
 // reads the user's, the repository's and the workspace's configuration, which a role can write: a
@@ -79,6 +80,7 @@ func (m *manager) readWorkspace(ctx context.Context, writer *shimwire.Writer, re
 		m.logf("launcher: refusing a workspace-work frame: %v", refused)
 		return
 	}
+	result.AllHeads = request.AllHeads && result.OK
 	if err := writer.WriteFrame(result); err != nil {
 		m.logf("launcher: answer the workspace read %s: %v", request.ID, err)
 	}
@@ -121,6 +123,9 @@ func (m *manager) workspaceWork(ctx context.Context, request shimwire.WorkspaceW
 	started, env := time.Now(), launcherReadEnv(home)
 	run := func(args ...string) (string, error) {
 		return workspace.RunCommand(bounded, start, budget, started, env, dir, nil, args)
+	}
+	if request.AllHeads {
+		return workspace.ReadAllWork(run, jj, dir, launcherReadConfig...)
 	}
 	return workspace.ReadWork(run, jj, dir, launcherReadConfig...)
 }

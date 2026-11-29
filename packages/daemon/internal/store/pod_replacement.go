@@ -172,6 +172,9 @@ func (s *Store) FinishPodReplacement(ctx context.Context, project, issue, operat
 	var finish PodReplacementFinish
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		finish = PodReplacementFinish{}
+		if err := LockIssueForPause(ctx, tx, issue); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `select operation, issue, pod_uid, takes, target_uid, with_pod, record::text
 			from pod_replacements where project = $1 and issue = $2 order by written_at, operation for update`, project, issue)
 		if err != nil {
@@ -208,6 +211,17 @@ func (s *Store) FinishPodReplacement(ctx context.Context, project, issue, operat
 			return nil
 		}
 		took := takenWith(finished, standing)
+		if finished.PodUID != "" && (finished.Act == runtime.PodAct(finished.PodUID) || finished.WithPod) {
+			// The confirmed act took this pod. End only a hold that already stood
+			// when that act was recorded, never a later hold of a replacement pod.
+			if _, err := tx.Exec(ctx, `update project_pause_pod_holds h
+				set ended_at = greatest(clock_timestamp(), h.held_at), ended_why = 'deleted'
+				where h.project = upper($1) and h.issue = $2 and h.ended_at is null
+					and h.held_at <= (select written_at from pod_replacements where project = $1 and issue = $2 and operation = $3)`,
+				project, issue, operation); err != nil {
+				return err
+			}
+		}
 		operations := make([]string, 0, len(took))
 		for _, r := range took {
 			operations = append(operations, r.Operation)

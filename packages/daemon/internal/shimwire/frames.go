@@ -945,6 +945,8 @@ type WorkspaceWork struct {
 	ID        string `json:"id"`
 	Issue     string `json:"issue"`
 	TimeoutMs int    `json:"timeoutMs"`
+	// AllHeads includes every jj head and Git ref; the result affirms that scope.
+	AllHeads bool `json:"allHeads,omitempty"`
 }
 
 // MaxWorkspaceWorkCommits is the most work commits one WorkspaceWorkResult lists. Twenty ids are
@@ -957,13 +959,14 @@ const MaxWorkspaceWorkCommits = 20
 // many there are in all (Count). It always fits one line, so it crosses the shim's lane with no
 // rpc_chunk sequence.
 type WorkspaceWorkResult struct {
-	ID      string   `json:"id"`
-	OK      bool     `json:"ok"`
-	Error   string   `json:"error,omitempty"`
-	Head    string   `json:"head,omitempty"`
-	Changed bool     `json:"changed"`
-	Commits []string `json:"commits,omitempty"`
-	Count   int      `json:"count"`
+	ID       string   `json:"id"`
+	OK       bool     `json:"ok"`
+	Error    string   `json:"error,omitempty"`
+	Head     string   `json:"head,omitempty"`
+	Changed  bool     `json:"changed"`
+	Commits  []string `json:"commits,omitempty"`
+	Count    int      `json:"count"`
+	AllHeads bool     `json:"allHeads,omitempty"`
 }
 
 // LauncherRestored is the report an earlier launcher sends, unasked, once it has restored a

@@ -9870,7 +9870,12 @@ A start inside the idle period therefore finds the workspace as the stopped role
 
 Of the reasons that hold such a pod past the idle period, the daemon writes five to its hold records, each under a name of its own:
 a claim of the issue still records a process (`unowned_claim_process`), a suspension that holds — the operator's or the controller's — is over a claim (`unowned_operator_suspended`, a name that says the operator's alone and stands for both), a task, notice, message or start waits for delivery to a role of the issue (`unowned_delivery_waiting`), a decline or the launcher's read says the disk holds unpushed work (`unowned_unpushed_work`), and the launcher could not read the disk (`unowned_workspace_unread`).
-A project's pause adds a sixth, `unowned_pause_held`, while the pause is active or a held pod still has a live or queued claim, a recorded process or an open update round. After resume, other held pods pass through the same workspace check as any unowned pod. The daemon records a pod this rule would release while the project is paused under `paused` ([Pausing a project](#pausing-a-project)).
+A project's pause adds a sixth, `unowned_pause_held`, for an otherwise unowned pod while the pause is active or an update round owns it.
+Live or queued claims answer `unowned_claim_live` first and write no hold record.
+After resume, another unused held pod can be released with its Sandbox-owned disk kept, or after a launcher read of every jj head and Git ref finds nothing origin lacks.
+A failed read or any unpushed head keeps the pod and its durable pause hold, without a workspace-kept notice waking the architect.
+An older launcher that does not affirm this complete read cannot prove the disk clean.
+The daemon records a pod this rule would release while the project is paused under `paused` ([Pausing a project](#pausing-a-project)).
 The rule answers six reasons more, which the daemon counts in the per-pass line of its log and writes to no record:
 the issue's Sandbox has gone already (`unowned_sandbox_gone`), the issue or its tree root has left the workflow or lingers (`unowned_tree_not_live`), a release of the pod is already running (`unowned_releasing`), a live claim holds the pod again (`unowned_claim_live`), the record holds no claim of the issue at all (`unowned_no_claim`), and the pod did something inside the period (`unowned_not_idle`).
 `unowned_sandbox_gone` is the word an operator reads most, and it is no fault.
@@ -10449,13 +10454,22 @@ These rules pass over it:
 
 - the idle release takes no pod of a project that is paused (`paused`) and no held pod (`pause_held`).
   After the pause ends, the unowned-pod pass can release a held pod whose claims all stopped, record no process and have no open update round.
-  It applies its usual quiet period, delivery and suspension checks, and reads a pod-owned disk through its launcher before deletion.
-  Unpushed work or an unreadable disk keeps the pod and its pause hold; a Sandbox-owned volume stays with its suspended Sandbox.
+  It applies its quiet period, delivery and suspension checks.
+  Any queued row the pause held keeps the pod until its delivery ends, including a role message whose publish failed.
+  Before deleting a pod-owned disk, the launcher reads every jj head and Git ref, including unbookmarked side heads, rather than only working copies and bookmarks.
+  Commits known on origin and undescribed empty commits do not count as unpublished work.
+  Unpushed work or an unreadable disk keeps the pod and its durable pause hold, without a notice waking the stopped architect; a Sandbox-owned volume stays with its suspended Sandbox.
   The daemon records `paused`, `pause_held` or `unowned_pause_held` while that pause condition keeps the pod; after resume it records the delivery, workspace or other condition that keeps an unused pod ([Idle release](#idle-release));
+  An old-image launcher that does not affirm the all-head scope keeps the pod and its hold under `unowned_workspace_unread`; the log says that the launcher cannot prove every head.
+  Recover such a pod by resuming one role (`legion claims resume --claim <token>`) when the model budget allows, a few claims a minute, or let the issue's next work start that role.
+  The new daemon does not accept the old launcher's narrower read as proof, and it needs no pod-exec access;
 
-- an update round neither replaces a held pod nor reaches its bound.
-  The round waits and tells nobody, and no round opens over a held pod, the one the controller's `replace_pod` asks for included: while the project is paused that request is refused 409 `PROJECT_PAUSED` before the daemon is asked, and over a held pod it is refused 409 `POD_HELD_BY_PAUSE`, for the hold of a pause that began after that check as for a hold the resume left on a pod none of whose roles runs yet (`openPodUpdateUnderLimits`, `internal/daemon/podupdate.go`, and `postRequestedPodUpdate`, `internal/daemon/podupdate_request.go`).
-  The round's bound moves later by the time the pod was held, and a hold that ended at the resume or at a role's ready counts on until the wake pacing lets out the last launch that the pause held for a role of the pod, a held delivery's wake after the resume included (`roundBound` and `heldUntil`, `internal/daemon/podupdate.go`).
+- an update round neither replaces a pod nor reaches its bound while the project is paused or the hold still protects a live claim, recorded process, held delivery or owed launch.
+  Once the project resumes and none remains, an existing round can finish and a controller can request a new one without first waking a role.
+  Its clock excludes the pause's span; its replacement requires the same complete all-head read as the unowned release, even over breaking drift.
+  Unpushed or unreadable work keeps the disk and ends the round without a workspace-kept notice.
+  While the project is paused the controller's `replace_pod` is refused 409 `PROJECT_PAUSED`; a hold that still protects a claim or owed work answers 409 `POD_HELD_BY_PAUSE`.
+  The round's bound moves later by the time the pod was held, and a hold that ended at resume or ready counts on until the wake pacing lets out the last launch that the pause held for a role of the pod (`roundBound` and `heldUntil`, `internal/daemon/podupdate.go`).
   So a round replaces no pod while a role of it whose launch the pause held still waits its turn in the pacing, and the roles get what was left of the round's grace from that let-out.
   The round's own ask (`update_ask`) is queued only for a role that is ready (`askRound`, `internal/daemon/podupdate.go`), so it brings back no role that the pause stopped before the ask was queued.
   An ask that was queued before the pause and that the pause held runs after the resume, and where the role it asks is still stopped, the claim's machine refuses the ask before any publish (`UpdateAskSuspended`, `supervise.Machine.PublishUpdateAsk`), so the ask wakes nothing and the round asks that role again once its agent is ready.
@@ -10601,6 +10615,9 @@ The release that added the project pause is the one whose `packages/daemon/inter
 Its migration `20261115194357_project_pause` adds three tables (`project_pauses`, `project_pause_stops` and `project_pause_pod_holds`), two columns of `pod_resumes` (`clock_at` and `pause_id`) and one column of `outbox` (`held_by_pause`), and it drops nothing.
 An earlier release reads none of them, so the database needs no restore and no `alter table`: the tables stay, a trigger fills `clock_at` for an insert that names no value, and a roll forward reads them again.
 Re-pinning the earlier image is still not the whole rollback.
+Before rolling back the post-pause repair to any earlier daemon, let every queued `issue_bundle` or `issue_release` row carrying `afterPause` finish or cancel while this daemon still runs.
+Those rows require its complete all-head reader; do not remove that scope to make an older reader accept them.
+A database read of `select count(*) from outbox where kind in ('issue_bundle', 'issue_release') and payload->>'afterPause' = 'true'` must return zero before the image changes.
 Three steps come first, in this order.
 A rollback from a release that also tells a holder of an approved new version (cybermonklabs/legion#3995) runs that release's four statements before the three statements of the third step ([Rolling back the release that tells a holder of an approved new version](#rolling-back-the-release-that-tells-a-holder-of-an-approved-new-version)).
 Take the first two steps below while that release still runs, then stop its daemon, run its four statements, and then run the three statements.

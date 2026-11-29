@@ -4559,6 +4559,10 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 			unrecorded = err
 		}
 		switch {
+		case wrote && decision.SuspendsNoRole && payload.AfterPause:
+			r.log.Info("outbox: released an unused pod after its project's pause; stopped claims keep their sessions for their next wake",
+				"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation,
+				"sandbox", sandboxName, "claims", claims, "cause", "post_pause_repair")
 		case wrote && decision.SuspendsNoRole:
 			r.log.Info("outbox: released the pod of an issue no role can use; the release suspended no role, so no session is waiting for a wake",
 				"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation,
