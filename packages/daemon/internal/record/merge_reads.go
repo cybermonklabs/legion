@@ -57,14 +57,16 @@ func (s *Postgres) QueueMergeRead(ctx context.Context, tx pgx.Tx, read MergeRead
 	return true, nil
 }
 
-// TakeOverMergeRead writes requester and request over the asker and the text of issue's standing
-// merge_read row, so a later request takes over the one that waits, and answers whether one stood.
-// It writes those two fields alone, so the executor's saved progress stays as the executor left
-// it, and the apply of the read's fact reads who asked from the row as it stands then. Its caller
-// judges that the later request is a person's.
-func (s *Postgres) TakeOverMergeRead(ctx context.Context, tx pgx.Tx, issue string, requester claim.Role, request string) (bool, error) {
-	tag, err := tx.Exec(ctx, `update outbox set payload = payload || jsonb_build_object('requester', $3::text, 'request', $4::text)
-		where issue = $1 and kind = $2`, issue, string(OutboxKindMergeRead), string(requester), request)
+// TakeOverMergeRead writes requester, request and person over the asker, the text and the person
+// of issue's standing merge_read row, so a later request takes over the one that waits, and
+// answers whether one stood. An empty person takes the row's person off, as the payload names
+// none then (MergeRead.Person). It writes those fields alone, so the executor's saved progress
+// stays as the executor left it, and the apply of the read's fact reads who asked from the row as
+// it stands then. Its caller judges that the later request is a person's.
+func (s *Postgres) TakeOverMergeRead(ctx context.Context, tx pgx.Tx, issue string, requester claim.Role, request, person string) (bool, error) {
+	tag, err := tx.Exec(ctx, `update outbox set payload = (payload - 'person') || jsonb_build_object('requester', $3::text, 'request', $4::text)
+			|| case when $5::text = '' then '{}'::jsonb else jsonb_build_object('person', $5::text) end
+		where issue = $1 and kind = $2`, issue, string(OutboxKindMergeRead), string(requester), request, person)
 	if err != nil {
 		return false, fmt.Errorf("write the later request of %s over its merge read: %w", issue, err)
 	}

@@ -85,9 +85,11 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	// A request is a reason of its own kind, written here alone and carried by the change it
 	// starts, so the checks that passed before cannot end the change before its owner takes a turn.
+	// It keeps the person who asked (Request.Person), whose own done alone ends it with no pull
+	// request (personClosedPast).
 	if place.Request != nil {
 		request := record.Defect{Issue: issue.Key, Generation: issue.Generation, Kind: record.DefectKindRequest, Text: place.Request.Text,
-			Role: place.Request.Requester, ReportedAt: now}
+			Role: place.Request.Requester, Person: place.Request.Person, ReportedAt: now}
 		if request.ID, err = e.store.PutDefect(ctx, tx, request); err != nil {
 			return err
 		}

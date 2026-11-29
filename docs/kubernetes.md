@@ -3291,6 +3291,58 @@ Each other later version of the plan and each `stop_task` on the issue is answer
 That lasts until the issue's next run, whose first step passes the plan over, or until the issue leaves the workflow, which ends the run.
 Rolling forward again also costs the window the other way: an issue the earlier release drew while it ran reads the empty word afterwards and runs as an issue with no experiment does.
 
+#### Rolling back the release whose request on a closed issue starts one next change
+
+This release starts one next change of a closed issue whose work merged for each request for new work on it, and it keeps who asked for a request of a person.
+Its one migration, `20261129024150_request_asker.up.sql`, adds the column `defects.person`: the person who asked for a request of a person, which a check holds empty on every other row.
+Only that person's own `done` ends the request with no pull request, and a request whose door named nobody ends on any person's `done`.
+The `merge_read` row of such a request names that person in its payload's `person`.
+
+The release before this one holds the migrations `20261128022325_done_by_checks`, `20261128022326_merged_new_work` and `20261128022327_branch_refusals`, and none of the doors.
+It decodes an outbox row strictly (`DisallowUnknownFields` in `record/outbox.go`), and its `merge_read` payload has neither `toldAt` nor `person`, so it fails such a row at every attempt.
+It knows no notice kind `merge-unread`, so it fails each such notice and controller notice too.
+It applies no merge read's answer, so a request that waits for its merge read would end with nothing.
+Its boot listing reads each issue whose request waits, closed with Dispatch's status `todo`, as a `todo` on a closed issue, and runs its whole tree again.
+
+Run the way back below at a rollback to the release before this one, with every project's daemon on that database stopped.
+A rollback past that release runs it first, before the way back of [the release that ends a branch row GitHub refuses for good](#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good).
+Run it with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
+It is one transaction, and it runs again with no error.
+It first prints two lists that a person keeps, as two `NOTICE`s: each open request of a person with its issue, id, asker and text, and each issue whose merge read was pending with its requester, asker and request.
+psql writes a notice to its standard error, so keep that stream.
+
+Each issue of the second list is closed, and Dispatch shows it `todo`.
+Set each one to `backlog` before the earlier release starts, so that it does not run the issue's whole tree again.
+After the roll forward, a person reads the kept lists.
+Where an issue's request still stands, the person sets it to `done`, then `todo`.
+The `done` makes the record hold the issue closed again, so the `todo` waits for its merge read and does not run its tree again.
+
+The block then deletes the `merge_read` rows and the notices and controller notices of the kind `merge-unread`, which the earlier release cannot read.
+It drops the column and deletes the migration's version row, so the roll forward's `Migrate` applies the file again.
+
+```sql
+begin;
+do $$ begin
+  if exists (select 1 from information_schema.columns where table_schema = current_schema() and table_name = 'defects' and column_name = 'person') then
+    raise notice 'open requests of a person: %', (select coalesce(json_agg(listed), '[]') from (select issue, id, person, text from defects where kind = 'request' and role = 'person' and merged_at is null and withdrawn_at is null order by issue, id) listed);
+  else
+    raise notice 'open requests of a person: []';
+  end if;
+  raise notice 'pending merge reads: %', (select coalesce(json_agg(listed), '[]') from (select issue, payload->>'requester' as requester, payload->>'person' as person, payload->>'request' as request from outbox where kind = 'merge_read' order by issue, id) listed);
+end $$;
+delete from outbox where kind = 'merge_read';
+delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' = 'merge-unread';
+alter table defects drop column if exists person;
+delete from schema_version where version = 20261129024150;
+commit;
+```
+
+The header of `20261129024150_request_asker.up.sql` carries this same block.
+
+What the way back costs is each request that waited for its merge read, which the earlier release never starts, and who asked for each request of a person.
+Under the earlier release any person's `done` ends a request of a person, and after the roll forward such a request names nobody, so any person's own `done` ends it.
+A deleted `merge-unread` notice is a telling that the controller never gets.
+
 #### Rolling back the release that ends a branch row GitHub refuses for good
 
 This release's migration `20261128022327_branch_refusals.up.sql` adds the table `branch_refusals` and the notice kind `branch-refused`.
@@ -4753,6 +4805,7 @@ That statement was run on 2026-11-26 at 01:26Z against PostgreSQL 18.7, on a scr
 20261128022326_merged_new_work adds the kind `request` to `defects`, the outbox kind `merge_read` and the column `issues.never_merged_confirmed`, and it writes none of the six, so the block holds over it; a rollback past it runs the block of its own section first, [Rolling back the release that adds the request kind, the merge read kind and the never-merged column](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column), before the blocks of the release that closes an issue when its checks pass.
 20261128022327_branch_refusals adds the table `branch_refusals` and the notice kind `branch-refused`, and it writes none of the six, so the block holds over it.
 A rollback past it first runs the block of [its own section](#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good).
+20261129024150_request_asker adds the column `defects.person` and writes none of the six, so the block holds over it; a rollback past it runs the block of its own section first, [Rolling back the release whose request on a closed issue starts one next change](#rolling-back-the-release-whose-request-on-a-closed-issue-starts-one-next-change), before the block of the release that ends a branch row GitHub refuses for good.
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
 The SQL was run on 2026-11-13 at 04:00Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 133 migrations and leaving 133 versions recorded, the highest 20261112180548, and that held four outbox rows:

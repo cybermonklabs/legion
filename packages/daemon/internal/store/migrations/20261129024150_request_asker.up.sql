@@ -1,0 +1,51 @@
+-- 20261129024150_request_asker.up.sql — the person who asked for a request for new work is kept on
+-- the request's row, so only that person's done ends it with no pull request.
+--
+-- defects.person (record's Defect.Person) is the Dispatch id of the person whose event or grant
+-- asked for a request of a person (kind request, role person): the user who wrote the todo, or
+-- operator for the operator's grant. A check holds it empty on every other row. It is empty too
+-- on a request whose door names no person, such as the boot listing's todo. A person's done ends
+-- a request of a person with no pull request only where that done's person is the one the row
+-- names, or where the row names nobody (workflow's personClosedPast). Every row the upgrade finds
+-- names nobody, so each request it finds ends on any person's done, as before.
+--
+-- A merge_read row (record's MergeRead) names the same person in its payload's person, and the
+-- apply of the read's answer writes it on the request's row. It writes no list of a constraint:
+-- defects_kind_check and outbox_kind_check stay as 20261128022326_merged_new_work wrote them.
+--
+-- This is the one migration of the release whose request on a closed issue starts one next
+-- change, so its way back is the rollback of that release to the release before it. That release
+-- holds 20261128022325_done_by_checks, 20261128022326_merged_new_work and
+-- 20261128022327_branch_refusals, and none of the doors. It decodes a merge_read row strictly, and
+-- its MergeRead has neither toldAt nor person. It knows no merge-unread notice. It applies no merge
+-- read's answer, and its boot listing runs the whole tree of a closed issue that Dispatch shows
+-- todo again.
+--
+-- There is no down file. This directory keeps none, so the way back is the transaction that ends
+-- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
+-- database stopped. A rollback past the release before runs it first, before the way back of
+-- 20261128022327_branch_refusals. It first prints two lists that a person keeps, as notices: each
+-- open request of a person with its asker, and each issue whose merge read was pending, with its
+-- requester, its asker and its request. Each issue of the second list is closed and Dispatch shows
+-- it todo, so set each to backlog before the release before starts. Then the block deletes what
+-- that release cannot read, the merge reads and the merge-unread notices. It drops the column and
+-- deletes this migration's schema_version row, so the roll forward applies this file again. The
+-- statement that names the column runs only where it still exists, so the block runs again with
+-- no error.
+--
+-- begin;
+-- do $$ begin
+--   if exists (select 1 from information_schema.columns where table_schema = current_schema() and table_name = 'defects' and column_name = 'person') then
+--     raise notice 'open requests of a person: %', (select coalesce(json_agg(listed), '[]') from (select issue, id, person, text from defects where kind = 'request' and role = 'person' and merged_at is null and withdrawn_at is null order by issue, id) listed);
+--   else
+--     raise notice 'open requests of a person: []';
+--   end if;
+--   raise notice 'pending merge reads: %', (select coalesce(json_agg(listed), '[]') from (select issue, payload->>'requester' as requester, payload->>'person' as person, payload->>'request' as request from outbox where kind = 'merge_read' order by issue, id) listed);
+-- end $$;
+-- delete from outbox where kind = 'merge_read';
+-- delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' = 'merge-unread';
+-- alter table defects drop column if exists person;
+-- delete from schema_version where version = 20261129024150;
+-- commit;
+alter table defects add column person text not null default '',
+  add constraint defects_person_check check (person = '' or (kind = 'request' and role = 'person'));

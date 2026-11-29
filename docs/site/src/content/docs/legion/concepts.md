@@ -802,6 +802,11 @@ that run after the merge.
 It reads that work in the comment that begins `Reopened after an early close:`, or else in the
 reason of whoever asked.
 A request of a person ends with no pull request only on that person's `done`.
+Another person's `done`, or a session's, closes the issue and leaves that request open.
+Legion's message on the issue names each request left open and who ends it, and the next request
+on the issue carries it on.
+Where Legion could not tell who asked, as for a `todo` it reads only in its boot listing, any
+person's own `done` ends the request.
 A request of the controller or of an architect ends so when the owner withdraws it with evidence
 that the work is done.
 Where the record shows no merge, Legion first looks for one: in the issue's links, in its checks'
@@ -813,6 +818,7 @@ A link counts only in the issue's own repository, or in the one Dispatch resolve
 Or they confirm that the work never merged: they set the issue to `backlog`, then `todo`, in
 Dispatch.
 A `backlog` by anyone else leaves the issue closed, so its next `todo` waits again.
+So does a `backlog` that Legion reads only in its boot listing, which names no person.
 That holds for the operator's `legion issue status` too: under `controller: operator`, the
 controller's agent holds the operator token as well.
 For a closed issue, only that confirmation runs the tree again whole, as a new generation from its

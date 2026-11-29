@@ -3139,10 +3139,10 @@ type Store interface {
 	// QueueMergeRead queues read as its issue's one merge_read row where none stands, and answers
 	// whether it queued one.
 	QueueMergeRead(ctx context.Context, tx pgx.Tx, read MergeRead, now time.Time) (bool, error)
-	// TakeOverMergeRead writes a later request's asker and text over issue's standing merge_read
-	// row, so it takes over the request that waits, and answers whether one stood. The caller
-	// judges that the request is a person's.
-	TakeOverMergeRead(ctx context.Context, tx pgx.Tx, issue string, requester claim.Role, request string) (bool, error)
+	// TakeOverMergeRead writes a later request's asker, text and person over issue's standing
+	// merge_read row, so it takes over the request that waits, and answers whether one stood. The
+	// caller judges that the request is a person's.
+	TakeOverMergeRead(ctx context.Context, tx pgx.Tx, issue string, requester claim.Role, request, person string) (bool, error)
 	// RefreshMergeRead asks issue's standing merge_read row for one read of the issue's links, due at
 	// now, and answers whether one stood.
 	RefreshMergeRead(ctx context.Context, tx pgx.Tx, issue string, now time.Time) (bool, error)
@@ -3187,9 +3187,12 @@ type Store interface {
 	// MergeDefects marks each open defect of issue that generation carries as merged at at: the
 	// change that carried it merged, so it holds the close no more.
 	MergeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error
-	// CloseDefectsByPerson ends each open defect of issue, of any kind, as closed by a person
-	// (DefectClosedByPerson) at at: a person's done closed the issue. It answers how many it ended.
-	CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue string, at time.Time) (int64, error)
+	// CloseDefectsByPerson ends, as closed by a person (DefectClosedByPerson) at at, each open
+	// defect of issue that a done whose person is person (empty for a session's done the workflow
+	// takes as a person's move) ends: a request of a person only where person is the one it names,
+	// or any person where it names none, and every other defect whoever closed. A person's done
+	// closed the issue. It answers how many it ended.
+	CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue, person string, at time.Time) (int64, error)
 	// PutCheckRead stores read as the issue's newest read of the checks' states, where no read of a
 	// later moment stands. It answers whether it was stored.
 	PutCheckRead(ctx context.Context, tx pgx.Tx, read CheckRead) (bool, error)

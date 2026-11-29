@@ -1215,7 +1215,8 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // (MergeUnreadNotice, workflow's tellMergeUnread). It names the issue, its generation and what the
 // read waits on. A person ends the wait by a link or by a confirmation, and the controller asks
 // one. It is written once when the read ends so, and once each UTC day after while the request
-// stands (MergeRead.ToldAt). The way back of migration 20261128022326 deletes its unsent rows.
+// stands (MergeRead.ToldAt). No earlier release decodes the kind, so the way back of migration
+// 20261129024150_request_asker deletes its unsent rows, as the way back of 20261128022326 does.
 const (
 	TriageNotice            NoticeKind = "triage"
 	SlotFreeNotice          NoticeKind = "slot-free"
@@ -2202,17 +2203,21 @@ func (CloseWaitPublish) OutboxKind() OutboxKind { return OutboxKindCloseWaitPubl
 // waits on it: the issue's record shows no positive merge (MergeHistoryPartial or MergeHistoryNone),
 // so the door queued this read instead of a next change. Issue and Generation are the issue and
 // the generation the request was taken at. Requester is who asked (RequesterPerson,
-// claim.RoleController or claim.RoleArchitect), and Request the request's text. A later request by
-// a person writes its asker and its text over the row's; the apply of the read's fact reads both
-// from the row as it stands then. Progress is the read's saved stage, written by the executor
-// alone. ToldAt is when the project's controller was last told that the read found nothing
-// (MergeUnreadNotice), zero for never: written by the workflow alone, it keeps that notice to once
-// a UTC day. One row stands for an issue at a time.
+// claim.RoleController or claim.RoleArchitect), and Request the request's text. Person is the
+// person who asked for a request of a person (Defect.Person), omitted where the door named none. A
+// later request by a person writes its asker, its text and its person over the row's; the apply of
+// the read's fact reads them from the row as it stands then. Progress is the read's saved stage,
+// written by the executor alone. ToldAt is when the project's controller was last told that the
+// read found nothing (MergeUnreadNotice), zero for never: written by the workflow alone, it keeps
+// that notice to once a UTC day. One row stands for an issue at a time. A release before ToldAt and
+// Person refuses a row that carries either (DisallowUnknownFields), and applies no read's answer,
+// so the way back of migration 20261129024150_request_asker deletes every merge_read row.
 type MergeRead struct {
 	Issue      string            `json:"issue"`
 	Generation uint64            `json:"generation"`
 	Requester  claim.Role        `json:"requester"`
 	Request    string            `json:"request"`
+	Person     string            `json:"person,omitempty"`
 	Progress   MergeReadProgress `json:"progress"`
 	ToldAt     time.Time         `json:"toldAt,omitzero"`
 }
@@ -3967,8 +3972,9 @@ func designReview(decision DecisionKind) bool {
 var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, claim.RoleArchitect}
 
 // validMergeRead refuses a merge read no row may carry: one of another issue than the row's, of no
-// generation, of an asker who cannot ask, or of no request's text, and a saved stage the executor
-// could not resume (validMergeReadProgress).
+// generation, of an asker who cannot ask, of no request's text, or naming a person on a request
+// the controller or an architect asked for, and a saved stage the executor could not resume
+// (validMergeReadProgress).
 func validMergeRead(issue string, value MergeRead) error {
 	switch {
 	case value.Issue == "" || value.Issue != issue:
@@ -3979,6 +3985,8 @@ func validMergeRead(issue string, value MergeRead) error {
 		return fmt.Errorf("a merge read's request was asked by a person, the controller or an architect, not %q", value.Requester)
 	case strings.TrimSpace(value.Request) == "":
 		return fmt.Errorf("a merge read carries the text of the request it waits on")
+	case value.Person != "" && value.Requester != RequesterPerson:
+		return fmt.Errorf("a merge read names the person who asked only for a request of a person, not one of %s", value.Requester)
 	}
 	return validMergeReadProgress(value.Progress)
 }

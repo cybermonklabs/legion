@@ -601,9 +601,10 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 		// A person's done on an issue that waits for its checks, or whose next change is open, is
-		// the close of D16's door 6: what waited is named, and each open reason ends by the person.
+		// the close of D16's door 6: what waited is named, and the done ends each open reason it may
+		// end. A request of a person ends only on that person's own done (PersonActor).
 		if (issue.Phase == phase.Verifying || record.OnNextChange(*issue)) && fact.Status == record.DoneStatus {
-			if err := e.personClosedPast(ctx, tx, issue); err != nil {
+			if err := e.personClosedPast(ctx, tx, issue, fact.PersonActor); err != nil {
 				return intake.Result{}, err
 			}
 		}

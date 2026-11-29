@@ -153,11 +153,11 @@ func TestAPersonsDoneEndsEachOpenDefectAsClosedByThatPerson(t *testing.T) {
 	})
 
 	inTx(t, st, func(tx pgx.Tx) {
-		closed, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, doneAt)
+		closed, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, "alice", doneAt)
 		if err != nil || closed != 2 {
 			t.Fatalf("the person's done ended %d defects, %v, want the 2 still open: the reported defect and the check's reason", closed, err)
 		}
-		if again, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, doneAt.Add(time.Minute)); err != nil || again != 0 {
+		if again, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, "alice", doneAt.Add(time.Minute)); err != nil || again != 0 {
 			t.Fatalf("a second done ended %d defects, %v, want none", again, err)
 		}
 	})
@@ -194,6 +194,77 @@ func TestAPersonsDoneEndsEachOpenDefectAsClosedByThatPerson(t *testing.T) {
 			t.Fatalf("the open defects of %s = %+v, want its one defect still open", other.Key, open)
 		}
 	})
+}
+
+// A request of a person keeps who asked (Defect.Person), and a done ends it with no pull request
+// only where the done's person is that asker, or any person where the request names nobody. A
+// session's done the workflow takes as a person's move (person empty) ends neither, and another
+// person's done leaves the named one open. A request of the controller ends on any done, a
+// session's among them, as before. Only a request of a person may name a person.
+func TestAPersonsDoneEndsARequestOfAPersonOnlyAsItsAsker(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC)
+	issue := issueFixture("ACME-1")
+	request := func(role claim.Role, person, text string) Defect {
+		return Defect{Issue: issue.Key, Generation: 3, Kind: DefectKindRequest, Text: text, Role: role, Person: person, ReportedAt: at}
+	}
+	ids := map[string]int64{}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		for _, row := range []struct {
+			name   string
+			defect Defect
+		}{
+			{"named", request(RequesterPerson, "alice", "alice asked")},
+			{"unnamed", request(RequesterPerson, "", "the listing asked")},
+			{"controller", request(claim.RoleController, "", "the controller asked")},
+		} {
+			id, err := records.PutDefect(ctx, tx, row.defect)
+			must(t, err)
+			ids[row.name] = id
+		}
+		if _, err := records.PutDefect(ctx, tx, request(claim.RoleController, "alice", "the controller asked for alice")); err == nil {
+			t.Fatalf("a request of the controller that names a person was recorded, want it refused")
+		}
+		open, err := records.OpenDefects(ctx, tx, issue.Key)
+		must(t, err)
+		if len(open) != 3 || open[0].ID != ids["named"] || open[0].Person != "alice" || open[1].Person != "" || open[2].Person != "" {
+			t.Fatalf("the open requests = %+v, want the three with alice kept on the first alone", open)
+		}
+	})
+	openOnes := func() []int64 {
+		t.Helper()
+		var ids []int64
+		inTx(t, st, func(tx pgx.Tx) {
+			open, err := records.OpenDefects(ctx, tx, issue.Key)
+			must(t, err)
+			for _, defect := range open {
+				ids = append(ids, defect.ID)
+			}
+		})
+		return ids
+	}
+	for _, step := range []struct {
+		name, person string
+		ends         int64
+		open         []int64
+	}{
+		{name: "a session's done", ends: 1, open: []int64{ids["named"], ids["unnamed"]}},
+		{name: "another person's done", person: "bob", ends: 1, open: []int64{ids["named"]}},
+		{name: "the asker's own done", person: "alice", ends: 1},
+	} {
+		inTx(t, st, func(tx pgx.Tx) {
+			ended, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, step.person, at.Add(time.Hour))
+			if err != nil || ended != step.ends {
+				t.Fatalf("%s ended %d requests, %v, want %d", step.name, ended, err, step.ends)
+			}
+		})
+		if got := openOnes(); !reflect.DeepEqual(got, step.open) {
+			t.Fatalf("the open requests after %s = %v, want %v", step.name, got, step.open)
+		}
+	}
 }
 
 // A read of the checks' states is the issue's newest read: a later read replaces it, and a read

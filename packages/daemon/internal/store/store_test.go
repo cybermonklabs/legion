@@ -1127,7 +1127,8 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // the givers of a plan version (20261124033010) and the parent of a plan task (20261124022547) add
 // a column to 20261117034837's issue_plans and plan_tasks: applied as main's, before that table
 // exists, each fails on the missing table. So does the launch totals' 20261125171320, which alters
-// step_starts (20261117004117). The merged-new-work migration's 20261128022326 is the last
+// step_starts (20261117004117), and the request asker's 20261129024150, which alters
+// 20261128022325's defects. The merged-new-work migration's 20261128022326 is the last
 // migration that writes outbox_kind_check: it stands above the done-by-checks 20261128022325, the
 // run retros' 20261126164240, the state events' 20261126163320, the merge holds' 20261126110259,
 // main's 20261122154643, the design news's 20261119203047 and main's 20261119003157, which write
@@ -1155,7 +1156,7 @@ var thisRelease = map[int]bool{
 	20261117023932: true, 20261117034837: true, 20261117064152: true, 20261119003157: true,
 	20261119203047: true, 20261122154643: true, 20261123212127: true, 20261124022547: true,
 	20261124033010: true, 20261125171320: true, 20261126110259: true, 20261126163320: true, 20261126164240: true,
-	20261128022325: true, 20261128022326: true,
+	20261128022325: true, 20261128022326: true, requestAskerVersion: true,
 }
 
 const idleRelease = 20261101222956
@@ -1228,10 +1229,11 @@ func TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan(t *testing.
 		// A database main migrated once it took the merge holds' 20261126110259, which is every
 		// deployment running main since then. It lacks the done-by-checks migration, which stands
 		// above 20261126110259, and the merged-new-work one, which stands above that and changes
-		// its table of defects, so the upgrade applies both after that list, as a fresh database
-		// does. The last list is the last word, and it must name merge_holds_changed too.
+		// its table of defects, and the request asker's, which alters that table too, so the
+		// upgrade applies all three after that list, as a fresh database does. The last list is
+		// the last word, and it must name merge_holds_changed too.
 		{"a database main migrated with the merge holds", func(m migrations.Migration) bool {
-			return m.Version != doneByChecksVersion && m.Version != mergedNewWorkVersion
+			return m.Version != doneByChecksVersion && m.Version != mergedNewWorkVersion && m.Version != requestAskerVersion
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

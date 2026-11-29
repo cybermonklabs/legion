@@ -2,6 +2,8 @@ package workflow
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,11 +96,13 @@ func (r *waitRig) waitsOn(issue string, requester claim.Role) record.MergeRead {
 	return read
 }
 
-// requestSeen is one request row (kind request) as these tests read it.
+// requestSeen is one request row (kind request) as these tests read it: person is the asker it
+// keeps (record.Defect.Person).
 type requestSeen struct {
 	id        int64
 	role      claim.Role
 	text      string
+	person    string
 	carriedBy uint64
 	withdrawn string
 }
@@ -106,7 +110,7 @@ type requestSeen struct {
 // requests is every request row of issue, oldest first.
 func (r *waitRig) requests(issue string) []requestSeen {
 	r.t.Helper()
-	rows, err := r.pool.Query(r.t.Context(), `select id, role, text, coalesce(carried_by, 0), coalesce(withdraw_reason, '')
+	rows, err := r.pool.Query(r.t.Context(), `select id, role, text, person, coalesce(carried_by, 0), coalesce(withdraw_reason, '')
 		from defects where issue = $1 and kind = 'request' order by id`, issue)
 	if err != nil {
 		r.t.Fatalf("read the requests of %s: %v", issue, err)
@@ -117,7 +121,7 @@ func (r *waitRig) requests(issue string) []requestSeen {
 		var row requestSeen
 		var role string
 		var carried int64
-		if err := rows.Scan(&row.id, &role, &row.text, &carried, &row.withdrawn); err != nil {
+		if err := rows.Scan(&row.id, &role, &row.text, &row.person, &carried, &row.withdrawn); err != nil {
 			r.t.Fatalf("scan a request of %s: %v", issue, err)
 		}
 		row.role, row.carriedBy = claim.Role(role), uint64(carried)
@@ -150,10 +154,11 @@ func (r *waitRig) answered(issue string, generation uint64, merge record.Merge) 
 // A request for new work on a closed child whose record shows no merge (NONE) waits for its merge
 // read, and survives every later event while it waits: a rank change and a label change before the
 // read lands lose nothing, and the read starts one change carrying the request as it stood. Each
-// request keeps who asked and its text through the read. A person's later request makes the
-// pending request the person's, before the read's first turn and after its fact was prepared. A
-// later request of a session, the controller's or an architect's, changes neither the person nor
-// the text, and neither does an event a session wrote.
+// request keeps who asked, its text and the person who asked (record.MergeRead.Person, then
+// record.Defect.Person) through the read. A person's later request makes the pending request the
+// person's, before the read's first turn and after its fact was prepared. A later request of a
+// session, the controller's or an architect's, changes neither the person nor the text, and
+// neither does an event a session wrote.
 func TestAPendingRequestSurvivesItsUnreadMergeRead(t *testing.T) {
 	t.Parallel()
 
@@ -183,9 +188,15 @@ func TestAPendingRequestSurvivesItsUnreadMergeRead(t *testing.T) {
 			closedChild(t, rig, false)
 			rig.fact(todoBy(who, 2))
 			asker := map[string]claim.Role{"person": record.RequesterPerson, "operator": record.RequesterPerson, "architect": claim.RoleArchitect}[who]
+			person := map[string]string{"person": "a-person", "operator": "operator", "architect": ""}[who]
 			read := rig.waitsOn(waitChild, asker)
+			if read.Person != person {
+				t.Fatalf("the merge read of %s's request names the person %q, want %q", who, read.Person, person)
+			}
 			rig.answered(waitChild, waitGeneration, mnwMerge)
-			rig.changeFor(waitChild, asker, read.Request)
+			if got := rig.changeFor(waitChild, asker, read.Request); got.person != person {
+				t.Fatalf("the request row of %s's request names the person %q, want %q", who, got.person, person)
+			}
 		})
 	}
 
@@ -221,11 +232,17 @@ func TestAPendingRequestSurvivesItsUnreadMergeRead(t *testing.T) {
 			if person.Request == controller.Request {
 				t.Fatalf("the pending request kept the controller's text %q, want the operator's", controller.Request)
 			}
+			if controller.Person != "" || person.Person != "operator" {
+				t.Fatalf("the merge read named the person %q for the controller's request and %q after the operator's, want none and operator",
+					controller.Person, person.Person)
+			}
 			if tc.progress != nil && person.Progress.Attempts != tc.progress.Attempts {
 				t.Fatalf("the read's progress after the person's request = %+v, want the executor's as it stood", person.Progress)
 			}
 			rig.answered(waitChild, waitGeneration, mnwMerge)
-			rig.changeFor(waitChild, record.RequesterPerson, person.Request)
+			if got := rig.changeFor(waitChild, record.RequesterPerson, person.Request); got.person != "operator" {
+				t.Fatalf("the request row after the operator's takeover names the person %q, want operator", got.person)
+			}
 		})
 	}
 
@@ -240,11 +257,13 @@ func TestAPendingRequestSurvivesItsUnreadMergeRead(t *testing.T) {
 		session := todoBy("session", 5)
 		session.Rank = "W"
 		rig.fact(session)
-		if again := rig.waitsOn(waitChild, record.RequesterPerson); again.Request != person.Request {
-			t.Fatalf("the pending request after later requests = %q, want the person's, %q", again.Request, person.Request)
+		if again := rig.waitsOn(waitChild, record.RequesterPerson); again.Request != person.Request || again.Person != "a-person" {
+			t.Fatalf("the pending request after later requests = %q of %q, want the person's, %q of a-person", again.Request, again.Person, person.Request)
 		}
 		rig.answered(waitChild, waitGeneration, mnwMerge)
-		rig.changeFor(waitChild, record.RequesterPerson, person.Request)
+		if got := rig.changeFor(waitChild, record.RequesterPerson, person.Request); got.person != "a-person" {
+			t.Fatalf("the request row names the person %q, want a-person", got.person)
+		}
 	})
 }
 
@@ -326,6 +345,14 @@ func TestAMergeReadAnswerKeepsTheNewerSnapshot(t *testing.T) {
 // the issue, ends the change, so the record names no change open, and marks the request
 // closed_by_person. A request of the controller, withdrawn with its evidence, ends the change with
 // no pull request: the issue stands in verifying again.
+//
+// The request's row keeps who asked (record.Defect.Person), and only that person's own done ends
+// it. Another person's done, and a session's done the daemon takes as a person's move, close the
+// issue and end the change but leave the request open, and the close's message names it and who
+// ends it. That session's done is the controller's on a next-change root that waits for its slot,
+// where no tree runs (sessionStatusWrite). A request whose door named nobody ends on any person's
+// own done, never on a session's. A request of the controller or of an architect ends on any done
+// that closes the issue, as before.
 func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	t.Parallel()
 
@@ -336,8 +363,8 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		rig.fact(todoBy("person", 2))
 		request := rig.requests(waitChild)
 		rig.started(waitChild, changeGeneration, 1)
-		if len(request) != 1 || request[0].role != record.RequesterPerson {
-			t.Fatalf("the requests of %s = %+v, want one of a person", waitChild, request)
+		if len(request) != 1 || request[0].role != record.RequesterPerson || request[0].person != "a-person" {
+			t.Fatalf("the requests of %s = %+v, want one of a person that keeps a-person as its asker", waitChild, request)
 		}
 		result := rig.fact(intake.DefectWithdrawal{Issue: waitChild, Defect: request[0].id, Reason: "the work is done: #43 holds it", By: rig.rootArchitect()})
 		if result.Refusal == nil || result.Refusal.Code != "DEFECT_REQUEST_OF_A_PERSON" {
@@ -377,4 +404,126 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 				waitChild, got.Phase, got.NextChange, got.Generation, changeGeneration)
 		}
 	})
+
+	// closedBy is the child's done at seq by closer: a Dispatch user's event, or, where closer is
+	// empty, an event a session wrote, which the daemon takes as a person's move on a child.
+	closedBy := func(closer string, seq int64) intake.DispatchIssue {
+		done := todoBy("", seq)
+		done.Status, done.Type = "done", "issue.closed"
+		if closer == "" {
+			done.ActorSession = "ses-elsewhere"
+		} else {
+			done.PersonActor = closer
+		}
+		return done
+	}
+	for _, tc := range []struct {
+		name, asker string
+		role        claim.Role
+		// person is the asker the row keeps, and closer the person whose done closes the issue,
+		// empty for a session's done.
+		person, closer string
+		ends           bool
+	}{
+		{name: "the asker's own done ends a person's request", asker: "person", role: record.RequesterPerson, person: "a-person",
+			closer: "a-person", ends: true},
+		{name: "another person's done leaves a person's request open", asker: "person", role: record.RequesterPerson, person: "a-person",
+			closer: "b-person"},
+		{name: "any person's done ends a request whose door named nobody", asker: "session", role: record.RequesterPerson, closer: "b-person",
+			ends: true},
+		{name: "a session's done leaves a request whose door named nobody open", asker: "session", role: record.RequesterPerson},
+		{name: "another person's done ends a request of the controller", asker: "controller", role: claim.RoleController, closer: "b-person",
+			ends: true},
+		{name: "a session's done ends a request of an architect", asker: "architect", role: claim.RoleArchitect, ends: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			closedChild(t, rig, true)
+			rig.fact(todoBy(tc.asker, 2))
+			started := rig.started(waitChild, changeGeneration, 1)
+			request := rig.requests(waitChild)
+			if len(request) != 1 || request[0].role != tc.role || request[0].person != tc.person {
+				t.Fatalf("the requests of %s = %+v, want one of %s that keeps %q as its asker", waitChild, request, tc.role, tc.person)
+			}
+			rig.fact(closedBy(tc.closer, started.LastDispatchSeq+1))
+			if got := rig.issue(waitChild); got.Phase != phase.Done || got.NextChange != 0 {
+				t.Fatalf("%s stands in %s with change %d open after the done, want done with no change open: the close stands whoever wrote it",
+					waitChild, got.Phase, got.NextChange)
+			}
+			want := ""
+			if tc.ends {
+				want = record.DefectClosedByPerson
+			}
+			if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != want {
+				t.Fatalf("the request after the done of %q = %+v, want its withdrawal %q", tc.closer, got, want)
+			}
+			closeMessage(t, rig, waitChild, request[0], !tc.ends)
+		})
+	}
+
+	t.Run("the controller's done on a next-change root that waits for its slot leaves a person's request open", func(t *testing.T) {
+		t.Parallel()
+		rig := newWaitRig(t, "")
+		mergedRoot(t, rig)
+		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+		rig.stands(waitRoot, phase.Verifying, "testing")
+		// A labelled root's todo: the change waits for its slot at admitted, a root handed to Legion
+		// whose tree no promotion opened for this generation yet (record.QueuedRoot).
+		root := func(seq int64, status string) intake.DispatchIssue {
+			return intake.DispatchIssue{Key: waitRoot, Seq: seq, Type: "issue.updated", Status: status, Title: "root", Rank: "U",
+				ResolvedRepo: waitRepo, ClaimKnown: true, HandedOver: true, Labels: []string{"legion"}}
+		}
+		todo := root(2, "todo")
+		todo.PersonActor = "a-person"
+		rig.fact(todo)
+		started := rig.started(waitRoot, changeGeneration, 1)
+		if !started.HandedOver {
+			t.Fatalf("%s's next change is not handed to Legion, want a root that waits for its slot", waitRoot)
+		}
+		request := rig.requests(waitRoot)
+		if len(request) != 1 || request[0].role != record.RequesterPerson || request[0].person != "a-person" {
+			t.Fatalf("the requests of %s = %+v, want one of a person that keeps a-person as its asker", waitRoot, request)
+		}
+		done := root(started.LastDispatchSeq+1, "done")
+		done.Type, done.ActorSession = "issue.closed", "ses-controller"
+		rig.fact(done)
+		if got := rig.issue(waitRoot); got.NextChange != 0 {
+			t.Fatalf("%s holds change %d open after the controller's done, want none: the daemon takes that done as a person's move where no tree runs",
+				waitRoot, got.NextChange)
+		}
+		if got := rig.requests(waitRoot); len(got) != 1 || got[0].withdrawn != "" {
+			t.Fatalf("the request after the controller's done = %+v, want it open: only a-person's own done ends it", got)
+		}
+		closeMessage(t, rig, waitRoot, request[0], true)
+	})
+}
+
+// closeMessage fails the test unless the one message of the done that closed issue, which names
+// what its close waited for, names request left open and who ends it, where open says so, and
+// names it as left open nowhere otherwise.
+func closeMessage(t *testing.T, rig *waitRig, issue string, request requestSeen, open bool) {
+	t.Helper()
+	var found []string
+	for _, body := range messageBodies(t, rig.pool) {
+		if strings.HasPrefix(body, "A person closed "+issue+" ") {
+			found = append(found, body)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("the messages of the close of %s = %q, want one", issue, found)
+	}
+	if !open {
+		if left := fmt.Sprintf("Request %d stays open", request.id); strings.Contains(found[0], left) {
+			t.Fatalf("the message of the close of %s = %q, which names request %d left open, want it ended", issue, found[0], request.id)
+		}
+		return
+	}
+	left := fmt.Sprintf("Request %d stays open: only a person's own done ends it with no pull request.", request.id)
+	if request.person != "" {
+		left = fmt.Sprintf("Request %d stays open: only %s, who asked for it, ends it with no pull request.", request.id, request.person)
+	}
+	if !strings.Contains(found[0], left) {
+		t.Fatalf("the message of the close of %s = %q, want it to say %q", issue, found[0], left)
+	}
 }

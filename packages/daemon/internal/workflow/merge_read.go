@@ -39,8 +39,10 @@ func requestedTask(issue record.Issue) string {
 
 // Request is one request for new work on an issue (D17): who asked (record.RequesterPerson,
 // claim.RoleController or claim.RoleArchitect), the text its request row keeps, and the person
-// whose event or grant asked, empty where no person's did. An unattributed request counts as a
-// person's for who asked, and confirms nothing: only Person names a person.
+// whose event or grant asked for a request of a person, empty where no person's did. Person is what
+// the request's row keeps as its asker (record.Defect.Person): only that person's own done ends the
+// request with no pull request. An unattributed request counts as a person's for who asked, and
+// confirms nothing: any person's own done ends it, and a session's never does.
 type Request struct {
 	Requester claim.Role
 	Text      string
@@ -49,8 +51,10 @@ type Request struct {
 
 // RequestOf is the request fact makes, a move of its issue to todo: who asked is the route's own
 // (intake.DispatchIssue.Requester) for a route's own write, and a person's for every other event,
-// a boot listing's among them. Its text names the event that made it, and who wrote it. The daemon
-// never reads the comment a controller writes beside its request: the owner reads it.
+// a boot listing's among them. A request of a person names the person whose event or grant wrote
+// it (intake.DispatchIssue.PersonActor), which the boot listing, a session's event and an event of
+// no user name none of. Its text names the event that made it, and who wrote it. The daemon never
+// reads the comment a controller writes beside its request: the owner reads it.
 func RequestOf(fact intake.DispatchIssue) Request {
 	requester := fact.Requester
 	if requester == "" {
@@ -67,13 +71,18 @@ func RequestOf(fact intake.DispatchIssue) Request {
 	if event == "" {
 		event = "the listing"
 	}
-	return Request{Requester: requester, Person: fact.PersonActor,
+	person := ""
+	if requester == record.RequesterPerson {
+		person = fact.PersonActor
+	}
+	return Request{Requester: requester, Person: person,
 		Text: fmt.Sprintf("%s set %s to %s (%s, Dispatch sequence %d)", by, fact.Key, fact.Status, event, fact.Seq)}
 }
 
 // RecordedRequest is the request an issue's own record shows and no event of this transaction
-// brings: a stranded child's accepted todo at its root's promotion, or a merge read's apply where
-// the row it rereads is gone. It names no actor, so it counts as a person's (D17).
+// brings: a stranded child's accepted todo at its root's promotion, or a hand-over the outbox
+// completes (admit's consumeHandover). It names no actor, so it counts as a person's that names no
+// person (D17).
 func RecordedRequest(issue record.Issue) Request {
 	return Request{Requester: record.RequesterPerson,
 		Text: fmt.Sprintf("the record shows %s at todo since Dispatch sequence %d", issue.Key, issue.LastDispatchSeq)}
@@ -172,7 +181,7 @@ func (e *Engine) waitForRead(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		return nil
 	}
 	queued, err := e.store.QueueMergeRead(ctx, tx, record.MergeRead{Issue: issue.Key, Generation: issue.Generation,
-		Requester: req.Requester, Request: req.Text}, e.now())
+		Requester: req.Requester, Request: req.Text, Person: req.Person}, e.now())
 	if err != nil {
 		return err
 	}
@@ -289,10 +298,10 @@ func requestedChangeReasons(open []record.Defect) []record.Defect {
 // read (record.Store.PendingMergeRead). Any such event asks one read of the issue's links, since a
 // person ends the wait by linking the merged pull request. A later request by a person, a move to
 // todo the route made for them or a status move of theirs, makes the pending request the
-// person's: its asker and its text replace the row's. A later request of a session, the
-// controller's or an architect's, changes neither, nor does an edit, an echo or the listing. An
-// issue whose record, read in this transaction, shows no such request (Issue.MergeReadWaits)
-// writes nothing.
+// person's: its asker, its text and its person replace the row's. A later request of a session,
+// the controller's or an architect's, changes none of them, nor does an edit, an echo or the
+// listing. An issue whose record, read in this transaction, shows no such request
+// (Issue.MergeReadWaits) writes nothing.
 func (e *Engine) pendingRequestEvent(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
 	if !issue.MergeReadWaits {
 		return nil
@@ -306,7 +315,7 @@ func (e *Engine) pendingRequestEvent(ctx context.Context, tx pgx.Tx, issue recor
 		return nil
 	}
 	req := RequestOf(fact)
-	taken, err := e.store.TakeOverMergeRead(ctx, tx, issue.Key, req.Requester, req.Text)
+	taken, err := e.store.TakeOverMergeRead(ctx, tx, issue.Key, req.Requester, req.Text, req.Person)
 	if err != nil || !taken {
 		return err
 	}
@@ -363,10 +372,11 @@ func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.
 }
 
 // MergeReadRequest is the standing request a merge read's fact answers (intake.MergeRead), read
-// again under the fact lock: the issue as its record holds it and who asked and what, from the
-// standing merge_read row as it stands now, never from the executor's copy (D17, "The merge read",
-// step 4). It answers false where the fact applies to nothing: the record holds another generation,
-// the issue is no longer at done with the status todo, or no row of the fact's generation stands.
+// again under the fact lock: the issue as its record holds it and who asked, what and which person,
+// from the standing merge_read row as it stands now, never from the executor's copy (D17, "The
+// merge read", step 4). It answers false where the fact applies to nothing: the record holds
+// another generation, the issue is no longer at done with the status todo, or no row of the fact's
+// generation stands.
 func (e *Engine) MergeReadRequest(ctx context.Context, tx pgx.Tx, fact intake.MergeRead) (record.Issue, Request, bool, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || issue.Generation != fact.Generation || issue.Phase != phase.Done || issue.Status != "todo" {
@@ -376,7 +386,7 @@ func (e *Engine) MergeReadRequest(ctx context.Context, tx pgx.Tx, fact intake.Me
 	if err != nil || pending == nil || pending.Read.Generation != fact.Generation {
 		return record.Issue{}, Request{}, false, err
 	}
-	return *issue, Request{Requester: pending.Read.Requester, Text: pending.Read.Request}, true, nil
+	return *issue, Request{Requester: pending.Read.Requester, Text: pending.Read.Request, Person: pending.Read.Person}, true, nil
 }
 
 // mergeRead applies the merge read's answer (intake.MergeRead) under the fact lock, where its

@@ -43,7 +43,7 @@ const (
 // claim.RoleArchitect.
 const RequesterPerson claim.Role = "person"
 
-// DefectClosedByPerson is the withdrawal reason of each defect still open when a person's done
+// DefectClosedByPerson is the withdrawal reason of each defect a person's done ended when it
 // closed its issue (CloseDefectsByPerson): the person's word ended it, and no change carried it.
 const DefectClosedByPerson = "closed_by_person"
 
@@ -52,9 +52,11 @@ const DefectClosedByPerson = "closed_by_person"
 // for a reason the daemon read. Head is the head of the pull request the role saw the defect at,
 // for a reported defect. Check is the block id of the check it is about: always for a check's
 // reason, and where the role named one for a reported defect. Result is the id of the deciding
-// result of a check's reason. CarriedBy is the generation of the change that carries it, 0 for
-// none yet. MergedAt is when that change merged, WithdrawnAt when a withdrawal ended it, with its
-// reason.
+// result of a check's reason. Person is the person who asked for a request of a person
+// (DefectKindRequest, RequesterPerson): the Dispatch id of the user whose event asked, or the
+// operator's for its grant, and empty where the door named no person and on every other row.
+// CarriedBy is the generation of the change that carries it, 0 for none yet. MergedAt is when that
+// change merged, WithdrawnAt when a withdrawal ended it, with its reason.
 type Defect struct {
 	ID             int64
 	Issue          string
@@ -65,6 +67,7 @@ type Defect struct {
 	Head           string
 	Check          string
 	Result         string
+	Person         string
 	ReportedAt     time.Time
 	CarriedBy      uint64
 	MergedAt       *time.Time
@@ -90,7 +93,7 @@ type CheckRead struct {
 	RecordedAt time.Time
 }
 
-const defectColumns = `id, issue, generation, kind, text, role, head, check_block, result_id, reported_at, coalesce(carried_by, 0),
+const defectColumns = `id, issue, generation, kind, text, role, head, check_block, result_id, person, reported_at, coalesce(carried_by, 0),
 	merged_at, withdrawn_at, withdraw_reason`
 
 func (s *Postgres) PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int64, error) {
@@ -103,16 +106,18 @@ func (s *Postgres) PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int
 		return 0, fmt.Errorf("record a defect of %s: it says when it was reported", defect.Issue)
 	case defect.Generation > maxInt64 || defect.CarriedBy > maxInt64:
 		return 0, fmt.Errorf("record a defect of %s: generation %d or %d does not fit a bigint", defect.Issue, defect.Generation, defect.CarriedBy)
+	case defect.Person != "" && (defect.Kind != DefectKindRequest || defect.Role != RequesterPerson):
+		return 0, fmt.Errorf("record a %s defect of %s: only a request of a person names the person who asked", defect.Kind, defect.Issue)
 	}
 	var carriedBy any
 	if defect.CarriedBy != 0 {
 		carriedBy = int64(defect.CarriedBy)
 	}
 	var id int64
-	if err := tx.QueryRow(ctx, `insert into defects (issue, generation, kind, text, role, head, check_block, result_id, reported_at, carried_by)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning id`,
+	if err := tx.QueryRow(ctx, `insert into defects (issue, generation, kind, text, role, head, check_block, result_id, person, reported_at, carried_by)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning id`,
 		defect.Issue, int64(defect.Generation), string(defect.Kind), defect.Text, string(defect.Role), defect.Head, defect.Check,
-		defect.Result, defect.ReportedAt, carriedBy).Scan(&id); err != nil {
+		defect.Result, defect.Person, defect.ReportedAt, carriedBy).Scan(&id); err != nil {
 		return 0, fmt.Errorf("record a %s defect of %s: %w", defect.Kind, defect.Issue, err)
 	}
 	return id, nil
@@ -253,9 +258,11 @@ func (s *Postgres) MergeDefects(ctx context.Context, tx pgx.Tx, issue string, ge
 	return nil
 }
 
-func (s *Postgres) CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue string, at time.Time) (int64, error) {
-	tag, err := tx.Exec(ctx, `update defects set withdrawn_at = $2, withdraw_reason = $3
-		where issue = $1 and withdrawn_at is null and merged_at is null`, issue, at, DefectClosedByPerson)
+func (s *Postgres) CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue, person string, at time.Time) (int64, error) {
+	tag, err := tx.Exec(ctx, `update defects set withdrawn_at = $3, withdraw_reason = $4
+		where issue = $1 and withdrawn_at is null and merged_at is null
+		and (kind <> $5 or role <> $6 or ($2 <> '' and person in ('', $2)))`,
+		issue, person, at, DefectClosedByPerson, string(DefectKindRequest), string(RequesterPerson))
 	if err != nil {
 		return 0, fmt.Errorf("mark the open defects of %s closed by a person: %w", issue, err)
 	}
@@ -268,7 +275,7 @@ func scanDefect(row scanner) (Defect, error) {
 	var kind, role string
 	var mergedAt, withdrawnAt *time.Time
 	if err := row.Scan(&defect.ID, &defect.Issue, &generation, &kind, &defect.Text, &role, &defect.Head, &defect.Check, &defect.Result,
-		&defect.ReportedAt, &carriedBy, &mergedAt, &withdrawnAt, &defect.WithdrawReason); err != nil {
+		&defect.Person, &defect.ReportedAt, &carriedBy, &mergedAt, &withdrawnAt, &defect.WithdrawReason); err != nil {
 		return Defect{}, err
 	}
 	if generation < 0 || carriedBy < 0 {
