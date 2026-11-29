@@ -111,7 +111,7 @@ func TestASessionOperatorDoesNotLowerTheAppliedGeneration(t *testing.T) {
 		_, err = tx.Exec(ctx, `update `+schema+`.person_replacement_generations set session_generation = 0 where person = $1`, person)
 		return err
 	}
-	if err := lower(t); !store.IsCheckViolation(err) {
+	if err := lower(t); !isCheckViolation(err) {
 		t.Errorf("under a session operator `<` that answers false, lowering the applied generation answered %v; want it refused with SQLSTATE 23514", err)
 	}
 	if err := lower(t, `alter function `+schema+`.guard_person_replacement_generations() reset search_path`); err != nil {

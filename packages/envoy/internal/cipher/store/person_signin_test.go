@@ -733,7 +733,7 @@ func TestTheDatabaseHoldsASignInsApproveToItsOwnDecision(t *testing.T) {
 						}
 						return
 					}
-					if !store.IsCheckViolation(err) {
+					if !isCheckViolation(err) {
 						t.Errorf("write returned %v; want SQLSTATE 23514", err)
 					}
 					if err := attempt.Rollback(ctx); err != nil {

@@ -2,9 +2,11 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
@@ -54,7 +56,8 @@ func TestTheDatabaseRefusesAnyChangeOfACredentialsDispatchScopes(t *testing.T) {
 		return err
 	}
 	for _, change := range changes {
-		if err := attempt(change.statement); !store.IsCheckViolation(err) {
+		var pgError *pgconn.PgError
+		if err := attempt(change.statement); !errors.As(err, &pgError) || pgError.Code != "23514" {
 			t.Errorf("%s answered %v, want it refused with SQLSTATE 23514: a credential's Dispatch scopes never change", change.name, err)
 		}
 	}

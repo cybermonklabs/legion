@@ -108,12 +108,6 @@ func IsUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
-// IsCheckViolation reports whether err is Postgres's check_violation (23514).
-func IsCheckViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23514"
-}
-
 // listenerPoolSize bounds the pool Listener takes its connection from. One listener dials
 // through it - the cross-pod secret-reread fan-out (internal/cipher/reread) - and the connection
 // is hijacked as soon as it is opened, so it leaves with its caller and the pool holds none
