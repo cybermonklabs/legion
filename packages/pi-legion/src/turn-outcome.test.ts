@@ -338,6 +338,29 @@ test("a run stopped before appending a message posts its own outcome", async () 
   ]);
 });
 
+// A job's result starts a run after the end the host published while it waited on that job, and
+// the host drops its saved end when the run starts (`session/agent-session.ts:5756-5761` at the
+// pinned tag). The cost cap can stop that run before its model call: its end carries the last
+// message of the end before it, and it is still the run's own end, not a republication.
+test("a run a job's result starts that appends no reply posts its own outcome", async () => {
+  const { report, runStarted, replyArrived, stopPassed, posted } = rig();
+  const reply = { role: "assistant", stopReason: "toolUse" };
+  const messages = [reply];
+
+  runStarted(SESSION);
+  replyArrived(SESSION, reply);
+  await report(SESSION, { messages, willContinue: true, awaitingAsyncWork: true });
+  expect(posted).toHaveLength(1);
+
+  runStarted(SESSION);
+  stopPassed(SESSION, undefined);
+  await report(SESSION, { messages: [...messages] });
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([
+    [1, "clean"],
+    [2, "clean"],
+  ]);
+});
+
 test("a republished refusal posts only once the host stops continuing it", async () => {
   const { report, inputArrived, runStarted, replyArrived, stopPassed, posted } = rig();
   inputArrived(SESSION, { text: "Continue the task.", source: "rpc" });
@@ -444,6 +467,25 @@ test("a retry stopped before replying posts its own outcome even when its start 
 
   stopPassed(SESSION, undefined);
   await report(SESSION, { messages: [...messages] });
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([
+    [1, "clean"],
+    [2, "clean"],
+  ]);
+});
+
+// The same retry when the host defers its end on a background job: that end comes before any
+// `session_stop` pass (`session/agent-session.ts:7241-7257` at the pinned tag), and no start comes
+// between it and the end it retries. The run's replies tell it apart: no `message_end` delivered
+// its last assistant message since the retry's start, so the retry appended none.
+test("a deferred retry stopped before replying posts its own outcome even when its start arrived early", async () => {
+  const { report, runStarted, replyArrived, posted } = rig();
+  const reply = { role: "assistant", stopReason: "stop" };
+  const messages = [reply];
+  runStarted(SESSION);
+  replyArrived(SESSION, reply);
+  runStarted(SESSION);
+  await report(SESSION, { messages, willContinue: true });
+  await report(SESSION, { messages: [...messages], willContinue: true, awaitingAsyncWork: true });
   expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([
     [1, "clean"],
     [2, "clean"],
