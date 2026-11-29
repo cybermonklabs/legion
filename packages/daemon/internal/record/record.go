@@ -2110,9 +2110,10 @@ type ProductionCheck struct {
 	// change ended in, as this release's workflow.openCheck writes it beside OpenedGeneration. 0
 	// binds no generation: a check opened by a release before the column runs on as that release
 	// ran it, and never meets the close's production term. No boot fills it, so it also tells such
-	// a check from one this release opened (NamedBy). OpenedGeneration is the same number where
-	// both are written; whether a merge already has its check is read from that one
-	// (workflow's Engine.checkOfMerge).
+	// a check from one this release opened: NamedBy, productionTerm and the close's reads of the
+	// check of the issue's generation take it. OpenedGeneration is the same number where both are
+	// written; whether a merge already has its check is read from that one
+	// (workflow's Engine.checkOfMerge, which says why the two answer alike).
 	Generation uint64
 	// LookID is the secret id of the current look: only the look's own task gives it to the
 	// checking role, and the role's report of the look gives it back (workflow's startLook makes

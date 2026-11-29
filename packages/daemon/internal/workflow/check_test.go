@@ -537,65 +537,69 @@ func TestAReopenedRootsCheckStartsNoLookWhileItRunsAgain(t *testing.T) {
 
 // A done child a person parks and sets done again leaves twice more, each a close of the same
 // merge: the check it has stands, recorded or open, and no second check is opened over it, no
-// second bound row queued, no look started (checkOfMerge). That holds for a recorded check an older
-// binary opened and closed before this release too, which the boot gave no generation, since it
-// gives one to an open check alone: its OpenedGeneration and Generation stay 0, and the merge alone
-// decides it. A rerun's merge, of another pull request, still replaces a check (openCheck;
+// second bound row queued, no look started, and the second done frees the pod, since the check of
+// its merge has closed (checkOfMerge, for openCheck and for podFree). That holds for a recorded
+// check that main opened, with its OpenedGeneration and no Generation, and for one an older binary
+// opened and closed before this release, which the boot gave no generation, since it gives one to
+// an open check alone: both of its fields stay 0, and the merge alone decides it. A rerun's merge,
+// of another pull request, still replaces a check (openCheck;
 // TestAReplacedOpenCheckClosesNotRunNamingTheMergeThatReplacedIt).
 func TestADoneChildSetDoneAgainKeepsItsChecks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		older bool
+		name string
+		// left is how the recorded check's row is left before the park, "" for as this release
+		// writes it, and opened and generation are the two generations it then holds.
+		left               string
+		opened, generation uint64
 	}{
-		{name: "a check this release opened and recorded"},
-		{name: "a recorded check an older binary opened and closed before this release", older: true},
+		{name: "a check this release opened and recorded", opened: 7, generation: 7},
+		{name: "a recorded check main opened, with no generation of this release", left: "generation = 0", opened: 7},
+		{name: "a recorded check an older binary opened and closed before this release",
+			left: "opened_generation = null, look_id = null, look_id_look = null, look_id_opened_at = null, generation = 0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			doneChildSetDoneAgainKeepsItsCheck(t, tc.older)
+			rig := childCheckRig(t)
+			rig.apply("report", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pass", Summary: "seen"})
+			if tc.left != "" {
+				if _, err := rig.pool.Exec(context.Background(), "update production_checks set "+tc.left+" where issue = 'LEGION-209'"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			recorded := productionCheck(t, rig.pool, "LEGION-209")
+			if recorded.Open() || recorded.OpenedGeneration != tc.opened || recorded.Generation != tc.generation {
+				t.Fatalf("the recorded check = %+v, want it closed at opened generation %d and generation %d", recorded, tc.opened, tc.generation)
+			}
+			bounds := outboxKindCount(t, rig.pool, "LEGION-209", record.OutboxKindCheckBound)
+
+			rig.apply("parked", intake.DispatchIssue{Key: "LEGION-209", Seq: 3, Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V"})
+			// Admission, which runs after the engine on each event, records the observation the
+			// engine kept its hands off (the parked status, the sequence); the rig's admission stub
+			// records nothing, so the row is moved by hand to what the daemon would hold at the next
+			// event.
+			if _, err := rig.pool.Exec(context.Background(), "update issues set status = 'backlog', dispatch_status = 'backlog', last_dispatch_seq = 3 where key = 'LEGION-209'"); err != nil {
+				t.Fatal(err)
+			}
+			suspended := len(issueSuspensions(t, rig.pool, "LEGION-209"))
+			rig.apply("done-again", intake.DispatchIssue{Key: "LEGION-209", Seq: 4, Type: "issue.updated", Status: "done", Title: "child", Parent: "LEGION-208", Rank: "V"})
+			if got := superviseRequests(t, rig.pool, "issue_close"); got["LEGION-209/planner"] != 2 {
+				t.Fatalf("issue_close rows = %v, want the second done to have left again (two of the planner's)", got)
+			}
+			check := productionCheck(t, rig.pool, "LEGION-209")
+			if check.Open() || check.Outcome != recorded.Outcome || !check.OpenedAt.Equal(recorded.OpenedAt) || check.Looks != recorded.Looks {
+				t.Fatalf("the check after the child was set done again = %+v, want the recorded one kept: %+v", check, recorded)
+			}
+			if got := outboxKindCount(t, rig.pool, "LEGION-209", record.OutboxKindCheckBound); got != bounds {
+				t.Fatalf("check_bound rows = %d, want %d: no second check was opened", got, bounds)
+			}
+			if starts := superviseRowsOf(t, rig.pool, "LEGION-209", "start"); len(starts) != 1 {
+				t.Fatalf("start rows = %+v, want look 1's alone", starts)
+			}
+			if got := issueSuspensions(t, rig.pool, "LEGION-209")[suspended:]; len(got) != 1 {
+				t.Fatalf("issue suspensions of the second done = %+v, want one: the check of its merge has closed, so the pod is free", got)
+			}
 		})
-	}
-}
-
-// doneChildSetDoneAgainKeepsItsCheck is TestADoneChildSetDoneAgainKeepsItsChecks's walk, with the
-// recorded check left as an older binary leaves it where older says so.
-func doneChildSetDoneAgainKeepsItsCheck(t *testing.T, older bool) {
-	t.Helper()
-	rig := childCheckRig(t)
-	rig.apply("report", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pass", Summary: "seen"})
-	if older {
-		if _, err := rig.pool.Exec(context.Background(), `update production_checks set opened_generation = null, look_id = null, look_id_look = null,
-			look_id_opened_at = null, generation = 0 where issue = 'LEGION-209'`); err != nil {
-			t.Fatal(err)
-		}
-	}
-	recorded := productionCheck(t, rig.pool, "LEGION-209")
-	if recorded.Open() || older && (recorded.OpenedGeneration != 0 || recorded.Generation != 0) {
-		t.Fatalf("the recorded check = %+v, want it closed, with no generation where an older binary left it", recorded)
-	}
-	bounds := outboxKindCount(t, rig.pool, "LEGION-209", record.OutboxKindCheckBound)
-
-	rig.apply("parked", intake.DispatchIssue{Key: "LEGION-209", Seq: 3, Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V"})
-	// Admission, which runs after the engine on each event, records the observation the engine
-	// kept its hands off (the parked status, the sequence); the rig's admission stub records
-	// nothing, so the row is moved by hand to what the daemon would hold at the next event.
-	if _, err := rig.pool.Exec(context.Background(), "update issues set status = 'backlog', dispatch_status = 'backlog', last_dispatch_seq = 3 where key = 'LEGION-209'"); err != nil {
-		t.Fatal(err)
-	}
-	rig.apply("done-again", intake.DispatchIssue{Key: "LEGION-209", Seq: 4, Type: "issue.updated", Status: "done", Title: "child", Parent: "LEGION-208", Rank: "V"})
-	if got := superviseRequests(t, rig.pool, "issue_close"); got["LEGION-209/planner"] != 2 {
-		t.Fatalf("issue_close rows = %v, want the second done to have left again (two of the planner's)", got)
-	}
-	check := productionCheck(t, rig.pool, "LEGION-209")
-	if check.Open() || check.Outcome != recorded.Outcome || !check.OpenedAt.Equal(recorded.OpenedAt) || check.Looks != recorded.Looks {
-		t.Fatalf("the check after the child was set done again = %+v, want the recorded one kept: %+v", check, recorded)
-	}
-	if got := outboxKindCount(t, rig.pool, "LEGION-209", record.OutboxKindCheckBound); got != bounds {
-		t.Fatalf("check_bound rows = %d, want %d: no second check was opened", got, bounds)
-	}
-	if starts := superviseRowsOf(t, rig.pool, "LEGION-209", "start"); len(starts) != 1 {
-		t.Fatalf("start rows = %+v, want look 1's alone", starts)
 	}
 }
 

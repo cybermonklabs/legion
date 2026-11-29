@@ -31,16 +31,14 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 		issue    string
 		wantRole claim.Role
 		wantLook int
-		// wantOpenedAt is the opening of the check whose look ended, zero for the opening the check's
-		// record holds after the cause: a check that a read opened at the rig's moving clock.
-		wantOpenedAt time.Time
 		// wantReported lists the Reported flag of every retire_look row the cause's transaction must
 		// queue, regardless of order.
 		wantReported []bool
 		// run prepares the fixture, records how many retire_look rows stood before the cause, drives
-		// the cause through the engine, and returns the rig's pool so the test can read the rows
-		// added by that cause alone.
-		run func(t *testing.T) (pool *pgxpool.Pool, before int)
+		// the cause through the engine, and returns the rig's pool, so the test can read the rows
+		// added by that cause alone, and the opening of the check whose look ended, as the fixture
+		// set it or read it before the cause.
+		run func(t *testing.T) (pool *pgxpool.Pool, before int, opened time.Time)
 	}
 
 	firstOpened := checkOpened.Add(-24 * time.Hour)
@@ -51,9 +49,8 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 			issue:        "LEGION-209",
 			wantRole:     claim.RoleTester,
 			wantLook:     1,
-			wantOpenedAt: checkOpened,
 			wantReported: []bool{true, false},
-			run: func(t *testing.T) (*pgxpool.Pool, int) {
+			run: func(t *testing.T) (*pgxpool.Pool, int, time.Time) {
 				rig := childCheckRig(t)
 				before := len(superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look"))
 				if res := rig.apply("pass", intake.CheckReport{
@@ -62,7 +59,7 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 				}); res.Refusal != nil {
 					t.Fatalf("report of pass refused: %+v", res.Refusal)
 				}
-				return rig.pool, before
+				return rig.pool, before, checkOpened
 			},
 		},
 		{
@@ -70,9 +67,8 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 			issue:        "LEGION-209",
 			wantRole:     claim.RoleTester,
 			wantLook:     1,
-			wantOpenedAt: checkOpened,
 			wantReported: []bool{true},
-			run: func(t *testing.T) (*pgxpool.Pool, int) {
+			run: func(t *testing.T) (*pgxpool.Pool, int, time.Time) {
 				rig := childCheckRig(t)
 				before := len(superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look"))
 				wake := checkOpened.Add(2 * time.Hour)
@@ -82,7 +78,7 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 				}); res.Refusal != nil {
 					t.Fatalf("report of pending refused: %+v", res.Refusal)
 				}
-				return rig.pool, before
+				return rig.pool, before, checkOpened
 			},
 		},
 		{
@@ -90,9 +86,8 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 			issue:        "LEGION-209",
 			wantRole:     claim.RoleTester,
 			wantLook:     1,
-			wantOpenedAt: checkOpened,
 			wantReported: []bool{true, false},
-			run: func(t *testing.T) (*pgxpool.Pool, int) {
+			run: func(t *testing.T) (*pgxpool.Pool, int, time.Time) {
 				rig := childCheckRig(t)
 				before := len(superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look"))
 				if res := rig.apply("fail", intake.CheckReport{
@@ -101,7 +96,7 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 				}); res.Refusal != nil {
 					t.Fatalf("report of fail refused: %+v", res.Refusal)
 				}
-				return rig.pool, before
+				return rig.pool, before, checkOpened
 			},
 		},
 		{
@@ -109,9 +104,8 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 			issue:        "LEGION-209",
 			wantRole:     claim.RoleTester,
 			wantLook:     1,
-			wantOpenedAt: checkOpened,
 			wantReported: []bool{false},
-			run: func(t *testing.T) (*pgxpool.Pool, int) {
+			run: func(t *testing.T) (*pgxpool.Pool, int, time.Time) {
 				rig := childCheckRig(t)
 				rig.clock.now = checkOpened.Add(CheckLookBound)
 				before := len(superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look"))
@@ -120,7 +114,7 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 				}); res.Refusal != nil {
 					t.Fatalf("look bound refused: %+v", res.Refusal)
 				}
-				return rig.pool, before
+				return rig.pool, before, checkOpened
 			},
 		},
 		{
@@ -128,9 +122,8 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 			issue:        "LEGION-209",
 			wantRole:     claim.RoleTester,
 			wantLook:     1,
-			wantOpenedAt: checkOpened,
 			wantReported: []bool{false},
-			run: func(t *testing.T) (*pgxpool.Pool, int) {
+			run: func(t *testing.T) (*pgxpool.Pool, int, time.Time) {
 				rig := childCheckRig(t)
 				before := len(superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look"))
 				if res := rig.apply("operator-hold", intake.CheckLookEnded{
@@ -138,7 +131,7 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 				}); res.Refusal != nil {
 					t.Fatalf("hold met by start refused: %+v", res.Refusal)
 				}
-				return rig.pool, before
+				return rig.pool, before, checkOpened
 			},
 		},
 		{
@@ -146,15 +139,14 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 			issue:        "LEGION-209",
 			wantRole:     claim.RoleTester,
 			wantLook:     1,
-			wantOpenedAt: checkOpened,
 			wantReported: []bool{false},
-			run: func(t *testing.T) (*pgxpool.Pool, int) {
+			run: func(t *testing.T) (*pgxpool.Pool, int, time.Time) {
 				rig := childCheckRig(t)
 				before := len(superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look"))
 				if res := rig.apply("tester-failed", failedClaim("LEGION-209", claim.RoleTester)); res.Refusal != nil {
 					t.Fatalf("failed claim refused: %+v", res.Refusal)
 				}
-				return rig.pool, before
+				return rig.pool, before, checkOpened
 			},
 		},
 		{
@@ -162,9 +154,8 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 			issue:        "LEGION-208",
 			wantRole:     claim.RoleTester,
 			wantLook:     1,
-			wantOpenedAt: checkOpened,
 			wantReported: []bool{false},
-			run: func(t *testing.T) (*pgxpool.Pool, int) {
+			run: func(t *testing.T) (*pgxpool.Pool, int, time.Time) {
 				rig := rootCheckRig(t)
 				// Root runs again while its check stays open with look 1 already ended, so the
 				// check's bound closes it as not_run via closeCheck -> markCheckClosed.
@@ -184,7 +175,7 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 				if check := productionCheck(t, rig.pool, "LEGION-208"); check == nil || check.Open() || check.Outcome != record.CheckNotRun {
 					t.Fatalf("check after bound while running again = %+v, want closed as not_run", check)
 				}
-				return rig.pool, before
+				return rig.pool, before, checkOpened
 			},
 		},
 		{
@@ -192,9 +183,8 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 			issue:        "LEGION-209",
 			wantRole:     claim.RoleTester,
 			wantLook:     1,
-			wantOpenedAt: firstOpened,
 			wantReported: []bool{false},
-			run: func(t *testing.T) (*pgxpool.Pool, int) {
+			run: func(t *testing.T) (*pgxpool.Pool, int, time.Time) {
 				rig := newCheckRig(t)
 				seedMergingChild(t, rig.pool, record.Issue{
 					Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -224,7 +214,7 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 				if check := productionCheck(t, rig.pool, "LEGION-209"); check == nil || !check.Open() || check.MergeSHA != "merge-43" {
 					t.Fatalf("check after later merge = %+v, want open replacement check on merge-43", check)
 				}
-				return rig.pool, before
+				return rig.pool, before, firstOpened
 			},
 		},
 		{
@@ -232,9 +222,8 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 			issue:        "LEGION-209",
 			wantRole:     claim.RoleTester,
 			wantLook:     1,
-			wantOpenedAt: checkOpened,
 			wantReported: []bool{false},
-			run: func(t *testing.T) (*pgxpool.Pool, int) {
+			run: func(t *testing.T) (*pgxpool.Pool, int, time.Time) {
 				rig := newCheckRig(t)
 				seedIssue(t, rig.pool, record.Issue{
 					Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -265,7 +254,7 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 				}); res.Refusal != nil {
 					t.Fatalf("leave with no merge refused: %+v", res.Refusal)
 				}
-				return rig.pool, before
+				return rig.pool, before, checkOpened
 			},
 		},
 		{
@@ -273,13 +262,12 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 			issue:        "LEGION-209",
 			wantRole:     claim.RoleTester,
 			wantLook:     1,
-			wantOpenedAt: checkOpened,
 			wantReported: []bool{false},
-			run: func(t *testing.T) (*pgxpool.Pool, int) {
+			run: func(t *testing.T) (*pgxpool.Pool, int, time.Time) {
 				rig := childCheckRig(t)
 				before := len(superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look"))
 				reenterChild(t, rig)
-				return rig.pool, before
+				return rig.pool, before, checkOpened
 			},
 		},
 	}
@@ -288,24 +276,25 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 	// start of a change on a reason closes the check as not run (StartNextChange), and a fail
 	// reported on the look closes it as a defect before its reason starts the change
 	// (checkReported), so the look's task ends once either way.
-	nextChange := func(t *testing.T, cause func(*waitRig)) (*pgxpool.Pool, int) {
+	nextChange := func(t *testing.T, cause func(*waitRig)) (*pgxpool.Pool, int, time.Time) {
 		t.Helper()
 		rig := newWaitRig(t, claim.RoleTester)
 		mergedRoot(t, rig)
 		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-		if check := rig.check(waitRoot); !check.Open() || check.Looks != 1 || !check.LookOpen {
+		check := rig.check(waitRoot)
+		if !check.Open() || check.Looks != 1 || !check.LookOpen {
 			t.Fatalf("the check after the first read = %+v, want it open at look 1", check)
 		}
 		before := len(superviseRowsOf(t, rig.pool, waitRoot, "retire_look"))
 		cause(rig)
 		rig.started(waitRoot, waitGeneration+1, 1)
-		return rig.pool, before
+		return rig.pool, before, check.OpenedAt
 	}
 	cases = append(cases,
 		retireCase{
 			name: "next change on a reason in verifying", issue: waitRoot, wantRole: claim.RoleTester, wantLook: 1,
 			wantReported: []bool{false},
-			run: func(t *testing.T) (*pgxpool.Pool, int) {
+			run: func(t *testing.T) (*pgxpool.Pool, int, time.Time) {
 				return nextChange(t, func(rig *waitRig) {
 					rig.seedDefect(waitRoot, "The page is blank after a save.")
 					rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
@@ -315,7 +304,7 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 		retireCase{
 			name: "report of fail in verifying, which starts the next change", issue: waitRoot, wantRole: claim.RoleTester, wantLook: 1,
 			wantReported: []bool{true, false},
-			run: func(t *testing.T) (*pgxpool.Pool, int) {
+			run: func(t *testing.T) (*pgxpool.Pool, int, time.Time) {
 				return nextChange(t, func(rig *waitRig) {
 					if result := rig.report(waitRoot, 1, "fail", "the widget cache serves a stale page in production", nil); result.Refusal != nil {
 						t.Fatalf("the fail = %+v, want it recorded", result.Refusal)
@@ -327,13 +316,9 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			pool, before := tc.run(t)
+			pool, before, wantOpenedAt := tc.run(t)
 			all := superviseRowsOf(t, pool, tc.issue, "retire_look")
 			got := all[before:]
-			wantOpenedAt := tc.wantOpenedAt
-			if wantOpenedAt.IsZero() {
-				wantOpenedAt = productionCheck(t, pool, tc.issue).OpenedAt
-			}
 			if len(got) != len(tc.wantReported) {
 				t.Fatalf("%s queued %d retire_look row(s) (%+v), want %d (reported flags %v)",
 					tc.name, len(got), got, len(tc.wantReported), tc.wantReported)

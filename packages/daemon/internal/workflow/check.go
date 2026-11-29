@@ -136,6 +136,16 @@ func (e *Engine) checksMerge(check record.ProductionCheck, merge record.Merge) b
 // (RepairOpenChecks), so a check that closed before this release keeps 0: the merge alone decides
 // it, as ranAgain reads 0 as no run since. openCheck asks it, and so do a read that would open the
 // check (openCheckAtRead) and a leave that frees the pod once the check of its merge has closed.
+// The close's reads of the check of the issue's generation (productionTerm, the stored wait's item
+// of the check, lookAfterNotRun) take Generation instead, which is 0 for an older binary's check,
+// and so is OpenedGeneration where that check closed before this release. The two answer alike
+// for the check of the merge an issue in verifying waits on, so a check this rule takes and the
+// close's term does not never leaves such an issue waiting on an opening that nothing makes. A
+// check of generation 0 is of a pull request that merged under an older binary, and a pull
+// request merges once. A re-entry and a re-admission delete the merged pull request rows, so the
+// new run's merge is another. The one way back to the same merge at a new generation, a next
+// change that ends with no pull request (endChange), comes after a stay in verifying under this
+// release, whose check this release opened with both fields.
 func (e *Engine) checkOfMerge(check *record.ProductionCheck, generation uint64, merge record.Merge) bool {
 	return check != nil && (check.OpenedGeneration == 0 || check.OpenedGeneration == generation) && e.checksMerge(*check, merge)
 }
@@ -826,7 +836,8 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 // the merge commit of the later merge whose check replaces it (openCheck, closeEarlierCheck),
 // where one does: "" for every other close. It closes no claim and suspends nothing, which is what
 // a close at a replacement and at a run's leave with no merge want (openCheck, closeEarlierCheck,
-// leave), and what closeCheck adds for every other close.
+// leave); every other close adds the end of the checking role's part in the check (checkClosed),
+// through closeCheck or, for a report, checkReported itself.
 func (e *Engine) markCheckClosed(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome, replacedBy string) error {
 	now := e.now()
 	check.ClosedAt, check.Outcome, check.LookOpen = &now, outcome, false
