@@ -1994,13 +1994,21 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   // of its issue may have moved, so it is told of each one, read once by the scheduler where
   // something draws it and marked stale where nothing does, but for the events this guard lists,
   // the one list of the events of an issue that refresh no tree: a person's edit notice
-  // (`artifact.human_edited`), a record digest (`artifact.digest`), and a document's review, an
-  // approval (`artifact.approved`) or a request for changes (`artifact.changes_requested`). None
-  // moves a node the tree or a view draws (their branches below; no tree read carries an approval
-  // or a review, `TREE_NODES_MOVED`), and a digest or an approval, which an index pass sends right
-  // after its `artifact.indexed` and the feed refreshes with it, would read the tree at once, past
-  // that event's burst (`indexedTreeTarget`). The digest's exemption relies on every pass that
-  // restates a version sending `artifact.indexed` for it, as the block index's passes do. The
+  // (`artifact.human_edited`), a record digest (`artifact.digest`), a document's review, an
+  // approval (`artifact.approved`) or a request for changes (`artifact.changes_requested`), and
+  // three a system actor writes, which stamps no session's title (the server's
+  // `events_session_title` trigger takes a session's alone), with rows no tree read reads: the
+  // outbox's report of a copy no session took (`role.undelivered`, `outbox/role_expiry.go`'s
+  // `appendUndelivered`, with the copy's expiry and note rows), the delivery timeline's word that
+  // a pull request shipped (`issue.deployed`, `delivery/deployed.go`, with a mark on the pull
+  // request's row) and a pull request's move between issues
+  // (`issue.pull_request_attribution_changed`, `delivery/pull_request_heads.go`, with the pull
+  // request's head row). None moves a node the tree or a view draws (their branches below; no
+  // tree read carries an approval or a review, `TREE_NODES_MOVED`), and a digest or an approval,
+  // which an index pass sends right after its `artifact.indexed` and the feed refreshes with it,
+  // would read the tree at once, past that event's burst (`indexedTreeTarget`). The digest's
+  // exemption relies on every pass that restates a version sending `artifact.indexed` for it, as
+  // the block index's passes do. The
   // server's mismatch repair at the base's `77e66b71` does not yet (`version_render.go`'s
   // `repairDocumentMismatch` and `repairRoomMismatch` restate nodes and send a digest alone), so
   // the tree misses what a repair restated until the issue's next event: the model's to fix. The
@@ -2014,7 +2022,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type !== "artifact.human_edited" &&
     event.type !== "artifact.digest" &&
     event.type !== "artifact.approved" &&
-    event.type !== "artifact.changes_requested"
+    event.type !== "artifact.changes_requested" &&
+    event.type !== "role.undelivered" &&
+    event.type !== "issue.deployed" &&
+    event.type !== "issue.pull_request_attribution_changed"
   ) {
     targets.push(
       event.type === "artifact.indexed" ||

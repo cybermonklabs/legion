@@ -1,4 +1,5 @@
 import { expect, jest, spyOn, test } from "bun:test";
+import { DISPATCH_EVENT_TYPES } from "@legion/contracts";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { realClock, settle, tick } from "../__tests__/fake-clock";
@@ -2204,4 +2205,970 @@ test("an outline whose refetch answers no node of the issue it was placed above 
     spec: false,
     verification: false,
   });
+});
+
+/** When one read the event table watches begins after an event: at once, at the end of the burst
+ *  of index reads the event is one of (`INDEX_REFRESH_QUIET_MS` after it), or not at all. */
+type TableRead = "now" | "burst" | "none";
+
+/** What a row of the event table reads: the outline of the event's issue CORE-2 (`issueTreeKey`),
+ *  its Verification view, its decisions read (`["decisions", key]`), and the outline of its parent
+ *  CORE-1 (`TABLE_PARENT`), each watched as the new issue page watches it. */
+interface TableReads {
+  readonly decisions: TableRead;
+  readonly outline: TableRead;
+  readonly parent: TableRead;
+  readonly view: TableRead;
+}
+
+/** One row of the event table: its name - the event's type, then the payload's variant where the
+ *  reads differ by it - the event as the server writes it, and what it reads. A row `unwatched`
+ *  holds CORE-2's outline and view cached and watched by nothing, as the new page leaves them once
+ *  it unmounts and today's page finds them. */
+interface TableRow {
+  readonly event: DispatchEvent;
+  readonly name: string;
+  readonly reads: TableReads;
+  readonly unwatched?: true;
+}
+
+/** CORE-2's Verification document, as a node of CORE-2's standing under it names it in an answer
+ *  that does not hold the document. */
+const CHILD_VERIFICATION: IssueTreeParent = {
+  first_line: "verification.md",
+  id: "CORE-2/verification",
+  issue: "CORE-2",
+  kind: "artifact",
+  supertag: "artifact",
+};
+
+/** A comment on CORE-2, as a node standing under it names it. */
+const CHILD_COMMENT: IssueTreeParent = {
+  first_line: "Draw the outline once.",
+  id: "comment-2",
+  issue: "CORE-2",
+  kind: "comment",
+  supertag: "comment",
+};
+
+/** The parent CORE-1's outline as the table holds it: CORE-2's node, and a node of each kind of
+ *  CORE-2's an event of CORE-2 can move in another issue's tree (`TREE_NODES_MOVED`) - a check
+ *  serving CORE-1's requirement with a result under it, a criterion under the ask block q7
+ *  (`ASK_BLOCK`), a check standing under CORE-2's Verification document, and CORE-1's requirement
+ *  standing under a comment on CORE-2. */
+const TABLE_PARENT = treeAnswer([
+  treeNode("CORE-1", "issue", null),
+  REQUIREMENT,
+  treeNode("CORE-2", "issue", "CORE-1", { ...CHILD, text: "Draw each child" }),
+  treeNode("k1", "check", "CORE-2", { ...CHILD, in: "verification", text: "Draw CORE-2." }),
+  treeNode("result-1", "result", "k1", CHILD),
+  treeNode("c1", "criterion", ASK_BLOCK, { ...CHILD, in: "decisions", text: "One outline." }),
+  treeNode("k2", "check", CHILD_VERIFICATION, {
+    ...CHILD,
+    in: "verification",
+    text: "Draw CORE-2 once.",
+  }),
+  treeNode("r2", "requirement", CHILD_COMMENT, { in: "spec", text: "Draw the outline once." }),
+]);
+
+/** CORE-2's own outline and its Verification view, which carries CORE-1's requirement as context,
+ *  as the route answers them. */
+const TABLE_OUTLINE = treeAnswer([treeNode("CORE-2", "issue", null)], [], { issue: "CORE-2" });
+const TABLE_VIEW = treeAnswer(
+  [
+    treeNode("CORE-2", "issue", null),
+    treeNode("r1", "requirement", null, {
+      in: "spec",
+      issue: "CORE-1",
+      read_only: true,
+      role: "context",
+      text: "Every child is drawn.",
+    }),
+  ],
+  [],
+  { issue: "CORE-2", view: "verification" }
+);
+
+/** A write of CORE-2, a child of CORE-1, as the server writes it: the issue's row after the write,
+ *  flat, with what the write moved (`changed`) and the chain above the issue (`ancestors`), as
+ *  `fields` gives them; a field `fields` gives as undefined is one the event carries none of. */
+function issueWrite(type: string, fields: Record<string, unknown>): DispatchEvent {
+  return eventOf(
+    type,
+    {
+      ancestors: ["CORE-1"],
+      assignee: "alice@example.com",
+      blocked_by: [],
+      closed_at: null,
+      key: "CORE-2",
+      parent: "CORE-1",
+      priority: 1,
+      project: "CORE",
+      status: "in_progress",
+      title: "Draw each child",
+      ...fields,
+    },
+    "CORE-2"
+  );
+}
+
+/** An event of `type` of CORE-2's question ask-7, written as the block q7 of its Decisions
+ *  document (`blockAsk`), in `state`. */
+function questionAsk(type: string, state: string): DispatchEvent {
+  return blockAsk(type, state, {
+    block_artifact: { id: "artifact-decisions", primary: false, slug: "decisions" },
+    kind: "question",
+  });
+}
+
+/** An event of `type` of CORE-2's question ask-2, asked in no document, in `state`. */
+function plainQuestion(type: string, state: string): DispatchEvent {
+  return eventOf(
+    type,
+    { anchor: null, id: "ask-2", kind: "question", question: "Which outline?", state },
+    "CORE-2"
+  );
+}
+
+/** An event of `type` of CORE-2's approval request ask-8, which asks approval of version 3 of its
+ *  spec and sits on no block and no anchor, in `state`. */
+function approvalRequest(type: string, state: string): DispatchEvent {
+  return eventOf(
+    type,
+    {
+      anchor: null,
+      approval: { artifact_id: "artifact-spec", name: "spec.md", requested_version: 3, version: 3 },
+      approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
+      id: "ask-8",
+      kind: "approval",
+      question: "Approve the spec at version 3?",
+      state,
+    },
+    "CORE-2"
+  );
+}
+
+/** The reads of a row that reads nothing. */
+const READS_NOTHING: TableReads = {
+  decisions: "none",
+  outline: "none",
+  parent: "none",
+  view: "none",
+};
+
+// The event table: a row for each event type of the contract, and for each payload whose reads
+// differ by it, each driven through `eventRefreshTargets` and `refreshQueries` as the feed drives
+// it, on a client that watches four reads as the new issue page does - the outline of the event's
+// issue CORE-2, its Verification view, its decisions read, and the outline of its parent CORE-1,
+// which holds CORE-2's node and a node of each kind of CORE-2's an event can move - and asserting
+// when each one begins: at once, at the end of the burst of index reads the event is one of, or
+// not at all. A row the code no longer does fails by its name.
+const EVENT_TABLE: readonly TableRow[] = [
+  {
+    event: issueWrite("issue.created", {
+      changed: ["title", "status", "parent", "assignee", "priority"],
+    }),
+    name: "issue.created, under CORE-1",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: issueWrite("issue.updated", { changed: ["title"], title: "Draw each child, once" }),
+    name: "issue.updated, naming the title",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: issueWrite("issue.updated", { changed: ["parent"] }),
+    name: "issue.updated, naming the parent",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: issueWrite("issue.updated", { changed: ["status"], status: "testing" }),
+    name: "issue.updated, naming a status alone",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: issueWrite("issue.updated", { changed: ["assignee"], assignee: "bob@example.com" }),
+    name: "issue.updated, naming an assignee alone",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: issueWrite("issue.updated", { status: "testing" }),
+    name: "issue.updated, with no `changed`",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: issueWrite("issue.updated", {
+      ancestors: undefined,
+      changed: ["status"],
+      status: "testing",
+    }),
+    name: "issue.updated, with no `ancestors`",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: issueWrite("issue.closed", {
+      changed: ["status", "closed_at"],
+      closed_at: "2026-11-05T01:00:00Z",
+      status: "done",
+    }),
+    name: "issue.closed, naming what it moved",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: issueWrite("issue.closed", { closed_at: "2026-11-05T01:00:00Z", status: "done" }),
+    name: "issue.closed, with no `changed`",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "issue.claimed",
+      {
+        claim: { actor: { id: "s1", kind: "session" }, at: "2026-11-05T01:00:00Z" },
+        key: "CORE-2",
+        reason: "claimed",
+        repo: null,
+        resolved_repo: "acme/widgets",
+        status: "in_progress",
+      },
+      "CORE-2"
+    ),
+    name: "issue.claimed",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "issue.released",
+      {
+        claim: null,
+        key: "CORE-2",
+        previous_claim: { actor: { id: "s1", kind: "session" }, at: "2026-11-05T01:00:00Z" },
+        reason: "released",
+        repo: null,
+        resolved_repo: "acme/widgets",
+        status: "in_progress",
+      },
+      "CORE-2"
+    ),
+    name: "issue.released",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "issue.deployed",
+      { completed_at: "2026-11-05T01:00:00Z", number: 42, repo: "acme/widgets", run_id: 7 },
+      "CORE-2"
+    ),
+    name: "issue.deployed",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf(
+      "deploy.recorded",
+      {
+        commit: "c".repeat(40),
+        deployed_at: "2026-11-05T01:00:00Z",
+        program: "worker",
+        repo: "acme/widgets",
+        source: "route",
+      },
+      "CORE-2"
+    ),
+    name: "deploy.recorded",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "issue.pull_request_attribution_changed",
+      {
+        from: "CORE-3",
+        number: 42,
+        repo: "acme/widgets",
+        source: "branch",
+        to: "CORE-2",
+        url: "https://github.com/acme/widgets/pull/42",
+      },
+      "CORE-2"
+    ),
+    name: "issue.pull_request_attribution_changed",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf(
+      "handoff.recorded",
+      { handoff_id: "handoff-1", phase: "implement", version: 2 },
+      "CORE-2"
+    ),
+    name: "handoff.recorded",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "subscription.removed",
+      { by: { id: "alice", kind: "user" }, pending: false, session_id: "s1", topics: ["CORE-2"] },
+      "CORE-2"
+    ),
+    name: "subscription.removed",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "subscription.remove_requested",
+      { by: { id: "alice", kind: "user" }, pending: true, session_id: "s1", topics: ["CORE-2"] },
+      "CORE-2"
+    ),
+    name: "subscription.remove_requested",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf(
+      "role.undelivered",
+      {
+        dropped_at: "2026-11-05T03:00:00Z",
+        event_id: 11,
+        event_type: "comment.created",
+        keeps: 3,
+        kept_at: "2026-11-05T02:00:00Z",
+        reason: "expired",
+        role: "reviewer",
+      },
+      "CORE-2"
+    ),
+    name: "role.undelivered, on CORE-2",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf(
+      "role.undelivered",
+      {
+        dropped_at: "2026-11-05T03:00:00Z",
+        event_id: 12,
+        event_type: "project.updated",
+        keeps: 3,
+        kept_at: "2026-11-05T02:00:00Z",
+        reason: "expired",
+        role: "reviewer",
+      },
+      null
+    ),
+    name: "role.undelivered, on its project",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf("child.added", { child_key: "CORE-3" }, "CORE-2"),
+    name: "child.added",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf("child.removed", { child_key: "CORE-3" }, "CORE-2"),
+    name: "child.removed",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf("child.status", { child_key: "CORE-3", from: "todo", to: "done" }, "CORE-2"),
+    name: "child.status",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "artifact.created",
+      {
+        artifact: {
+          id: "artifact-3",
+          kind: "doc",
+          name: "notes.md",
+          primary: false,
+          slug: "notes",
+        },
+      },
+      "CORE-2"
+    ),
+    name: "artifact.created",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "artifact.version",
+      { artifact_id: "artifact-2", name: "verification.md", number: 3 },
+      "CORE-2"
+    ),
+    name: "artifact.version",
+    reads: { decisions: "now", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "artifact.removed",
+      { artifact: { id: "artifact-3", name: "notes.md", slug: "notes" } },
+      "CORE-2"
+    ),
+    name: "artifact.removed",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "artifact.renamed",
+      {
+        artifact: { id: "artifact-2", name: "checks.md", slug: "verification" },
+        previous_name: "verification.md",
+      },
+      "CORE-2"
+    ),
+    name: "artifact.renamed",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "artifact.human_edited",
+      { artifact_id: "artifact-spec", from_version: 4, to_version: 7 },
+      "CORE-2"
+    ),
+    name: "artifact.human_edited",
+    reads: READS_NOTHING,
+  },
+  {
+    event: digestOf("artifact-spec", "CORE-2"),
+    name: "artifact.digest",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf("artifact.indexed", { artifact_ids: ["artifact-2"] }, "CORE-2"),
+    name: "artifact.indexed, with CORE-2's outline and view watched",
+    reads: { decisions: "burst", outline: "burst", parent: "burst", view: "burst" },
+  },
+  {
+    event: eventOf("artifact.indexed", { artifact_ids: ["artifact-2"] }, "CORE-2"),
+    name: "artifact.indexed, with CORE-2's outline and view watched by nothing",
+    reads: { decisions: "now", outline: "none", parent: "burst", view: "none" },
+    unwatched: true,
+  },
+  {
+    event: eventOf(
+      "artifact.approved",
+      { artifact_id: "artifact-spec", ask_id: "ask-8", name: "spec.md", version: 3 },
+      "CORE-2"
+    ),
+    name: "artifact.approved",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf(
+      "artifact.changes_requested",
+      { artifact_id: "artifact-spec", ask_id: "ask-8", name: "spec.md", version: 3 },
+      "CORE-2"
+    ),
+    name: "artifact.changes_requested",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf(
+      "document.retired",
+      {
+        artifact_id: "artifact-decisions",
+        name: "decisions.md",
+        reason: "Converted to decision blocks.",
+        ref_key: "CORE-2/decisions-md",
+        role: "decisions",
+        superseded_approval: null,
+      },
+      "CORE-2"
+    ),
+    name: "document.retired",
+    reads: { decisions: "now", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "result.recorded",
+      {
+        check_artifact_id: "artifact-2",
+        check_block_id: "k1",
+        check_issue: "CORE-2",
+        check_version: 3,
+        commit_sha: "1".repeat(40),
+        issue: "CORE-2",
+        result_id: "result-2",
+        role: "tester",
+        verdict: "pass",
+      },
+      "CORE-2"
+    ),
+    name: "result.recorded",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "result.retracted",
+      {
+        check_block_id: "k1",
+        check_issue: "CORE-2",
+        commit_sha: "1".repeat(40),
+        issue: "CORE-2",
+        reason: "The run was against the wrong commit.",
+        result_id: "result-1",
+      },
+      "CORE-2"
+    ),
+    name: "result.retracted",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "decision.kept",
+      { artifact_id: "artifact-decisions", block_id: "d1", changed_version: 2 },
+      "CORE-2"
+    ),
+    name: "decision.kept",
+    reads: { decisions: "now", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "comment.created",
+      { anchor: null, body: "Draw the outline once.", id: "comment-2", kind: "comment" },
+      "CORE-2"
+    ),
+    name: "comment.created",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "comment.answered",
+      { anchor: null, body: "Done.", id: "comment-3", kind: "comment", reply_to: "comment-2" },
+      "CORE-2"
+    ),
+    name: "comment.answered",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "comment.edited",
+      { anchor: null, body: "Draw the outline once, at the top.", id: "comment-2" },
+      "CORE-2"
+    ),
+    name: "comment.edited",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "comment.deleted",
+      {
+        anchor: null,
+        deleted_at: "2026-11-05T01:00:00Z",
+        deleted_by: { id: "alice", kind: "user" },
+        id: "comment-2",
+      },
+      "CORE-2"
+    ),
+    name: "comment.deleted",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf("comment.resolved", { anchor: null, id: "comment-2" }, "CORE-2"),
+    name: "comment.resolved",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf("comment.reopened", { anchor: null, id: "comment-2" }, "CORE-2"),
+    name: "comment.reopened",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "comment.anchor_refreshed",
+      {
+        anchor: {
+          artifact_id: "artifact-2",
+          block_id: "k1",
+          mark_id: "mark-2",
+          orphaned: false,
+          quote: "Draw",
+          version: 3,
+        },
+        id: "comment-2",
+      },
+      "CORE-2"
+    ),
+    name: "comment.anchor_refreshed",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "comment.delivery",
+      { comment_id: "comment-2", session_id: "s1", state: "delivered" },
+      "CORE-2"
+    ),
+    name: "comment.delivery",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "suggestion.accepted",
+      { anchor: null, id: "comment-4", kind: "suggestion" },
+      "CORE-2"
+    ),
+    name: "suggestion.accepted",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "suggestion.rejected",
+      { anchor: null, id: "comment-4", kind: "suggestion" },
+      "CORE-2"
+    ),
+    name: "suggestion.rejected",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf("message.created", { body: "Look at the outline.", id: "message-2" }, "CORE-2"),
+    name: "message.created, on CORE-2",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "message.created",
+      { body: "Look at the outline.", id: "message-3", target: "session:s1" },
+      null
+    ),
+    name: "message.created, to a session, on no issue",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf(
+      "message.answered",
+      { body: "Looking.", id: "message-4", in_reply_to: "message-2" },
+      "CORE-2"
+    ),
+    name: "message.answered, on CORE-2",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "message.answered",
+      { body: "Looking.", id: "message-5", in_reply_to: "message-3", target: "session:s1" },
+      null
+    ),
+    name: "message.answered, to a session, on no issue",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf(
+      "message.edited",
+      { body: "Look at the outline's top.", id: "message-2" },
+      "CORE-2"
+    ),
+    name: "message.edited",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "message.deleted",
+      {
+        deleted_at: "2026-11-05T01:00:00Z",
+        deleted_by: { id: "alice", kind: "user" },
+        id: "message-2",
+      },
+      "CORE-2"
+    ),
+    name: "message.deleted",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "message.delivery",
+      { message_id: "message-2", state: "delivered", target: "session:s1" },
+      "CORE-2"
+    ),
+    name: "message.delivery, on CORE-2",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "message.delivery",
+      { message_id: "message-3", state: "delivered", target: "session:s1" },
+      null
+    ),
+    name: "message.delivery, to a session, on no issue",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf("message.accepted", { message_id: "message-2", target: "session:s1" }, "CORE-2"),
+    name: "message.accepted, on CORE-2",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf("message.accepted", { message_id: "message-3", target: "session:s1" }, null),
+    name: "message.accepted, to a session, on no issue",
+    reads: READS_NOTHING,
+  },
+  {
+    event: questionAsk("ask.opened", "open"),
+    name: "ask.opened, a question written as the block q7",
+    reads: { decisions: "now", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: plainQuestion("ask.opened", "open"),
+    name: "ask.opened, a question asked in no document",
+    reads: { decisions: "now", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: approvalRequest("ask.opened", "open"),
+    name: "ask.opened, an approval request",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: questionAsk("ask.edited", "open"),
+    name: "ask.edited, a question written as the block q7",
+    reads: { decisions: "now", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: approvalRequest("ask.edited", "open"),
+    name: "ask.edited, an approval request moved to a new version",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: approvalRequest("ask.handed_back", "open"),
+    name: "ask.handed_back, an approval request",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: questionAsk("ask.asked_of", "open"),
+    name: "ask.asked_of, a question written as the block q7",
+    reads: { decisions: "now", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: approvalRequest("ask.asked_of", "open"),
+    name: "ask.asked_of, an approval request",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: questionAsk("ask.answered", "answered"),
+    name: "ask.answered, a question written as the block q7",
+    reads: { decisions: "now", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: plainQuestion("ask.answered", "answered"),
+    name: "ask.answered, a question asked in no document",
+    reads: { decisions: "now", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: approvalRequest("ask.answered", "answered"),
+    name: "ask.answered, an approval request",
+    reads: { decisions: "none", outline: "burst", parent: "none", view: "burst" },
+  },
+  {
+    event: questionAsk("ask.resolved", "resolved"),
+    name: "ask.resolved, a question written as the block q7",
+    reads: { decisions: "now", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: approvalRequest("ask.resolved", "resolved"),
+    name: "ask.resolved, an approval request",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "ask.anchor_refreshed",
+      {
+        anchor: {
+          artifact_id: "artifact-2",
+          block_id: "k1",
+          mark_id: "mark-1",
+          orphaned: false,
+          quote: "Draw",
+          version: 3,
+        },
+        anchor_artifact: {
+          name: "verification.md",
+          primary: false,
+          project: "CORE",
+          slug: "verification",
+        },
+        id: "ask-9",
+        kind: "question",
+        question: "Which outline?",
+        state: "open",
+      },
+      "CORE-2"
+    ),
+    name: "ask.anchor_refreshed, a question anchored in the check k1",
+    reads: { decisions: "now", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "ask.follower_added",
+      { ask_id: "ask-7", by: { id: "alice", kind: "user" }, session_id: "s1" },
+      "CORE-2"
+    ),
+    name: "ask.follower_added",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "ask.follower_removed",
+      { ask_id: "ask-7", by: { id: "alice", kind: "user" }, session_id: "s1" },
+      "CORE-2"
+    ),
+    name: "ask.follower_removed",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "block.invalid",
+      { block_id: "q7", block_type: "ask", reason: "no such option", version: 3 },
+      "CORE-2"
+    ),
+    name: "block.invalid, the block q7",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf("block.repaired", { block_id: "q7", version: 4 }, "CORE-2"),
+    name: "block.repaired, the block q7",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf("project.created", { key: "CORE", name: "Core" }, null),
+    name: "project.created",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf("project.updated", { key: "CORE", name: "Core" }, null),
+    name: "project.updated",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf("project.access_changed", { change: "person_added", project: "CORE" }, null),
+    name: "project.access_changed, of who may see it",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf("project.access_changed", { change: "slack_channels", project: "CORE" }, null),
+    name: "project.access_changed, of its Slack channels",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf(
+      "settings.repo_project.updated",
+      { project: "CORE", repo: "acme/widgets" },
+      null
+    ),
+    name: "settings.repo_project.updated",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf(
+      "settings.project_default_assignee.updated",
+      {
+        assignee: "bob@example.com",
+        project: "CORE",
+        thread_logins: ["alice@example.com", "bob@example.com"],
+      },
+      null
+    ),
+    name: "settings.project_default_assignee.updated",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf("settings.architecture_source.updated", { project: "CORE" }, null),
+    name: "settings.architecture_source.updated",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf("architecture.synced", { project: "CORE" }, null),
+    name: "architecture.synced",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf("architecture.sync_failed", { error: "no such path", project: "CORE" }, null),
+    name: "architecture.sync_failed",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf("user_state.updated", { changed: ["pinned"], login: "alice" }, null),
+    name: "user_state.updated",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf("user_agent_state.updated", { login: "alice" }, null),
+    name: "user_agent_state.updated",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf("user_thread_state.updated", { login: "alice", thread_id: "comment-2" }, null),
+    name: "user_thread_state.updated",
+    reads: READS_NOTHING,
+  },
+  {
+    // A priority's write names no owner: no issue, and no project.
+    event: {
+      ...eventOf("priority.updated", { change: "updated", id: "ship-it" }, null),
+      project: undefined,
+    },
+    name: "priority.updated",
+    reads: READS_NOTHING,
+  },
+];
+
+test("the event table holds a row for every event type of the contract, each named by its type", () => {
+  expect({
+    misnamed: EVENT_TABLE.filter((row) => !row.name.startsWith(row.event.type)).map(
+      (row) => row.name
+    ),
+    types: [...new Set(EVENT_TABLE.map((row) => row.event.type))].sort(),
+  }).toEqual({ misnamed: [], types: [...DISPATCH_EVENT_TYPES] });
+});
+
+/** A read the event table watches, or holds watched by nothing: when each of its reads began. */
+interface TableQuery {
+  readonly begun: readonly number[];
+  readonly stop: () => void;
+}
+
+/** The reads `row` watches on `client`, each holding the answer the page holds; CORE-2's outline
+ *  and view are cached and watched by nothing where the row says so (`unwatched`). */
+function tableQueries(client: QueryClient, row: TableRow): Record<keyof TableReads, TableQuery> {
+  const held = (queryKey: readonly unknown[], data: unknown): TableQuery => {
+    if (row.unwatched !== true) return observedReads(client, queryKey, data);
+    client.setQueryData(queryKey, data);
+    return { begun: [], stop: () => undefined };
+  };
+  return {
+    decisions: observedReads(client, ["decisions", "CORE-2"], NO_DECISIONS),
+    outline: held(issueTreeKey("CORE-2"), TABLE_OUTLINE),
+    parent: observedReads(client, issueTreeKey("CORE-1"), TABLE_PARENT),
+    view: held(viewKey("CORE-2", "verification"), TABLE_VIEW),
+  };
+}
+
+/** When a read began after an event at `at`, as a row of the table names it, or the times of its
+ *  reads where they are none of those. */
+function tableRead(begun: readonly number[], at: number): string {
+  const times = begun.map((each) => each - at);
+  if (times.length === 0) return "none";
+  if (times.length === 1 && times[0] === 0) return "now";
+  if (times.length === 1 && times[0] === INDEX_REFRESH_QUIET_MS) return "burst";
+  return `read at ${times.join(" and ")} ms`;
+}
+
+test.each(
+  EVENT_TABLE.map((row) => [row.name, row] as const)
+)("the event table's row %s reads what it lists", async (_name, row) => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const queries = tableQueries(client, row);
+  try {
+    const at = Date.now();
+    refreshQueries(client, eventRefreshTargets(row.event, "alice"));
+    await settle();
+    // Past the longest any burst waits, so a burst the event opened has read what it held.
+    await advance(INDEX_REFRESH_SPACING_MS);
+    const reads: Record<keyof TableReads, string> = {
+      decisions: tableRead(queries.decisions.begun, at),
+      outline: tableRead(queries.outline.begun, at),
+      parent: tableRead(queries.parent.begun, at),
+      view: tableRead(queries.view.begun, at),
+    };
+    expect(reads, row.name).toEqual(row.reads);
+  } finally {
+    for (const query of Object.values(queries)) query.stop();
+    client.clear();
+    realClock();
+  }
 });
