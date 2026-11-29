@@ -31,9 +31,10 @@ import type { TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import type { CaretAt } from "./node-caret";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
+import { threadMarksOf, waitingQuestionOf } from "./outline-derived";
 import { type FailedRead, NO_FAILED_READS } from "./outline-reads";
 import { useFocusBranch, useTakeOutlineRequest } from "./outline-request";
-import { type ThreadMark, threadMarks } from "./outline-thread-read";
+import type { ThreadMark } from "./outline-thread-read";
 import { conversationItem, useOutlineWriter } from "./outline-writer";
 import { pageRequestedEngine } from "./page-engine-load";
 import { authorText, KEY_REPORTS, pageChrome } from "./page-structure";
@@ -56,7 +57,7 @@ import {
   withUnfolded,
   zoomBreadcrumb,
 } from "./tree-fold";
-import { decisionBehind, nextQuestion, nodesInOrder, rowKeyOf } from "./tree-keys";
+import { decisionBehind, nextQuestion, rowKeyOf } from "./tree-keys";
 import type { NextTreePage, OlderComments } from "./tree-read/tree-read";
 import { abortOnReaderAct, type EditedRow, type OnEditing, useNodeEditing } from "./useNodeEditing";
 import { moveToRow, type TreeSearch, useTreeKeymap } from "./useTreeKeymap";
@@ -458,22 +459,22 @@ export function IssueTree({
   const slices = useRef<RowSlices | null>(null);
   const opensOnQuestion =
     rootRow && target === undefined && branchAtMount.current === undefined && zoomAt === undefined;
+  // The question is worked out once for each tree (`waitingQuestionOf`): the whole tree's in the
+  // last slice of its first screen's build, before its publication draws it.
   const waitingId = useMemo(
-    () =>
-      opensOnQuestion
-        ? nodesInOrder(root).find((node) => node.type === "ask" && node.waiting)?.id
-        : undefined,
+    () => (opensOnQuestion ? waitingQuestionOf(root) : undefined),
     [opensOnQuestion, root]
   );
   const anchor = keyOfNodeRow(rows, target?.id ?? waitingId);
   const breadcrumb: readonly TreeNode[] = zoom === undefined ? [] : zoomBreadcrumb(root, zoom);
   // Where each thread of the issue is marked read in the reader's Inbox: its newest write's row,
   // each mark the one made before for that row where it marks the same write, so a read that
-  // builds the tree again hands a row the mark it held.
+  // builds the tree again hands a row the mark it held. The marks are worked out once for each
+  // tree (`threadMarksOf`), as the waiting question is.
   const heldMarks = useRef<ReadonlyMap<string, ThreadMark>>(NO_MARKS);
   const threads = useMemo(() => {
     const marks = new Map<string, ThreadMark>();
-    for (const [node, mark] of threadMarks(root)) {
+    for (const [node, mark] of threadMarksOf(root)) {
       const held = heldMarks.current.get(node);
       marks.set(node, held !== undefined && replaceEqualDeep(held, mark) === held ? held : mark);
     }
@@ -1060,7 +1061,7 @@ export function IssueTree({
         id:
           held.question ??
           (branchAtMount.current === undefined && zoomAt === undefined && held.placed === undefined
-            ? nodesInOrder(root).find((node) => node.type === "ask" && node.waiting)?.id
+            ? waitingQuestionOf(root)
             : undefined),
       };
       return waiting.id;

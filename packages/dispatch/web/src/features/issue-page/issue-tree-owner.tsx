@@ -7,7 +7,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
 
@@ -17,6 +16,7 @@ import { createAgentTitleSelector } from "../refs/agent-registry";
 import { AgentTitleScope } from "../refs/agent-title-scope";
 import { askForTask } from "./drawn-in-slices";
 import { HeldChipLinesProvider } from "./held-chip-lines";
+import { prepareOutlineReads } from "./outline-derived";
 import {
   askForViewTree,
   firstScreenReadings,
@@ -71,7 +71,10 @@ export function IssueTreeOwnerProvider({
   readonly children: ReactNode;
   readonly issue: IssueDetails;
 }): ReactNode {
-  const tree = useIssueTree(issue);
+  // What its readers derive from the whole tree - the held chip lines' index, the outline's view,
+  // its thread marks and its waiting question - is worked out in the last slice of a first
+  // screen's build, before the publication draws it (`prepareOutlineReads`).
+  const tree = useIssueTree(issue, false, prepareOutlineReads);
   const { key } = issue;
   // One value for as long as the tree says the same, so a reader is drawn again only when it
   // changes.
@@ -176,8 +179,9 @@ export function useOwnedIssueTree(issue: IssueDetails): IssueTreeView {
  * and a stage that tells its view's first drawing once the reads settle waits on these builds too
  * (`slots/stage.tsx`'s `TellWhenSettled`). Every reader under the stage tells it, of the owner's
  * tree or its own (`useOwnedIssueTree`), so the stage builds no tree and sends no read. It is a
- * store outside React's state, so a build that starts or ends draws again only what watches it
- * (`useTreesBuilt`), and not the stage.
+ * store outside React's state, so a build that starts or ends draws nothing again: what waits on
+ * it listens to it (`whileTreesBuilt`), so the commit that ends a build - the whole tree's
+ * publication among them - is the only commit of its task.
  */
 export interface TreeBuilds {
   /** No reader under the stage builds its tree now. */
@@ -209,13 +213,33 @@ export function newTreeBuilds(): TreeBuilds {
 /** The builds of the stage a reader stands under (`TreeBuilds`); none outside a stage. */
 export const TreeBuildsContext = createContext<TreeBuilds | undefined>(undefined);
 
-const noSubscribe = (): (() => void) => () => {};
-const alwaysIdle = (): boolean => true;
-
-/** Whether no reader under the stage still builds its tree (`TreeBuilds`); true outside a stage. */
-export function useTreesBuilt(): boolean {
-  const builds = useContext(TreeBuildsContext);
-  return useSyncExternalStore(builds?.subscribe ?? noSubscribe, builds?.idle ?? alwaysIdle);
+/**
+ * Starts `start` while no reader under the stage builds its tree (`TreeBuilds`), and again each
+ * time the last build ends, and stops what it started each time a build starts and once the
+ * answer is called: as each change reaches `builds`, in the layout effect of the commit that
+ * makes it, so no commit is made for it. With no stage above, `start` starts at once. Answers
+ * how to stop listening.
+ */
+export function whileTreesBuilt(
+  builds: TreeBuilds | undefined,
+  start: () => () => void
+): () => void {
+  if (builds === undefined) return start();
+  let stop: (() => void) | undefined;
+  const settle = (): void => {
+    if (builds.idle()) {
+      stop ??= start();
+    } else {
+      stop?.();
+      stop = undefined;
+    }
+  };
+  settle();
+  const unsubscribe = builds.subscribe(settle);
+  return () => {
+    unsubscribe();
+    stop?.();
+  };
 }
 
 /** Tells `builds`, the stage's above the reader where one stands, whether this reader's tree is

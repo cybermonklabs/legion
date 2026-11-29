@@ -72,6 +72,8 @@ export interface FirstScreenBuild {
   /** Builds the next subtree after the prefix, in order, and once every subtree is built walks
    *  the next for the addresses it cites; answers whether any is left to build or walk. */
   readonly next: () => boolean;
+  /** The outline the prefix is drawn as. */
+  readonly outline: FirstScreenOutline;
   /** The reading of the words of the node `reference` addresses, from the placement pass's index
    *  of the whole answer (`OutlinePlan.readingOf`): the line a chip of the prefix naming a block
    *  outside it holds its place with (`held-chip-lines.tsx`). */
@@ -155,6 +157,7 @@ export function firstScreenBuild(
       }
       return walked < plan.size;
     },
+    outline,
     readingOf: plan.readingOf,
     root,
     whole: () => {

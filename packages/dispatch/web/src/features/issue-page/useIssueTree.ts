@@ -498,6 +498,15 @@ function sameReads(one: IssueTreeReads, other: IssueTreeReads): boolean {
   return one.tree === other.tree && TREE_INPUT_NAMES.every((input) => one[input] === other[input]);
 }
 
+/** Whether `one` and `other` are the same reads but the names (`targets`), which change how a
+ *  tree's links draw and not which addresses it cites (`cachedOutlineReferences`). */
+function sameReadsButNames(one: IssueTreeReads, other: IssueTreeReads): boolean {
+  return (
+    one.tree === other.tree &&
+    TREE_INPUT_NAMES.every((input) => input === "targets" || one[input] === other[input])
+  );
+}
+
 /** The first screen's build of `reads` begun already, where one is (`firstScreens`). */
 function heldFirstScreen(reads: IssueTreeReads): FirstScreenBuild | undefined {
   if (reads.tree === undefined) return undefined;
@@ -557,11 +566,76 @@ function latestOf(rendered: IssueTreeReads, latest: IssueTreeReads): IssueTreeRe
  *  background's, but while a filter's view, which draws from the whole tree, is on the stage or a
  *  press waits to draw it, at once after input and paint (`user-visible`). `view` is that view's
  *  answer where the page holds it, read as the rest's last slice ends: the view's own tree is
- *  built from it in slices of its own then, so the whole tree's publication builds none for it. */
+ *  built from it in slices of its own then, so the whole tree's publication builds none for it.
+ *  `prepare` is what the page's readers derive from the whole tree, worked out in the last slice
+ *  before its publication (`PrepareWholeTree`), where the page's owner hands it in. */
 interface FirstScreenAsk {
   readonly outline: FirstScreenOutline | undefined;
+  readonly prepare: PrepareWholeTree | undefined;
   readonly priority: () => TaskPriority;
   readonly view: () => TreeAnswer | undefined;
+}
+
+/** What the page's readers derive from a first screen's whole tree, each part a step of the last
+ *  slice before its publication (`wholeSteps`), so the publication's render reads it and works
+ *  none of it out: of the whole tree `root`, the Decisions view's tree `decisions` of the same
+ *  reads (`root` itself where no decision stands on a page not read yet), the outline the tree is
+ *  drawn as and the spec's slug. The page's tree owner hands it in (`issue-tree-owner.tsx`). */
+export type PrepareWholeTree = (whole: {
+  readonly decisions: TreeNode;
+  readonly outline: FirstScreenOutline;
+  readonly root: TreeNode;
+  readonly specSlug: string;
+}) => readonly (() => void)[];
+
+/** The whole tree's addresses, handed to the page before the tree is published (`wholeSteps`),
+ *  with the reads that tree is built from. */
+interface WholeAsked {
+  readonly reads: IssueTreeReads;
+  readonly refs: readonly string[];
+}
+
+/**
+ * The last slice of a first screen's build, before the whole tree's publication, in steps that
+ * each answer whether one is left: first the whole tree's addresses (`WholeAsked`) handed to the
+ * page in a commit of their own (`askWhole`), the addresses the tree of `target` will cite once
+ * held - the Decisions view's tree's, which its own build walked, where it is a second tree, else
+ * the whole tree's walk - so the names read is asked for and the names store takes them in this
+ * slice, and the publication's commit changes no address the page asks for; then what the page's
+ * readers derive from the whole tree drawn as the build's outline (`prepare`), a part a step.
+ */
+function wholeSteps(
+  target: IssueTreeReads,
+  built: FirstScreenBuild,
+  askWhole: (asked: WholeAsked) => void,
+  prepare: PrepareWholeTree | undefined
+): () => boolean {
+  const steps: (() => void)[] = [
+    () => {
+      const refs = cachedOutlineReferences(target, true) ?? built.whole().refs;
+      flushSync(() => askWhole({ reads: target, refs }));
+      const answer = target.tree;
+      const decisions =
+        answer !== undefined && decisionsOnUnreadPages(answer)
+          ? cachedBuiltTree(target, true)
+          : undefined;
+      const root = built.whole().root;
+      steps.push(
+        ...(prepare?.({
+          decisions: decisions ?? root,
+          outline: built.outline,
+          root,
+          specSlug: primarySpec(target.issue)?.slug ?? "",
+        }) ?? [])
+      );
+    },
+  ];
+  let at = 0;
+  return () => {
+    steps[at]?.();
+    at += 1;
+    return at < steps.length;
+  };
 }
 
 /** Build from the latest cache inputs in a task of its own, walk the built tree for the addresses
@@ -579,11 +653,14 @@ interface FirstScreenAsk {
  *  that view's own tree (`viewTreeReads`) is built in slices of its own after the last slice, at
  *  the same priority, so the whole tree's publication draws the view from a tree built already;
  *  the whole tree is published last in a task of its own, which the page measures
- *  (`FIRST_SCREEN_PUBLICATION`). While the prefix stands, the load's end waits for the rows still
- *  to come (`holdRowsToCome`). A read that changes what the tree is built from calls the slices
- *  off, and the build starts again from the prefix's task; the keys changing - a press on Graph,
- *  which reads Graph's answer - calls them off too, and the build begun stays held, to be taken up
- *  where it stood (`firstScreens`).
+ *  (`FIRST_SCREEN_PUBLICATION`), after a last slice of its own (`wholeSteps`): the whole tree's
+ *  addresses handed to the page (`askWhole`), so the names read is asked for and the names store
+ *  takes them there, and what the page's readers derive from the whole tree (`ask`'s `prepare`),
+ *  so the publication's task holds the publication's commit alone. While the prefix stands,
+ *  the load's end waits for the rows still to come (`holdRowsToCome`). A read that changes what
+ *  the tree is built from calls the slices off, and the build starts again from the prefix's
+ *  task; the keys changing - a press on Graph, which reads Graph's answer - calls them off too,
+ *  and the build begun stays held, to be taken up where it stood (`firstScreens`).
  *
  *  Where the Decisions view's tree is a second tree (`decisionsOnUnreadPages`), it is built after
  *  the outline's - after its walk, or after the rest's slices and the view's own tree - in slices
@@ -603,7 +680,8 @@ function useBuiltTree(
   latestReads: () => IssueTreeReads,
   prepareWarm: boolean,
   standalone: boolean,
-  ask: RefObject<FirstScreenAsk>
+  ask: RefObject<FirstScreenAsk>,
+  askWhole: (asked: WholeAsked) => void
 ): {
   readonly asked: readonly string[] | undefined;
   readonly building: boolean;
@@ -711,10 +789,26 @@ function useBuiltTree(
       if (steps === undefined) then();
       else sliced(target, steps, then);
     };
+    // The last slice before the whole tree's publication (`wholeSteps`), run as the chunks are
+    // (`sliced`), in tasks of its own (`wholeSlice`), and then the publication.
+    const sliceWhole = (target: IssueTreeReads, built: FirstScreenBuild) => {
+      const step = wholeSteps(target, built, askWhole, ask.current.prepare);
+      const wholeSlice = () => {
+        if (stepSlice(step)) {
+          slicing = { cancel: askForTask(wholeSlice, ask.current.priority()), reads: target };
+          return;
+        }
+        slicing = undefined;
+        publishWhole(target, built);
+      };
+      slicing = { cancel: askForTask(wholeSlice, ask.current.priority()), reads: target };
+    };
     // The rest of the tree after a first screen's prefix, in chunks (`FirstScreenBuild.next`),
-    // then the Decisions view's tree (`sliceDecisions`), then the whole tree's publication.
+    // then the Decisions view's tree (`sliceDecisions`), then the last slice (`sliceWhole`): the
+    // whole tree's addresses handed to the page and what its readers derive from the whole tree,
+    // worked out; then the whole tree's publication.
     const sliceRest = (target: IssueTreeReads, built: FirstScreenBuild) => {
-      const whole = () => sliceDecisions(target, () => publishWhole(target, built));
+      const whole = () => sliceDecisions(target, () => sliceWhole(target, built));
       sliced(target, built.next, () => {
         // The view a press waits to draw, or the stage draws, from the whole tree: its own tree,
         // from its answer with the outline's as context, in slices of its own (`viewTreeSlices`),
@@ -829,7 +923,7 @@ function useBuiltTree(
       slicing?.cancel();
       holdRowsToCome(holder, false);
     };
-  }, [ask, client, keys, latestReads, layoutBuilds]);
+  }, [ask, askWhole, client, keys, latestReads, layoutBuilds]);
   // Building, or built and not yet walked (`walkedTree`), which the next task does, or the
   // Decisions view's tree still to build (`readyTree`).
   const building = cached === undefined;
@@ -906,8 +1000,16 @@ function useBuiltTree(
  * asked for every decision either way (`readyTree`), so the view asks for the one set every other
  * caller asks for and sends no read of its own. Every caller is handed that tree
  * (`IssueTreeView.decisionsRoot`), which the view row's Decisions control counts.
+ *
+ * `prepare` is what the page's readers derive from a first screen's whole tree, which its build
+ * works out in its last slice, before the tree's publication (`PrepareWholeTree`): the page's tree
+ * owner hands it in (`issue-tree-owner.tsx`).
  */
-export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeView {
+export function useIssueTree(
+  issue: IssueDetails,
+  warmMount = false,
+  prepare?: PrepareWholeTree
+): IssueTreeView {
   const key = issue.key;
   const read = useTreeRead(issue);
   const { hash, key: entry, pathname, search } = useLocation();
@@ -927,6 +1029,7 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
   const filterOn = address !== undefined && isFilter(address.preset);
   const firstScreenAsk = useRef<FirstScreenAsk>({
     outline: undefined,
+    prepare: undefined,
     priority: () => "background",
     view: () => undefined,
   });
@@ -941,6 +1044,7 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
       (address.preset === "conversation" || address.preset === "graph")
         ? address.preset
         : undefined,
+    prepare,
     priority: () => {
       const pressed = press?.pending();
       return filterOn || (pressed !== undefined && isFilter(pressed))
@@ -1086,7 +1190,15 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
   // Every caller is handed it (`IssueTreeView.decisionsRoot`), so the view row counts the
   // Decisions view's tree and builds none.
   const nextRefs = read.answer === undefined ? noOutlineRefs : cachedOutlineReferences(reads, true);
-  const refs = useLastAnswer(nextRefs) ?? noOutlineRefs;
+  // The whole tree's addresses as the last slice of a first screen's build hands them over, before
+  // the tree is published (`wholeSteps`), with the reads that tree is built from; while they stand
+  // for these reads but the names (`holdingWhole`), the names read is asked for them and the page
+  // publishes them as asked, so the tree's publication, which holds them (`nextRefs`), changes
+  // neither.
+  const [wholeAsked, setWholeAsked] = useState<WholeAsked | undefined>(undefined);
+  const holdingWhole = wholeAsked !== undefined && sameReadsButNames(wholeAsked.reads, reads);
+  const askedRefs = nextRefs ?? (holdingWhole ? wholeAsked.refs : undefined);
+  const refs = useLastAnswer(askedRefs) ?? noOutlineRefs;
   // One request for every name, not one per read that landed. Each of these reads adds to the
   // tree as it arrives - the tree read every node and every comment, the decisions read a
   // decision no node holds, the asks an answer - so asking while any is still out would ask for
@@ -1100,7 +1212,7 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
   // naming its target's address.
   const answered =
     !read.pending &&
-    nextRefs !== undefined &&
+    askedRefs !== undefined &&
     !asks.isPending &&
     !coverage.isPending &&
     !decisions.isPending &&
@@ -1197,9 +1309,14 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
         : targetNaming({ issue, targets: named, tree: read.answer }),
     [issue, named, read.answer]
   );
+  // While the whole tree's addresses stand handed over (`holdingWhole`), the tree is built from
+  // the names it was built from then, so a names answer that lands before the publication neither
+  // builds a tree anew nor calls the publication off: the tree takes it once published, as it
+  // takes one that lands after (`wholeAsked` let go, below).
+  const treeNames = holdingWhole ? wholeAsked.reads.targets : named?.length ? named : undefined;
   const withNames = useMemo(
-    () => (named?.length ? { ...reads, targets: named } : reads),
-    [named, reads]
+    () => (treeNames === undefined ? reads : { ...reads, targets: treeNames }),
+    [reads, treeNames]
   );
   const built = useBuiltTree(
     withNames,
@@ -1209,7 +1326,8 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
     latestReads,
     prepareWarm,
     warmMount,
-    firstScreenAsk
+    firstScreenAsk,
+    setWholeAsked
   );
   // The tree is read anew whenever any of its reads answers, and so is each set of references
   // published from it; the store hands readers the set it already holds where a new one holds
@@ -1217,8 +1335,8 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
   // again. While a first screen's prefix stands, the addresses it cites are published as asked
   // for too, so a drawn row's link waits for the page's names rather than reading its own
   // target; the names read is not asked for them (`askedFor`), and is asked once, with the whole
-  // tree's.
-  const firstAsked = built.asked;
+  // tree's, which hold them, from the last slice of the build on (`askedRefs`).
+  const firstAsked = askedRefs === undefined ? built.asked : undefined;
   const published = useMemo<PublishedReferences>(
     () => ({
       ...naming,
@@ -1227,6 +1345,14 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
     [firstAsked, naming, refs]
   );
   usePublishReferenceNames(published);
+  // What the tree hands its readers of the names (`IssueTreeView.published`): what the page
+  // publishes, but while the whole tree's addresses stand handed over and the tree is not yet
+  // published, what it published before them, so the commit that hands them to the names store
+  // draws no reader of the tree again; the publication hands its readers the value the store
+  // holds already, and the store takes nothing new in its commit.
+  const handed = useRef(published);
+  if (!holdingWhole || nextRefs !== undefined) handed.current = published;
+  const treePublished = handed.current;
   const openingFilter = opening.current === entry ? read.filter : undefined;
   const openingAnswer = openingFilter === undefined ? undefined : views?.[openingFilter];
   const openingView = useOpeningViewTree(
@@ -1326,6 +1452,12 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
   );
   const outlineReady = built.source === read.answer;
   const building = nextRefs === undefined;
+  // The whole tree's addresses handed over before its publication are let go once a tree is
+  // published (`building` ends), in a task after the publication's: the tree cites them itself
+  // then, and takes a names answer held back meanwhile (`treeNames`).
+  useEffect(() => {
+    if (wholeAsked !== undefined && !building) setWholeAsked(undefined);
+  }, [building, wholeAsked]);
   const pending = read.pending || building || !outlineReady;
   const blocksHeld = read.blocksHeld && outlineReady;
   const blocksRead = read.blocksRead && outlineReady;
@@ -1355,7 +1487,7 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
       namesHeld,
       openingViewPending,
       pending,
-      published,
+      published: treePublished,
       root,
       warm: built.layoutBuilds,
     }),
@@ -1371,7 +1503,7 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
       openingViewPending,
       namesHeld,
       pending,
-      published,
+      treePublished,
       root,
       built.layoutBuilds,
     ]

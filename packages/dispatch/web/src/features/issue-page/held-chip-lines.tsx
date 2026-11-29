@@ -35,6 +35,40 @@ function sameLines(
   return true;
 }
 
+/** The lines of each tree's blocks (`chipLinesOf`), by the tree's list of children, with the root
+ *  they were read from. The tree a reader is handed is the built tree's root with the views
+ *  spread over it (`useIssueTree.ts`' `root`), which holds that same list, so the lines the last
+ *  slice of a first screen's build reads of the whole tree (`outline-derived.ts`'
+ *  `prepareOutlineReads`) are the ones its publication's render finds. */
+const treeLines = new WeakMap<
+  readonly TreeNode[],
+  { readonly lines: ReadonlyMap<string, DisplayTree>; readonly root: TreeNode }
+>();
+
+/** The line of each block `root` holds, by its address (`HeldChipLines`), read once for each
+ *  tree (`treeLines`): a root with the same children, reference and words is the same tree. */
+export function chipLinesOf(root: TreeNode): ReadonlyMap<string, DisplayTree> {
+  const known = treeLines.get(root.children);
+  if (
+    known !== undefined &&
+    known.root.reference === root.reference &&
+    known.root.tree === root.tree
+  ) {
+    return known.lines;
+  }
+  const lines = new Map<string, DisplayTree>();
+  for (const node of nodesInOrder(root)) {
+    if (node.reference === undefined || node.tree === undefined || lines.has(node.reference)) {
+      continue;
+    }
+    const line = lineOf(node.tree);
+    if (line !== undefined) lines.set(node.reference, line);
+  }
+  const held = lines.size === 0 ? NO_LINES : lines;
+  treeLines.set(root.children, { lines: held, root });
+  return held;
+}
+
 /** Holds the line of each block `root` holds for every chip under it (`HeldChipLines`), and of
  *  each block `readingOf` reads the words of where `root` holds none, while the names read stands
  *  unrefused (`namesFailed`). One map for as long as the lines stay the same, so a read that
@@ -50,17 +84,7 @@ export function HeldChipLinesProvider({
   readonly readingOf?: ((reference: string) => DisplayTree | undefined) | undefined;
   readonly root: TreeNode;
 }): ReactNode {
-  const built = useMemo(() => {
-    const lines = new Map<string, DisplayTree>();
-    for (const node of nodesInOrder(root)) {
-      if (node.reference === undefined || node.tree === undefined || lines.has(node.reference)) {
-        continue;
-      }
-      const line = lineOf(node.tree);
-      if (line !== undefined) lines.set(node.reference, line);
-    }
-    return lines.size === 0 ? NO_LINES : lines;
-  }, [root]);
+  const built = useMemo(() => chipLinesOf(root), [root]);
   const held = useRef(built);
   if (!sameLines(held.current, built)) held.current = built;
   const lines = held.current;

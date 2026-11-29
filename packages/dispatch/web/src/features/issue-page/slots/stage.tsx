@@ -20,7 +20,7 @@ import { afterPaint } from "../drawn-in-slices";
 import { giveFirstFocus } from "../first-focus";
 import { bringOnScreen } from "../identity-block";
 import { issueAddress } from "../issue-address";
-import { newTreeBuilds, TreeBuildsContext, useTreesBuilt } from "../issue-tree-owner";
+import { newTreeBuilds, TreeBuildsContext, whileTreesBuilt } from "../issue-tree-owner";
 import { useReadsSettled } from "../outline-reads";
 import type { Preset } from "../page-words";
 import type { SlotProps } from "../slot-props";
@@ -179,11 +179,13 @@ export function StageSlot({
 
 /** Tells the stage's mark that its view has drawn (`useTellViewDrawn`) in the frame after every
  *  read the view draws from has answered (`useReadsSettled`) and every tree its readers hold is
- *  built from them (`useTreesBuilt`): where the view draws no row, what it draws then in their
+ *  built from them (`whileTreesBuilt`): where the view draws no row, what it draws then in their
  *  place is its first drawing, and where it draws rows, they are drawn by then. It draws nothing
- *  itself, so as those reads and builds change - each refetch, each page merged - it alone is
- *  drawn again, and not the stage. The same word, for each move a press made while it waited on
- *  its view's reads, lets go of what that press held beside the view (`useHeldWhilePressed`). */
+ *  itself, so as those reads change - each refetch, each page merged - it alone is drawn again,
+ *  and not the stage; it listens to the builds, so one that ends draws nothing again, and the
+ *  commit that ends it is the only commit of its task. The same word, for each move a press made
+ *  while it waited on its view's reads, lets go of what that press held beside the view
+ *  (`useHeldWhilePressed`). */
 function TellWhenSettled({
   issue,
   preset,
@@ -193,9 +195,12 @@ function TellWhenSettled({
   preset: Preset;
   tell: () => void;
 }): null {
-  const built = useTreesBuilt();
-  const settled = useReadsSettled(issue, preset) && built;
-  useEffect(() => (settled ? afterPaint(tell) : undefined), [settled, tell]);
+  const builds = useContext(TreeBuildsContext);
+  const readsSettled = useReadsSettled(issue, preset);
+  useEffect(
+    () => (readsSettled ? whileTreesBuilt(builds, () => afterPaint(tell)) : undefined),
+    [builds, readsSettled, tell]
+  );
   // Once the view a waiting press moved to has drawn from its reads, painted - as the load's first
   // drawing is told above - what readers beside it held is let go (`ViewPress.drawn`): after each
   // move a waiting press makes, and for each view the stage draws.
@@ -203,11 +208,14 @@ function TellWhenSettled({
   const moves = usePressMoves();
   // biome-ignore lint/correctness/useExhaustiveDependencies: `moves` and `preset` start the wait again for each move a press makes and each view the stage draws.
   useEffect(() => {
-    if (!settled || press === undefined || !press.holding()) return undefined;
-    return afterPaint(press.drawn);
-  }, [moves, preset, press, settled]);
+    if (!readsSettled || press === undefined) return undefined;
+    return whileTreesBuilt(builds, () => (press.holding() ? afterPaint(press.drawn) : noWait));
+  }, [builds, moves, preset, press, readsSettled]);
   return null;
 }
+
+/** Nothing to stop: a press that holds nothing waits on no paint. */
+function noWait(): void {}
 
 /** What the stage hands the view it draws in place of the outline: the slot's own props, and
  *  how the view tells the stage whether its tree draws the node the address names. */

@@ -35,13 +35,13 @@ import { type IssueAddress, issueAddress, presetPath } from "../issue-address";
 import { artifactsBySlug } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
+import { outlineView } from "../outline-derived";
 import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
 import { KEY_REPORTS } from "../page-structure";
 import { EMPTY_STATE_LINES, type Preset } from "../page-words";
-import { answerHolds, filterHolding, filterOfUndrawn, presetView } from "../presets";
+import { answerHolds, filterHolding, filterOfUndrawn } from "../presets";
 import type { SlotProps } from "../slot-props";
-import { summaryIn } from "../spec-summary";
 import { focusIsLoose } from "../tree-focus";
 import { pathTo } from "../tree-fold";
 import {
@@ -170,13 +170,14 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // The memo the outline leaves out is the one its own tree holds: the view prunes only a node of
   // that tree (`presets.ts`' `conversationView`), so a memo only the Spec view's tree holds would
   // prune nothing, and the render builds no Spec view's tree to look for one (`summaryIn`).
-  const memo = useMemo(() => summaryIn(drawnRoot, specSlug ?? "")?.id, [drawnRoot, specSlug]);
   // Graph draws the outline from Graph's read whole (`slots/view-graph.tsx`); every other
-  // address draws Conversation, the page with no filter on.
+  // address draws Conversation, the page with no filter on. The view is worked out once for each
+  // tree (`outlineView`): the whole tree's in the last slice of its first screen's build, before
+  // its publication draws it.
   const outline = address.preset === "graph" ? "graph" : "conversation";
   const view = useMemo(
-    () => presetView(drawnRoot, outline, address.filter, named, memo),
-    [address.filter, drawnRoot, memo, named, outline]
+    () => outlineView(drawnRoot, outline, address.filter, named, specSlug ?? ""),
+    [address.filter, drawnRoot, named, outline, specSlug]
   );
   // The older comments of the outline read, whose control stands above the outline's first row
   // under the issue while they remain, and its next page, whose control follows the outline's last
