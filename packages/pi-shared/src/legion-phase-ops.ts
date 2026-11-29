@@ -104,7 +104,6 @@ const nextLook = rfc3339String(
   "handoff_complete's wake_at is an RFC 3339 time, as 2026-11-02T09:00:00Z is"
 );
 
-<<<<<<< INFRA-2040 7fa22de66d
 /** `declare_wait`'s `wake_at`: when the wait's time comes and the daemon wakes the worker if
  * nothing else has (`LegionWaitRequest`'s `wakeAt`, which is what goes on the wire). Its window,
  * from 1 minute to 24 hours after the declaration, is the daemon's to hold (`WAIT_TOO_SOON`,
@@ -113,14 +112,13 @@ const waitTime = rfc3339String(
   "declare_wait",
   "wake_at",
   "declare_wait's wake_at is an RFC 3339 time, as 2026-11-02T09:00:00Z is"
-||||||| base a3cce239
-=======
+);
+
 /** The named production check, exactly the instant the look task supplies. */
 const checkOpening = rfc3339String(
   "handoff_complete",
   "check_opened_at",
   "handoff_complete's check_opened_at is the RFC 3339 time, with seconds, its look task names"
->>>>>>> main 4495a98e
 );
 
 /** The refusal of a `plan_rating` that is not one of the scale's whole numbers. */
@@ -350,8 +348,8 @@ export const PHASE_OP_SENTENCES = {
     "nothing, so the pod-hours released and the woken share count the releases that suspended a role alone. ",
   requestBackwardMove:
     "request_backward_move returns an issue to an earlier phase (`to`, `reason`). A phase worker moves its own issue. " +
-<<<<<<< INFRA-2040 7fa22de66d
-    "The architect that owns an issue in accepting moves it, named by `issue`, back to implementing or testing. That move counts a review round. ",
+    "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task. " +
+    "That move counts no review round: only a review that requests changes counts one. ",
   declareWait:
     "declare_wait declares that you wait on something outside your own work: `waiting_on` says what you wait on, and `wake_at` is the RFC 3339 time, " +
     "from 1 minute to 24 hours ahead, when the daemon wakes you if nothing has. Declare it, then end your turn. While the wait stands, no reminder comes. " +
@@ -360,12 +358,6 @@ export const PHASE_OP_SENTENCES = {
     "the wait the daemon recorded. The daemon refuses an empty `waiting_on` (WAIT_TEXT_REQUIRED), a time too soon or too far ahead (WAIT_TOO_SOON, " +
     "WAIT_TOO_FAR), a role that does not work its issue's open phase (WAIT_NOT_OPEN_PHASE) and a merger the closed design gate holds " +
     "(WAIT_HELD_BY_DESIGN_GATE), and records nothing. ",
-||||||| base a3cce239
-    "The architect that owns an issue in accepting moves it, named by `issue`, back to implementing or testing. That move counts a review round. ",
-=======
-    "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task. " +
-    "That move counts no review round: only a review that requests changes counts one. ",
->>>>>>> main 4495a98e
   readBuild:
     "read_build reports the build this process runs: the plugin package and version the process loaded, and the contract that build speaks. " +
     "It also reports the contract the daemon states on its answer to the health route. " +
@@ -623,56 +615,11 @@ export async function readBuild(runtime: {
  * names or of the claim's own when it names none, the window's records and their counts for
  * `read_release_records`, the daemon's answer for `handoff_complete`, `{}` for
  * `request_backward_move`, this process's build and the daemon's stated contract for
-<<<<<<< INFRA-2040 7fa22de66d
  * `read_build`, `{}` for `ready_for_update`, or `{ note }` when its branch-head lookup
  * failed, and `{ wait }` for `declare_wait`, the wait the daemon recorded, whose id
  * `onWaitDeclared` hands the host. A refusal throws before any write, minting nothing and posting
  * nothing: each problem `PhaseOpArguments` finds, joined by `; `, a field the operation does not
  * take named first, then a root architect's completion,
- * then each problem with the operation's own fields in the order it takes them, and a completion's
- * `plan_rating` or `plan_reason` without the other; then what the record decides (a check
- * report's verdict, its claim's role against the check's own, its `wake_at`, `pending` or
- * `wake_at` on a phase completion, the issue a completion or a move names), then a refused
- * handoff report (`findHandoffReport`). A daemon refusal throws its code and sentence.
- *
- * A completion is a phase's or a look's report on the closed issue's production check. The daemon
- * tells them apart by the caller's own live assignment (`api.handoffComplete`,
- * `supervise.Claim.ServingCheck`), which this tool cannot read: it shapes the call by the issue's
- * phase instead, a call on a `done` issue carrying what a check report carries and every other
- * call what its phase's completion carries, and the daemon's answer decides. A check report names
- * its verdict (`pass`, `pending` or `fail`), and a `pending` whose look is not the check's last
- * the `wake_at` of its next look; no handoff was written and nothing pushed, so no record or commit
- * is looked up and none is sent. `pending` is a check's verdict alone, refused on a phase
- * completion, and so is `wake_at`. A rating of the plan is sent as given on either: which
- * completion ends the retro, and so takes one, is the daemon's to say (`PLAN_RATING_UNEXPECTED`,
- * `PLAN_RATING_REQUIRED`).
-||||||| base a3cce239
- * `read_build`, and `{}` for `ready_for_update`, or `{ note }` when its branch-head lookup
- * failed. A refusal throws before any write, minting nothing and posting nothing: each problem
- * `PhaseOpArguments` finds, joined by `; `, a field the operation does not take named first,
- * then a root architect's completion,
- * then each problem with the operation's own fields in the order it takes them, and a completion's
- * `plan_rating` or `plan_reason` without the other; then what the record decides (a check
- * report's verdict, its claim's role against the check's own, its `wake_at`, `pending` or
- * `wake_at` on a phase completion, the issue a completion or a move names), then a refused
- * handoff report (`findHandoffReport`). A daemon refusal throws its code and sentence.
- *
- * A completion is a phase's or a look's report on the closed issue's production check. The daemon
- * tells them apart by the caller's own live assignment (`api.handoffComplete`,
- * `supervise.Claim.ServingCheck`), which this tool cannot read: it shapes the call by the issue's
- * phase instead, a call on a `done` issue carrying what a check report carries and every other
- * call what its phase's completion carries, and the daemon's answer decides. A check report names
- * its verdict (`pass`, `pending` or `fail`), and a `pending` whose look is not the check's last
- * the `wake_at` of its next look; no handoff was written and nothing pushed, so no record or commit
- * is looked up and none is sent. `pending` is a check's verdict alone, refused on a phase
- * completion, and so is `wake_at`. A rating of the plan is sent as given on either: which
- * completion ends the retro, and so takes one, is the daemon's to say (`PLAN_RATING_UNEXPECTED`,
- * `PLAN_RATING_REQUIRED`).
-=======
- * `read_build`, and `{}` for `ready_for_update`, or `{ note }` when its branch-head lookup
- * failed. A refusal throws before any write, minting nothing and posting nothing: each problem
- * `PhaseOpArguments` finds, joined by `; `, a field the operation does not take named first,
- * then a root architect's completion,
  * then each problem with the operation's own fields, a lone plan rating or reason, an invalid
  * verdict, a phase call's pending or wake_at without check_opened_at, a named
  * report's return_to, the issue a completion or move names, or a refused handoff report.
@@ -684,7 +631,6 @@ export async function readBuild(runtime: {
  * without check_opened_at follows the step completion path and reads the issue's phase to find
  * its handoff, never to decide the call's meaning. The daemon decides check state, role, served
  * look and last-look wake rules; a plan rating is sent as given.
->>>>>>> main 4495a98e
  */
 export async function executePhaseOp(
   runtime: PhaseOpRuntime,

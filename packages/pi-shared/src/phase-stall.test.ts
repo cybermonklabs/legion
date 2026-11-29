@@ -317,7 +317,6 @@ test("a settle in a quiet wait earns none, and the wait ends on a reminder", () 
   });
 });
 
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
 /** `packages/contracts/fixtures/daemon-api/merger-closed-note.json`: one tree, the closed gate
  * that holds its merger as the owed answer gives it, and the note the daemon builds from them
  * (`mergerClosedNote` in `packages/daemon/internal/workflow/gate.go`). */
@@ -347,8 +346,8 @@ test("the reminder during a hold ends with the daemon's own closed note, word fo
 
   expect(quietReminderText(call, fixture.tree, fixture)).toEndWith(` ${fixture.note}`);
   expect(quietReminderText("Pushed.", fixture.tree, fixture)).toBeUndefined();
-||||||| 67bcd7c78
-=======
+});
+
 // dispatch://INFRA-2746 R4: the reminder goes only to a role the daemon answers owes work, the
 // work of a phase or of a production check, so every sentence of it holds for both. A role whose
 // completion or report the daemon refuses as not current, or of a check or look that has ended, is
@@ -359,13 +358,13 @@ test("the reminder during a hold ends with the daemon's own closed note, word fo
 // handoff and complete naming it, or tell its architect if its phase writes no handoff. The
 // opening and the last sentence are the live proofs' needles: scripts/e2e/lib/claude-transcript.sh
 // reads the last, and the real Oh My Pi's case
-// (packages/pi-legion/extensions/legion-phase-stall-omp.test.ts) reads the opening. The WAITING
-// sentence is dispatch://INFRA-2040's to change.
+// (packages/pi-legion/extensions/legion-phase-stall-omp.test.ts) reads the opening. The sentences
+// about a wait are dispatch://INFRA-2040's: they tell the role to declare it with `declare_wait`.
 test("the reminder text says what to do when handoff_complete is refused HANDOFF_NOT_CURRENT_PHASE", () => {
   const waiting =
-    "If you are waiting on something (CI, a review, a person), reply with a line starting " +
-    "WAITING that names what you are waiting on: that buys a quiet wait, and then this " +
-    "reminder comes again.";
+    "If you are waiting on something outside your own work (CI, a review, a person), call the " +
+    "`legion` tool with op `declare_wait`, `waiting_on` naming what you wait on and `wake_at` the " +
+    "RFC 3339 time to wake you, then end your turn.";
   for (const work of ["the testing phase of LEGION-208", "the production check of LEGION-208"]) {
     const reminder = owedReminder(work);
     const sentences = reminder.split(/(?<=\.) /);
@@ -405,5 +404,4 @@ test("the reminder text says what to do when handoff_complete is refused HANDOFF
     );
     expect(reminderText("Pushed the change.", work)).toBe(reminder);
   }
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
 });

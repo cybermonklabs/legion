@@ -890,46 +890,21 @@ export function createLegionTool(deps: {
     // own issue when the call names none; the shared sentence on read_release_records before
     // handoff_complete's contract, since the records it answers are not read from its name;
     // after that contract the shared sentences on request_backward_move (an architect's names
-<<<<<<< INFRA-2040 7fa22de66d
     // the issue it returns from accepting), declare_wait (a phase worker's alone) and read_build,
-    // then the architect's retry_or_escalate, its sign_off and the controller's operations: the
-    // exact text tools.test.ts pins, so a change to the shared template cannot reach an Oh My Pi
-    // agent unnoticed. The rules for ending a child are the words of the daemon's
-    // record.EndChildRule, and the sentence after them is the daemon's record.StatusNotTakenYet
-    // (both in packages/daemon/internal/record/project.go). These tests hold the copies together:
-    // the daemon's TestTheEndChildRuleGolden writes both texts to
-||||||| base a3cce239
-    // the issue it returns from accepting) and read_build, then the architect's
-    // retry_or_escalate, its sign_off and the controller's operations: the exact text
-    // tools.test.ts pins, so a change to the shared template cannot reach an Oh My Pi agent
-    // unnoticed. The rules for ending a child are the words of the daemon's record.EndChildRule,
-    // and the sentence after them is the daemon's record.StatusNotTakenYet (both in
-    // packages/daemon/internal/record/project.go). These tests hold the copies together: the
-    // daemon's TestTheEndChildRuleGolden writes both texts to
-=======
-    // the issue it returns from accepting) and read_build, then the architect's register_gate
-    // basis, its retry_or_escalate, its register_plan and stop_task, its sign_off and the
-    // controller's operations: the text tools.test.ts pins, stop_task's and sign_off's by their
-    // terms and the rest exactly, so a change to the shared template cannot reach an Oh My Pi agent
-    // unnoticed. The rules for ending a child are the words of the daemon's record.EndChildRule, and
-    // the sentence after them is the daemon's record.StatusNotTakenYet (both in
-    // packages/daemon/internal/record/project.go). These tests hold the copies together: the
-    // daemon's TestTheEndChildRuleGolden writes both texts to
->>>>>>> main 4495a98e
+    // then the architect's register_gate basis, its retry_or_escalate, its register_plan and
+    // stop_task, its sign_off and the controller's operations: the text tools.test.ts pins,
+    // stop_task's and sign_off's by their terms and the rest exactly, so a change to the shared
+    // template cannot reach an Oh My Pi agent unnoticed. The rules for ending a child are the
+    // words of the daemon's record.EndChildRule, and the sentence after them is the daemon's
+    // record.StatusNotTakenYet (both in packages/daemon/internal/record/project.go). These tests
+    // hold the copies together: the daemon's TestTheEndChildRuleGolden writes both texts to
     // packages/contracts/fixtures/daemon-api/end-child-rule.json, and tools.test.ts holds this
     // description to that file.
     description: legionToolDescription({
       envoyPublish: "envoy_publish",
       before: SHARED_PHASE_OP_SENTENCES.before,
       after:
-<<<<<<< INFRA-2040 7fa22de66d
         SHARED_PHASE_OP_SENTENCES.after +
-||||||| base a3cce239
-        PHASE_OP_SENTENCES.requestBackwardMove +
-        PHASE_OP_SENTENCES.readBuild +
-=======
-        PHASE_OP_SENTENCES.requestBackwardMove +
-        PHASE_OP_SENTENCES.readBuild +
         "register_gate (issue, artifactId, version, step) may also name a basis, the ancestor's document for the same step, " +
         "with basisVersion and your reason, all three or none: the step then opens on the ancestor's approval, or waits on " +
         "the ancestor's open approval request, and no person is asked to approve your own document. " +
@@ -937,7 +912,6 @@ export function createLegionTool(deps: {
         "legion label and is not accepted, and the version is that document's latest, approved by a person or asked of one in an " +
         "open request, and refuses any other with a code that names what Dispatch shows; the tool refuses one while your " +
         "document holds an open decision block, as dispatch request-approval does. " +
->>>>>>> main 4495a98e
         "retry_or_escalate decides an issue the daemon holds after its worker failed (issue, decision): retry puts the issue " +
         "back in the phase it was held from and starts that phase's worker again, escalate leaves it held for the controller, " +
         "and an optional reason says why you decided as you did: a retry writes it into the restarted worker's task and the " +

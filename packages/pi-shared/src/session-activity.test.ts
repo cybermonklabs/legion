@@ -1,11 +1,5 @@
-<<<<<<< INFRA-2040 7fa22de66d
-import { expect, test } from "bun:test";
-import type { LegionOwed } from "@legion/contracts/legion-api";
-||||||| base a3cce239
-import { expect, test } from "bun:test";
-=======
 import { afterEach, expect, setSystemTime, test } from "bun:test";
->>>>>>> main 4495a98e
+import type { LegionOwed } from "@legion/contracts/legion-api";
 import { createPhaseReminder } from "./phase-reminder";
 import {
   ASYNC_JOB_KIND,
@@ -103,20 +97,12 @@ function reminderRig(owed: LegionOwed = OWES) {
     },
     saveEntry: () => {},
     claim: () => implementer,
-<<<<<<< INFRA-2040 7fa22de66d
     readOwed: async () => owed,
     reportNews: async (input) => {
       reported.push(input);
       throw new Error("this case reports no news");
     },
-    publisher: () => undefined,
-||||||| base a3cce239
-    readOwed: async () => ({ owes: true, work: "the implementing phase of LEGION-208" }),
-    publisher: () => undefined,
-=======
-    readOwed: async () => ({ owes: true, work: "the implementing phase of LEGION-208" }),
     publisher: async () => undefined,
->>>>>>> main 4495a98e
     project: "legion",
     limits: DEFAULT_STALL_LIMITS,
     log: { debug: () => {}, warn: () => {} },
@@ -137,28 +123,7 @@ test("background work moves the reported wake out by the waiting limit", async (
   await reminder.settle({ kind: "settle", lastAssistantText: "Pushed the branch." });
   expect(reminder.phaseWake().nextReminderAt).toBeNull();
 
-<<<<<<< INFRA-2040 7fa22de66d
   // The next settle arms the ordinary reminder; background work arms the waiting one instead.
-  const beforeOrdinary = Date.now();
-  await reminder.settle({ kind: "settle", lastAssistantText: "Still pushing." });
-  const ordinary = reminder.phaseWake();
-  const beforeWaiting = Date.now();
-  await reminder.settle({
-    kind: "settle",
-    lastAssistantText: "Started the build.",
-    backgroundWork: true,
-  });
-  const waiting = reminder.phaseWake();
-||||||| base a3cce239
-  // The next settle arms the ordinary reminder; a WAITING reply arms the waiting one instead.
-  const beforeOrdinary = Date.now();
-  await reminder.settle({ kind: "settle", lastAssistantText: "Still pushing." });
-  const ordinary = reminder.phaseWake();
-  const beforeWaiting = Date.now();
-  await reminder.settle({ kind: "settle", lastAssistantText: "WAITING on CI to finish the run." });
-  const waiting = reminder.phaseWake();
-=======
-  // The next settle arms the ordinary reminder; a WAITING reply arms the waiting one instead.
   // Each wake is stamped on `Date.now()`, held here at one moment so each is read exactly.
   const settledAt = Date.now();
   setSystemTime(new Date(settledAt));
@@ -169,48 +134,24 @@ test("background work moves the reported wake out by the waiting limit", async (
     ordinary = reminder.phaseWake();
     await reminder.settle({
       kind: "settle",
-      lastAssistantText: "WAITING on CI to finish the run.",
+      lastAssistantText: "Started the build.",
+      backgroundWork: true,
     });
     waiting = reminder.phaseWake();
   } finally {
     setSystemTime();
   }
->>>>>>> main 4495a98e
 
   expect(timers.map((timer) => timer.delayMs)).toEqual([
     DEFAULT_STALL_LIMITS.reminderMs,
     DEFAULT_STALL_LIMITS.waitingMs,
   ]);
-<<<<<<< INFRA-2040 7fa22de66d
-  expect(ordinary.nextReminderAt, "the ordinary settle armed a reminder").not.toBeNull();
-  expect(waiting.nextReminderAt, "the background work's settle armed one too").not.toBeNull();
-  const ordinaryAt = Date.parse(String(ordinary.nextReminderAt));
-  const waitingAt = Date.parse(String(waiting.nextReminderAt));
-  expect(ordinaryAt).toBeGreaterThanOrEqual(beforeOrdinary + DEFAULT_STALL_LIMITS.reminderMs);
-  expect(waitingAt).toBeGreaterThanOrEqual(beforeWaiting + DEFAULT_STALL_LIMITS.waitingMs);
-  expect(
-    waitingAt - ordinaryAt,
-    "the wait buys the difference between the two limits"
-  ).toBeGreaterThanOrEqual(DEFAULT_STALL_LIMITS.waitingMs - DEFAULT_STALL_LIMITS.reminderMs);
-||||||| base a3cce239
-  expect(ordinary.nextReminderAt, "the ordinary settle armed a reminder").not.toBeNull();
-  expect(waiting.nextReminderAt, "the WAITING settle armed one too").not.toBeNull();
-  const ordinaryAt = Date.parse(String(ordinary.nextReminderAt));
-  const waitingAt = Date.parse(String(waiting.nextReminderAt));
-  expect(ordinaryAt).toBeGreaterThanOrEqual(beforeOrdinary + DEFAULT_STALL_LIMITS.reminderMs);
-  expect(waitingAt).toBeGreaterThanOrEqual(beforeWaiting + DEFAULT_STALL_LIMITS.waitingMs);
-  expect(
-    waitingAt - ordinaryAt,
-    "the wait buys the difference between the two limits"
-  ).toBeGreaterThanOrEqual(DEFAULT_STALL_LIMITS.waitingMs - DEFAULT_STALL_LIMITS.reminderMs);
-=======
   expect(ordinary, "the ordinary settle armed a reminder at the ordinary limit").toEqual({
     nextReminderAt: new Date(settledAt + DEFAULT_STALL_LIMITS.reminderMs).toISOString(),
   });
   expect(waiting, "the wait buys the waiting limit instead of the ordinary one").toEqual({
     nextReminderAt: new Date(settledAt + DEFAULT_STALL_LIMITS.waitingMs).toISOString(),
   });
->>>>>>> main 4495a98e
 
   // A turn that starts makes every armed timer stale, so the report says no wake at all, whatever
   // timer is still armed on the host.

@@ -424,16 +424,17 @@ const legionClaimView = z.object({
   /** The wait the claim's worker declared (`POST /legion/v1/claims/wait`) while it stands: the
    * same four keys the declaration's answer named. Absent for a claim with no wait that stands:
    * one that declared none, one whose wait ended, and one whose wait has no end yet but no longer
-   * stands — a fresh session, or a phase that moved. A caller below 212, by the contract it states
-   * or its pod records, is served the state with no such key at all (the daemon's
-   * `withoutWaitAndHold`), so every reader takes it as optional. */
+   * stands — a fresh session, or a phase that moved. A caller below contract entry 20261127164432
+   * (wait), by the contract it states or its pod records, is served the state with no such key at
+   * all (the daemon's `withoutWaitAndHold`), so every reader takes it as optional. */
   wait: legionWait.optional(),
   /** The closed design gate that holds this merger while the hold stands — the same rule the
    * outbox's fence reads, so it is present exactly while the daemon holds the merger's phase
    * start. Absent for every other claim: another role's, a merger whose issue is not in
    * `merging`, and a merger whose tree's gated steps stand open or have no registered row. A
-   * caller below 212, by the contract it states or its pod records, is served the state with no
-   * such key at all (the daemon's `withoutWaitAndHold`), so every reader takes it as optional. */
+   * caller below contract entry 20261127164432 (wait), by the contract it states or its pod
+   * records, is served the state with no such key at all (the daemon's `withoutWaitAndHold`), so
+   * every reader takes it as optional. */
   hold: legionHold.optional(),
 });
 
@@ -565,37 +566,6 @@ const legionGateView = z.object({
   approvedVersion: z.number().int().positive().nullable().optional(),
 });
 
-<<<<<<< INFRA-2040 7fa22de66d
-/** `api.GatedStepView` — one step of the deployment's design gate as one issue stands in it
- * (contract 55). `artifactId` and `currentVersion` are the document its architect registered for
- * the step and that document's current version, absent until one is registered; `approvedVersion`
- * is the version a person approved, null until one does. `status` is where the step stands:
- * `unregistered` (the deployment gates it and the issue holds no record of it, so it holds the
- * tree's work), `waiting` (registered, and no person has reviewed its current version),
- * `approved` (a person approved its current version, the one status that lets the work past the
- * step) or `changes_requested` (its reviewer asked for changes at its current version, with
- * `changesReason` the reason they gave; absent under every other status). */
-||||||| base a3cce239
-/** `record.DesignStep` — one step of a deployment's design gate, each naming one document of the
- * root issue: `decisions` its decisions document, `criteria` its Verification document, `spec`
- * its primary document. */
-const legionDesignStep = z.enum(GATED_STEPS);
-
-/** `api.GatedStepView` — one step of the deployment's design gate as one issue stands in it
- * (contract 55). `artifactId` and `currentVersion` are the document its architect registered for
- * the step and that document's current version, absent until one is registered; `approvedVersion`
- * is the version a person approved, null until one does. `status` is where the step stands:
- * `unregistered` (the deployment gates it and the issue holds no record of it, so it holds the
- * tree's work), `waiting` (registered, and no person has reviewed its current version),
- * `approved` (a person approved its current version, the one status that lets the work past the
- * step) or `changes_requested` (its reviewer asked for changes at its current version, with
- * `changesReason` the reason they gave; absent under every other status). */
-=======
-/** `record.DesignStep` — one step of a deployment's design gate, each naming one document of the
- * root issue: `decisions` its decisions document, `criteria` its Verification document, `spec`
- * its primary document. */
-const legionDesignStep = z.enum(GATED_STEPS);
-
 /** `api.GatedStepBasis` — the ancestor's approval a step stands open on, or the ancestor's open
  * approval request it waits on (entry 20261125161152 (gate-basis)): the ancestor `issue`, its document's `artifactId`
  * and the `version` a person approved or is asked to approve; for an approval, `approver`, who
@@ -627,7 +597,6 @@ const legionGatedStepBasis = z.object({
  * root's own earlier version, if any. `basis` is present under those two words alone. A daemon at
  * that contract serves a caller below it no `gatedSteps` on an issue any step of which reads either
  * word. */
->>>>>>> main 4495a98e
 const legionGatedStepView = z.object({
   step: legionDesignStep.optional(),
   artifactId: nonEmptyString.optional(),
@@ -2137,7 +2106,6 @@ export const LegionActivityRequest = z.strictObject({
 
 export type LegionActivityRequestBody = z.output<typeof LegionActivityRequest>;
 
-<<<<<<< INFRA-2040 7fa22de66d
 /** `api.WaitRequest`, the body of `POST /legion/v1/claims/wait`: a phase worker declaring that it
  * waits on something outside its own work — a person's answer, a CI run, another issue — until
  * `wakeAt`, so the daemon's own wakes leave it be until then. It is authenticated by the
@@ -2204,15 +2172,8 @@ export const LegionWaitNewsResponse = z.object({
 
 export type LegionWaitNews = z.output<typeof LegionWaitNewsResponse>;
 
-/** `api.OwedRequest`, the body of `POST /legion/v1/claims/owed` (contract 206): a live role's
- * session asking, at the end of its turn, what its claim owes now. It carries what
-||||||| base a3cce239
-/** `api.OwedRequest`, the body of `POST /legion/v1/claims/owed` (contract 206): a live role's
- * session asking, at the end of its turn, what its claim owes now. It carries what
-=======
 /** `api.OwedRequest`, the body of `POST /legion/v1/claims/owed` (contract entry 20261125181104):
  * a live role's session asking, at the end of its turn, what its claim owes now. It carries what
->>>>>>> main 4495a98e
  * `claims/activity` carries — the claim, the session the claim records, and the registration's
  * secret — and no generation, since the question changes nothing. A token the daemon does not
  * hold, a wrong secret and a session the claim does not record are each refused 403 with
@@ -2254,14 +2215,16 @@ export const LegionOwedResponse = z
      * the rule the state's claim view reads: the same four keys the declaration's answer named.
      * Absent where no wait stands: none declared, one that ended, and one with no end that no
      * longer stands — a fresh session, or a phase that moved. It is named whether or not the
-     * claim owes, as `architect` is. A caller below 212 is served the answer with no such key at
-     * all (the daemon's `withoutOwedWaitAndHold`), so every reader takes it as optional. */
+     * claim owes, as `architect` is. A caller below contract entry 20261127164432 (wait) is served
+     * the answer with no such key at all (the daemon's `withoutOwedWaitAndHold`), so every reader
+     * takes it as optional. */
     wait: legionWait.optional(),
     /** The closed design gate that holds this merger, by the rule the outbox's fence reads: a
      * merger whose issue is in `merging` while a step its deployment gates stands closed with a
      * row of its own. Absent for every other claim, once the gate opens, and on a tree with no
-     * registered gate row. A caller below 212 is served the answer with no such key at all (the
-     * daemon's `withoutOwedWaitAndHold`), so every reader takes it as optional. */
+     * registered gate row. A caller below contract entry 20261127164432 (wait) is served the
+     * answer with no such key at all (the daemon's `withoutOwedWaitAndHold`), so every reader
+     * takes it as optional. */
     hold: legionHold.optional(),
   })
   .refine((body) => body.owes === (body.work !== ""), {
@@ -3265,22 +3228,10 @@ const ISSUE_RECORD_READS = [
   "workers{}.claim.state",
   "workers{}.claim.lastTurnStart",
   "workers{}.claim.lastTurnEnd",
-<<<<<<< INFRA-2040 7fa22de66d
   "workers{}.claim.wait.id",
   "workers{}.claim.hold.step",
   "workers{}.claim.hold.artifactId",
   "workers{}.claim.hold.version",
-  "check",
-  "check.role",
-  "check.looks",
-  "check.last",
-||||||| base a3cce239
-  "check",
-  "check.role",
-  "check.looks",
-  "check.last",
-=======
->>>>>>> main 4495a98e
   "designGate",
   "designGate.currentVersion",
   "designGate.approvedVersion",
@@ -3544,11 +3495,11 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
   LegionTurnOutcomeResponse: ["refusedRun", "failed"],
   // `pi-shared/src/phase-reminder.ts` decides whether a due reminder goes out by `owes`, names
   // the work it gives by `work`, and sends the architect notice to `architect`, as the stall
-<<<<<<< INFRA-2040 7fa22de66d
-  // watch's notice does (`pi-legion/src/stall-evidence.ts`, contract 206). From contract 212 it
-  // holds every reminder but the one for a tool call written as text while the answer's `wait`
-  // stands, which it tells by the wait's `id`, or while its `hold` stands, whose step, document
-  // and version that reminder names (`quietReminderText` in `pi-shared/src/phase-stall.ts`).
+  // watch's notice does (`pi-legion/src/stall-evidence.ts`, contract entry 20261125181104). From
+  // contract entry 20261127164432 (wait) it holds every reminder but the one for a tool call
+  // written as text while the answer's `wait` stands, which it tells by the wait's `id`, or while
+  // its `hold` stands, whose step, document and version that reminder names (`quietReminderText`
+  // in `pi-shared/src/phase-stall.ts`).
   LegionOwedResponse: [
     "owes",
     "work",
@@ -3566,11 +3517,4 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
   // The phase reminder's report of news ends the wait in the plugin on `ended` true and keeps it
   // standing on false. An answer without `updateAsk` drops every other kept report of its wait.
   LegionWaitNewsResponse: ["ended", "updateAsk"],
-||||||| base a3cce239
-  // watch's notice does (`pi-legion/src/stall-evidence.ts`, contract 206).
-  LegionOwedResponse: ["owes", "work", "architect"],
-=======
-  // watch's notice does (`pi-legion/src/stall-evidence.ts`, contract entry 20261125181104).
-  LegionOwedResponse: ["owes", "work", "architect"],
->>>>>>> main 4495a98e
 };

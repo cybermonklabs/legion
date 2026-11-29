@@ -288,10 +288,7 @@ export default function legionExtension(pi: PiApi): void {
     saveEntry: (entry) => pi.appendEntry(PHASE_STALL_ENTRY, entry),
     claim: paneClaim,
     readOwed: (input, signal) => roleDaemon().owed(input, { signal }),
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
     reportNews: (input, signal) => roleDaemon().waitNews(input, { signal }),
-||||||| 67bcd7c78
-=======
     // A timer whose check decided not to remind has cleared the wake, and no turn starts whose
     // `session_stop` would report it, so the pane reports as the 5 s interval does: a report
     // between turns, sent only when its content changed. It has changed from the wake the last
@@ -304,7 +301,6 @@ export default function legionExtension(pi: PiApi): void {
     wakeChanged: () => {
       if (paneContext !== undefined) void reportActivity(paneContext, { turnEnd: false });
     },
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
     publisher,
     project: process.env.LEGION_PROJECT,
     limits,

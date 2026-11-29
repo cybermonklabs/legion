@@ -50,10 +50,13 @@ import { configuredValue } from "./claude-session"
  * timer, because the task that refused turn carried ended with it and nothing else would wake
  * this worker, so a single transient refusal would otherwise leave the issue idle. What stops
  * the reminding for good is the runner's owed check: once the daemon has failed this role's
-<<<<<<< INFRA-2040 7fa22de66d
- * claim it answers that the claim owes nothing, and every reminder is dropped — the refused turns
- * themselves are counted by the bridge, which reports each turn's outcome to the daemon
- * (INFRA-714).
+ * claim it answers that the claim owes nothing, and every reminder is dropped. The bridge reports
+ * each turn's outcome to the daemon, with the status Claude Code named, and marks a turn no prompt
+ * of the daemon's ran — a reminder written over the inbox — so the daemon judges that turn from
+ * the report (dispatch://INFRA-4508): a refusal whose status cannot clear fails the claim at once
+ * and holds the issue, and a refusal that can clear fails nothing, so the reminders keep their
+ * pace. At six such turns in a row the daemon sends the `provider-errors` notice once
+ * (`providerErrorRunReached` in the daemon's `workflow.go` says to whom).
  *
  * A wait the worker declared (`declare_wait`) and the design gate's hold that keeps a merger back
  * are the daemon's owed answer to give (dispatch://INFRA-2040). While either stands, the machine
@@ -66,19 +69,6 @@ import { configuredValue } from "./claude-session"
  * process, whichever turn Claude Code takes it into: the bridge's inbox and these hooks never see
  * the frame's key. The CallTool handler of the same server tells this endpoint the wait a
  * `declare_wait` recorded (`waitDeclared`).
-||||||| base a3cce239
- * claim it answers that the claim owes nothing, and every reminder is dropped — the refused turns
- * themselves are counted by the bridge, which reports each turn's outcome to the daemon
- * (INFRA-714).
-=======
- * claim it answers that the claim owes nothing, and every reminder is dropped. The bridge reports
- * each turn's outcome to the daemon, with the status Claude Code named, and marks a turn no prompt
- * of the daemon's ran — a reminder written over the inbox — so the daemon judges that turn from
- * the report (dispatch://INFRA-4508): a refusal whose status cannot clear fails the claim at once
- * and holds the issue, and a refusal that can clear fails nothing, so the reminders keep their
- * pace. At six such turns in a row the daemon sends the `provider-errors` notice once
- * (`providerErrorRunReached` in the daemon's `workflow.go` says to whom).
->>>>>>> main 4495a98e
  */
 
 /** The tool's name: Claude Code shows it as `mcp__legion__legion_phase_hook`, and a hook entry
@@ -207,46 +197,27 @@ export interface PhaseHookDeps {
    * name is taken costs nothing. */
   readonly firstTurnStarted: () => void
   /** What this session's claim owes now (`LegionDaemonClient.owed`), the one answer that decides
-<<<<<<< INFRA-2040 7fa22de66d
    * whether a reminder goes out and that gives the wait the worker declared and the design gate's
    * hold, aborted with `signal` once the check's bound passes (`PhaseReminderDeps.readOwed`). An
    * answer that does not arrive is the shared reminder's to decide (`UNREAD_CHECK`,
-   * `@legion/pi-shared/phase-reminder`), as it is on Oh My Pi. */
-||||||| base a3cce239
-   * whether a reminder goes out, aborted with `signal` once the check's bound passes
-   * (`PhaseReminderDeps.readOwed`). An answer that does not arrive is the shared reminder's to
-   * decide (`UNREAD_CHECK`, `@legion/pi-shared/phase-reminder`), as it is on Oh My Pi. */
-=======
-   * whether a reminder goes out, aborted with `signal` once the check's bound passes
-   * (`PhaseReminderDeps.readOwed`). An answer that does not arrive is the shared reminder's to
-   * decide (`UNREAD_CHECK`, `@legion/pi-shared/phase-reminder`), as it is on Oh My Pi: it reminds
-   * no one. */
->>>>>>> main 4495a98e
+   * `@legion/pi-shared/phase-reminder`), as it is on Oh My Pi: it reminds no one. */
   readonly readOwed: (input: OwedInput, signal: AbortSignal) => Promise<LegionOwed>
   /** Reports news after the declaration of a wait to the daemon (`LegionDaemonClient.waitNews`),
    * aborted with `signal` once the bound passes (`PhaseReminderDeps.reportNews`). */
   readonly reportNews: (input: WaitNewsInput, signal: AbortSignal) => Promise<LegionWaitNews>
   /** Sends this session's activity report to the daemon (`LegionDaemonClient.activity`), so the
-<<<<<<< INFRA-2040 7fa22de66d
-   * idle rule can decide whether the pane's pod may be released (INFRA-945): at each `Stop`, and
-   * once at boot after the owed read. */
-  readonly reportActivity: (input: ActivityInput) => Promise<void>
-||||||| base a3cce239
-   * idle rule can decide whether the pane's pod may be released (INFRA-945). */
-  readonly reportActivity: (input: ActivityInput) => Promise<void>
-=======
    * idle rule can decide whether the pane's pod may be released (INFRA-945). The endpoint sends one
-   * at each `Stop`, with the background work that `Stop`'s `${background_tasks}` shows, and one
-   * when a timer clears the reminder wake, with the launch's reading of its background work
-   * (`sendActivity`), since no other hook this host runs is shown the session's background tasks.
-   * The timer's report goes on a fresh launch too, whose reading is no background work: a claim
-   * never reported holds its pod. The request is to abort with `signal`, which is aborted once the
-   * report's bound passes without an answer, so a daemon that hangs is left no open request. The
-   * `Stop` report's bound is `ACTIVITY_REPORT_BOUND_MS` (`reportActivityWithin`), and the bound of
-   * the report a timer sends after it clears the reminder wake is `ACTIVITY_BETWEEN_TURNS_BOUND_MS`
-   * (`reportActivityBetweenTurns`), both in `@legion/pi-shared/session-activity`. */
+   * at each `Stop`, with the background work that `Stop`'s `${background_tasks}` shows, once at
+   * boot after the owed read, and when a timer clears the reminder wake, with the launch's reading
+   * of its background work (`sendActivity`), since no other hook this host runs is shown the
+   * session's background tasks. The timer's report goes on a fresh launch too, whose reading is no
+   * background work: a claim never reported holds its pod. The request is to abort with `signal`,
+   * which is aborted once the report's bound passes without an answer, so a daemon that hangs is
+   * left no open request. The `Stop` report's bound is `ACTIVITY_REPORT_BOUND_MS`
+   * (`reportActivityWithin`), and the bound of a report between turns — at boot or after a timer
+   * clears the reminder wake — is `ACTIVITY_BETWEEN_TURNS_BOUND_MS` (`reportActivityBetweenTurns`),
+   * both in `@legion/pi-shared/session-activity`. */
   readonly reportActivity: (input: ActivityInput, signal: AbortSignal) => Promise<void>
->>>>>>> main 4495a98e
   /** Writes one line into the session over the bridge's inbox, which turns it into a user turn,
    * and resolves once the bridge has queued it. Undefined for a session outside a Legion pane,
    * where nothing can reach the worker between its turns. */
@@ -350,20 +321,13 @@ const NO_RECORD: PhaseStallRecord = {
  * (`phaseStallEntryFrom`), so a record an earlier build wrote — `{"state":"open"}` or
  * `{"state":"closed"}` with its count, `{"state":"quiet"}` or `{"state":"text-call"}` — reads as
  * the rhythm's `active` here too, and a missing `count`, `reported` or `reportKey` reads as 0,
-<<<<<<< INFRA-2040 7fa22de66d
  * false and absent. A record with no `waitId` or `unsentNews`, which every build before
  * dispatch://INFRA-2040 wrote, reads as no wait known and no report kept; a record that has them
  * gives the relaunched process the wait and the reports to send again at its boot. This host adds
- * the warning for a record it understands none of, and its own `recreatedNoticeSent`.
-||||||| base a3cce239
- * false and absent. This host adds the warning for a record it understands none of, and its own
- * `recreatedNoticeSent`.
-=======
- * false and absent. This host adds the warning for a record it understands none of, and its own
- * two keys: `recreatedNoticeSent`, false unless the file says true, and `backgroundReading`, none
- * unless the file holds one of its shape (`recordedBackgroundReading`), so a record written before
- * the key existed reads as a launch that has started no background work.
->>>>>>> main 4495a98e
+ * the warning for a record it understands none of, and its own two keys: `recreatedNoticeSent`,
+ * false unless the file says true, and `backgroundReading`, none unless the file holds one of its
+ * shape (`recordedBackgroundReading`), so a record written before the key existed reads as a
+ * launch that has started no background work.
  */
 export function readPhaseStallRecord(file: string, log: PhaseReminderLog): PhaseStallRecord {
   let raw: string
@@ -414,21 +378,11 @@ export function readPhaseStallRecord(file: string, log: PhaseReminderLog): Phase
 /** Replaces `file` with `entry` and this host's own keys, through a temporary file in the same
  * directory renamed into place, so a process killed mid-write never leaves half a record to read:
  * the shape the Go bridge wrote the same file in while it kept this record, kept so a session
-<<<<<<< INFRA-2040 7fa22de66d
- * carried across the cutover reads whatever the build now in the pods left. The key is written
- * only once it is true, so a record this host writes is otherwise the shared entry and nothing
- * more, the wait's id and the unsent reports of news among it. A write that fails is logged
- * rather than thrown: the worker still gets its reminder. */
-||||||| base a3cce239
- * carried across the cutover reads whatever the build now in the pods left. The key is written
- * only once it is true, so a record this host writes is otherwise the shared entry and nothing
- * more. A write that fails is logged rather than thrown: the worker still gets its reminder. */
-=======
  * carried across the cutover reads whatever the build now in the pods left. Each key is written
  * only while it says something, `recreatedNoticeSent` once it is true and `backgroundReading`
- * while there is one, so a record this host writes is otherwise the shared entry and nothing more.
- * A write that fails is logged rather than thrown: the worker still gets its reminder. */
->>>>>>> main 4495a98e
+ * while there is one, so a record this host writes is otherwise the shared entry and nothing more,
+ * the wait's id and the unsent reports of news among it. A write that fails is logged rather than
+ * thrown: the worker still gets its reminder. */
 export function writePhaseStallRecord(
   file: string,
   entry: PhaseStallEntry,
@@ -574,10 +528,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     saveEntry: saveRecord,
     claim: deps.claim,
     readOwed: deps.readOwed,
-<<<<<<< INFRA-2040 7fa22de66d
     reportNews: deps.reportNews,
-||||||| base a3cce239
-=======
     // A timer whose check decided not to remind has cleared the wake. This host otherwise reports
     // only at `Stop`, and no turn starts whose `Stop` would carry the change, so the report goes
     // now: a reported wake that is due and past holds the pod from its idle release. It goes on a
@@ -591,7 +542,6 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       if (claim === undefined) return
       void sendActivity(claim, readingOf(claim).backgroundWork, reportActivityBetweenTurns)
     },
->>>>>>> main 4495a98e
     // The server's own listener client, so the notice reaches the one this session already talks
     // to; Envoy off for the session leaves it undefined, the runner says so once at debug, and
     // the reminder keeps coming without a notice.
@@ -603,27 +553,14 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
   reminder.restore(restored.entry)
 
   /**
-<<<<<<< INFRA-2040 7fa22de66d
-   * INFRA-945: what this session is doing, reported to the daemon as each turn settles, so the
-   * idle rule can decide whether the pane's pod may be released. Claude Code's only sight of
-   * background work is the `Stop` hook's `${background_tasks}`, so this host names background work
-   * at the settle alone; the one kind it can name is a Claude Code background task. The boot
-   * reports once too, after its owed read (below), and names no background work: it has no
-   * `${background_tasks}` to read.
-||||||| base a3cce239
-   * INFRA-945: what this session is doing, reported to the daemon as each turn settles, so the
-   * idle rule can decide whether the pane's pod may be released. Claude Code's only sight of
-   * background work is the `Stop` hook's `${background_tasks}`, so this host reports at the
-   * settle and nowhere else; the one kind it can name is a Claude Code background task.
-=======
    * INFRA-945: what this session is doing, reported to the daemon so the idle rule can decide
    * whether the pane's pod may be released. Of the hooks this host runs, Claude Code shows the
    * session's background tasks to `Stop` alone (`${background_tasks}`), so this host reports at
-   * each `Stop`, saying what that `Stop` read, and between turns only when a timer's check cleared
-   * the reminder wake (`wakeChanged`), repeating the launch's reading of what its last turn end
-   * left running (`readingOf`), since nothing between turns can read the tasks again. The one kind
-   * it can name is a Claude Code background task.
->>>>>>> main 4495a98e
+   * each `Stop`, saying what that `Stop` read, once at boot after its owed read (naming no
+   * background work), and between turns when a timer's check cleared the reminder wake
+   * (`wakeChanged`), repeating the launch's reading of what its last turn end left running
+   * (`readingOf`), since nothing between turns can read the tasks again. The one kind it can name
+   * is a Claude Code background task.
    *
    * A report that does not reach the daemon is logged and dropped: the turn's reminder is what
    * the hook owes its worker, and a claim with no report after its last turn is held rather than
@@ -682,6 +619,10 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       },
     )
   }
+  /** Bumped by every turn hook that reaches this phase worker (`handle`), so the boot's activity
+   * report does not run once a turn has started: that turn reports at its own `Stop` or from its
+   * refused timer. */
+  let turnEvents = 0
 
   void deps.booted.then(async () => {
     const claim = deps.claim()
@@ -699,10 +640,10 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     // `sendActivity` otherwise runs only at a `Stop`, and a worker relaunched during a wait may
     // run no turn before the wait ends. So the boot reports once the owed answer is read: while a
     // wait or a hold stands it says that no reminder is due, and the daemon can release the pod.
-    // It names no background work. A server Claude Code restarts inside one `claude` process
-    // may leave a background task of the worker's running that this report does not name; the
-    // next `Stop` names it.
-    await sendActivity(claim, false)
+    // It repeats the launch's background reading (`readingOf`), so a server Claude Code restarts
+    // inside one `claude` process does not clear a running background task that `Stop` already saw.
+    if (turnEvents > 0) return
+    await sendActivity(claim, readingOf(claim).backgroundWork, reportActivityBetweenTurns)
   })
 
   return {
@@ -740,6 +681,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       // here, and is never reminded.
       const claim = deps.claim()
       if (claim === undefined || claim.role === "architect") return {}
+      turnEvents += 1
       switch (event.event) {
         case "Stop": {
           // `stop_hook_active` arrives as "true" once this hook has already continued the turn. It

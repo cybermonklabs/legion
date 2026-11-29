@@ -7,8 +7,6 @@ Your prompt or its row describes each notice. When a wake leaves an issue in `ac
 "Section N" is that section of `skill://legion-architect`.
 Where a row says to ask a person, a child's own architect asks the architect above it.
 
-The daemon sends no `worker-silent` or `worker-background-stalled` notice about a worker whose wait stands or a merger the gate holds (its claim's `wait` or `hold` in `read_record`).
-
 | Wake | What to do |
 | --- | --- |
 | `catch-up` | Start or resume from it as your role prompt says. Accept each issue its `reason` names as waiting for you (section 6), a parent only after its last round. |

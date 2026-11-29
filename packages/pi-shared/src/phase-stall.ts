@@ -130,9 +130,10 @@ const DECLARE_WAIT =
 /** What a worker whose turn ended with `work` owed is told, `work` being the daemon's own name for
  * it (`LegionOwed.work`: "the testing phase of LEGION-208", "the production check of
  * LEGION-208", "the retro after the close of LEGION-208"). It is sent only to a role whose answer
- * says that it owes `work` (`src/phase-reminder.ts`): an answer that the claim owes nothing, and a
- * read that fails (`UNREAD_CHECK`), send no reminder. So every sentence of it is true of a role
- * that owes work.
+ * says that it owes `work` and names no wait and no hold (`src/phase-reminder.ts`): an answer that
+ * the claim owes nothing, and a read that fails (`UNREAD_CHECK`), send no reminder, and one that
+ * names a wait or a hold sends at most `quietReminderText`. So every sentence of it is true of a
+ * role that owes work.
  *
  * Each kind of work is finished by the `legion` tool's `handoff_complete`, and the two sentences
  * on a refusal cover a phase and a check. A phase's completion is refused
@@ -178,66 +179,26 @@ const DECLARE_WAIT =
  *
  * The opening names the work, and the last sentence is the needle the live proofs match
  * (`scripts/e2e/stage3-4b13b-acceptance.sh`, `scripts/e2e/stage4b-sandbox-tree.sh`,
- * `scripts/e2e/lib/claude-transcript.sh`): keep both word for word. The sentence about a wait is
- * dispatch://INFRA-2040's to change. This is the one copy, read by both hosts: the Claude Code
- * bridge kept its own (`packages/daemon/internal/claudebridge/stall.go`, deleted with INFRA-220)
- * until the bridge became pure transport. */
+ * `scripts/e2e/lib/claude-transcript.sh`): keep both word for word. The sentences about a wait
+ * are dispatch://INFRA-2040's (`DECLARE_WAIT`). This is the one copy, read by both hosts: the
+ * Claude Code bridge kept its own (`packages/daemon/internal/claudebridge/stall.go`, deleted with
+ * INFRA-220) until the bridge became pure transport. */
 export function owedReminder(work: string): string {
   return (
     `Your turn ended with ${work} still owed: the Legion daemon's record holds it open for your ` +
     "role. If that work is done, call the `legion` tool now with op `handoff_complete` and the " +
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
     `fields your role's instructions give. ${DECLARE_WAIT} No reminder comes while the wait ` +
-    "stands. This reminder repeats at the end of every turn for as long as the daemon's record " +
-    "holds that work open and no wait stands."
-||||||| 67bcd7c78
-    "fields your role's instructions give. If you are waiting on something (CI, a review, a " +
-    "person), reply with a line starting WAITING that names what you are waiting on: that buys a " +
-    "quiet wait, and then this reminder comes again. This reminder repeats at the end of every " +
-    "turn for as long as the daemon's record holds that work open."
-=======
-    "fields your role's instructions give. If you are waiting on something (CI, a review, a " +
-    "person), reply with a line starting WAITING that names what you are waiting on: that buys a " +
-    "quiet wait, and then this reminder comes again. If the daemon refuses your " +
-    "`handoff_complete` `HANDOFF_NOT_CURRENT_PHASE`, `CHECK_NOT_OPEN` or " +
-    "`CHECK_LOOK_NOT_OPEN`, do nothing more for that work: the daemon sends you any next task " +
-    "itself. If it answers `HANDOFF_ALREADY_RECORDED` while this reminder still comes, it keeps " +
-    "the refusal of an earlier completion under that key and took none: read your record with " +
-    "the `legion` tool's `read_record` and the refusal your first completion got, write a new " +
-    "version of your handoff and complete naming it, or, if your phase writes no handoff, tell " +
-    "your architect. This reminder repeats at the end of every turn for as long as the daemon's " +
-    "record holds that work open."
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
+    "stands. If the daemon refuses your `handoff_complete` `HANDOFF_NOT_CURRENT_PHASE`, " +
+    "`CHECK_NOT_OPEN` or `CHECK_LOOK_NOT_OPEN`, do nothing more for that work: the daemon sends " +
+    "you any next task itself. If it answers `HANDOFF_ALREADY_RECORDED` while this reminder " +
+    "still comes, it keeps the refusal of an earlier completion under that key and took none: " +
+    "read your record with the `legion` tool's `read_record` and the refusal your first " +
+    "completion got, write a new version of your handoff and complete naming it, or, if your " +
+    "phase writes no handoff, tell your architect. This reminder repeats at the end of every " +
+    "turn for as long as the daemon's record holds that work open and no wait stands."
   );
 }
 
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
-/** What a worker is told when the daemon's answer did not arrive: an error, a timeout, a refusal,
- * or an answer the contract does not describe. It still nudges, since an unreachable daemon is
- * exactly when a stalled worker must still be nudged, and it says that it could not read the
- * record. It names no phase and no operation that ends one, because it read neither: the one
- * operation it names is `declare_wait`, which a worker that waits needs whatever the record says. */
-export const UNREAD_REMINDER =
-  "Your turn ended, and this reminder could not read the Legion daemon's record of what your " +
-  "role owes, so it cannot say whether any work is still yours. If your role's instructions " +
-  `leave work of yours unfinished, finish it now with a real tool call. ${DECLARE_WAIT} This ` +
-  "reminder repeats at the end of every turn for as long as the record cannot be read.";
-
-||||||| 67bcd7c78
-/** What a worker is told when the daemon's answer did not arrive: an error, a timeout, a refusal,
- * or an answer the contract does not describe. It still nudges, since an unreachable daemon is
- * exactly when a stalled worker must still be nudged, and it says that it could not read the
- * record. It names no phase and no operation, because it read neither. */
-export const UNREAD_REMINDER =
-  "Your turn ended, and this reminder could not read the Legion daemon's record of what your " +
-  "role owes, so it cannot say whether any work is still yours. If your role's instructions " +
-  "leave work of yours unfinished, finish it now with a real tool call. If you are waiting on " +
-  "something (CI, a review, a person), reply with a line starting WAITING that names what you " +
-  "are waiting on: that buys a quiet wait, and then this reminder comes again. This reminder " +
-  "repeats at the end of every turn for as long as the record cannot be read.";
-
-=======
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
 const TEXT_TOOL_CALL =
   "Your last message holds a tool call written as text, so it did not run: make it a real tool call. ";
 

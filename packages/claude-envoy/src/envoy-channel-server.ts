@@ -607,12 +607,9 @@ export function createChannelDelivery(input: {
   readonly configFile: SessionConfigFile
   /** What a person's own message, command, pick or BTW becomes; omitted, every frame is a card. */
   readonly router?: () => UserTurnRouter | undefined
-<<<<<<< INFRA-2040 7fa22de66d
   /** Told of each frame written as its card, before the write, with `enqueue`'s `deliveryKey`
    *  (`ChannelSessionOptions.deliveryWritten`). */
   readonly deliveryWritten?: ((deliveryKey: string | undefined) => void) | undefined
-||||||| base a3cce239
-=======
   /** Writes one stderr line of the queue's own: the session's tell gate (`gatedStderr`), so
    *  a notice queued before the stop that fails after it says nothing. */
   readonly stderr: (line: string) => void
@@ -620,7 +617,6 @@ export function createChannelDelivery(input: {
    *  notice queued before the stop is shown to nobody once the stop has begun. Omitted, the
    *  session never reads as stopping. */
   readonly stopping?: () => boolean
->>>>>>> main 4495a98e
 }): ChannelDeliveryPath {
   const inbox: ChannelInboxEntry[] = []
   let tail = Promise.resolve()
@@ -941,13 +937,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     notifier: options.notifier,
     configFile: options.configFile,
     router: () => router,
-<<<<<<< INFRA-2040 7fa22de66d
     deliveryWritten: options.deliveryWritten,
-||||||| base a3cce239
-=======
     stderr: sessionStderr,
     stopping: () => shuttingDown,
->>>>>>> main 4495a98e
   })
   /** A notice card of Envoy's own (`ChannelDeliveryPath.notice`), through the tell gate: one the
    *  gate drops resolves at once, shown to nobody. A notice queued before the stop waits its turn
@@ -2878,14 +2870,8 @@ export async function runEnvoyChannelServer(): Promise<void> {
           booted: claimBooted.promise,
           firstTurnStarted: () => reportFirstTurn?.(),
           readOwed: (input, signal) => daemon.owed(input, { signal }),
-<<<<<<< INFRA-2040 7fa22de66d
           reportNews: (input, signal) => daemon.waitNews(input, { signal }),
-          reportActivity: (input) => daemon.activity(input),
-||||||| base a3cce239
-          reportActivity: (input) => daemon.activity(input),
-=======
           reportActivity: (input, signal) => daemon.activity(input, { signal }),
->>>>>>> main 4495a98e
           inbox: inbox === undefined ? undefined : (text) => inbox.notification({ content: text }),
           publish: client.publish,
           env: process.env,
@@ -3061,8 +3047,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
       session: claude,
       sessionId: () => identity.id,
       state,
-<<<<<<< INFRA-2040 7fa22de66d
-      warn: (text) => process.stderr.write(`envoy-channel: ${text}\n`),
+      warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
       // A pane's person message is a line of the bridge's inbox, which makes it a user turn. It is
       // news, which carries no key, and it is told before the write, as a relayed delivery is
       // (`createChannelDelivery`). The router writes nothing else to this inbox: a command, a
@@ -3075,15 +3060,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
               return notifier.notification(input)
             },
           }),
-||||||| base a3cce239
-      warn: (text) => process.stderr.write(`envoy-channel: ${text}\n`),
-      // A pane's person message is a line of the bridge's inbox, which makes it a user turn.
-      ...(inboxSocket === undefined ? {} : { inbox: (input) => notifier.notification(input) }),
-=======
-      warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
-      // A pane's person message is a line of the bridge's inbox, which makes it a user turn.
-      ...(inboxSocket === undefined ? {} : { inbox: (input) => notifier.notification(input) }),
->>>>>>> main 4495a98e
     }
     return createUserTurnRouter(options)
   }

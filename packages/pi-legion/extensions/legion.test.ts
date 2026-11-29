@@ -73,16 +73,12 @@ import {
 import { answersNever } from "@legion/pi-shared/test/daemon-state";
 import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
 import {
   UPDATE_ASK_KEY,
   type WaitStandIn,
   waitStandIn,
 } from "@legion/pi-shared/test/wait-stand-in";
-||||||| 67bcd7c78
-=======
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -2154,15 +2150,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         workspace,
         branch: options.branch,
         asyncJobs: options.asyncJobs,
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
-        extraRoutes: (url, body) => {
+        extraRoutes: (url, body, init) => {
           const own = options.routes?.(url, body);
           if (own !== undefined) return own;
-||||||| 67bcd7c78
-        extraRoutes: (url) => {
-=======
-        extraRoutes: (url, _body, init) => {
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
           if (url.pathname === "/legion/v1/issues/REPO-43/record") {
             return Response.json(state.issues["REPO-43"]);
           }
@@ -2190,7 +2180,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         ...session(booted.handlers, booted.context),
         legionTool,
         /** What the daemon answers `claims/owed` from now on: its record has moved. */
-        answersOwed: (answer: () => Response) => {
+        answersOwed: (answer: (init: RequestInit | undefined) => Response | Promise<Response>) => {
           owed = answer;
         },
         /** Calls the tool's `handoff_complete`: its result, and the daemon requests it made. */
@@ -2777,42 +2767,16 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       ).toEqual([asked, asked]);
     });
 
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
-    test("a daemon that does not answer what the claim owes still nudges, and says it could not read the record", async () => {
-      // An unreachable daemon is exactly when a stalled worker must still be nudged; the nudge
-      // names no phase and no work, since it read neither, and the one operation it names is
-      // `declare_wait`.
-||||||| 67bcd7c78
-    test("a daemon that does not answer what the claim owes still nudges, and says it could not read the record", async () => {
-      // An unreachable daemon is exactly when a stalled worker must still be nudged; the nudge
-      // names no phase and no operation, since it read neither.
-=======
     test("a daemon that does not answer what the claim owes sends no reminder, and the timer whose read fails reports no wake", async () => {
       // A read that fails reminds no one (`UNREAD_CHECK`, @legion/pi-shared/phase-reminder): a
       // stalled worker is sent its task again by the daemon's own silence sweep.
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
       const worker = await bootStalling({
         owed: () => Response.json({ error: "the daemon is restarting" }, { status: 503 }),
       });
-      await worker.arrives(assignment);
-
-      expect(await worker.settles("Pushed.")).toBeUndefined();
-      expect(recorded(worker).at(-1)).toEqual({
-        state: "active",
-        count: 0,
-        reported: false,
-        lastMessage: "Pushed.",
-      });
-
-      // A WAITING reply arms a timer, and the settle's report carries its wake.
-      expect(await worker.settles("WAITING: CI on the pull request")).toBeUndefined();
-      expect(activityReports(worker).at(-1)).toMatchObject({
-        activity: { phase: { nextReminderAt: expect.any(String) } },
-      });
+      // The boot's resume timer is armed even when the boot's own read failed; when that timer
+      // fires and its read fails too, nothing is steered, nothing more is armed, and the pane
+      // reports at once that no reminder is due.
       const reportsBefore = activityReports(worker).length;
-
-      // The timer's read fails too: nothing is steered, nothing more is armed, and the pane reports
-      // at once that no reminder is due.
       const armed = worker.timers.length;
       await fires(worker);
       const reported = Promise.withResolvers<void>();
@@ -2821,6 +2785,20 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(steered(worker)).toEqual([]);
       expect(worker.timers).toHaveLength(armed);
       expect(activityReports(worker)).toHaveLength(reportsBefore + 1);
+      expect(activityReports(worker).at(-1)).toMatchObject({
+        activity: { phase: { nextReminderAt: null } },
+      });
+
+      // A settle whose read fails sends no continuation, arms no timer, and reports no wake.
+      await worker.arrives(assignment);
+      expect(await worker.settles("Pushed.")).toBeUndefined();
+      expect(recorded(worker).at(-1)).toEqual({
+        state: "active",
+        count: 0,
+        reported: false,
+        lastMessage: "Pushed.",
+      });
+      expect(worker.timers).toHaveLength(armed);
       expect(activityReports(worker).at(-1)).toMatchObject({
         activity: { phase: { nextReminderAt: null } },
       });
@@ -2834,9 +2812,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       async () => {
         const owed = answersNever();
         const activity = answersNever();
-        const worker = await bootStalling({ owed: owed.route, activity: activity.route });
+        const worker = await bootStalling({ activity: activity.route });
+        worker.answersOwed(owed.route);
         await worker.arrives(assignment);
-
         const started = performance.now();
         const { value: result, warnings } = await loggedWarnings(async () =>
           worker.settles("Pushed.")

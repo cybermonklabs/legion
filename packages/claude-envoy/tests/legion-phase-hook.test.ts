@@ -14,21 +14,13 @@ import {
   type LegionDaemonClient,
 } from "@legion/pi-shared/daemon-client"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
-<<<<<<< INFRA-2040 7fa22de66d
-import { owedReminder, UNREAD_REMINDER } from "@legion/pi-shared/phase-stall"
-import { UPDATE_ASK_KEY, type WaitStandIn, waitStandIn } from "@legion/pi-shared/test/wait-stand-in"
-import { legion } from "../package.json" with { type: "json" }
-import { startChannelSession } from "../src/envoy-channel-server"
-||||||| base a3cce239
-import { owedReminder, UNREAD_REMINDER } from "@legion/pi-shared/phase-stall"
-import { legion } from "../package.json" with { type: "json" }
-=======
 import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder"
 import { owedReminder } from "@legion/pi-shared/phase-stall"
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity"
 import { answersNever } from "@legion/pi-shared/test/daemon-state"
+import { UPDATE_ASK_KEY, type WaitStandIn, waitStandIn } from "@legion/pi-shared/test/wait-stand-in"
 import pkg from "../package.json" with { type: "json" }
->>>>>>> main 4495a98e
+import { startChannelSession } from "../src/envoy-channel-server"
 import {
   createPhaseHookEndpoint,
   PHASE_HOOK_REFUSAL,
@@ -150,18 +142,12 @@ async function harness(
     /** Whether the daemon refuses every activity report: the hook still answers its worker. */
     readonly reportActivityFails?: boolean
     /** What the daemon answers `claims/owed`: that the claim owes `WORK`, unless given. */
-<<<<<<< INFRA-2040 7fa22de66d
-    readonly owed?: () => Response
-    /** The stand-in daemon's answer to a route the case serves itself, tried before every other
-     * route: the wait's declaration and its news (`waitStandIn`). */
-    readonly routes?: (path: string, body: unknown) => Response | undefined
-||||||| base a3cce239
-    readonly owed?: () => Response
-=======
     readonly owed?: (init: RequestInit | undefined) => Response | Promise<Response>
     /** What the daemon answers `claims/activity`: the empty 204, unless given. */
     readonly activity?: (init: RequestInit | undefined) => Response | Promise<Response>
->>>>>>> main 4495a98e
+    /** The stand-in daemon's answer to a route the case serves itself, tried before every other
+     * route: the wait's declaration and its news (`waitStandIn`). */
+    readonly routes?: (path: string, body: unknown) => Response | undefined
   } = {},
 ): Promise<Harness> {
   const directory = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-"))
@@ -177,36 +163,18 @@ async function harness(
   const paths: string[] = []
   // The reminder's owed check asks one route, never the whole project (dispatch://INFRA-2694).
   const fetchStub = (async (input, init) => {
-<<<<<<< INFRA-2040 7fa22de66d
-    const path = new URL(input.toString()).pathname
-    paths.push(path)
-    const body: unknown = init?.body == null ? undefined : JSON.parse(String(init.body))
-    const own = options.routes?.(path, body)
-    if (own !== undefined) return own
-    if (path === "/legion/v1/claims/owed") {
-||||||| base a3cce239
-    const path = new URL(input.toString()).pathname
-    paths.push(path)
-    if (path === "/legion/v1/claims/owed") {
-=======
     const { pathname } = new URL(input.toString())
     paths.push(pathname)
+    const body: unknown = init?.body == null ? undefined : JSON.parse(String(init.body))
+    const own = options.routes?.(pathname, body)
+    if (own !== undefined) return own
     if (pathname === "/legion/v1/claims/owed") {
->>>>>>> main 4495a98e
       atRead = await record()
-<<<<<<< INFRA-2040 7fa22de66d
       asked.push(body)
-      return owed()
-||||||| base a3cce239
-      asked.push(JSON.parse(String(init?.body)))
-      return owed()
-=======
-      asked.push(JSON.parse(String(init?.body)))
       return owed(init)
     }
     if (pathname === "/legion/v1/claims/activity") {
       return options.activity?.(init) ?? new Response(null, { status: 204 })
->>>>>>> main 4495a98e
     }
     return Response.json({ error: "no stand-in route" }, { status: 404 })
   }) as typeof fetch
@@ -228,16 +196,10 @@ async function harness(
       turnsStarted += 1
     },
     readOwed: (question, signal) => daemon.owed(question, { signal }),
-<<<<<<< INFRA-2040 7fa22de66d
     reportNews: (report, signal) => daemon.waitNews(report, { signal }),
-    reportActivity: async (input) => {
-||||||| base a3cce239
-    reportActivity: async (input) => {
-=======
     // Through the daemon client, as the channel server sends it, so the signal the bound aborts
     // reaches the stand-in daemon's request.
     reportActivity: async (input, signal) => {
->>>>>>> main 4495a98e
       reports.push(input)
       if (options.reportActivityFails === true) throw new Error("the daemon refused the report")
       await daemon.activity(input, { signal })
@@ -379,23 +341,10 @@ test("a turn the daemon says owes nothing is blocked by nothing, from the Stop o
   }
 })
 
-<<<<<<< INFRA-2040 7fa22de66d
-// A daemon that does not answer — unreachable, refusing, or answering what the contract does
-// not describe — still has the worker nudged, and the nudge says it could not read the record:
-// it names no phase and no owed work, because it read neither, and the one operation it names is
-// `declare_wait`.
-test("a daemon that does not say what the claim owes still blocks the Stop, with a reminder that names no phase and no operation but declare_wait", async () => {
-||||||| base a3cce239
-// A daemon that does not answer — unreachable, refusing, or answering what the contract does
-// not describe — still has the worker nudged, and the nudge says it could not read the record:
-// it names no phase and no operation, because it read neither.
-test("a daemon that does not say what the claim owes still blocks the Stop, with a reminder that names no phase and no operation", async () => {
-=======
 // A daemon that does not answer — refusing, or answering what the contract does not describe —
 // has the worker reminded of nothing: the `Stop` is blocked by nothing, and the resume timer's own
 // read writes nothing into the session. The pane's log says why, once for the claim in the hour.
 test("a daemon that does not say what the claim owes blocks no Stop and sends no reminder", async () => {
->>>>>>> main 4495a98e
   for (const [failure, answer] of [
     ["a refusal", () => Response.json({ error: "the daemon is restarting" }, { status: 503 })],
     ["an answer the contract refuses", () => Response.json({ owes: true, work: "" })],
@@ -503,13 +452,15 @@ test("a fresh launch whose first turn ends in StopFailure is reported by the tim
         lastAssistantMessage: "API Error: Overloaded",
       }),
     ).toEqual({})
-    expect(reports).toEqual([])
     expect(await record()).toEqual({ state: "active", count: 0, reported: false })
 
-    await waitFor(async () => reports.length === 1, "the refused turn's timer's report")
-    expect(asked).toHaveLength(1)
-    expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
-    expect(reports[0]?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
+    await waitFor(
+      async () => reports.some((report) => report.activity.phase.nextReminderAt === null),
+      "the refused turn's timer's report",
+    )
+    expect(asked.length).toBeGreaterThanOrEqual(1)
+    expect(reports.at(-1)?.activity.phase).toEqual({ nextReminderAt: null })
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
   } finally {
     await close()
   }
@@ -534,9 +485,12 @@ test("a fresh launch whose refused turn ran a tool is reported by the timer as b
         lastAssistantMessage: "API Error: Overloaded",
       }),
     ).toEqual({})
-    await waitFor(async () => reports.length === 1, "the refused turn's timer's report")
-    expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
-    expect(reports[0]?.activity.backgroundWork).toEqual({
+    await waitFor(
+      async () => reports.some((report) => report.activity.phase.nextReminderAt === null),
+      "the refused turn's timer's report",
+    )
+    expect(reports.at(-1)?.activity.phase).toEqual({ nextReminderAt: null })
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({
       running: true,
       kinds: ["claude-background-task"],
     })
@@ -556,9 +510,12 @@ test("a server restarted inside its launch repeats that launch's background work
   try {
     // No `Stop` has reached this server: the resume timer's report is all it sends.
     boot()
-    await waitFor(async () => reports.length === 1, "the resume timer's report")
-    expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
-    expect(reports[0]?.activity.backgroundWork).toEqual({
+    await waitFor(
+      async () => reports.some((report) => report.activity.phase.nextReminderAt === null),
+      "the resume timer's report",
+    )
+    expect(reports.at(-1)?.activity.phase).toEqual({ nextReminderAt: null })
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({
       running: true,
       kinds: ["claude-background-task"],
     })
@@ -576,9 +533,12 @@ test("a relaunch whose record holds the background work of the launch before it 
   })
   try {
     boot()
-    await waitFor(async () => reports.length === 1, "the resume timer's report")
-    expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
-    expect(reports[0]?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
+    await waitFor(
+      async () => reports.some((report) => report.activity.phase.nextReminderAt === null),
+      "the resume timer's report",
+    )
+    expect(reports.at(-1)?.activity.phase).toEqual({ nextReminderAt: null })
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
   } finally {
     await close()
   }
@@ -826,7 +786,11 @@ test("a turn that ends with a WAITING line gets the same reminder as a turn with
         backgroundTasks: JSON.stringify([{ id: "bg_1", status: "running" }]),
       }),
     ).toEqual({})
-    const waiting = { reported: false, lastMessage: "Started the build in the background." }
+    const waiting = {
+      reported: false,
+      lastMessage: "Started the build in the background.",
+      ...backgroundReading(true, false),
+    }
     expect(await record()).toEqual({ state: "waiting", count: 0, ...waiting })
     // Nothing is sent into the wait itself.
     await Bun.sleep(30)

@@ -490,14 +490,10 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly phaseRetry: (body: object) => Promise<unknown>;
     readonly signOff: (body: object) => Promise<unknown>;
     readonly childRerun: (body: object) => Promise<unknown>;
-<<<<<<< INFRA-2040 7fa22de66d
     readonly declareWait: (body: object) => Promise<unknown>;
     readonly waitNews: (body: object) => Promise<unknown>;
-||||||| base a3cce239
-=======
     readonly planRegister: (body: object) => Promise<unknown>;
     readonly taskStop: (body: object) => Promise<unknown>;
->>>>>>> main 4495a98e
   };
   const calls: ReadonlyArray<readonly [keyof WorkflowClient, string, object, string]> = [
     [
@@ -679,7 +675,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       { grantId: "grant-208", issue: "LEGION-209" },
       "child-rerun.json",
     ],
-<<<<<<< INFRA-2040 7fa22de66d
     // A phase worker's wait, in the claim-secret form: the declaration answers the wait as the
     // daemon recorded it, and the report of news whether it ended that wait.
     [
@@ -704,8 +699,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
         waitId: "3f6c2a9e-8b14-4d7a-9e25-1c0b7f4d2a68",
       },
       "wait-news.json",
-||||||| base a3cce239
-=======
+    ],
     // The owner's plan (contract 219): register_plan answers the plan it took, stop_task nothing.
     [
       "planRegister",
@@ -723,7 +717,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "/legion/v1/tasks/stop",
       { grantId: "grant-208", issue: "LEGION-209", task: "a" },
       "task-stop.json",
->>>>>>> main 4495a98e
     ],
   ];
   const { fetch, requests } = daemon((url) => {
