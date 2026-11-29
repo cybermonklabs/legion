@@ -71,6 +71,7 @@ func (r *signInRig) rebuilt(t *testing.T, change func(*AppContextOptions)) http.
 // is a top-level navigation back from the issuer, so it renders an HTML sign-in refusal page for
 // the person (writeSignInRefusedPage, text/html), which carries no code.
 func TestAuthAndOriginRefusalsCarryACode(t *testing.T) {
+	t.Parallel()
 	t.Run("a callback with an expired state", func(t *testing.T) {
 		rig := newSignInRig(t, "")
 		rig.issuer.SignInAs(personClaims(rigGroup))

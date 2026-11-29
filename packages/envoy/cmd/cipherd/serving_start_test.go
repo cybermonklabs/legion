@@ -24,6 +24,7 @@ import (
 // on a race between its first beat and the exit. (The issuers' discovery, which once made this
 // failure, runs before the bind since the identity registry opens with the other boot reads.)
 func TestABrokerThatDiesBeforeServingRecordsNoServingBeat(t *testing.T) {
+	t.Parallel()
 	databaseURL := storetest.URL(t)
 	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
 	if err := os.WriteFile(memorySecretsFile, []byte(`{"secrets": []}`), 0o600); err != nil {

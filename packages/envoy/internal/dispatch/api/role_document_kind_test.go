@@ -44,6 +44,7 @@ type roleArtifactRead struct {
 // dispatch://BET-1328/artifact/plan-md was left in: plan-md stored as a file with no role, a plan
 // review approving its version 1.
 func TestARolesDocumentIsAlwaysADocument(t *testing.T) {
+	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			api := "/api/" + version
@@ -331,6 +332,7 @@ func approveTheFileByPlanReview(t *testing.T, database *store.Store, deps Deps, 
 // The upload that then replaces the document the conversion made, naming no token, is such a
 // replacement, and counts and logs one (#4775).
 func TestARoleFilesConversionCountsNoUnguardedReplacement(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	registry := metrics.New()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory(), metrics: registry})
 	logged := captureLog(t)

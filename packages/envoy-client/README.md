@@ -880,8 +880,11 @@ write's own attempts, the re-send after `401 BROKER_TOKEN_NOT_ACTIVE`, and each 
 build's answer of no route. So Dispatch runs the write once however many attempts reach it and
 answers a repeat from that run without running it again
 (`packages/envoy/cmd/dispatch/README.md`, "Keyed writes", says with what); a `GET`, `PUT` or
-`DELETE` carries none and is sent once, the `DELETE` of `deleteComment` and `deleteMessage`
-included. No Dispatch request follows a redirect (`redirect: "manual"`): Dispatch's API
+`DELETE` carries none, the `DELETE` of `deleteComment` and `deleteMessage` included, and is sent
+again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request
+runs, and a `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, each time once the
+answer's `Retry-After` passes, three sends at most. No Dispatch request follows a redirect
+(`redirect: "manual"`): Dispatch's API
 answers none, and followed, a 301, 302 or 303 turns a write's `POST` into a `GET` whose 2xx would
 read as the write's answer, while a 307 or 308 sends it again to another origin without its
 credential. The body is encoded once
@@ -1083,9 +1086,13 @@ throws a transport failure as a `DispatchUnreachableError`, naming the configure
 failure's class, never the runtime's message, and the advice for a moved URL ("Dispatch at <url>
 is unreachable: …"): a read prints it as it stands, and an unsettled write quotes it whole as its
 failure. A PUT or a DELETE, and `dispatch api`'s write through `sendRoute` (any method but GET, a
-POST or a PATCH among them), carry no key, and each goes once but for a resend after
-`401 BROKER_TOKEN_NOT_ACTIVE` and, for a PUT or a DELETE, after an old build's answer of no route,
-neither of which Dispatch ran. Each is unsettled the same way, with one attempt and no `key`, when
+POST or a PATCH among them), carry no key, and each is sent again only where Dispatch ran none of
+it: after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request
+runs, each time once the answer's `Retry-After` passes, three sends at most; once more after
+`401 BROKER_TOKEN_NOT_ACTIVE`; and, for a PUT or a DELETE, after an old build's answer of no
+route. Unlike a GET, none is sent again after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, which
+can follow an earlier commit of the write. Each is unsettled the same way, with one attempt and no
+`key`, when
 its transport fails after it went out, its answer's body breaks off after the status came, the
 call's deadline ends it in flight or Dispatch answers its own 5xx (`#send`, which reads such a
 write's whole body inside the request), but for its `503 BROKER_UNAVAILABLE`, which it answers
@@ -1795,9 +1802,13 @@ query after `?`. The spec refuses, before anything is sent, a path that does not
 ASCII, one that holds `"`, `<`, `>`, `^`, `` ` ``, `{` or `}` before its query, which a URL parser
 would send percent-encoded, and one with a `.` or `..` segment, plain or percent-encoded, since a
 URL parser would resolve any of those out of `/api/v1`; each refusal names the path, so the
-credential goes to no other server and no other route. It sends the request once, and once more
-only after Dispatch answers that the token it presented is not live (Dispatch authenticated
-nothing, so nothing ran), with no redirect followed and no `Idempotency-Key`. A write may or may
+credential goes to no other server and no other route. It sends the request again after
+`429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
+GET also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, each time once the answer's
+`Retry-After` passes (1 s where it names none), at most three sends and no wait past the
+command's deadline; and once more after Dispatch answers that the token it presented is not live
+(Dispatch authenticated nothing, so nothing ran). It follows no redirect and sends no
+`Idempotency-Key`. A write may or may
 not have taken effect when it failed in transport after it went out, its answer's body broke off
 after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx
 other than its `503 BROKER_UNAVAILABLE`: it
