@@ -116,16 +116,73 @@ jobs:
       # packages/pi-envoy/scripts it runs here.
       - name: Role takeover smoke
         run: .github/scripts/harness-pool.sh start packages/pi-envoy/scripts/smoke-role-takeover.sh bash packages/pi-envoy/scripts/smoke-role-takeover.sh
+      # The four stall suites' guards below (this one, the session state rig's, claude-envoy's and
+      # pi-envoy's) are each sized to the room one hang has in this job. A suite starts once the
+      # pool gives it a slot, so its start is its step's start, from the job's start, plus the
+      # seconds it waited for a slot, which the wait step prints for each suite; each comment takes
+      # its own suite's slowest start over the 67 green envoy-session-stall jobs of the 101 green
+      # merge-group CI runs created from #5956's merge, 2026-11-28T12:04Z, to 2026-11-29T06:38Z
+      # (`gh run list -R cybermonklabs/legion --workflow ci.yaml --event merge_group --status
+      # success --created '>2026-11-28T12:04:00Z'`; the 67 jobs are in runs 46142853375 to
+      # 46234424303, and the other 34 runs ran no such job): the step times from
+      # `gh api repos/cybermonklabs/legion/actions/runs/<run>/jobs`, the slot waits from each
+      # job's log (`gh run view <run> --log --job <job>`). The steps after the wait step, which run
+      # too once it has failed (the two uploads, the ci-ok report and the post steps), took at most
+      # 5 s in those jobs, from the wait step's end to the end of the job's last step. Each comment
+      # ends with its sum: the suite's slowest start, its hooks and its other rows at their worst,
+      # those 5 s, the time kept for its afterAll, and its guard, inside the job's 1 200 s.
+      #
+      # The script's --timeout is this step's one guard. Six times the beforeAll's worst reading
+      # (249.2 s) is 1 495.2 s, past the job's whole limit, so the room one hang has sizes it: the
+      # job's `timeout-minutes: 20` (1 200 s), less 141.5 s from the job's start to this suite's at
+      # its slowest (its step's start, 141 s, and 0.5 s waiting for a slot, in job 141088124436 of
+      # run 46179912407), less the file's beforeAll at its worst, 249.2 s, less its two other rows
+      # at the slowest row's worst, 51.9 s each, 103.7 s, less 5 s for the steps that run after a
+      # failed step, less the 30 s kept for the afterAll's stop: 670.6 s, of which the guard takes
+      # 670 s. The sum: 141.5 + 249.2 + 103.7 + 5 + 30 + 670 = 1 199.4 s, inside 1 200 s.
+      # Readings, at the calibrated load (the 96 rung; Jobs of the cluster's `builds` namespace, two
+      # CPUs, 8 GiB): the stack's start, the file's beforeAll, 249 197.32 ms over 20 runs (Job
+      # infra-1580-krows-kfh-tgvmp, 218 busy loops, row A 33.5 s, 2026-11-22); the file's three
+      # rows, 20 of 20, the slowest row of a run 51 811 ms (infra-1580-r31nsa-229pk, -r31nsb-kc799,
+      # 106 and 209 busy loops, row A 34.2 s and 36.3 s, at aa63d194), and 42 944 ms at 9f640966
+      # (-r33nsa, -r33nsb).
       - name: Stall test of envoy-client's NATS connection options
-        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/nats-stall.test.ts ../../.github/scripts/bun_test_run.py nats-stall bun test src/__tests__/nats-stall.test.ts
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/nats-stall.test.ts ../../.github/scripts/bun_test_run.py nats-stall bun run test:stall:nats
         working-directory: packages/envoy-client
-      # A path, not a filter: bun test discovers only names holding ".test" or ".spec", and takes
-      # this one as a file because of the leading "./".
+      # The script's --timeout is this step's one guard. Six times the beforeAll's worst reading
+      # (249.2 s) is 1 495.2 s, past the job's whole limit, so the room one hang has sizes it: the
+      # job's `timeout-minutes: 20` (1 200 s), less 141.5 s from the job's start to this suite's at
+      # its slowest (its step's start, 141 s, and 0.5 s waiting for a slot, in job 141088124436 of
+      # run 46179912407), less the file's beforeAll at its worst, 249.2 s, less its two other rows
+      # at the slowest row's worst, 63.5 s each, 126.9 s, less 5 s for the steps that run after a
+      # failed step, less the 30 s kept for the afterAll: 647.4 s, of which the guard takes 640 s.
+      # The sum: 141.5 + 249.2 + 126.9 + 5 + 30 + 640 = 1 192.6 s, inside 1 200 s. Readings, at
+      # the calibrated load (the 96 rung; Jobs of the cluster's `builds` namespace, two CPUs,
+      # 8 GiB): the stack's start, the file's beforeAll, 249 197.32 ms over 20 runs (Job
+      # infra-1580-krows-kfh-tgvmp, 218 busy loops, row A 33.5 s, 2026-11-22); the file's three
+      # rows, 20 of 20, the slowest row of a run 63 435 ms, most of it the 60 s gone horizon the
+      # killed session's row waits out (infra-1580-r31ssa-5kddl, -r31ssb-766d8, 140 busy loops
+      # each, row A 35.8 s and 38.0 s, at aa63d194), and 62 913 ms at 9f640966 (-r33ssa, -r33ssb).
       - name: Session state rig of a stalled session
-        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/test/session-stall.ts ../../.github/scripts/bun_test_run.py session-stall bun test ./test/session-stall.ts
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/test/session-stall.ts ../../.github/scripts/bun_test_run.py session-stall bun run test:stall:session
         working-directory: packages/envoy-client
+      # The script's --timeout is this step's one guard. Six times the beforeAll's worst reading
+      # (249.2 s) is 1 495.2 s, past the job's whole limit, so the room one hang has sizes it: the
+      # job's `timeout-minutes: 20` (1 200 s), less 141.5 s from the job's start to this suite's at
+      # its slowest (its step's start, 141 s, and 0.5 s waiting for a slot, in job 141088124436 of
+      # run 46179912407), less the file's beforeAll at its worst, 249.2 s, less its other row at
+      # the worst on record, 131.2 s, less 5 s for the steps that run after a failed step, less the
+      # 30 s kept for the afterAll's stop and the teardown: 643.1 s, of which the guard takes
+      # 640 s. The sum: 141.5 + 249.2 + 131.2 + 5 + 30 + 640 = 1 196.9 s, inside 1 200 s.
+      # Readings, at the calibrated load (the 96 rung; Jobs of the cluster's `builds` namespace, two
+      # CPUs, 8 GiB): the stack's start, the file's beforeAll, 249 197.32 ms over 20 runs (Job
+      # infra-1580-krows-kfh-tgvmp, 218 busy loops, row A 33.5 s, 2026-11-22); the file's two rows,
+      # 20 of 20 in each set: the SIGTERM row's 131 200 ms (the tester's infra-1580-r31t-ceb-dqgvt,
+      # 181 busy loops, row A 32.1 s, at 698ce621), 116 955 ms and 113 076 ms
+      # (infra-1580-r31cea-6sxq2, -r31ceb-jsbc8, at 68bbae35) and 92 892 ms (-r33cea, -r33ceb, at
+      # 9f640966).
       - name: Stall test of claude-envoy
-        run: ../../.github/scripts/harness-pool.sh start packages/claude-envoy/tests/envoy-channel-stall.test.ts ../../.github/scripts/bun_test_run.py stall bun test tests/envoy-channel-stall.test.ts
+        run: ../../.github/scripts/harness-pool.sh start packages/claude-envoy/tests/envoy-channel-stall.test.ts ../../.github/scripts/bun_test_run.py stall bun run test:stall
         working-directory: packages/claude-envoy
       # A CI job's result over the whole path a job writes it through: the real
       # `agent-secrets result-grant` trades the job's OIDC token from a stand-in of GitHub at
@@ -148,10 +205,26 @@ jobs:
       - name: Broker credential tests on a hub behind the auth service
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/nats-credential.test.ts ../../.github/scripts/bun_test_run.py nats-credential bun test src/__tests__/nats-credential.test.ts -t "a session's connection to a hub behind the auth service"
         working-directory: packages/envoy-client
-      # Through the package's own test script, so the file's hooks get the one --timeout that
-      # packages/pi-envoy/package.json sets, as the pi-envoy job's run gives them.
+      # Through the package's own test script, so the file's hooks get the command
+      # packages/pi-envoy/package.json sets, its preload included, as the pi-envoy job's run gives
+      # them. The `--timeout` appended to it is this step's own guard: bun takes the last
+      # `--timeout` of its command line. Until dispatch://INFRA-1580 merges, the file is main's
+      # form, whose freeze row keeps its own limit of 120 s: this guard then bounds the describe's
+      # hooks, and the row ends inside it. Six times the beforeAll's worst reading (249.2 s) is
+      # 1 495.2 s, past the job's whole limit, so the room one hang has sizes that guard: the job's
+      # `timeout-minutes: 20` (1 200 s), less 250.9 s from the job's start to this suite's at its
+      # slowest (its step's start, 141 s, and 109.9 s waiting for a slot, in job 141177630578 of
+      # run 46208476253), less the describe's beforeAll at its worst, 249.2 s (the `-t` runs the
+      # freeze row alone, so no other row's time is spent), less 5 s for the steps that run after a
+      # failed step, less the 30 s kept for the afterAll's stop and the teardown: 664.9 s, of which
+      # the guard takes 660 s. The sum: 250.9 + 249.2 + 5 + 30 + 660 = 1 195.1 s, inside 1 200 s.
+      # Readings, at the calibrated load (the 96 rung; Jobs of the cluster's `builds` namespace, two
+      # CPUs, 8 GiB): the stack's start, the describe's beforeAll, 249 197.32 ms over 20 runs (Job
+      # infra-1580-krows-kfh-tgvmp, 218 busy loops, row A 33.5 s, 2026-11-22); the freeze row,
+      # 20 of 20, 37 195 ms at its slowest (infra-1580-r31fza-gtvqp, -r31fzb-g2kvs, 140 busy loops
+      # each, row A 31.8 s and 35.2 s, at 0cda68aa), and 42 726 ms at ad82f821 (-r33fza, -r33fzb).
       - name: Stall test of pi-envoy
-        run: ../../.github/scripts/harness-pool.sh start packages/pi-envoy/extensions/envoy.test.ts ../../.github/scripts/bun_test_run.py stall bun run test extensions/envoy.test.ts -t "NATS path freezes"
+        run: ../../.github/scripts/harness-pool.sh start packages/pi-envoy/extensions/envoy.test.ts ../../.github/scripts/bun_test_run.py stall bun run test extensions/envoy.test.ts -t "NATS path freezes" --timeout 660000
         working-directory: packages/pi-envoy
       # A comment's role: mention over the same real CLI and real Dispatch (#4426): the comment the CLI posts with --mention carries one delivery attempt for that
       # target, which is what lets an agent write to the owner of a subject and leave the retry
