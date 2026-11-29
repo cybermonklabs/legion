@@ -214,16 +214,11 @@ func startReachHub(t *testing.T) *reachHub {
 	h.adminJS = newReachJetStream(t, h.admin)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	// The stream carries every subject in the public form and in the private form of every
-	// project, as it will once dispatch://INFRA-6179's stream carries the private forms; then
-	// bus.StreamCarriedSubjects() alone. It allows direct gets, so a direct get the server served
-	// would be answered.
-	subjects := bus.StreamCarriedSubjects()
-	for _, family := range bus.StreamCarriedSubjects() {
-		subjects = append(subjects, contracts.PrivateSubject("*", family))
-	}
+	// The stream carries every subject the notification stream carries, in the public form and in
+	// the private form of every project (bus.StreamCarriedSubjects, dispatch://INFRA-6179). It
+	// allows direct gets, so a direct get the server served would be answered.
 	if _, err := h.adminJS.CreateStream(ctx, jetstream.StreamConfig{
-		Name: bus.Stream, Subjects: subjects, Storage: jetstream.MemoryStorage, AllowDirect: true,
+		Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: jetstream.MemoryStorage, AllowDirect: true,
 	}); err != nil {
 		t.Fatalf("create %s: %v", bus.Stream, err)
 	}
