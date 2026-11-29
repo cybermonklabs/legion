@@ -695,8 +695,14 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 // assertNoWaitPath refuses a wait whose head reaches its tail, stopping at parentDepthCap.
 // The caller serializes blocker and parent changes, so traversal needs only plain reads. It walks
 // as the owner (store.AsOwner, in tx): a wait through an issue the request's viewer does not see
-// closes a ring all the same, and the refusal names only goal, the issue the caller writes.
+// closes a ring all the same, and the refusal names only goal, the issue the caller writes. A walk
+// from no wait - an issue written with no blocker, as every create that names none is - reads
+// nothing and reaches nothing, so it returns before AsOwner, whose switch to the owner and back
+// would be two statements of the write's transaction while a project is private.
 func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []waitNode, goal waitNode) error {
+	if len(from) == 0 {
+		return nil
+	}
 	return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
 		seen := map[waitNode]bool{}
 		frontier := from

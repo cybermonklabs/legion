@@ -42,7 +42,12 @@
 -- reads every reader's fail-closed default; and a kind it does not know to
 -- no viewer. dispatch_tuple_end_visible is that rule over the node an end of a tuple names, read
 -- as the owner. Both are declared at a high cost, and each policy that calls them tests the fast
--- path first, so a deployment with no private project calls neither for any row.
+-- path first, so a deployment with no private project calls neither for any row. Both are
+-- plpgsql, which runs the statement of the one kind a call names: a policy calls them for each
+-- row it tests (twice a tuple), and as one SQL statement holding every kind's clause each call
+-- started the subplans of every kind, about 80 microseconds a call where the branch it takes
+-- costs under 10, which an issue's create, writing a node and several tuples for each block of
+-- its spec, paid hundreds of times as dispatch_app while a project was private.
 -- dispatch_broadcast_visible is access.BroadcastClause, which reads the broadcast and every copy
 -- of it as the owner; a broadcast its own insert writes, which no row holds yet and no copy
 -- follows, passes an open viewer and its sender, as the clause would once it is stored.
@@ -423,83 +428,83 @@ as $$
 $$;
 
 create function public.dispatch_node_visible(node_kind text, node_id text, node_project text, node_parties text[]) returns boolean
-language sql stable cost 10000 security definer set search_path = pg_catalog, public
+language plpgsql stable cost 10000 security definer set search_path = pg_catalog, public
 as $$
-	select coalesce((public.dispatch_viewer_open() and not public.dispatch_viewer_private()) or case $1
-		when 'issue' then (case when $3 is not null then public.dispatch_sees_project($3)
-		when $4 is not null then public.dispatch_party_visible($4)
-		else false end)
-		when 'artifact' then (case when $3 is not null then public.dispatch_sees_project($3)
-		when $4 is not null then public.dispatch_party_visible($4)
-		else false end)
-		when 'ask' then (case when $3 is not null then public.dispatch_sees_project($3)
-		when $4 is not null then public.dispatch_party_visible($4)
-		else false end)
-		when 'comment' then (case when $3 is not null then public.dispatch_sees_project($3)
-		when $4 is not null then public.dispatch_party_visible($4)
-		else false end)
-		when 'message' then (case when $3 is not null then public.dispatch_sees_project($3)
-		when $4 is not null then public.dispatch_party_visible($4)
-		else false end)
-		when 'block' then (case when $3 is not null then public.dispatch_sees_project($3)
-		when $4 is not null then public.dispatch_party_visible($4)
-		else false end)
-		when 'ask_block' then coalesce((
-			select (case when owner_item.project_key is not null then public.dispatch_sees_project(owner_item.project_key)
-				when owner_item.parties is not null then public.dispatch_party_visible(owner_item.parties)
-				else false end)
-			from public.graph_nodes owner_item
-			where owner_item.kind = split_part(split_part($2, '#', 1), '/', 1) and owner_item.id = split_part(split_part($2, '#', 1), '/', 2)), false)
-		when 'comment_block' then coalesce((
-			select (case when owner_item.project_key is not null then public.dispatch_sees_project(owner_item.project_key)
-				when owner_item.parties is not null then public.dispatch_party_visible(owner_item.parties)
-				else false end)
-			from public.graph_nodes owner_item
-			where owner_item.kind = split_part(split_part($2, '#', 1), '/', 1) and owner_item.id = split_part(split_part($2, '#', 1), '/', 2)), false)
-		when 'message_block' then coalesce((
-			select (case when owner_item.project_key is not null then public.dispatch_sees_project(owner_item.project_key)
-				when owner_item.parties is not null then public.dispatch_party_visible(owner_item.parties)
-				else false end)
-			from public.graph_nodes owner_item
-			where owner_item.kind = split_part(split_part($2, '#', 1), '/', 1) and owner_item.id = split_part(split_part($2, '#', 1), '/', 2)), false)
-		when 'component' then public.dispatch_sees_project(split_part($2, '/', 1))
-		when 'person' then /* project access: PersonClause */ coalesce((coalesce((viewer.v::jsonb->>'all')::boolean, false) or coalesce((viewer.v::jsonb->>'open')::boolean, false) or ($2) = viewer.v::jsonb->>'person'
+declare
+	owner_found boolean;
+	owner_project text;
+	owner_parties text[];
+	viewer jsonb;
+begin
+	if public.dispatch_viewer_open() and not public.dispatch_viewer_private() then
+		return true;
+	end if;
+	case node_kind
+	when 'issue', 'artifact', 'ask', 'comment', 'message', 'block' then
+		return coalesce(case when node_project is not null then public.dispatch_sees_project(node_project)
+			when node_parties is not null then public.dispatch_party_visible(node_parties)
+			else false end, false);
+	when 'ask_block', 'comment_block', 'message_block' then
+		select true, owner_item.project_key, owner_item.parties into owner_found, owner_project, owner_parties
+		from public.graph_nodes owner_item
+		where owner_item.kind = split_part(split_part(node_id, '#', 1), '/', 1) and owner_item.id = split_part(split_part(node_id, '#', 1), '/', 2);
+		return coalesce(owner_found and case when owner_project is not null then public.dispatch_sees_project(owner_project)
+			when owner_parties is not null then public.dispatch_party_visible(owner_parties)
+			else false end, false);
+	when 'component' then
+		return coalesce(public.dispatch_sees_project(split_part(node_id, '/', 1)), false);
+	when 'person' then
+		viewer := public.dispatch_viewer();
+		return /* project access: PersonClause */ coalesce((coalesce((viewer->>'all')::boolean, false) or coalesce((viewer->>'open')::boolean, false) or (node_id) = viewer->>'person'
 				or exists (
-					select 1 from jsonb_array_elements_text(viewer.v::jsonb->'sees') as sees (key)
+					select 1 from jsonb_array_elements_text(viewer->'sees') as sees (key)
 					join public.projects seen on seen.key = sees.key
-					where /* project access: PersonSeesProjectSQL */ (seen.owner = ($2)
+					where /* project access: PersonSeesProjectSQL */ (seen.owner = (node_id)
 				or exists (
 					select 1 from public.project_access listed
-					where listed.project_key = seen.key and listed.principal_kind = 'person' and listed.principal = ($2)
+					where listed.project_key = seen.key and listed.principal_kind = 'person' and listed.principal = (node_id)
 					offset 0)
 				or exists (
 					select 1
 					from public.project_access listed
 					join public.access_group_members member on member.group_name = listed.principal
-					where listed.project_key = seen.key and listed.principal_kind = 'group' and member.person = ($2)
+					where listed.project_key = seen.key and listed.principal_kind = 'group' and member.person = (node_id)
 					offset 0)
-				or (seen.visibility = 'public' and (select person_kind.member_kind from public.people person_kind where person_kind.email = ($2)) = 'full'))
-					offset 0)), false)
-		when 'session' then public.dispatch_session_visible($2)
-		when 'role' then public.dispatch_role_visible($2)
-		when 'page' then case split_part($2, '/', 1)
-			when 'session' then public.dispatch_session_visible(substr($2, 9))
-			when 'role' then public.dispatch_role_visible(substr($2, 6))
-			else false end
-		when 'supertag' then (public.dispatch_viewer_open() or public.dispatch_viewer_person() is not null
-			or public.dispatch_viewer_session() is not null or coalesce(cardinality(public.dispatch_viewer_sees()), 0) > 0)
-		when 'attribute' then (public.dispatch_viewer_open() or public.dispatch_viewer_person() is not null
-			or public.dispatch_viewer_session() is not null or coalesce(cardinality(public.dispatch_viewer_sees()), 0) > 0)
-		else false end, false)
-	from (select public.dispatch_viewer() as v) viewer
+				or (seen.visibility = 'public' and (select person_kind.member_kind from public.people person_kind where person_kind.email = (node_id)) = 'full'))
+					offset 0)), false);
+	when 'session' then
+		return coalesce(public.dispatch_session_visible(node_id), false);
+	when 'role' then
+		return coalesce(public.dispatch_role_visible(node_id), false);
+	when 'page' then
+		return coalesce(case split_part(node_id, '/', 1)
+			when 'session' then public.dispatch_session_visible(substr(node_id, 9))
+			when 'role' then public.dispatch_role_visible(substr(node_id, 6))
+			else false end, false);
+	when 'supertag', 'attribute' then
+		return coalesce(public.dispatch_viewer_open() or public.dispatch_viewer_person() is not null
+			or public.dispatch_viewer_session() is not null or coalesce(cardinality(public.dispatch_viewer_sees()), 0) > 0, false);
+	else
+		return false;
+	end case;
+end;
 $$;
 
 create function public.dispatch_tuple_end_visible(end_kind text, end_id text) returns boolean
-language sql stable cost 10000 security definer set search_path = pg_catalog, public
+language plpgsql stable cost 10000 security definer set search_path = pg_catalog, public
 as $$
-	select public.dispatch_node_visible($1, $2, held.project_key, held.parties)
-	from (select 1) one
-	left join public.graph_nodes held on held.kind = $1 and held.id = $2
+declare
+	held_project text;
+	held_parties text[];
+begin
+	if public.dispatch_viewer_open() and not public.dispatch_viewer_private() then
+		return true;
+	end if;
+	select held.project_key, held.parties into held_project, held_parties
+	from public.graph_nodes held
+	where held.kind = end_kind and held.id = end_id;
+	return public.dispatch_node_visible(end_kind, end_id, held_project, held_parties);
+end;
 $$;
 
 create function public.dispatch_broadcast_visible(broadcast_id uuid, broadcast_author jsonb) returns boolean
