@@ -11,10 +11,8 @@
 // The file runs against both tools, so it builds each from the parts both have. The tool is
 // `createLegionTool`, handed every dependency either version reads: the Dispatch client this
 // checkout's tool looks documents up through and the document lookup the older one takes in its
-// place, both reading the same Dispatch. The daemon client is the plugin's own
-// (`createLegionDaemonClient`): this checkout's takes its options (the plugin's contract and the
-// fetch) as an object, and the older one takes the fetch alone, so it is handed the recording
-// fetch carrying those options as its own fields, which each version reads its own way.
+// place, both reading the same Dispatch. The daemon client is the plugin's own, as
+// fleet-daemon-client.ts builds it for either version, handed the recording fetch.
 //
 // Input, one JSON object on stdin: `daemonUrl`, `dispatchUrl`, `dispatchToken`, `claim` (the
 // claim's session id, tree and issue as the registration answered them, role, secret, claim token
@@ -23,11 +21,10 @@
 // each request as `<METHOD> <path>`, in the order they were sent.
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
-import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client";
 import type { PiApi, RegisteredTool, SessionContext } from "@legion/pi-shared/pi-types";
 import { z } from "zod";
-import pkg from "../package.json";
 import { createLegionTool } from "../src/tools";
+import { fleetDaemonClient } from "./fleet-daemon-client";
 
 const Input = z.object({
   daemonUrl: z.string(),
@@ -58,25 +55,7 @@ function recordingFetch(requests: string[]): typeof fetch {
 const input = Input.parse(JSON.parse(await Bun.stdin.text()));
 const daemonRequests: string[] = [];
 const dispatchRequests: string[] = [];
-const daemonFetch = recordingFetch(daemonRequests);
-// The plugin's own contract: the `legion.daemonApiVersion` the manifest declares, as every root
-// from before dispatch://INFRA-1569 does, else the number `daemonContract` counts for this
-// checkout, whose manifest declares none. An older root has no such module, so it is loaded only
-// where the manifest declares no number.
-const manifest: { name: string; legion?: { daemonApiVersion?: number } } = pkg;
-const pluginContract =
-  manifest.legion?.daemonApiVersion ??
-  (await import("@legion/contracts/daemon-contract")).daemonContract(pkg, import.meta.dir);
-// One value serves both signatures: a fetch, which the older client calls, carrying the options
-// object this checkout's client reads, the plugin's own contract among them.
-const daemonOptions = Object.assign(daemonFetch, {
-  pluginContract,
-  fetch: daemonFetch,
-});
-const daemon = (createLegionDaemonClient as (url: string, options: unknown) => LegionDaemonClient)(
-  input.daemonUrl,
-  daemonOptions
-);
+const daemon = fleetDaemonClient(input.daemonUrl, recordingFetch(daemonRequests));
 const board = new DispatchClient(
   input.dispatchUrl,
   bearerCredential(input.dispatchToken),

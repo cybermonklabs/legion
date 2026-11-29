@@ -146,8 +146,8 @@ func taskStateAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64
 // at that step, as stop_task stops it, and the issue keeps its phase (stopTaskAtLeave,
 // dispatch://INFRA-4730, the architect's decision of 2026-11-23): neither done nor left, since the
 // run goes on, and a todo resumes the task there at a new entry (resumeStoppedTask). Every other
-// end of a run leaves the task left where it stood: a root admission found with no way to run
-// (LeaveUnslotted), and a new run, whose task is its own (NewRun). The control writes
+// end of a run leaves the task left where it stood: a root waiting on a person that may not
+// resume (LeaveUnresumable), and a new run, whose task is its own (NewRun). The control writes
 // issues.phase done and leaves the task's row running at its merge, and the check fails.
 func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 	t.Parallel()

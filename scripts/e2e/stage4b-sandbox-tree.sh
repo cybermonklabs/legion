@@ -19,8 +19,10 @@
 # children are filed while the root stands in `accepting`, which moves it to `awaiting_children`,
 # where the daemon refuses its sign-off (`WAITING_ON_CHILDREN`) until the proof human has moved
 # both to the backlog, one at a time; the root then comes back to `testing`, whose round runs on
-# its head merged with the base's tip and asks no role to merge the base forward, and the merge
-# then closes the root, since nothing of its tree is left in the workflow. Its
+# its head merged with the base's tip and asks no role to merge the base forward. The merge then
+# holds the root in `merging`, since a merged issue closes only once each of its Dispatch children
+# is done and children 2, 3 and 4 stand in the backlog, until the driver ends each as its
+# architect does, done with a comment that says why; the root closes at the last one's done. Its
 # architect is suspended from the operator shell while its
 # implementer completes, and stays held until the operator resumes it; in merging, every one of its
 # roles uses Oh My Pi's tools and the image's toolchain as its own App (full-agent-tools). Tree 2
@@ -38,7 +40,7 @@
 # whose children entered the tree after its root was accepted): no merge closes a root while a child
 # of its tree is still in the workflow any more, and no issue enters a tree beneath an ancestor
 # already accepted, so a root that merges with work of its tree still running is a state no tree
-# started on this release reaches at all. A root in `merging` waiting for the rest of its tree
+# started on this release reaches at all. A root in `merging` waiting for a child still in the workflow
 # keeps its cover in the daemon's own tests of that close (internal/workflow/merged_chain_close_test.go
 # and merged_child_close_test.go), which seed the shape a migration leaves. The one close that would still make it here — a person's own,
 # in the Dispatch dashboard — is not one this driver can make, since every write it sends
@@ -283,6 +285,8 @@ admission_cap=4
 # and each holding a slot of its own. Children 3 and 4, filed at children-first-acceptance, run
 # while the root stands in accepting and then in awaiting_children holding no slot at all, and are
 # moved to the backlog there; with tree 2 gone and child 2 on the backlog they raise no peak either.
+# Children 2, 3 and 4 are closed done after the merge ("done"), out of Legion's work and holding no
+# slot, so they raise no peak then.
 tree1_children=2
 # The pods the run needs placed at once, every one an issue pod: the cap's issues, since an issue
 # the daemon has started runs in one pod of its own, and an issue keeps its pod past its slot — a
@@ -3621,15 +3625,15 @@ this run in the line, a child of a running tree as readily as the root the drive
 ## A tree's children in this proof
 
 The driver files child issues under a root itself, in `todo`, and later closes one as `done` and
-parks the others in `backlog`, the last of them while its root waits in `merging` for the
-rest of its tree; each child's planner holds for the driver like every other role. The daemon
+parks the others in `backlog`, the last of them while its root waits in `merging` until each of
+its Dispatch children is done; each child's planner holds for the driver like every other role. The daemon
 starts a child's own architect with the child's first phase. That architect does not start its
 child from its `catch-up` notice. It reads the catch-up, which names its child and every issue
 under it. Then it replies WAITING and waits for the targeted message. It files no child, writes
 no spec and sends no message until then. A
-`child-closed` or `child-status` notice of this run needs no action from the root architect:
-start, re-run, park or close nothing for it, write nothing about it, and keep waiting for the
-next targeted message.
+`child-closed`, `child-status` or `pr-merged` notice of this run needs no action from the root
+architect: start, re-run, park or close nothing for it, write nothing about it, and keep waiting
+for the next targeted message. The proof driver ends each child a `pr-merged` notice names.
 EOF
 sed -i "s/__LEGION_E2E_PROJECT__/$project/g" "$work/instructions.md"
 # The daily report is the one controller action that waits for no targeted message (daily-report).
@@ -6553,13 +6557,17 @@ pass
 
 begin "done"
 on_issue "$tree1" wait_for_worker "$tree1" merger
-# The merge closes tree 1: nothing of its tree is in the workflow — children 3 and 4 were parked
-# at children-first-acceptance, before the sign-off the daemon held for them, and no issue has
-# entered the tree since, which beneath an accepted root the daemon refuses — so the merge's own
-# close runs (closeMerged, internal/workflow/pullrequest.go): the status done, the slots its
-# issues held already freed, each claim of the root closed with its session kept (issue_close; no
-# tree lingers, R20 of dispatch://INFRA-3320) but the tester's, and the production check opened on
-# the merge commit, whose first look the daemon hands the tester — the role a project that names no
+# The merge holds tree 1 in merging: a merged issue closes only once each of its Dispatch children
+# is done (R24 of dispatch://INFRA-3320; closeMerged, internal/workflow/pullrequest.go), and
+# children 2, 3 and 4 stand in the backlog, which is not done. Children 3 and 4 were parked at
+# children-first-acceptance, before the sign-off the daemon held for them, child 2 at
+# child-reentered, and no issue has entered the tree since, which beneath an accepted root the
+# daemon refuses. The driver then ends each of the three as its owning architect does, with a
+# Dispatch comment that says why and then done, and the close lands at the last one's done
+# (closeAwaitingMerge, internal/workflow/leave.go): the status done, the slots its issues held
+# already freed, each claim of the root closed with its session kept (issue_close; no tree
+# lingers, R20 of dispatch://INFRA-3320) but the tester's, and the production check opened on the
+# merge commit, whose first look the daemon hands the tester — the role a project that names no
 # `production_check` gets — in the still-live pod: its claim alone stays live, on its kept session,
 # while the other five are retired, and the root's Sandbox stays Running for the look.
 # The merger merges the pull request itself, at the head it read, so what must be in place at the
@@ -6593,22 +6601,69 @@ await_merger_merge "$repo" "$pr_number" --delete-branch
 handoff_pushes=$(pull_request_legion_only_commits) || fail "could not read the commits of pull request #$pr_number"
 [ -z "$handoff_pushes" ] || fail "merged pull request #$pr_number carries commits that change only .legion/: $(tr '\n' ' ' <<<"$handoff_pushes")"
 note "merged pull request #$pr_number holds $(gh api --paginate "repos/$repo/pulls/$pr_number/commits" --jq '.[].sha' | grep -c .) commits, none changing only .legion/"
-# The merge closes tree 1 at once: children 3 and 4 left the workflow at children-first-acceptance,
-# so the close finds nothing beneath the root (closeMerged's openBeneath) and waits for nothing,
-# writes no "a merged issue's close waits" line and sends no pr-merged notice.
+# The merge holds tree 1 in merging: children 2, 3 and 4 stand in the backlog, so the close waits
+# for them (closeMergedTelling), logs "a merged issue's close waits for its children that are not
+# done" naming each with its status, and tells the architect once, with a pr-merged notice that
+# names each. The instructions tell the architect that such a notice needs no action of its own,
+# since the driver ends the children.
+# merged_close_waits_for KEY...: the daemon logged that tree 1's merged close waits for each KEY,
+# read from the line's waitingFor ("KEY (status), …").
+merged_close_waits_for() {
+  log_lines "workflow: a merged issue's close waits for its children that are not done" |
+    jq -s -e --arg issue "$tree1" \
+      'any(.[]; .issue == $issue and (($ARGS.positional - (.waitingFor | split(", ") | map(split(" ")[0]))) == []))' \
+      --args "$@" >/dev/null
+}
+on_issue "$tree1" until_true 600 "the daemon to hold $tree1's merged close for $child2, $child3 and $child4" \
+  merged_close_waits_for "$child2" "$child3" "$child4"
+issue_phase "$tree1" merging >/dev/null ||
+  fail "$tree1 left merging while $child2, $child3 and $child4 stood in the backlog: $(daemon_state | jq -c --arg i "$tree1" '.issues[$i].phase')"
+# The count reads the architect's session, and notice_deliveries counts 0 for a session it cannot
+# read, so the read is proven first.
+claim_session_text "$tree1" architect >/dev/null ||
+  fail "tree 1's architect has no readable session, so its pr-merged notices cannot be counted"
+merged_needle=$(notice_needle pr-merged "$tree1")
+on_issue "$tree1" until_true 300 "$tree1's architect to be told of the held close with a pr-merged notice" \
+  notice_delivered "$tree1" architect "$merged_needle"
+merged_notices=$(notice_deliveries "$tree1" architect "$merged_needle")
+[ "$merged_notices" = 1 ] ||
+  fail "$tree1's architect holds $merged_notices pr-merged notices, want one: the merge tells it once that the close waits"
+for child in "$child2" "$child3" "$child4"; do
+  notice_line "$tree1" architect "$merged_needle" | grep -qF -- "$child (backlog)" ||
+    fail "$tree1's pr-merged notice does not name $child (backlog): $(notice_line "$tree1" architect "$merged_needle" | head -c 600)"
+done
+note "the merge held $tree1 in merging: its close waits for $child2, $child3 and $child4, each in the backlog, and its architect was told once with a pr-merged notice naming each"
+# end_parked_child ISSUE ends ISSUE as its owning architect does when a pr-merged notice names it
+# (record.EndChildRule): a Dispatch comment that says why, then done, both written as the proof
+# human's, as child 1's done at child-release is. It waits until the daemon has taken the done:
+# the done retires every claim of the child, as child 1's did (child_claims_retired).
+child_claims_retired() {
+  claims_list | jq -e --arg issue "$1" '[.claims[] | select(.issue == $issue)] | length > 0 and all(.[]; .state == "retired")' >/dev/null
+}
+end_parked_child() {
+  local child=$1 why
+  why="Stage 4b proof: $child stays parked and its work is not needed, and pull request #$pr_number of $tree1 has merged, so $child closes as done and $tree1's close can land."
+  dispatch_human POST "issues/$child/comments" "$(jq -cn --arg body "$why" '{body: $body}')" >/dev/null ||
+    fail "could not post on $child why it closes"
+  set_status "$child" done || fail "could not set $child done"
+  until_true 120 "$child to read done on the Dispatch board" dispatch_status_is "$child" done
+  on_issue "$tree1" until_true 300 "the daemon to take $child's done and retire its claims" child_claims_retired "$child"
+}
+end_parked_child "$child2"
+end_parked_child "$child3"
+# Control: with $child4 still in the backlog the close still waits, so the wait is for every child
+# that is not done, not any.
+issue_phase "$tree1" merging >/dev/null ||
+  fail "$tree1 left merging while $child4 stood in the backlog: $(daemon_state | jq -c --arg i "$tree1" '.issues[$i].phase')"
+! dispatch_status_is "$tree1" done >/dev/null ||
+  fail "Dispatch shows $tree1 done while $child4 stood in the backlog"
+note "with $child2 and $child3 done and $child4 in the backlog, $tree1 still stands in merging"
+end_parked_child "$child4"
+# The last child's done lands the close: the merge's own close, so the phase change names the
+# merge (closeLanded's trigger pull_request_merged).
 on_issue "$tree1" wait_for_phase "$tree1" "done" 900
 phase_change_logged "$tree1" merging "done" pull_request_merged ||
   fail "the daemon log has no \"workflow: phase changed\" line moving $tree1 from merging to done on pull_request_merged"
-close_waited=$(log_lines "workflow: a merged issue's close waits for the issues beneath it" | jq -c --arg issue "$tree1" 'select(.issue == $issue)' | grep -c . || true)
-[ "$close_waited" = 0 ] ||
-  fail "the daemon logged \"a merged issue's close waits for the issues beneath it\" for $tree1 $close_waited times, want none: nothing of its tree was in the workflow at the merge"
-# The count reads the architect's session, and notice_deliveries counts 0 for a session it cannot
-# read, so the read is proven first: a count of 0 then comes from a session that holds none.
-claim_session_text "$tree1" architect >/dev/null ||
-  fail "tree 1's architect has no readable session, so its pr-merged notices cannot be counted"
-merged_notices=$(notice_deliveries "$tree1" architect "$(notice_needle pr-merged "$tree1")")
-[ "$merged_notices" = 0 ] ||
-  fail "$tree1's architect holds $merged_notices pr-merged notices, want none: the merge closed the root at once"
 until_true 120 "the daemon's done status on the Dispatch board" dispatch_status_is "$tree1" "done"
 state_file merged-closed
 # No issue of tree 1 holds an admission slot once it closes: the root's row went when it last
@@ -6617,7 +6672,7 @@ state_file merged-closed
 jq -e --arg issue "$tree1" '(.admission.active | index($issue)) == null and ([.issues | to_entries[] | select(.value.tree == $issue and .value.slot != null) | .key] | length) == 0' \
   "$evidence/merged-closed.json" >/dev/null ||
   fail "an issue of tree $tree1 holds an admission slot at its close: $(jq -c --arg issue "$tree1" '{active: .admission.active, slotted: [.issues | to_entries[] | select(.value.tree == $issue and .value.slot != null) | .key]}' "$evidence/merged-closed.json")"
-note "$repo#$pr_number merged by $merge_when_clean_by at $merge_when_clean_commit: the merge closed $tree1 at once, with nothing of its tree left in the workflow — phase changed merging → done on pull_request_merged, the board reads done, no issue of the tree holds a slot, no close waited and no pr-merged notice was sent"
+note "$repo#$pr_number merged by $merge_when_clean_by at $merge_when_clean_commit: the merge held $tree1 in merging until its last child not done, $child4, was done, and its close landed then — phase changed merging → done on pull_request_merged, the board reads done and no issue of the tree holds a slot"
 check_opened_on "$tree1" "$merge_when_clean_commit" ||
   fail "$tree1's production check reads $(daemon_state | jq -c --arg issue "$tree1" '.issues[$issue].check'), want it open on merge commit $merge_when_clean_commit at its first look, woken by the merge"
 state_file check-opened

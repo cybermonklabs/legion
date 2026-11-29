@@ -13,11 +13,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// What a tree's liveness is read from moves with this release: from the slot its root holds to
-// its lifecycle row. A pre-release store can hold a running tree whose row was never written, so
-// the migration carries the fact across; without it the first admission pass finds a root of no
-// live tree at a running status and takes it out of the workflow altogether, architect at work
-// and all (admit's unslotted and releaseUnslotted).
+// A tree's lifecycle row is what the release before reads a tree's liveness from (R22 of
+// dispatch://INFRA-3320); this release reads it in no decision and keeps it open for that release
+// (record.Store.KeepTreeLifecyclesOpen). A store from before the rows can hold a running tree whose
+// row was never written, so the migration carries the fact across: without it the release
+// before's first admission pass finds a root of no live tree at a running status and takes it out
+// of the workflow, architect at work and all.
 //
 // The two halves are one rule: the fact is carried where it is missing, and a row that already
 // stands is left exactly as it is, since its epoch is the one the tree's claims carry.

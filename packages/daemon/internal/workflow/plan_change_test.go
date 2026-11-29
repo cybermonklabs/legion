@@ -329,8 +329,8 @@ func runningRefusal() *intake.Refusal {
 
 // endRunAs ends the run of key, through engine, as each path that writes its phase done ends it
 // (endTaskWithLeave): for done, the merge's close as Dispatch's done lands it (closeLanded), which
-// ends the task done; for any other status, the end of a root admission found with no way to run,
-// at that status (LeaveUnslotted), which ends it left.
+// ends the task done; for any other status, the end of a root waiting on a person that may not
+// resume, at that status (LeaveUnresumable), which ends it left.
 func endRunAs(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, status string) {
 	t.Helper()
 	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -339,7 +339,7 @@ func endRunAs(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, status stri
 			return engine.closeLanded(ctx, tx, issue)
 		}
 		issue.Status = status
-		return engine.LeaveUnslotted(ctx, tx, issue)
+		return engine.LeaveUnresumable(ctx, tx, issue)
 	})
 }
 
@@ -464,8 +464,8 @@ func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 	t.Run("a task that is done and a task that left are refused", func(t *testing.T) {
 		// The end of the issue's run writes its task done at a close and left at any other status
 		// (endTaskWithLeave, leaveState), and the issue done with it: the daemon's own close as it
-		// lands (closeLanded), and the end of a root admission found with no way to run
-		// (LeaveUnslotted).
+		// lands (closeLanded), and the end of a root waiting on a person that may not resume
+		// (LeaveUnresumable).
 		for _, tc := range []struct {
 			state           record.TaskState
 			status, message string

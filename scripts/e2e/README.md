@@ -2428,7 +2428,8 @@ The daemon runs on the devbox as the Legion daemon's restricted identity, with `
 the daemon requires a store that keeps sessions in a database, since an issue pod's disk dies with the pod).
 Tree 1 runs the whole workflow to `done`;
 while its planner holds, the driver files two children under it, each in an issue pod and on a disk of its own, closes one as `done` and moves the other to the backlog.
-Two more children are filed while tree 1 stands in `accepting`, which moves it to `awaiting_children`, where the daemon refuses its sign-off until the proof human has moved both to the backlog, one at a time; it then comes back to `testing`, whose round runs on its head merged with the base's tip and asks no role to merge the base forward, and the merge closes it.
+Two more children are filed while tree 1 stands in `accepting`, which moves it to `awaiting_children`, where the daemon refuses its sign-off until the proof human has moved both to the backlog, one at a time; it then comes back to `testing`, whose round runs on its head merged with the base's tip and asks no role to merge the base forward.
+The merge holds it in `merging` while children 2, 3 and 4 stand in the backlog, and it closes once the driver has ended each of them `done`, as its architect would.
 Its `legion.yaml` names `runtime.kubernetes.plugins` with the latest published `@sjawhar/pi-legion` and `@sjawhar/pi-envoy`, resolved at run time:
 the branch-built daemon links no release plugin pair, so without it the run would boot in the degraded mode (`plugins: none` from `legion config check`) instead of the pair a stale-plugin relaunch would install, even though this run's own claims register at the branch daemon's own contract and so never go stale enough to trigger that install.
 It sets no `linger_hours`, since no tree lingers (R20 of dispatch://INFRA-3320): each issue's own close stops its own claims and takes its own pod.
@@ -2579,11 +2580,12 @@ A pass proves that and no more:
 Four roots run under `admission_cap: 4`, a cap of the issues the daemon has started rather than of trees, each holding a slot as "Admission and the `legion` label" in `docs/site/src/content/docs/legion/concepts.md` says:
 
 - Tree 1 runs the whole workflow with real agents to `done`, through one changes-requested review round in a thread the reviewer opens and the architect's acceptance at `accepting`;
-  the daemon's merge closes it, retiring each claim of the root but the tester's, which runs the production check after the close (the first look, then the bound's last look), and each issue of tree 1 keeps no Sandbox, pod or disk once its own stop has run.
+  its merge holds it in `merging` until each of its Dispatch children is done, and its close lands at the last child's done, retiring each claim of the root but the tester's, which runs the production check after the close (the first look, then the bound's last look), and each issue of tree 1 keeps no Sandbox, pod or disk once its own stop has run.
   While its planner holds, the driver files two children under it, each in an issue pod and on a disk of its own:
   the four issues the daemon has started fill the cap and hold tree 3 in the line, then child 1 is closed as `done` and released, child 2 parked in backlog, which deletes its Sandbox as a close does — no Sandbox, no pod and so no disk — and the slots they held go to tree 3 and, later, to child 2's re-entry.
   Children 3 and 4, filed while the root stands in `accepting` and holds no slot of its own, move it to `awaiting_children`, where they hold its sign-off:
   the daemon refuses it `WAITING_ON_CHILDREN` naming both, the proof human moves them to the backlog one at a time, the refusal after the first move names the one that remains, and the last move sends the root back to `testing`, on its head merged with the base's tip, before the sign-off lands.
+  After the merge, children 2, 3 and 4 still stand in the backlog, which is not done, so the root waits in `merging` until the driver ends each as its architect does, with a Dispatch comment that says why and then `done`.
 
 - Tree 2 runs through its planner beside tree 1, in an issue pod of its own, carrying the repository-configuration fixture (the loading paths' markers, two skills, a Go, a TypeScript and a Python root, and a `.omp/config.yml`), whose tools its planner uses in its checkout (`repository-tools`), supplies the capability report every session measures at an idle tick of the 5 s interval it already runs rather than at its boot (`full-agent`, INFRA-927), and is then moved to backlog.
 
@@ -2595,7 +2597,7 @@ Four roots run under `admission_cap: 4`, a cap of the issues the daemon has star
 
 **Three checkpoints are gone with INFRA-229 and INFRA-980**, `mid-turn-carry` and `carried-child`, with the setups that left a child mid-run and mid-turn under a closing root, and `children-at-the-merge`, whose children entered tree 1 after its root had been accepted.
 Each needed a root to close, or to merge, while a child of its tree was still in the workflow.
-No merge closes a root that way any more, and since INFRA-980 no issue enters a tree beneath an ancestor already accepted either (`CHILD_UNDER_ACCEPTED_PARENT`, and a person's own move held at `admitted`), so a merged root waiting for the rest of its tree is a state no tree started on this release reaches at all.
+No merge closes a root that way any more, and since INFRA-980 no issue enters a tree beneath an ancestor already accepted either (`CHILD_UNDER_ACCEPTED_PARENT`, and a person's own move held at `admitted`), so a merged root waiting for a child still in the workflow is a state no tree started on this release reaches at all.
 That wait is still the daemon's, for the states a deploy meets — a root a migration finds already in `merging` with an issue of its tree in a phase, and a close delivered late — and it is proven where that shape can be written down, in the daemon's own tests of the close (`packages/daemon/internal/workflow/merged_chain_close_test.go` and `merged_child_close_test.go`).
 Stage 4b proves instead the rule that makes it unreachable, against real pods: a parent with an open child under it waits in `awaiting_children`, its sign-off refused, until its children have left the workflow (`children-first-acceptance`).
 The one close that would still make it here is a person's own in the Dispatch dashboard, which this driver cannot make
@@ -3180,8 +3182,13 @@ Each item below names a checkpoint, then what it holds; an item that names no ch
 
   before the merger merges, since that merge can follow its assignment by seconds: the smoke main's lock is taken (`hold_smoke_main`).
   Then the merger's own merge of the head it read — the proof only reads the pull request until it merges (`await_merger_merge`) and never merges it by hand; the note names the merge commit.
-  **The merge closes tree 1 at once**, since children 3 and 4 left the workflow at `children-first-acceptance` and nothing of its tree is left in the workflow:
-  `merging` → `done` within 900 s (the log's `workflow: phase changed … from=merging to=done trigger=pull_request_merged`), with no `workflow: a merged issue's close waits for the issues beneath it` line for tree 1 and no `pr-merged` notice on its architect;
+  **The merge holds tree 1 in `merging`**, since a merged issue closes only once each of its Dispatch children is done, and children 2, 3 and 4 stand in the backlog:
+  within 600 s the log's `workflow: a merged issue's close waits for its children that are not done` names all three for tree 1, which is still in `merging`, and its architect holds exactly one `pr-merged` notice, naming each as `<key> (backlog)`.
+  The fixture's instructions tell the architect that a `pr-merged` notice needs no action of its own.
+  The driver then ends each child as its owning architect does: a Dispatch comment that says why, then `done`, both the proof human's writes, as child 1's `done` is.
+  Each child reads `done` within 120 s, and every claim of it is `retired` within 300 s.
+  With children 2 and 3 done and child 4 still in the backlog, tree 1 still stands in `merging` and Dispatch does not show it `done` (the control: the close waits for every child that is not done, not any).
+  Child 4's `done` lands the close: `merging` → `done` within 900 s (the log's `workflow: phase changed … from=merging to=done trigger=pull_request_merged`, the merge's own close);
   Dispatch reads `done` within 120 s, the production check opens on the merge commit at its first look, woken by the merge (`check_opened_on`:
   `looks: 1`, `lookOpen: true`, `lastWake.kind: merge`, `role: tester`), and the close hands the tester — the role a project that names no `production_check` gets — that look in the still-live pod and retires the five other claims of the root (the tester live and the five `retired` within 300 s, `claim_states_are`).
   No issue of tree 1 holds an admission slot at the close: the root's row went when it last reached `accepting`, its children's at their moves to the backlog, and the close frees whatever is left.
@@ -4771,8 +4778,8 @@ It has no CI job of its own: [`tree-cutover.sh`](#tree-cutoversh) runs it first,
 It runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `bun` (after `bun install` at the checkout's root), `awk` and `python3` (for [`lib/loopback-dsn.py`](#libloopback-dsnpy)) — no Docker, no cluster, no GitHub, no deployed Dispatch.
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on, as for [`register-gate-basis.sh`](#register-gate-basissh), whose rig this driver shares.
 The broker is the run's own, as for [`sub-architect.sh`](#sub-architectsh).
-Before the four checks of [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh), the script refuses a host with no `bun` or no `node_modules` at the checkout's root (`require_dispatch_cli`), fetches the history of a shallow checkout, CI's (`fetch_history`), and makes the root of the oldest plugin contract in the fleet with [`lib/old-plugin-root.sh`](#libold-plugin-rootsh), with this checkout's `packages/pi-legion/test/gate-holder-driver.ts` copied in.
-`MEMBER_BECOMES_ROOT_CONTRACT` (default 144, the lowest plugin contract the fleet's daemons served on 2026-11-20) names that contract.
+Before the four checks of [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh), the script refuses a host with no `bun` or no `node_modules` at the checkout's root (`require_dispatch_cli`), fetches the history of a shallow checkout, CI's (`fetch_history`), and makes the root of the oldest plugin contract in the fleet with [`lib/old-plugin-root.sh`](#libold-plugin-rootsh), with this checkout's `packages/pi-legion/test/gate-holder-driver.ts` and the `fleet-daemon-client.ts` it imports copied in.
+That script's `OLD_PLUGIN_ROOT_CONTRACT` names the contract.
 
 The driver (`internal/daemon/member_root_live_test.go`, `-tags e2e`) runs two tests on the person-handover rig (`internal/daemon/person_handover_scratch_dispatch_test.go`): the real Dispatch server this checkout builds, on a database of its own with its events on the broker, and the daemon in the driver's process reading them.
 Each tool is `packages/pi-legion`'s, run under bun by `packages/pi-legion/test/gate-holder-driver.ts`, holding the claim as the plugin's registration answered it.
@@ -8898,7 +8905,7 @@ The release before is a fixed commit, so the proof runs alike on this release's 
   The name is fixed so Go's build cache serves a later run of the same commit, and two runs of one proof on one host at once would share it, so run them one at a time.
   It lays this checkout's `internal/daemon/tree_release_before_live_test.go` over that tree, as `busy-relaunch-delivery.sh --base-commit` lays its driver, builds that tree's daemon package's `-tags e2e` test binary (`build_daemon_driver`), and prints its sha256 and this checkout's source ([`lib/built-from.sh`](#libbuilt-fromsh));
 
-- `the oldest contract` makes the root of the oldest plugin contract in the fleet ([`lib/old-plugin-root.sh`](#libold-plugin-rootsh), `TREE_PROOF_CONTRACT`, default 144), with this checkout's `packages/pi-legion/test/daemon-client-driver.ts` and `gate-holder-driver.ts` copied in.
+- `the oldest contract` makes the root of the oldest plugin contract in the fleet ([`lib/old-plugin-root.sh`](#libold-plugin-rootsh), with its default contract), with this checkout's `packages/pi-legion/test/daemon-client-driver.ts` and `gate-holder-driver.ts`, and the `fleet-daemon-client.ts` both import, copied in.
 
 It exports `LEGION_E2E_OLD_TOOL_ROOT` and `LEGION_E2E_BEFORE_DRIVER` (the release before's binary, which the driver runs as a child process), and makes the live run in a subshell, so that run's exit trap is the subshell's and this file's still removes the release before's tree.
 Once the live run starts, the run's last line is its `LABEL e2e: PASS in <n>s (evidence: <dir>)` or its `LABEL e2e: FAIL at <check> …` line.
@@ -8906,17 +8913,21 @@ A refusal of the host, or a failure of either of this file's own checks, ends th
 
 ## lib/old-plugin-root.sh
 
-The plugin root of an older daemon API contract, for a live proof that drives the `legion` tool a deployed plugin of that contract carries (decision 22 of dispatch://INFRA-4730: the oldest contract in the fleet, 144 on 2026-11-20).
+The plugin root of an older daemon API contract, for a live proof that drives the `legion` tool a deployed plugin of that contract carries (decision 22 of dispatch://INFRA-4730).
 
 ```sh
-bash scripts/e2e/lib/old-plugin-root.sh <checkout> <contract> [<driver>...]    # the root's path on stdout, everything else on stderr
+bash scripts/e2e/lib/old-plugin-root.sh <checkout> [<contract>] [<driver>...]    # the root's path on stdout, everything else on stderr
 ```
 
+`<contract>` is the argument after `<checkout>` when it is a number.
+Without it the contract is `OLD_PLUGIN_ROOT_CONTRACT`, by default 144: the oldest plugin contract in the fleet, the lowest the fleet's daemons served on 2026-11-20.
 The root is the last commit of `<checkout>` whose `packages/daemon/internal/api/version.go` declares `<contract>`: the newest commit that adds or removes that declaration moved the contract on, so its parent is the last to declare it, unless that commit introduced the contract and it is still current.
 A checkout whose history holds no such commit, a shallow one among them, is refused with exit 1, naming the fetch it needs (`fetch_history` in [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) makes it for its callers).
 It unpacks a `git archive` of that commit under the cache directory, `OLD_PLUGIN_ROOT_CACHE` (default `legion-old-plugin-roots` under `TMPDIR`, or under `/tmp` when it is unset), and runs `bun install --frozen-lockfile` there under a name of its own, moved into place once the install succeeds, so a run that stopped midway leaves nothing a later run takes for an installed root;
 a later run of the same commit reuses the root.
 Each `<driver>` is a path relative to the checkout, copied into the root at the same path on every call, so the old tool runs under this checkout's driver, which the old commit never had.
+A module a driver imports from the checkout is a `<driver>` too.
+It prints the contract, its commit and the root's path on stderr on every call.
 [`member-becomes-root.sh`](#member-becomes-rootsh) and [`lib/tree-proof.sh`](#libtree-proofsh) call it.
 
 ## lib/secret-leaks.ts

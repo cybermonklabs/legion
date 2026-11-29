@@ -248,11 +248,12 @@ func (issuePod) disk(r *Runtime, l launch) ([]volumeClaimTemplate, corev1.Volume
 // keptVolumeTemplates are the claim templates of an issue's kept volume, with spec as its claim:
 // the one `issue` template, labelled with project, the issue (issueLabel, the issue key as
 // labelValue writes it) and labelVolume=volumeKept, which marks the volume as kept
-// (keptTemplate). They are not the pod's own labels (labels), which carry the tree: a launch
-// relabels the Sandbox for a new tree (ensureSandbox), and the daemon's restricted identity has no
-// PVC verb to relabel the claim. The Sandbox CRD keeps the labels of a Sandbox's own claim
-// template. A launch writes them (issuePod.disk), and the boot census renders them
-// (IssueDisks.templates).
+// (keptTemplate). They are not the pod's own labels (labels), which carry the tree: a pod's tree
+// label is the issue's gate root when that pod is made, and a running pod is never relabelled
+// (ensureSandbox), but a kept volume outlives its pod, so the next pod can carry another gate
+// root, and the daemon's restricted identity has no PVC verb to relabel the claim. The Sandbox
+// CRD keeps the labels of a Sandbox's own claim template. A launch writes them (issuePod.disk),
+// and the boot census renders them (IssueDisks.templates).
 func keptVolumeTemplates(project, issueLabel string, spec corev1.PersistentVolumeClaimSpec) []volumeClaimTemplate {
 	return []volumeClaimTemplate{{
 		Metadata: volumeClaimMetadata{Name: issueVolume, Labels: map[string]string{

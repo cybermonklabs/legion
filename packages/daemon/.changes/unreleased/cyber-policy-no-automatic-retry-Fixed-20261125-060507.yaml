@@ -11,9 +11,10 @@ body: |-
     starts a return to work gives the issue's roles, a production check's look) launches such an
     agent again: each finishes without acting and logs an error naming `legion claims retry
     --claim <token>`. Where that start is of the issue's working phase, by the role that works it
-    (a stopped held issue a `todo` brings back, an architect's `park_child` then `rerun_child`), the
-    issue is held again and its architect is told, so its retry launches the agent again. Six
-    decisions do: the architect's retry of the held phase, a `todo` on a held issue in Legion's
+    (a stopped held issue a `todo` brings back, an architect's `backlog`, written in Dispatch, then
+    `rerun_child`), the issue is held again and its architect is told, so its retry launches the
+    agent again.
+    Six decisions do: the architect's retry of the held phase, a `todo` on a held issue in Legion's
     work, a `todo` on a root in Legion's work whose architect failed (the controller's restart of a
     stuck tree), the promotion of a root out of the admission line, which starts its architect, the
     operator's `legion claims retry --claim <token>` (or `--failed`), which reaches the controller

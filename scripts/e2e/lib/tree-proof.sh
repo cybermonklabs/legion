@@ -35,10 +35,10 @@
 #     LEGION_E2E_BEFORE_DRIVER: the driver runs it as a child process for each part the release
 #     before plays. That driver names only what both releases carry, so it builds there;
 #   - `the oldest contract` makes the root of the oldest plugin contract in the fleet
-#     (lib/old-plugin-root.sh, with TREE_PROOF_CONTRACT, default 144, the lowest the fleet's daemons
-#     served on 2026-11-20), with this checkout's packages/pi-legion/test/daemon-client-driver.ts
-#     and gate-holder-driver.ts copied in, and names it in LEGION_E2E_OLD_TOOL_ROOT; that root is
-#     kept by commit under OLD_PLUGIN_ROOT_CACHE.
+#     (lib/old-plugin-root.sh, whose OLD_PLUGIN_ROOT_CONTRACT names it), with this checkout's
+#     packages/pi-legion/test/daemon-client-driver.ts and gate-holder-driver.ts, and the
+#     fleet-daemon-client.ts both import, copied in, and names it in LEGION_E2E_OLD_TOOL_ROOT;
+#     that root is kept by commit under OLD_PLUGIN_ROOT_CACHE.
 # Each check prints `== <check>`, what it observed and `ok <check> (<s>s)`, the first that fails
 # `FAIL <check>: <why>` and ends the run non-zero. Once live_daemon_proof runs, the run's last line
 # is its `LABEL e2e: PASS in <n>s (evidence: <dir>)`, or its `LABEL e2e: FAIL at <check> …` line. A
@@ -116,10 +116,10 @@ tree_proof() {
   pass
 
   begin 'the oldest contract'
-  old_root=$(bash "$root/scripts/e2e/lib/old-plugin-root.sh" "$root" "${TREE_PROOF_CONTRACT:-144}" \
-    packages/pi-legion/test/daemon-client-driver.ts packages/pi-legion/test/gate-holder-driver.ts 2>"$evidence/old-plugin-root.log") ||
+  old_root=$(bash "$root/scripts/e2e/lib/old-plugin-root.sh" "$root" packages/pi-legion/test/daemon-client-driver.ts \
+    packages/pi-legion/test/gate-holder-driver.ts packages/pi-legion/test/fleet-daemon-client.ts 2>"$evidence/old-plugin-root.log") ||
     fail "the oldest contract's plugin root could not be made; see $evidence/old-plugin-root.log"
-  note "daemon API contract ${TREE_PROOF_CONTRACT:-144}'s plugin root: $old_root"
+  note "the oldest contract's plugin root: $old_root ($evidence/old-plugin-root.log names its contract)"
   pass
 
   export LEGION_E2E_OLD_TOOL_ROOT="$old_root" LEGION_E2E_BEFORE_DRIVER="$tree_before_work/before.test"

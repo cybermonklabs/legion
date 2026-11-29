@@ -933,7 +933,7 @@ func TestABackwardMovesTaskNamesThePullRequestAndTheReason(t *testing.T) {
 
 // A merged change never moves back: the backward move of an issue whose pull request has merged
 // is refused BACKWARD_REFUSED with that reason, in whichever phase the issue stands — a root in
-// merging, whose close can wait on the rest of its tree, an issue still in reviewing whose pull
+// merging, whose close can wait on its Dispatch children, an issue still in reviewing whose pull
 // request merged early, and an issue in accepting, where an approval of a merged pull request's
 // head ends the review round (TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound)
 // — and nothing moves, is counted or is started. The controls are the same moves on an issue in

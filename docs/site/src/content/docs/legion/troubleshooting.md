@@ -725,10 +725,11 @@ the issue's roles and a production check's look each finish without acting and l
 finishes without acting: its claim is held for OpenAI's cyber_policy refusal of its session's
 content`. Where that start is of the issue's working phase, by the role that works it — a held
 issue a stop took out of Legion's work that a `todo` brings back, whose release starts the held
-phase's worker at a new phase entry, or a new run's first phase, as an architect's `park_child`
-then `rerun_child` opens — the daemon applies the claim's stored failure to that phase: the issue
-is held again, and its architect gets the `worker-died` notice, which its `retry` answers. Any
-other such start ends at that log line, and the notice the claim's failure sent stands. The three
+phase's worker at a new phase entry, or a new run's first phase, as an architect's `backlog`
+(written in Dispatch) then `rerun_child` opens — the daemon applies the claim's stored failure to
+that phase: the issue is held again, and its architect gets the `worker-died` notice, which its
+`retry` answers.
+Any other such start ends at that log line, and the notice the claim's failure sent stands. The three
 notices that would promise such a start (a child's own architect's, a role's that failed outside
 its issue's phase, and a production check's checking role's) say instead `it does not start again
 by itself`, and nothing more: no notice names the cause's handling or a command, since an agent
@@ -1362,7 +1363,7 @@ A daemon that was itself down for longer than the bound comes back and reads eve
 Each of those gets one prompt and one notice, nothing is stopped, and the floor under `worker_silence_minutes` is what keeps an ordinary restart out of it.
 
 A merged root's merger is never named silent.
-The merge ends the merger's work, but the root stands in `merging` until the rest of its tree leaves the workflow, which can take days, so the daemon reads the issue's pull request and leaves alone a merger whose pull request the record holds as merged, as its own resume paths do.
+The merge ends the merger's work, but the root stands in `merging` until each of its Dispatch children is done, which can take days, so the daemon reads the issue's pull request and leaves alone a merger whose pull request the record holds as merged, as its own resume paths do.
 
 A worker whose own session — the process the claim runs now — reports background work of its own running, an async job, a subagent or a background task, is left alone, however long it has been quiet.
 No bound can tell a forty-minute job from a worker that stopped, so the daemon prompts no such worker at all.

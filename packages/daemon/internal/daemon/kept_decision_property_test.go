@@ -1197,11 +1197,11 @@ func (r *keptRun) readmitRoot() error {
 
 // takeSlot gives key the admission slot and the open tree lifecycle its promotion gives a root it
 // admits (admit's promoteHolds writes both in one transaction): the lifecycle is the shadow the
-// release before reads (R22 of dispatch://INFRA-3320), and the slot is what keeps
-// admission's own pass from taking the root out of the workflow as one no slot can reach
-// (releaseUnslotted). The index is the lowest one no slot holds, which is admission's own rule
-// (its nextSlotIndex): the slots a run holds are not a run of indexes from zero once a root in
-// the middle of them has given its own back, and the column is unique.
+// release before reads (R22 of dispatch://INFRA-3320), and the slot is what keeps admission's own
+// pass from reading the root as one still waiting in the line for its first start, which it would
+// promote again (record.Waiting). The index is the lowest one no slot holds, which is admission's
+// own rule (its nextSlotIndex): the slots a run holds are not a run of indexes from zero once a
+// root in the middle of them has given its own back, and the column is unique.
 func (r *keptRun) takeSlot(key string) error {
 	return store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		slots, err := r.records.Slots(r.ctx, tx)

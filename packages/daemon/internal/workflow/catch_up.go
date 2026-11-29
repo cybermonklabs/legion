@@ -241,7 +241,7 @@ func queuedRowCovers(run record.RoleRun, current phase.Phase) bool {
 // The conditions are the ones a resume by rule already uses (resume.go's booted), read for this
 // one claim: the issue is recorded and in the workflow, its phase's role (RoleFor) is this claim's,
 // and its phase's own terminating fact has not arrived (PhaseFinished) —
-// a merged root stands in merging for as long as the rest of its tree runs, and its merger must
+// a merged issue stands in merging until each of its Dispatch children is done, and its merger must
 // not be handed merging again at every launch. A claim of another project's issue finds no record
 // here, as a claim of an issue nobody records finds none: the daemon's store reads no record of
 // another project (internal/daemon's projectRecords). A claim that holds a task is left alone: it

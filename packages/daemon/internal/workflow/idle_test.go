@@ -665,11 +665,11 @@ func TestIdleReleaseHoldsAPodWhoseImageIsNotReadable(t *testing.T) {
 // entry, since no reminder comes to a claim that owes nothing and the silence sweep does not
 // nudge a role whose completion stands, so such a hold would never end. The same holds of a
 // merger in merging whose pull request is merged (record.MergedInMerging), whose merging that
-// merge finished while a merged root stands in merging until the rest of its tree leaves; its
-// control, the same merger with its pull request not merged, owes the merge and is held. A fresh
-// claim, which has retired no run, holding the first task of the issue's run and phase with its
-// send failed before any turn, serves that task's run and entry as the owed answer reads them
-// (supervise.Claim.ServingAt, which the store fills the view's claim with through
+// merge finished while a merged issue stands in merging until each of its Dispatch children is
+// done; its control, the same merger with its pull request not merged, owes the merge and is
+// held. A fresh claim, which has retired no run, holding the first task of the issue's run and
+// phase with its send failed before any turn, serves that task's run and entry as the owed answer
+// reads them (supervise.Claim.ServingAt, which the store fills the view's claim with through
 // pods.IdleClaim.ReadServing, as this row does), so it owes its phase and is held too.
 func TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder(t *testing.T) {
 	t.Parallel()

@@ -1700,8 +1700,12 @@ Closing the terminal leaves the project without one, and the daemon logs
   moved it to another status in work, such as a reopen of a merged issue straight to
   `in_progress`; `design_gate`, an issue a shut design gate holds; `dispatch_blocker`, an issue an
   unfinished Dispatch issue holds; `children_first`, a parent whose own open children start first;
-  `accepted_ancestor`, an issue under an issue already in `retro` or `merging`; `at_work`, an issue
-  past its review, which needs no slot; and `unclassified`, an issue none of the other words fits.
+  `accepted_ancestor`, an issue under an issue already in `retro` or `merging`;
+  `children_before_retro`, a parent held before its retro while an issue beneath it or a root that
+  rests on its approval is still in the workflow, or a Dispatch child of it is open; `task_stopped`,
+  an issue in `accepting`, `retro` or `merging` whose task was stopped, by its owner or by a failed
+  step with no step to return to; `at_work`, an issue past its review, which needs no slot; and
+  `unclassified`, an issue none of the other words fits.
   `tree_closed` and `tree_parked` stay in the daemon's list for older readers, and no issue reads
   either of them any more. A word this build of `legion` does not know is counted after these, in
   sorted order, so the counts add up to the total whatever words a later daemon writes. A reader

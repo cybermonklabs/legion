@@ -530,9 +530,9 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       },
       "handoff-complete.json",
     ],
-    // The controller's set_status answers each status write it queued (contract 253), and takes
-    // the children argument with a backlog or icebox and the parent argument with a todo, which
-    // Dispatch's parent rule asks for.
+    // The controller's set_status answers each status write it queued (entry 20261125170900
+    // (chain)), and takes the children argument with a backlog or icebox and the parent argument
+    // with a todo, which Dispatch's parent rule asks for.
     [
       "issueStatus",
       "/legion/v1/issues/status",

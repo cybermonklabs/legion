@@ -143,8 +143,8 @@ type phaseOwners struct {
 // issue's slot where it holds none (StartOrOwe), so it waits in the line for that slot rather than
 // standing in no part of it with no start owed.
 // A phase its own terminating fact has already met is given no owner either (PhaseFinished): a
-// merged root stands in merging for as long as the rest of its tree runs, and resuming its merger
-// there would hand it the same phase again at every boot, for days.
+// merged issue stands in merging until each of its Dispatch children is done, and resuming its
+// merger there would hand it the same phase again at every boot, for days.
 // The owner of admitted and of accepting is an architect and no phase worker, so no issue in
 // either is given one. On a root it is the root's own architect, which admission starts with the
 // tree. On a child it is the architect that owns it: its own while that claim holds its role,

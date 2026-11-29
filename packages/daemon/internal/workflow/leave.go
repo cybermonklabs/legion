@@ -16,7 +16,7 @@ import (
 // path every issue the daemon records takes when Dispatch shows it out of work, whatever stands
 // above or below it (R20 of dispatch://INFRA-3320: the daemon acts on each issue's own status).
 // Every way an issue stops runs it — a status out of work (dispatchIssue), a phase reaching done
-// (transition), the architect's close_root and LeaveUnslotted — and the boot's sweep is the
+// (transition), the architect's close_root and LeaveUnresumable — and the boot's sweep is the
 // backstop.
 //
 // Its slot is freed by the release of the same fact (admit's releaseSlots), which reads the
@@ -205,7 +205,7 @@ func (e *Engine) leaveWith(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 // since the check opened (ranAgain) and this leave at status opens no check of a new merge: a park
 // in backlog, icebox or triage, a close_root, or a done with no merged pull request, or with the
 // merged pull request of the check's own merge (checksMerge), through dispatchIssue, transition or
-// LeaveUnslotted alike. A done whose merged pull request is another merge's leaves the check to
+// LeaveUnresumable alike. A done whose merged pull request is another merge's leaves the check to
 // openCheck, which the same leave calls and which closes it as replaced by that merge. The close
 // is markCheckClosed's alone: the check closed with its look and that look's task ended
 // (retireLook), and no Dispatch status, no issue close and no suspension, since the leave queues
@@ -283,13 +283,13 @@ func (e *Engine) releaseParkedClaim(ctx context.Context, tx pgx.Tx, issue record
 	return e.enqueue(ctx, tx, issue.Key, record.ClaimRelease{})
 }
 
-// LeaveUnslotted ends the run of a root admission found in Legion's work with no way to run
-// (admit's releaseUnresumable): its phase is done, so it is out of Legion's work and nothing starts
+// LeaveUnresumable ends the run of a root waiting on a person that may not resume (Unresumable,
+// admit's releaseUnresumable): its phase is done, so it is out of Legion's work and nothing starts
 // for it, its claims stop as a stop at the status the root stands at stops them (leave), and a
 // person's todo on it opens a new run (NewRun), as for any issue at phase done. That status is the
 // move, so no status write the daemon queued before it lands over it, as for any move out of
 // Legion's work (dispatchIssue).
-func (e *Engine) LeaveUnslotted(ctx context.Context, tx pgx.Tx, root record.Issue) error {
+func (e *Engine) LeaveUnresumable(ctx context.Context, tx pgx.Tx, root record.Issue) error {
 	if err := e.store.DropStatusWrites(ctx, tx, root.Key); err != nil {
 		return err
 	}
@@ -329,8 +329,8 @@ func (e *Engine) stopTaskAtLeave(ctx context.Context, tx pgx.Tx, issue record.Is
 
 // endedState is the state the task of w ends its run in: done where its last step passed, which
 // is the merge's close (merged), and left at every other end of its run: a close_root, a root
-// admission found with no way to run, and each new run (NewRun), whose old task did not pass and
-// whose run takes a task of its own. Either way the task keeps its place. A task that already
+// waiting on a person that may not resume, and each new run (NewRun), whose old task did not pass
+// and whose run takes a task of its own. Either way the task keeps its place. A task that already
 // ended, done or left, keeps the state that end wrote, since nothing moves it again.
 func endedState(w Walk, merged bool) record.TaskState {
 	switch {
@@ -347,9 +347,9 @@ func endedState(w Walk, merged bool) record.TaskState {
 // the merge's close), through moveTask, which writes the phase done, and its hold, its wait on a
 // person and the start it holds in awaiting_children are cleared, in the caller's transaction
 // (writeIssueOn). Every end of a run that writes phase done comes here: a close that landed
-// (closeLanded) and a root admission found with no way to run (LeaveUnslotted). A leave that keeps
-// the run (leave) stops the task instead (stopTaskAtLeave). issue is the caller's record, which it
-// writes with any field it set, and which stands as written after.
+// (closeLanded) and a root waiting on a person that may not resume (LeaveUnresumable). A leave
+// that keeps the run (leave) stops the task instead (stopTaskAtLeave). issue is the caller's
+// record, which it writes with any field it set, and which stands as written after.
 func (e *Engine) endTaskWithLeave(ctx context.Context, tx pgx.Tx, issue *record.Issue, w Walk, merged bool) error {
 	if err := e.moveTask(ctx, tx, issue, &w, phase.Done, endedState(w, merged)); err != nil {
 		return err

@@ -531,16 +531,12 @@ func drainPool(t *testing.T, dsn string) *pgxpool.Pool {
 // implementing, and done trees up to drainRecords records, every record with its Dispatch mirror
 // row, in one transaction of bulk copies.
 //
-// Each running root's tree gets its lifecycle row open under the workflow, and each running
-// issue the implementer claim its phase names, because those two rows are what say a tree runs
-// and its worker is at work. Without the lifecycle the tree is no live tree, so the admission
-// pass takes the issue's slot and then takes the root out of the workflow (admit's unslotted);
-// without the claim the slot holds an issue whose worker has no task, which the pass repairs by
-// starting its phase again (admit's resumeSlottedWorkers). Both are faults in a real store and
-// both are reported at WARN, which is what these tests read. No daemon leaves either behind —
-// admission opens the lifecycle when it promotes the root, and a worker at work holds its claim
-// — and a pre-release store, the one place a running tree ever stood without a lifecycle row,
-// gets that row from the migration this change carries.
+// Each running root's tree gets its lifecycle row open under the workflow, as the promotion that
+// started it leaves it, though no decision reads that row. Each running issue gets the
+// implementer claim its phase names, because that row is what says its worker is at work: without
+// it the slot holds an issue whose worker has no task, which the pass repairs by starting its
+// phase again (admit's resumeSlottedWorkers). That is a fault in a real store, reported at WARN,
+// which is what these tests read. No daemon leaves it behind: a worker at work holds its claim.
 func seedDrainProject(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	admitted := time.Date(2026, 10, 28, 8, 0, 0, 0, time.UTC)

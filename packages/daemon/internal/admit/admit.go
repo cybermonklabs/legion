@@ -2644,7 +2644,7 @@ func (a *Admission) releaseUnresumable(ctx context.Context, tx pgx.Tx, issues []
 		if why == "" {
 			continue
 		}
-		if err := a.engine.LeaveUnslotted(ctx, tx, issue); err != nil {
+		if err := a.engine.LeaveUnresumable(ctx, tx, issue); err != nil {
 			return released, fmt.Errorf("release awaiting root %s, which may not resume: %w", issue.Key, err)
 		}
 		if chains, err = record.ReadChains(ctx, tx, a.store, a.project, nil); err != nil {

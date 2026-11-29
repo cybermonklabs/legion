@@ -87,10 +87,9 @@ func TestARootReleasedForAWaitIsNotReadAsNeverStarted(t *testing.T) {
 // such a root out.
 // Rule 0 does, and only because it reads the root's own row: the row says the daemon started
 // this root, and one that was never promoted holds none. Were it to enter the wait, the next
-// pass would promote it as an answered root rather than through its admission — no lifecycle
-// opened, no issue branch written — and the pass after that would read an in_progress root of
-// no running tree and let it linger (admit's releaseUnslotted). (Round 4, the reviewer's
-// medium finding on rule 0.)
+// pass would promote it as an answered root, resuming its architect, rather than through its
+// admission, whose promotion opens its lifecycle, writes its issue branch and starts its
+// architect (admit's LineQueuedRoot branch). (Round 4, the reviewer's medium finding on rule 0.)
 func TestAQueuedRootWithAHandBackEntersNoWaitOnAPerson(t *testing.T) {
 	t.Parallel()
 	view := awaitRootView()

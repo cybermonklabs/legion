@@ -255,17 +255,16 @@ test("the legion tool's description carries the daemon's rules for ending a chil
 // with the open issues under it only when the write says so (R24 of INFRA-3320). So the rules for
 // ending a child say to close each open child of it done first, from the bottom, and that a backlog
 // or icebox of it takes include_children (spec v12 of INFRA-4730), in the daemon's rule
-// (record.EndChildRule, through end-child-rule.json) and in the description alike.
+// (record.EndChildRule, through end-child-rule.json). The case above holds the description to
+// that rule whole.
 test("end child rule closes children first", () => {
   const { rule } = daemonFixture("end-child-rule.json") as { readonly rule: string };
   const closesChildrenFirst =
     "Dispatch closes an issue only once each issue under it is done, so when the child has open children, close each of them done first, from the bottom. ";
   const parksWithChildren =
     "A backlog or icebox of a child that has open children takes include_children, which moves those children with it. ";
-  const { description } = toolFor(claimSession("architect"));
   for (const sentence of [closesChildrenFirst, parksWithChildren]) {
     expect(rule).toContain(sentence);
-    expect(description).toContain(sentence);
   }
 });
 

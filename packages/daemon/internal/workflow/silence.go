@@ -97,11 +97,12 @@ func (e *Engine) workerSilentWaiting(ctx context.Context, tx pgx.Tx, issue recor
 const workerSilentWaitDid = "the daemon wrote no start row: the issue gave its admission slot back to wait on another issue, and a start would wait for that slot and hold the pod meanwhile. " +
 	"The first sweep after the issue holds a slot again sends the worker its phase's task if it is still quiet; to reach it before then, message it"
 
-// phaseWorkerRecord reads what both silence facts are decided from: the issue, its tree root, the
-// tree's design gate, the role's run and its phase row. It answers nil where there is nothing to
-// do: no such issue, another run of it, a role that does not work its phase, a worker owed no
-// turn (PhaseWorkerOwedTurn), or a key that yields no claim token. The two cheap refusals come
-// before the other reads because the sweep cannot make them: a supervise.Claim carries no phase.
+// phaseWorkerRecord reads what both silence facts are decided from: the issue, its gate root on
+// the Dispatch chain, that gate root's design gate, the role's run and its phase row. It answers
+// nil where there is nothing to do: no such issue, another run of it, a role that does not work
+// its phase, a worker owed no turn (PhaseWorkerOwedTurn), or a key that yields no claim token. The
+// two cheap refusals come before the other reads because the sweep cannot make them: a
+// supervise.Claim carries no phase.
 func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role) (*phaseWorkerReading, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {

@@ -77,11 +77,11 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 			kinds:    withRelease(parkedChild),
 		},
 		{
-			// The unslotted release leaves at the active status the root stands at, so the row is
-			// the leave's own rather than any status test's.
-			name: "a root released for want of an admission slot",
+			// The release of a root that may not resume leaves at the active status the root stands
+			// at, so the row is the leave's own rather than any status test's.
+			name: "a root waiting on a person that may not resume, released",
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
-				return engine.LeaveUnslotted(ctx, tx, root)
+				return engine.LeaveUnresumable(ctx, tx, root)
 			},
 			releases: []string{"LEGION-208"},
 			kinds:    withRelease(parkedTree),

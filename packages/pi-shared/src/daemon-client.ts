@@ -190,8 +190,8 @@ export interface LegionDaemonClient {
   ) => Promise<z.output<typeof LegionHandoffCompleteResponse>>;
   /** The controller's `set_status`: Dispatch's status of `issue` to `todo`, `backlog` or `icebox`,
    * with the `children` argument a `backlog` or `icebox` takes and the `parent` argument a `todo`
-   * takes where Dispatch's parent rule asks for one (contract 253). The answer names each status
-   * write the call queued. */
+   * takes where Dispatch's parent rule asks for one (entry 20261125170900 (chain)). The answer
+   * names each status write the call queued. */
   readonly issueStatus: (
     input: z.input<typeof LegionIssueStatusRequest>
   ) => Promise<z.output<typeof LegionStatusCallResponse>>;
@@ -341,8 +341,8 @@ export interface LegionDaemonClient {
     input: z.input<typeof LegionRootCloseRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   /** An architect's `rerun_child`: a todo on an issue under its own, with the `parent` argument
-   * where the todo would put it in work under a parent that is not (contract 253). The answer
-   * names each status write the call queued. */
+   * where the todo would put it in work under a parent that is not (entry 20261125170900
+   * (chain)). The answer names each status write the call queued. */
   readonly childRerun: (
     input: z.input<typeof LegionChildRequest>
   ) => Promise<z.output<typeof LegionStatusCallResponse>>;

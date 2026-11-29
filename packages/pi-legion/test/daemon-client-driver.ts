@@ -7,24 +7,17 @@
 // answer this file prints. So that contract's own client parses each request and each answer, and an
 // answer it cannot read is this call's failure.
 //
-// The file runs against that contract's client and this checkout's, so it builds the client from
-// what both have: this checkout's takes its options (the plugin's contract and the fetch) as an
-// object, and an older one takes the fetch alone, so it is handed a fetch carrying those options as
-// its own fields, which each version reads its own way, as gate-holder-driver.ts does.
+// The file runs against that contract's client and this checkout's, so it builds the client as
+// fleet-daemon-client.ts does for either version.
 //
 // Input, one JSON object on stdin: `daemonUrl`, `method` (the client's method: `register`, `ready`,
 // `activity`, `grant`, `handoffComplete` or `exit`) and `input` (the method's request; `register`
 // is given the plugin's own contract, `pluginContract` below). Output, one JSON object on stdout:
 // `ok` and the method's `answer`, or `ok` false with the daemon's `status`, `code` and `error`, or the
 // contract `error` the client found in an answer it could not read.
-import {
-  createLegionDaemonClient,
-  LegionDaemonApiError,
-  type LegionDaemonClient,
-  LegionDaemonContractError,
-} from "@legion/pi-shared/daemon-client";
+import { LegionDaemonApiError, LegionDaemonContractError } from "@legion/pi-shared/daemon-client";
 import { z } from "zod";
-import pkg from "../package.json";
+import { fleetDaemonClient, pluginContract } from "./fleet-daemon-client";
 
 const Input = z.object({
   daemonUrl: z.string(),
@@ -33,24 +26,7 @@ const Input = z.object({
 });
 
 const input = Input.parse(JSON.parse(await Bun.stdin.text()));
-const daemonFetch = ((request: string | URL | Request, init?: RequestInit) =>
-  fetch(request, init)) as typeof fetch;
-// The plugin's own contract: the `legion.daemonApiVersion` the manifest declares, as every root
-// from before dispatch://INFRA-1569 does, else the number `daemonContract` counts for this
-// checkout, whose manifest declares none. An older root has no such module, so it is loaded only
-// where the manifest declares no number.
-const manifest: { name: string; legion?: { daemonApiVersion?: number } } = pkg;
-const pluginContract =
-  manifest.legion?.daemonApiVersion ??
-  (await import("@legion/contracts/daemon-contract")).daemonContract(pkg, import.meta.dir);
-const daemonOptions = Object.assign(daemonFetch, {
-  pluginContract,
-  fetch: daemonFetch,
-});
-const daemon = (createLegionDaemonClient as (url: string, options: unknown) => LegionDaemonClient)(
-  input.daemonUrl,
-  daemonOptions
-);
+const daemon = fleetDaemonClient(input.daemonUrl, fetch);
 const request = input.method === "register" ? { ...input.input, pluginContract } : input.input;
 const call = daemon[input.method] as (request: unknown) => Promise<unknown>;
 

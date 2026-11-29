@@ -22,8 +22,8 @@ import (
 // worker's completion, so no worker of it is started or resumed for it. Merging's fact is the pull
 // request being merged, which it reads by the one statement of that rule (record.MergedInMerging,
 // where a pull request the record does not hold is not merged): the merger merges, the daemon
-// merges nothing, and a merged root then stands in merging until the rest of its tree leaves the
-// workflow (closeMerged), which can be days. Accepting's is the architect's sign-off, which moves
+// merges nothing, and a merged issue then stands in merging until each of its Dispatch children is
+// done (closeMerged), which can be days. Accepting's is the architect's sign-off, which moves
 // the issue on in the transaction that records it, so an issue standing in accepting is always
 // still waiting for it; every other phase ends with its worker's completion, which moves the
 // issue too. A recorded completion answers nothing here: the merger's is recorded and moves no
