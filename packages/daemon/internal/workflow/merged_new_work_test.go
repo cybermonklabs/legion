@@ -527,3 +527,59 @@ func closeMessage(t *testing.T, rig *waitRig, issue string, request requestSeen,
 		t.Fatalf("the message of the close of %s = %q, want it to say %q", issue, found[0], left)
 	}
 }
+
+// A request the operator makes through its grant (`legion issue status`) is a person's request
+// whose door names no person: the operator's bearer names no one, so the row keeps the placeholder
+// the route writes, and no Dispatch event of a done can carry it. The operator's route writes only
+// todo, backlog and icebox, and a person's done names that person's own Dispatch id. Where a door
+// cannot name who asked, any person's own done ends the request with no pull request, and a
+// session's done never does (dispatch://INFRA-6369/comment/e364cfd1-82ef-4839-b6e8-d956469ec214,
+// rule 3). Kept as a request of the person "operator", it ended on no done at all: the operator's
+// own done in Dispatch left it open, and the owner's withdrawal is refused for a person's request,
+// so only a later merge could end it, while the close's message told the reader that the
+// operator's own done ends it.
+func TestAnOperatorsRequestEndsOnAPersonsOwnDone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// closer is the person whose done closes the issue, empty for a session's done.
+		closer string
+		ends   bool
+	}{
+		{name: "the operator's own done in Dispatch ends it", closer: "operator@example.com", ends: true},
+		{name: "a session's done leaves it open"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			closedChild(t, rig, true)
+			rig.fact(todoBy("operator", 2))
+			started := rig.started(waitChild, changeGeneration, 1)
+			request := rig.requests(waitChild)
+			if len(request) != 1 || request[0].role != record.RequesterPerson {
+				t.Fatalf("the requests of %s = %+v, want one of a person", waitChild, request)
+			}
+			done := todoBy("", started.LastDispatchSeq+1)
+			done.Status, done.Type = "done", "issue.closed"
+			if tc.closer == "" {
+				done.ActorSession = "ses-elsewhere"
+			} else {
+				done.PersonActor = tc.closer
+			}
+			rig.fact(done)
+			if got := rig.issue(waitChild); got.Phase != phase.Done || got.NextChange != 0 {
+				t.Fatalf("%s stands in %s with change %d open after the done, want done with no change open", waitChild, got.Phase, got.NextChange)
+			}
+			want := ""
+			if tc.ends {
+				want = record.DefectClosedByPerson
+			}
+			if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != want {
+				t.Fatalf("the operator's request after the done of %q = %+v, want its withdrawal %q", tc.closer, got, want)
+			}
+			if tc.ends {
+				closeMessage(t, rig, waitChild, request[0], false)
+			}
+		})
+	}
+}
