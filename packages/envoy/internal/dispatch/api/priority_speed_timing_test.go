@@ -16,10 +16,11 @@ import (
 
 // priority_speed_timing_test.go is the timing lane of priority_speed_test.go's readings
 // (benchtime.TimingEnv): the times of the three requests the priorities read is held by, taken
-// over the one corpus (timeSpeedOperations) once every count is in, the plan counts that say which
-// plans the timed runs ran (assertSpeedPlansSettled), and TestPrioritiesReadTimeOnTheClock, which
-// holds the times. measureSpeedCorpus takes them only when the lane is open, so every run outside
-// it counts what it counts and times nothing.
+// over the one corpus (timeSpeedOperations) once its counts of work are in and before
+// growSpeedPriorities writes more relations into it, the plan counts that say which plans the
+// timed runs ran (assertSpeedPlansSettled), and TestPrioritiesReadTimeOnTheClock, which holds the
+// times. measureSpeedCorpus takes them only when the lane is open, so every run outside it counts
+// what it counts and times nothing.
 
 // speedRuns is how many times each priorities operation is run and timed after its warm-up runs
 // (speedWarmups), interleaved with the other two: how many runs a load that slows one operation

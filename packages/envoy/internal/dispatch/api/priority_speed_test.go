@@ -227,7 +227,7 @@ const (
 var measuredSpeedReadings *speedReadings
 
 // speedCorpusReadings answers the readings, taking them over a corpus of its own the first time
-// it is asked. A build that fails leaves nothing behind, so the other test builds again rather
+// it is asked. A build that fails leaves nothing behind, so the next test builds again rather
 // than reporting readings nobody took.
 func speedCorpusReadings(t *testing.T) speedReadings {
 	t.Helper()
@@ -325,8 +325,8 @@ func TestAdvancesListingSpeed(t *testing.T) {
 // whatever the store holds is held by no bound.
 //
 // Buffer accesses are hit and read shared blocks. A statement that spills a hash or a sort to
-// temporary files reads and writes local blocks no count here reads; the timed bound took those
-// in, and no bound holds them now.
+// temporary files reads and writes local blocks no count here reads; the timing lane's times take
+// those in (TestPrioritiesReadTimeOnTheClock), and no count holds them.
 func TestPrioritiesReadSpeed(t *testing.T) {
 	// Not parallel: it counts allocations with testing.AllocsPerRun, which counts every goroutine of
 	// the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no

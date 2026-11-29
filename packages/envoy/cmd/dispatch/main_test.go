@@ -3008,8 +3008,8 @@ func lockKeywordFillCursorTable(t *testing.T, database *store.Store) {
 }
 
 // slowKeywordFillCursorTable replaces search_text_versions_fill with a view whose select sleeps
-// 30 s, past any client deadline of the reads, so a read of the cursor's table runs on with no
-// lock to wait for.
+// 30 s, past the client's deadline of each read the test makes itself (quickSearchFill's or a
+// deployment's), so a read of the cursor's table runs on with no lock to wait for.
 func slowKeywordFillCursorTable(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, statement := range []string{
