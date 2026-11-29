@@ -13,6 +13,7 @@ import { issueResultsQuery } from "../../api/queries";
 import type { IssueDetails, UserState } from "../../api/types";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/classes";
 import { dateKey } from "../activity/activity-model";
+import { placeInView } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
@@ -428,7 +429,7 @@ export function IssueHistory({
     landed.current = item.following;
     const box = scrollingAncestor(entry);
     const tall = box !== null && entry.getBoundingClientRect().height > box.clientHeight;
-    entry.scrollIntoView({ block: tall ? "start" : "center" });
+    placeInView(entry, { block: tall ? "start" : "center" });
     anchor.current?.keepRow(entry.closest<HTMLElement>(`[${HISTORY_ENTRY_ATTRIBUTE}]`), entry);
   });
   // `/activity` opens Details at the history: its heading is brought into Details' view once for
@@ -846,7 +847,7 @@ interface HeldParts {
 /**
  * Keeps `element`, which a hand-on of the history just gave the focus to, wholly in the view of
  * `box`, Details' own, through its own later changes of height, by the least scroll
- * (`nearestScroll`), which `scrollBy` makes. The element can grow after the hand-on: a reference
+ * (`nearestScroll`), which `moveBy` makes. The element can grow after the hand-on: a reference
  * in an entry's line is drawn by its address until the names of the references are read, then by
  * its target's name, which can wrap over several lines and take the focused link's foot below the
  * view, where a keyboard reader no longer sees the whole focus. An element taller than the view,
@@ -873,7 +874,7 @@ interface HeldParts {
 function keepFocusedInView(
   element: HTMLElement,
   box: HTMLElement,
-  scrollBy: (by: number) => void,
+  moveBy: (by: number) => void,
   handOn: (control: HTMLElement) => void
 ): AbortController {
   const kept = abortOnReaderAct();
@@ -901,7 +902,7 @@ function keepFocusedInView(
     const view = box.getBoundingClientRect();
     if (at.height > view.height || !overlaps(at, view)) return;
     const by = nearestScroll(at, view);
-    if (by !== 0) scrollBy(by);
+    if (by !== 0) moveBy(by);
   });
   const removals = new MutationObserver(() => {
     if (!element.isConnected) left();

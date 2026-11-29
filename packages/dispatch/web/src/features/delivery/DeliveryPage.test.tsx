@@ -21,6 +21,7 @@ import {
   installFakeLiveSockets,
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
+import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { api } from "../../api/client";
 import type {
   DeliveryLiveView,
@@ -1030,17 +1031,22 @@ test("clear brush window with the Window list's trigger scrolled out of sight ha
   trigger.getBoundingClientRect = () => new DOMRect(0, -60, 120, 32);
   clear.focus();
   const focuses = spyOn(HTMLElement.prototype, "focus");
-  const scrolls = spyOn(Element.prototype, "scrollIntoView");
+  // Every scroll the page is asked for.
+  const scrolls: WatchedScroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
   try {
     await user.keyboard("{Enter}");
     await waitFor(() => expect(currentSearch().has("ws")).toBe(false));
     expect(screen.queryByRole("button", { name: "clear brush window" })).toBeNull();
     expect(main).toHaveFocus();
     expect(focuses.mock.calls).toEqual([[{ preventScroll: true }]]);
-    expect(scrolls).not.toHaveBeenCalled();
+    // Each by what scrolled and how, so a failed match prints a line rather than a whole tree.
+    expect(
+      scrolls.map(({ element, how }) => `${how} of ${element?.tagName ?? "the page"}`)
+    ).toEqual([]);
   } finally {
     focuses.mockRestore();
-    scrolls.mockRestore();
+    stopWatching();
   }
 });
 

@@ -13,6 +13,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, UserState } from "../../api/types";
 import { pageInkText, pageRowBorder } from "../../theme/classes";
+import { moveTheBox, placeInView, whereTheReaderIs } from "../doc/readers-place";
 import { stateForIssue } from "../issue/pins";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/routes";
@@ -487,7 +488,7 @@ function onceInDetails(
 function reachInDetails(selector: string): void {
   onceInDetails(selector, (found) => {
     found.focus({ preventScroll: true });
-    found.scrollIntoView({ block: "nearest" });
+    placeInView(found, { block: "nearest" });
   });
 }
 
@@ -636,9 +637,9 @@ function holdLandedPlace(target: string, frames: number): () => void {
     // The hold moves Details' box alone, never the page under it, and marks each move its own.
     const own = ownScrollMark();
     const scrollOwn = (by: number) => {
-      const before = scroller.scrollTop;
-      scroller.scrollTop += by;
-      own.move(before, scroller.scrollTop);
+      const before = whereTheReaderIs(scroller);
+      moveTheBox(scroller, by);
+      own.move(before, whereTheReaderIs(scroller));
     };
     // Where the focused control holds a heading that landed before `findFocus` ran - the
     // history's, which `t v` focuses - that heading is brought back to the top of Details' box

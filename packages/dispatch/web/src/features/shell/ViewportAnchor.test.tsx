@@ -3485,6 +3485,12 @@ async function expectChipsHandOff({
     moves.push({ by: typeof x === "number" ? y : x.top, scroll: "window" });
     scrollBy(x as number, y as number);
   }) as typeof window.scrollBy;
+  // The page's placing port, which a browser reads as `document.documentElement.clientHeight` -
+  // the window, less a horizontal scrollbar it has none of here - and happy-dom lays out as 0. The
+  // landing measures the window against it (readers-place.ts's placeInView).
+  const root = document.documentElement;
+  const port = Object.getOwnPropertyDescriptor(root, "clientHeight");
+  Object.defineProperty(root, "clientHeight", { configurable: true, get: () => VIEWPORT_HEIGHT });
   try {
     const row = document.querySelector(`[data-control="${CONTROL.controlRow}"]`);
     const filter = screen.getByRole("button", { name: "Filter" });
@@ -3500,6 +3506,8 @@ async function expectChipsHandOff({
     expect(filter.getBoundingClientRect().top).toBe(0);
   } finally {
     scrolls.mockRestore();
+    if (port === undefined) Reflect.deleteProperty(root, "clientHeight");
+    else Object.defineProperty(root, "clientHeight", port);
     disarm();
     view.unmount();
   }
@@ -3517,10 +3525,13 @@ async function expectChipsHandOff({
 test("the control row's chips hand-off shows its landing whole again after the anchor puts the row back where the commit found it", async () => {
   await expectChipsHandOff({
     moves: [
-      { of: "Filter", options: { block: "nearest", inline: "nearest" }, scroll: "into view" },
+      // The landing goes through readers-place.ts's placeInView, which measures the browser's own
+      // `scrollIntoView({ block: "nearest" })` and scrolls the page by (0, dy): up the 20 px
+      // above the window's top, which show Filter whole.
+      { by: -20, scroll: "window" },
       // The anchor puts the row back where the commit found it, 20 px above the window's top.
       { by: 20, scroll: "window" },
-      { of: "Filter", options: { block: "nearest", inline: "nearest" }, scroll: "into view" },
+      { by: -20, scroll: "window" },
     ],
     scrolled: 80,
   });
@@ -3535,10 +3546,11 @@ test("the control row's chips hand-off shows its landing whole again after the a
 test("the control row's chips hand-off shows a landing wholly out of sight at its nearest edge, again after the anchor puts the row back", async () => {
   await expectChipsHandOff({
     moves: [
-      { of: "Filter", options: { block: "nearest", inline: "nearest" }, scroll: "into view" },
+      // The landing, through placeInView as above: up the 140 px above the window's top.
+      { by: -140, scroll: "window" },
       // The anchor puts the row back where the commit found it, 140 px above the window's top.
       { by: 140, scroll: "window" },
-      { of: "Filter", options: { block: "nearest", inline: "nearest" }, scroll: "into view" },
+      { by: -140, scroll: "window" },
     ],
     scrolled: 200,
   });
