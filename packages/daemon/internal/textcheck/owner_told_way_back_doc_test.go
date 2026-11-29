@@ -28,7 +28,7 @@ const (
 	ownerStepDeleteExtract = "../store/owner_does_a_step_way_back_extract.txt"
 	// ownerStepDeleteMark is the line that deletes the queued owner-step rows of one project, which
 	// no other rollback's block carries.
-	ownerStepDeleteMark = "delete from outbox where kind = 'notice' and payload->>'kind' = 'owner-step'"
+	ownerStepDeleteMark = "delete from outbox where kind = 'notice' and payload->>'kind' = 'owner-step' and split_part(issue, '-', 1) = '<PROJECT>';"
 )
 
 // The guide's drop of the told columns is the block the migration's header carries, line for line.

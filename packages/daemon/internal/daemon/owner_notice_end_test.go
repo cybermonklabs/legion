@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -570,11 +571,13 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 
 // A child's owner-step goes to the child's own architect (noticeArchitect's record.OwnerClaim),
 // never to the architect above it. While the child's own architect holds no role (suspended by
-// the operator) and the root's architect is up, the row waits and nothing is published. Once the
-// child's own architect runs, the row is published to that claim's role topic.
+// the operator), and the root's architect is up, the publish goes to the child's own architect's
+// role topic, the listener answers that no session holds it, and the row waits for that claim
+// (its claim has not ended). Once the child's own architect runs, the row is published to that
+// claim's role topic and finishes. No publish goes to the root's architect.
 //
-// The control: the route of every other notice (record.OwningArchitect) publishes the row at the
-// first run, to the root's architect.
+// The control: the route of every other notice (record.OwningArchitect) publishes the row to the
+// root's architect at the first run, where it finishes.
 func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 	t.Parallel()
 	c := newEndCase(t, endAtChild, supervise.StateSuspended, 1)
@@ -587,13 +590,14 @@ func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 	}
 	superviseRoot(c.sup)
 	enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1, 0), c.at.Add(-time.Minute)))
-	publisher := &outboxPublisher{}
+	own := notify.RoleTopicPrefix + string(c.architect)
+	publisher := &outboxPublisher{err: fmt.Errorf("publish notice: listener returned 404 Not Found: %w", notify.ErrNoHolder)}
 	if err := c.runner(publisher).RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the outbox: %v", err)
 	}
-	if published, rows := publisher.publishes(), outboxRows(t, c.pool); len(published) != 0 || rows != 1 {
-		t.Fatalf("while the child's own architect holds no role the outbox published %+v and holds %d rows, want nothing published and the row waiting",
-			published, rows)
+	if topics, rows := publisher.topics(), outboxRows(t, c.pool); !slices.Equal(topics, []string{own}) || rows != 1 {
+		t.Fatalf("while the child's own architect holds no role the outbox published to %q and holds %d rows, want one publish to %s and the row waiting",
+			topics, rows, own)
 	}
 
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -604,12 +608,13 @@ func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 	}
 	c.sup = sup
 	c.clock.advance(time.Hour)
+	publisher.refuseWith(nil)
 	if err := c.runner(publisher).RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the outbox: %v", err)
 	}
 	published := publisher.publishes()
-	if len(published) != 1 || published[0].topic != notify.RoleTopicPrefix+string(c.architect) || published[0].message != "owner-step on "+c.key {
-		t.Fatalf("once the child's own architect runs the outbox published %+v, want the owner-step on %s to %s", published, c.key, c.architect)
+	if len(published) != 2 || published[1].topic != own || published[1].message != "owner-step on "+c.key {
+		t.Fatalf("once the child's own architect runs the outbox published %+v, want the owner-step on %s to %s", published, c.key, own)
 	}
 	if rows := outboxRows(t, c.pool); rows != 0 {
 		t.Fatalf("%d rows are left after the publish, want none", rows)
