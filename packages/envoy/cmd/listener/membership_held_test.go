@@ -108,6 +108,44 @@ func TestAPIAuthRefusesAHeldBrokerToken(t *testing.T) {
 	assertBrokerRejectionLog(t, logged, "", token, "")
 }
 
+// TestTheVerifierReusesALiveAnswerForFiveSeconds: in a build that sets no
+// affirmativeCacheTTLBuild (internal/ciphertoken), as every deployed binary is, the listener's
+// verifier reuses the broker's live answer about a token for five seconds
+// (ciphertoken.AffirmativeCacheTTL) on its own clock (Options.Now): a request a nanosecond short of
+// five seconds after the answer is served from it, and one a nanosecond past them asks the broker
+// again. It holds the default that the natslive build of relay_socket_live_test.go shortens.
+//
+// Control: a build that sets affirmativeCacheTTLBuild to 4s or 6s (go test -ldflags "-X
+// github.com/sjawhar/envoy/internal/ciphertoken.affirmativeCacheTTLBuild=6s"); the row fails naming
+// the request that asked the broker again too soon, or reused the answer too long.
+func TestTheVerifierReusesALiveAnswerForFiveSeconds(t *testing.T) {
+	t.Parallel()
+	broker := ciphertokentest.NewStubBroker(t)
+	caller := ciphertokentest.NewCaller(t)
+	clock := &listenerClock{now: time.Now()}
+	tokens := heldTestTokens(t, broker, clock)
+	const token, deployed = "access-token-whose-answer-is-reused", 5 * time.Second
+	broker.Says(token, sessionAnswer("ses_reused", "ada@example.com", caller.JKT()))
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	serve := func(when string, wantAsked int64) {
+		t.Helper()
+		response := httptest.NewRecorder()
+		request := brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/publish", token, `{}`)
+		apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &bytes.Buffer{})}, next).ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("the live token %s = %d %s, want 200", when, response.Code, response.Body.String())
+		}
+		if asked := broker.Count(); asked != wantAsked {
+			t.Fatalf("the live token %s: the broker was asked %d times, want %d", when, asked, wantAsked)
+		}
+	}
+	serve("at its first request", 1)
+	clock.Advance(deployed - time.Nanosecond)
+	serve("a nanosecond short of five seconds after the broker's answer, from the kept answer", 1)
+	clock.Advance(2 * time.Nanosecond)
+	serve("a nanosecond past five seconds after the broker's answer, from the broker", 2)
+}
+
 // brokerUnavailableText is the listener's 503 BROKER_UNAVAILABLE for a broker token whose broker
 // answers its person not held only until a deadline that has passed.
 const brokerUnavailableText = "whether this token's person may still act could not be read; try again in a minute"

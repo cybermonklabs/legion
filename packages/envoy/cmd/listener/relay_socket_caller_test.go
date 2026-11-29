@@ -7,6 +7,7 @@ package main
 // on the rig of relay_socket_fixture_test.go.
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 	"sync"
@@ -46,7 +47,7 @@ func TestAReplicaServesOnePersonNoMoreSocketsThanTheirCap(t *testing.T) {
 	client, _ := rig.openAs(t, relaySocketOtherPerson, other)
 	client.subscribeOwn(other)
 	sent := publishRelayFrame(t, rig.owner.url, other, natsgo.Header{})
-	if frame := client.next(5 * time.Second); frame.Op != "msg" || frame.Reply != sent.Reply {
+	if frame := client.frame("the other person's frame"); frame.Op != "msg" || frame.Reply != sent.Reply {
 		t.Fatalf("the other person's socket was sent %s, want the msg %s", frame.raw, sent.Reply)
 	}
 }
@@ -82,20 +83,18 @@ func TestOnePersonsSocketsHoldNoMoreThanTheirShareOfTheBudget(t *testing.T) {
 		flood(t, rig.owner.url, sockets[i].session, n)
 	}
 	// Each socket has either taken every frame sent to it or closed.
-	if !testwait.Holds(listenerWaitBound(t), 10*time.Millisecond, func() bool {
+	testwait.Until(t, "the person's sockets each to take the frames sent to it or close", func() (string, bool) {
 		for i, socket := range sockets {
 			if frames, _ := socket.held(); !socket.ended.Load() && frames != sent[i] {
-				return false
+				return fmt.Sprintf("the socket of %s is open holding %d of %d frames", socket.session, frames, sent[i]), false
 			}
 		}
-		return true
-	}) {
-		t.Fatal("the person's sockets neither took the frames sent to them nor closed in time")
-	}
+		return "each socket took its frames or closed", true
+	})
 	t.Logf("the person's sockets hold %d bytes of their %d share; the replica holds %d of its %d", sockets[0].caller.buffered.Load(), share, rig.sockets.buffered.Load(), budget)
 
 	flood(t, rig.owner.url, other, 1)
-	if frame := client.next(5 * time.Second); frame.Op != "msg" {
+	if frame := client.frame("the other person's frame"); frame.Op != "msg" {
 		t.Fatalf("the other person's socket was sent %s, want its msg", frame.raw)
 	}
 }
@@ -116,16 +115,14 @@ func TestAPersonsClosedSocketsGiveTheirPlacesBack(t *testing.T) {
 	for _, client := range clients {
 		_ = client.conn.Close()
 	}
-	if !testwait.Holds(listenerWaitBound(t), 10*time.Millisecond, func() bool {
+	testwait.Until(t, "the replica to give back the person's sockets once their clients closed", func() (string, bool) {
 		for i := range relaySocketMaxPerCaller {
-			if rig.holds(sessionOf(i)) != 0 {
-				return false
+			if held := rig.holds(sessionOf(i)); held != 0 {
+				return fmt.Sprintf("it holds %d sockets of %s", held, sessionOf(i)), false
 			}
 		}
-		return true
-	}) {
-		t.Fatal("the replica still holds the person's sockets the time this package gives a wait after their clients closed")
-	}
+		return "it holds none", true
+	})
 	if records := rig.callerRecords(); records != 0 {
 		t.Errorf("the replica keeps %d caller records after the person's %d sockets closed, want 0", records, relaySocketMaxPerCaller)
 	}
@@ -154,13 +151,14 @@ func TestAFrameTheReplicaRefusesLeavesNothingOnItsPerson(t *testing.T) {
 	unlock := sync.OnceFunc(socket.writeMu.Unlock)
 	t.Cleanup(unlock)
 	flood(t, rig.owner.url, session, 6)
-	if !testwait.Holds(listenerWaitBound(t), 10*time.Millisecond, socket.ended.Load) {
-		t.Fatalf("the held socket did not close in time; the replica holds %d bytes", rig.sockets.buffered.Load())
-	}
+	testwait.Until(t, "the held socket to close once the replica's budget refused a frame", func() (int64, bool) {
+		return rig.sockets.buffered.Load(), socket.ended.Load()
+	})
 	unlock()
-	if !testwait.Holds(listenerWaitBound(t), 10*time.Millisecond, func() bool { return rig.sockets.buffered.Load() == 0 }) {
-		t.Fatalf("the replica still counts %d bytes the time this package gives a wait after the held socket closed", rig.sockets.buffered.Load())
-	}
+	testwait.Until(t, "the replica's count to be 0 once the held socket closed and its pump let go", func() (int64, bool) {
+		held := rig.sockets.buffered.Load()
+		return held, held == 0
+	})
 	if got := person.buffered.Load(); got != 0 {
 		t.Fatalf("the person's count is %d bytes with only an idle socket open, want 0: a frame the replica refused stayed on it", got)
 	}
@@ -169,14 +167,15 @@ func TestAFrameTheReplicaRefusesLeavesNothingOnItsPerson(t *testing.T) {
 // A socket's place and its person's record are given back only once its pump has given back the
 // frame it holds, so the person's count never leaves a closed socket's frame on a record the
 // replica has forgotten. The row holds a socket's write lock, so its pump keeps one frame counted,
-// and closes the client: while the pump holds that frame the replica keeps the socket's place and
-// its person's record; once the pump lets the frame go, both are given back and the record holds
-// nothing. Control: release run as soon as the reader returns (read waiting for no pump); the
-// replica gives the socket's place back while the person's record still counts the frame, and the
-// row fails naming it.
+// and closes the client: once the socket has ended and its reader waits for its pump (read's
+// receive of socket.pumped, the one wait between the reader's end and serve's release), the
+// replica keeps the socket's place and its person's record; once the pump lets the frame go, both
+// are given back and the record holds nothing. Control: release run as soon as the reader returns
+// (read waiting for no pump); no reader waits for its pump, and the row fails naming that wait.
 func TestARelaySocketGivesItsPlaceBackOnlyAfterItsPumpsLastFrame(t *testing.T) {
-	// Not parallel: it requires the replica to keep the socket's place through a 1 s quiet window
-	// (testwait.Holds(time.Second)) after the client closes.
+	// Not parallel: it reads every goroutine's stack (runtime.Stack in parkedGoroutine) for a
+	// relay socket's reader waiting for its pump, which another test's ending socket would also
+	// match.
 	rig := newRelaySocketRig(t, withCheckEvery(time.Hour))
 	const session = "ses_edge_pump_last"
 	client, _ := rig.open(t, session)
@@ -186,19 +185,28 @@ func TestARelaySocketGivesItsPlaceBackOnlyAfterItsPumpsLastFrame(t *testing.T) {
 	unlock := sync.OnceFunc(socket.writeMu.Unlock)
 	t.Cleanup(unlock)
 	publishRelayFrame(t, rig.owner.url, session, natsgo.Header{})
-	if !testwait.Holds(listenerWaitBound(t), 10*time.Millisecond, func() bool { frames, _ := socket.held(); return frames == 1 }) {
-		t.Fatal("the socket took no frame within the time this package gives a wait")
-	}
+	testwait.Until(t, "the socket to take the frame", func() (int, bool) {
+		frames, _ := socket.held()
+		return frames, frames == 1
+	})
 	_ = client.conn.Close()
-	// The pump cannot let its frame go while the row holds the write lock, so with the fix no
-	// release can come in this window; without it the release comes as soon as the reader ends.
-	if testwait.Holds(time.Second, 10*time.Millisecond, func() bool { return rig.holds(session) == 0 }) {
+	testwait.Receive(t, "the socket to end once its client closed", socket.done)
+	// The pump cannot let its frame go while the row holds the write lock, so with the fix the
+	// reader waits for it, and the place is given back only once the reader returns.
+	testwait.Until(t, "the socket's reader to wait for its pump, which holds a frame", func() (string, bool) {
+		if header, parked := parkedGoroutine("chan receive", ".(*relaySocket).read("); parked {
+			return header, true
+		}
+		return "no goroutine waits in a relay socket's read", false
+	})
+	if rig.holds(session) == 0 {
 		t.Fatalf("the replica gave the socket's place back while its pump still held a frame; the person's record counts %d bytes and the replica keeps %d caller records", socket.caller.buffered.Load(), rig.callerRecords())
 	}
 	unlock()
-	if !testwait.Holds(listenerWaitBound(t), 10*time.Millisecond, func() bool { return rig.holds(session) == 0 }) {
-		t.Fatal("the replica still holds the socket the time this package gives a wait after its pump let its frame go")
-	}
+	testwait.Until(t, "the replica to give the socket's place back once its pump let its frame go", func() (int, bool) {
+		held := rig.holds(session)
+		return held, held == 0
+	})
 	if got, records := socket.caller.buffered.Load(), rig.callerRecords(); got != 0 || records != 0 {
 		t.Fatalf("after the socket was given back its person's record counts %d bytes and the replica keeps %d caller records, want 0 and 0", got, records)
 	}
@@ -209,8 +217,10 @@ func TestARelaySocketGivesItsPlaceBackOnlyAfterItsPumpsLastFrame(t *testing.T) {
 // only receipts of its own session's frames, so a frame anyone puts on the subject cannot have the
 // client publish another session's receipt through the edge. The frames go out on one connection,
 // those first and then a frame of the session's own, so a frame forwarded wrongly reaches the
-// client first. Control: forward taking any receipt under the family (relayReceiptOf's session
-// test removed); the first frame reaches the client, and the row fails naming it.
+// client first; and a frame published after the session's own is the next the client reads, since
+// the socket's one subscription hands its frames on, and its pump writes them, in the order the
+// server routed them. Control: forward taking any receipt under the family (relayReceiptOf's
+// session test removed); the first frame reaches the client, and the row fails naming it.
 func TestARelaySocketForwardsNoFrameWhoseReceiptNamesAnotherSession(t *testing.T) {
 	t.Parallel()
 	rig := newRelaySocketRig(t)
@@ -238,11 +248,14 @@ func TestARelaySocketForwardsNoFrameWhoseReceiptNamesAnotherSession(t *testing.T
 	if err := publisher.PublishMsg(own); err != nil {
 		t.Fatalf("publish the session's own frame: %v", err)
 	}
-	if err := publisher.Flush(); err != nil {
+	if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the frames: %v", err)
 	}
-	if frame := client.next(5 * time.Second); frame.Op != "msg" || frame.Reply != own.Reply {
+	if frame := client.frame("the first frame forwarded to the session"); frame.Op != "msg" || frame.Reply != own.Reply {
 		t.Fatalf("the socket sent %s first, want the msg %s of its own session: a frame whose receipt is no receipt of the session was forwarded", frame.raw, own.Reply)
 	}
-	client.none(500*time.Millisecond, "after the session's own frame")
+	after := publishRelayFrame(t, rig.owner.url, session, nil)
+	if frame := client.frame("the frame published after the session's own"); frame.Op != "msg" || frame.Reply != after.Reply {
+		t.Fatalf("the socket sent %s after its session's own frame, want the msg %s published after it", frame.raw, after.Reply)
+	}
 }

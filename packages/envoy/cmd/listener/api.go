@@ -821,6 +821,15 @@ const sendSessionReadTimeout = 1 * time.Second
 // connection probe shares this second with the stamp (connectionProbeTimeout).
 const senderStampReadTimeout = 1 * time.Second
 
+// errSendRequestBudgetSpent is the cause the send route's context ends with once sendRequestBudget
+// has passed since the request arrived, on the listener's clock (sendHandler).
+var errSendRequestBudgetSpent = errors.New("the send route's budget (sendRequestBudget) was spent")
+
+// errPublishRequestBudgetSpent is the cause a topic publish's context ends with once
+// sendRequestBudget has passed since the request arrived, on the listener's clock
+// (publishHandler).
+var errPublishRequestBudgetSpent = errors.New("the publish route's budget (sendRequestBudget) was spent")
+
 // sendHandler publishes a direct message to a session Envoy knows, and tells its sender what that
 // session was when the message was stored. Which answer a target gets turns on two stores, the
 // session registry (the entries of the sessions running now, each judged by its age:
@@ -909,8 +918,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		// Every bus read and the publish below share one deadline derived from the caller's own, so
 		// a bus this listener cannot reach is answered as a named 503 inside the caller's attempt
-		// rather than left to that caller's timeout.
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+		// rather than left to that caller's timeout. The deadline is the request's arrival plus
+		// sendRequestBudget on the listener's clock, so a test that hands the listener a
+		// clocktest.Fake holds the route to it on that clock.
+		ctx, cancel := d.clk().WithTimeoutCause(r.Context(), sendRequestBudget, errSendRequestBudgetSpent)
 		defer cancel()
 		var body listenerwire.MessageBody
 		var targetSession string
@@ -1059,16 +1070,17 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		// The connection probe runs on a goroutine of its own while this one stamps, in the second
-		// the two share (connectionProbeTimeout). It is sent only for a target whose entry records
-		// consumer delivery, whose plugin subscribes its relay subject before it registers: a
-		// target with no entry is stopped with nobody asked, and an entry an older listener wrote
-		// without the field counts as connected while it holds that entry. A probed target whose
-		// probe passed but whose entry advertises no delivery mode is no_receiver: its plugin holds
-		// the relay subject, but nothing writes a message into its conversation now.
+		// the two share (connectionProbeTimeout, on the listener's clock). It is sent only for a
+		// target whose entry records consumer delivery, whose plugin subscribes its relay subject
+		// before it registers: a target with no entry is stopped with nobody asked, and an entry an
+		// older listener wrote without the field counts as connected while it holds that entry. A
+		// probed target whose probe passed but whose entry advertises no delivery mode is
+		// no_receiver: its plugin holds the relay subject, but nothing writes a message into its
+		// conversation now.
 		probed := hasEntry && target.Delivery == session.DeliveryConsumer
 		connected := make(chan bool, 1)
 		if probed {
-			go func() { connected <- probeSessionConnection(ctx, d.client, targetSession, logger) }()
+			go func() { connected <- probeSessionConnection(ctx, d.clk(), d.client, targetSession, logger) }()
 		} else {
 			connected <- hasEntry
 		}
@@ -1407,7 +1419,11 @@ var publisherLanes = []struct{ prefix, publisher string }{
 // field.
 func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		arrived := time.Now()
+		// The arrival is read once, on the listener's clock, before the body: a role send's window
+		// and its first resolution's budget, and a topic publish's budget, are all counted from it,
+		// so a test that hands the listener a clocktest.Fake holds each to it on that clock.
+		clk := d.clk()
+		arrived := clk.Now()
 		record := &requestRecord{logger: logger, line: "listener publish", laneKey: "topic"}
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
@@ -1566,7 +1582,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			if roleWarning != "" {
 				warnings = []string{roleWarning}
 			}
-			ctx, cancel := context.WithDeadline(r.Context(), arrived.Add(publishDeliveryWindow))
+			// The send's window is the listener's clock's, from the arrival, so the fake a test
+			// hands the listener ends it and every read it bounds at once. Its parent is the
+			// request's own context, whose earlier deadline ends the window there (publishWindowEnd).
+			ctx, cancel := clk.WithDeadlineCause(r.Context(), publishWindowEnd(r.Context(), arrived), errPublishDeliveryWindowEnded)
 			defer cancel()
 			// The request's keep flag is read by sendToRole and nowhere else: it belongs to this
 			// route's give-up (roleSend.noHolder) rather than to the envelope, which travels on to
@@ -1583,11 +1602,13 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		recipients, connected := recipientCounts(r.Context(), d, item.Topic, item.SourceSession)
 		// The sender stamp's read and the publish take this one deadline, derived from the
 		// caller's own context, so this route too answers a bus it cannot reach rather than
-		// spending the caller's attempt.
-		ctx, cancel := context.WithDeadline(r.Context(), arrived.Add(sendRequestBudget))
+		// spending the caller's attempt. It is the arrival plus sendRequestBudget on the
+		// listener's clock, a moment fixed at the arrival, so no step before this line spends any
+		// of it.
+		ctx, cancel := clk.WithDeadlineCause(r.Context(), arrived.Add(sendRequestBudget), errPublishRequestBudgetSpent)
 		defer cancel()
 		item.Sender = senderStamp(ctx, d.registry, d.sessions, item.SourceSession)
-		duplicate, err := publishHeld(ctx, d.client, d.client.PublishAckWithin, record, senderOf(r, item), &item)
+		duplicate, err := publishHeld(ctx, d.client, d.publishAckOr(), record, senderOf(r, item), &item)
 		if err != nil {
 			record.refuseBusUnavailable(w, err)
 			return

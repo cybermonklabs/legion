@@ -16,14 +16,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -57,7 +60,8 @@ func newScopeRig(t *testing.T) *scopeRig {
 // newScopeRigSocketReader is newScopeRig whose socket route, when cold is set, judges GitHub
 // frames by a repository reader of its own that has read no answer yet: the other replica of a
 // deployment, before its first read. It returns that reader, the relay's own when cold is unset.
-func newScopeRigSocketReader(t *testing.T, cold bool) (*scopeRig, *edgeRepositories) {
+// Each of configureRelay sets the relay up before its first run starts, as newEdgeRigServing's do.
+func newScopeRigSocketReader(t *testing.T, cold bool, configureRelay ...func(*sessionRelays)) (*scopeRig, *edgeRepositories) {
 	t.Helper()
 	projects := []string{scopeProject}
 	met := metrics.New()
@@ -66,9 +70,12 @@ func newScopeRigSocketReader(t *testing.T, cold bool) (*scopeRig, *edgeRepositor
 		t.Fatalf("the edge's grant: %v", err)
 	}
 	rig := newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant)
+	for _, configure := range configureRelay {
+		configure(rig.relays)
+	}
 	withPublishRoute(t, rig.deps)
 	stand := newRepositoryStandIn(t, []string{scopeProject}, edgeRepositoryFixture())
-	clock := &edgeClock{}
+	clock := &edgeClock{start: time.Now()}
 	logger := rig.harness.config.logger
 	reader := newEdgeRepositories(stand.server.URL, listenerBrokerAccount(edgeAccountToken), projects, newEdgeWithheldCounter(met), logger)
 	reader.now = clock.now
@@ -83,7 +90,7 @@ func newScopeRigSocketReader(t *testing.T, cold bool) (*scopeRig, *edgeRepositor
 	}()
 	t.Cleanup(func() {
 		cancel()
-		<-done
+		testwait.Receive(t, "the repository refresh loop to stop", done)
 	})
 	rig.relays.setOwned(true)
 	edge.broker = ciphertokentest.NewStubBroker(t)
@@ -115,69 +122,63 @@ func (r *scopeRig) openSocket(t *testing.T, session, token string) *relaySocketC
 	t.Helper()
 	signed := r.caller.Signed(t, http.MethodGet, listenerBrokerOrigin+relaySocketPath(session), token)
 	header := http.Header{"Authorization": {signed.Header.Get("Authorization")}, "DPoP": {signed.Header.Get("DPoP")}}
-	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: 5 * time.Second}
-	conn, response, err := dialer.Dial("ws"+strings.TrimPrefix(r.socketServer.URL, "http")+relaySocketPath(session), header)
+	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}}
+	conn, response, err := dialer.DialContext(testwait.Context(t), "ws"+strings.TrimPrefix(r.socketServer.URL, "http")+relaySocketPath(session), header)
 	if err != nil {
 		t.Fatalf("open the relay socket of %s: %v (%s)", session, err, describeUpgrade(response))
 	}
 	client := startRelaySocketClient(t, conn)
-	client.sub(1, bus.DeliverSubject(session))
-	client.ping()
-	select {
-	case <-client.pongs:
-	case <-time.After(listenerWaitBound(t)):
-		t.Fatal("no pong within the time this package gives a wait, after the socket's sub")
-	}
+	client.subscribeOwn(session)
 	return client
 }
 
-// scopeFrame is one msg frame a socket received: the stored subject its relay header names and
-// the envelope it carries.
+// scopeFrame is one msg frame a socket received: the stored subject its relay header names, the
+// delivery count its relayHeaderDelivered header carries, as the frame spells it, and the envelope
+// it carries.
 type scopeFrame struct {
-	subject string
-	item    contracts.Envelope
-	raw     string
+	subject   string
+	delivered string
+	item      contracts.Envelope
+	raw       string
 }
 
-// take reads the socket's next n msg frames within the bound, answering each received and done
-// as a session that wrote it does, and fails the test on any other frame or a close.
-func takeScopeFrames(t *testing.T, client *relaySocketClient, n int, within time.Duration) []scopeFrame {
+// takeScopeFrames reads the socket's next n msg frames, answering each received and done as a
+// session that wrote it does, and fails the test on any other frame or a close. It waits for each
+// through testwait (relaySocketClient.frame), with no bound of its own.
+func takeScopeFrames(t *testing.T, client *relaySocketClient, n int) []scopeFrame {
 	t.Helper()
-	deadline := time.After(within)
-	var frames []scopeFrame
+	frames := make([]scopeFrame, 0, n)
 	for len(frames) < n {
-		select {
-		case frame := <-client.frames:
-			if frame.Op != "msg" {
-				t.Fatalf("the socket sent %s, want a msg frame", frame.raw)
-			}
-			read := scopeFrame{raw: frame.raw}
-			if subjects := frame.Headers[relayHeaderSubject]; len(subjects) > 0 {
-				read.subject = subjects[0]
-			}
-			_ = json.Unmarshal(frame.data(t), &read.item)
-			if strings.HasPrefix(frame.Reply, bus.RelayReplyPrefix) {
-				client.pub(frame.Reply, relayReplyReceived)
-				client.pub(frame.Reply, relayReplyDone)
-			}
-			frames = append(frames, read)
-		case err := <-client.closed:
-			t.Fatalf("the socket closed (%v) after %d of %d frames", err, len(frames), n)
-		case <-deadline:
-			t.Fatalf("the socket sent %d of %d frames within %s: %v", len(frames), n, within, scopeFrameTopics(frames))
+		frame := client.frame(fmt.Sprintf("frame %d of %d from the socket, after %v", len(frames)+1, n, scopeFrameTopics(frames)))
+		if frame.Op != "msg" {
+			t.Fatalf("the socket sent %s, want a msg frame", frame.raw)
 		}
+		read := scopeFrame{raw: frame.raw}
+		if subjects := frame.Headers[relayHeaderSubject]; len(subjects) > 0 {
+			read.subject = subjects[0]
+		}
+		if counts := frame.Headers[relayHeaderDelivered]; len(counts) > 0 {
+			read.delivered = counts[0]
+		}
+		_ = json.Unmarshal(frame.data(t), &read.item)
+		if strings.HasPrefix(frame.Reply, bus.RelayReplyPrefix) {
+			client.pub(frame.Reply, relayReplyReceived)
+			client.pub(frame.Reply, relayReplyDone)
+		}
+		frames = append(frames, read)
 	}
 	return frames
 }
 
-// noScopeFrame fails the test when the socket sends a msg frame within the window.
-func noScopeFrame(t *testing.T, client *relaySocketClient, window time.Duration, what string) {
+// takeScopeFramesThrough reads the socket's msg frames as takeScopeFrames does, one at a time,
+// until the frame carrying marker, and returns them all, marker's last.
+func takeScopeFramesThrough(t *testing.T, client *relaySocketClient, marker contracts.Envelope) []scopeFrame {
 	t.Helper()
-	select {
-	case frame := <-client.frames:
-		t.Fatalf("%s: the socket sent %s within %s, want nothing", what, frame.raw, window)
-	case <-time.After(window):
+	var frames []scopeFrame
+	for len(frames) == 0 || frames[len(frames)-1].item.EventID != marker.EventID {
+		frames = append(frames, takeScopeFrames(t, client, 1)...)
 	}
+	return frames
 }
 
 func scopeFrameTopics(frames []scopeFrame) []string {
@@ -192,15 +193,24 @@ func scopeFrameTopics(frames []scopeFrame) []string {
 // returns it.
 func storeScopeEvent(t *testing.T, rig *scopeRig, subject, payload string) contracts.Envelope {
 	t.Helper()
+	item, _ := storeScopeEventAt(t, rig, subject, payload)
+	return item
+}
+
+// storeScopeEventAt is storeScopeEvent that also returns the stream sequence the envelope was
+// stored at.
+func storeScopeEventAt(t *testing.T, rig *scopeRig, subject, payload string) (contracts.Envelope, uint64) {
+	t.Helper()
 	item := listenerTestEnvelope(subject, "edge-scope-"+id.New())
 	if payload != "" {
 		item.Source = "github"
 		item.Payload = payload
 	}
-	if _, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
+	ack, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item), natsgo.Context(testnats.Context(t)))
+	if err != nil {
 		t.Fatalf("store a message on %s: %v", subject, err)
 	}
-	return item
+	return item, ack.Sequence
 }
 
 // registerScopeSession registers session at the edge under a token of scopeProject, following
@@ -226,38 +236,48 @@ func publishScopeFrame(t *testing.T, conn *natsgo.Conn, session, subject string)
 	if err := conn.PublishMsg(msg); err != nil {
 		t.Fatalf("publish a frame on %s: %v", msg.Subject, err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the frame on %s: %v", msg.Subject, err)
 	}
 	return item
 }
 
-// watchRelay subscribes session's relay subject directly, as a session holding a NATS connection
-// of its own reads it, so a row sees what the relay itself published apart from what the socket,
-// which judges each frame again, forwards.
-func watchRelay(t *testing.T, rig *scopeRig, session string) *natsgo.Subscription {
-	t.Helper()
-	conn := testnats.Connect(t, rig.url)
-	sub, err := conn.SubscribeSync(bus.DeliverSubject(session))
-	if err != nil {
-		t.Fatalf("watch %s: %v", bus.DeliverSubject(session), err)
-	}
-	if err := conn.Flush(); err != nil {
-		t.Fatalf("flush the watch of %s: %v", bus.DeliverSubject(session), err)
-	}
-	return sub
+// relayWatch is session's relay subject as a session holding a NATS connection of its own reads it
+// (watchRelay): every message the server routes there, in the order it routes them, so a row sees
+// what the relay itself published apart from what the socket, which judges each frame again,
+// forwards.
+type relayWatch struct {
+	session string
+	msgs    chan *natsgo.Msg
 }
 
-// relayTopics is the envelope topic of every relay frame the watch received so far, in order: a
-// connection probe is no frame, and a message whose body is no envelope is named by its body.
-func relayTopics(t *testing.T, sub *natsgo.Subscription) []string {
+// watchRelay subscribes session's relay subject directly, on a connection of the row's own, and
+// returns once the server holds the subscription.
+func watchRelay(t *testing.T, rig *scopeRig, session string) *relayWatch {
 	t.Helper()
-	var topics []string
+	conn := testnats.Connect(t, rig.url)
+	t.Cleanup(conn.Close)
+	watch := &relayWatch{session: session, msgs: make(chan *natsgo.Msg, 64)}
+	if _, err := conn.ChanSubscribe(bus.DeliverSubject(session), watch.msgs); err != nil {
+		t.Fatalf("watch %s: %v", bus.DeliverSubject(session), err)
+	}
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the watch of %s: %v", bus.DeliverSubject(session), err)
+	}
+	return watch
+}
+
+// watchedFrame is one relay frame the watch read: its envelope's topic and event id, or its body as
+// its topic when the body names no topic.
+type watchedFrame struct{ topic, eventID string }
+
+// next waits for the next relay frame the watch received, passing over a connection probe, which
+// is no frame, and a message under no relay receipt. what names what the row waits for. It waits
+// through testwait, with no bound of its own.
+func (w *relayWatch) next(t *testing.T, what string) watchedFrame {
+	t.Helper()
 	for {
-		msg, err := sub.NextMsg(200 * time.Millisecond)
-		if err != nil {
-			return topics
-		}
+		msg := testwait.Receive(t, what, w.msgs)
 		if _, probe := msg.Header[bus.ConnectionProbeHeader]; probe || !strings.HasPrefix(msg.Reply, bus.RelayReplyPrefix) {
 			continue
 		}
@@ -265,7 +285,33 @@ func relayTopics(t *testing.T, sub *natsgo.Subscription) []string {
 		if !named {
 			topic = string(msg.Data)
 		}
-		topics = append(topics, topic)
+		var item contracts.Envelope
+		_ = json.Unmarshal(msg.Data, &item)
+		return watchedFrame{topic: topic, eventID: item.EventID}
+	}
+}
+
+// requireNext fails the test unless the relay's next frame on the watch carries want: the envelope
+// of want's event id, or, for a want that names none, of want's topic. why says what a frame of
+// another envelope there shows.
+func (w *relayWatch) requireNext(t *testing.T, want contracts.Envelope, why string) {
+	t.Helper()
+	subject := bus.DeliverSubject(w.session)
+	got := w.next(t, fmt.Sprintf("the relay's next publish on %s, %s (%s)", subject, want.Topic, want.EventID))
+	if got.topic != want.Topic || (want.EventID != "" && got.eventID != want.EventID) {
+		t.Fatalf("the relay's next publish on %s is %s (%s), want %s (%s): %s", subject, got.topic, got.eventID, want.Topic, want.EventID, why)
+	}
+}
+
+// awaitProbe waits for the next connection probe the watch received, passing over every frame
+// before it. It waits through testwait, with no bound of its own.
+func (w *relayWatch) awaitProbe(t *testing.T, what string) {
+	t.Helper()
+	for {
+		msg := testwait.Receive(t, what, w.msgs)
+		if _, probe := msg.Header[bus.ConnectionProbeHeader]; probe {
+			return
+		}
 	}
 }
 
@@ -278,6 +324,17 @@ func requireWithheld(t *testing.T, rig *scopeRig, want int64) {
 	}
 }
 
+// requireNextScopeFrame reads the socket's next msg frame (takeScopeFrames) and fails the test
+// unless it carries want, the marker a row stored or published after the frame after names, by its
+// event id: one marker frame proves that nothing reached the socket between the two, since the
+// socket is sent its frames in the order they were stored or published.
+func requireNextScopeFrame(t *testing.T, client *relaySocketClient, want contracts.Envelope, after string) {
+	t.Helper()
+	if frame := takeScopeFrames(t, client, 1)[0]; frame.item.EventID != want.EventID {
+		t.Fatalf("the socket's frame after %s is %s, want the marker %s, stored or published after it: a frame reached the socket after %s", after, frame.raw, want.EventID, after)
+	}
+}
+
 // The edge relays a session only the frames of the projects its live token lists. Its own
 // traffic arrives: a send in each agent-subject form the edge accepts, a role message of its
 // project forwarded to it as the holder, an event of its project, and a GitHub event of its
@@ -286,9 +343,7 @@ func requireWithheld(t *testing.T, rig *scopeRig, want int64) {
 // role claim naming the session as the holder of another project's role, and another project's
 // subject added to the session's own consumer.
 func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
-	// Not parallel: it holds quiet windows: no further frame reaches the socket within 1 s
-	// (noScopeFrame), and the relay's own publishes are read until 200 ms pass with none
-	// (relayTopics).
+	t.Parallel()
 	const ownIssue = "notifications.dispatch.issue." + scopeProject + ".PRIV-1.comment.created"
 	const otherIssue = "notifications.dispatch.issue." + scopeOtherProject + ".PUB-1.comment.created"
 
@@ -304,12 +359,51 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		requireStatus(t, rig.call(t, http.MethodPost, token, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true}`, session, role)),
 			http.StatusOK, "the claim of "+role)
 
-		sent := rig.call(t, http.MethodPost, peerToken, "/v1/messages/send",
-			fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"from a peer of the project","source":"agent"}`, session, peer))
-		requireStatus(t, sent, http.StatusOK, "the peer's send")
+		// The send probes the session's relay subject (probeSessionConnection), which the
+		// socket's replica subscribes and neither forwards nor answers, so the probe ends only at
+		// its bound (connectionProbeTimeout). The routes run on a fake clock (listenerDeps.clock)
+		// from the send on, set once the registrations and the claim are answered and put back to
+		// the real clock once the send is answered, so the send alone runs on it: its budget, its
+		// arrival plus sendRequestBudget, and the probe's bound are armed there. A fake's context
+		// reports its parent's deadline and none of its own, so the send's request carries a
+		// context that reports the test binary's deadline (testnats.Context), and no call under the
+		// send arms a wait of its own on the wall clock for want of one: nothing but the fake's
+		// bound or the binary's end can end the probe. The row moves the clock to the probe's
+		// bound once the bound is armed and the probe is on the relay subject (a watch of the
+		// row's own sees it there), and no further: the probe ends at its second while the send's
+		// budget, a timer still pending on the fake, has not ended the send's context, and the
+		// send that stores the message under that context is answered 200. A probe bound left on
+		// the wall clock fails the row at the wait for it to be armed, naming it. The role publish
+		// after the send runs on the real clock.
+		routes := clocktest.New(time.Now())
+		rig.deps.clock = routes
+		arrived := routes.Now()
+		probes := watchRelay(t, rig, session)
+		request := brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/messages/send", peerToken,
+			fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"from a peer of the project","source":"agent"}`, session, peer)).
+			WithContext(testnats.Context(t))
+		answers := startServing(rig.handler, request)
+		armed := routes.AwaitArmedAt(t, "the send's probe of "+session+" to arm its bound, connectionProbeTimeout past the send's arrival on the routes' clock",
+			arrived.Add(connectionProbeTimeout))
+		if budget := arrived.Add(sendRequestBudget); !slices.Contains(armed, budget) {
+			t.Fatalf("the routes' clock holds %v armed while the send probes, want the send's budget, its arrival plus sendRequestBudget (%s), among them", armed, budget)
+		}
+		probes.awaitProbe(t, "the send's probe on "+bus.DeliverSubject(session))
+		select {
+		case recorder := <-answers:
+			t.Fatalf("the send answered %d %s while its probe was on the relay subject and short of its bound, want it held by the probe", recorder.Code, recorder.Body.String())
+		default:
+		}
+		routes.Advance(connectionProbeTimeout)
+		sent := testwait.Receive(t, "the send's answer once its probe's bound passed, its budget still running", answers)
+		rig.deps.clock = nil
+		requireStatus(t, sent, http.StatusOK, "the peer's send, its probe ended at its bound with the send's budget still running")
 		var send listenerwire.SendResponse
 		if err := json.Unmarshal(sent.Body.Bytes(), &send); err != nil {
 			t.Fatalf("decode the send's answer %s: %v", sent.Body.String(), err)
+		}
+		if send.State == sessionStateStopped {
+			t.Fatalf("the send answered state %s: a probe that met only silence read the session stopped", send.State)
 		}
 		roleSubject := contracts.RoleSubject(scopeProject, role)
 		published := rig.call(t, http.MethodPost, peerToken, "/v1/messages/publish",
@@ -320,8 +414,12 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		direct := storeScopeEvent(t, rig, newForm, "")
 		issue := storeScopeEvent(t, rig, ownIssue, "")
 		github := storeScopeEvent(t, rig, "notifications.github.acme.pub.pr.1", `{"kind":"pr","action":"opened","repo":"acme/pub"}`)
+		// An event of its project stored after the five: the relay sends the session's messages in
+		// stream order, so the socket's frames before it are the five and nothing else.
+		marker := storeScopeEvent(t, rig, ownIssue, "")
 
-		frames := takeScopeFrames(t, client, 5, 15*time.Second)
+		frames := takeScopeFramesThrough(t, client, marker)
+		frames = frames[:len(frames)-1]
 		var events, topics []string
 		for _, frame := range frames {
 			events = append(events, frame.item.EventID)
@@ -335,7 +433,9 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		if !slices.Contains(topics, roleSubject) {
 			t.Errorf("the role message on %s never reached its holder's socket; it received %v", roleSubject, scopeFrameTopics(frames))
 		}
-		noScopeFrame(t, client, time.Second, "after its own five messages")
+		if len(frames) != 5 {
+			t.Errorf("the socket received %v before the event %s stored after its own five messages, want those five alone", scopeFrameTopics(frames), marker.EventID)
+		}
 		requireWithheld(t, rig, -1)
 	})
 
@@ -347,7 +447,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		relay := watchRelay(t, rig, session)
 		store := func(data []byte) {
 			t.Helper()
-			if _, err := rig.harness.client.JS().Publish(own, data); err != nil {
+			if _, err := rig.harness.client.JS().Publish(own, data, natsgo.Context(testnats.Context(t))); err != nil {
 				t.Fatalf("store a message on %s: %v", own, err)
 			}
 		}
@@ -363,16 +463,17 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		}
 		store([]byte("not an envelope"))
 		direct := storeScopeEvent(t, rig, own, "")
-		frames := takeScopeFrames(t, client, 1, 10*time.Second)
+		marker := storeScopeEvent(t, rig, own, "")
+		frames := takeScopeFrames(t, client, 1)
 		if frames[0].item.EventID != direct.EventID {
 			t.Fatalf("the socket's first frame is %s, want the message %s to the session: a frame stored before it reached the socket", frames[0].raw, direct.EventID)
 		}
-		noScopeFrame(t, client, time.Second, "after the message to the session")
+		requireNextScopeFrame(t, client, marker, "the message to the session")
 		requireWithheld(t, rig, 5)
-		// The relay withheld them itself: it published the message to the session alone.
-		if published := relayTopics(t, relay); !slices.Equal(published, []string{own}) {
-			t.Fatalf("the relay published frames of %v on the relay subject, want only the message to the session on %s", published, own)
-		}
+		// The relay withheld them itself: it published the message to the session first, and the
+		// message stored after it next.
+		relay.requireNext(t, direct, "the relay published a frame stored before the message to the session, which it was to withhold")
+		relay.requireNext(t, marker, "the relay published a frame after the message to the session, before the one stored after it")
 	})
 
 	t.Run("a frame another user publishes on its relay subject", func(t *testing.T) {
@@ -382,14 +483,16 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		publisher := testnats.Connect(t, rig.url)
 		other := publishScopeFrame(t, publisher, session, otherIssue)
 		own := publishScopeFrame(t, publisher, session, ownIssue)
+		marker := publishScopeFrame(t, publisher, session, ownIssue)
 		// One connection's publishes reach a subscriber in the order they were sent, so the
-		// first frame being the second publish shows the first never reached the socket.
-		frames := takeScopeFrames(t, client, 1, 10*time.Second)
+		// first frame being the second publish shows the first never reached the socket, and the
+		// next being the third shows nothing reached it after the second.
+		frames := takeScopeFrames(t, client, 1)
 		if frames[0].item.EventID != own.EventID {
 			t.Fatalf("the socket's first frame is %s on %s, want %s's frame %s: the frame of %s published on the relay subject reached it",
 				frames[0].item.EventID, frames[0].subject, scopeProject, own.EventID, other.Topic)
 		}
-		noScopeFrame(t, client, time.Second, "after the frame of "+scopeProject)
+		requireNextScopeFrame(t, client, marker, "the frame of "+scopeProject)
 		requireWithheld(t, rig, 1)
 	})
 
@@ -408,12 +511,13 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 			t.Fatalf("publish the relabelled frame: %v", err)
 		}
 		own := publishScopeFrame(t, publisher, session, ownIssue)
-		frames := takeScopeFrames(t, client, 1, 10*time.Second)
+		marker := publishScopeFrame(t, publisher, session, ownIssue)
+		frames := takeScopeFrames(t, client, 1)
 		if frames[0].item.EventID != own.EventID {
 			t.Fatalf("the socket's first frame is %s, its envelope's topic %s under the relay header %s, want %s's frame %s: an event of %s under a header of %s reached it",
 				frames[0].item.EventID, frames[0].item.Topic, frames[0].subject, scopeProject, own.EventID, scopeOtherProject, scopeProject)
 		}
-		noScopeFrame(t, client, time.Second, "after the frame of "+scopeProject)
+		requireNextScopeFrame(t, client, marker, "the frame of "+scopeProject)
 		requireWithheld(t, rig, 1)
 	})
 
@@ -444,18 +548,20 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		}
 		publishRole(other)
 		publishRole(own)
+		// A message to the session stored after the two forwards.
+		marker := storeScopeEvent(t, rig, contracts.LegacyAgentSubject(session), "")
 		// The forwards are stored in the order they were made, and the relay sends in stream
 		// order, so the first frame being the second forward shows the first was withheld.
-		frames := takeScopeFrames(t, client, 1, 10*time.Second)
+		frames := takeScopeFrames(t, client, 1)
 		if want := contracts.RoleSubject(scopeProject, own); frames[0].item.Topic != want {
 			t.Fatalf("the socket's first frame carries %s, want the role message of %s: the role message of %s reached its socket",
 				frames[0].item.Topic, want, contracts.RoleSubject(scopeOtherProject, other))
 		}
-		noScopeFrame(t, client, time.Second, "after the role message of "+scopeProject)
+		requireNextScopeFrame(t, client, marker, "the role message of "+scopeProject)
 		requireWithheld(t, rig, 1)
-		if published := relayTopics(t, relay); !slices.Equal(published, []string{contracts.RoleSubject(scopeProject, own)}) {
-			t.Fatalf("the relay published frames of %v on the relay subject, want only the role message of %s", published, contracts.RoleSubject(scopeProject, own))
-		}
+		relay.requireNext(t, contracts.Envelope{Topic: contracts.RoleSubject(scopeProject, own)},
+			"the relay published the role message of "+contracts.RoleSubject(scopeOtherProject, other)+" ahead of it, which it was to withhold")
+		relay.requireNext(t, marker, "the relay published a frame after the role message of "+scopeProject+", before the message stored after it")
 	})
 
 	// publishInfraRole publishes a message to role through a listener in no edge mode, the shared
@@ -471,20 +577,20 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 			t.Fatalf("the publish to %s: status %d (%s), want it taken", subject, recorder.Code, recorder.Body.String())
 		}
 	}
-	// requireOnlyOwnIssue fails the test unless the socket's first frame, and the relay's only
-	// publish, is own, stored after the other project's forward: the forward was withheld.
-	requireOnlyOwnIssue := func(t *testing.T, rig *scopeRig, client *relaySocketClient, relay *natsgo.Subscription, own contracts.Envelope, other string) {
+	// requireOnlyOwnIssue fails the test unless the socket's first frame, and the relay's first
+	// publish, is own, stored after the other project's forward, and the next of each is marker,
+	// stored after own: the forward was withheld, by the relay itself, and nothing came after own.
+	requireOnlyOwnIssue := func(t *testing.T, rig *scopeRig, client *relaySocketClient, relay *relayWatch, own, marker contracts.Envelope, other string) {
 		t.Helper()
-		frames := takeScopeFrames(t, client, 1, 15*time.Second)
+		frames := takeScopeFrames(t, client, 1)
 		if frames[0].item.EventID != own.EventID {
 			t.Fatalf("the socket's first frame is %s on %s (topic %s), want %s's event %s: the role message of %s reached its socket",
 				frames[0].item.EventID, frames[0].subject, frames[0].item.Topic, scopeProject, own.EventID, other)
 		}
-		noScopeFrame(t, client, time.Second, "after the event of "+scopeProject)
+		requireNextScopeFrame(t, client, marker, "the event of "+scopeProject)
 		requireWithheld(t, rig, 1)
-		if published := relayTopics(t, relay); !slices.Equal(published, []string{ownIssue}) {
-			t.Fatalf("the relay published frames of %v on the relay subject, want only %s's event", published, scopeProject)
-		}
+		relay.requireNext(t, own, "the relay published the role message of "+other+" ahead of "+scopeProject+"'s event, which it was to withhold")
+		relay.requireNext(t, marker, "the relay published a frame after "+scopeProject+"'s event, before the event stored after it")
 	}
 
 	t.Run("D a role of another project another writer grants it after its registration", func(t *testing.T) {
@@ -495,13 +601,14 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		if _, err := rig.deps.registry.SetRole(session, "shared-listener", infraRole, false); err != nil {
 			t.Fatalf("write the claim of %s naming %s: %v", infraRole, session, err)
 		}
-		testwait.Eventually(t, "the role claim copy to name the claim", func() bool {
+		testwait.Until(t, "the role claim copy to name the claim", func() ([]string, bool) {
 			held, err := rig.deps.registry.RolesHeldBy(session)
-			return err == nil && slices.Contains(held, infraRole)
+			return held, err == nil && slices.Contains(held, infraRole)
 		})
 		publishInfraRole(t, rig, infraRole)
 		own := storeScopeEvent(t, rig, ownIssue, "")
-		requireOnlyOwnIssue(t, rig, client, relay, own, contracts.RoleSubject("INFRA", infraRole))
+		marker := storeScopeEvent(t, rig, ownIssue, "")
+		requireOnlyOwnIssue(t, rig, client, relay, own, marker, contracts.RoleSubject("INFRA", infraRole))
 	})
 
 	t.Run("E a role message of another project forwarded while it was away, then its registration here", func(t *testing.T) {
@@ -535,7 +642,8 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		requireStatus(t, rig.call(t, http.MethodPost, privToken, "/v1/interests/subscribe",
 			consumerRegistration(session, "epoch-2", "notifications.dispatch.issue."+scopeProject+".>")), http.StatusOK, "the registration at the edge")
 		own := storeScopeEvent(t, rig, ownIssue, "")
-		requireOnlyOwnIssue(t, rig, client, relay, own, contracts.RoleSubject("INFRA", infraRole))
+		marker := storeScopeEvent(t, rig, ownIssue, "")
+		requireOnlyOwnIssue(t, rig, client, relay, own, marker, contracts.RoleSubject("INFRA", infraRole))
 	})
 
 	t.Run("another project's subject added to its consumer", func(t *testing.T) {
@@ -546,7 +654,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		// the update below waits for a frame of that run: the restart has happened, and the
 		// update is the consumer's filter from then on.
 		first := storeScopeEvent(t, rig, ownIssue, "")
-		if frames := takeScopeFrames(t, client, 1, 10*time.Second); frames[0].item.EventID != first.EventID {
+		if frames := takeScopeFrames(t, client, 1); frames[0].item.EventID != first.EventID {
 			t.Fatalf("the socket's first frame is %s, want the event %s", frames[0].raw, first.EventID)
 		}
 		relay := watchRelay(t, rig, session)
@@ -554,7 +662,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		if !ok {
 			t.Fatalf("no consumer name for %s", session)
 		}
-		js := rig.harness.client.JS()
+		js := testJetStream(t, rig.harness.client.Conn)
 		info, err := js.ConsumerInfo(bus.Stream, name)
 		if err != nil {
 			t.Fatalf("read %s's consumer %s: %v", session, name, err)
@@ -572,16 +680,16 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		}
 		other := storeScopeEvent(t, rig, otherIssue, "")
 		own := storeScopeEvent(t, rig, ownIssue, "")
-		frames := takeScopeFrames(t, client, 1, 10*time.Second)
+		marker := storeScopeEvent(t, rig, ownIssue, "")
+		frames := takeScopeFrames(t, client, 1)
 		if frames[0].item.EventID != own.EventID {
 			t.Fatalf("the socket's first frame is %s on %s, want %s's event %s: the event of %s (%s) the consumer was given reached it",
 				frames[0].item.EventID, frames[0].subject, scopeProject, own.EventID, scopeOtherProject, other.EventID)
 		}
-		noScopeFrame(t, client, time.Second, "after the event of "+scopeProject)
+		requireNextScopeFrame(t, client, marker, "the event of "+scopeProject)
 		requireWithheld(t, rig, 1)
-		if published := relayTopics(t, relay); !slices.Equal(published, []string{ownIssue}) {
-			t.Fatalf("the relay published frames of %v on the relay subject, want only %s's event", published, scopeProject)
-		}
+		relay.requireNext(t, own, "the relay published the event of "+scopeOtherProject+" ahead of "+scopeProject+"'s, which it was to withhold")
+		relay.requireNext(t, marker, "the relay published a frame after "+scopeProject+"'s event, before the event stored after it")
 	})
 
 	t.Run("a role-marked send forwarded to it, of another project and of its own", func(t *testing.T) {
@@ -606,7 +714,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		}
 		store := func(item contracts.Envelope) contracts.Envelope {
 			t.Helper()
-			if _, err := rig.harness.client.JS().Publish(own, marshalListenerEnvelope(t, item)); err != nil {
+			if _, err := rig.harness.client.JS().Publish(own, marshalListenerEnvelope(t, item), natsgo.Context(testnats.Context(t))); err != nil {
 				t.Fatalf("store a frame on %s: %v", own, err)
 			}
 			return item
@@ -623,15 +731,20 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		f2 = store(f2)
 		// 4 CONTROL its own project's role as a role-lane forward (topic = the role lane): delivered.
 		ownForward := store(listenerTestEnvelope(contracts.RoleTopicPrefix+ownRole, "scope-own-forward-"+id.New()))
+		// 5 MARKER a message to the session with no role mark, stored after the four: delivered,
+		// and the next frame after its own project's role-lane forward, since the relay sends in
+		// stream order.
+		marker := store(listenerTestEnvelope(own, "scope-marker-"+id.New()))
 
+		received := takeScopeFramesThrough(t, client, marker)
 		got := map[string]bool{}
-		deadline := time.Now().Add(listenerWaitBound(t))
-		for !got[ownForward.EventID] && time.Now().Before(deadline) {
-			for _, frame := range takeScopeFrames(t, client, 1, time.Until(deadline)) {
-				got[frame.item.EventID] = true
-			}
+		for _, frame := range received {
+			got[frame.item.EventID] = true
 		}
-		noScopeFrame(t, client, time.Second, "after its own project's role messages")
+		if len(received) < 2 || received[len(received)-2].item.EventID != ownForward.EventID {
+			t.Errorf("the socket received %v up to the message %s stored after the four, want its own project's role-lane forward (%s) right before it: a frame reached the socket after its own project's role messages",
+				scopeFrameTopics(received), marker.EventID, ownForward.EventID)
+		}
 		if got[otherForward.EventID] {
 			t.Errorf("the other project's role-lane forward (%s) reached the socket", otherForward.EventID)
 		}
@@ -653,36 +766,341 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 // socket's replica reads the answer, the event reaches the session. Acking it away instead, as a
 // done answer does, loses it with no gap mark. The control is the socket whose replica has the
 // answer from the start: the event reaches it at once, ahead of the event stored after it.
+//
+// The event comes back by the relay's negative acknowledgement and by nothing else. The row puts
+// the consumer's other way of sending it again, its ack wait, past the test binary's deadline
+// (nakWatch.raiseAckWait), and requires the delivery the socket receives to be the one the last
+// -NAK the server took asked for: a -NAK on the wire for every delivery before it, the server's
+// MSG_NAKED advisory of each, and each asking the delay the relay's ladder gives its delivery
+// (nakRedeliveryFaults). So the row needs no refresh to land before any given moment, whatever
+// rung of the ladder the redelivery comes on. The relay's first rung is short
+// (shortenEdgeNakLadder) so that the row takes little time; no verdict waits on it.
 func TestARelaySocketWithNoFreshAnswerHoldsAGitHubEventForItsSession(t *testing.T) {
 	t.Parallel()
 	const ownIssue = "notifications.dispatch.issue." + scopeProject + ".PRIV-1.comment.created"
+	const githubSubject, githubPayload = "notifications.github.acme.pub.pr.1", `{"kind":"pr","action":"opened","repo":"acme/pub"}`
 	for _, cold := range []bool{false, true} {
 		name := "the socket's replica has the answer (control)"
 		if cold {
 			name = "the socket's replica has read no answer yet"
 		}
 		t.Run(name, func(t *testing.T) {
-			rig, socketReader := newScopeRigSocketReader(t, cold)
+			rig, socketReader := newScopeRigSocketReader(t, cold, shortenEdgeNakLadder)
 			const session = "ses_scope_cold_socket"
 			client, _ := registerScopeSession(t, rig, session, "notifications.github.acme.pub.>", "notifications.dispatch.issue."+scopeProject+".>")
-			github := storeScopeEvent(t, rig, "notifications.github.acme.pub.pr.1", `{"kind":"pr","action":"opened","repo":"acme/pub"}`)
-			issue := storeScopeEvent(t, rig, ownIssue, "")
 			if !cold {
-				requireFrames := takeScopeFrames(t, client, 2, 15*time.Second)
+				github := storeScopeEvent(t, rig, githubSubject, githubPayload)
+				issue := storeScopeEvent(t, rig, ownIssue, "")
+				requireFrames := takeScopeFrames(t, client, 2)
 				if requireFrames[0].item.EventID != github.EventID || requireFrames[1].item.EventID != issue.EventID {
 					t.Fatalf("the socket received %v, want the GitHub event %s and then the issue event %s", scopeFrameTopics(requireFrames), github.EventID, issue.EventID)
 				}
 				return
 			}
-			first := takeScopeFrames(t, client, 1, 15*time.Second)
-			if first[0].item.EventID != issue.EventID {
-				t.Fatalf("the cold socket's first frame is %s, want the issue event %s: it judged the GitHub event with no answer", first[0].raw, issue.EventID)
+			// The watch starts before the GitHub event's first delivery, which the socket refuses.
+			// The relay's run restarts the session's consumer as it starts, which sets the
+			// consumer's ack wait again (bus.SessionConsumers.RestartAtFloor), so the ack wait is
+			// raised once a frame of that run has reached the socket, with the restart behind it.
+			naks := watchNaks(t, rig, session)
+			restarted := storeScopeEvent(t, rig, ownIssue, "")
+			if frame := takeScopeFrames(t, client, 1)[0]; frame.item.EventID != restarted.EventID {
+				t.Fatalf("the cold socket's first frame is %s, want the issue event %s, stored first", frame.raw, restarted.EventID)
 			}
+			naks.raiseAckWait(t)
+			github, seq := storeScopeEventAt(t, rig, githubSubject, githubPayload)
+			issue := storeScopeEvent(t, rig, ownIssue, "")
+			next := takeScopeFrames(t, client, 1)
+			if next[0].item.EventID != issue.EventID {
+				t.Fatalf("the cold socket's frame after %s is %s, want the issue event %s: it judged the GitHub event with no answer", restarted.EventID, next[0].raw, issue.EventID)
+			}
+			refused := nakDelivery{seq: seq, delivered: 1}
+			naks.await(t, fmt.Sprintf("the relay's -NAK of the GitHub event's first delivery (stream sequence %d) and the server's MSG_NAKED advisory of it", seq), func(ledger nakLedger) bool {
+				_, naked := ledger.naks[refused]
+				return naked && ledger.advised[refused]
+			})
 			socketReader.refresh(context.Background())
-			again := takeScopeFrames(t, client, 1, 15*time.Second)
+			again := takeScopeFrames(t, client, 1)
 			if again[0].item.EventID != github.EventID {
 				t.Fatalf("after the socket's replica read the answer, the socket received %s, want the GitHub event %s sent again", again[0].raw, github.EventID)
 			}
+			delivered, err := strconv.ParseUint(again[0].delivered, 10, 64)
+			if err != nil {
+				t.Fatalf("the GitHub event's frame carries %s %q, want its delivery count: %v", relayHeaderDelivered, again[0].delivered, err)
+			}
+			if faults := nakRedeliveryFaults(naks.settled(t, rig), seq, delivered, rig.relays.nakDelay); len(faults) > 0 {
+				t.Fatalf("the GitHub event %s came back as delivery %d of stream sequence %d, not the delivery the last -NAK the server took asked for: %s",
+					github.EventID, delivered, seq, strings.Join(faults, "; "))
+			}
+			if got := naks.ackWait(t); got != nakRowAckWait {
+				t.Fatalf("the session's consumer carries an ack wait of %s once the event came back, want the row's %s: the consumer was made again during the row, which put a redelivery by its ack wait back in reach",
+					got, nakRowAckWait)
+			}
 		})
 	}
+}
+
+// nakRowAckWait is the ack wait the cold socket's row gives the session's consumer on the server
+// (nakWatch.raiseAckWait): a day, past the deadline of the test binary the row runs in, so no
+// redelivery inside the row comes by the ack wait.
+const nakRowAckWait = 24 * time.Hour
+
+// nakRecord is one message a nakWatch read: the server's MSG_NAKED advisory of the watched
+// consumer (kind nakAdvisory), or a message on the consumer's acknowledgement subjects (kind
+// nakAckWire), with its subject and its payload as nats-server v2.15.1 and nats.go v1.55.0 put
+// them on the wire. The fixtures of dispatch://INFRA-6345/artifact/nak-fixtures-md, captured from
+// those versions, are records of the same three fields, and its rows K1 to K8 judge them with the
+// reader nakRedeliveryFaults follows.
+type nakRecord struct{ kind, subject, data string }
+
+// The kinds of a nakRecord.
+const (
+	nakAdvisory = "advisory"
+	nakAckWire  = "ack-wire"
+)
+
+// nakAdvisoryPrefix begins the subject of the server's advisory of a -NAK it took, the stream and
+// the consumer after it (nats-server v2.15.1 JSAdvisoryConsumerMsgNakPre).
+const nakAdvisoryPrefix = "$JS.EVENT.ADVISORY.CONSUMER.MSG_NAKED."
+
+// nakWatch reads, on a NATS connection of the row's own, what the server shows of the negative
+// acknowledgements of one session's consumer (watchNaks): its MSG_NAKED advisories and every
+// message on its acknowledgement subjects, in the order the connection received them. Only the
+// test goroutine reads or adds records.
+type nakWatch struct {
+	js       jetstream.JetStream
+	consumer string
+	// marker is the inbox the relay's connection publishes to after its -NAKs (settled).
+	marker  string
+	msgs    chan *natsgo.Msg
+	subs    []*natsgo.Subscription
+	records []nakRecord
+}
+
+// watchNaks subscribes, on a connection of the row's own, the MSG_NAKED advisories of session's
+// consumer ($JS.EVENT.ADVISORY.CONSUMER.MSG_NAKED.<stream>.<consumer>), its acknowledgement
+// subjects ($JS.ACK.<stream>.<consumer>.>), where nats.go sends a negative acknowledgement as
+// -NAK {"delay": <nanoseconds>} (nats.go v1.55.0 Msg.NakWithDelay), and the inbox of settled's
+// marker, and returns once the server holds the subscriptions: the server writes an advisory only
+// while a subscription wants it (nats-server v2.15.1 consumer.sendAdvisory). The shared server
+// (testnats.URL) declares each account's user with no permissions of its own, so the user may use
+// every subject of its account, these among them.
+func watchNaks(t *testing.T, rig *scopeRig, session string) *nakWatch {
+	t.Helper()
+	name, ok := bus.SessionConsumerName(session)
+	if !ok {
+		t.Fatalf("no consumer name for %s", session)
+	}
+	conn := testnats.Connect(t, rig.url)
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("open JetStream on the row's connection: %v", err)
+	}
+	watch := &nakWatch{js: js, consumer: name, marker: conn.NewInbox(), msgs: make(chan *natsgo.Msg, 1024)}
+	for _, subject := range []string{nakAdvisoryPrefix + bus.Stream + "." + name, "$JS.ACK." + bus.Stream + "." + name + ".>", watch.marker} {
+		sub, err := conn.ChanSubscribe(subject, watch.msgs)
+		if err != nil {
+			t.Fatalf("watch %s: %v", subject, err)
+		}
+		watch.subs = append(watch.subs, sub)
+	}
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the watch of %s's consumer: %v", session, err)
+	}
+	return watch
+}
+
+// raiseAckWait raises the ack wait of the watched consumer on the server to nakRowAckWait, by an
+// update of the durable through JetStream's API on the row's connection, and reads the ack wait
+// the server applied from the update's reply, the consumer's info. The bus's own setting of it
+// (bus.SessionConsumers.ackWait) is unexported.
+func (w *nakWatch) raiseAckWait(t *testing.T) {
+	t.Helper()
+	if deadline, bounded := t.Deadline(); bounded && !time.Now().Add(nakRowAckWait).After(deadline) {
+		t.Fatalf("an ack wait of %s ends before the test binary's deadline (%s); the row needs one past it", nakRowAckWait, deadline)
+	}
+	ctx := testnats.Context(t)
+	consumer, err := w.js.Consumer(ctx, bus.Stream, w.consumer)
+	if err != nil {
+		t.Fatalf("read the consumer %s: %v", w.consumer, err)
+	}
+	config := consumer.CachedInfo().Config
+	config.AckWait = nakRowAckWait
+	updated, err := w.js.UpdateConsumer(ctx, bus.Stream, config)
+	if err != nil {
+		t.Fatalf("raise the ack wait of the consumer %s to %s: %v", w.consumer, nakRowAckWait, err)
+	}
+	if got := updated.CachedInfo().Config.AckWait; got != nakRowAckWait {
+		t.Fatalf("the consumer %s carries an ack wait of %s after the update, want %s", w.consumer, got, nakRowAckWait)
+	}
+}
+
+// ackWait reads the watched consumer's ack wait from its info on the server.
+func (w *nakWatch) ackWait(t *testing.T) time.Duration {
+	t.Helper()
+	consumer, err := w.js.Consumer(testnats.Context(t), bus.Stream, w.consumer)
+	if err != nil {
+		t.Fatalf("read the consumer %s: %v", w.consumer, err)
+	}
+	return consumer.CachedInfo().Config.AckWait
+}
+
+// take adds msg to the watch's records: an advisory when its subject is an advisory's, else a
+// message of the acknowledgement subjects.
+func (w *nakWatch) take(msg *natsgo.Msg) {
+	kind := nakAckWire
+	if strings.HasPrefix(msg.Subject, nakAdvisoryPrefix) {
+		kind = nakAdvisory
+	}
+	w.records = append(w.records, nakRecord{kind: kind, subject: msg.Subject, data: string(msg.Data)})
+}
+
+// await takes the records the connection receives until holds reports true of what they show,
+// waiting for each through testwait (Receive), with no bound of its own. what names what the row
+// waits for.
+func (w *nakWatch) await(t *testing.T, what string, holds func(nakLedger) bool) {
+	t.Helper()
+	for !holds(readNakRecords(w.records)) {
+		w.take(testwait.Receive(t, what, w.msgs))
+	}
+}
+
+// settled returns every record the server sent the connection before the relay published the
+// frame the row last took. The relay's connection publishes a marker to the watch's inbox, and the
+// records ahead of the marker are taken. That connection carried every -NAK the relay sent before
+// the marker, and the server routes the messages of one connection in the order they came, so
+// each -NAK is ahead of the marker here. The server routed each MSG_NAKED advisory before the
+// delivery its -NAK let it make, since both leave on the stream's one outbound queue (nats-server
+// v2.15.1 consumer.sendAdvisory, consumer.deliverMsg), so before the relay published that
+// delivery's frame, and ahead of the marker too. It fails the row when the connection dropped a
+// message.
+func (w *nakWatch) settled(t *testing.T, rig *scopeRig) []nakRecord {
+	t.Helper()
+	if err := rig.deps.consumers.consumers.Publish(testnats.Context(t), &natsgo.Msg{Subject: w.marker}); err != nil {
+		t.Fatalf("publish a marker on the relay's connection after its -NAKs: %v", err)
+	}
+	for {
+		msg := testwait.Receive(t, "the marker the relay's connection published after its -NAKs", w.msgs)
+		if msg.Subject == w.marker {
+			break
+		}
+		w.take(msg)
+	}
+	for _, sub := range w.subs {
+		if dropped, err := sub.Dropped(); err != nil || dropped > 0 {
+			t.Fatalf("the watch of %s dropped %d messages (%v): its records are not whole", sub.Subject, dropped, err)
+		}
+	}
+	return w.records
+}
+
+// nakDelivery is one delivery of a stored message: its stream sequence and its delivery count.
+type nakDelivery struct{ seq, delivered uint64 }
+
+// nakLedger is what records show of a consumer's negative acknowledgements (readNakRecords): the
+// delay each -NAK on the wire asked, by the delivery its acknowledgement subject names; the
+// deliveries the server advised a -NAK of (MSG_NAKED); and a fault for each record that does not
+// read.
+type nakLedger struct {
+	naks    map[nakDelivery]time.Duration
+	advised map[nakDelivery]bool
+	unread  []string
+}
+
+// readNakRecords reads records into a ledger. A record of any other kind, and a message on the
+// acknowledgement subjects that is no -NAK, shows nothing of a -NAK and is passed over.
+func readNakRecords(records []nakRecord) nakLedger {
+	ledger := nakLedger{naks: map[nakDelivery]time.Duration{}, advised: map[nakDelivery]bool{}}
+	for _, record := range records {
+		switch record.kind {
+		case nakAdvisory:
+			var advisory struct {
+				StreamSeq  uint64 `json:"stream_seq"`
+				Deliveries uint64 `json:"deliveries"`
+			}
+			if err := json.Unmarshal([]byte(record.data), &advisory); err != nil {
+				ledger.unread = append(ledger.unread, fmt.Sprintf("the advisory on %s does not decode (%v): %s", record.subject, err, record.data))
+				continue
+			}
+			ledger.advised[nakDelivery{seq: advisory.StreamSeq, delivered: advisory.Deliveries}] = true
+		case nakAckWire:
+			body, nak := strings.CutPrefix(record.data, "-NAK")
+			if !nak {
+				continue
+			}
+			delivery, ok := nakAckDelivery(record.subject)
+			if !ok {
+				ledger.unread = append(ledger.unread, fmt.Sprintf("the -NAK on %s names no delivery in its subject", record.subject))
+				continue
+			}
+			var delay time.Duration
+			if body = strings.TrimSpace(body); body != "" {
+				var options struct {
+					Delay *time.Duration `json:"delay"`
+				}
+				if err := json.Unmarshal([]byte(body), &options); err != nil || options.Delay == nil {
+					ledger.unread = append(ledger.unread, fmt.Sprintf("the -NAK on %s asks no delay that reads (%v): %s", record.subject, err, record.data))
+					continue
+				}
+				delay = *options.Delay
+			}
+			ledger.naks[delivery] = delay
+		}
+	}
+	return ledger
+}
+
+// nakAckDelivery is the delivery an acknowledgement subject answers, as nats-server v2.15.1 writes
+// it: $JS.ACK.<stream>.<consumer>.<delivered>.<stream seq>.<consumer seq>.<timestamp>.<pending>.
+func nakAckDelivery(subject string) (nakDelivery, bool) {
+	tokens := strings.Split(subject, ".")
+	if len(tokens) != 9 || tokens[0] != "$JS" || tokens[1] != "ACK" {
+		return nakDelivery{}, false
+	}
+	delivered, err := strconv.ParseUint(tokens[4], 10, 64)
+	if err != nil {
+		return nakDelivery{}, false
+	}
+	seq, err := strconv.ParseUint(tokens[5], 10, 64)
+	if err != nil {
+		return nakDelivery{}, false
+	}
+	return nakDelivery{seq: seq, delivered: delivered}, true
+}
+
+// nakRedeliveryFaults judges, by records, the delivery of the message at stream sequence seq whose
+// count is received, the count its frame's relayHeaderDelivered header carries, as nak-fixtures-md's
+// reader does, and returns each fault: none when it is the delivery the last -NAK the server took
+// asked for. The count is one more than that of the last delivery of the message a -NAK on the
+// wire names, and every earlier delivery k of the message has a -NAK on the wire whose subject
+// names k and seq, the server's MSG_NAKED advisory of seq and k (the server refuses some -NAKs
+// before it advises them, nats-server v2.15.1 consumer.processNak, so only the advisory shows it
+// took one), and the delay the relay's ladder gives k with first as its first rung
+// (relayNakDelayFor). A record that does not read is a fault too.
+func nakRedeliveryFaults(records []nakRecord, seq, received uint64, first time.Duration) []string {
+	ledger := readNakRecords(records)
+	faults := ledger.unread
+	var last uint64
+	seen := false
+	for naked := range ledger.naks {
+		if naked.seq == seq && (!seen || naked.delivered > last) {
+			last, seen = naked.delivered, true
+		}
+	}
+	if seen && received != last+1 {
+		faults = append(faults, fmt.Sprintf("delivery %d of sequence %d: want delivery %d, one more than the last -NAK seen (delivery %d)", received, seq, last+1, last))
+	}
+	for k := uint64(1); k < received; k++ {
+		delivery := nakDelivery{seq: seq, delivered: k}
+		delay, naked := ledger.naks[delivery]
+		switch want := relayNakDelayFor(first, k); {
+		case !naked:
+			faults = append(faults, fmt.Sprintf("delivery %d of sequence %d: no -NAK on the wire before delivery %d", k, seq, received))
+		case !ledger.advised[delivery]:
+			faults = append(faults, fmt.Sprintf("delivery %d of sequence %d: a -NAK on the wire but no MSG_NAKED advisory of it, so the server did not take it", k, seq))
+		case delay != want:
+			faults = append(faults, fmt.Sprintf("delivery %d of sequence %d: -NAK asked %s, want %s", k, seq, delay, want))
+		}
+	}
+	return faults
 }

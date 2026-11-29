@@ -19,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -56,20 +57,20 @@ func rewriteAsEarlierBuild(t *testing.T, conn *natsgo.Conn, sessionID string) {
 	}
 }
 
-// awaitEarlierBuildRecord waits until registry reads sessionID's record as live and naming no key.
+// earlierBuildRecordRead is a reading for testwait.Until of what registry holds for sessionID,
+// which holds once it reads the record an earlier build wrote: live and naming no key.
+func earlierBuildRecordRead(registry *session.SessionRegistry, sessionID string) func() (string, bool) {
+	return func() (string, bool) {
+		entry, state := registry.Lookup(sessionID)
+		return fmt.Sprintf("%s %+v", state, entry), state == session.Live && entry.SessionID == "" && entry.MachineID != ""
+	}
+}
+
+// awaitEarlierBuildRecord waits, through testwait, until registry reads sessionID's record as live
+// and naming no key (earlierBuildRecordRead).
 func awaitEarlierBuildRecord(t *testing.T, registry *session.SessionRegistry, sessionID string) {
 	t.Helper()
-	deadline := time.Now().Add(listenerWaitBound(t))
-	for {
-		entry, state := registry.Lookup(sessionID)
-		if state == session.Live && entry.SessionID == "" && entry.MachineID != "" {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the registry reads %s as %s (%+v), want the earlier build's record, live and naming no key", sessionID, state, entry)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	testwait.Until(t, "the session registry to read "+sessionID+"'s earlier-build record", earlierBuildRecordRead(registry, sessionID))
 }
 
 // A live session whose record an earlier build wrote keeps its consumer through a pass of the

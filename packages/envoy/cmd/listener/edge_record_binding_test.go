@@ -18,7 +18,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -86,9 +85,9 @@ func (r *edgeRig) requireHidden(t *testing.T, token, sender, when string, others
 // whether it kept that as a record or read it as none.
 func (r *edgeRig) awaitCachedRecordReplaced(t *testing.T, sessionID, machine string) {
 	t.Helper()
-	testwait.Eventually(t, "the session registry to apply the write over "+sessionID+"'s record", func() bool {
-		entry, _ := r.deps.sessions.Lookup(sessionID)
-		return entry.MachineID != machine
+	testwait.Until(t, "the session registry to apply the write over "+sessionID+"'s record", func() (string, bool) {
+		entry, state := r.deps.sessions.Lookup(sessionID)
+		return fmt.Sprintf("%s %+v", state, entry), entry.MachineID != machine
 	})
 }
 
@@ -100,7 +99,7 @@ func (r *edgeRig) heals(t *testing.T, token, sessionID string, standIn *sessionS
 		t.Fatalf("after %s and a registration, GET /v1/sessions lists %v, want %s", after, listed, sessionID)
 	}
 	event, _ := r.storeEvent(t, forgePrivEvent)
-	requireFrames(t, standIn.collect(t, 1, 10*time.Second), event)
+	requireFrames(t, standIn.receive(t, 1), event)
 }
 
 // G4, A1 and N1 at the edge. S_priv registers with a PRIV token; S_pub (projects [PUB]) and
@@ -130,7 +129,7 @@ func TestAnEdgeReadsNoScopeFromAForgedSessionRecord(t *testing.T) {
 	// receives its own project's frames.
 	rig.requireHidden(t, token, priv, "before the copies", pub, none)
 	first, _ := rig.storeEvent(t, forgePrivEvent)
-	requireFrames(t, standIn.collect(t, 1, 10*time.Second), first)
+	requireFrames(t, standIn.receive(t, 1), first)
 
 	t.Run("G4 a copy of S_priv's bound record onto a key no session has used", func(t *testing.T) {
 		// S_priv's record was written by a conditional create, so its copy carries an expectation of
@@ -170,9 +169,9 @@ func TestAnEdgeReadsNoScopeFromAForgedSessionRecord(t *testing.T) {
 		rewriteAsEarlierBuild(t, conn, legacy)
 		awaitEarlierBuildRecord(t, rig.deps.sessions, legacy)
 		testnats.ServerCopiesKey(t, conn, bus.SessionBucket, pub, bus.SessionBucket, legacy)
-		testwait.Eventually(t, "the session registry to read the earlier build's record copied at S_pub's key", func() bool {
+		testwait.Until(t, "the session registry to read the earlier build's record copied at S_pub's key", func() (string, bool) {
 			entry, state := rig.deps.sessions.Lookup(pub)
-			return state == session.Live && entry.SessionID == "" && slices.Contains(entry.Projects, "PRIV")
+			return fmt.Sprintf("%s %+v", state, entry), state == session.Live && entry.SessionID == "" && slices.Contains(entry.Projects, "PRIV")
 		})
 		rig.requireHidden(t, token, priv, "after an earlier build's record is copied onto S_pub", pub)
 	})
@@ -250,10 +249,11 @@ func requireOwnAnswer(t *testing.T, recorder *httptest.ResponseRecorder, session
 // key, so the registration replaces it with S_priv's own row and S_pub's row is not touched. Then
 // the server writes a stream info answer over another PRIV session's row (A2): read plainly that
 // row named the session id "", and every later registration was refused naming key "". The next
-// registration replaces it.
+// registration replaces it. After S_priv's PRIV event, a marker stored on its own agent subject is
+// the next frame it receives (relayRig.noneThroughMarker): its relay sends frames in stream order,
+// so a PUB frame, or a frame sent again, would come before the marker.
 func TestAnEdgeRegistrationTakesNoForgedInterestRow(t *testing.T) {
-	// Not parallel: it holds a quiet window: no second frame reaches S_priv's stand-in within 1 s
-	// of its PRIV event (sessionStandIn.none).
+	t.Parallel()
 	rig := newEdgeRig(t)
 	conn := rig.harness.client.Conn
 	ctx := context.Background()
@@ -281,11 +281,11 @@ func TestAnEdgeRegistrationTakesNoForgedInterestRow(t *testing.T) {
 
 		rig.storeEvent(t, forgePubEvent)
 		privEvent, _ := rig.storeEvent(t, forgePrivEvent)
-		frames := standIn.collect(t, 1, 10*time.Second)
+		frames := standIn.receive(t, 1)
 		if frames[0].item.EventID != privEvent.EventID {
 			t.Fatalf("S_priv's first frame is %s on %s, want the PRIV event: the PUB event reached it", frames[0].item.EventID, frames[0].item.Topic)
 		}
-		standIn.none(t, time.Second)
+		rig.noneThroughMarker(t, standIn, priv)
 	})
 
 	t.Run("A2 a stream info answer onto S_priv's row", func(t *testing.T) {
@@ -301,6 +301,6 @@ func TestAnEdgeRegistrationTakesNoForgedInterestRow(t *testing.T) {
 			t.Errorf("S_priv's row is %+v at revision %d (%v), want its own, written after the answer stored at %d", own, revision, err, stored)
 		}
 		event, _ := rig.storeEvent(t, forgePrivEvent)
-		requireFrames(t, standIn.collect(t, 1, 10*time.Second), event)
+		requireFrames(t, standIn.receive(t, 1), event)
 	})
 }

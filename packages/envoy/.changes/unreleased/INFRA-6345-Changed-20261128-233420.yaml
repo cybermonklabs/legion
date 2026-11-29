@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The listener writes its line "listener: relay socket closed" once the close frame's write has
+  returned, not before it, and the line now says whether the frame was written (`written`), when
+  the close began (`began`) and when the write returned (`written_at`), so an operator reads a
+  close that was decided in time but written late, and one that was never written, from the line
+  itself.
+time: 2026-11-28T23:34:20Z
+custom:
+    Issue: INFRA-6345
