@@ -878,12 +878,24 @@ func TestGoingRequestGivesItsRunAConnectionMarkOfItsOwn(t *testing.T) {
 // store.ForConcurrentRead answers its refusal (comment_create.go): a run nothing will answer
 // must not leave a caller a 201 and a stream that only runs out its deadline. Here the
 // request's own context already holds one of the pool's connections, which is the one thing
-// ForConcurrentRead refuses (store.ErrNestedAcquire).
+// ForConcurrentRead refuses (store.ErrNestedAcquire). Its caller is resolved before the hold, as
+// keyedWrites resolves a keyed write's caller before its handler (resolvedCallerKey): resolving
+// alice reads the people table, which the held mark would refuse first, and the row would then
+// prove only the identity lookup's refusal. The same mark refuses the record too, so this row
+// cannot tell which of the two comes first: it proves that the refusal is answered as the
+// failure it is, never a 201, and that nothing is recorded or asked of the model.
 func TestGoingRequestAnswersTheFailureWhenItsRunCannotBeDetached(t *testing.T) {
 	t.Parallel()
 	answerer := &fakeAnswerer{frames: []going.Event{going.End(1, 0)}}
 	rig := newGoingRoutesRig(t, answerer)
-	held, release := store.HoldsConnection(context.Background())
+	signedIn := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
+	signedIn.Header.Set("X-Dispatch-User", "alice")
+	actor, human, err := rig.server.optionalActor(signedIn)
+	if err != nil {
+		t.Fatalf("resolve alice before the hold: %v", err)
+	}
+	resolved := context.WithValue(context.Background(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})
+	held, release := store.HoldsConnection(resolved)
 	defer release()
 
 	request := httptest.NewRequestWithContext(held, http.MethodPost, "/api/v1/going/requests",
@@ -893,8 +905,8 @@ func TestGoingRequestAnswersTheFailureWhenItsRunCannotBeDetached(t *testing.T) {
 	response := httptest.NewRecorder()
 	rig.server.createGoingRequest(response, request)
 
-	if response.Code == http.StatusCreated {
-		t.Fatalf("ask: status=%d body=%s, want the failure and not a run nothing answers", response.Code, response.Body.String())
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("ask: status=%d body=%s, want 500, the refusal of a second connection, and not a run nothing answers", response.Code, response.Body.String())
 	}
 	var recorded int
 	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from going_requests`).Scan(&recorded); err != nil {
