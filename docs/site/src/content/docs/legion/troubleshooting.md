@@ -2422,7 +2422,7 @@ notice comes once per handoff commit, from whichever read finds it first.
   was only slow, and may still delete it. The daemon starts either way. Give the user that delete
   ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)), and the next start
   deletes the consumer. `intake: an earlier release's durable consumer could not be deleted, …`
-  is a delete NATS answered with an error, which the line's `error` names.
+  is a delete that failed with another error, which the line's `error` names.
 - **`intake: a durable consumer is behind its stream; every event it has not reached yet waits for
   it`** (a warning with `consumer`, `behindSeconds`, `pending` and `delivered`). The daemon is
   handling events JetStream stored more than five minutes before; it says so at most once a minute

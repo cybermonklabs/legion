@@ -375,9 +375,9 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 
 // previousConsumerDeleteBound bounds the delete of one earlier release's consumer
 // (deletePreviousConsumers). NATS answers a publish it refuses with an asynchronous -ERR alone, so
-// the delete of a daemon whose user lacks its grant never answers and waits this bound out. It
-// holds the cost of that refusal to a small share of the boot attempt's 30 s bootTimeout, the
-// bound OpenConsumers runs in, and leaves the rest to the steps of the boot after it.
+// the delete of a daemon whose user lacks its grant never answers. Without this bound such a
+// delete would hold every start to the end of the boot attempt's 30 s bootTimeout, the bound
+// OpenConsumers runs in; with it, the refusal costs each start this much.
 const previousConsumerDeleteBound = 2 * time.Second
 
 // deletePreviousConsumers deletes from stream each consumer an earlier release of the daemon made
@@ -385,14 +385,14 @@ const previousConsumerDeleteBound = 2 * time.Second
 // CONSUMER.DELETE request of that name and nothing before it: no list or info call, which a
 // daemon's user may be refused while it holds the delete of exactly these names. A delete JetStream
 // answers with 10014, consumer not found, is done: the consumer is gone already, as it is at every
-// start after the one that deleted it. A delete cut by ctx itself logs nothing and ends the
-// deletes: the boot attempt is over or the daemon stops, and the next start sends them again. A
-// delete not answered within previousConsumerDeleteBound, which every delete the user's grant
-// lacks is, since NATS refuses it without an answer, is logged at warn with the consumer, the
-// delete's subject, the bound and the error, saying that a NATS that is only slow may still
-// delete the consumer. Any other failure is logged at warn with the consumer, the subject and the
-// error. Either way the start goes on: the consumer holds nothing this release reads, and the next
-// start sends the delete again.
+// start after the one that deleted it. A delete cut by a cancel of ctx logs nothing and ends the
+// deletes: the daemon stops, and its next start sends them again. A delete not answered in time,
+// within previousConsumerDeleteBound or before ctx's own deadline, whichever comes first, is
+// logged at warn with the consumer, the delete's subject, the bound and the error, saying that a
+// NATS that is only slow may still delete the consumer: every delete the user's grant lacks is
+// one, since NATS refuses it without an answer. Any other failure is logged at warn with the
+// consumer, the subject and the error. Either way the start goes on: the consumer holds nothing
+// this release reads, and the next start sends the delete again.
 func deletePreviousConsumers(ctx context.Context, stream jetstream.Stream, spec ConsumerSpec) {
 	for _, name := range previousConsumerNames(spec.Project) {
 		deleting, cancel := context.WithTimeout(ctx, previousConsumerDeleteBound)
@@ -402,7 +402,7 @@ func deletePreviousConsumers(ctx context.Context, stream jetstream.Stream, spec 
 		case err == nil:
 			spec.Logger.Info("intake: an earlier release's durable consumer is deleted", "consumer", name)
 		case errors.Is(err, jetstream.ErrConsumerNotFound):
-		case ctx.Err() != nil:
+		case errors.Is(ctx.Err(), context.Canceled):
 			return
 		case errors.Is(err, context.DeadlineExceeded):
 			spec.Logger.Warn("intake: an earlier release's durable consumer's delete was not answered in time, and the daemon starts: NATS does not answer a delete the daemon's NATS user lacks the grant for, and a NATS that is only slow may still delete the consumer; the next start sends the delete again",

@@ -38,10 +38,14 @@ import (
 //     refuses the delete and never answers it, the delete waits out its bound, the daemon's warn
 //     line names the consumer, the delete's subject, the bound and the error, and the earlier
 //     consumer stays on the stream.
-//   - Under that grant, a start whose context ends while the refused delete waits returns at once
-//     and logs no warn line: the delete was cut by the boot, not by its own bound.
+//   - Under that grant, a start whose context is cancelled while the refused delete waits returns
+//     at once and logs no warn line: the daemon stops, and the delete was cut by that, not by its
+//     own bound.
+//   - Under that grant, a start whose context's deadline falls while the refused delete waits
+//     opens its three consumers, ends at that deadline, before the delete's own bound, and logs the
+//     warn line: the delete was not answered in time, and the daemon starts.
 func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
-	// Not parallel: its third row bounds the start at previousConsumerDeleteBound plus deleteBoundMargin, a wall-clock bound the load of tests beside it can cross.
+	// Not parallel: its third and fifth rows bound the start on the wall clock (previousConsumerDeleteBound, deleteBoundMargin), which the load of tests beside it can cross.
 
 	t.Run("a start deletes its project's earlier consumer and keeps every other", func(t *testing.T) {
 		ctx := context.Background()
@@ -171,7 +175,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		}
 	})
 
-	t.Run("a start whose context ends while the refused delete waits logs no warn line", func(t *testing.T) {
+	t.Run("a start whose context is cancelled while the refused delete waits logs no warn line", func(t *testing.T) {
 		logs := &lockedBuffer{}
 		spec := consumerSpec(logs)
 		spec.Project = "ACME"
@@ -215,11 +219,43 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 			t.Fatalf("the start whose context ended while its delete waited logged: %s", line)
 		}
 	})
+
+	t.Run("a start whose deadline falls while the refused delete waits logs the warn line and starts", func(t *testing.T) {
+		logs := &lockedBuffer{}
+		spec := consumerSpec(logs)
+		spec.Project = "ACME"
+		earlier := previousConsumerNames(spec.Project)
+		hub, stream, js := daemonGrantStream(t, spec, earlier)
+		pool := migratedPool(t)
+
+		// The deadline falls once the three opens, a few hundred milliseconds at most, are done,
+		// and before the delete's own bound would end.
+		within := previousConsumerDeleteBound * 3 / 4
+		boot, cancel := context.WithTimeout(context.Background(), within)
+		defer cancel()
+		started := time.Now()
+		if _, err := OpenConsumers(boot, js, pool, spec); err != nil {
+			t.Fatalf("the start whose deadline fell while the refused delete waited, after its three opens: %v\n%s", err, logs)
+		}
+		if took := time.Since(started); took < within || took >= previousConsumerDeleteBound {
+			t.Fatalf("the start took %s, want its context's deadline, %s, and less than the delete's own %s bound", took, within, previousConsumerDeleteBound)
+		}
+		subject := consumerDeleteSubject(earlier[0])
+		requireLogLine(t, logs, "level=WARN", "an earlier release's durable consumer's delete was not answered in time", "consumer="+earlier[0],
+			"subject="+subject, "deadline exceeded")
+		testwait.Eventually(t, "the hub's line naming the refused delete", func() bool {
+			return logLine(hub.ServerLog(), "Publish Violation", subject) != ""
+		})
+		if _, err := stream.Consumer(context.Background(), earlier[0]); err != nil {
+			t.Fatalf("%s, whose delete the hub refused, is gone: %v", earlier[0], err)
+		}
+	})
 }
 
 // deleteBoundMargin is how much longer than its refused deletes' bounds a start under a grant
-// without the delete may take: the three opens and their stored-position reads, each a few
-// milliseconds against a server in the test process.
+// without the delete may take: the three opens, each a few requests to the NATS hub this test
+// runs in its own process, and their stored-position reads, each a query to the test's Postgres,
+// which runs outside it.
 const deleteBoundMargin = 3 * time.Second
 
 // daemonGrantStream starts a hub whose clients the real NATS auth service admits with the
