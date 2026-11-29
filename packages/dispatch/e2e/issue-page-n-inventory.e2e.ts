@@ -70,11 +70,11 @@ import {
   documentLink,
   documentsList,
   identityBlock,
-  offered,
   openDocuments,
   openedEditor,
   openIssueActions,
   openVersionControl,
+  recordedControl,
   uploadInDocuments,
   versionControl,
   versionPicker,
@@ -125,7 +125,7 @@ function editPriorities(page: Page): Locator {
 async function closeOpenControls(page: Page): Promise<void> {
   await page.keyboard.press("Escape");
   await expect(openMenu(page)).toHaveCount(0);
-  const actions = offered(page, "button", CONTROL_LABELS.issue_actions);
+  const actions = recordedControl(page, "button", CONTROL_LABELS.issue_actions);
   // The header drew this control with the page an earlier view loaded, and Escape draws no
   // control, so one count says whether this page shows it.
   if ((await actions.count()) === 1) {
@@ -374,7 +374,7 @@ function inventoryViews(
     // covers the page.
     ...[documents.plan, documents.verification].map((name) => async () => {
       await closeDetails(page);
-      await offered(page, "button", CONTROL_LABELS.back_to_documents).click();
+      await recordedControl(page, "button", CONTROL_LABELS.back_to_documents).click();
       await expect(
         documentsList(page),
         `${CONTROL_LABELS.back_to_documents} did not return to Documents' list`
@@ -393,7 +393,7 @@ function inventoryViews(
     // timeout; asserted first, such a page says which control is missing.
     async () => {
       await gotoIssue(page, `/issues/${key}`);
-      const actions = offered(page, "button", CONTROL_LABELS.issue_actions);
+      const actions = recordedControl(page, "button", CONTROL_LABELS.issue_actions);
       await expect(
         actions,
         `the page draws no ${CONTROL_LABELS.issue_actions} control: its view is unreadable`
@@ -437,7 +437,7 @@ function inventoryViews(
       // button is refused, as it is on a closed issue.
       if (await text.isEnabled()) {
         await text.click();
-        await expect(offered(page, "combobox", `Repository of ${key}`)).toBeVisible();
+        await expect(recordedControl(page, "combobox", `Repository of ${key}`)).toBeVisible();
       }
       return true;
     },
@@ -643,11 +643,11 @@ async function expectClosedClear(page: Page, key: string): Promise<void> {
 async function writeFromAClosedIssue(page: Page, seeded: AdvancingIssueSeed): Promise<void> {
   // The pin is the overflow menu's.
   await openIssueActions(page);
-  await offered(page, "button", "Unpin issue").click();
+  await recordedControl(page, "button", "Unpin issue").click();
   await expect.poll(async () => (await getMyState("alice"))[seeded.key]?.pinned).toBe(false);
 
   await openDetails(page);
-  await offered(page, "button", "Subscribers: 3").click();
+  await recordedControl(page, "button", "Subscribers: 3").click();
   await page
     .getByRole("button", { name: /Unsubscribe/ })
     .first()
@@ -662,7 +662,7 @@ async function writeFromAClosedIssue(page: Page, seeded: AdvancingIssueSeed): Pr
   await closeDetails(page);
 
   await openIssueActions(page);
-  await offered(page, "button", CONTROL_LABELS.reopen_into_backlog).click();
+  await recordedControl(page, "button", CONTROL_LABELS.reopen_into_backlog).click();
   await expect.poll(async () => (await getIssue(seeded.key)).status).not.toBe("done");
 }
 
@@ -684,13 +684,13 @@ async function writeFromAnOpenIssue(
   await identityBlock(page).getByRole("combobox", { name: "Status" }).selectOption("backlog");
   await expect.poll(async () => (await getIssue(seeded.key)).status).toBe("backlog");
 
-  await offered(page, "combobox", `Priority of ${seeded.key}`).selectOption("3");
+  await recordedControl(page, "combobox", `Priority of ${seeded.key}`).selectOption("3");
   await expect.poll(async () => (await getIssue(seeded.key)).priority).toBe(3);
 
   // A picker whose list is read when the reader reaches for it - the people and the
   // repositories (`AssigneeControl.tsx`, `RepoControl.tsx`) - is reached for first, as a reader
   // reaches for it; without that it offers the value it already holds and nothing else.
-  const assignee = offered(page, "combobox", `Assignee of ${seeded.key}`);
+  const assignee = recordedControl(page, "combobox", `Assignee of ${seeded.key}`);
   await assignee.focus();
   await expect(assignee.locator('option[value="bob"]')).toHaveCount(1);
   await assignee.selectOption("bob");
@@ -703,9 +703,9 @@ async function writeFromAnOpenIssue(
   // The labels' control is Details' Labels row; the header draws the labels that fit (R13). The
   // assignee's select still holds the focus and takes Shift+M as the letter it types, so Details
   // opens from the header's own control, as a reader's press opens it.
-  await offered(page, "button", CONTROL_LABELS.details).click();
+  await recordedControl(page, "button", CONTROL_LABELS.details).click();
   await expect(marginShell(page), "Details did not open from its control").toBeVisible();
-  await offered(page, "button", "Edit labels").click();
+  await recordedControl(page, "button", "Edit labels").click();
   await page.getByRole("combobox", { name: "Search or create label" }).fill("carried");
   await page
     .getByRole("option", { name: /carried/ })
@@ -717,16 +717,16 @@ async function writeFromAnOpenIssue(
 
   // The parent's editor opens in Details' Parent row, from the header's overflow menu.
   await openIssueActions(page);
-  await offered(page, "button", "Edit parent issue").click();
+  await recordedControl(page, "button", "Edit parent issue").click();
   await page.getByRole("textbox", { name: "Parent" }).fill("");
-  await offered(page, "button", CONTROL_LABELS.save_parent).click();
+  await recordedControl(page, "button", CONTROL_LABELS.save_parent).click();
   await expect.poll(async () => (await getIssue(seeded.key)).parent).toBeNull();
 
   // The route and its editor are Details' Route row (R13), which the parent left open.
-  await offered(page, "button", `Messages default to ${PLANNER_TITLE}`).click();
+  await recordedControl(page, "button", `Messages default to ${PLANNER_TITLE}`).click();
   const route = page.getByRole("textbox", { name: "Messages go to" });
   await route.fill("role:reviewer");
-  await offered(page, "button", CONTROL_LABELS.save_route).click();
+  await recordedControl(page, "button", CONTROL_LABELS.save_route).click();
   await expect.poll(async () => (await getIssue(seeded.key)).route).toBe("role:reviewer");
 
   // The repository and every property under it are in Details (R13, R14). The repository is the
@@ -734,13 +734,13 @@ async function writeFromAnOpenIssue(
   // when Enter is pressed (`RepoControl.tsx`).
   await openDetails(page);
   const repoBefore = (await getIssue(seeded.key)).repo;
-  await offered(page, "button", `${repoBefore}, Repository of ${seeded.key}`).click();
-  const repository = offered(page, "combobox", `Repository of ${seeded.key}`);
+  await recordedControl(page, "button", `${repoBefore}, Repository of ${seeded.key}`).click();
+  const repository = recordedControl(page, "combobox", `Repository of ${seeded.key}`);
   await repository.fill("acme/carried");
   await repository.press("Enter");
   await expect.poll(async () => (await getIssue(seeded.key)).repo).toBe("acme/carried");
 
-  await offered(page, "button", `Edit components of ${seeded.key}`).click();
+  await recordedControl(page, "button", `Edit components of ${seeded.key}`).click();
   await page.getByRole("option", { name: "Issue panel" }).first().click();
   await page.keyboard.press("Escape");
   await expect.poll(async () => (await getIssue(seeded.key)).components.ids).not.toContain("panel");
@@ -749,18 +749,18 @@ async function writeFromAnOpenIssue(
 
   // The pin is the overflow menu's.
   await openIssueActions(page);
-  await offered(page, "button", "Unpin issue").click();
+  await recordedControl(page, "button", "Unpin issue").click();
   await expect.poll(async () => (await getMyState("alice"))[seeded.key]?.pinned).toBe(false);
 
   // The claim and its Release are Details' (R13).
   await openDetails(page);
-  await expect(offered(page, "button", `Release the claim on ${seeded.key}`)).toBeVisible();
-  await offered(page, "button", `Release the claim on ${seeded.key}`).click();
+  await expect(recordedControl(page, "button", `Release the claim on ${seeded.key}`)).toBeVisible();
+  await recordedControl(page, "button", `Release the claim on ${seeded.key}`).click();
   await expect.poll(async () => (await getIssue(seeded.key)).claim).toBeNull();
   await closeDetails(page);
 
   await openIssueActions(page);
-  await offered(page, "button", "Close issue").click();
+  await recordedControl(page, "button", "Close issue").click();
   // The issue holds open children, so closing it asks first (`ParentStatusDialog.tsx`): Move them
   // with it closes the children too, and the issue's own status is read back from Dispatch.
   await page
@@ -769,11 +769,11 @@ async function writeFromAnOpenIssue(
     .click();
   await expect.poll(async () => (await getIssue(seeded.key)).status).toBe("done");
   await openIssueActions(page);
-  await offered(page, "button", CONTROL_LABELS.reopen_into_backlog).click();
+  await recordedControl(page, "button", CONTROL_LABELS.reopen_into_backlog).click();
   await expect.poll(async () => (await getIssue(seeded.key)).status).not.toBe("done");
 
   await openDetails(page);
-  await offered(page, "button", "Subscribers: 3").click();
+  await recordedControl(page, "button", "Subscribers: 3").click();
   await page
     .getByRole("button", { name: /Unsubscribe/ })
     .first()
@@ -813,7 +813,7 @@ async function writeFromAnOpenIssue(
   await openPreset(page, seeded.key, "decisions");
   const deciding = page
     .locator('[data-node-row][data-node-type="decision"]')
-    .filter({ has: offered(page, "button", CONTROL_LABELS.keep_decision) });
+    .filter({ has: recordedControl(page, "button", CONTROL_LABELS.keep_decision) });
   // `getAttribute` waits for a decision row that draws Keep, and the seed leaves a decision
   // waiting for review, so the row it finds is a decision that waits.
   const decidingId = await deciding.first().getAttribute("data-node-id");
@@ -854,7 +854,7 @@ async function writeFromAnOpenIssue(
   await page
     .getByRole("textbox", { name: CONTROL_LABELS.your_change })
     .fill("Change this decision.");
-  await offered(page, "button", CONTROL_LABELS.send_change).click();
+  await recordedControl(page, "button", CONTROL_LABELS.send_change).click();
   await expect
     .poll(async () => (await listComments(seeded.key)).map((comment) => comment.body))
     .toContain("Change this decision.");

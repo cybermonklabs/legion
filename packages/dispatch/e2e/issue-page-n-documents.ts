@@ -328,7 +328,11 @@ export function openedEditor(page: Page): Locator {
 /** A control of the page by the role and accessible name the old page's inventory recorded for it
  *  (`e2e/fixtures/issue-page-inventory.json`), which is how c-nothing-lost acts on each name that
  *  writes today. */
-export function offered(page: Page, role: Parameters<Page["getByRole"]>[0], name: string): Locator {
+export function recordedControl(
+  page: Page,
+  role: Parameters<Page["getByRole"]>[0],
+  name: string
+): Locator {
   return page.getByRole(role, { exact: true, name });
 }
 
@@ -669,7 +673,7 @@ export async function assertNoSidewaysScroll(scope: Locator): Promise<void> {
  *  The control toggles, so this opens it only while it is shut: a spec that asks twice leaves
  *  the actions on screen rather than hiding them again. */
 export async function openIssueActions(page: Page): Promise<void> {
-  const control = offered(page, "button", CONTROL_LABELS.issue_actions);
+  const control = recordedControl(page, "button", CONTROL_LABELS.issue_actions);
   if ((await expandedState("the issue's actions control", control)) === "shut") {
     await control.click();
   }
