@@ -147,9 +147,9 @@ export function historyShowMoreState(page: Page): Promise<HistoryShowMoreState> 
 }
 
 /** Fails where `state`, what the history's Show more says (`historyShowMoreState`), is no number
- *  (`uncounted`) or "0+" (`stopped`), with the message of that one: the history says how many
- *  entries are left while any may be, and its first view and each press read on until more
- *  entries are read than they draw. */
+ *  (`uncounted`) or "0+" (`stopped`), with the message of that one: at an address that names no
+ *  entry older than the log read so far, the history says how many entries are left while any
+ *  may be, and its first view and each press read on until more entries are read than they draw. */
 export function expectShowMoreCounts(
   state: HistoryShowMoreState,
   messages: { readonly stopped: string; readonly uncounted: string }

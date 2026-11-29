@@ -1265,15 +1265,10 @@ test("the address of a turn whose thread is the oldest entry read, an older page
 test("a refetch of the log that fails after the next page's read failed with every entry read drawn leaves that page's Retry in Show more's place, and draws no Show more", async () => {
   const firstPage = pageOf(PAGE_SIZE, 400);
   let readLog = async (): Promise<DispatchEvent[]> => [...firstPage];
-  const reads = [
-    spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
-      if (options?.before !== undefined) throw new Error("the next page is down");
-      return readLog();
-    }),
-    spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
-    spyOn(api, "listIssueAsks").mockResolvedValue([]),
-  ];
+  const { restore: restoreReads } = stubHistoryReads(async (_key, options) => {
+    if (options?.before !== undefined) throw new Error("the next page is down");
+    return readLog();
+  });
   let unmount: (() => void) | undefined;
 
   try {
@@ -1306,7 +1301,7 @@ test("a refetch of the log that fails after the next page's read failed with eve
     ).toBeNull();
   } finally {
     unmount?.();
-    for (const read of reads) read.mockRestore();
+    restoreReads();
   }
 });
 
@@ -3658,12 +3653,6 @@ function handoffRecord(summary: string): Handoff {
   };
 }
 
-/** A handoff of `KEY` as its list gives it, with no body: `handoffRecord`'s, under the id `id`. */
-function listedRecord(id = "handoff-1"): HandoffSummary {
-  const { body: _body, ...listed } = handoffRecord("");
-  return { ...listed, id };
-}
-
 /** The bodies answer that holds the body of each of `ids`, whose summary is `summary`. */
 function bodiesOf(summary: string, ids: readonly string[] = ["handoff-1"]): HandoffBodies {
   return { bodies: ids.map((id) => ({ body: handoffRecord(summary).body, id })), left: [] };
@@ -3687,7 +3676,7 @@ async function drawHandoffs(
   ids: readonly string[] = ["handoff-1"],
   prepare?: (queryClient: QueryClient) => void
 ): Promise<{ queryClient: QueryClient; unmount: () => void }> {
-  handoffsRead().mockResolvedValue(ids.map((id) => listedRecord(id)));
+  handoffsRead().mockResolvedValue(ids.map((id) => listedHandoff(id, 0)));
   const { restore: restoreReads } = stubHistoryReads([]);
   const drawn = drawHistory(undefined);
   const unmount = () => {
@@ -3721,7 +3710,7 @@ function handoffEntryOf(id: string): HTMLElement {
 // issue's handoffs, its fields and each proof entry read with no press once the entry is within
 // one screen of the view. Only the reader folds it, by its Hide fields, and Show fields opens it
 // again from the body read once, though its entry is in view again.
-test("a handoff is drawn open with its fields and each proof entry, and a press on its line folds it", async () => {
+test("a handoff is drawn open with its fields and each proof entry, and a press on its fold control folds it", async () => {
   const { restore: restoreReads } = stubHistoryReads([
     {
       ...claim(1),
@@ -3729,7 +3718,7 @@ test("a handoff is drawn open with its fields and each proof entry, and a press 
       type: "handoff.recorded",
     } as DispatchEvent,
   ]);
-  handoffsRead().mockResolvedValue([listedRecord()]);
+  handoffsRead().mockResolvedValue([listedHandoff("handoff-1", 0)]);
   const near = installIntersectionObserver();
   const bodies = spyOn(api, "getHandoffBodies").mockResolvedValue({
     bodies: [
@@ -5018,8 +5007,8 @@ describe("the history is the issue's one timeline", () => {
 // What today's Steps tab draws of a task besides its runs (decision 559 of INFRA-1196), which
 // the Steps section drew and the history now draws: the group of each task under the History
 // heading, above the entries - the tasks it needs, the steps the plan gives it, and the line of a
-// task with no run. The cases are part M's of `DetailsSteps.test.tsx`, each assertion where the
-// thing it reads now stands.
+// task with no run. The cases are part M's of the Steps section, each assertion where the thing
+// it reads now stands.
 // ---------------------------------------------------------------------------------------------
 
 /** One task of a read of the steps, as the server answers it. */

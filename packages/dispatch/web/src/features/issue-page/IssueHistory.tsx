@@ -716,6 +716,7 @@ export function IssueHistory({
     handTo,
     landing,
     list: anchorRoot,
+    open,
     readsOnForThread: landingUnread && log.hasNextPage && !readFailed,
   });
   // The history draws the log it holds whatever the last read's outcome. The log's own line
@@ -869,9 +870,11 @@ export function IssueHistory({
             // the entries drawn next (`short`; `seeksThread` still reads on for the thread of an
             // address or of the writer's landing that the history does not hold yet): the history
             // drawn down to the thread of the turn an address names, or of the writer's landing,
-            // where that thread is the oldest entry read; a first view whose reading on a refetch
-            // that failed over the pages held stopped; or the entries left under the last one
-            // drawn gone from the history, as a thread a person wrote in goes to the outline.
+            // where that thread is the oldest entry read; the history drawn down to the entry a
+            // handoff's address or `/steps` names that stands older than the log read so far
+            // (`keptBeyond`); a first view whose reading on a refetch that failed over the pages
+            // held stopped; or the entries left under the last one drawn gone from the history,
+            // as a thread a person wrote in goes to the outline.
             // Where the next page's read failed, its Retry stands in this control's place instead.
             // The control stands only while an entry read is left to draw or an older page is
             // unread, so it always says a count, and it goes once the log has ended with every

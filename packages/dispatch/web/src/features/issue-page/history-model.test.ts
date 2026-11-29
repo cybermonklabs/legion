@@ -896,9 +896,9 @@ test("a follow and a leave of an agents' thread are lines of the history", () =>
       blocks: new Map(),
       comments: [among, mine],
       events,
+      ...NO_RUNS_READ,
       lastReadSeq: 0,
       messages: [],
-      ...NO_RUNS_READ,
       today: "2026-11-15",
     })
   ).flatMap((entry) => (entry.kind === "event" ? [entry.event.type] : []));

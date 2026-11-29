@@ -9,7 +9,6 @@ import { EVENT_FRESH } from "../refs/reference-target";
 import type { ViewportAnchor } from "../shell/ViewportAnchor";
 import { ENTRY_CONTROLS } from "./details-leaves";
 import { type HistoryDay, type HistoryInput, type HistoryTurn, threadOf } from "./history-model";
-import { useMarginDrawer } from "./margin-slot";
 import { type HeldLanding, LANDING_WAIT_MS, type LandingSight, newOwnNode } from "./outline-writer";
 import { scrollingAncestor } from "./scroll-box";
 
@@ -240,6 +239,7 @@ export function useHistoryLanding({
   handTo,
   landing,
   list,
+  open,
   readsOnForThread,
 }: {
   readonly bringIntoBox: (element: HTMLElement) => void;
@@ -250,13 +250,14 @@ export function useHistoryLanding({
   /** The writer's landing where it is the history's (`HeldLanding.in`). */
   readonly landing: HeldLanding | undefined;
   readonly list: RefObject<HTMLElement | null>;
+  /** Whether Details is open, as `IssueHistory`'s `open` says. */
+  readonly open: boolean;
   /** Whether the history still reads the log on for the thread of `landing`, one the writer
    *  opened Details for, which `days` does not hold yet (`IssueHistory`'s `seeksThread`): while
    *  an older page of the log is left to read and no read of the log has failed. False for every
    *  other landing. */
   readonly readsOnForThread: boolean;
 }): void {
-  const drawer = useMarginDrawer();
   const landingAtMount = useRef(landing);
   const endsAtMount = landing === landingAtMount.current && landing?.opensDetails !== true;
   const landingFrom = useRef<LandingSight | undefined>(undefined);
@@ -266,7 +267,7 @@ export function useHistoryLanding({
   const reader = signedIn.data?.login;
   useLayoutEffect(() => {
     if (landing === undefined || endLanding === undefined) return;
-    if (endsAtMount || drawer?.open === false) {
+    if (endsAtMount || !open) {
       endLanding();
       return;
     }

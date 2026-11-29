@@ -39,7 +39,7 @@ export default {
       history_unreadable: "Could not load the activity.",
       loading_older: "Loading older",
       /** What the history in Details says, with Retry, when the runs of the issue's steps, which
-       *  Details opening reads, could not be read (`IssueHistory.tsx`). */
+       *  Details opening reads, could not be read (`history-tasks.tsx`'s `HistoryTasks`). */
       steps_unreadable: "Could not load the steps.",
       /** What the list of who worked the issue says while its read, which the reader opened, is
        *  out, and when it failed (`IssueCollaboratorList.tsx`): the Collaborators tab's words. */
