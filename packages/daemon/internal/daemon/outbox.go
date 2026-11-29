@@ -581,9 +581,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 // drops is an input of the end of a merge's run. Every other refused row's finish writes nothing
 // a fact reads, so it runs in a plain transaction (store.Transact) and waits behind no fact. Each
 // line says the refusal as the row and the notice keep it (storetext.FarSideError); settle logged
-// it whole. An owner-step row's finish here ends its notice beside the delete, as finish does
-// (finishOwnerStep): the silence handler reads that end in its own transaction, so it needs no
-// fact lock either.
+// it whole.
 func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause error) error {
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
@@ -728,11 +726,6 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		}
 		if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
-		}
-		if notice, ok := payload.(record.Notice); ok && notice.OwnerStep != nil {
-			if err := r.records.MarkOwnerStepEnded(ctx, tx, row.Issue, *notice.OwnerStep, r.now()); err != nil {
-				return err
-			}
 		}
 		if told != nil {
 			store.OnCommit(ctx, told)

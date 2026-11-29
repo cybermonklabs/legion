@@ -258,7 +258,7 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				return QueueCatchUp(ctx, tx, records, engine.cfg.Steps, *stored, 1, "", stepClock, nil)
+				return QueueCatchUp(ctx, tx, records, engine.cfg.Steps, *stored, 1, "", stepClock)
 			})
 			claimed := noticesOf(t, pool, root.Key, "catch-up")
 			if len(claimed) != 1 || claimed[0].CatchUp == nil || claimed[0].CatchUp.Kept == nil {

@@ -1361,7 +1361,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		// A root's own architect is the owner of the root's acceptance as a child's is of the
 		// child's, so its failure there starts it again at once, each time, and the controller is
 		// told each time, with the failure's cause and how it stops the owner.
-		if fact.Role == claim.RoleArchitect && noStartOfItsOwn(fact) == "" {
+		if noStartOfItsOwn(fact) == "" {
 			restart, err := e.restartFailedOwner(ctx, tx, *issue)
 			if err != nil {
 				return intake.Result{}, err
@@ -1371,11 +1371,14 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		return intake.Result{}, e.noticeWithController(ctx, tx, issue.Key, died)
 	}
 	if fact.Role == claim.RoleArchitect {
+		if !record.InWorkflow(*issue) {
+			return intake.Result{}, nil
+		}
+		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+			return intake.Result{}, err
+		}
 		failed := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact)}
 		if again := noStartOfItsOwn(fact); again != "" {
-			if !record.InWorkflow(*issue) {
-				return intake.Result{}, nil
-			}
 			failed.Reason = fmt.Sprintf("%s's own architect failed; its notices come to you until it runs again, and %s", issue.Key, again)
 			return intake.Result{}, e.notice(ctx, tx, issue.Key, failed)
 		}

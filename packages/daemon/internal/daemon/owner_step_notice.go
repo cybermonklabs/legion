@@ -88,10 +88,11 @@ func ownerStepOfRow(row record.OutboxRow) *record.NoticeStep {
 // run writes nothing.
 //
 // Every end of an owner-step row reaches here, the telling and each end without one, since each
-// returns to the executor's caller, which finishes the row (settle: finish, or finishRefused for
-// a failure no retry repairs). A copy a receipt_timeout answer queued (reholdNotice) is a row of
-// its own and ends its notice again when it finishes; while it is queued, the periodic pass tells
-// the owner nothing (workflow's owedOwnersStep).
+// returns nil to the executor's caller, which finishes the row (settle's finish): a notice is never
+// a failure no retry repairs (permanentRefusal), so no owner-step row reaches finishRefused. A copy
+// a receipt_timeout answer queued (reholdNotice) is a row of its own and ends its notice again
+// when it finishes; while it is queued, the periodic pass tells the owner nothing (workflow's
+// owedOwnersStep).
 func (r *outbox) finishOwnerStep(ctx context.Context, tx pgx.Tx, row record.OutboxRow, step record.NoticeStep) error {
 	if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 		if errors.Is(err, record.ErrOutboxLeaseLost) {
