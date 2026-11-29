@@ -74,11 +74,11 @@ const ScopeResults = oauthwire.ScopeResults
 // (Introspection.CI), carried here for the reason the project scopes are.
 type CIRun = oauthwire.CIRun
 
-// ScopeApprove is the one OAuth scope an approve-only token holds: beside ProjectScopePerson, a
-// person, and no service, no projects and no cut (approveShapeOf) it is the token the broker mints
-// for a person's approve grant and spends through its proxy, which a verifier accepts only under
-// Options.ServesApproveOnly, and in any other shape it is no session's credential
-// (ErrNotASession).
+// ScopeApprove is the OAuth scope that a confirmed box sign-in holds beside person. A verifier
+// accepts that shape as an ordinary session token (approveShapeOf). ScopeApprove alone marks
+// the approve-only token the broker mints for a person's approve grant and spends through its
+// proxy. A verifier accepts that shape only under Options.ServesApproveOnly. No other shape
+// with ScopeApprove is a session's credential (ErrNotASession).
 const ScopeApprove = oauthwire.ScopeApprove
 
 // ScopeLegionStatus is the OAuth scope the broker grants a Legion daemon's own token, in the

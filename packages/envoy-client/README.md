@@ -2319,16 +2319,18 @@ the build that answers `/healthz` may not be the one that refused, so run the co
 minute later before reading the refusal as an older Dispatch. In a rollout, a send that a newer
 build took but whose answer was lost, and was then sent again to an older build, may still have
 recorded the review, at the version named: `dispatch doc-read` shows the document's approval.
-A review records an approval or a request for changes in the person's name, so it works only with
-a token that names a person who holds `approve`. A session whose Dispatch credential is the
-person's `agent-secrets login` sign-in (no `DISPATCH_TOKEN_FILE`, `DISPATCH_TOKEN` or envoy.json
-`dispatch.token`, which are read first unless `DISPATCH_TOKEN_BROKER=1`) sends the review through Cipher's
-proxy: it trades the sign-in for the approve capability's placeholder and sends the review with
-it, and the secrets broker spends an approve-only token that never reaches the box. A broker that
-serves no approve capability refuses that trade `400 invalid_request`, saying so, and nothing
-reaches Dispatch. Otherwise the review needs a personal token (`DISPATCH_TOKEN`) the person gave
-`approve`: a broker token sent directly never holds it, and Dispatch refuses any other token with
-`403 OAUTH_SCOPE_REQUIRED` or `403 SIGN_IN_REQUIRED`. `--version` is the version
+A review records an approval or a request for changes in the person's name.
+It needs a token that names a person and holds `approve`.
+The client reads `DISPATCH_TOKEN_FILE`, `DISPATCH_TOKEN` or envoy.json's `dispatch.token` before it trades a box sign-in, unless `DISPATCH_TOKEN_BROKER=1`.
+When the box sign-in's token holds `approve`, the client sends the review straight to Dispatch.
+Every other box sign-in uses Cipher's proxy if the broker serves the approve capability.
+The client trades that sign-in for a placeholder, and the broker spends an approve-only token without releasing it to the box.
+If the broker serves no approve capability, it refuses that trade with `400 invalid_request`, and no review reaches Dispatch.
+The command tells the person to run `agent-secrets login --approve` and confirm the request in Dispatch.
+A personal token whose owner gave it `approve` also goes straight to Dispatch.
+Dispatch refuses a direct review without the required scope or sign-in with `403 OAUTH_SCOPE_REQUIRED` or `403 SIGN_IN_REQUIRED`.
+
+`--version` is the version
 the caller read, and it must be the version the review would record: the document's latest
 settled version, or the version an open approval request names for the document. Dispatch
 refuses any other version with `409 REVIEW_VERSION_MOVED`,

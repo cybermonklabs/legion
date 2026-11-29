@@ -47,6 +47,12 @@ goes through a `dispatch` command.
 
 An agent signs in, and no person copies a token to it.
 On a box where its person signed in with `agent-secrets login`, each session trades that sign-in.
+To give that box sign-in `approve`, the person runs `agent-secrets login --approve` and confirms the request in Dispatch.
+A session whose box sign-in token holds `approve` sends reviews straight to Dispatch.
+Every other box sign-in uses Cipher's proxy for reviews if the broker serves the approve capability.
+Otherwise the broker refuses the placeholder trade and the client sends no review.
+The refusal names `agent-secrets login --approve` and confirmation in Dispatch.
+
 On a laptop, a small computer or any other machine with no identity of its own, the person signs the session or tool in once, in a terminal of their own, since the command waits for their approval:
 
 ```sh
@@ -62,7 +68,7 @@ The person opens Dispatch's **Machine login** page (`/credentials/machine`), typ
 Whatever is ticked, the session writes in Dispatch and works on Envoy as its own session within its person's projects; `person` adds acting as the person.
 A session that must make work P0 asks for `p0` too (`--scope person,p0`): to set P0, to move work under a P0 issue, to clear the priority of work under one, or to file work under one whose architect it is not; the page shows **Set P0** unticked, and the sign-in holds `p0` only where the person ticks it.
 `--scope none` asks for no scope: the session reaches no route that needs `person`.
-A sign-in never holds `approve`, enrolls no session at the secrets broker and reads no secret.
+A sign-in made with `dispatch login` does not hold `approve`, enroll a session at the secrets broker or read any secret.
 Each session of the machine then sets `AGENT_SECRETS_MACHINE_IDENTITY=device-login` beside `AGENT_SECRETS_URL`, and reads no token.
 A sign-in's scopes never change, so a session that later needs another scope, `p0` among them, needs a new sign-in.
 After any new login of the machine, a new sign-in or a scope change among them, the session starts as a new session, under a new session id, not as the same session again.

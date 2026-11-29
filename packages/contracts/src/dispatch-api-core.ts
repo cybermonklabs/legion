@@ -53,8 +53,10 @@ export type ActorOrigin = z.output<typeof ActorOriginSchema>;
  *  A browser sign-in holds all three. A personal token holds `p0` only where its maker gave it,
  *  and may hold it alone: no mint gives `p0` by default. A credential holding `approve` holds
  *  `person` too. Of the broker-issued tokens, only a Dispatch sign-in's holds `p0`, where its
- *  person ticked it (`DISPATCH_SIGN_IN_SCOPES`), and only the approve-only token, which no
- *  machine holds, holds `approve`. No shared token or service-account token holds `p0`. */
+ *  person ticked it (`DISPATCH_SIGN_IN_SCOPES`). A confirmed box sign-in's token holds `approve`
+ *  but cannot create or approve credentials. An approve-only token also holds `approve` and can
+ *  call only the approve list's routes. The broker spends that token through its proxy and never
+ *  releases it to the box. No shared token or service-account token holds `p0`. */
 export const DISPATCH_SCOPES = ["person", "approve", "p0"] as const;
 export type DispatchScope = (typeof DISPATCH_SCOPES)[number];
 

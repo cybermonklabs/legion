@@ -1,7 +1,8 @@
 // broker_token_approve_test.go holds that a broker token without approve cannot use approve
 // routes, whatever its project scope, while the browser session of the person it names is
-// answered as before. A confirmed box sign-in may use approve routes other than those that
-// create or approve credentials. The broker proxy's token is covered by approve_only_token_test.go.
+// answered as before. A confirmed box sign-in holds approve, but Dispatch refuses its token on
+// the routes and states that create or approve credentials. The broker proxy's approve-only
+// token is covered by approve_only_token_test.go.
 // The answer to an approval request checks approve inside its handler, and its tests are the broker
 // rows of TestAnsweringAnApprovalAskNeedsTheApproveScope, on /api/v1 and on /api/v2, and of
 // TestTheV2NoOpAnswerOfAnApprovalAskNeedsTheApproveScope, for the same approval sent again. A
@@ -123,9 +124,9 @@ func newCredentialRelayRig(t *testing.T) (*fakeBrokerRig, *brokerTokenRig) {
 }
 
 // TestNoBrokerTokenGetsApprove: each row of the route table that needs approve, by its own scopes
-// or, on /api/v2, by the one value of its body that needs it, refuses every kind of broker token
-// 403 before its handler runs, the token that acts as its person refused for approve itself, and
-// nothing reaches the secrets broker's decision routes. The same person's browser session is not
+// or, on /api/v2, by the one value of its body that needs it, refuses each test token that lacks
+// approve with 403 before its handler runs. A token that acts for its person is refused for
+// missing approve itself. Nothing reaches the secrets broker's decision routes. The same person's browser session is not
 // refused for its credential on any row. The rows are the table's own; a walk that found none, or
 // missed a row a stolen machine file would use (a credential approve, a machine login's revoke, a
 // personal token's mint, a decision's Keep, each at /api/v1 and at the /api/v2 route that answers
