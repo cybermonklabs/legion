@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    A new issue under a parent of its own project takes the board rank directly below that parent,
+    above the issue that followed it, so the board, which is the delivery order, keeps a tree's work
+    together. Before, it went after the project's last issue. A child under another project's
+    parent, and an issue with no parent, still go after their project's last issue.
+time: 2026-11-29T04:25:33Z
+custom:
+    Issue: pr6194
