@@ -373,14 +373,18 @@ func namedCode(code string) string {
 // the delivery counts one more send, carries the note the re-sent prompt is given
 // (Delivery.ProviderErrorNote: the provider-error note of the HTTP status the provider answered
 // and of the error's class, ProviderErrorNote, rendered), and is written with the claim's run of
-// provider-error turns in one transaction. Its timer's firing is what sends it (promptRetryDue);
-// until then sendPending holds it, and a newer task queued meanwhile replaces it rather than
-// waiting behind it (queue).
+// provider-error turns in one transaction, through the machine's own write (putClaimAndDelivery)
+// under its deadline. Both rows changed in memory first, so a failure the rule owes leaves the
+// claim write owed and the delivery unsaved (claimWriteFailed, saved), and the repair writes
+// both. Its timer's firing is what sends it (promptRetryDue); until then sendPending holds it,
+// and a newer task queued meanwhile replaces it rather than waiting behind it (queue).
 func (m *Machine) providerErrorClears(ctx context.Context, cause string, status int, code string) error {
 	p := m.claim.Pending
 	p.ProviderErrorRetries++
 	p.ProviderErrorNote = partText(ProviderErrorNote(m.claim.Issue, status, code))
-	if err := m.saved(m.deps.Store.PutClaimAndDelivery(ctx, m.stored(), *p)); err != nil {
+	written := m.putClaimAndDelivery(ctx, m.stored(), *p)
+	m.recorded(ctx, written)
+	if err := m.saved(m.claimWriteFailed("PutClaimAndDelivery", written)); err != nil {
 		return err
 	}
 	after := promptRetryDelay(p.ProviderErrorRetries)
@@ -426,14 +430,39 @@ func ProviderErrorNote(issue string, status int, code string) texts.ProviderErro
 // reached the count: a prompt's task is kept and sent again, every promptRetryMax at most, and
 // unprompted says that turn ran no prompt of the daemon's, so it has no task to send
 // (providerErrorTurnEnded). The provider's own text is in no part of it (classifyProviderError).
+//
+// The notice reports the decision's result, the run's count, so it waits for the claim write that
+// records that count (awaitRecord, afterRecord.told): it goes once that write lands or fails owed
+// (tellProviderErrorRun), and a write the store refuses drops it. The claim is then built again
+// over the row, whose run is one turn short of the count, so the next such turn reaches the count
+// again and tells the run once.
 func (m *Machine) tellOfProviderErrors(model string, status int, code string, unprompted bool) {
 	if m.claim.ProviderErrorRun != providerErrorRunTold || m.deps.ProviderErrorRunReached == nil {
 		return
 	}
 	told := ProviderErrorsNotice(m.claim.Issue, m.claim.Role, m.claim.ProviderErrorRun, model, status, code, unprompted)
+	m.awaitRecord(afterRecord{told: &providerErrorNotice{claim: m.current(), told: told}})
+}
+
+// providerErrorNotice is the notice of a run of provider-error turns that reached
+// providerErrorRunTold, held for the claim write that records the run's count (afterRecord.told):
+// the claim as the turn that reached the count left it, and the provider-errors record whoever is
+// told is given (tellOfProviderErrors).
+type providerErrorNotice struct {
+	claim Claim
+	told  texts.ProviderErrorsRecord
+}
+
+// tellProviderErrorRun hands n to Deps.ProviderErrorRunReached, now that the claim write that
+// records the run's count has landed or failed owed (act).
+func (m *Machine) tellProviderErrorRun(n providerErrorNotice) {
+	if m.deps.ProviderErrorRunReached == nil {
+		return
+	}
 	m.log.Warn("supervise: a run of turns that ended in a provider error; it is handed to ProviderErrorRunReached",
-		"providerErrorRun", m.claim.ProviderErrorRun, "model", model, "httpStatus", status, "code", code, "unprompted", unprompted)
-	m.deps.ProviderErrorRunReached(m.current(), told)
+		"providerErrorRun", n.claim.ProviderErrorRun, "model", n.told.Model, "httpStatus", n.told.HTTPStatus,
+		"code", n.told.Code, "unprompted", n.told.LastTurnUnprompted)
+	m.deps.ProviderErrorRunReached(n.claim, n.told)
 }
 
 // ProviderErrorsNotice is the provider-errors notice of issue: the role whose run of turns ended

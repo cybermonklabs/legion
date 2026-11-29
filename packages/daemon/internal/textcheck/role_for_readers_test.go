@@ -96,7 +96,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/texts/rules.go", fn: "checksRedUrgency"}:                         {calls: 1, test: "TestEachKindHasTheUrgencyItsRuleGives"},
 	{file: "internal/texts/rules.go", fn: "ciSettledUrgency"}:                         {calls: 1, test: "TestEachKindHasTheUrgencyItsRuleGives"},
 	{file: "internal/workflow/architect_start.go", fn: "carriedPhase"}:                {calls: 1, test: "TestTheArchitectTaskOfEachShape"},
-	{file: "internal/workflow/awaiting_children.go", fn: "heldCause"}:                 {calls: 1, test: "TestAnOpenChildHoldsEveryPhaseStartFromPlanningThroughAccepting"},
+	{file: "internal/workflow/awaiting_children.go", fn: "heldCause"}:                 {calls: 2, test: "TestAnOpenChildHoldsEveryPhaseStartFromPlanningThroughAccepting"},
 	{file: "internal/workflow/awaiting_children.go", fn: "Engine.StopForChildren"}:    {calls: 1, test: "TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds"},
 	{file: "internal/workflow/awaiting_children.go", fn: "undeliveredStart"}:          {calls: 1, test: "TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds"},
 	{file: "internal/workflow/awaiting_children.go", fn: "Engine.ReturnFromChildren"}: {calls: 1, test: "TestAParentWhosePullRequestMergedGoesBackToTheStartItHeld"},

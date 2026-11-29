@@ -46,8 +46,8 @@ func TestAPhaseFinishedRowAnEarlierReleaseQueuedForAMoveIntoAcceptingWakesTheArc
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			publisher := &outboxPublisher{}
-			runner, sup, pool := runnerIn(t, phase.Accepting, "needs_review", publisher, quietLogger())
-			architect := releasedClaim(t, sup, claim.RoleArchitect)
+			runner, _, pool := runnerIn(t, phase.Accepting, "needs_review", publisher, quietLogger())
+			architect := recordedReleasedClaim(t, runner, claim.RoleArchitect)
 			urgencyEnqueue(t, pool, runner.records, urgencyIssue, tc.notice)
 
 			if err := runner.RunOnce(context.Background()); err != nil {

@@ -939,6 +939,16 @@ type Notice struct {
 	// the state.
 	Count   int            `json:"count,omitempty"`
 	GiveUps []NoticeGiveUp `json:"giveUps,omitempty"`
+	// A claim write the store refused for good (claim-write-refused,
+	// texts.ClaimWriteRefusedRecord): the claim's generation, the store call that was refused, the
+	// state the store holds and the state the daemon tried to write, the server's code, and the
+	// constraint the server named or the store's own rule word.
+	Generation   uint64 `json:"generation,omitempty"`
+	StoreCall    string `json:"store_call,omitempty"`
+	StoredState  string `json:"stored_state,omitempty"`
+	RefusedState string `json:"refused_state,omitempty"`
+	SQLState     string `json:"sqlstate,omitempty"`
+	Constraint   string `json:"constraint,omitempty"`
 }
 
 // NoticeGiveUp names one message the intake gave up, in an intake-gave-up notice: its record's id
@@ -1362,12 +1372,13 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // answered, where it answered one, in words built from structured fields alone (supervise's
 // tellOfProviderErrors). It is told once for each run of such turns (supervise.Claim's
 // ProviderErrorRun says what ends a run); nothing is held and nothing is bounded, because a
-// chain's bottom refusing deterministically costs one request every ten minutes. It is the one
-// kind of these that an architect is told as well, in a notice row of its own (the daemon's
-// providerErrorRunReached says which architect, and for which run none). A
-// tree-stalled notice names a root of the daemon's own whose tree has stopped: nothing of the tree
-// has moved for longer than `stalled_tree_notice_hours`, no claim of it is at work, and it does
-// not wait by design (admit's tellStalledTrees says which trees are told). Its issue is that root,
+// chain's bottom refusing deterministically costs one request every ten minutes. It is one of the
+// two kinds of these that an architect is told as well, in a notice row of its own, with
+// claim-write-refused below (the daemon's providerErrorRunReached says which architect, and for
+// which run none). A tree-stalled notice names a root of the daemon's own whose tree has stopped:
+// nothing of the tree has moved for longer than `stalled_tree_notice_hours`, no claim of it is at
+// work, and it does not wait by design (admit's tellStalledTrees says which trees are told). Its
+// issue is that root,
 // and its Reason names the tree's quiet hours, each issue the workflow still runs with its phase,
 // the role whose turn it is and the state of its pull request, and what the controller is to
 // decide. It is told once for each stall: the daemon marks the root with the movement the notice
@@ -1431,22 +1442,34 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // is the intake's, of no issue an architect runs, and the controller replays or discards it
 // (dispatch://INFRA-1575).
 //
+// A claim-write-refused notice names a claim whose write the store refused for good (supervise's
+// SortClaimWriteFailure): the store, the server or the driver judged the row the daemon's memory
+// held, so the daemon put the claim back to the row the store holds and asks the agent for its
+// state. Its Role is the claim's role, and the fields of its record (texts.ClaimWriteRefusedRecord)
+// name the claim's generation, the store call, the stored and the refused state, the SQLSTATE and
+// the constraint (workflow's claimWriteRefused, which says which architect is told, and for which
+// claim none: NoticeStartsAtParent). The controller's copy is queued in the fact that tells the
+// refusal, beside the architect's notice, and never through admit.Admission.wakeController: the
+// daemon applies that fact once for each claim, generation, SQLSTATE and constraint, also across
+// a restart (the daemon's claimWriteRefused).
+//
 // Each is the kind of the one list that bears its name (texts/kinds.go), where the list marks it
 // a controller notice.
 const (
-	TriageNotice           NoticeKind = texts.Triage
-	SlotFreeNotice         NoticeKind = texts.SlotFree
-	TodoNotice             NoticeKind = texts.Todo
-	TickNotice             NoticeKind = texts.Tick
-	ParkedDecisionNotice   NoticeKind = texts.KeptDecisionNotice
-	UpdateStalledNotice    NoticeKind = texts.UpdateStalled
-	ProviderErrorsNotice   NoticeKind = texts.ProviderErrors
-	TreeStalledNotice      NoticeKind = texts.TreeStalled
-	ArchitectStalledNotice NoticeKind = texts.ArchitectStalled
-	MemoryGuardKillNotice  NoticeKind = texts.MemoryGuardKill
-	ProjectPausedNotice    NoticeKind = texts.ProjectPaused
-	ProjectResumedNotice   NoticeKind = texts.ProjectResumed
-	IntakeGaveUpNotice     NoticeKind = texts.IntakeGaveUp
+	TriageNotice            NoticeKind = texts.Triage
+	SlotFreeNotice          NoticeKind = texts.SlotFree
+	TodoNotice              NoticeKind = texts.Todo
+	TickNotice              NoticeKind = texts.Tick
+	ParkedDecisionNotice    NoticeKind = texts.KeptDecisionNotice
+	UpdateStalledNotice     NoticeKind = texts.UpdateStalled
+	ProviderErrorsNotice    NoticeKind = texts.ProviderErrors
+	TreeStalledNotice       NoticeKind = texts.TreeStalled
+	ArchitectStalledNotice  NoticeKind = texts.ArchitectStalled
+	MemoryGuardKillNotice   NoticeKind = texts.MemoryGuardKill
+	ProjectPausedNotice     NoticeKind = texts.ProjectPaused
+	ProjectResumedNotice    NoticeKind = texts.ProjectResumed
+	IntakeGaveUpNotice      NoticeKind = texts.IntakeGaveUp
+	ClaimWriteRefusedNotice NoticeKind = texts.ClaimWriteRefused
 )
 
 // ArchitectStallArm names which reading raised an architect-stalled notice. It is part of the
@@ -1541,7 +1564,8 @@ type ArchitectStall struct {
 // Every other kind that wakeController queues says something about the project — a free slot, a
 // todo issue, the day's tick — which one wake carries however many facts find it pending. A
 // memory-guard-kill notice never passes through that rule: the workflow writes one row for each
-// kill.
+// kill. Nor does a claim-write-refused notice: the workflow queues its row in the fact that tells
+// the refusal, which the daemon applies once for each claim, generation, SQLSTATE and constraint.
 func NoticePerClaim(kind NoticeKind) bool {
 	return kind == ProviderErrorsNotice || kind == TreeStalledNotice
 }

@@ -8060,6 +8060,88 @@
       }
     },
     {
+      "kind": "claim-write-refused",
+      "variant": "server",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1320",
+      "summary": "claim-write-refused on ALPHA-1320",
+      "payload": {
+        "kind": "claim-write-refused",
+        "role": "implementer",
+        "issue": "ALPHA-1320",
+        "generation": 3,
+        "store_call": "PutClaim",
+        "stored_state": "working",
+        "refused_state": "suspended",
+        "sqlstate": "23514",
+        "constraint": "claims_state_check"
+      }
+    },
+    {
+      "kind": "claim-write-refused",
+      "variant": "server",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2320",
+      "summary": "claim-write-refused on BRAVO-2320",
+      "payload": {
+        "kind": "claim-write-refused",
+        "role": "implementer",
+        "issue": "BRAVO-2320",
+        "generation": 4,
+        "store_call": "PutClaim",
+        "stored_state": "working",
+        "refused_state": "suspended",
+        "sqlstate": "23514",
+        "constraint": "claims_state_check"
+      }
+    },
+    {
+      "kind": "claim-write-refused",
+      "variant": "store",
+      "sample": 1,
+      "reader": "controller",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1320",
+      "summary": "claim-write-refused on ALPHA-1320",
+      "payload": {
+        "kind": "claim-write-refused",
+        "role": "architect",
+        "issue": "ALPHA-1320",
+        "generation": 3,
+        "store_call": "RetireDelivery",
+        "stored_state": "idle",
+        "refused_state": "retired",
+        "constraint": "other-delivery"
+      }
+    },
+    {
+      "kind": "claim-write-refused",
+      "variant": "store",
+      "sample": 2,
+      "reader": "controller",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2320",
+      "summary": "claim-write-refused on BRAVO-2320",
+      "payload": {
+        "kind": "claim-write-refused",
+        "role": "architect",
+        "issue": "BRAVO-2320",
+        "generation": 4,
+        "store_call": "RetireDelivery",
+        "stored_state": "idle",
+        "refused_state": "retired",
+        "constraint": "other-delivery"
+      }
+    },
+    {
       "kind": "triage",
       "variant": "triage",
       "sample": 1,

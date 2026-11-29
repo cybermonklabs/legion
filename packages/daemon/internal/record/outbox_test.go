@@ -1696,6 +1696,8 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			WorkFound: texts.WorkFound{Commits: 1, CommitIDs: []string{"beef"}}}),
 		mustNotice(t, texts.ProviderErrorsRecord{NoticeHead: head(texts.ProviderErrors), Role: claim.RoleImplementer, Turns: 3, Model: "gpt-5",
 			HTTPStatus: 429, Code: "cost_cap", RetryEvery: "1m0s"}),
+		mustNotice(t, texts.ClaimWriteRefusedRecord{NoticeHead: head(texts.ClaimWriteRefused), Role: claim.RoleImplementer, Generation: 3,
+			StoreCall: "PutClaim", StoredState: "idle", RefusedState: "suspended", SQLState: "23514", Constraint: "claims_state_check"}),
 		mustNotice(t, texts.SessionLostRecord{NoticeHead: head(texts.SessionLost), Role: claim.RoleImplementer, Phase: phase.Implementing,
 			Detail: "no session store holds ses_1"}),
 		mustNotice(t, texts.SessionForgottenRecord{NoticeHead: head(texts.SessionForgotten), Role: claim.RoleImplementer, Phase: phase.Implementing,

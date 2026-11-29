@@ -45,11 +45,11 @@ func TestAChecksRedRowAnEarlierReleaseQueuedForAHeldIssueWakesTheArchitect(t *te
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			publisher := &outboxPublisher{}
-			runner, sup, pool := runnerIn(t, phase.Held, "in_progress", publisher, quietLogger())
+			runner, _, pool := runnerIn(t, phase.Held, "in_progress", publisher, quietLogger())
 			putOutboxIssue(t, pool, runner.records, record.Issue{Key: urgencyIssue, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Project: "LEGION", Tree: urgencyIssue, Title: "Workflow", Phase: phase.Held,
 				Hold: &record.Hold{From: phase.Testing}, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5})
-			architect := releasedClaim(t, sup, claim.RoleArchitect)
+			architect := recordedReleasedClaim(t, runner, claim.RoleArchitect)
 			urgencyEnqueue(t, pool, runner.records, urgencyIssue, tc.notice)
 
 			if err := runner.RunOnce(context.Background()); err != nil {

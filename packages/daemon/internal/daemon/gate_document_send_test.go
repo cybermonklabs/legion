@@ -61,6 +61,16 @@ func TestTheOutboxNamesAGatesDocumentTheRecordCannotFromDispatchWhereItSendsTheT
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			noticeTree(t, pool, records, false)
+			// The outbox reads the tree again where it delivers the catch-up (readNoticeTree), so the
+			// record holds the spec step's row: a carried copy of the document, whose old root's rows
+			// are gone, which the record cannot say the issue of (workflow's stepDocuments).
+			if _, err := pool.Exec(ctx, `insert into design_gates (issue, step, artifact_id, latest_version, approved_version, approved_seq, ever_opened)
+				values ('LEGION-1', 'spec', $1, 2, 1, 1, true)`, artifact); err != nil {
+				t.Fatalf("record the spec step's gate: %v", err)
+			}
+			if _, err := pool.Exec(ctx, `insert into handed_over_roots (issue, generation, gate_carried) values ('LEGION-1', 1, true)`); err != nil {
+				t.Fatalf("record the hand-over that carried the gate: %v", err)
+			}
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			token := architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 			publisher := &holderPublisher{}

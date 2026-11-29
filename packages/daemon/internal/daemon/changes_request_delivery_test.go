@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -83,9 +84,10 @@ func TestAQueuedChangesNoticeAnApprovalFollowedIsNotPublished(t *testing.T) {
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps}, quietLogger())
 			applyFacts(t, pool, engine, tc.queued)
 			request := soleNoticeRow(t, pool, "design-changes-requested")
-			wantQueued := record.Notice{Kind: "design-changes-requested", Version: 3,
+			wantQueued := record.Notice{Kind: "design-changes-requested", Issue: "LEGION-1", Version: 3,
 				Reason: changes.Reason, Actor: "user:alice", Ref: "dispatch://LEGION-1/spec",
-				Review: changes.Mark, Artifact: "artifact-1"}
+				Review: changes.Mark, Artifact: "artifact-1", At: reviewed,
+				Words: map[string]texts.WordsMeta{"reason": {By: "user:alice", At: reviewed}}}
 			if !reflect.DeepEqual(request.notice, wantQueued) {
 				t.Fatalf("the workflow queued %#v, want the changes request %#v",
 					request.notice, wantQueued)

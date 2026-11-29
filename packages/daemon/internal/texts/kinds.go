@@ -70,6 +70,7 @@ const (
 	WorkspaceKept           Kind = "workspace-kept"
 	WorkspaceTaken          Kind = "workspace-taken"
 	ProviderErrors          Kind = "provider-errors"
+	ClaimWriteRefused       Kind = "claim-write-refused"
 )
 
 // The notices to the controller.
@@ -168,6 +169,7 @@ var list = []Entry{
 	{Kind: WorkspaceKept, Form: Notice, Record: WorkspaceKeptRecord{}, Readers: toArchitectAndController},
 	{Kind: WorkspaceTaken, Form: Notice, Record: WorkspaceTakenRecord{}, Readers: toArchitectAndController},
 	{Kind: ProviderErrors, Form: Notice, Record: ProviderErrorsRecord{}, Readers: toArchitectAndController},
+	{Kind: ClaimWriteRefused, Form: Notice, Record: ClaimWriteRefusedRecord{}, Readers: toArchitectAndController},
 
 	{Kind: Triage, Form: ControllerNotice, Record: TriageRecord{}, Readers: toController},
 	{Kind: SlotFree, Form: ControllerNotice, Record: SlotFreeRecord{}, Readers: toController},

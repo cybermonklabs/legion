@@ -15,7 +15,7 @@ import (
 // goldenStep is one step this change took out of a daemon text, for one set of its readers: the
 // kind, main's sentence as the Go literal of its builder at b4a566cb, or at 237f31c7, 724196ef,
 // c7e1cbd5, 3d2dddd0, 6d50ef31, a4cd4949, 5f2bf9af, d46ec4e0, c03d3afe, b537812f, 2f7ee6dc,
-// 054cd5ca, 74cb6855, 7cb1f229, 7df64124, f8a5195a, 40b01992, 1e54a54b, 5d64e1b7 or b32d942f for a sentence main wrote since (a format verb, %s, %[1]s or %d, and …
+// 054cd5ca, 74cb6855, 7cb1f229, 7df64124, f8a5195a, 40b01992, 1e54a54b, 5d64e1b7, b32d942f or c296381d4 for a sentence main wrote since (a format verb, %s, %[1]s or %d, and …
 // stand for any text), and the readers.
 type goldenStep struct {
 	kind     texts.Kind
@@ -739,6 +739,15 @@ var goldenSteps = []goldenStep{
 	{texts.WorkspaceTaken, " The last pod that used the volume was pod %s.", "architect"},
 	{texts.WorkspaceTaken, "To find pushed work, read the issue branch %s.", "architect"},
 	{texts.WorkspaceTaken, "You are told this once for this replacement.", "architect"},
+	{texts.ClaimWriteRefused, "The daemon did not keep the new state of the %s claim of %s at generation %d, because the store refused the claim write. ", "architect, controller"},
+	{texts.ClaimWriteRefused, "The store call was %s. The state in the store is %s, and the refused state was %s. ", "architect, controller"},
+	{texts.ClaimWriteRefused, "The store found that the claim's row holds another delivery than the one the daemon retired, so there is no SQLSTATE, and the constraint is the store's rule %s. ", "architect, controller"},
+	{texts.ClaimWriteRefused, "The store refused the write before it sent a statement, so there is no SQLSTATE, and the constraint is the store's rule %s. ", "architect, controller"},
+	{texts.ClaimWriteRefused, "The SQLSTATE is %s, and the server named no constraint. ", "architect, controller"},
+	{texts.ClaimWriteRefused, "The SQLSTATE is %s, and the constraint is %s. ", "architect, controller"},
+	{texts.ClaimWriteRefused, "The daemon put the claim back to the row in the store, and it asks the agent for its state. ", "architect, controller"},
+	{texts.ClaimWriteRefused, "Architect: act only if the role stays stuck for more than one probe interval (probe_interval_seconds). Then send the claim and this notice to the controller. ", "architect"},
+	{texts.ClaimWriteRefused, "Controller: treat this as a defect of the daemon. In the daemon's log, find the lines %s and %s for this claim. File the defect with the claim, the SQLSTATE and the constraint.", "controller"},
 }
 
 // The check c-daemon-texts-are-facts, fourth test: no golden sample holds a sentence that this

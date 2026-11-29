@@ -282,11 +282,17 @@ func plannerUnder(key, task string) string {
 		":::plan_task{#p2 parent=\"" + document + task + "\" needs=\"" + document + "p1\"}\nWrite the output after.\n:::\n"
 }
 
-// holdsOwnersText fails the test unless task, the start task of who, holds want on a line of its
-// own and none of not.
+// holdsOwnersText fails the test unless task, the start task of who, carries want as its task's
+// text and none of not. An owner's text is in the task's text block, on a line of its own. Legion's
+// text of the task default (defaultText) is given by no owner, so a run on it carries no text
+// (workflow.CarriedTaskText): the task names the task default in its fields and holds no text block.
 func holdsOwnersText(t *testing.T, who, task, want string, not ...string) {
 	t.Helper()
-	if !strings.Contains(task, "\n"+want+"\n") {
+	if want == defaultText {
+		if taskFieldsOf(task)["task"] != "default" || strings.Contains(task, "<task_text") {
+			t.Fatalf("the %s's start task = %q,\nwant it to run the task default and carry no text block", who, task)
+		}
+	} else if !strings.Contains(task, "\n"+want+"\n</task_text>") {
 		t.Fatalf("the %s's start task = %q,\nwant it to hold %q", who, task, want)
 	}
 	for _, text := range not {

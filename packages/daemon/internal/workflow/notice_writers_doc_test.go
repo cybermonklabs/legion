@@ -30,14 +30,17 @@ const noticeKindsSource = "../texts/kinds.go"
 // named in its kind's record doc: a writer added for a new meaning fails here until the doc says
 // it. The writers are read from this package's own source, every texts.NoticeHead literal that
 // names its kind by the list's constant, so the list is the code's and not a copy of it. The
-// control is a writer taken out of its record doc, which this test then names.
+// control is a writer taken out of its record doc, which this test then names. The writers of
+// plan-not-taken and of claim-write-refused must each be read, or the reading itself is broken.
 func TestEveryNoticeWriterIsNamedInItsKindsParagraph(t *testing.T) {
 	t.Parallel()
 	writers := noticeWriters(t)
 	paragraphs := noticeParagraphs(t)
-	if len(writers["plan-not-taken"]) == 0 || paragraphs["plan-not-taken"] == "" {
-		t.Fatalf("read no writer (%v) or no record doc (%q) of plan-not-taken: the reading itself is broken, and a test that read nothing passes nothing",
-			writers["plan-not-taken"], paragraphs["plan-not-taken"])
+	for _, kind := range []string{"plan-not-taken", string(texts.ClaimWriteRefused)} {
+		if len(writers[kind]) == 0 || paragraphs[kind] == "" {
+			t.Fatalf("read no writer (%v) or no record doc (%q) of %s: the reading itself is broken, and a test that read nothing passes nothing",
+				writers[kind], paragraphs[kind], kind)
+		}
 	}
 	compared := 0
 	for kind, paragraph := range paragraphs {

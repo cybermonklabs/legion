@@ -1038,6 +1038,43 @@ type ProviderErrorsRecord struct {
 	LastTurnUnprompted bool       `json:"last_turn_unprompted,omitempty"`
 }
 
+// ClaimWriteRefusedRecord is the notice that the store refused a write of a claim for good
+// (supervise's refusedWrite and SortClaimWriteFailure, told by workflow's claimWriteRefused with
+// the notice that workflow's ClaimWriteRefusedNotice builds): the store, the server or the driver
+// judged the row the daemon's memory held, so the same write would be refused again. The daemon
+// put the claim back to the row the store holds and asks the agent for
+// its state. It names the claim's role and generation (Role, Generation), the store call that was
+// refused (StoreCall: PutClaim, PutDelivery, PutClaimAndDelivery, RetireDelivery, AdmitClaim,
+// ReleaseHolds or PauseStopped), the state the store holds (StoredState) and the state the daemon
+// tried to write (RefusedState), the server's code (SQLState) and the constraint it names
+// (Constraint). A refusal the store made itself has no SQLState, and Constraint holds the store's
+// rule word in its place: bigint-fit, int4-fit, json-encode or pause-stop, a row the store
+// refused before it sent a statement, or other-delivery, a retirement it refused because the
+// claim's row holds another delivery than the one the retirement deletes. A server that named no
+// constraint leaves Constraint absent. Main's notice (c296381d4) said each in its reason ("The
+// daemon did not keep the new state of the %s claim of %s at generation %d, because the store
+// refused the claim write. The store call was %s. The state in the store is %s, and the refused
+// state was %s. The SQLSTATE is %s, and the constraint is %s."), and R8 of dispatch://INFRA-3686
+// keeps each fact as a field. It is told once for each claim, generation, SQLSTATE and
+// constraint, also across a restart (the daemon's workflowRuntime.claimWriteRefused). It reaches
+// the controller and, for a claim of a phase worker or of a child's own architect, the architect
+// that owns the issue: the tree root's architect's own claim tells no architect, since the notice
+// would reach the claim it is about, and a child's own architect's claim tells the architect above
+// that child (record.NoticeStartsAtParent). What each does for it is its prompt's
+// (go/architect-common.md, roles/controller-root.md). No earlier release decodes it, so a rollback
+// deletes its unsent rows first (docs/kubernetes.md, "Rolling back the release that reads a claim
+// again after the store refuses its write").
+type ClaimWriteRefusedRecord struct {
+	NoticeHead
+	Role         claim.Role `json:"role,omitempty"`
+	Generation   uint64     `json:"generation"`
+	StoreCall    string     `json:"store_call"`
+	StoredState  string     `json:"stored_state"`
+	RefusedState string     `json:"refused_state"`
+	SQLState     string     `json:"sqlstate,omitempty"`
+	Constraint   string     `json:"constraint,omitempty"`
+}
+
 // AwaitingChildrenRecord is the notice of a parent that an open Dispatch child holds in
 // awaiting_children (workflow's awaitingChildrenNotice), and of its return from there to a phase
 // of the architect's own (workflow's ReturnFromChildren). The move in names the phase it left

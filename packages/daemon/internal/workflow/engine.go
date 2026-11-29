@@ -369,6 +369,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.sessionLost(ctx, tx, fact)
 	case intake.SessionStoreFault:
 		return e.sessionStoreFault(ctx, tx, fact)
+	case intake.ClaimWriteRefused:
+		return e.claimWriteRefused(ctx, tx, fact)
 	case intake.MemoryGuardKill:
 		return e.memoryGuardKill(ctx, tx, fact)
 	case intake.ControllerMemoryGuardKill:
@@ -1975,6 +1977,48 @@ func (e *Engine) sessionStoreFault(ctx context.Context, tx pgx.Tx, fact intake.S
 func SessionStoreFaultNotice(issue string, role claim.Role, at phase.Phase, detail string) texts.SessionStoreFaultRecord {
 	return texts.SessionStoreFaultRecord{NoticeHead: texts.NoticeHead{Kind: texts.SessionStoreFault, Issue: issue}, Role: role, Phase: at,
 		Detail: detail, RetryEvery: supervise.SessionStoreRetry.String()}
+}
+
+// claimWriteRefused tells who must know that the store refused a claim write for good
+// (intake.ClaimWriteRefused): the architect the notice's walk reaches, unless the claim is the
+// tree root's own architect, and the controller, in a row of its own (noticeWithController, or
+// that row alone where no architect is told). The roles told are those a run of provider errors
+// tells (the daemon's providerErrorRunReached):
+//
+//   - a phase worker's claim tells the architect that owns the issue and the controller;
+//   - the tree root's architect's own claim tells the controller alone, since its notice would
+//     reach the claim it is about;
+//   - a child's own architect's claim tells the architect above that child, where the walk of
+//     the notice's kind starts (record.NoticeStartsAtParent), and the controller.
+//
+// The fact's event id keeps the telling to once for each claim, generation, SQLSTATE and
+// constraint (the daemon's workflowRuntime.claimWriteRefused), so nothing here counts. An issue
+// the record does not hold tells nobody.
+func (e *Engine) claimWriteRefused(ctx context.Context, tx pgx.Tx, fact intake.ClaimWriteRefused) (intake.Result, error) {
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil || issue == nil {
+		return intake.Result{}, err
+	}
+	rec := ClaimWriteRefusedNotice(issue.Key, fact)
+	if !claim.IsTreeArchitect(fact.Role, issue.Key, fact.Tree) {
+		return intake.Result{}, e.noticeWithController(ctx, tx, issue.Key, rec)
+	}
+	notice, err := record.ControllerNoticeOf(rec)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, notice)
+}
+
+// ClaimWriteRefusedNotice is the claim-write-refused notice of issue, built from the fact's
+// fields alone: the claim's role and generation, the store call that was refused, the state the
+// store holds and the state the daemon tried to write, and the SQLSTATE and the constraint. A
+// refusal the store made itself has no SQLSTATE, and its rule word stands in the constraint's
+// place (supervise.RowRefusedError.Rule, supervise.RuleOtherDelivery).
+func ClaimWriteRefusedNotice(issue string, fact intake.ClaimWriteRefused) texts.ClaimWriteRefusedRecord {
+	return texts.ClaimWriteRefusedRecord{NoticeHead: texts.NoticeHead{Kind: texts.ClaimWriteRefused, Issue: issue}, Role: fact.Role,
+		Generation: fact.Generation, StoreCall: fact.Store, StoredState: string(fact.Stored), RefusedState: string(fact.Refused),
+		SQLState: fact.SQLState, Constraint: fact.Constraint}
 }
 
 // memoryGuardKill tells the role whose process an issue pod's memory guard ended, or a microVM

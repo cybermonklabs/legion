@@ -106,7 +106,7 @@ func sixtyCheckTexts(t *testing.T) []checksTally {
 	t.Helper()
 	fact, _, _ := sixtyChecks()
 	pool := migratedPool(t)
-	seedMergeStateRound(t, pool, record.MergeStateBlocked)
+	seedMergeStateRound(t, pool, record.MergeStateBehind)
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	apply("settled", fact)
 	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
@@ -138,7 +138,7 @@ func sixtyCheckTexts(t *testing.T) []checksTally {
 	}
 	reviewing := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Reviewing}
 	assignment := PhaseAssignment(reviewing, WorkingCopy(reviewing, nil), record.PhaseRow{}, &pr,
-		PhaseMove{Retried: "architect", Stuck: &StuckRound{Cause: texts.CauseMergeState, Head: headOne, MergeState: string(record.MergeStateBlocked)}})
+		PhaseMove{Retried: "architect", Stuck: &StuckRound{Cause: texts.CauseMergeState, Head: headOne, MergeState: string(record.MergeStateBehind)}})
 	kept := keptStatuses(pr, headOne)
 	wakeFact := fact
 	wakeFact.Statuses = kept

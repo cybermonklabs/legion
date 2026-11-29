@@ -182,5 +182,11 @@ body: |-
   LINE SEPARATOR or PARAGRAPH SEPARATOR: the writer writes each as a space, so an issue's title that
   holds one stays on its field's line. A queued changes request from an earlier release matches
   the current request only if its whole reason matches. A shared prefix does not match.
+  The texts that main added while this change was open state their facts as fields too, each a kind
+  on the one list: the `awaiting-children`, `basis-ended`, `basis-changes-requested`,
+  `resting-root`, `merge-holds-changed`, `hook-prompt-undelivered`, `workspace-kept`,
+  `workspace-taken` and `claim-write-refused` notices, the `merger-holds-changed`, `pod-kept`,
+  `phase-ended`, `merge-forward-dropped` and `merge-forward-withdrawn` role messages, and the
+  `children-merged` and `resting-roots` parts of a task.
   A rollback past this release is a roll forward (docs/kubernetes.md, "Rolling back the release that
   carries a person's words in the daemon's texts").

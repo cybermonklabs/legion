@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // personApprovalAt is a person's approval of head - an account with write access to the
@@ -91,12 +91,12 @@ func TestAPersonsApprovalOfAHeadTheReviewerDidNotReadStaysStuck(t *testing.T) {
 	t.Parallel()
 	submitted := time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name   string
-		commit string
-		told   string
+		name        string
+		commit      string
+		completedAt string
 	}{
-		{name: "the reviewer completes at the head before the push", commit: headOne, told: "completed its round at " + headOne},
-		{name: "the reviewer completes at no head", commit: "", told: "completed its round at no head"},
+		{name: "the reviewer completes at the head before the push", commit: headOne, completedAt: headOne},
+		{name: "the reviewer completes at no head", commit: "", completedAt: texts.CompletedAtNone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -112,8 +112,10 @@ func TestAPersonsApprovalOfAHeadTheReviewerDidNotReadStaysStuck(t *testing.T) {
 				t.Fatalf("after the reviewer completed at %q the issue is in %s, want reviewing: the reviewer never read %s", tc.commit, got, headTwo)
 			}
 			told := reviewStuckNotices(t, pool)
-			if len(told) != 1 || !strings.Contains(told[0].Reason, "a person approved head "+headTwo) || !strings.Contains(told[0].Reason, tc.told) {
-				t.Fatalf("review-stuck notices %+v, want one naming the person's approval of %s and %q", told, headTwo, tc.told)
+			if len(told) != 1 || told[0].Cause != texts.CauseApprovedOtherCode || !told[0].ApprovedByPerson || told[0].ApprovedHead != headTwo ||
+				told[0].CompletedAt != tc.completedAt {
+				t.Fatalf("review-stuck notices %+v, want one for the person's approval of %s (approved_by_person, approved_head), the reviewer completed at %q (completed_at)",
+					told, headTwo, tc.completedAt)
 			}
 			apply("the reviewer's approval of the new head", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 3, State: "approved",
 				CommitID: headTwo, Author: testReviewApp, Body: reviewBody("ship it", headTwo), SubmittedAt: submitted.Add(2 * time.Minute)})

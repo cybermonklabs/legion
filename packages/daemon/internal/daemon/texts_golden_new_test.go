@@ -4,18 +4,21 @@ import (
 	"errors"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/texts"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // newKinds adds the samples of the kinds main's texts joined the list as: the children-merged and
 // resting-roots parts of a task, the notices of a parent's wait on its children, of a step's wait
-// on an ancestor's approval, of the merge holds, of an undelivered hook prompt and of a pod kept or
-// taken, and the role messages of a merge holds change, a pod kept, a phase ended and a merge
+// on an ancestor's approval, of the merge holds, of an undelivered hook prompt, of a pod kept or
+// taken and of a claim write the store refused, and the role messages of a merge holds change, a
+// pod kept, a phase ended and a merge
 // forward dropped or withdrawn. Each record is built by the daemon's own builder where it is
 // exported to this package, and from its fields where the builder is another package's own.
 func (b *goldenBuild) newKinds(r goldenRendering) {
@@ -150,6 +153,18 @@ func (b *goldenBuild) newNotices(r goldenRendering) {
 		Err: errors.New(r.words("taken/read-error", 20))})
 	b.notice(r, "launch", arch, launch, goldenWant("issue", parent, "taken_by", texts.TakenByLaunch, "role", claim.RoleReviewer, "why", launch.Why,
 		"sandbox", launch.Sandbox, "with_pod", true, "read_error", launch.ReadError, "repo", r.repo))
+
+	// claim-write-refused: the server's refusal of a phase worker's claim write, and the store's own
+	// refusal of a tree architect's, told to the controller alone.
+	refusedAt := uint64(2 + r.n)
+	server := workflow.ClaimWriteRefusedNotice(parent, intake.ClaimWriteRefused{Issue: parent, Role: claim.RoleImplementer, Tree: ancestor,
+		Store: "PutClaim", Stored: supervise.StateWorking, Refused: supervise.StateSuspended, Generation: refusedAt, SQLState: "23514", Constraint: "claims_state_check"})
+	b.notice(r, "server", arch, server, goldenWant("issue", parent, "role", claim.RoleImplementer, "generation", refusedAt, "store_call", "PutClaim",
+		"stored_state", string(supervise.StateWorking), "refused_state", string(supervise.StateSuspended), "sqlstate", "23514", "constraint", "claims_state_check"))
+	itself := workflow.ClaimWriteRefusedNotice(parent, intake.ClaimWriteRefused{Issue: parent, Role: claim.RoleArchitect, Tree: parent,
+		Store: "RetireDelivery", Stored: supervise.StateIdle, Refused: supervise.StateRetired, Generation: refusedAt, Constraint: supervise.RuleOtherDelivery})
+	b.notice(r, "store", claim.RoleController, itself, goldenWant("issue", parent, "role", claim.RoleArchitect, "generation", refusedAt, "store_call", "RetireDelivery",
+		"stored_state", string(supervise.StateIdle), "refused_state", string(supervise.StateRetired), "constraint", supervise.RuleOtherDelivery))
 }
 
 func (b *goldenBuild) newRoleMessages(r goldenRendering) {

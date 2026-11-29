@@ -154,8 +154,8 @@ func TestAResumeAnsweredByAChangesRequestAnApprovalSupersededNamesTheApproval(t 
 	r.review(intake.DispatchArtifactApproved, 19, "")
 	r.runStart(id)
 	task := r.prompted()
-	mustName(t, "the resume task", task, "approved at version 19", "asks for no revision now", "design gate is open")
-	mustNotName(t, "the resume task", task, "version 13", "revise", "register_gate")
+	mustName(t, "the resume task", task, "\nact: changes_requested\n", "\nlater_approval: 19\n", "\ngate_open: true\n")
+	mustNotName(t, "the resume task", task, "\nversion: 13\n", "\ndocument_version: 13\n", "<reason>")
 	held := r.machine().Claim().Pending
 	if held == nil || len(held.Resume) == 0 || held.Task == "" || !strings.Contains(task, held.Task) {
 		t.Fatalf("the delivery after its send = %+v, want it to keep the wait it is written from and the text it was sent as", held)
@@ -170,8 +170,8 @@ func TestAResumeAnsweredByAChangesRequestStillStandingNamesIt(t *testing.T) {
 	id := answeredByChanges(r)
 	r.runStart(id)
 	task := r.prompted()
-	mustName(t, "the resume task", task, "requested changes to your primary document on LEGION-451 at version 13", "revise the primary document as they ask",
-		"not approved at version 13")
+	mustName(t, "the resume task", task, "\nact: changes_requested\n", "\nversion: 13\n", "\ndocument_version: 13\n", "\ngate_open: false\n",
+		"<reason>\nsplit it\n</reason>")
 }
 
 // The replay of dispatch://INFRA-2964. Two approval requests were made for version 13: the first
@@ -199,8 +199,8 @@ func TestAResumeAfterTheSecondOfTwoRequestsOfOneVersionIsApprovedNamesNeitherSta
 	r.review(intake.DispatchArtifactApproved, 13, "")
 	r.runStart(id)
 	task := r.prompted()
-	mustName(t, "the resume task", task, "A person answered your ask "+mainPathAsk, "approved at version 13")
-	mustNotName(t, "the resume task", task, first, second, "not approved", "approval request", "register_gate")
+	mustName(t, "the resume task", task, "\nact: ask\n", "\nask: \"dispatch://"+r.key+"/ask/"+mainPathAsk+"\"\n", "\ndocument_version: 13\n", "\ngate_open: true\n")
+	mustNotName(t, "the resume task", task, first, second, "\ngate_open: false\n", "\napproval_request:", "\nwith_person", "\nwaiting_on_you")
 }
 
 // A resume and the catch-up of the same launch, both queued while the gate stood closed at version
@@ -246,18 +246,18 @@ func TestAResumeAndTheCatchUpOfItsLaunchStateOneGateVersion(t *testing.T) {
 	if len(gates) != 1 || gates[0].Version != 19 || gates[0].Approved != 19 || !gates[0].Open {
 		t.Fatalf("the delivered catch-up states the gates %+v, want the spec at version 19, approved at 19", gates)
 	}
-	mustName(t, "the resume task of the same launch", task, "approved at version 19")
-	mustNotName(t, "the resume task of the same launch", task, "version 13")
+	mustName(t, "the resume task of the same launch", task, "\nlater_approval: 19\n", "\ndocument_version: 19\n")
+	mustNotName(t, "the resume task of the same launch", task, "\nversion: 13\n", "\ndocument_version: 13\n")
 }
 
-// The kept-approval sentence a start names (workflow.KeptDecisionsTask: approved at 2, now at 3,
+// The kept approval a start names (workflow.KeptDecisionsTask: the approved field at 2, latest at 3,
 // request approval of 3) is asked again where the held task is sent: once the gate records the
 // person's approval of version 3, the record no longer supports it, and the task is sent with the
-// person's other decision and without it. With the gate as the re-admission left it, the sentence
+// person's other decision and without it. With the gate as the re-admission left it, the approval
 // is sent.
 func TestAKeptApprovalALaterApprovalSupersededIsDroppedFromTheHeldTask(t *testing.T) {
 	t.Parallel()
-	const sentence = "A person approved version 2 of the primary document"
+	const approvalField = "\napproved: 2\n"
 	for _, approved := range []bool{true, false} {
 		t.Run(fmt.Sprintf("approved since %t", approved), func(t *testing.T) {
 			r := newMainPathRig(t, true)
@@ -270,7 +270,7 @@ func TestAKeptApprovalALaterApprovalSupersededIsDroppedFromTheHeldTask(t *testin
 			ref := r.decide(mainPathAsk)
 			r.admitPass()
 			r.runStarts()
-			if pending := r.machine().Claim().Pending; pending == nil || !strings.Contains(pending.Task, sentence) {
+			if pending := r.machine().Claim().Pending; pending == nil || !strings.Contains(pending.Task, approvalField) {
 				t.Fatalf("the architect's pending task = %#v, want the start's task naming the kept approval", pending)
 			}
 			gate := record.DesignGate{LatestVersion: 3, ApprovedVersion: new(2)}
@@ -281,8 +281,8 @@ func TestAKeptApprovalALaterApprovalSupersededIsDroppedFromTheHeldTask(t *testin
 			r.bringUp()
 			task := r.prompted()
 			mustName(t, "the held task", task, ref)
-			if strings.Contains(task, sentence) == approved {
-				t.Fatalf("the held task %q names %q = %t, want %t", task, sentence, approved, !approved)
+			if strings.Contains(task, approvalField) == approved {
+				t.Fatalf("the held task %q names %q = %t, want %t", task, approvalField, approved, !approved)
 			}
 		})
 	}

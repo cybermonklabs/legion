@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -210,19 +212,25 @@ func (w planWorld) phaseOf(t *testing.T) phase.Phase {
 	return got.Phase
 }
 
-// notTaken is the reason of each plan-not-taken notice the outbox holds for LEGION-209.
-func (w planWorld) notTaken(t *testing.T) []string {
+// notTaken is each plan-not-taken notice the outbox holds for LEGION-209, as its record.
+func (w planWorld) notTaken(t *testing.T) []texts.PlanNotTakenRecord {
 	t.Helper()
-	rows, err := w.h.store.Pool().Query(context.Background(), `select payload->>'reason' from outbox
+	rows, err := w.h.store.Pool().Query(context.Background(), `select payload from outbox
 		where issue = 'LEGION-209' and kind = 'notice' and payload->>'kind' = 'plan-not-taken' order by id`)
 	if err != nil {
 		t.Fatalf("read the plan-not-taken notices: %v", err)
 	}
-	reasons, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	payloads, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
 	if err != nil {
 		t.Fatalf("read the plan-not-taken notices: %v", err)
 	}
-	return reasons
+	notices := make([]texts.PlanNotTakenRecord, len(payloads))
+	for i, payload := range payloads {
+		if err := json.Unmarshal(payload, &notices[i]); err != nil {
+			t.Fatalf("decode the plan-not-taken notice %s: %v", payload, err)
+		}
+	}
+	return notices
 }
 
 // A version that a first step passed over is no duplicate of the give that was passed over, though
@@ -395,7 +403,7 @@ func TestAnOwnersGiveOverAnEarlierOwnersVersionIsStoredAndRuns(t *testing.T) {
 				t.Errorf("LEGION-209 after its first step stands in %s, want implementing, the first step of the root's architect's version", got)
 			}
 			if got := w.notTaken(t); len(got) != 0 {
-				t.Errorf("the plan-not-taken notices of LEGION-209 = %q, want none", got)
+				t.Errorf("the plan-not-taken notices of LEGION-209 = %+v, want none", got)
 			}
 		})
 	}
@@ -425,7 +433,7 @@ func TestAVersionRunsWhileOneOfItsGiversOwnsTheIssue(t *testing.T) {
 		t.Errorf("LEGION-209 after its first step stands in %s, want implementing, the first step of version 1", got)
 	}
 	if got := w.notTaken(t); len(got) != 0 {
-		t.Errorf("the plan-not-taken notices of LEGION-209 = %q, want none", got)
+		t.Errorf("the plan-not-taken notices of LEGION-209 = %+v, want none", got)
 	}
 }
 
@@ -456,10 +464,12 @@ func TestAVersionEveryGiverOfWhichLeftIsPassedOver(t *testing.T) {
 		if got := w.phaseOf(t); got != phase.Planning {
 			t.Errorf("LEGION-209 after its first step stands in %s, want planning, the first of the default steps", got)
 		}
-		want := []string{"The first step of LEGION-209 took no plan of an earlier owner: version 1 of document " + childDoc + ", given by " +
-			string(w.third.token) + " and " + string(w.sub.token) + ". It runs the default steps. To run a plan it did not take, give it again with register_plan as your own."}
-		if got := w.notTaken(t); !slices.Equal(got, want) {
-			t.Errorf("the plan-not-taken notices of LEGION-209 = %q, want %q", got, want)
+		want := []texts.PlanNotTakenRecord{{NoticeHead: texts.NoticeHead{Kind: texts.PlanNotTaken, Issue: "LEGION-209"}, Why: texts.PlanNotTakenEarlierOwner,
+			NotTaken: []texts.PlanVersionFacts{{Version: 1, Artifact: childDoc, GivenBy: string(w.third.token), EarlierGivers: []string{string(w.sub.token)}}},
+			Runs:     texts.PlanRunsDefault}}
+		if got := w.notTaken(t); !reflect.DeepEqual(got, want) {
+			t.Errorf("the plan-not-taken notices of LEGION-209 = %+v, want %+v: version 1 of document %s, given by %s and %s, which runs the default steps", got, want,
+				childDoc, w.third.token, w.sub.token)
 		}
 	})
 
