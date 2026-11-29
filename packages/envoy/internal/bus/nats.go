@@ -212,9 +212,11 @@ func WithReplicas(n int) ConnectOption {
 
 // WithStreamSubjectsRefresh replaces streamSubjectsRefresh for one client, so a test can see the
 // client read the deployed subjects again without waiting a minute, or hold that read off for the
-// whole of a window in which it counts what the client's connection sends. It is exported for the
-// tests of the programs that connect through this package, as WithKeepInterval is: no deployment
-// sets it, and no caller outside a test may.
+// whole of a window in which it counts what the client's connection sends. The period is armed on
+// the client's clock (WithClock, followDeployedSubjects): on a clocktest.Fake, which reports it
+// armed (AwaitArmedAt), a test moves the client's time to the period rather than shorten it. It is
+// exported for the tests of the programs that connect through this package, as WithKeepInterval
+// is: no deployment sets it, and no caller outside a test may.
 func WithStreamSubjectsRefresh(every time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.streamSubjectsRefresh = every })
 }
@@ -426,15 +428,16 @@ func WithStartClock(c clock.Clock) ConnectOption {
 // (PublishReportingDuplicate, Publish) and of a core publish (PublishCoreContext), each through
 // clock.WithShownTimeout, so nats.go's flush still sees a deadline; the back-off between two
 // attempts of a recovery (recoverUntilHealthy); the re-read of a connection a send waits for
-// (reconnectRecheck); Drain's deadline and its deliveries' share of it; and the period of each
-// connection's life check (lifeCheckEvery). A stored publish (publishStoredEnvelope,
-// publishStoredRaw) keeps its bound on WithPublishAcknowledgementClock's clock, the credential
-// wait's own waits stay on WithStartClock's, the keeper's period on WithKeepClock's and a publish
-// window's on WithWindowClock's. nil keeps clock.Real. A test hands it a clocktest.Fake, which
-// reports each wait the client arms (Armed, AwaitArmedAt), and moves the fake past a wait once the
-// code has armed it, rather than wait it out. It is exported for the tests of the programs that
-// connect through this package, as WithKeepInterval is: no deployment sets it, and no caller
-// outside a test may.
+// (reconnectRecheck); Drain's deadline and its deliveries' share of it; the period of the client's
+// reads of the deployed stream's subjects (followDeployedSubjects: streamSubjectsRefresh, or
+// WithStreamSubjectsRefresh's); and the period of each connection's life check (lifeCheckEvery). A
+// stored publish (publishStoredEnvelope, publishStoredRaw) keeps its bound on
+// WithPublishAcknowledgementClock's clock, the credential wait's own waits stay on WithStartClock's,
+// the keeper's period on WithKeepClock's and a publish window's on WithWindowClock's. nil keeps
+// clock.Real. A test hands it a clocktest.Fake, which reports each wait the client arms (Armed,
+// AwaitArmedAt), and moves the fake past a wait once the code has armed it, rather than wait it out.
+// It is exported for the tests of the programs that connect through this package, as
+// WithKeepInterval is: no deployment sets it, and no caller outside a test may.
 func WithClock(c clock.Clock) DialOption {
 	return func(o *connectOpts) { o.clock = c }
 }
@@ -1230,25 +1233,28 @@ func (c *Client) readDeployedSubjectsUntilRead(ctx context.Context, conn *nats.C
 const streamInfoSubject = "$JS.API.STREAM.INFO." + Stream
 
 // followDeployedSubjects reads the deployed stream's subjects every interval, while the client is
-// connected, until the client stops or the server refuses the read.
+// connected, until the client stops or the server refuses the read. Each period is a tick of a
+// clock.Ticker on the client's clock (WithClock), which on clock.Real comes as a time.Ticker's
+// does, and the tick after each is armed only once that tick's read has returned or been skipped,
+// so a test that sees the next period armed on a clocktest.Fake knows the read before it has ended.
+// No read comes before the first tick, one interval after the loop starts.
 func (c *Client) followDeployedSubjects(every time.Duration) {
-	ticker := time.NewTicker(every)
-	defer ticker.Stop()
+	ticks := clock.NewTicker(c.ownClock(), every, false)
+	defer ticks.Stop()
 	for {
 		select {
 		case <-c.stopCh:
 			return
-		case <-ticker.C:
+		case <-ticks.C():
+			ticks.Took()
 		}
 		c.mu.Lock()
 		conn := c.Conn
 		c.mu.Unlock()
-		if !conn.IsConnected() {
-			continue
-		}
-		if c.subjectsRefused.Load() || !c.followRead(conn) {
+		if conn.IsConnected() && (c.subjectsRefused.Load() || !c.followRead(conn)) {
 			return
 		}
+		ticks.Next()
 	}
 }
 

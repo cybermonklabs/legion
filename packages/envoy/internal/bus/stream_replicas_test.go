@@ -120,6 +120,7 @@ func TestAReconcileOnTheClusterKeepsTheCopiesTheByteLimitTheIDAndTheLimitsItDoes
 			{"setting 1 and no byte limit", []ConnectOption{WithReplicas(1)}},
 		} {
 			t.Run(drift.name+"/"+start.name, func(t *testing.T) {
+				t.Parallel()
 				cluster, js := startClusterJetStream(t)
 				deployed := deployedClusterStream(drift.change)
 				cluster.CreateStream(t, deployed)
@@ -362,7 +363,7 @@ func TestAFullStreamRefusesAPublishAndKeepsEveryStoredMessage(t *testing.T) {
 		t.Fatalf("stream state = %+v, want sequences 1 through %d", before.State, stored)
 	}
 
-	if err := <-client.WindowUntil(nil).PublishAsync(envelope(stored)); !errors.Is(err, ErrStreamFull) || errors.Is(err, ErrRefused) {
+	if err := testwait.Receive(t, "the answer to a window's send into the full stream", client.WindowUntil(nil).PublishAsync(envelope(stored))); !errors.Is(err, ErrStreamFull) || errors.Is(err, ErrRefused) {
 		t.Fatalf("a window's send into the full stream = %v, want ErrStreamFull and no ErrRefused", err)
 	}
 	if err := client.Publish(envelope(stored + 1)); !errors.Is(err, ErrStreamFull) {
@@ -393,17 +394,40 @@ func TestAFullStreamRefusesAPublishAndKeepsEveryStoredMessage(t *testing.T) {
 
 // A raise while a publisher sends loses nothing the stream acknowledged: every publish is either
 // acknowledged and then stored at its sequence, or answered with an error.
+//
+// A publish across the raise can draw no answer. Rather than wait ten seconds for it, the publisher
+// waits 250 ms for each send's answer (nats.AckWait) and sends the message again each time that
+// wait runs out, nats.go's timeout or context.DeadlineExceeded; an answer that is an error is
+// counted as failed. Three things keep the row as strict as one long wait. Every send of a message
+// carries that message's MsgId (nats.MsgId), so the stream's duplicate check answers a send of a
+// message it already stored with the first copy's sequence (PubAck.Sequence, PubAck.Duplicate),
+// where the row then reads the message back. The stream the row's starts create keeps streamCfg's
+// duplicate window, streamDuplicateWindow (72 h), longer than the span over which one message is
+// sent again, which ends at the shared wait's give-up. And a message the stream never answers is
+// sent again until that give-up (testwait.Context), never for a count of tries: the publisher stops
+// there, and the wait for it fails naming the message.
 func TestRaisingTheStreamWhileAPublisherSendsKeepsEveryAcknowledgedMessage(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
 	startOnCluster(t, cluster, WithReplicas(1))
 
+	send := func(data string) (*nats.PubAck, error) {
+		return js.Publish("notifications.agent.publisher", []byte(data), nats.MsgId(data), nats.AckWait(250*time.Millisecond))
+	}
 	acked := map[uint64]string{}
 	var failed int
+	// Where the publisher is, which the wait for it reads: the message it sends and whether it was
+	// answered, and, once it has sent its last message, finished.
+	var mu sync.Mutex
+	place, finished := "no message sent yet", false
+	mark := func(now string, last bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		place, finished = now, last
+	}
+	ctx := testwait.Context(t)
 	raised := make(chan struct{})
-	done := make(chan struct{})
 	go func() {
-		defer close(done)
 		after := 0
 		for i := 0; after < 50; i++ {
 			select {
@@ -412,17 +436,33 @@ func TestRaisingTheStreamWhileAPublisherSendsKeepsEveryAcknowledgedMessage(t *te
 			default:
 			}
 			data := fmt.Sprintf("message %d", i)
-			ack, err := js.Publish("notifications.agent.publisher", []byte(data), nats.MsgId(data))
+			var ack *nats.PubAck
+			var err error
+			for sends := 1; ; sends++ {
+				if ctx.Err() != nil {
+					return
+				}
+				mark(fmt.Sprintf("%s, sent %d times with no answer yet", data, sends), false)
+				if ack, err = send(data); !errors.Is(err, nats.ErrTimeout) && !errors.Is(err, context.DeadlineExceeded) {
+					mark(fmt.Sprintf("%s, answered on its send %d", data, sends), false)
+					break
+				}
+			}
 			if err != nil {
 				failed++
 				continue
 			}
 			acked[ack.Sequence] = data
 		}
+		mark("its last message, answered", true)
 	}()
 	startOnCluster(t, cluster, WithReplicas(3))
 	close(raised)
-	<-done
+	testwait.Until(t, "the publisher to have its 50 messages after the raise answered (the last read is the message it was sending)", func() (string, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		return place, finished
+	})
 
 	testnats.AwaitSettledStream(t, js, Stream)
 	if len(acked) == 0 {
@@ -466,7 +506,7 @@ func TestTwoStartsRaisingOneStreamAtOnceBothSucceed(t *testing.T) {
 			_, errs[i] = EnsureKeyValue(t.Context(), client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
 		}()
 	}
-	wg.Wait()
+	testwait.Returns(t, "both starts to return", wg.Wait)
 	for i, err := range errs {
 		if err != nil {
 			t.Errorf("start %d: %v", i, err)
@@ -690,6 +730,7 @@ func TestARefusedStreamNamesTheSettingsItCarried(t *testing.T) {
 		{"an update to a byte limit the server cannot reserve", true, []ConnectOption{WithStreamMaxBytes(tooLarge)}, fmt.Sprintf("%s=%d: ", StreamMaxBytesEnvVar, tooLarge)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			_, uri := testnats.StartConfig(t, boundedStoreConfig, []string{"-js"}, true)
 			if row.deploy {
 				client, err := ConnectOwningStream([]string{uri})

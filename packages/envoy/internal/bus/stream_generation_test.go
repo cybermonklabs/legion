@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -20,15 +21,13 @@ import (
 const generationKey = "dispatch.stream-generation"
 
 // rawJetStream is a JetStream context on a plain connection to url, which ensures nothing: the
-// test plays another build's process with it. Its requests have no span of their own, since an
-// answer can come late on a loaded machine with nothing wrong: they end at the test binary's
-// deadline (testnats.MaxWait).
+// test plays another build's process with it. The connection is testnats.Connect's, which waits
+// for the server and its JetStream to answer with no dial timeout of the test's own, and closes
+// when the test ends. Its requests have no span of their own, since an answer can come late on a
+// loaded machine with nothing wrong: they end at the test binary's deadline (testnats.MaxWait).
 func rawJetStream(t *testing.T, url string) nats.JetStreamContext {
 	t.Helper()
-	conn, err := nats.Connect(url, nats.Timeout(5*time.Second))
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
+	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -161,11 +160,13 @@ func TestAnOwningClientStampsItsGenerationOnAnUnstampedStream(t *testing.T) {
 }
 
 // A stream deleted while an owning client runs is created again when the client reconnects, so a
-// stream lost while a process runs does not stay lost until the process restarts.
+// stream lost while a process runs does not stay lost until the process restarts. The client
+// redials every few milliseconds (WithReconnectWait) in place of the bus's second, which no verdict
+// reads: the row waits for the stream to be back, however long the redial took.
 func TestAStreamDeletedWhileTheClientRunsIsRecreatedOnItsReconnect(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, WithReconnectWait(10*time.Millisecond))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -190,7 +191,7 @@ func TestAStreamDeletedWhileTheClientRunsIsRecreatedOnItsReconnect(t *testing.T)
 		t.Fatalf("open JetStream: %v", err)
 	}
 	var info *nats.StreamInfo
-	testwait.UntilPolling(t, 100*time.Millisecond, "the client to recreate the stream once it reconnected (the last read is the stream read's error)", func() (string, bool) {
+	testwait.Until(t, "the client to recreate the stream once it reconnected (the last read is the stream read's error)", func() (string, bool) {
 		read, err := checkerJS.StreamInfo(Stream)
 		info = read
 		return fmt.Sprint(err), err == nil
@@ -218,6 +219,7 @@ func TestATopicOnlyTheDeployedStreamCapturesIsPublishedThroughJetStream(t *testi
 		{"a client that owns no stream", Connect},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			uri := testnats.URL(t)
 			js := rawJetStream(t, uri)
 			newer := *streamCfg
@@ -270,7 +272,13 @@ func TestATopicOnlyTheDeployedStreamCapturesIsPublishedThroughJetStream(t *testi
 
 // A client follows a subject a newer build adds while the client runs: it reads the deployed
 // subjects again every streamSubjectsRefresh, whether it owns the stream or not, and then publishes
-// a topic under the new subject through JetStream with its MsgId.
+// a topic under the new subject through JetStream with its MsgId. The read's period runs on the
+// client's clock (WithClock), which the row makes a clocktest.Fake: once the newer build has added
+// its subject, the row waits for the client's first period, streamSubjectsRefresh after it
+// connected, to be armed on the fake, finds the topic still sent over core NATS, since no read
+// comes before its period's tick, and then moves the fake to that period and waits for the topic
+// to take JetStream. A read whose period ran on the wall clock would arm nothing on the fake, and
+// the wait for the period fails naming it.
 func TestAClientFollowsASubjectANewerBuildAddsWhileItRuns(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.x.y"
@@ -282,6 +290,7 @@ func TestAClientFollowsASubjectANewerBuildAddsWhileItRuns(t *testing.T) {
 		{"a client that owns no stream", Connect},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			uri := testnats.URL(t)
 			js := rawJetStream(t, uri)
 			current := *streamCfg
@@ -290,7 +299,9 @@ func TestAClientFollowsASubjectANewerBuildAddsWhileItRuns(t *testing.T) {
 			if _, err := js.AddStream(&current); err != nil {
 				t.Fatalf("create the stream: %v", err)
 			}
-			client, err := tc.connect([]string{uri}, WithStreamSubjectsRefresh(50*time.Millisecond))
+			start := time.Now()
+			fake := clocktest.New(start)
+			client, err := tc.connect([]string{uri}, WithClock(fake))
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -305,7 +316,13 @@ func TestAClientFollowsASubjectANewerBuildAddsWhileItRuns(t *testing.T) {
 			if _, err := js.UpdateStream(&newer); err != nil {
 				t.Fatalf("the newer build adds its subject: %v", err)
 			}
-			testwait.Until(t, "the client to send "+topic+" through JetStream once the stream captured it (the last read is whether it still sent it over core NATS)", func() (bool, bool) {
+			period := start.Add(streamSubjectsRefresh)
+			fake.AwaitArmedAt(t, "the client's first read of the deployed subjects since it connected", period)
+			if !client.UsesCoreTransport(topic) {
+				t.Fatalf("%s takes JetStream before the client's clock reached its first read of the deployed subjects", topic)
+			}
+			fake.Set(period)
+			testwait.Until(t, "the client to send "+topic+" through JetStream once its clock reached its read of the deployed subjects (the last read is whether it still sent it over core NATS)", func() (bool, bool) {
 				core := client.UsesCoreTransport(topic)
 				return core, !core
 			})
@@ -335,7 +352,10 @@ func TestAClientFollowsASubjectANewerBuildAddsWhileItRuns(t *testing.T) {
 // reads the deployed stream's subjects at its first connection, as a client that waits reads them
 // at connect: an owning client through its ensure of the stream, any other through its read. A
 // topic under a subject only a newer build added then takes JetStream at once, without waiting a
-// streamSubjectsRefresh.
+// streamSubjectsRefresh, which the client sets to an hour so that no such read comes in the row.
+// A background client dials its first connection as nats.go redials a dropped one, so the client
+// redials every few milliseconds (WithReconnectWait) in place of the bus's second, which no verdict
+// reads: the row waits for the topic to take JetStream, however long the dial took.
 func TestABackgroundClientReadsTheDeployedSubjectsAtItsFirstConnection(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.x.y"
@@ -347,6 +367,7 @@ func TestABackgroundClientReadsTheDeployedSubjectsAtItsFirstConnection(t *testin
 		{"a client that owns no stream", Connect},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			srv, uri := testnats.Start(t)
 			js := rawJetStream(t, uri)
 			newer := *streamCfg
@@ -358,7 +379,7 @@ func TestABackgroundClientReadsTheDeployedSubjectsAtItsFirstConnection(t *testin
 			}
 			srv.Stop(t)
 
-			client, err := tc.connect([]string{uri}, WithConnectInBackground(), WithStreamSubjectsRefresh(time.Hour))
+			client, err := tc.connect([]string{uri}, WithConnectInBackground(), WithReconnectWait(10*time.Millisecond), WithStreamSubjectsRefresh(time.Hour))
 			if err != nil {
 				t.Fatalf("connect while the server is down: %v", err)
 			}
