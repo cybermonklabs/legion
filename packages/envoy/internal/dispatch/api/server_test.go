@@ -571,6 +571,12 @@ func awaitArmedCountAt(t *testing.T, fake *clocktest.Fake, what string, at time.
 // names them keeps what it names, which is how a test stands up a stalled session.
 func writeSessionRecord(t *testing.T, w http.ResponseWriter, sessionsJSON, sessionID string) {
 	t.Helper()
+	writeSessionRecordAt(t, w, sessionsJSON, sessionID, time.Now())
+}
+
+// writeSessionRecordAt uses the server's clock for any missing last_seen.
+func writeSessionRecordAt(t *testing.T, w http.ResponseWriter, sessionsJSON, sessionID string, now time.Time) {
+	t.Helper()
 	var rows []map[string]any
 	if err := json.Unmarshal([]byte(sessionsJSON), &rows); err != nil {
 		t.Errorf("decode the stub listener's sessions: %v", err)
@@ -585,7 +591,7 @@ func writeSessionRecord(t *testing.T, w http.ResponseWriter, sessionsJSON, sessi
 			row["state"] = envoy.StateLive
 		}
 		if _, named := row["last_seen"]; !named {
-			row["last_seen"] = time.Now().UnixMilli()
+			row["last_seen"] = now.UnixMilli()
 		}
 		_ = json.NewEncoder(w).Encode(row)
 		return

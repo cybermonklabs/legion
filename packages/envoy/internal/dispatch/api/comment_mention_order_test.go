@@ -205,7 +205,8 @@ func TestAMentionCopyKeepsTheIssueOrder(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Logf("start %s", time.Now().UTC().Format(time.RFC3339Nano))
-			listener, state := newMentionListener(t)
+			clock := clocktest.Held()
+			listener, state := newMentionListenerOn(t, clock.Now)
 			// The deployment publishes its events through an outbox, which runs beside the server
 			// below, so a mention's send keeps its order behind the events that outbox still owes.
 			// The listener answers every call at once - a send the test stalls is released by the
@@ -213,7 +214,7 @@ func TestAMentionCopyKeepsTheIssueOrder(t *testing.T) {
 			// runs on the server's clock (Deps.Clock): it is held still, which ends no listener call
 			// and no lookup by a timer. The outbox and the sender's parks run on their own clocks.
 			handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
-				envoyURL: listener.URL, clock: clocktest.Held(), outboxPublishes: true,
+				envoyURL: listener.URL, clock: clock, outboxPublishes: true,
 			})
 			issue := createInteractionIssue(t, handler, "TEST", "A mention after a backed-off event", "before")
 			if tc.fallback {

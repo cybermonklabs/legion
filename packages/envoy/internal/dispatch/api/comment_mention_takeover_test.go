@@ -234,7 +234,7 @@ func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t 
 			mu.Lock()
 			reads = append(reads, clock.Now())
 			mu.Unlock()
-			writeSessionRecord(t, w, `[]`, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
+			writeSessionRecordAt(t, w, `[]`, strings.TrimPrefix(r.URL.Path, "/v1/registry/"), clock.Now())
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -659,7 +659,7 @@ func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			// The registry still holds s1: only its sends are refused.
-			writeSessionRecord(t, w, `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`, "s1")
+			writeSessionRecordAt(t, w, `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`, "s1", clock.Now())
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			var request struct {
 				IdempotencyKey string `json:"idempotency_key"`
@@ -761,7 +761,7 @@ func TestASendTakenFromAHeldLaneStartsItsTakeOverWindowAtItsDelivery(t *testing.
 				defer calls.took()()
 				switch {
 				case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-					writeSessionRecord(t, w, `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`, "s1")
+					writeSessionRecordAt(t, w, `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`, "s1", clock.Now())
 				case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 					var request struct {
 						Message string `json:"message"`

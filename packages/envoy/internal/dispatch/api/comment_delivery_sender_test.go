@@ -87,6 +87,11 @@ func (s mentionListenerSend) is(session, body string) bool {
 
 func newMentionListener(t *testing.T) (*httptest.Server, *mentionListener) {
 	t.Helper()
+	return newMentionListenerOn(t, time.Now)
+}
+
+func newMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server, *mentionListener) {
+	t.Helper()
 	state := &mentionListener{
 		held: map[string]chan struct{}{}, heldLookups: map[string]chan struct{}{},
 		refused:   map[string]struct{}{},
@@ -113,7 +118,7 @@ func newMentionListener(t *testing.T) (*httptest.Server, *mentionListener) {
 		}
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			writeSessionRecord(t, w, senderTestSessions, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
+			writeSessionRecordAt(t, w, senderTestSessions, strings.TrimPrefix(r.URL.Path, "/v1/registry/"), now())
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/reviewer":
 			_, _ = w.Write([]byte(`{"role":"reviewer","holder":"s1","title":"planner","capabilities":["steer"]}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/unheld":
@@ -437,8 +442,9 @@ func allSent(attempts []model.CommentDelivery) bool {
 // comment that waited for its sends would not answer at all, and no clock decides the verdict.
 func TestMentionSendsRunAfterTheCommentHasAnswered(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+	clock := clocktest.Held()
+	listener, state := newMentionListenerOn(t, clock.Now)
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clock})
 	release := state.hold("s1", "s2", "s3")
 	defer release()
 	issue := createInteractionIssue(t, handler, "TEST", "Mentions after the answer", "before")
@@ -477,8 +483,9 @@ func TestMentionSendsRunAfterTheCommentHasAnswered(t *testing.T) {
 // cut short would key that send by the role's string, on a lane of its own.
 func TestMentionSendsReachOneRecipientInTheOrderItsCommentsWereAccepted(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+	clock := clocktest.Held()
+	listener, state := newMentionListenerOn(t, clock.Now)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clock})
 	release := state.hold("s1")
 	defer release()
 	issue := createInteractionIssue(t, handler, "TEST", "Mentions in order", "before")
@@ -537,8 +544,9 @@ func queuedLane(sender *mentionSender, commentID string) (laneKey, bool) {
 // client's ends the held send before the test releases it.
 func TestABlockedMentionRecipientDoesNotHoldBackAnother(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
-	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	clock := clocktest.Held()
+	listener, state := newMentionListenerOn(t, clock.Now)
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clock)
 	release := state.hold("s1")
 	defer release()
 	issue := createInteractionIssue(t, handler, "TEST", "A slow recipient", "before")
@@ -577,6 +585,7 @@ func TestMentionLookupsOfOneCommentRunAtOnce(t *testing.T) {
 	var mu sync.Mutex
 	looked := map[string]bool{}
 	together := make(chan struct{})
+	clock := clocktest.Held()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
@@ -600,7 +609,7 @@ func TestMentionLookupsOfOneCommentRunAtOnce(t *testing.T) {
 					return
 				}
 			}
-			writeSessionRecord(t, w, senderTestSessions, session)
+			writeSessionRecordAt(t, w, senderTestSessions, session, clock.Now())
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
 		default:
@@ -609,7 +618,7 @@ func TestMentionLookupsOfOneCommentRunAtOnce(t *testing.T) {
 	}))
 	// A cleanup, not a defer: it runs once the test's context has ended, which lets a held lookup go.
 	t.Cleanup(listener.Close)
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clock})
 	issue := createInteractionIssue(t, handler, "TEST", "Concurrent lookups", "before")
 
 	answered := postMentionedCommentInBackground(t, handler, issue.Key, map[string]any{
@@ -663,10 +672,10 @@ type unansweredLookup struct {
 // held lookup instead of its bound would not answer at all.
 func commentWithAnUnansweredLookup(t *testing.T, lookup unansweredLookup) unansweredLookupComment {
 	t.Helper()
-	listener, state := newMentionListener(t)
+	clock := clocktest.New(time.Now())
+	listener, state := newMentionListenerOn(t, clock.Now)
 	letAnswer := state.holdLookups(lookup.hungPath)
 	defer letAnswer()
-	clock := clocktest.New(time.Now())
 	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clock})
 	issue := createInteractionIssue(t, handler, "TEST", "An unanswered lookup", "before")
 	if lookup.route != "" {
@@ -870,7 +879,8 @@ func TestARouteWhoseOwnLookupGoesUnansweredIsSuppressedForTheSessionItNames(t *t
 // until after the response, so the comment answered with neither answered.
 func TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
+	clock := clocktest.New(time.Now())
+	listener, state := newMentionListenerOn(t, clock.Now)
 	letMentionAnswer := state.holdLookups("/v1/registry/s1")
 	defer letMentionAnswer()
 	letRouteAnswer := state.holdLookups("/v1/registry/s2")
@@ -878,7 +888,6 @@ func TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost(t *t
 	var mu sync.Mutex
 	started := map[string]bool{}
 	reads := 0
-	clock := clocktest.New(time.Now())
 	handler, database, _ := newTestServer(t, testServerOptions{
 		envoyURL: listener.URL, clock: clock,
 		// Production's bound, counted as each lookup reads it.
@@ -1103,9 +1112,10 @@ func TestARollingUpdatesSuccessorSendsTheMentionTheOldProcessAcceptedWhileDraini
 // name.
 func TestTheSweepLeavesABusySendersUnstartedSendsToIt(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
+	clock := clocktest.Held()
+	listener, state := newMentionListenerOn(t, clock.Now)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		store: lapsedStore(t, claimLapsePastTheRun(t)), envoyURL: listener.URL, clock: clocktest.Held(),
+		store: lapsedStore(t, claimLapsePastTheRun(t)), envoyURL: listener.URL, clock: clock,
 	})
 	withMentionClaimRefreshOn(t, served, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "A busy sender", "before")
@@ -1164,8 +1174,9 @@ func TestTheSweepLeavesABusySendersUnstartedSendsToIt(t *testing.T) {
 // send before the row releases it.
 func TestAMentionPastTheQueueBoundIsSentOnceTheQueueDrains(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+	clock := clocktest.Held()
+	listener, state := newMentionListenerOn(t, clock.Now)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clock})
 	served.mentions.mu.Lock()
 	served.mentions.capacity = 2
 	served.mentions.mu.Unlock()
@@ -1219,8 +1230,9 @@ func TestAMentionPastTheQueueBoundIsSentOnceTheQueueDrains(t *testing.T) {
 // the held send before the row releases it.
 func TestAQueueOfOneRefusesASecondSendWhileTheFirstIsInFlight(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+	clock := clocktest.Held()
+	listener, state := newMentionListenerOn(t, clock.Now)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clock})
 	served.mentions.mu.Lock()
 	served.mentions.capacity = 1
 	served.mentions.mu.Unlock()
@@ -1462,9 +1474,10 @@ func postMentionOfS1(t *testing.T, handler http.Handler, issueKey, body string) 
 // releases it.
 func TestAHeldLaneKeepsItsQueuedCommentsInOrderThroughASweep(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
+	clock := clocktest.Held()
+	listener, state := newMentionListenerOn(t, clock.Now)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		store: lapsedStore(t, claimLapsePastTheRun(t)), envoyURL: listener.URL, clock: clocktest.Held(),
+		store: lapsedStore(t, claimLapsePastTheRun(t)), envoyURL: listener.URL, clock: clock,
 	})
 	refreshes := fakeMentionClock()
 	began := refreshes.Now()
@@ -1524,9 +1537,10 @@ func TestAHeldLaneKeepsItsQueuedCommentsInOrderThroughASweep(t *testing.T) {
 // the send still in flight, out of the order the comments were accepted.
 func TestASweepTakesTheQueuedMentionsOfALaneWhoseClaimsLapsed(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
+	clock := clocktest.Held()
+	listener, state := newMentionListenerOn(t, clock.Now)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, clock: clocktest.Held(),
+		envoyURL: listener.URL, clock: clock,
 	})
 	// A sender whose refresh never comes: its loop runs on a fake no one moves, so nothing writes
 	// its claims again.
@@ -1579,9 +1593,10 @@ func TestASweepTakesTheQueuedMentionsOfALaneWhoseClaimsLapsed(t *testing.T) {
 // and the delivery sweep leaves it alone. The repeat queues no second send.
 func TestAKeyedRepeatOfAQueuedMentionLeavesTheSenderHoldingTheNewClaim(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
+	clock := clocktest.Held()
+	listener, state := newMentionListenerOn(t, clock.Now)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, clock: clocktest.Held(),
+		envoyURL: listener.URL, clock: clock,
 	})
 	// Only the refreshes this test makes itself run: the sender's own loop runs on a fake no one
 	// moves.
@@ -1634,9 +1649,10 @@ func TestAKeyedRepeatOfAQueuedMentionLeavesTheSenderHoldingTheNewClaim(t *testin
 // the recipient is handed one copy, the Retry's.
 func TestARetryWhileTheFirstAttemptIsQueuedLeavesTheRecipientOneCopy(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
+	clock := clocktest.Held()
+	listener, state := newMentionListenerOn(t, clock.Now)
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, clock: clocktest.Held(),
+		envoyURL: listener.URL, clock: clock,
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "A retried mention", "before")
 	reached, release := state.stall("s1")

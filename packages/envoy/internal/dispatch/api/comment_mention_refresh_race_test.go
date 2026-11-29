@@ -36,9 +36,10 @@ import (
 // row releases it, and the only refreshes that run are the two the row makes.
 func TestARefreshThatLosesToAKeyedRepeatKeepsTheRepeatsClaim(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
+	clock := clocktest.Held()
+	listener, state := newMentionListenerOn(t, clock.Now)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		store: lapsedStore(t, claimLapsePastTheRun(t)), envoyURL: listener.URL, clock: clocktest.Held(),
+		store: lapsedStore(t, claimLapsePastTheRun(t)), envoyURL: listener.URL, clock: clock,
 	})
 	withMentionClaimRefreshOn(t, served, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "A refresh racing a repeat", "before")
@@ -131,11 +132,12 @@ func TestARefreshDuringAParkedSendsTryLeavesTheSenderHoldingTheRowsClaim(t *test
 		{name: "the refresh runs while the parked send's try is in flight", across: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			listener, _ := newMentionListener(t)
+			clock := clocktest.Held()
+			listener, _ := newMentionListenerOn(t, clock.Now)
 			// The server's clock is held (clocktest.Held): the listener answers every call of the
 			// row at once, and the sender's park timers are the row's own (sender.after).
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				store: lapsedStore(t, claimLapsePastTheRun(t)), envoyURL: listener.URL, clock: clocktest.Held(),
+				store: lapsedStore(t, claimLapsePastTheRun(t)), envoyURL: listener.URL, clock: clock,
 				outboxPublishes: true,
 			})
 			joinRegisteredMentions(t, served)
@@ -329,11 +331,12 @@ func TestAParkedSendKeepsTheRefreshsClaimWhenARefreshLandsBetweenItsTryAndItsPar
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			listener, state := newMentionListener(t)
+			clock := clocktest.Held()
+			listener, state := newMentionListenerOn(t, clock.Now)
 			// The server's clock is held (clocktest.Held): the listener answers every call of the
 			// row at once, and the sender's park timers are the row's own (sender.after).
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				store: lapsedStore(t, claimLapsePastTheRun(t)), envoyURL: listener.URL, clock: clocktest.Held(),
+				store: lapsedStore(t, claimLapsePastTheRun(t)), envoyURL: listener.URL, clock: clock,
 				outboxPublishes: true,
 			})
 			joinRegisteredMentions(t, served)
@@ -469,11 +472,12 @@ func TestAHandOffDuringASendsTryIsTriedAgainUnderItsClaim(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			listener, state := newMentionListener(t)
+			clock := clocktest.Held()
+			listener, state := newMentionListenerOn(t, clock.Now)
 			// The server's clock is held (clocktest.Held): the listener answers every call of the
 			// row at once, and the sender's park timers are the row's own (sender.after).
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				envoyURL: listener.URL, clock: clocktest.Held(), outboxPublishes: true,
+				envoyURL: listener.URL, clock: clock, outboxPublishes: true,
 			})
 			joinRegisteredMentions(t, served)
 			var gated atomic.Bool
