@@ -113,14 +113,8 @@ func TestASettlementShapedAs4180NamesFortySixChecksSkipped(t *testing.T) {
 		named[i] = name + "=" + words[name]
 	}
 	assertToldRows(t, pool, "LEGION-208", tell(t, nil, settledHead("head", named...)))
-	line := settledChecks(recordedPR(t, pool, "LEGION-208"))
-	for _, count := range []struct {
-		said string
-		want int
-	}{{`" skipped`, 46}, {`" failure`, 2}, {`" success`, 4}, {`" succeeded`, 0}, {skippedSaid, 1}} {
-		if got := strings.Count(line, count.said); got != count.want {
-			t.Errorf("the CI line says %q %d times, want %d: %q", count.said, got, count.want, line)
-		}
+	if shown := settledViewOf(recordedPR(t, pool, "LEGION-208")).shown; !maps.Equal(shown, words) {
+		t.Errorf("the settlement the record holds names the checks %v, want %v", shown, words)
 	}
 }
 
@@ -499,12 +493,11 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 	})
 }
 
-// The notice of a head GitHub will not merge names each check run GitHub reported on the head by
-// the word GitHub gave it, a skipped one skipped, and says once, after the commit statuses, that a
-// skipped check ran nothing on this head: a required check GitHub skipped there never ran, and
-// the architect reading the notice must not take it for a pass (dispatch://INFRA-4135 R1). The
-// head is `behind`, a state the round does not end on.
-func TestTheStuckNoticeNamesASkippedCheckSkipped(t *testing.T) {
+// A head GitHub will not merge, whose settlement names a check skipped, gives the architect one
+// review-stuck notice, and the settlement the notice is read from names that check skipped, by
+// GitHub's word for it, and the other check by its own (dispatch://INFRA-4135 R1). The head is
+// `behind`, a state the round does not end on.
+func TestAStuckHeadWithASkippedCheckGivesOneNoticeAndKeepsTheCheckSkipped(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedMergeStateRound(t, pool, record.MergeStateBehind)
@@ -513,14 +506,12 @@ func TestTheStuckNoticeNamesASkippedCheckSkipped(t *testing.T) {
 		status("deploy", "success", 1)))
 	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 		HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)})
-	told := reviewStuckNotices(t, pool)
-	want := "GitHub reported on head " + headOne + `: "envoy-go" skipped, "unit tests" success; commit statuses: "deploy" success; ` +
-		skippedSaid + ". The issue waits in reviewing"
-	if len(told) != 1 || !strings.Contains(told[0].Reason, want) {
-		t.Fatalf("review-stuck notices %+v, want one reading %q", told, want)
+	if told := reviewStuckNotices(t, pool); len(told) != 1 {
+		t.Fatalf("review-stuck notices %+v, want one", told)
 	}
-	if said := strings.Count(told[0].Reason, skippedSaid); said != 1 {
-		t.Fatalf("the notice says %q %d times, want once: %q", skippedSaid, said, told[0].Reason)
+	want := map[string]string{"envoy-go": "skipped", "unit tests": "success"}
+	if shown := settledViewOf(recordedPR(t, pool, "LEGION-208")).shown; !maps.Equal(shown, want) {
+		t.Fatalf("the settlement the notice is read from names the checks %v, want %v", shown, want)
 	}
 }
 

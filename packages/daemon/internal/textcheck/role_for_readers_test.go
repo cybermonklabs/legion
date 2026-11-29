@@ -63,13 +63,15 @@ type roleForReader struct {
 // Engine.moveFromHold the step of the task its way returns to; and Engine.UpdatePushes, which names
 // each bound step of the task by the role of its phase, the owner's acceptance under the
 // architect), or reads the retro's own phase and the phase of the last step of a task, neither of
-// which is admitted (retroHeldFor, the notice of every hold before a retro, Engine.StartHeldRetro,
-// which runs only for an issue held before its retro, and Engine.retroReport, which reads the last
-// step of a task in its retro), or reads the step a task's CI news reaches and passes over the
-// architect there, which the owner is told as, once (Engine.ciReceivers), and which reads as no
-// step's reader at admitted, where it works the tree's design and no step of the task
-// (Engine.ciReaders), or never reads admitted at all because a check before it refuses that phase,
-// which is what each named test holds it to. A parent's wait on its open children
+// which is admitted (retroHeldFor, the notice of every hold before a retro; Engine.StartHeldRetro,
+// which runs only for an issue held before its retro; Engine.retroReport, which reads the last
+// step of a task in its retro; and Engine.retroAgentRole, which names the agent of the retro after
+// a close by the retro's phase alone, the implementer, never the architect, even for an issue that
+// closes at admitted), or reads the step a task's CI news reaches and passes over the architect
+// there, which the owner is told as, once (Engine.ciReceivers), and which reads as no step's reader
+// at admitted, where it works the tree's design and no step of the task (Engine.ciReaders), or
+// never reads admitted at all because a check before it refuses that phase, which is what each
+// named test holds it to. A parent's wait on its open children
 // (awaiting_children.go, dispatch://INFRA-3320) is of the last kind: each of its readers runs only
 // past record.OpenChildHolds, which refuses admitted, or on the start a hold kept, which is never
 // admitted's. Where one reads accepting's architect it starts no phase worker: the return of a
@@ -128,6 +130,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/workflow/ci_news.go", fn: "Engine.ciReaders"}:                    {calls: 1, test: "TestAnIssueAtAdmittedHasNoReaderOfItsCINews"},
 	{file: "internal/workflow/ci_news.go", fn: "Engine.ciReceivers"}:                  {calls: 1, test: "TestASettlementMovesNothingAndTellsTheThreeRoles"},
 	{file: "internal/workflow/fix_branches.go", fn: "Engine.UpdatePushes"}:            {calls: 1, test: "TestAnUpdateRoundNamesEachBoundStepByTheRoleOfItsPhase"},
+	{file: "internal/workflow/retro.go", fn: "Engine.retroAgentRole"}:                 {calls: 1, test: "TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro"},
 	{file: "internal/workflow/retro_hold.go", fn: "retroHeldFor"}:                     {calls: 1, test: "TestATaskIsNotDoneWhileItsJobRuns"},
 	{file: "internal/workflow/retro_hold.go", fn: "Engine.StartHeldRetro"}:            {calls: 1, test: "TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"},
 	{file: "internal/workflow/retro_hold.go", fn: "Engine.retroReport"}:               {calls: 1, test: "TestTheDefaultStepsRetroIsToldTheReviewsReport"},

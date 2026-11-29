@@ -255,17 +255,9 @@ func scanFix(row pgx.Row) (*TaskFix, error) {
 		f.Pushed = nil
 	}
 	f.Generation = uint64(generation)
-	f.StartedAt, f.EndedAt = inUTC(f.StartedAt), inUTC(f.EndedAt)
+	inUTC(f.StartedAt)
+	inUTC(f.EndedAt)
 	return &f, nil
-}
-
-// inUTC is at read in UTC, as every time the record answers is; nil stays nil.
-func inUTC(at *time.Time) *time.Time {
-	if at == nil {
-		return nil
-	}
-	utc := at.UTC()
-	return &utc
 }
 
 // ciFailureKey is the key of one ci_failures row, as $1 to $5.

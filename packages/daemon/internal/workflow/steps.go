@@ -180,10 +180,12 @@ var stepStopped = StepEnd{Result: ResultStopped}
 // (settleStart), so the end of the run the issue leaves, or that its place held, reaches Dispatch
 // before this start. The record never makes the start wait: the row reaches Dispatch on a lane of
 // its own (record.LaneRecord). A phase that runs no step and a record key that is no issue key are
-// no step its callers find (standingStep). fixCheck is the check a fix's run is of, which its
-// record names, "" for a run of no fix. beside is the role whose branch a step that starts beside a
-// fix of its task pushes to, which the start binds to that one start (bindBesideFix), "" for a start
-// that binds none, a fix's own among them.
+// no step its callers find (standingStep). A start of the retro also marks the run's retro started
+// at that moment (record.Store.MarkRetroStarted), in the same transaction, so every later close of
+// the run finds the retro it had (retroAtClose), a retro after a close included. fixCheck is the
+// check a fix's run is of, which its record names, "" for a run of no fix. beside is the role whose
+// branch a step that starts beside a fix of its task pushes to, which the start binds to that one
+// start (bindBesideFix), "" for a start that binds none, a fix's own among them.
 func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, agent claim.Token, fixCheck string, beside claim.Role) error {
 	if err := e.settleStart(ctx, tx, issue.Key, step.place); err != nil {
 		return err
@@ -215,6 +217,11 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	})
 	if err != nil {
 		return err
+	}
+	if step.place.Kind == record.PlaceRetro {
+		if err := e.store.MarkRetroStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, now); err != nil {
+			return err
+		}
 	}
 	if err := e.keepStartTotals(ctx, tx, issue.Key, step.place, &write); err != nil {
 		return err

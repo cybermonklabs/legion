@@ -39,6 +39,7 @@
   - TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt  # 0.4 s
   - TestABusyRecordedClaimIsNotBackstopped  # 0.0 s
   - TestABusyRecordedClaimIsNotReleasedAsIdle  # 0.2 s
+  - TestACancelAfterTheRetrosIssueWentBackToTodoResumesTheRoleWithNoRetroMark
   - TestACancelOfAnIssueThatLeftTheWorkflowLetsItsCloseDeleteTheSandbox  # 0.2 s
   - TestACancelWhileThePausedProjectTellsTheKeptWakeThatThePauseStoppedTheRole  # 0.1 s
   - TestACarriedRolesStopDeadlineIsItsOldRootsLingerExpiry  # 0.0 s
@@ -255,6 +256,11 @@
   - TestARetainedEventOfAnUnrecordedIssueReadsItsRepositoryFromDispatch  # 0.3 s
   - TestARetriedStallNoticeOfATreeArchitectCopiesTheControllerOnlyWhenItFailedTheClaimOverAnUnconfirmedStop  # 1.6 s
   - TestARetriedTeardownOfAPodNoClaimOwnsRecordsWhatTheReleaseDid  # 0.9 s
+  - TestARetroAfterACloseSurvivesARestart
+  - TestARetroBoundRowEndsTheRetroAfterItsClose
+  - TestARetroStartRelaunchesTheRetiredImplementerInItsKeptSession
+  - TestARetroTaskOfTheClosedRunIsHeldNotDropped
+  - TestARetroWakeTaskIsNotSentAtTheTreesReadmission
   - TestARetryOfAClaimWhoseKeptTasksTurnWasOverDeliversItsTask  # 0.1 s
   - TestARetryOutboxErrorThatIsInvalidIsStoredBoundedAndLoggedWhole  # 0.5 s
   - TestAReviewerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening  # 0.4 s
@@ -782,6 +788,7 @@
   - TestACancelAfterASettlementWakeTellsTheRoleTheSettlement  # 0.2 s
   - TestACancelResumesOnlyTheRolesItsOwnReleaseSuspended  # 0.2 s
   - TestACancelTellsTheWakeOfEachRoleItsReleaseStoppedInTheCancelsWords  # 0.5 s
+  - TestACancelledReleaseResumesTheRetrosAgentWhetherOrNotItDroppedAWakeOfIt
   - TestACatchUpLeavesOutWhatAQueuedStartClaims  # 0.1 s
   - TestACatchUpListsAnIssueItsTreeGainedBeforeItsDelivery  # 0.2 s
   - TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved  # 2.1 s
@@ -981,6 +988,10 @@
   - TestARetriedMessageStartAfterATurnMarksNothingThatStands  # 0.2 s
   - TestARetriedPacedCatchUpWritesOneWakeLineWithTheWaitItsReservationGave  # 0.1 s
   - TestARetriedStartDeliversItsTaskOnce  # 0.1 s
+  - TestARetroAfterTheLingerReopensAndClosesTheTree
+  - TestARetroStartCreatesTheImplementerThatNeverLaunched
+  - TestARetroStartResumesTheSuspendedImplementerOfAClosedIssue
+  - TestARetroWakeOfTheRootArchitectOfALingeringTreeIsSentNotHeld
   - TestARetryOfAClaimThatKeptItsPhasesTaskDeliversNothingMore  # 0.1 s
   - TestARetryOfAClaimThatKeptOtherWorkStillDeliversItsTask  # 0.4 s
   - TestARetryOfAFailedClaimHoldingOnlyANewsTaskStillDeliversItsPhaseTask  # 0.1 s
@@ -988,6 +999,7 @@
   - TestAReviewOnAnOwnerTheReviewAppIsNotInstalledOnDecidesNothing  # 0.1 s
   - TestAReviewWhoseWebhookNeverArrivedDecidesItsRoundOnTheRead  # 2.6 s
   - TestAReviewerToldTheGateClosedGetsOneDeliveryOfAnUnchangedOpening  # 0.5 s
+  - TestARootArchitectWithAQueuedRetroWakeIsNotSuspended
   - TestARootHeldPastAParkedRootOnItsChainTakesNoSlot  # 0.6 s
   - TestARootLeavingTheWorkflowSuspendsEveryWorkerOfItsTree  # 0.3 s
   - TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired  # 2.3 s
@@ -1398,6 +1410,7 @@
   - TestABoundaryWhoseClaimRunsNothingStillAnswersADeliveryAroundTheMark  # 0.4 s
   - TestABudgetThatPassesWhileTheProbeRunsStopsItsWholeGroup  # 0.0 s
   - TestABurstReleasedCatchUpWritesAWakeLineThatWaitedNothing  # 0.1 s
+  - TestACancelsResumeOfTheRootArchitectARetrosFindingWokeResumesIt
   - TestACarriedChildsRoleStillInATurnStopsBeforeItsNewTreeLaunches  # 6.5 s
   - TestACatchUpDeliveredAfterAnApprovalNamesNoChangesRequestTheApprovalFollowed  # 0.6 s
   - TestACatchUpKeepsTheRelaunchSentenceItWasQueuedWithWhenItIsDelivered  # 0.2 s
@@ -1578,6 +1591,10 @@
   - TestAResumeStartHoldsBackItsTaskForTheTurnTheClaimIsWorking  # 0.1 s
   - TestAResumeStartMeetingATaskADeathTookBackDeliversNothingMore  # 0.4 s
   - TestARetargetedPullRequestIsFollowedOnTheBaseGitHubNames  # 0.2 s
+  - TestARetroAndALookOfOneClaimAreServedInTurn
+  - TestARetroStartFinishesWithoutActingWhenItsRetroIsNotOpen
+  - TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent
+  - TestARetroWakeStartIsFencedOnTheHourAfterTheTreesLastRetroEnded
   - TestARetryHeldForItsRoleIsAWait  # 0.5 s
   - TestAReviewDecisionDeliveredTwiceActsOnce  # 1.3 s
   - TestAReviewHistoryOfADocumentDispatchNoLongerHoldsIsRecordedUnreadWithNoRetry  # 0.1 s
@@ -1960,6 +1977,7 @@
   - TestTheStatusRepairWritesNothingOverAStatusTheDaemonNeverSaw  # 0.1 s
   - TestTheSweepDecidesARecordOfATargetItDecidedByWhatThatRecordDid  # 0.3 s
   - TestTheSweepWaitsForAReleasesQueuedResumeAndRetiresNothingOfIt  # 0.6 s
+  - TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent
   - TestTheTickRereadReadsTheChildrenOfAParentHeldBeforeItsRetro  # 0.3 s
   - TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted  # 1.2 s
   - TestTheTmuxBootGateReadsOneValuePerRolePerDeclaredArm  # 0.1 s

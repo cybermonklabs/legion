@@ -26,8 +26,10 @@ import (
 // completion route judges the head a completion names against it, and the owed route reads it in
 // merging, where a merged pull request is what finishes the phase (record.MergedInMerging), and for
 // the merge forward that holds the asking role (record.MergeForwardHolds) — its production check,
-// nil while none was ever opened, and, for the implementer, the fix that runs beside the issue's
-// step (RunningFixOf), nil while none runs.
+// nil while none was ever opened, the record of its newest run that holds a retro Legion opened
+// after the issue's close (record.RunRetro.AfterClose), open or ended, nil while no close opened
+// one, and, for the implementer, the fix that runs beside the issue's step (RunningFixOf), nil
+// while none runs.
 type completionPosition struct {
 	issue          *record.Issue
 	treeGeneration uint64
@@ -40,6 +42,7 @@ type completionPosition struct {
 	lastHandoff    string
 	pullRequest    *record.PullRequest
 	check          *record.ProductionCheck
+	retro          *record.RunRetro
 	fix            *record.TaskFix
 }
 
@@ -90,6 +93,10 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 		if err != nil {
 			return err
 		}
+		retro, err := s.records.NewestRetroAfterClose(ctx, tx, key)
+		if err != nil {
+			return err
+		}
 		// A fix runs the task's first implementation step again, so it is the implementer's work and
 		// no other role's.
 		var fix *record.TaskFix
@@ -100,7 +107,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 		}
 		position = completionPosition{issue: issue, treeGeneration: root.Generation, lingers: root.Lingers(), task: task, pass: counts.Pass,
 			lastHandoff: record.PhaseRowOf(rows, claim.RoleImplementer).LastHandoff, entry: completing.Entry, entryMovedBack: completing.EntryMovedBack,
-			completed: completing.Completed(), pullRequest: pr, check: check, fix: fix}
+			completed: completing.Completed(), pullRequest: pr, check: check, retro: retro, fix: fix}
 		return nil
 	})
 	return position, err

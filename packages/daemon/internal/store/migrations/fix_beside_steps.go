@@ -8,11 +8,15 @@ package migrations
 const FixBesideSteps = 20261127131056
 
 // RunningFixSQL is the number of the fix of an issue's task that runs at the issue's generation, 0
-// for none, as one expression over a row of issues: a row of task_fixes in state running
+// for none, as one expression over the row of issues that row names in the statement (the table's
+// own name, or the alias the statement gives it): a row of task_fixes in state running
 // (20261127131056_fix_beside_steps). A fix that still reads its failed job is none yet, since its
 // entry is not raised. Package record's issue read selects it as record.Issue.RunningFix, and a
 // read of package store over issues reads it by the same text. It lives beside the schema it reads
 // because record and store cannot import each other and both import this package. A generation
 // holds one task (plan.Supported) and a task one fix in state running (task_fixes_one_open), so the
 // subquery answers one row at most.
-const RunningFixSQL = `coalesce((select f.fix from task_fixes f where f.issue = issues.key and f.generation = issues.generation and f.state = 'running'), 0)`
+func RunningFixSQL(row string) string {
+	return `coalesce((select f.fix from task_fixes f where f.issue = ` + row + `.key and f.generation = ` + row +
+		`.generation and f.state = 'running'), 0)`
+}
