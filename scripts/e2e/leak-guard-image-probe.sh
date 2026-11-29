@@ -6,10 +6,9 @@
 # LEGION_PRIVATE_NAME_RULES_FILE names and no rule of its own, so that a push naming a private host
 # is refused under `git push` and under each shape of `jj git push`, and a push naming nothing lands
 # (k1 of dispatch://INFRA-1527), and a shared check or a rule file that cannot be found or cannot
-# be read refuses even the clean push (its k7). After the two arms below it drives two pushes
+# be read refuses even the clean push (its k7). After the two arms below it drives one push
 # outside those shapes on the head arm's PATH: a `jj gerrit upload` that names its own git, which
-# the jj wrapper refuses, and its negative control, a push with the wrappers' directory off PATH,
-# which the guard never sees and which must land.
+# the jj wrapper refuses.
 #
 # It runs two arms in the one image. `head` takes the image's own PATH, where the wrappers lead.
 # `bypassed` is the control: the same image with /opt/legion/bin taken off PATH, so the real git and
@@ -374,8 +373,8 @@ seed_remote_bookmark() { # seed_remote_bookmark <bare> <branch> <seed dir>
 
 # The measured push itself, one shape at a time. push_env is the environment the push is made in,
 # which run_case sets from the case's variant.
-# jj-gerrit and jj-unwrapped are the two pushes outside the git push shapes, run_outside_case's,
-# and are described above it.
+# jj-gerrit is the push outside the git push shapes, run_outside_case's, and is described above
+# it.
 #
 # --change names the bookmark itself, from the change id, so the branch-name case reaches it only
 # through jj's own setting for that name. The value is a TOML string holding a template, and the
@@ -394,7 +393,6 @@ push_in_shape() { # push_in_shape <shape> <workspace> <bare> <branch>
     jj-named) env "${push_env[@]}" jj -R "$2" git push --remote origin --named "$4=@-" ;;
     jj-deleted) env "${push_env[@]}" jj -R "$2" git push --remote origin --deleted ;;
     jj-gerrit) env "${push_env[@]}" jj -R "$2" gerrit upload --remote origin --remote-branch main -r @- --config "git.executable-path=$real_git" ;;
-    jj-unwrapped) env "${push_env[@]}" PATH="$bypassed_path" jj -R "$2" git push --remote origin --named "$4=@-" ;;
     *) die "no such shape: $1" ;;
   esac
 }
@@ -675,29 +673,23 @@ author_from_trailer() {
   check "$author_id names the rewrite" "$(says "$author_out" 'legion jj: implementer: ')" "$want_rewrite"
 }
 
-# A push outside the git push shapes above, one case at a time: the message case, built as the
-# jj shapes build it, and pushed by the shape named here.
+# A push outside the git push shapes above: the message case, built as the jj shapes build it, and
+# pushed by the shape named here.
 #
 #   jj-gerrit     a `jj gerrit upload` that names its git on the command line,
 #                 `--config git.executable-path=/usr/bin/git`. jj uploads through that git, which
 #                 has no wrapper and so no pre-push hook, so the jj wrapper refuses the upload
 #                 before it starts: exit 2, its `LEAK CHECK SETUP ERROR` line saying
 #                 `git.executable-path is /usr/bin/git`, and the remote unchanged.
-#   jj-unwrapped  the negative control: a `jj git push --named` on the bypassed arm's PATH, so jj
-#                 is the real /usr/local/bin/jj and the git it runs the real /usr/bin/git, with no
-#                 wrapper and no hook. It lands, which shows that this probe tells a push the guard
-#                 checked from one the guard never saw: the refusals above are the wrappers', not
-#                 the fixtures'.
 #
-# Both run on the head arm's PATH, where the wrappers lead: the bypassed arm above runs no wrapper
-# for the gerrit upload to meet, and the negative control takes the wrappers' directory off that
-# PATH itself (bypassed_path).
-run_outside_case() { # run_outside_case <jj-gerrit|jj-unwrapped>
+# It runs on the head arm's PATH, where the wrappers lead: the bypassed arm above runs no wrapper
+# for the gerrit upload to meet.
+run_outside_case() { # run_outside_case jj-gerrit
   local shape=$1
   local id="$shape/message/clears"
   local dir=$scratch/runs/$shape-message-clears
   local bare=$dir/origin.git workspace=$dir/work
-  local branch ref before after out status
+  local branch before after out status
   branch=$(branch_of message)
 
   must mkdir -p "$dir"
@@ -709,18 +701,8 @@ run_outside_case() { # run_outside_case <jj-gerrit|jj-unwrapped>
   echo
   echo "---- $id (branch $branch)"
   before=$(remote_state "$bare")
-  case "$shape" in
-    jj-gerrit) ;;
-    jj-unwrapped)
-      ref=refs/heads/$branch
-      # In a subshell of its own, so the lookup reads the changed PATH and not this shell's hash.
-      check "$id the jj off the wrappers' PATH" "$(PATH=$bypassed_path; command -v jj || echo 'no jj at all')" /usr/local/bin/jj
-      check "$id the git off the wrappers' PATH" "$(PATH=$bypassed_path; command -v git || echo 'no git at all')" "$real_git"
-      ;;
-    *) die "no such shape: $shape" ;;
-  esac
   # The run's rule file is named, as for k1's cases, so the message case is one the head arm's
-  # guard would refuse: the push outside the guard then lands only because no guard saw it.
+  # guard would refuse.
   push_env=("PUBLIC_LEAK_CHECK=$clears" "$rules_var=$rule_file")
   out=$(push_in_shape "$shape" "$workspace" "$bare" "$branch" 2>&1)
   status=$?
@@ -729,16 +711,10 @@ run_outside_case() { # run_outside_case <jj-gerrit|jj-unwrapped>
 
   local remote_word=changed
   [ "$before" != "$after" ] || remote_word=unchanged
-  if [ "$shape" = jj-gerrit ]; then
-    check "$id the push" "exit $status" "exit 2"
-    check "$id the remote" "$remote_word" unchanged
-    check "$id names the failure" "$(says "$out" 'LEAK CHECK SETUP ERROR')" yes
-    check "$id names the git.executable-path it refuses" "$(says "$out" "git.executable-path is $real_git")" yes
-  else
-    check "$id the push" "exit $status" "exit 0"
-    check "$id the remote" "$remote_word" changed
-    check "$id the ref" "$(ref_word "$after" "$ref")" present
-  fi
+  check "$id the push" "exit $status" "exit 2"
+  check "$id the remote" "$remote_word" unchanged
+  check "$id names the failure" "$(says "$out" 'LEAK CHECK SETUP ERROR')" yes
+  check "$id names the git.executable-path it refuses" "$(says "$out" "git.executable-path is $real_git")" yes
 }
 
 run_arm head
@@ -747,9 +723,8 @@ run_arm bypassed
 PATH=$image_path
 export PATH
 echo
-echo "======== the gerrit upload, and the negative control: a push the guard never sees"
+echo "======== the gerrit upload"
 run_outside_case jj-gerrit
-run_outside_case jj-unwrapped
 
 echo
 echo "======== summary"

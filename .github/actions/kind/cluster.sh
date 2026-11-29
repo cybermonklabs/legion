@@ -54,9 +54,16 @@ piece agent-sandbox kind_sandbox_install_agent_sandbox &
 sandbox=$!
 
 # The download is a step of ci.yaml with a 10-minute bound of its own, which starts after this
-# script; 15 minutes from here bound a wait whose file no step will write.
+# script; 15 minutes from here bound a wait whose file no step will write. agent-sandbox runs in
+# the background meanwhile: once it has ended, its status is read, and a failure ends the wait.
 waited=$SECONDS
+sandbox_status=
 until [ -e "$dir/image-downloaded" ]; do
+  if [ -z "$sandbox_status" ] && ! kill -0 "$sandbox" 2>/dev/null; then
+    sandbox_status=0
+    wait "$sandbox" || sandbox_status=$?
+    [ "$sandbox_status" = 0 ] || fail "agent-sandbox exited $sandbox_status before $dir/image-downloaded was written"
+  fi
   [ $((SECONDS - waited)) -lt 900 ] || fail "no step wrote $dir/image-downloaded within 15 minutes of gvisor's end"
   sleep 1
 done
@@ -64,4 +71,4 @@ note "waited $((SECONDS - waited)) s after gvisor for the worker image's downloa
 digest=$(<"$archive.digest")
 piece image-import kind_sandbox_import_image "$archive" "$digest" kind.local/legion-worker
 echo "kind.local/legion-worker@$digest" >"$dir/image"
-wait "$sandbox"
+[ -n "$sandbox_status" ] || wait "$sandbox"

@@ -32,10 +32,11 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   The runner chooses no binary — `argv[0]` does, so a fixture that runs a pinned git or jj passes that path itself.
   `packages/envoy` has no Go git or jj fixture runner, so this one is the daemon module's alone.
 
-- A fake GitHub server is the module's `internal/githubtest`: `Server` for a fake its caller reaches by URL, `Serve` where the caller needs the server itself, and `Unexpected` as the default arm of a fake for which an unplanned request is a failure.
+- A fake GitHub API that the code under test reaches at a URL the test gives it is the module's `internal/githubtest`: `Server` for a fake its caller reaches by URL, `Serve` where the caller needs the server itself, and `Unexpected` as the default arm of a fake for which an unplanned request is a failure.
   `Spec` carries the opt-in bearer gate and the opt-in request recorder.
   The `switch`, its `default:` arm and the fake's own state stay the caller's, because they are what each test proves: a fake that reads the per-owner token the daemon minted must answer a request it then reads, and a `default:` that logs, that answers 400 or that is the happy path says something a shared arm would take away.
-  A server that is no fake GitHub keeps its body, whatever it mentions: the daemon's own API, the issue-sandbox API, a fake Dispatch, a fake secrets broker, a reverse proxy in front of another fake, and a real `git http-backend` CGI behind a TLS proxy.
+  A test that meets GitHub as GitHub itself, at github.com and api.github.com over TLS with real git over HTTP, takes `internal/fakegithub`: a real `git http-backend` beside the REST and GraphQL calls the daemon, its pods and the leak guard make; the kind rig (`internal/kindtest`) serves it to a cluster's pods, and the Sandbox runtime's and Stage 4b's kind tests use it.
+  A server that is no fake GitHub keeps its body, whatever it mentions: the daemon's own API, the issue-sandbox API, a fake Dispatch, a fake secrets broker, a reverse proxy in front of another fake, and a `git http-backend` CGI behind a TLS proxy whose pack requests the test itself fails or reads, as `internal/workspace`'s fetch tests do.
   A fake a test builds inline, in its own body rather than in a function of its own, is the same skeleton and takes the helper the same way; it is no shared copy, though, so nothing counts it, and most of the two modules' inline fakes still write it out.
 
 - A test of the leak guard, or of code that runs it, names the fixture rule file of `packages/daemon/internal/leakguard/leakguardtest`.
@@ -908,8 +909,8 @@ gh workflow run ci.yaml -R cybermonklabs/legion --ref <branch> -f kind=true
 `kind / image` builds the worker image of the head once, and ten legs, each a check run `kind / <leg>`, run the tests against it.
 Each leg runs one test step of `.github/actions/kind`, which names one test, or one group of `TestStage4aSandboxRuntimeLive`, in its `-run`, so a red leg names the test that failed.
 
-Each leg keeps its go test events, on every run, as the artifact `go-test-events-<check run id>` ([Which tests a CI job ran](#which-tests-a-ci-job-ran)).
-Each leg but the leak guard's also keeps the rig's evidence as the artifact `kind-<leg>-logs`: the TLS stand-ins' requests and each node's containerd journal on every run, and, where a test failed, the cluster's nodes, pods and events, the pods' descriptions and logs, the Agent Sandbox controller's log and the fake GitHub's requests.
+Each leg but the leak guard's keeps its go test events, on every run, as the artifact `go-test-events-<check run id>` ([Which tests a CI job ran](#which-tests-a-ci-job-ran)).
+It also keeps the rig's evidence as the artifact `kind-<leg>-logs`: the TLS stand-ins' requests and each node's containerd journal on every run, and, where a test failed, the cluster's nodes, pods and events, the pods' descriptions and logs, the Agent Sandbox controller's log and the fake GitHub's requests.
 Where a leg failed and the cluster outlived the test process, as when Go's alarm ended the process before its teardown ran, the leg also writes that cluster's state into the artifact's `prepared-cluster` directory.
 
 ```sh
@@ -918,7 +919,8 @@ gh run download <run id> -R cybermonklabs/legion -n kind-<leg>-logs -D <director
 
 `BenchmarkABurstableGVisorPodOnTheKindRigClonesFromTheFakeGitHub` (`packages/daemon/internal/kindtest/rig_test.go`) is a tool, not a test, and no CI step runs it.
 It brings the rig up on the machine it runs on, clones a private repository of the fake GitHub from a Burstable pod under gVisor, checks that the node refuses a pull from Docker Hub, and logs how long each piece took and the disk of the machine and of the node: the measurements the kind legs are sized from.
-It runs on an amd64 Linux machine with Docker, with `kubectl`, `go`, `git`, `bash`, `curl`, `zstd`, `tar` and `sha512sum` on `PATH`, and it fetches kind's and gVisor's releases and the node image itself; a missing prerequisite fails it, naming what is missing.
+It runs on an amd64 Linux machine with Docker, with `kubectl`, `go`, `git`, `bash`, `curl`, `zstd`, `tar` and `sha512sum` on `PATH`, and it fetches kind's and gVisor's releases and the node image itself.
+A missing prerequisite skips it, naming what is missing, so `go test` exits 0; under `GITHUB_ACTIONS=true` a missing prerequisite fails it instead.
 It starts the worker image of the docker archive that `LEGION_TEST_KIND_IMAGE_ARCHIVE` names, whose manifest digest is in the file at the archive's path with `.digest` after it.
 The artifact `kind-image-worker-image` of a run whose `kind / image` passed holds both files, `worker-image.tar` and `worker-image.tar.digest`, for one day.
 Run it from `packages/daemon`, as the first line of its file gives it:

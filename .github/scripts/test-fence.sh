@@ -8,9 +8,8 @@
 # is refused and the job's log names the connection. The process keeps the runner's own user, so
 # it reads and writes the checkout, the runner's temporary directory and the caches the set-up
 # steps filled as they did. The kind job's tests run so, after set-up steps fetched what the rig
-# runs, and so do airlock-arm's two scripts, against a stack a set-up step started. The runner's
-# own processes, its link to GitHub among them, are in no such cgroup and keep every connection
-# they make.
+# runs. The runner's own processes, its link to GitHub among them, are in no such cgroup and keep
+# every connection they make.
 #
 #   test-fence.sh fence [--network NAME]... [--container ID]...
 #   test-fence.sh run SCRIPT

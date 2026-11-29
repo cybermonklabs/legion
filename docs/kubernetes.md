@@ -547,7 +547,7 @@ the same two probes, run by the daemon's own code, plus three that only the imag
 that root's built channel server (`dist/envoy-channel.js`) and generated Legion plugin (`legion/.claude-plugin/plugin.json`), each a regular file, and the daemon API contract the root's own manifest declares, which the image's build of it wrote;
 and Claude Code's pin, which must name one exact version and lock that release and its `linux-x64` package, the one whose binary a pod's install runs, at that version with the `sha512` integrity `npm ci` holds each tarball to.
 The lane (`verifyClaude`, `packages/daemon/internal/daemon/bootgate.go`) reads the pin and fetches nothing:
-installing from it would make the publish depend on the npm registry and could not promise a pod's later fetch anyway, so the image proves it is self-consistent and the fetch is proved where it happens, by each Claude launch's start script, which the Sandbox runtime's tests run against a stand-in registry (`runClaudeStart`, `packages/daemon/internal/runtime/sandbox/plugins_test.go`); no kind test runs a Claude Code role, since cybermonklabs/legion#6249 deleted that proof while no deployment set `worker_backends`.
+installing from it would make the publish depend on the npm registry and could not promise a pod's later fetch anyway, so the image proves it is self-consistent and the fetch is proved where it happens, by each Claude launch's start script, which the Sandbox runtime's tests run against a stand-in registry (`runClaudeStart`, `packages/daemon/internal/runtime/sandbox/plugins_test.go`); no kind test runs a Claude Code role.
 Each of the lane's refusals names a build of the image from this daemon's commit.
 The two probes the daemon shares hold the Legion plugin to the daemon's own contract number ([Contract discipline](#contract-discipline)), the Envoy plugin's interface to the one the Legion plugin speaks, and resolve every task agent and skill Legion's prompts name (`task(agent="…")`, `skill://…`) by name through the same launch (the agents and skills each plugin ships are listed below), so a build whose OMP or plugins are broken fails instead of publishing.
 
@@ -12318,7 +12318,7 @@ A claim that exists but is not bound yet is waited on through every attempt of t
 The daemon needs no right on PersistentVolumeClaims for any of this: the pod names the claim and the kubelet mounts it.
 An `nfs` volume is not among the Pod Security "restricted" profile's volume types, which GKE Autopilot's own policy extends with it:
 a namespace that enforces `restricted` (`pod-security.kubernetes.io/enforce`) refuses such a pod, and takes the share through a `persistent_volume_claim` bound to an NFS PersistentVolume instead.
-No kind test mounts a share: cybermonklabs/legion#6249 deleted the kind proof of shares while no deployment mounted one.
+No kind test mounts a share.
 `internal/config`'s tests hold the loader's rules and refusals, and `internal/runtime/sandbox`'s hold the pod's volumes (`manifest_test.go`, `operatorpod_test.go`) and the image probe's refusals (`probe_test.go`).
 
 ### Cutting over an instance from tmux to pods

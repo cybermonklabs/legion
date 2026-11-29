@@ -1,16 +1,17 @@
-The containerd journals of a kind node that kind_node_pulls (scripts/e2e/lib/kind-sandbox.sh) reads
-in scripts/e2e/lib/kind-sandbox.test.ts, one directory a case, each file named as
-kind_sandbox_teardown names a node's journal: containerd-<node>.journal.
+The containerd journals of a kind node that scripts/e2e/lib/kind-sandbox.test.ts reads through
+kind_node_pulls (scripts/e2e/lib/kind-sandbox.sh), one directory a case, each file named as
+kind_sandbox_teardown names a node's journal: containerd-<node>.journal. No other test reads them.
 
 The kind job keeps each node's journal of every test as containerd-<node>.journal in its
 kind-<leg>-logs artifact, which kind_sandbox_teardown writes with
 
   docker exec <node> journalctl -u containerd --no-pager -o cat
 
-Three cases are whole journals taken from those artifacts of the kind / rig leg
-(TestABurstableGVisorPodOnTheKindRigClonesFromTheFakeGitHub) of workflow_dispatch runs of ci.yaml on
-2026-11-24, when the rig still pushed the image under test to a registry of its own and the node
-pulled it from there:
+Three cases are whole journals taken from those artifacts of workflow_dispatch runs of ci.yaml on
+2026-11-24, from the leg that ran the rig's clone of the fake GitHub from a Burstable gVisor pod.
+That check is BenchmarkABurstableGVisorPodOnTheKindRigClonesFromTheFakeGitHub of
+packages/daemon/internal/kindtest/rig_test.go, which no leg of the kind job runs. The rig of those
+runs pushed the image under test to a registry of its own, and the node pulled it from there:
 
 - pinned: run 45300865457 at the branch's head 934b9bc1243c: pulls of
   ghcr.io/cybermonklabs/legion/ci by digest; passes.

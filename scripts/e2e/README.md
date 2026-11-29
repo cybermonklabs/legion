@@ -2648,6 +2648,7 @@ The script creates the profile's two files, `<dir>` and `<cache-dir>`, and remov
 
 Routes a named OMP profile's model turns straight to a model endpoint, Anthropic's own unless `--base-url` names another, keyed from a local file:
 the key-file alternative to [`lib/install-model-gateway.sh`](#libinstall-model-gatewaysh)'s Hawk route, for a devbox that has no Hawk gateway at all.
+pi-legion's skill-scenario rig runs it for its `key-file` route (`packages/pi-legion/scripts/skill-scenarios/rig.sh`'s `install_model_route`).
 Mirrors the model-route pattern [`deploy/kubernetes/operator-route/models-key-file.yml`](../../deploy/kubernetes/operator-route/models-key-file.yml) gives an operator's pods:
 an operator-supplied key, read fresh on every call, never minted and never written into the tree.
 
@@ -2665,7 +2666,7 @@ a trailing newline is read past), refused unless it is a regular file only its o
 — checked once, here, before any pane exists, never read beyond that check, so a key a caller rotates mid-run takes effect on the very next call with no restart.
 
 `--dest` and `--key-dir` must be different directories (refused otherwise), and the caller gives them different lifetimes.
-`--dest` gets only the call record (`<dest>/anthropic-key.log`, `<dest>/anthropic-key.calls`), which carries no secret and is what a stage proof keeps as evidence after every outcome.
+`--dest` gets only the call record (`<dest>/anthropic-key.log`, `<dest>/anthropic-key.calls`), which carries no secret, so a caller can keep it as evidence after a failing run.
 `--key-dir` gets the key command itself (`<key-dir>/anthropic-key`):
 a plain file read, with `--key-file`'s resolved path baked into it, so anyone holding that script can read the key for as long as `--key-file`'s path still holds one
 — the caller must give `--key-dir` a path its own cleanup removes unconditionally, on every exit, not the evidence directory or a workspace a failing run keeps for debugging, the same rule [`lib/install-model-gateway.sh`](#libinstall-model-gatewaysh)'s `--cache-dir` already follows for its own minted token file.
@@ -2680,7 +2681,9 @@ the caller does, with its work directory, `<key-dir>` unconditionally and `<dest
 
 ## lib/model-endpoint.sh
 
-The model endpoint a key file is for, sourced by [`lib/install-key-file-model-route.sh`](#libinstall-key-file-model-routesh) and by [`nats-callout-sessions.sh`](#nats-callout-sessionssh), which also holds Codex's route to its key with `responses_key_preflight`.
+The model endpoint a key file is for, sourced by [`lib/install-key-file-model-route.sh`](#libinstall-key-file-model-routesh), which checks its base URL with `model_base_url_refusal`;
+by `clean-session-stop-tmux.sh` and `envoy-session-states.sh`, which check their base URL so and hold it to its key with `model_key_preflight`;
+and by [`nats-callout-sessions.sh`](#nats-callout-sessionssh), which does the same and also holds Codex's route to its key with `responses_key_preflight`.
 `anthropic_base_url` is Anthropic's own endpoint, the one a run with no `LEGION_E2E_MODEL_BASE_URL` calls.
 `model_base_url_refusal URL` prints why `URL` cannot be a model base URL, and nothing when it can:
 an `http://` or `https://` URL of letters, digits and `:/._~-` alone (so it carries no user or password, and stays a plain YAML scalar), ending in neither a colon nor a slash.
@@ -2956,7 +2959,7 @@ Bun ends a row at its bound and names no wait, so each wait gives up `rowWaitMar
 `rowWaits(rowBoundMs)` makes `rowBoundMs` the bound of every row of the calling file (`setDefaultTimeout`), whatever the runner's command line, and marks each row's start (`beforeEach`): its `end()` is that start plus the bound less the margin, and its `secondsLeft()` the whole seconds from now to that end, which each shell a row starts sets [`until_true_deadline`](#librigsh) from, so every wait of the row, the shell's own polls included, shares one end.
 `libRowBoundMs` is 200 s, the bound `bun run test:e2e-lib` gives every row: about twice the slowest row of the directory measured with 8 busy loops on its two CPUs (98.5 s).
 `untilTrue(what, end, look)` polls `look` every 50 ms until it answers true, looks once more at `end` itself, as `until_true` does, and then fails naming `what` and `look`'s last answer; `untilGone(pid, what, end)` waits so for `pid` to end, a zombie counting as ended, and refuses at once a pid that names no process at all, which would read as gone.
-`lib/row-waits.test.ts` holds each of those; `lib/process-tree.test.ts`, `lib/run-processes.test.ts`, `lib/unread-proc.test.ts`, `lib/own-group.test.ts`, `lib/held-port.test.ts` and the skill-scenario rig's sweep rows wait through it
+`lib/row-waits.test.ts` holds each of those; `lib/process-tree.test.ts`, `lib/run-processes.test.ts`, `lib/unread-proc.test.ts`, `lib/own-group.test.ts`, `lib/role-namespaces.test.ts`, `lib/held-port.test.ts` and the skill-scenario rig's sweep rows wait through it
 
 ## lib/arg-max-force.sh
 
@@ -3044,21 +3047,14 @@ A walk or a read that cannot see the processes it reads says why and fails with 
   On a mismatch at the second read it thaws PID only when its own SIGSTOP stopped it: a process that was stopped already stays stopped.
   A stopped process cannot end and hand its pid to another between the check and the signal
 
-- `env_of PID NAME`, `env_has PID NAME`, `env_length PID NAME`, `process_args PID ARRAY`
+- `process_args PID ARRAY`
 
-  read PID's environment or command line whole, in the calling shell, with no pipe between the read and the check: `env_of` prints every value of NAME, `env_has` is 0 when NAME is there, 1 when it is not and 2 when the environment cannot be read, so an absence holds only on 1, and `env_length` prints the length of NAME's value (0 when absent), so a check of a secret never holds its value in a variable.
-  Each reader of an environment turns xtrace off for itself, so a run under `bash -x` writes no value of it into its transcript
-
-- `environ_laid_out PID`
-
-  succeeds once PID's environment holds a variable.
-  Linux names the program an exec starts in `/proc/<pid>/exe` before it lays out that program's arguments and environment: the command line reads empty until the environment's bounds are first set, and the environment until its end is, so `env_of`, `env_has` and `env_length` answer 2 there for a process that will run with a full environment.
-  A caller that found PID by the program it runs (`launched`, a wait on `/proc/<pid>/exe`) waits on this before it reads the environment, so an Oh My Pi found in that window is read again at the next poll, not counted as a violation.
-  It fails, too, for a process that has gone and for one started with an empty environment
+  reads PID's command line whole into ARRAY, in the calling shell, with no pipe between the read and the check
 
 - `names_dir DIR NAME… PID`, `procs_naming DIR NAME…`
 
   are whether PID's environment gives one of the NAMEs the value DIR or a path under it, and `PID START` for every process whose environment does, read from every process of the machine (one `grep` per `xargs` batch, then each match read whole), failing with 2 when the walk could not read the machine.
+  `names_dir` reads the environment whole, in the calling shell, with no pipe between the read and the check, and turns xtrace off for itself, so a run under `bash -x` writes no value of it into its transcript.
   Both refuse an empty DIR with 2: `NAME=` followed by any absolute path would match it
 
 - `marked_processes DIR`, `stop_marked_processes DIR [GRACE]`
@@ -3074,10 +3070,6 @@ A walk or a read that cannot see the processes it reads says why and fails with 
   the POSIX sh a tmux pane's command runs as `sh -c "$record_pid_sh" record-pid FILE COMMAND…`:
   it writes its own pid and start time to FILE through a rename and execs COMMAND, so FILE names COMMAND's own process.
   The clean-session-stop and Envoy session-states proofs start their sessions this way, and the docs site's broker recorder its helper
-
-- `recorded_pid FILE EXE`
-
-  prints the pid FILE names while that very process runs EXE (its `/proc/<pid>/exe`): it fails before FILE is written, once the process has ended, and for a pid the kernel has since given to another process, of EXE or not, whose start time is not the one FILE holds
 
 - `launched PID EXE…`
 
@@ -3188,7 +3180,7 @@ Each item below names a function, then what it does.
 
 - `kind_sandbox_fetch DIR`
 
-  fetches what the rig runs, each read through `kind_retry`'s three tries: the pinned kind into `DIR/kind`, gVisor's release into `DIR/gvisor.tar.zstd`, held to its sha512, and the node image into Docker;
+  fetches what the rig runs, each read through `kind_retry`'s three tries: the pinned kind into `DIR/kind`, gVisor's release into `DIR/gvisor.tar.zstd`, held to its sha512, and, beside those two downloads, the node image into Docker;
   and it makes the kind network the cluster joins, as kind makes it, so a rule naming the network's bridge can stand before the cluster does
 
 - `kind_sandbox_use NAME WORK`

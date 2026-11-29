@@ -34,9 +34,9 @@
 # kind_sandbox_install_kind DIR downloads the pinned kind into DIR, held to its sha256, and makes
 # it kind_bin.
 # kind_sandbox_fetch DIR fetches what the rig runs: the pinned kind into DIR/kind
-# (kind_sandbox_install_kind), gVisor's release into DIR/gvisor.tar.zstd, held to its sha512, and
-# the node image into Docker; and it makes the kind network the cluster joins, as kind makes it,
-# so a rule naming the network's bridge can stand before the cluster does.
+# (kind_sandbox_install_kind), gVisor's release into DIR/gvisor.tar.zstd, held to its sha512, and,
+# beside those two downloads, the node image into Docker; and it makes the kind network the cluster
+# joins, as kind makes it, so a rule naming the network's bridge can stand before the cluster does.
 # kind_sandbox_use NAME WORK names the cluster NAME and its files in WORK for the functions below,
 # with no cluster made: a caller that runs each function in a shell of its own (internal/kindtest)
 # calls it first in each.
@@ -190,12 +190,21 @@ kind_sandbox_install_kind() {
 }
 
 kind_sandbox_fetch() {
-  local dir=$1 mtu
+  local dir=$1 mtu pull status=0
   mkdir -p "$dir"
+  # The node image's pull runs beside the two downloads. What it prints waits in two files until
+  # it ends, so its lines keep their stream and their place after the downloads' lines, and no
+  # process of it holds the caller's output open after a download fails.
+  kind_retry docker pull --quiet "$kind_node_image" >"$dir/node-image.out" 2>"$dir/node-image.err" &
+  pull=$!
   kind_sandbox_install_kind "$dir"
   kind_retry curl -fsSLo "$dir/gvisor.tar.zstd" "$kind_gvisor_url"
   echo "$kind_gvisor_sha512  $dir/gvisor.tar.zstd" | sha512sum -c -
-  kind_retry docker pull --quiet "$kind_node_image"
+  wait "$pull" || status=$?
+  cat "$dir/node-image.err" >&2
+  cat "$dir/node-image.out"
+  rm -f "$dir/node-image.out" "$dir/node-image.err"
+  [ "$status" = 0 ] || return "$status"
   note "pulled the node image $kind_node_image"
   if ! docker network inspect "$kind_network" >/dev/null 2>&1; then
     mtu=$(docker network inspect bridge --format '{{index .Options "com.docker.network.driver.mtu"}}' 2>/dev/null || true)
@@ -423,9 +432,9 @@ kind_sandbox_on_kind() {
 # 46242041031). It fails after kind_coredns_wait seconds, naming the pods and endpoints it read.
 kind_coredns_wait=120
 kind_wait_coredns() {
-  local deadline=$((SECONDS + kind_coredns_wait)) revision replicas hash pods ips endpoints
-  revision=$(kind_k -n kube-system get deployment coredns -o go-template='{{index .metadata.annotations "deployment.kubernetes.io/revision"}}')
-  replicas=$(kind_k -n kube-system get deployment coredns -o jsonpath='{.spec.replicas}')
+  local deadline=$((SECONDS + kind_coredns_wait)) deployment revision replicas hash pods ips endpoints
+  deployment=$(kind_k -n kube-system get deployment coredns -o go-template='{{index .metadata.annotations "deployment.kubernetes.io/revision"}} {{.spec.replicas}}')
+  read -r revision replicas <<<"$deployment"
   hash=$(kind_k -n kube-system get replicaset -l k8s-app=kube-dns \
     -o go-template='{{range .items}}{{index .metadata.annotations "deployment.kubernetes.io/revision"}} {{index .metadata.labels "pod-template-hash"}}{{"\n"}}{{end}}' |
     awk -v revision="$revision" '$1 == revision { print $2 }')
@@ -586,7 +595,7 @@ kind_sandbox_check_public_dns() {
 }
 
 kind_sandbox_start_postgres() {
-  local password=$1
+  local password=$1 service
   kind_k create namespace postgres
   # The data directory is the pod's own: one level above it is mounted, which is where both the
   # image's PostgreSQL 17 (/var/lib/postgresql/data) and 18 (/var/lib/postgresql/18) keep theirs.
@@ -611,7 +620,8 @@ metadata: {name: postgres, namespace: postgres}
 spec: {type: NodePort, selector: {app: postgres}, ports: [{name: postgres, port: 5432}]}
 EOF
   kind_k -n postgres wait --for=condition=Ready pod/postgres --timeout=180s
-  note "PostgreSQL at $(kind_k -n postgres get service postgres -o jsonpath='{.spec.clusterIP}:5432') in the cluster, node port $(kind_k -n postgres get service postgres -o jsonpath='{.spec.ports[0].nodePort}'), accepting connections"
+  service=$(kind_k -n postgres get service postgres -o jsonpath='{.spec.clusterIP}:5432 {.spec.ports[0].nodePort}') || service=
+  note "PostgreSQL at ${service% *} in the cluster, node port ${service##* }, accepting connections"
 }
 
 # kind_node_pulls JOURNAL... names each image a kind node's containerd pulled, read from JOURNAL,

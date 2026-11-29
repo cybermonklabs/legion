@@ -18,15 +18,16 @@ description: >-
   each group in exactly one leg's -run; tree-stage4b, tree-stage4b-restart and
   tree-stage4b-controller one Stage 4b test of internal/daemon each, under -tags e2e, which the
   live-proof harness they share carries; and leak-guard the leak guard's test of the image. The
-  daemon-go job's plain and race steps skip TestStage4aSandboxRuntimeLive by name, and compile no
-  e2e-tagged test, so each kind test runs once per run of the router, here. Each step runs through
-  .github/scripts/go-test.sh, whose retry reruns a failed root test once on a merge group; the
-  runtime legs turn it off (GO_TEST_RETRY=off), since a rerun of the root test would drop the group
-  the leg's -run selects and run every group. A failed test leaves the cluster's pods, Sandboxes,
-  events, logs, the Agent Sandbox controller's log and the test's own logs under kind-logs, and
-  every test leaves there its TLS stand-ins' requests and each node's containerd journal, which the
-  last step uploads on every run. Where a test process ended before its teardown ran, the step
-  after the test steps writes the prepared cluster's state there (kind_sandbox_prepared_state).
+  daemon-go job's plain step skips TestStage4aSandboxRuntimeLive by name, its race step runs no
+  package that holds it, and neither compiles an e2e-tagged test, so each kind test runs once per
+  run of the router, here. Each step runs through .github/scripts/go-test.sh, whose retry reruns a
+  failed root test once on a merge group; the runtime legs turn it off (GO_TEST_RETRY=off), since a
+  rerun of the root test would drop the group the leg's -run selects and run every group. A failed
+  test leaves the cluster's pods, Sandboxes, events, logs, the Agent Sandbox controller's log and
+  the test's own logs under kind-logs, and every test leaves there its TLS stand-ins' requests and
+  each node's containerd journal, which the last step uploads on every run. Where a test process
+  ended before its teardown ran, the step after the test steps writes the prepared cluster's state
+  there (kind_sandbox_prepared_state).
 
   Each test step's process runs in a cgroup of its own, legion-test, through the step shell
   legion-test-shell (.github/scripts/test-fence.sh), as the runner's user: an iptables and an
@@ -86,16 +87,17 @@ runs:
     - if: inputs.leg != 'leak-guard'
       uses: ./.github/actions/install-gotestsum
 
-    # A runtime group's setup packs this checkout's pi-envoy and pi-legion through
-    # scripts/e2e/lib/pack-plugin.sh, which builds each bundle over the installed workspace.
+    # The roles group's stale-plugin-install check packs this checkout's pi-envoy and pi-legion
+    # through scripts/e2e/lib/pack-plugin.sh, which builds each bundle over the installed
+    # workspace. No other group packs a plugin, so only the runtime-roles leg installs Bun.
     - name: Setup Bun
-      if: startsWith(inputs.leg, 'runtime-')
+      if: inputs.leg == 'runtime-roles'
       uses: ./.github/actions/setup-bun
 
     # The install reads the npm registry, so it goes through the rig's retry
     # (scripts/e2e/lib/kind-sandbox.sh's kind_retry), as each other read of the leg's set-up does.
     - name: Install dependencies
-      if: startsWith(inputs.leg, 'runtime-')
+      if: inputs.leg == 'runtime-roles'
       shell: bash
       run: |
         note() { printf '   %s\n' "$*"; }
@@ -180,9 +182,9 @@ runs:
       run: |
         ../../.github/scripts/go-test.sh go test -count=1 -timeout 30m -run '^TestStage4aSandboxRuntimeLive$/^secrets$' ./internal/runtime/sandbox/
 
-    # The roles group and the image group, one leg: the image group's checks are the roles leg's
-    # since test-value-md row 2.2, each group still a rig of its own. The roles group adopts the
-    # set-up's cluster, and the image group brings a cluster of its own up in this step.
+    # The roles group and the image group, one leg: the image group's checks are the roles leg's,
+    # each group still a rig of its own. The roles group adopts the set-up's cluster, and the image
+    # group brings a cluster of its own up in this step.
     - name: Run the Sandbox runtime's roles and image groups
       if: inputs.leg == 'runtime-roles'
       shell: legion-test-shell {0}

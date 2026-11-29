@@ -1053,28 +1053,28 @@ def gating_filters(
     holder: dict,
     modes: dict[str, str | None] | None,
     job_name: str,
-    unreadable: list[str] | None = None,
-) -> tuple[list[tuple[str, PathsFilter, str]], set[str]]:
+) -> tuple[list[tuple[str, PathsFilter, str]], set[str], list[str]]:
     """The dorny/paths-filter filters an `if:` is gated on, each with the refusal its narrowing
-    term earns ("" when the output hands the filter's value unnarrowed), and the trigger events
-    the `if:` admits. The holder is a job that builds an image, a job that calls a workflow which
-    does, a job either of those needs, or the build step itself, in `workflow`; `modes` are the
-    CALL_MODE inputs its `if:` may test, none for a step. Whether a narrowed output is a fault
-    depends on whether the build the gate decides is published, which only the build loop knows,
-    so the refusal is written here and reported there (narrowed_refusals). A gate this check
-    cannot evaluate is reported, never ignored, since ignoring it would treat a gated build as
-    one that runs on every change. So is a draft term under a trigger that does not build the
-    head once the draft is marked ready (the comment above NEUTRAL). Where `unreadable` is a list
-    (triggers_for passes one for the gates of a job that calls the building workflow), a gate this
-    check cannot evaluate goes into it instead, and the build loop reports it for a published build
-    alone, as it reports a narrowed output: such a gate can only make the build run on fewer changes
-    than the trigger, and a build that publishes nothing names no pin a skipped commit could miss.
-    The trigger stays, held to every filter it can read. `job_name` is the job the
-    `if:` decides — the holder itself for a job, the job it is a step of for a step — and is
-    what a PINNED_IMAGE_GATES entry is keyed to beside the workflow and the term. It and `modes`
-    carry no default, because every caller has both to hand and a gate read without the job it
-    is in could excuse no term at all."""
-    unread_refusals = problems if unreadable is None else unreadable
+    term earns ("" when the output hands the filter's value unnarrowed), the trigger events the
+    `if:` admits, and the refusals of the gates this check cannot evaluate. The holder is a job
+    that builds an image, a job that calls a workflow which does, a job either of those needs, or
+    the build step itself, in `workflow`; `modes` are the CALL_MODE inputs its `if:` may test,
+    none for a step. Whether a narrowed output is a fault depends on whether the build the gate
+    decides is published, which only the build loop knows, so the refusal is written here and
+    reported there (narrowed_refusals). A gate this check cannot evaluate is never ignored, since
+    ignoring it would treat a gated build as one that runs on every change: its refusal is
+    returned for the caller to report. The build loop reports it for the gates of its own job and
+    step; triggers_for keeps it for the gates of a job that calls the building workflow, which
+    the build loop reports for a published build alone, as it reports a narrowed output: such a
+    gate can only make the build run on fewer changes than the trigger, and a build that
+    publishes nothing names no pin a skipped commit could miss. The trigger stays, held to every
+    filter it can read. A draft term under a trigger that does not build the head once the draft
+    is marked ready is reported here (the comment above NEUTRAL). `job_name` is the job the `if:`
+    decides — the holder itself for a job, the job it is a step of for a step — and is what a
+    PINNED_IMAGE_GATES entry is keyed to beside the workflow and the term. It and `modes` carry
+    no default, because every caller has both to hand and a gate read without the job it is in
+    could excuse no term at all."""
+    unreadable: list[str] = []
     document = documents[workflow]
     condition = str(holder.get("if", ""))
     try:
@@ -1082,8 +1082,8 @@ def gating_filters(
             condition, modes or {}, excused_gate_terms(workflow, job_name)
         )
     except Unreadable as error:
-        unread_refusals.append(f"::error::{describe} builds or calls an image, and its if: {error}")
-        return [], set(PATH_EVENTS)
+        unreadable.append(f"::error::{describe} builds or calls an image, and its if: {error}")
+        return [], set(PATH_EVENTS), unreadable
     for entry in taken:
         gate_matches.setdefault(entry, set()).add(describe)
         gate_excusals.append(f"{workflow}: {describe} if: `{entry[2]}`")
@@ -1109,7 +1109,7 @@ def gating_filters(
                 None,
             )
         if step is None:
-            unread_refusals.append(
+            unreadable.append(
                 f"::error::{describe} builds or calls an image and is gated on "
                 f"needs.{needed}.outputs.{output}, which is not a dorny/paths-filter filter "
                 f"this check can read; make that output a paths-filter filter, or drop the gate"
@@ -1170,7 +1170,7 @@ def gating_filters(
             )
             continue
         found.append((filter_label(needed, name), PathsFilter(patterns, quantifier), refusal))
-    return found, admitted
+    return found, admitted, unreadable
 
 
 def filter_label(needed: str, name: str) -> str:
@@ -1392,20 +1392,22 @@ def deciding_jobs(document: dict, job_name: str) -> list[str]:
 
 
 def inherited_gates(
-    workflow: Path, job_name: str, unreadable: list[str] | None = None
-) -> list[tuple[str, list[tuple[str, PathsFilter, str]], set[str]]]:
+    workflow: Path, job_name: str
+) -> tuple[list[tuple[str, list[tuple[str, PathsFilter, str]], set[str]]], list[str]]:
     """(label, filters, admitted events) for every gate that decides whether `job_name` runs:
-    the `if:` of each of its deciding_jobs, in `workflow`. Each filter carries the refusal a
-    narrowed output earns, which narrowed_refusals reads for a published build; a gate this check
-    cannot evaluate goes into `unreadable` where it is given (gating_filters)."""
+    the `if:` of each of its deciding_jobs, in `workflow`, and the refusals of the gates among
+    them this check cannot evaluate (gating_filters). Each filter carries the refusal a narrowed
+    output earns, which narrowed_refusals reads for a published build."""
     document = documents[workflow]
     modes = call_inputs(document)
     gates = []
+    unreadable: list[str] = []
     for name in deciding_jobs(document, job_name):
         job = (document.get("jobs") or {}).get(name) or {}
-        found, admitted = gating_filters(workflow, f"jobs.{name}", job, modes, name, unreadable)
+        found, admitted, unread = gating_filters(workflow, f"jobs.{name}", job, modes, name)
         gates.append((f"jobs.{name}.if", found, admitted))
-    return gates
+        unreadable += unread
+    return gates, unreadable
 
 
 def narrowed_refusals(gates: list) -> list[str]:
@@ -1458,8 +1460,7 @@ def triggers_for(workflow: Path) -> tuple[list[tuple[str, str, list, Path, tuple
     for caller, caller_document, job_name in calling_jobs(workflow):
         # The calling job is gated by its own `if:` and by every job it transitively needs,
         # exactly as a building job is.
-        unreadable: list[str] = []
-        gates = inherited_gates(caller, job_name, unreadable)
+        gates, unreadable = inherited_gates(caller, job_name)
         refusals += unreadable + narrowed_refusals(gates)
         base = [
             (f"{caller} {label}", event, [caller_filter], caller, ())
@@ -1803,11 +1804,13 @@ for workflow, job_name, step, context, dockerfile, _ in builds:
     # the trigger let through, and the image is then not built for that change either. The
     # gates are the build step's own `if:`, its job's, and every job that job transitively
     # needs. A gate's event terms drop the triggers whose event it does not admit.
-    gates = inherited_gates(workflow, job_name)
+    gates, unreadable = inherited_gates(workflow, job_name)
+    problems += unreadable
     if str(step.get("if", "")):
         where = step.get("name") or "an unnamed step"
         describe = f"jobs.{job_name} step '{where}'"
-        found, admitted = gating_filters(workflow, describe, step, None, job_name)
+        found, admitted, unreadable = gating_filters(workflow, describe, step, None, job_name)
+        problems += unreadable
         gates.append((f"{describe} if", found, admitted))
     reached, caller_refusals = triggers_for(workflow)
     # Whether a narrowed gate is a fault is this loop's to say: the narrowing costs a published

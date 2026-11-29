@@ -10,9 +10,9 @@
 # their packages is declared where they are, in the //ci: lines of internal/kindtest,
 # internal/runtime/sandbox and internal/daemon. The go builds the rig starts from packages/envoy
 # that no //ci: line declares are Runs of the lines that start them: natsd and the Envoy listener
-# the tree rig runs, and the agent-secrets a runtime group's setup builds; Dispatch is
+# the tree rig runs, and the agent-secrets the secrets group builds; Dispatch is
 # internal/daemon's own //ci:builds line. The rest is what the leg's steps read: the two actions,
-# the cluster's set-up script, Go and gotestsum, the Bun install the runtime groups pack the
+# the cluster's set-up script, Go and gotestsum, the Bun install the roles group packs the
 # plugins over, the rig's library, the fence, the leak guard's test and the image rows the rig
 # names. The worker image the legs test is kind-image's build, whose inputs are the other gate of
 # this filter (.github/ci-gates/kind-image.py).
@@ -42,8 +42,8 @@ GATE = gate("kind", "kind", workflow=CI, runs=[
     script_run(f"{DAEMON}/internal/daemon/kind_tree_rig_live_test.go",
                'binary := testbuild.EnvoyBinary(t, "./cmd/listener")', KIND_LEG, ENVOY,
                ["./cmd/listener"], mode="build"),
-    script_run(f"{DAEMON}/internal/runtime/sandbox/live_test.go",
-               'build := exec.Command("go", "build", "-o", env.agentSecretsBin, "./cmd/cipher")', KIND_LEG, ENVOY,
+    script_run(f"{DAEMON}/internal/runtime/sandbox/live_secrets_test.go",
+               'binary, err := testbuild.BuildEnvoy("./cmd/cipher")', KIND_LEG, ENVOY,
                ["./cmd/cipher"], mode="build"),
 ], reads=reads(
     (KIND_ACTION, KIND_LEG),
@@ -60,7 +60,7 @@ GATE = gate("kind", "kind", workflow=CI, runs=[
     (".github/scripts/go-test.sh", f"{KIND_LEG}: each leg's go test step runs under it"),
     (".github/scripts/go-test.jq", "`.github/scripts/go-test.sh#no_test_failures` reads each jsonfile with it"),
     (".github/actions/go-test-events-upload/**", f"{KIND_LEG}: it uploads the leg's go test events through this action"),
-    (".github/actions/setup-bun/**", f"{KIND_LEG}: a runtime leg installs Bun through this action"),
+    (".github/actions/setup-bun/**", f"{KIND_LEG}: the runtime-roles leg installs Bun through this action"),
     (".bun-version", "`.github/actions/setup-bun/action.yml#bun-version-file`: oven-sh/setup-bun installs the version "
                      "it pins"),
     ("package.json", f"{KIND_INSTALL} reads the root manifest, `package.json#workspaces` and "

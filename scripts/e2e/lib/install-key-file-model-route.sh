@@ -3,9 +3,11 @@
 # --base-url names another (an Anthropic-compatible gateway whose key the file holds), keyed by a
 # local file: the key-file alternative to lib/install-model-gateway.sh's Hawk route, for a devbox
 # that has no Hawk gateway at all (lib/install-model-gateway.sh's own header; a devbox reaching
-# Anthropic directly runs this one instead). Mirrors the model-route pattern
-# deploy/kubernetes/operator-route/models-key-file.yml gives Stage 4a's pods: an operator-supplied
-# key, read fresh on every call, never minted and never written into the tree.
+# Anthropic directly runs this one instead). pi-legion's skill-scenario rig runs it for its
+# key-file route (packages/pi-legion/scripts/skill-scenarios/rig.sh's install_model_route). Mirrors
+# the model-route pattern deploy/kubernetes/operator-route/models-key-file.yml gives an operator's
+# pods: an operator-supplied key, read fresh on every call, never minted and never written into the
+# tree.
 #
 #   scripts/e2e/lib/install-key-file-model-route.sh --profile <name> --home <dir> --dest <dir> --key-dir <dir> --key-file <file> [--base-url <url>]
 #
@@ -40,9 +42,8 @@
 #                            one command
 #   <dest>/anthropic-key.log  one line per invocation and the file read's own failure, if any
 #   <dest>/anthropic-key.calls   one line per call and its outcome, in the record shape
-#                            lib/install-model-gateway.sh's header states, so a reader of a route's
-#                            <key_command>.log/.calls reads this route exactly as it reads the
-#                            gateway's
+#                            lib/install-model-gateway.sh's header states for the gateway's
+#                            hawk-token.calls
 #   the profile's agent/models.yml and agent/config.yml (see the heredocs below)
 #
 # No key reaches a pane's own environment or the profile's models.yml, which names only the key

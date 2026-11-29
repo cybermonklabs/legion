@@ -8,7 +8,7 @@ import { rowWaits, untilGone } from "./row-waits";
 import { scriptFunctions } from "./script-functions";
 
 // lib/process-tree.sh (sourced through lib/rig.sh): how a proof knows a process it started by the
-// pid it started, never by a search of the machine's /proc — record_pid_sh and recorded_pid,
+// pid it started, never by a search of the machine's /proc — record_pid_sh and record_pid_file,
 // launched, native_program and first_native, the proc_* reads of one process, and the rig helpers
 // that use them. Each row runs under the stage scripts' own `set -Eeuo pipefail`, with an ERR trap
 // that prints, against processes it starts: the stand-in programs are copies of sleep under names
@@ -76,14 +76,16 @@ ended_pid() {
   printf '%s\\n' "$pid"
 }
 # laid_out PROGRAM PID… holds once each PID runs PROGRAM by the kernel's record and its environment
-# is laid out (environ_laid_out, lib/process-tree.sh): the kernel names PROGRAM in /proc/<pid>/exe
-# before it lays out PROGRAM's environment, and a row that reads the environment in between reads
-# none.
+# holds a variable (process_environ, lib/process-tree.sh). Linux names the program an exec starts in
+# /proc/<pid>/exe before it lays out that program's arguments and environment (begin_new_exec, then
+# create_elf_tables), and /proc/<pid>/environ reads nothing until the environment's end is set
+# (fs/proc/base.c), so a row that reads the environment in between reads none.
 laid_out() {
   local want=$1 pid
+  local -a entries
   shift
   for pid; do
-    [ "$(readlink "/proc/$pid/exe" 2>/dev/null || :)" = "$want" ] && environ_laid_out "$pid" || return 1
+    [ "$(readlink "/proc/$pid/exe" 2>/dev/null || :)" = "$want" ] && process_environ "$pid" entries || return 1
   done
 }
 program=$PROGRAM other=$OTHER
@@ -94,56 +96,21 @@ ${body}`;
   return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
 }
 
-host.describe("record_pid_sh and recorded_pid", () => {
+host.describe("record_pid_sh and record_pid_file", () => {
   test(
-    "name the process the command execs into while it runs, and nothing once it has ended",
+    "record the pid and the start of the process the command execs into",
     () => {
       const r = run(`
 sh -c "$record_pid_sh" record-pid "$scratch/pid" "$program" 600 </dev/null >/dev/null 2>&1 &
 pid=$!
 started+=("$pid")
-until_true 10 "the pid file" recorded_pid "$scratch/pid" "$program"
-found=$(recorded_pid "$scratch/pid" "$program")
-[ "$found" = "$pid" ] && echo "running: the started pid" || echo "running: $found, want $pid"
-kill "$pid"
-wait "$pid" 2>/dev/null || true
-if recorded_pid "$scratch/pid" "$program" >/dev/null; then echo "ended: still named"; else echo "ended: refused"; fi
+until_true 10 "the pid file" record_pid_file "$scratch/pid" found
+[ "$found" = "$pid" ] && echo "the started pid" || echo "$found, want $pid"
+until_true 10 "the program to run" sh -c '[ "$(readlink /proc/$1/exe)" = "$2" ]' sh "$pid" "$program"
+[ "\${started_at[$pid]}" = "$(start_of "$pid")" ] && echo "its own start" || echo "start \${started_at[$pid]}, want $(start_of "$pid")"
 `);
       expect(r.err).toBe("");
-      expect(r.out).toBe("running: the started pid\nended: refused\n");
-    },
-    slow
-  );
-
-  test(
-    "refuse a file not written yet, one that holds no start time, a pid of the same program started at another time, and a pid that runs another program",
-    () => {
-      const r = run(`
-if recorded_pid "$scratch/absent" "$program" >/dev/null; then echo "absent: named"; else echo "absent: refused"; fi
-printf 'x\\n' >"$scratch/word"
-if recorded_pid "$scratch/word" "$program" >/dev/null; then echo "word: named"; else echo "word: refused"; fi
-"$program" 600 </dev/null >/dev/null 2>&1 &
-same=$!
-started+=("$same")
-until_true 10 "the program to run" sh -c '[ "$(readlink /proc/$1/exe)" = "$2" ]' sh "$same" "$program"
-printf '%s\\n' "$same" >"$scratch/bare"
-if recorded_pid "$scratch/bare" "$program" >/dev/null; then echo "no start time: named"; else echo "no start time: refused"; fi
-printf '%s %s\\n' "$same" "$(($(start_of "$same") - 1))" >"$scratch/reused"
-if recorded_pid "$scratch/reused" "$program" >/dev/null; then echo "another start: named"; else echo "another start: refused"; fi
-printf '%s %s\\n' "$same" "$(start_of "$same")" >"$scratch/same"
-if recorded_pid "$scratch/same" "$program" >/dev/null; then echo "its own start: named"; else echo "its own start: refused"; fi
-"$other" 600 </dev/null >/dev/null 2>&1 &
-other_pid=$!
-started+=("$other_pid")
-until_true 10 "the other program to run" sh -c '[ "$(readlink /proc/$1/exe)" = "$2" ]' sh "$other_pid" "$other"
-printf '%s %s\\n' "$other_pid" "$(start_of "$other_pid")" >"$scratch/other"
-if recorded_pid "$scratch/other" "$program" >/dev/null; then echo "other program: named"; else echo "other program: refused"; fi
-`);
-      expect(r.err).toBe("");
-      expect(r.out).toBe(
-        "absent: refused\nword: refused\nno start time: refused\nanother start: refused\n" +
-          "its own start: named\nother program: refused\n"
-      );
+      expect(r.out).toBe("the started pid\nits own start\n");
     },
     slow
   );
@@ -437,7 +404,7 @@ echo "scratch: $scratch"
   );
 });
 
-host.describe("incarnation_pid, env_has and freeze_if", () => {
+host.describe("incarnation_pid and freeze_if", () => {
   test(
     "incarnation_pid names a pid only with its own start ticks, and refuses a reused, an ended and a malformed incarnation",
     () => {
@@ -458,27 +425,6 @@ if incarnation_pid "$ended:$start" >/dev/null; then echo "ended: named"; else ec
 `);
       expect(r.err).toBe("");
       expect(r.out).toBe(`its own ticks: named\n${"refused\n".repeat(6)}ended: refused\n`);
-    },
-    slow
-  );
-
-  test(
-    "env_has says 0 for a name the environment holds even past the pipe buffer, 1 for one it does not, and 2 for an environment it cannot read",
-    () => {
-      // The name stands first in an environment of 200 KB: a `tr | grep -q` stops reading at it,
-      // tr dies of SIGPIPE, and pipefail made a negated check pass while the name was there.
-      const r = run(`
-pad=$(printf '%0100000d' 0)
-env -i LEGION_GRANT_FILE=/grant PADDING1="$pad" PADDING2="$pad" "$program" 600 </dev/null >/dev/null 2>&1 &
-pid=$!
-started+=("$pid")
-until_true 40 "the program's environment" laid_out "$program" "$pid"
-for name in LEGION_GRANT_FILE LEGION_GRANT; do st=0; env_has "$pid" "$name" || st=$?; echo "$name $st"; done
-echo "value $(env_of "$pid" LEGION_GRANT_FILE)"
-st=0; env_has "$(ended_pid)" HOME 2>/dev/null || st=$?; echo "unreadable $st"
-`);
-      expect(r.err).toBe("");
-      expect(r.out).toBe("LEGION_GRANT_FILE 0\nLEGION_GRANT 1\nvalue /grant\nunreadable 2\n");
     },
     slow
   );
@@ -584,10 +530,10 @@ echo "agent $agent"
 const ps = hostGate({ programs: ["ps"] });
 
 // proc_start gives a zombie no start, since a zombie runs nothing any more and a signal held to its
-// start would reach no process; and the environment readers (env_of, env_has, env_length,
-// names_dir) answer 2 for an environment that is empty, a process that has gone or one with no
-// variable at all, never 1, the answer of an environment that lacks the name.
-host.describe("proc_start and the environment readers", () => {
+// start would reach no process; and names_dir answers 2 for an environment that is empty, a process
+// that has gone or one with no variable at all, never 1, the answer of an environment that lacks
+// the name.
+host.describe("proc_start and names_dir", () => {
   // The zombie is a child of a bash that execs sleep, which never reaps it. The child ends only once
   // its parent runs sleep: one that ended before the exec was reaped by the parent's bash and never
   // became a zombie, which happened once in 60 runs and every time with a second's sleep before the
@@ -652,7 +598,7 @@ echo "ps calls: $(wc -l <"$scratch/calls")"
     slow
   );
   test(
-    "each environment reader answers 2 for an empty environment, and 1 or the value for one it reads",
+    "names_dir answers 2 for an empty environment, and 1 for one it reads that lacks the value",
     () => {
       const r = run(`
 env -i "$program" 600 </dev/null >/dev/null 2>&1 &
@@ -667,17 +613,11 @@ until_true 20 "the full one's environment" laid_out "$program" "$full"
 args_laid_out() { local -a words; [ "$(readlink "/proc/$1/exe" 2>/dev/null || :)" = "$program" ] && process_args "$1" words; }
 until_true 20 "the empty one's arguments" args_laid_out "$empty"
 for pid in "$empty" "$full"; do
-  st=0; v=$(env_of "$pid" NAME) || st=$?; printf 'env_of %s [%s]; ' "$st" "$v"
-  st=0; env_has "$pid" OTHER || st=$?; printf 'env_has %s; ' "$st"
-  st=0; v=$(env_length "$pid" NAME) || st=$?; printf 'env_length %s [%s]; ' "$st" "$v"
   st=0; names_dir /elsewhere NAME "$pid" || st=$?; printf 'names_dir %s\\n' "$st"
 done
 `);
       expect(r.err).toBe("");
-      expect(r.out).toBe(
-        "env_of 2 []; env_has 2; env_length 2 []; names_dir 2\n" +
-          "env_of 0 [value]; env_has 1; env_length 0 [5]; names_dir 1\n"
-      );
+      expect(r.out).toBe("names_dir 2\nnames_dir 1\n");
     },
     slow
   );

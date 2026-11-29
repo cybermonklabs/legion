@@ -1848,7 +1848,8 @@ suite (dispatch://INFRA-1413, A4).
 ## Why the step-models chain is a job of its own
 
 The chain drives both real harnesses behind the real shim and the real daemon, in a job of its
-own. It is the one job of ci.yaml that runs the daemon's `e2e` build tag. Its two tests need Oh My
+own. It and the kind job's three `tree-stage4b` legs are what ci.yaml runs under the daemon's
+`e2e` build tag (.github/ci-notes/ci.md#the-kind-job-and-its-legs). Its two tests need Oh My
 Pi, Claude Code, a Postgres service and a NATS image, which no other daemon lane needs together.
 It is a slow suite (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request): the
 merge queue runs it on the tree the change lands as. Its steps are in

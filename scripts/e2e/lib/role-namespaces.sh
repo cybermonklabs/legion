@@ -21,8 +21,9 @@
 # order (measured in a gVisor pod of the worker image, 2026-10-24). No role-init of ROLE, or two of
 # them (a generation still ending as the next starts), is exit 1 naming why, as a wait expects.
 # Every program here reads `${proc_root:-/proc}`: the container's own /proc, unless a test points
-# proc_root at a fake tree, since a test scanning the host's /proc would find the worker-shim and
-# Oh My Pi of any Legion role running on that host.
+# proc_root at a fake tree or at a root of its own processes (role-namespaces.test.ts does both),
+# since a test scanning the host's /proc would find the worker-shim and Oh My Pi of any Legion role
+# running on that host.
 # role_shim_sh is role_enter_sh's second hop, run inside the role-init's namespaces as
 # `sh -c "$role_shim_sh" role-shim ROLE COMMAND…`: it finds the role's worker-shim (the process
 # whose parent is the namespaces' PID 1 and whose argv[1] is worker-shim, and no later argv word)

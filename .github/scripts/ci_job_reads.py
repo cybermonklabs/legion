@@ -1082,6 +1082,16 @@ def declared_tests(module, directories, names, arches, always=()) -> dict:
     return found
 
 
+def undeclared(module, source, names, arches) -> str:
+    """The names of `names`, sorted and joined by ", ", that no file of the package directory
+    `source` of `module` declares as a test that a runner of each GOARCH of `arches` compiles
+    (declared_tests), and "" when each is declared. Each hold that calls it raises its own
+    refusal on a name it returns."""
+    files = declared_tests(module, [source], names, arches)
+    declared = {test for tests in files.values() for test in tests}
+    return ", ".join(name for name in sorted(names) if name not in declared)
+
+
 # ---------------------------------------------------------------- the text checks
 # The package each of the three modules keeps the tests whose subject is text in: a guide's
 # wording, a file copied from one tree to another, the imports a package may have. The
@@ -1505,9 +1515,7 @@ def hold_session_client_left_tests():
     it does not see a test of one of these names that another package of the module declares, which
     the plain step's -skip, the module's, would skip and this step's -run of ./internal/ompsessions/
     would not run: go-test-step-expansion.py's unrun verdict is what finds that."""
-    files = declared_tests(DAEMON, [SESSION_CLIENT_LEFT_SOURCE], SESSION_CLIENT_LEFT_TESTS, (AMD64,))
-    declared = {name for names in files.values() for name in names}
-    gone = ", ".join(name for name in sorted(SESSION_CLIENT_LEFT_TESTS) if name not in declared)
+    gone = undeclared(DAEMON, SESSION_CLIENT_LEFT_SOURCE, SESSION_CLIENT_LEFT_TESTS, (AMD64,))
     if gone:
         raise ValueError(f"SESSION_CLIENT_LEFT_TESTS names {gone}, which no file of {SESSION_CLIENT_LEFT_SOURCE} that "
                          f"the daemon-go legs' linux/amd64 build compiles declares as a test `go test` runs (a "
@@ -1616,9 +1624,7 @@ def hold_supervise_table_tests():
     leaves. The package's own files are what is scanned, and of those only the ones that write one of
     these names, because the module's test files are 14 MB and go_code_only walks a file character by
     character."""
-    files = declared_tests(DAEMON, [SUPERVISE_TABLE_SOURCE], SUPERVISE_TABLE_TESTS, (ARM64,))
-    declared = {name for names in files.values() for name in names}
-    gone = ", ".join(name for name in sorted(SUPERVISE_TABLE_TESTS) if name not in declared)
+    gone = undeclared(DAEMON, SUPERVISE_TABLE_SOURCE, SUPERVISE_TABLE_TESTS, (ARM64,))
     if gone:
         raise ValueError(f"SUPERVISE_TABLE_TESTS names {gone}, which no file of {SUPERVISE_TABLE_SOURCE} that the "
                          f"text-checks runner's linux/arm64 build compiles declares as a test `go test` runs (a "
@@ -1642,9 +1648,7 @@ def hold_kind_tests():
     hold_supervise_table_tests() reads one as (declared_tests), on the daemon-go legs' runner
     (ubuntu-24.04, amd64); a name a tag keeps out of that build is a test the plain step never
     compiles, which needs no -skip."""
-    files = declared_tests(DAEMON, [KIND_TESTS_SOURCE], KIND_TESTS, (AMD64,))
-    declared = {name for names in files.values() for name in names}
-    gone = ", ".join(name for name in sorted(KIND_TESTS) if name not in declared)
+    gone = undeclared(DAEMON, KIND_TESTS_SOURCE, KIND_TESTS, (AMD64,))
     if gone:
         raise ValueError(f"KIND_TESTS names {gone}, which no file of {KIND_TESTS_SOURCE} that the daemon-go legs' "
                          f"linux/amd64 build compiles with no -tags declares as a test `go test` runs (a top-level "
@@ -2256,9 +2260,7 @@ def hold_web_fixture_tests():
     are what is scanned, and of those only the ones that write one of these names, because this
     package's tests are 1 MB over 79 files and go_code_only walks a file character by
     character."""
-    files = declared_tests(ENVOY, [WEB_FIXTURE_SOURCE], WEB_FIXTURE_TESTS, (AMD64,))
-    declared = {name for names in files.values() for name in names}
-    gone = ", ".join(name for name in sorted(WEB_FIXTURE_TESTS) if name not in declared)
+    gone = undeclared(ENVOY, WEB_FIXTURE_SOURCE, WEB_FIXTURE_TESTS, (AMD64,))
     if gone:
         raise ValueError(f"WEB_FIXTURE_TESTS names {gone}, which no file of {WEB_FIXTURE_SOURCE} that the "
                          f"envoy-go-build runner's linux/amd64 build compiles declares as a test `go test` runs (a "

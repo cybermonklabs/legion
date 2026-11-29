@@ -243,8 +243,7 @@ function corednsWait(
     `#!/usr/bin/env bash
 read=$(cat "${reads}" 2>/dev/null || echo 0)
 case "$*" in
-*"get deployment coredns"*revision*) echo 2 ;;
-*"get deployment coredns"*spec.replicas*) echo 2 ;;
+*"get deployment coredns"*revision*spec.replicas*) echo "2 2" ;;
 *"get replicaset"*) printf '1 oldhash\\n2 newhash\\n' ;;
 *"get pods"*)
   read=$((read + 1)); echo "$read" >"${reads}"
@@ -284,7 +283,9 @@ describe("kind_wait_coredns", () => {
       code: 0,
       reads: 3,
     });
-    expect(settled.out).toContain("every CoreDNS pod serves the new Corefile: 2 of ReplicaSet hash newhash");
+    expect(settled.out).toContain(
+      "every CoreDNS pod serves the new Corefile: 2 of ReplicaSet hash newhash"
+    );
     expect(settled.out).toContain("the wait returned");
   }, 30_000);
 
@@ -296,7 +297,9 @@ describe("kind_wait_coredns", () => {
   test("an old pod that never goes fails the wait at its bound, naming what it read", () => {
     const stuck = corednsWait(999, 999, 2);
     expect(stuck.code).toBe(1);
-    expect(stuck.out).toContain("FAIL: CoreDNS did not settle on ReplicaSet hash newhash within 2 s");
+    expect(stuck.out).toContain(
+      "FAIL: CoreDNS did not settle on ReplicaSet hash newhash within 2 s"
+    );
     expect(stuck.out).toContain("oldhash deleting True 10.244.0.3");
     expect(stuck.out).not.toContain("the wait returned");
   }, 30_000);
@@ -388,7 +391,9 @@ describe("kind_sandbox_cluster_state and kind_sandbox_prepared_state", () => {
     expect(state).toContain(
       "== legion/s4a-root workspace-init: the last 200 lines of its previous run's log\nfatal: transport 'http' not allowed"
     );
-    expect(state).not.toContain("== legion/s4a-root roles: the last 200 lines of its previous run's log");
+    expect(state).not.toContain(
+      "== legion/s4a-root roles: the last 200 lines of its previous run's log"
+    );
     expect(readFileSync(join(evidence, "agent-sandbox-controller.log"), "utf8")).toContain(
       "answer to: -n agent-sandbox-system logs deployment/agent-sandbox-controller"
     );
