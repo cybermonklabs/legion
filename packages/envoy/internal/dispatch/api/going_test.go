@@ -64,11 +64,8 @@ func (rig goingRig) frames(t *testing.T, requestID string) []string {
 }
 
 // age sets the run's created_at and its ends_at that far before the database's now(), so a test
-// can hold a run the deadline or the TTL has passed without waiting for either. A negative
-// duration sets it that far after now() instead, so a run whose window the test needs open stays
-// inside it however long the test takes (runLeft). The spans go as seconds (make_interval, as
-// recordGoingRequest writes the window), since Postgres reads a sign written before a
-// multi-unit interval such as "-9m58s" as the first unit's alone.
+// can hold a run the deadline or the TTL has passed without waiting for either. The spans go as
+// seconds (make_interval, as recordGoingRequest writes the window).
 func (rig goingRig) age(t *testing.T, requestID string, created, ends time.Duration) {
 	t.Helper()
 	if _, err := rig.database.Pool.Exec(context.Background(), `
@@ -244,18 +241,14 @@ func TestAGoingRunTakesNoFrameOnceItHasEnded(t *testing.T) {
 // sequence. A second pass stores nothing more, a run already ended is untouched, and a run still
 // inside its window is left to run.
 //
-// Both passes judge against one cut, the database's now() read once the runs are recorded, so
-// where each run sits against that cut decides the test, and no span of wall-clock time does. The
-// abandoned run and the finished one end exactly at the cut, which a pass counts as past
-// (ends_at <= cut). The live run ends one microsecond after it, the database's resolution, so a
-// pass that ended a run whose ends_at is after the cut, by however little, would end it.
+// Both passes and the state reads below judge against one cut, the database's now() read once
+// the runs are recorded, so where each run sits against that cut decides the test, and no span of
+// wall-clock time does. The abandoned run and the finished one end exactly at the cut, which the
+// sweep and the deadline verdict both count as past (ends_at <= cut).
 //
-// The read of a run's state judges the deadline on the database's now() at the read, not on the
-// cut, and that now() is past the live run's ends_at by then, so the live run is asserted to read
-// no ending stored and nothing more. That a run inside its window reads not past its deadline is
-// the inside run's to show: its ends_at is staged what is left of the test binary's run (runLeft)
-// past the database's now(), so it is inside its window at both passes and at the read however
-// long a loaded machine takes over them.
+// The live run ends one microsecond after the cut, the database's resolution, so a sweep or a
+// deadline verdict that counted a run past its window one microsecond early would end it or call
+// it past its deadline.
 func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
@@ -269,13 +262,11 @@ func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 		t.Fatalf("end the finished run: %v", err)
 	}
 	live := rig.record(t, "still thinking")
-	inside := rig.record(t, "thinking a while yet")
 
 	cut := databaseNow(t, rig.database.Pool)
 	rig.stage(t, abandoned.ID, cut.Add(-time.Minute), cut)
 	rig.stage(t, ended.ID, cut.Add(-time.Minute), cut)
 	rig.stage(t, live.ID, live.CreatedAt, cut.Add(time.Microsecond))
-	rig.age(t, inside.ID, 0, -runLeft(t))
 	endedFrames := rig.frames(t, ended.ID)
 
 	if err := sweepGoingRequests(ctx, rig.database.Pool, &cut); err != nil {
@@ -300,18 +291,15 @@ func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 		t.Fatalf("a second sweep left %v, want the one ending %v", frames, swept)
 	}
 
-	_, state, err := rig.server.readGoingStream(ctx, abandoned.ID, 0)
+	_, state, err := rig.server.readGoingStreamAt(ctx, abandoned.ID, 0, &cut)
 	if err != nil {
 		t.Fatalf("read the swept run's state: %v", err)
 	}
 	if state.Terminal != 2 || !state.PastDeadline {
 		t.Fatalf("the swept run reads %+v, want its ending at sequence 2 and past its deadline", state)
 	}
-	if _, state, err := rig.server.readGoingStream(ctx, live.ID, 0); err != nil || state.Terminal != 0 {
-		t.Fatalf("the live run reads %+v (%v), want no ending stored", state, err)
-	}
-	if _, state, err := rig.server.readGoingStream(ctx, inside.ID, 0); err != nil || state.Terminal != 0 || state.PastDeadline {
-		t.Fatalf("the run inside its window reads %+v (%v), want no ending stored and not past its deadline", state, err)
+	if _, state, err := rig.server.readGoingStreamAt(ctx, live.ID, 0, &cut); err != nil || state.Terminal != 0 || state.PastDeadline {
+		t.Fatalf("the live run reads %+v (%v), want no ending stored and not past its deadline", state, err)
 	}
 }
 
