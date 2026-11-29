@@ -1226,7 +1226,11 @@ func TestEventWaitDesignGateRunsAHeldMessageWhenItOpens(t *testing.T) {
 			t.Parallel()
 			clock := microClock()
 			runner, sup, pool := runnerIn(t, tc.at, tc.status, &outboxPublisher{}, quietLogger())
-			runner.now, runner.gatedSteps = clock.Now, config.DesignGateRootIssues.Steps()
+			// Dispatch shows the approval standing, so the read before a merger's wake
+			// (designGateStandsInDispatch) lets the opening through, and answers the reconcile
+			// the opening queues: version 1 was approved before version 2.
+			news := &changeSetDispatch{before: func(string, int) (int, error) { return 1, nil }}
+			runner.now, runner.gatedSteps, runner.dispatch = clock.Now, config.DesignGateRootIssues.Steps(), news
 			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 				return runner.records.PutPullRequest(ctx, tx, record.PullRequest{
 					State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets", Number: 86,

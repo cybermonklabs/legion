@@ -328,7 +328,9 @@ func TestTheCutoverStartsTheMergersTheOldBuildLeftStopped(t *testing.T) {
 	// held start due at once (workflow's tellGateMoved, record.WaitForGate): no backoff is waited
 	// out. The start then waits for what changed in version 2 to be recorded, which the reconcile
 	// the opening queued records, and that record makes it due at once again (designChanges,
-	// record.WaitForNews).
+	// record.WaitForNews). Dispatch also shows version 2 approved for the read before E's merger
+	// starts (designGateStandsInDispatch).
+	rig.board.approve("spec-"+rig.e.key, 2, 2)
 	applyFact(t, rig.pool, "dispatch", "approved-spec-"+rig.e.key, intake.DispatchArtifact{Key: rig.e.key, ArtifactID: "spec-" + rig.e.key,
 		Kind: intake.DispatchArtifactApproved, Version: 2, Actor: dispatch.Actor{Kind: "user", ID: "alice"}, Mark: record.EventMark{Seq: 90}},
 		startedAgainEngine(rig.cfg))
@@ -514,6 +516,10 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	}
 	rig.child = cfg.Project + "-11"
 	rig.board.place(rig.child, workflow.PhaseStatus(phase.Implementing), rig.d.key, false)
+	// Dispatch shows E's spec as its closed gate records it, the approval at 1 and version 2
+	// latest: the boot's gate seed of that closed step reads it and changes nothing, and the read
+	// before E's merger starts finds it standing once the test approves version 2 (below).
+	rig.board.approve("spec-"+rig.e.key, 1, 2)
 	rig.seed(t)
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the record legion-v19.57.3 left to this head's schema: %v", err)
