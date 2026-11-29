@@ -179,7 +179,7 @@ func TestCheckState(t *testing.T) {
 		{name: "v-state 13: a tie that is not known does not carry", change: func(c *checkCase) {
 			c.commit("c2", "c1", "docs/x.md")
 			c.Subject.Commit = "c2"
-			c.Ties["c2"][c.check] = Tie{Known: false, Why: "the test's imports could not be read"}
+			c.Ties["c2"][c.check] = Tie{Known: false}
 		}, want: CheckState{State: "unknown", Reason: "subject_moved"}},
 		{name: "v-state 15: the author of the test wrote the fault", change: func(c *checkCase) { c.Results[1].FaultAuthor = "author-a" },
 			want: CheckState{State: "unknown", Reason: "fault_by_test_author"}},
@@ -432,10 +432,7 @@ func TestCheckState(t *testing.T) {
 			}))
 			c.Uncited = map[string]map[string]string{"c3": {c.check: "test-not-in-code"}}
 		}, want: CheckState{State: "true", Reason: "passed", From: "c1"}},
-		// R48 takes out a failing example by the commit that it counts from. A later record that does
-		// not say where its fault was planted counts from no commit, so CI's refusal at its own commit,
-		// which CI tested, leaves its reason.
-		{name: "R48, a refusal at its own commit does not take out a later record with no planted_on, read at that commit", change: func(c *checkCase) {
+		{name: "R48, a refusal at c1 changes nothing for a later record with no planted_on, read at its own commit", change: func(c *checkCase) {
 			later := laterMissed(func(r *Result) { r.PlantedOn = "" })
 			c.commit(later.Commit, "c1")
 			c.Subject.Commit = later.Commit

@@ -103,10 +103,10 @@ func needsOf(result string) string {
 	return `{"changes":{"result":"success","outputs":{}},"go-checks":{"result":"` + result + `","outputs":{}}}`
 }
 
-// citationRun is the input of one run of citations: a git repository whose base commit holds a
-// copy of testdata/citations/repo with spec.yaml in its .dispatch/spec, and whose head commit,
-// HEAD, has the same tree, and the files of the flags. citations reads no list of changed files
-// and derives no tie (R48 with R8): the job's reports decide.
+// citationRun is the input of one run of citations: a git repository of one commit, HEAD, holding
+// a copy of testdata/citations/repo with spec.yaml in its .dispatch/spec, and the files of the
+// flags. citations reads no list of changed files and derives no tie (R48 with R8), so the
+// repository needs no commit before its head: the job's reports decide.
 type citationRun struct {
 	spec    string
 	reports map[string]string // each directory of reports/ by name, with its report.jsonl
@@ -136,14 +136,13 @@ func (r citationRun) write(t *testing.T) citationFiles {
 	return r.writeFlags(t, root, r.writeRepo(t, filepath.Join(root, "repo")))
 }
 
-// writeRepo writes the run's git repository at repo, with its base and head commits, and answers
-// where it is, with no file of the flags (writeFlags). The second commit is the head that the
-// command reads.
+// writeRepo writes the run's git repository at repo, of one commit, and answers where it is, with
+// no file of the flags (writeFlags).
 func (r citationRun) writeRepo(t *testing.T, repo string) citationFiles {
 	t.Helper()
 	f := citationFiles{repo: repo, dir: filepath.Join(repo, ".dispatch", "spec")}
 	copyCitationsRepo(t, f.repo, r.spec)
-	commitAll(t, f.repo, commitAll(t, f.repo, "", "base"), "head")
+	commitAll(t, f.repo, "head")
 	return f
 }
 
@@ -213,17 +212,13 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// commitAll commits every file of dir's working tree, on parent ("" for none), with git's plumbing
+// commitAll commits every file of dir's working tree, with no parent, with git's plumbing
 // (write-tree, commit-tree), makes it HEAD and answers it: a git wrapper that checks a commit's
 // text then has no say over a fixture's commit.
-func commitAll(t *testing.T, dir, parent, message string) string {
+func commitAll(t *testing.T, dir, message string) string {
 	t.Helper()
 	gitIn(t, dir, "add", "-A")
-	args := []string{"commit-tree", gitIn(t, dir, "write-tree"), "-m", message}
-	if parent != "" {
-		args = append(args, "-p", parent)
-	}
-	commit := gitIn(t, dir, args...)
+	commit := gitIn(t, dir, "commit-tree", gitIn(t, dir, "write-tree"), "-m", message)
 	gitIn(t, dir, "update-ref", "HEAD", commit)
 	return commit
 }

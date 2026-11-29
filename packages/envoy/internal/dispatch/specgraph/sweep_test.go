@@ -91,13 +91,10 @@ func notRepoPaths(path string) []string {
 // test process (scenarioStates), judges it against its base (sweepAgainst) in parallel subtests of
 // at most sweepChunk inputs each (sweepChunks), and reads and refuses at least its floors of inputs
 // of each base (sweepFloors), so that a sweep that builds no input, or drops some, fails by name
-// too. One right, which sweepInputs gives the input where it writes
-// it: a repository path of a tree written " " is a real path, since git holds a file of that name
-// (git ls-tree of a tree that holds one lists the path " "), so the tree changed at a path that a
-// tie covers, and a result before it that counts across commits, a caught failing example or a run
-// of the test of a program check of production or of the graph, counts across it no more (the rule
-// that replaces The Spec's R8); the base of production-and-graph whose failure of the test of c1
-// counts at m2 shows it. A path of a fault written " " is no path, as one of only white space is
+// too. No input of this sweep has a right: a repository path of a tree written " " is a real path,
+// since git holds a file of that name (git ls-tree of a tree that holds one lists the path " "),
+// but no result counts at another commit (R8), so no tree carries one and that change moves no
+// state. A path of a fault written " " is no path, as one of only white space is
 // none, so its record does not say what its fault changed, and as the newest failing example it
 // reads unknown, no_fault_paths where it was the one path and blank_fault_path beside a real one: it
 // has no right, and the base with a later failing example planted on c9, newer than carry's caught
@@ -431,9 +428,11 @@ func decodedScenario(t *testing.T, base fstest.MapFS) Scenario {
 	return s
 }
 
-// plantedOnElsewhere is the right of a planted_on added to a failing example where it names a commit
-// of the history: a record counts at the commit it names and at no other (R8), so at every other
-// subject the older evidence decides, as with no such record.
+// plantedOnElsewhere is the right of a planted_on added to a failing example where it names a
+// commit of the history: a record counts at the commit it names and at no other (R8), so at every
+// other subject the older evidence decides, as with no such record. A planted_on that names a
+// commit the history does not hold has no right and needs none: such a record stays at its own
+// commit (unplacedAt), so it counts where it counted and moves no state.
 const plantedOnElsewhere = `a planted_on that names a commit of the history leaves the record counting at that commit alone (R8); at each other subject the older evidence decides`
 
 // withoutResult is the states of base with result i of results.json taken out (scenarioStates).
@@ -536,6 +535,12 @@ func TestAddingAMemberMovesNoStateTowardTrue(t *testing.T) {
 							// writer copies of its own.
 							fsys := changedFile(t, base, file, treeChange{place: append(slices.Clone(place), m[0]), value: v}, valueAt)
 							in := sweepInput{what: fmt.Sprintf("%s %s with %s %s", file, treePointer(place), m[0], encodeTree(t, v)), fsys: fsys}
+							// A planted_on added moves the record to the commit it names only where the
+							// history holds that commit (unplacedAt); one it does not hold leaves the
+							// record where it was, which moves no state and so needs no right. The base
+							// "carry with a later failing example planted by no step at the subject's own
+							// commit" is where this sweep reads both, over a record that counts at the
+							// subject before the member is added.
 							if commit, named := v.(string); file == "results.json" && m[0] == "planted_on" && named {
 								if _, held, err := s.History.Changed(commit, commit); err == nil && held {
 									if without == nil {
@@ -637,9 +642,8 @@ func sweepInputs(t *testing.T, base fstest.MapFS) ([]sweepInput, fstest.MapFS) {
 	var inputs []sweepInput
 	entryMaps, pathPlaces := sweepMaps(), sweepPaths()
 	roundTrip := maps.Clone(base)
-	with := func(what, name string, want treeChange, write treeWriter) *sweepInput {
+	with := func(what, name string, want treeChange, write treeWriter) {
 		inputs = append(inputs, sweepInput{what: what, fsys: changedFile(t, base, name, want, write)})
-		return &inputs[len(inputs)-1]
 	}
 	for _, name := range slices.Sorted(maps.Keys(base)) {
 		out := filesWritten(t, base, map[string][]byte{name: nil}, takenOut(name))

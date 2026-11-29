@@ -15,8 +15,7 @@ import (
 // unknown, not as none").
 type Tie struct {
 	Paths []string `input:"zero: a tie that is not known has no path; Input.check refuses a known tie with none, and a tie that is not known with one"`
-	Known bool     `input:"zero: a tie that is not known, which carries no result (R18); Input.check refuses one that holds a path"`
-	Why   string   `input:"zero: no reason is given; no rule reads it"`
+	Known bool     `input:"zero: a tie that is not known, which limits no planted fault (R18); Input.check refuses one that holds a path"`
 }
 
 // NewTie is the known tie of paths, sorted and unique. It refuses an entry in any other form, naming

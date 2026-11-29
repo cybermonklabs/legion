@@ -276,6 +276,21 @@ func builtBases() map[string]builtBase {
 						slices.Equal(r.FaultPaths, []string{faultPath, secondPath}) && r.Seq == 7
 				})
 			}},
+		// The record of this base sits at the subject's own commit, so the member sweep adds each
+		// planted_on to a record that counts there: one the history does not hold leaves it at c2,
+		// and one the history holds moves it away, which is plantedOnElsewhere's right. Without
+		// this base the sweep reads each added planted_on against a record that counts nowhere
+		// already, and sees that class of move not at all.
+		{"carry with a later failing example planted by no step at the subject's own commit",
+			"a failing example after carry's caught one, at the commit c2, the subject's own, with no planted_on and with carry's fault path and a second source file of the tie, on which the test missed its fault",
+			[]addedResult{{1, map[string]any{"commit": "c2", "outcome": "pass", "seq": 7, "fault_paths": []any{faultPath, secondPath}}}},
+			[]fileEdit{{"results.json", lastPlantedOnLeftOut}}, CheckState{State: checkUnknown, Reason: reasonNoPlantedOn}, []string{"c2"},
+			func(s Scenario) bool {
+				return slices.ContainsFunc(s.Results, func(r Result) bool {
+					return r.Check == code && r.Kind == ResultFailingExample && r.Outcome == OutcomePass && r.Commit == "c2" && r.PlantedOn == "" &&
+						slices.Equal(r.FaultPaths, []string{faultPath, secondPath}) && r.Seq == 7
+				})
+			}},
 		{"carry with its failing example planted by no step",
 			"a caught failing example at the commit c1 with no planted_on and no fault path",
 			nil, []fileEdit{{"results.json", caughtFailingExampleUnplanted}}, CheckState{State: checkUnknown, Reason: reasonNoPlantedOn}, []string{"c2", "m2"},

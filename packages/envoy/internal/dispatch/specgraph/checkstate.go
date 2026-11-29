@@ -209,7 +209,8 @@ const (
 //     unchanged run on the fault counts as that run, as it does for a result"). Beside those, each
 //     failing example of such a check whose record does not say
 //     where the step planted its fault (unplanted), or whose PlantedOn names no commit of the
-//     history (unplaced), which counts nowhere: when it is the newest, unknown, with the reason
+//     history (unplaced), each of which counts where the commit it names is the subject's
+//     (unplacedAt): when it is the newest there, unknown, with the reason
 //     that names what the record lacks, no_planted_on, no_fault_paths for no path or only paths of
 //     only white space, which are no paths, blank_fault_path for such a path beside a real one,
 //     planted_on_tested_commit for a PlantedOn that is its own Commit, or
@@ -554,21 +555,32 @@ func readOf(c Check, commit, deploy, graphTx string) string {
 
 // countingFaults is the failing examples of c that count at the subject (step 7; faultCountsAt),
 // with each of a program check of the code that the judge cannot place (unknownPlacement) and
-// that names the subject's commit beside them, so that step 7 reads the check unknown when such a
-// record is the newest. The commit it names is its planted_on, or its own commit where it has
-// none: a record says nothing at another commit, whether the judge can place it or not (R8).
-// Reading its own commit where it names no planted_on also keeps a member added to it from moving
-// a state toward true (TestAddingAMemberMovesNoStateTowardTrue): a planted_on added to such a
-// record names a commit, and the record then counts at that commit as it counted at its own.
+// that names the subject's commit (unplacedAt) beside them, so that step 7 reads the check
+// unknown when such a record is the newest. A record says nothing at another commit, whether the
+// judge can place it or not (R8).
 func (j *checkJudge) countingFaults(c Check, faults []Result) []Result {
 	return resultsWhere(faults, func(r Result) bool {
 		if countsFromPlantedOn(c) {
 			if reason, _ := j.unknownPlacement(r); reason != "" {
-				return cmp.Or(r.PlantedOn, r.Commit) == j.in.Subject.Commit
+				return j.unplacedAt(r) == j.in.Subject.Commit
 			}
 		}
 		return j.faultCountsAt(c, r)
 	})
+}
+
+// unplacedAt is the commit that a failing example the judge cannot place names (countingFaults):
+// its planted_on where the history holds that commit, and its own commit, which CI tested,
+// otherwise. Reading the history, rather than the planted_on as it stands, is what keeps a member
+// added to such a record from moving a state toward true
+// (TestAddingAMemberMovesNoStateTowardTrue): a planted_on added that names no commit of the
+// history leaves the record where it was, and one that names a commit of the history moves it
+// there, which is the right that the sweep grants that member (plantedOnElsewhere).
+func (j *checkJudge) unplacedAt(r Result) string {
+	if r.PlantedOn != "" && !j.unplaced(r) {
+		return r.PlantedOn
+	}
+	return r.Commit
 }
 
 // faultCountsAt is whether the failing example r of c counts at the subject (step 7): wherever the
