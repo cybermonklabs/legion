@@ -11,9 +11,11 @@
 //
 // The interval's start is the accepted todo, read from the issue's Dispatch events. Its end is the
 // change's merge, or its end with no pull request, read from the versions of close-wait.md that
-// the daemon wrote, where each change's end is said once (record.StoredWait.Ended). It is never
-// the start of the change's first phase. The report reads those versions in the forms the daemon
-// renders them in (record.CloseWaitDocument), and a section of another form fails the read.
+// the daemon wrote, where each change's end is said once (record.StoredWait.Ended), or the issue's
+// move to done after the change's last open version, which ends the change with no pull request
+// and which no version says: Dispatch takes no version of a closed issue. It is never the start of
+// the change's first phase. The report reads those versions as record.ParseCloseWaitDocument reads
+// what record.CloseWaitDocument renders, and a section of another form fails the read.
 package reopenreport
 
 import (
@@ -21,10 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -71,10 +70,11 @@ func (c Category) Assessed() bool {
 
 // Row is one issue's read. Start is the accepted todo, and Change the generation of the change
 // the request started, 0 where no version of close-wait.md names one. End is that change's end,
-// nil while it is open or where no version says it. Versions is each version of the Verification
-// document in the interval by an actor other than the daemon, oldest first. Withdrawal is the
-// request's withdrawal, nil for none. Unread names each read that failed: any one makes the row
-// NotAssessable.
+// nil while it is open or where nothing read says it. Versions is each version of the
+// Verification document in the interval by an actor other than the daemon, oldest first.
+// Withdrawal is the request's withdrawal, nil for none. Unread names each read that failed: any
+// one makes the row NotAssessable. endSeq is the sequence of the event that ended the change where
+// the log holds one, a move to done, and 0 where close-wait.md says the end.
 type Row struct {
 	Issue      string
 	Category   Category
@@ -84,6 +84,7 @@ type Row struct {
 	Versions   []Version
 	Withdrawal *Withdrawal
 	Unread     []string
+	endSeq     int64
 }
 
 // Mark is an event of the issue's Dispatch log: its sequence and Dispatch's time of it.
@@ -92,9 +93,9 @@ type Mark struct {
 	At  time.Time
 }
 
-// End is the end of the request's change as close-wait.md says it: PullRequest is the number of
-// the pull request it merged as, 0 for an end with no pull request, and At its time, to the
-// second, as the document writes it.
+// End is the end of the request's change: PullRequest is the number of the pull request it merged
+// as, 0 for an end with no pull request, and At its time, to the second as close-wait.md writes it,
+// or Dispatch's time of the issue's move to done that ended it.
 type End struct {
 	PullRequest int
 	At          time.Time
@@ -182,7 +183,7 @@ func (r *Row) read(ctx context.Context, reader Reader) {
 		return
 	}
 	log := r.readLog(raw, closeWait, verification)
-	opened, known := r.readChange(ctx, reader, closeWait, log.waits)
+	opened, known := r.readChange(ctx, reader, closeWait, log)
 	if opened == nil {
 		return
 	}
@@ -200,8 +201,12 @@ func (r *Row) read(ctx context.Context, reader Reader) {
 	}
 }
 
-// todoStatus is Dispatch's status word that a request for new work sets.
-const todoStatus = "todo"
+// todoStatus is Dispatch's status word that a request for new work sets, and doneStatus the one
+// that closes the issue.
+const (
+	todoStatus = "todo"
+	doneStatus = "done"
+)
 
 // logEvent is one event of the issue's Dispatch log, as far as the report reads it.
 type logEvent struct {
@@ -224,23 +229,29 @@ type documentVersion struct {
 }
 
 // issueLog is what the report takes of the issue's log: each event that moved the issue to todo,
-// each version of close-wait.md the daemon wrote, and each version of the Verification document
-// by an actor other than the daemon, each oldest first.
+// each that moved it to done which the daemon did not set back, each version of close-wait.md the
+// daemon wrote, and each version of the Verification document by an actor other than the daemon,
+// each oldest first.
 type issueLog struct {
 	todos         []Mark
+	dones         []Mark
 	waits         []documentVersion
 	verifications []documentVersion
 }
 
 // readLog reads raw, the issue's log as EventsAfter answers it. An event that moves the issue to
-// todo is one whose status is todo where the issue event before it left another status. A version
-// of close-wait.md counts only where the daemon wrote it: a person's edit stands until the
-// daemon's next version replaces it, and says nothing the daemon wrote. An event the report cannot
-// place is named as unread.
+// todo or to done is one whose status is that one where the issue event before it left another
+// status. A move to done counts unless the daemon set it back, as it does a session's status write
+// on a running issue: the next issue event that leaves done is the daemon's own write of a status
+// other than todo. A todo the daemon writes is a route's request, the controller's among them, on
+// an issue a done closed. A version of close-wait.md counts only where the daemon wrote it: a
+// person's edit stands until the daemon's next version replaces it, and says nothing the daemon
+// wrote. An event the report cannot place is named as unread.
 func (r *Row) readLog(raw []json.RawMessage, closeWait, verification string) issueLog {
 	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(r.Issue)}
 	var log issueLog
 	status := ""
+	var done *Mark
 	for _, message := range raw {
 		var event logEvent
 		if err := json.Unmarshal(message, &event); err != nil {
@@ -258,8 +269,17 @@ func (r *Row) readLog(raw []json.RawMessage, closeWait, verification string) iss
 				r.unread("event %d (%s) names no status", event.Seq, event.Type)
 				continue
 			}
-			if issue.Status == todoStatus && status != todoStatus {
+			if done != nil && issue.Status != doneStatus {
+				if actor != daemon || issue.Status == todoStatus {
+					log.dones = append(log.dones, *done)
+				}
+				done = nil
+			}
+			switch {
+			case issue.Status == todoStatus && status != todoStatus:
 				log.todos = append(log.todos, mark)
+			case issue.Status == doneStatus && status != doneStatus:
+				done = &mark
 			}
 			status = issue.Status
 		case event.Type == "artifact.created" || event.Type == "artifact.version":
@@ -276,6 +296,9 @@ func (r *Row) readLog(raw []json.RawMessage, closeWait, verification string) iss
 				log.verifications = append(log.verifications, version)
 			}
 		}
+	}
+	if done != nil {
+		log.dones = append(log.dones, *done)
 	}
 	return log
 }
@@ -327,16 +350,19 @@ func versionOf(event logEvent, closeWait, verification string) (string, int, err
 }
 
 // readChange finds the change the request started in the daemon's versions of close-wait.md,
-// waits: the newest change a version names open with a request among its reasons. It sets the
-// row's Change, its End where the version after the change's last open one says it, and its
-// Withdrawal where a version in that run says the request withdrawn. It answers the first version
-// that names the change open, and whether the interval's end is known: the change ended, or it is
-// still open. A version after the change's last open one that names no end of it leaves the end
-// unknown, and is named as unread. Versions are read newest first, and no older than the change
-// needs.
-func (r *Row) readChange(ctx context.Context, reader Reader, closeWait string, waits []documentVersion) (*documentVersion, bool) {
-	parsed := make([]*waitVersion, len(waits))
-	read := func(i int) *waitVersion {
+// log.waits: the newest change a version names open with a request among its reasons. It sets the
+// row's Change, its End, and its Withdrawal where a version in that run, or the one after it, says
+// the request withdrawn. The end is what the version after the change's last open one says of it,
+// or else the first move to done (log.dones) after that last open version and before any version
+// after it, which ends the change with no pull request. It answers the first version that names
+// the change open, and whether the interval's end is known: the change ended, or it is still open.
+// A version after the change's last open one that names no end of it, with no move to done before
+// it, leaves the end unknown, and is named as unread. Versions are read newest first, and no older
+// than the change needs.
+func (r *Row) readChange(ctx context.Context, reader Reader, closeWait string, log issueLog) (*documentVersion, bool) {
+	waits := log.waits
+	parsed := make([]*record.CloseWaitVersion, len(waits))
+	read := func(i int) *record.CloseWaitVersion {
 		if parsed[i] != nil {
 			return parsed[i]
 		}
@@ -345,7 +371,7 @@ func (r *Row) readChange(ctx context.Context, reader Reader, closeWait string, w
 			r.unread("version %d of %s: %v", waits[i].number, record.CloseWaitDocumentName, err)
 			return nil
 		}
-		version, err := parseWait(markdown)
+		version, err := record.ParseCloseWaitDocument(markdown)
 		if err != nil {
 			r.unread("version %d of %s: %v", waits[i].number, record.CloseWaitDocumentName, err)
 			return nil
@@ -359,7 +385,7 @@ func (r *Row) readChange(ctx context.Context, reader Reader, closeWait string, w
 		if version == nil {
 			return nil, false
 		}
-		if version.open != nil && len(version.open.requests) > 0 {
+		if len(requestsOf(version.NextChange)) > 0 {
 			last = i
 		}
 	}
@@ -367,57 +393,85 @@ func (r *Row) readChange(ctx context.Context, reader Reader, closeWait string, w
 		r.unread("no version of %s names a change that carries a request", record.CloseWaitDocumentName)
 		return nil, false
 	}
-	r.Change = parsed[last].open.generation
+	r.Change = parsed[last].NextChange.Generation
 	first := last
 	for first > 0 {
 		version := read(first - 1)
 		if version == nil {
 			return nil, false
 		}
-		if version.open == nil || version.open.generation != r.Change {
+		if version.NextChange == nil || version.NextChange.Generation != r.Change {
 			break
 		}
 		first--
 	}
 	after := last + 1
-	for after < len(waits) && parsed[after].open != nil && parsed[after].open.generation == r.Change {
+	for after < len(waits) && parsed[after].NextChange != nil && parsed[after].NextChange.Generation == r.Change {
 		after++
 	}
 	requests := map[int64]bool{}
 	for _, version := range parsed[first : last+1] {
-		for _, id := range version.open.requests {
+		for _, id := range requestsOf(version.NextChange) {
 			requests[id] = true
 		}
 	}
 	for _, version := range parsed[first:min(after+1, len(waits))] {
-		for _, withdrawn := range version.withdrawn {
-			if requests[withdrawn.Request] && r.Withdrawal == nil {
-				r.Withdrawal = &withdrawn
+		for _, withdrawn := range version.Withdrawn {
+			if withdrawn.Kind == record.DefectKindRequest && requests[withdrawn.ID] && r.Withdrawal == nil {
+				r.Withdrawal = &Withdrawal{Request: withdrawn.ID, Reason: withdrawn.Reason, At: withdrawn.At}
 			}
+		}
+	}
+	if after < len(waits) {
+		if ended := parsed[after].Ended; ended != nil && ended.Generation == r.Change {
+			r.End = &End{PullRequest: ended.PullRequest, At: ended.At}
+			return &waits[first], true
+		}
+	}
+	for _, done := range log.dones {
+		if done.Seq > waits[after-1].Seq && (after == len(waits) || done.Seq < waits[after].Seq) {
+			r.End, r.endSeq = &End{At: done.At}, done.Seq
+			return &waits[first], true
 		}
 	}
 	if after == len(waits) {
 		return &waits[first], true
 	}
-	ended := parsed[after].ended
-	if ended == nil || ended.generation != r.Change {
-		r.unread("version %d of %s no longer names change %d open, and names no end of it", waits[after].number, record.CloseWaitDocumentName, r.Change)
-		return &waits[first], false
+	r.unread("version %d of %s no longer names change %d open, and names no end of it", waits[after].number, record.CloseWaitDocumentName, r.Change)
+	return &waits[first], false
+}
+
+// requestsOf is the id of each request for new work among the reasons of change, the change a
+// version of close-wait.md names open, none where it names none.
+func requestsOf(change *record.WaitChange) []int64 {
+	if change == nil {
+		return nil
 	}
-	r.End = &End{PullRequest: ended.pullRequest, At: ended.at}
-	return &waits[first], true
+	var ids []int64
+	for _, reason := range change.Reasons {
+		if reason.Kind == record.DefectKindRequest {
+			ids = append(ids, reason.ID)
+		}
+	}
+	return ids
 }
 
 // readVersions keeps each version of the Verification document after the accepted todo and
-// before the change's end, with the check blocks it changed. The end is known to the second, so a
-// version in that same second cannot be ordered against it, and is named as unread rather than
-// counted either way. While the change is open each version after the todo is in the interval.
+// before the change's end, with the check blocks it changed. An end the log holds (endSeq) orders
+// each version by its sequence. An end close-wait.md says is known to the second, so a version in
+// that same second cannot be ordered against it, and is named as unread rather than counted
+// either way. While the change is open each version after the todo is in the interval.
 func (r *Row) readVersions(ctx context.Context, reader Reader, verification string, versions []documentVersion) {
 	for _, version := range versions {
 		if version.Seq <= r.Start.Seq {
 			continue
 		}
-		if r.End != nil {
+		switch {
+		case r.endSeq > 0:
+			if version.Seq > r.endSeq {
+				continue
+			}
+		case r.End != nil:
 			if !version.At.Before(r.End.At.Add(time.Second)) {
 				continue
 			}
@@ -462,202 +516,6 @@ func checksOf(ctx context.Context, reader Reader, verification string, number in
 		}
 	}
 	return checks, nil
-}
-
-// waitVersion is what one version of close-wait.md says that the report reads: the change it
-// names open with the ids of the requests among its reasons, the change it says ended, and each
-// withdrawal it says.
-type waitVersion struct {
-	open      *openChange
-	ended     *changeEnd
-	withdrawn []Withdrawal
-}
-
-// openChange is the section "Next change": the change's generation, and each reason of kind
-// request it carries, by id.
-type openChange struct {
-	generation uint64
-	requests   []int64
-}
-
-// changeEnd is the section "The change that ended": the change's generation, the pull request it
-// merged as (0 for none) and the time of its end.
-type changeEnd struct {
-	generation  uint64
-	pullRequest int
-	at          time.Time
-}
-
-// The headings and lines of close-wait.md the report reads, as record.CloseWaitDocument writes
-// them, and the time those lines write (record's waitTime). No mechanism shares them with the
-// renderer, so they change together. The report's test renders every version it reads with
-// record.CloseWaitDocument, so a change of the renderer alone fails that test.
-const (
-	endedHeading            = "The change that ended"
-	openHeading             = "Next change"
-	withdrawnHeading        = "Withdrawn defects"
-	withdrawnRequestHeading = "Withdrawn requests"
-	agentTextIndent         = "      "
-	waitTimeLayout          = "2006-01-02 15:04:05 UTC"
-	waitTimePattern         = `(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC)`
-)
-
-var (
-	mergedLine    = regexp.MustCompile(`^Change (\d+) merged as pull request #(\d+) at ` + waitTimePattern + `\.$`)
-	endedLine     = regexp.MustCompile(`^Change (\d+) ended with no pull request at ` + waitTimePattern + `\.$`)
-	openLine      = regexp.MustCompile(`^Change (\d+) is open since ` + waitTimePattern + `\. It carries these reasons:$`)
-	reasonLine    = regexp.MustCompile(`^- (\S+) (\d+)(?:,| about )`)
-	withdrawnLine = regexp.MustCompile(`^- (defect|request) (\d+), withdrawn at ` + waitTimePattern + `, because:$`)
-)
-
-// withdrawnKinds is the kind of item each withdrawals heading lists, as record's writeWithdrawn
-// writes it: a request is listed under a heading of its own, never as a defect.
-var withdrawnKinds = map[string]record.DefectKind{withdrawnHeading: record.DefectKindDefect, withdrawnRequestHeading: record.DefectKindRequest}
-
-// knownHeadings is every `##` heading record.CloseWaitDocument writes. A version with any other is
-// refused: a section the renderer gained may say what the report must read, so it is never passed
-// over in silence.
-var knownHeadings = []string{
-	endedHeading, withdrawnHeading, withdrawnRequestHeading, "Closed", "Unread", "Unapproved", "Checks", "Production check",
-	"Issues beneath", "Open children", "Reported defects", openHeading,
-}
-
-// parseWait reads one version of close-wait.md. Every text a role wrote stands under its item as
-// an indented code block (record's writeAgentText), so a line that starts `## ` or `- ` is the
-// daemon's own. A withdrawal's reason is the block between its item and the line that opens the
-// defect's text. A section of the three it reads that holds no line of its form, or an item of one
-// in another form, is an error: the renderer changed, and the report does not guess at its words.
-func parseWait(markdown string) (waitVersion, error) {
-	var version waitVersion
-	lines := strings.Split(markdown, "\n")
-	section := ""
-	seen := map[string]bool{}
-	for i := 0; i < len(lines); i++ {
-		line := lines[i]
-		if heading, ok := strings.CutPrefix(line, "## "); ok {
-			if !slices.Contains(knownHeadings, heading) {
-				return waitVersion{}, fmt.Errorf("it has the section %q, which the daemon's renderer does not write", heading)
-			}
-			section = heading
-			seen[section] = true
-			continue
-		}
-		switch section {
-		case endedHeading:
-			if version.ended != nil || line == "" {
-				continue
-			}
-			if m := mergedLine.FindStringSubmatch(line); m != nil {
-				end, err := changeEndOf(m[1], m[2], m[3])
-				if err != nil {
-					return waitVersion{}, err
-				}
-				version.ended = &end
-			} else if m := endedLine.FindStringSubmatch(line); m != nil {
-				end, err := changeEndOf(m[1], "0", m[2])
-				if err != nil {
-					return waitVersion{}, err
-				}
-				version.ended = &end
-			} else {
-				return waitVersion{}, fmt.Errorf("its section %q says %q, which is no end the daemon writes", endedHeading, line)
-			}
-		case openHeading:
-			if m := openLine.FindStringSubmatch(line); m != nil && version.open == nil {
-				generation, err := strconv.ParseUint(m[1], 10, 64)
-				if err != nil {
-					return waitVersion{}, err
-				}
-				version.open = &openChange{generation: generation}
-				continue
-			}
-			if !strings.HasPrefix(line, "- ") {
-				continue
-			}
-			m := reasonLine.FindStringSubmatch(line)
-			if m == nil || version.open == nil {
-				return waitVersion{}, fmt.Errorf("its section %q lists %q, which is no reason the daemon writes", openHeading, line)
-			}
-			if m[1] == string(record.DefectKindRequest) {
-				id, err := strconv.ParseInt(m[2], 10, 64)
-				if err != nil {
-					return waitVersion{}, err
-				}
-				version.open.requests = append(version.open.requests, id)
-			}
-		case withdrawnHeading, withdrawnRequestHeading:
-			if !strings.HasPrefix(line, "- ") {
-				continue
-			}
-			m := withdrawnLine.FindStringSubmatch(line)
-			if m == nil || record.DefectKind(m[1]) != withdrawnKinds[section] {
-				return waitVersion{}, fmt.Errorf("its section %q lists %q, which is no withdrawal the daemon writes", section, line)
-			}
-			id, err := strconv.ParseInt(m[2], 10, 64)
-			if err != nil {
-				return waitVersion{}, err
-			}
-			at, err := time.Parse(waitTimeLayout, m[3])
-			if err != nil {
-				return waitVersion{}, err
-			}
-			reason, next, err := agentText(lines, i+1, "  The "+m[1]+" was:")
-			if err != nil {
-				return waitVersion{}, fmt.Errorf("the withdrawal of %d: %w", id, err)
-			}
-			i = next
-			if record.DefectKind(m[1]) == record.DefectKindRequest {
-				version.withdrawn = append(version.withdrawn, Withdrawal{Request: id, Reason: reason, At: at})
-			}
-		}
-	}
-	switch {
-	case seen[endedHeading] && version.ended == nil:
-		return waitVersion{}, fmt.Errorf("its section %q says no end", endedHeading)
-	case seen[openHeading] && version.open == nil:
-		return waitVersion{}, fmt.Errorf("its section %q names no change", openHeading)
-	}
-	return version, nil
-}
-
-// agentText reads a role's text that lines holds from from, an indented code block as record's
-// writeAgentText writes it under an item, up to the line until: each line agentTextIndent past the
-// margin, and blank lines, the block's own first and last blank lines left out. It answers the
-// text and the index of the line before until. A line of any other form, or no line until, is an
-// error.
-func agentText(lines []string, from int, until string) (string, int, error) {
-	var text []string
-	for i := from; i < len(lines); i++ {
-		line := lines[i]
-		switch {
-		case line == until:
-			return strings.Trim(strings.Join(text, "\n"), "\n"), i - 1, nil
-		case line == "":
-			text = append(text, "")
-		case strings.HasPrefix(line, agentTextIndent):
-			text = append(text, strings.TrimPrefix(line, agentTextIndent))
-		default:
-			return "", 0, fmt.Errorf("its text holds %q, which is no line of a block the daemon writes", line)
-		}
-	}
-	return "", 0, fmt.Errorf("its text runs to the end with no line %q", until)
-}
-
-// changeEndOf is the end a line of "The change that ended" says: the generation, the pull request
-// (0 for none) and the time, each as the line writes it.
-func changeEndOf(generation, pullRequest, at string) (changeEnd, error) {
-	var end changeEnd
-	var err error
-	if end.generation, err = strconv.ParseUint(generation, 10, 64); err != nil {
-		return changeEnd{}, err
-	}
-	if end.pullRequest, err = strconv.Atoi(pullRequest); err != nil {
-		return changeEnd{}, err
-	}
-	if end.at, err = time.Parse(waitTimeLayout, at); err != nil {
-		return changeEnd{}, err
-	}
-	return end, nil
 }
 
 // Total is one category's rows, by issue, in the order they were read.

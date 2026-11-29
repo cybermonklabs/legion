@@ -142,6 +142,56 @@ type WaitChangeEnd struct {
 // ErrNoStoredWait is CloseWaitDocument's answer for an issue whose row holds no stored wait.
 var ErrNoStoredWait = errors.New("the issue holds no stored wait")
 
+// The `##` headings of close-wait.md, each written after headingMark on a line of its own:
+// CloseWaitDocument writes them and ParseCloseWaitDocument reads them, so the two share each name.
+const (
+	headingMark              = "## "
+	endedHeading             = "The change that ended"
+	withdrawnDefectsHeading  = "Withdrawn defects"
+	withdrawnRequestsHeading = "Withdrawn requests"
+	closedHeading            = "Closed"
+	unreadHeading            = "Unread"
+	unapprovedHeading        = "Unapproved"
+	checksHeading            = "Checks"
+	productionHeading        = "Production check"
+	beneathHeading           = "Issues beneath"
+	openChildrenHeading      = "Open children"
+	reportedDefectsHeading   = "Reported defects"
+	nextChangeHeading        = "Next change"
+)
+
+// closeWaitHeadings is every heading CloseWaitDocument writes, in the order it writes them.
+var closeWaitHeadings = []string{endedHeading, withdrawnDefectsHeading, withdrawnRequestsHeading, closedHeading,
+	unreadHeading, unapprovedHeading, checksHeading, productionHeading, beneathHeading, openChildrenHeading,
+	reportedDefectsHeading, nextChangeHeading}
+
+// The forms of the lines of close-wait.md that ParseCloseWaitDocument reads, as CloseWaitDocument
+// writes them with fmt, and the parser makes its patterns of them (linePattern): the end of a change
+// merged or ended with no pull request, the open change, the head of an item of a reason (with the
+// check it is about after it, where it names one), and a withdrawal with the line that opens what
+// the withdrawn item said. Each %s of a time is waitTime's, in waitTimeLayout.
+const (
+	mergedLineForm    = "Change %d merged as pull request #%d at %s."
+	endedLineForm     = "Change %d ended with no pull request at %s."
+	openLineForm      = "Change %d is open since %s. It carries these reasons:"
+	reasonLineForm    = itemMark + "%s %d"
+	reasonCheckForm   = " about %s"
+	withdrawnLineForm = itemMark + "%s %d, withdrawn at %s, because:"
+	withdrawnTextForm = itemIndent + "The %s was:"
+)
+
+// itemMark opens an item of a list, itemIndent is the margin of a line under an item, and
+// codeIndent the four spaces past that margin that make each line of writeAgentText's block a line
+// of an indented code block.
+const (
+	itemMark   = "- "
+	itemIndent = "  "
+	codeIndent = "    "
+)
+
+// waitTimeLayout is a moment as close-wait.md writes it (waitTime): UTC, to the second.
+const waitTimeLayout = "2006-01-02 15:04:05 UTC"
+
 // CloseWaitDocument renders the stored wait of issue (Issue.CloseWait) as the markdown of its
 // document close-wait.md: since when the issue waits, then each item with its state and since
 // when it stands, or that the issue closed, and when. It reads the record as it is handed, so the
@@ -163,40 +213,41 @@ func CloseWaitDocument(issue Issue) (string, error) {
 		fmt.Fprintf(&doc, "It entered verifying at %s.\n", waitTime(wait.Entered))
 	}
 	if wait.Ended != nil {
-		doc.WriteString("\n## The change that ended\n\n")
+		writeHeading(&doc, endedHeading)
 		if wait.Ended.PullRequest != 0 {
-			fmt.Fprintf(&doc, "Change %d merged as pull request #%d at %s.\n", wait.Ended.Generation, wait.Ended.PullRequest, waitTime(wait.Ended.At))
+			fmt.Fprintf(&doc, mergedLineForm+"\n", wait.Ended.Generation, wait.Ended.PullRequest, waitTime(wait.Ended.At))
 		} else {
-			fmt.Fprintf(&doc, "Change %d ended with no pull request at %s.\n", wait.Ended.Generation, waitTime(wait.Ended.At))
+			fmt.Fprintf(&doc, endedLineForm+"\n", wait.Ended.Generation, waitTime(wait.Ended.At))
 		}
 	}
 	writeWithdrawn(&doc, wait.Withdrawn, false)
 	writeWithdrawn(&doc, wait.Withdrawn, true)
 	if wait.Closed != nil {
-		fmt.Fprintf(&doc, "\n## Closed\n\n%s closed at %s. Nothing holds it now.\n", issue.Key, waitTime(*wait.Closed))
+		writeHeading(&doc, closedHeading)
+		fmt.Fprintf(&doc, "%s closed at %s. Nothing holds it now.\n", issue.Key, waitTime(*wait.Closed))
 		return doc.String(), nil
 	}
 	items := 0
 	section := func(heading string) {
 		items++
-		fmt.Fprintf(&doc, "\n## %s\n\n", heading)
+		writeHeading(&doc, heading)
 	}
 	if wait.Unread != nil {
-		section("Unread")
+		section(unreadHeading)
 		// The cause keeps Dispatch's own words (a failed read's message, what it said of each check),
 		// so it is written as code, never read as markdown (writeAgentText).
 		fmt.Fprintf(&doc, "The newest read of the checks does not count, since %s:\n", waitTime(wait.Unread.Since))
 		writeAgentText(&doc, "", dispatchbody.LineFeeds(wait.Unread.Cause))
 	}
 	if wait.Unapproved != nil {
-		section("Unapproved")
+		section(unapprovedHeading)
 		fmt.Fprintf(&doc, "A person must approve the current Verification document. Since %s, these checks changed:\n\n", waitTime(wait.Unapproved.Since))
 		for _, check := range wait.Unapproved.Checks {
 			fmt.Fprintf(&doc, "- %s\n", codeSpan(check))
 		}
 	}
 	if len(wait.Checks) > 0 {
-		section("Checks")
+		section(checksHeading)
 		for _, check := range wait.Checks {
 			// The when, the answer and the reason are Dispatch's words, each a code span.
 			state := codeSpan(check.Answer)
@@ -207,7 +258,7 @@ func CloseWaitDocument(issue Issue) (string, error) {
 		}
 	}
 	if production := wait.Production; production != nil {
-		section("Production check")
+		section(productionHeading)
 		fmt.Fprintf(&doc, "The production check of generation %d", production.Generation)
 		if production.Merge != "" {
 			fmt.Fprintf(&doc, " at merge `%s`", production.Merge)
@@ -230,17 +281,17 @@ func CloseWaitDocument(issue Issue) (string, error) {
 			fmt.Fprintf(&doc, "- %s (%s), since %s\n", waiting.Key, waiting.Status, waitTime(waiting.Since))
 		}
 	}
-	waitIssues("Issues beneath", wait.Beneath)
-	waitIssues("Open children", wait.OpenChildren)
+	waitIssues(beneathHeading, wait.Beneath)
+	waitIssues(openChildrenHeading, wait.OpenChildren)
 	if len(wait.Defects) > 0 {
-		section("Reported defects")
+		section(reportedDefectsHeading)
 		for _, defect := range wait.Defects {
 			writeWaitReason(&doc, defect)
 		}
 	}
 	if change := wait.NextChange; change != nil {
-		section("Next change")
-		fmt.Fprintf(&doc, "Change %d is open since %s. It carries these reasons:\n\n", change.Generation, waitTime(change.Since))
+		section(nextChangeHeading)
+		fmt.Fprintf(&doc, openLineForm+"\n\n", change.Generation, waitTime(change.Since))
 		for _, reason := range change.Reasons {
 			writeWaitReason(&doc, reason)
 		}
@@ -256,9 +307,9 @@ func CloseWaitDocument(issue Issue) (string, error) {
 // otherwise, under "Withdrawn defects", so a request is never named a defect (D11). Each item is
 // the kind and id, when it was withdrawn, the withdrawal's reason, and what it said.
 func writeWithdrawn(doc *strings.Builder, withdrawn []WaitWithdrawal, requests bool) {
-	kind, heading := DefectKindDefect, "Withdrawn defects"
+	kind, heading := DefectKindDefect, withdrawnDefectsHeading
 	if requests {
-		kind, heading = DefectKindRequest, "Withdrawn requests"
+		kind, heading = DefectKindRequest, withdrawnRequestsHeading
 	}
 	first := true
 	for _, item := range withdrawn {
@@ -266,13 +317,13 @@ func writeWithdrawn(doc *strings.Builder, withdrawn []WaitWithdrawal, requests b
 			continue
 		}
 		if first {
-			fmt.Fprintf(doc, "\n## %s\n\n", heading)
+			writeHeading(doc, heading)
 			first = false
 		}
-		fmt.Fprintf(doc, "- %s %d, withdrawn at %s, because:\n", kind, item.ID, waitTime(item.At))
-		writeAgentText(doc, "  ", strings.TrimSpace(dispatchbody.LineFeeds(item.Reason)))
-		fmt.Fprintf(doc, "  The %s was:\n", kind)
-		writeAgentText(doc, "  ", strings.TrimSpace(dispatchbody.LineFeeds(item.Text)))
+		fmt.Fprintf(doc, withdrawnLineForm+"\n", kind, item.ID, waitTime(item.At))
+		writeAgentText(doc, itemIndent, strings.TrimSpace(dispatchbody.LineFeeds(item.Reason)))
+		fmt.Fprintf(doc, withdrawnTextForm+"\n", kind)
+		writeAgentText(doc, itemIndent, strings.TrimSpace(dispatchbody.LineFeeds(item.Text)))
 	}
 }
 
@@ -281,9 +332,9 @@ func writeWithdrawn(doc *strings.Builder, withdrawn []WaitWithdrawal, requests b
 // asked, for a request for new work) and the head it saw it at where the reason has them, since
 // when it stands, and its text beneath, each line of it indented under the item.
 func writeWaitReason(doc *strings.Builder, reason WaitReason) {
-	fmt.Fprintf(doc, "- %s %d", reason.Kind, reason.ID)
+	fmt.Fprintf(doc, reasonLineForm, reason.Kind, reason.ID)
 	if reason.Check != "" {
-		fmt.Fprintf(doc, " about %s", codeSpan(reason.Check))
+		fmt.Fprintf(doc, reasonCheckForm, codeSpan(reason.Check))
 	}
 	switch {
 	case reason.Role != "" && reason.Kind == DefectKindRequest:
@@ -297,15 +348,20 @@ func writeWaitReason(doc *strings.Builder, reason WaitReason) {
 	fmt.Fprintf(doc, ", since %s", waitTime(reason.Since))
 	if text := strings.TrimSpace(dispatchbody.LineFeeds(reason.Text)); text != "" {
 		doc.WriteString(":\n")
-		writeAgentText(doc, "  ", text)
+		writeAgentText(doc, itemIndent, text)
 		return
 	}
 	doc.WriteString("\n")
 }
 
-// waitTime is a moment as close-wait.md writes it: UTC, to the second.
+// writeHeading writes heading as a `##` heading of close-wait.md, a blank line before and after it.
+func writeHeading(doc *strings.Builder, heading string) {
+	fmt.Fprintf(doc, "\n%s%s\n\n", headingMark, heading)
+}
+
+// waitTime is a moment as close-wait.md writes it: UTC, to the second (waitTimeLayout).
 func waitTime(at time.Time) string {
-	return at.UTC().Format("2006-01-02 15:04:05 UTC")
+	return at.UTC().Format(waitTimeLayout)
 }
 
 // writeAgentText writes text under indent as an indented code block: a blank line, then each line
@@ -322,7 +378,7 @@ func writeAgentText(doc *strings.Builder, indent, text string) {
 			doc.WriteString("\n")
 			continue
 		}
-		fmt.Fprintf(doc, "%s    %s\n", indent, line)
+		fmt.Fprintf(doc, "%s%s%s\n", indent, codeIndent, line)
 	}
 	doc.WriteString("\n")
 }

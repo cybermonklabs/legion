@@ -1908,6 +1908,7 @@ legion reopened-report --config <controller.yaml> --issue <KEY> --issue <KEY>
 ```
 
 A row starts at the accepted `todo` of the request, and ends where `close-wait.md` says the change merged or ended with no pull request.
+A move of the issue to `done` after the last version of `close-wait.md` that names the change open also ends the row with no pull request, unless the daemon set that `done` back.
 Each row is in one category:
 
 - `checks_written`: an actor other than the daemon added or changed a check block of the Verification document within the row.

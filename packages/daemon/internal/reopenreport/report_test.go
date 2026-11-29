@@ -216,15 +216,19 @@ func (s *schedule) merged(at time.Time) {
 
 // The five cases of D17's measurement, each classified by what the program alone can tell, with
 // the interval from the accepted todo to the change's end: its merge, or its end with no pull
-// request, as close-wait.md says it. Beside them: a Verification document first written in the
-// interval, and three ways a row cannot be read that only the report names, the change's end that
-// no version says, a version in the same second as the end, and a section the renderer does not
-// write. Every version of close-wait.md is rendered by record.CloseWaitDocument, and the types it
-// renders from hold the fields the fixtures set, so a change of the renderer fails here.
+// request, as close-wait.md says it, or the issue's move to done after the change's last open
+// version, which ends the change and which no version says. Beside them: a Verification document
+// first written in the interval, a done that the daemon set back, which ends nothing, and three
+// ways a row cannot be read that only the report names, the change's end that no version says, a
+// version in the same second as the end, and a section the renderer does not write. Every version
+// of close-wait.md is rendered by record.CloseWaitDocument and read by
+// record.ParseCloseWaitDocument, which record's own test proves against each other
+// (TestParseCloseWaitDocumentReadsBackWhatTheRendererWrites).
 func TestReopenInstructionCountUsesTheChangeEnd(t *testing.T) {
 	t.Parallel()
 	mergedAt := requested.Add(3 * time.Hour)
 	withdrawnAt := requested.Add(2 * time.Hour)
+	closedAt := requested.Add(2*time.Hour + 500*time.Millisecond)
 	const evidence = "The work is done: ACME-90 merged it in pull request #60."
 	type want struct {
 		category   Category
@@ -359,6 +363,28 @@ func TestReopenInstructionCountUsesTheChangeEnd(t *testing.T) {
 			},
 			want: want{category: NotAssessable},
 		},
+		{
+			name: "a person's done after the change's last open version ends it with no pull request",
+			build: func(t *testing.T, key string) *fakeDispatch {
+				s := reopened(t, key)
+				s.verification(owner, requested.Add(time.Hour), 4, checkAdded("c-widget-export"))
+				s.status("issue.closed", person, closedAt, "done")
+				s.verification(owner, closedAt.Add(time.Hour), 5, checkAdded("c-late"))
+				return s.fake
+			},
+			want: want{category: ChecksWritten, start: true, end: &End{At: closedAt}, versions: []int{4}, checks: added},
+		},
+		{
+			name: "a session's done that the daemon set back leaves the change open",
+			build: func(t *testing.T, key string) *fakeDispatch {
+				s := reopened(t, key)
+				s.verification(owner, requested.Add(time.Hour), 4, checkAdded("c-widget-export"))
+				s.status("issue.closed", owner, closedAt, "done")
+				s.status("issue.updated", daemonOf(key), closedAt.Add(time.Second), "in_progress")
+				return s.fake
+			},
+			want: want{category: Pending, start: true, versions: []int{4}, checks: added},
+		},
 	}
 	var rows []Row
 	for i, tc := range cases {
@@ -405,10 +431,10 @@ func TestReopenInstructionCountUsesTheChangeEnd(t *testing.T) {
 	}
 	totals := Totals(rows)
 	wantTotals := []Total{
-		{Category: ChecksWritten, Issues: []string{"ACME-1", "ACME-7"}},
+		{Category: ChecksWritten, Issues: []string{"ACME-1", "ACME-7", "ACME-11"}},
 		{Category: RequestWithdrawn, Issues: []string{"ACME-4"}},
 		{Category: NotFollowed, Issues: []string{"ACME-2", "ACME-3"}},
-		{Category: Pending, Issues: []string{"ACME-5"}},
+		{Category: Pending, Issues: []string{"ACME-5", "ACME-12"}},
 		{Category: NotAssessable, Issues: []string{"ACME-6", "ACME-8", "ACME-9", "ACME-10"}},
 	}
 	if !reflect.DeepEqual(totals, wantTotals) {
@@ -420,31 +446,7 @@ func TestReopenInstructionCountUsesTheChangeEnd(t *testing.T) {
 			assessed += len(total.Issues)
 		}
 	}
-	if assessed != 5 {
-		t.Fatalf("%d ended rows could be assessed, want 5: checks written, withdrawn and not followed, and neither pending nor not assessable", assessed)
-	}
-	// The fixtures render close-wait.md from these types with record.CloseWaitDocument, so a form
-	// the renderer changes fails the cases above. A field the types gain is one no fixture sets, and
-	// a renderer that writes a request's withdrawal from it would pass here unread. So each type
-	// holds exactly the fields the fixtures were written against.
-	for _, shape := range []struct {
-		of     any
-		fields []string
-	}{
-		{record.StoredWait{}, []string{"Entered", "Checks", "Production", "Beneath", "OpenChildren", "Defects", "NextChange", "Unread", "Unapproved", "Ended", "Withdrawn", "Closed"}},
-		{record.WaitChange{}, []string{"Generation", "Reasons", "Since"}},
-		{record.WaitReason{}, []string{"ID", "Kind", "Text", "Check", "Role", "Head", "Since"}},
-		{record.WaitWithdrawal{}, []string{"ID", "Kind", "Text", "Reason", "At"}},
-		{record.WaitChangeEnd{}, []string{"Generation", "PullRequest", "At"}},
-	} {
-		typ := reflect.TypeOf(shape.of)
-		var fields []string
-		for i := range typ.NumField() {
-			fields = append(fields, typ.Field(i).Name)
-		}
-		if !slices.Equal(fields, shape.fields) {
-			t.Errorf("record.%s has the fields %v, and the fixtures were written against %v: set each new field in the fixture that renders it, and read what close-wait.md says of it",
-				typ.Name(), fields, shape.fields)
-		}
+	if assessed != 6 {
+		t.Fatalf("%d ended rows could be assessed, want 6: checks written, withdrawn and not followed, and neither pending nor not assessable", assessed)
 	}
 }
