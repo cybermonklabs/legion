@@ -26,12 +26,12 @@ import (
 // (internal/daemon's outbox), the claim of a role's worker (WorkerClaim), and the facts the idle
 // release's reminder hold and a backstop's writer read of a claim's role (FillIdleClaims). The
 // statements that pick it among many issues' rows, the fold of a new generation and the way back of
-// the step key keep the same order, each stating it again, so a change of the rule changes each of
-// them: rowAbove here; phaseRowNowOrder, which Store.PhaseEntries and the implementer's commit of
-// Store.HandedOffWithoutOpenOrMergedPullRequest are built from; the fold's comparison of (entry,
-// step_task, step_place) in Store.ClearGeneration (clearGeneration); internal/store's two idle
-// statements (heldMessageForNoClaimThisPodAnswers' subquery, and phasesOf, which reads the order
-// ascending); and the step key's way back (migration 20261128180707's header).
+// the step key keep the same order, so a change of the rule changes each place that states it:
+// rowAbove here; phaseRowNowOrder, which Store.PhaseEntries, the implementer's commit of
+// Store.HandedOffWithoutOpenOrMergedPullRequest and the fold of Store.ClearGeneration
+// (clearGeneration) are built from; internal/store's phaseRowNowOrder, which its two idle
+// statements are built from (heldMessageForNoClaimThisPodAnswers' subquery and phasesOf); and the
+// step key's way back (migration 20261128180707's header).
 func PhaseRowOf(rows []PhaseRow, role claim.Role) PhaseRow {
 	var now PhaseRow
 	found := false
@@ -44,8 +44,8 @@ func PhaseRowOf(rows []PhaseRow, role claim.Role) PhaseRow {
 }
 
 // rowAbove says whether row stands above than among one role's rows: a higher entry, or the same
-// entry and a later step, by step task and then step place. It is the order `entry desc,
-// step_task desc, step_place desc` of the statements that pick a role's row now (PhaseRowOf).
+// entry and a later step, by step task and then step place. It is the order phaseRowNowOrder
+// states for the statements that pick a role's row now (PhaseRowOf).
 func rowAbove(row, than PhaseRow) bool {
 	switch {
 	case row.Entry != than.Entry:
