@@ -5,13 +5,13 @@
 // same in every file. Both files share one harness (`../test/extension-harness`).
 import { describe, expect, test } from "bun:test";
 import { claimEnvoyRole, subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
+import { until } from "@legion/test-fixtures/wait";
 import { logger } from "@oh-my-pi/pi-utils";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   ANY_CLIENT_INSTANCE,
   createPi,
   sessionContext,
-  until,
   useExtensionHarness,
 } from "../test/extension-harness";
 import { busOutageAnswer, response, responseWithRegistration } from "../test/listener-stand-in";
@@ -19,15 +19,17 @@ import { busOutageAnswer, response, responseWithRegistration } from "../test/lis
 useExtensionHarness();
 
 describe("envoy OMP extension", () => {
-  // A role's end takes its notice subjects out of the registry. The listener answers its
-  // bus-outage 503 also after it wrote the record, when only the filter update met a reconnect.
+  // A role's end takes its notice subjects, and the topics the deployment names for it, out of
+  // the registry. The listener answers its bus-outage 503 also after it wrote the record, when
+  // only the filter update met a reconnect.
   test("a role's notice subjects whose removal met the bus-outage 503 are warned as that outage, and any other failure as not taken out", async () => {
-    const notTakenOut = "envoy: a role's notice subjects were not taken out of the registry";
+    const notTakenOut =
+      "envoy: a role's notice subjects or topics were not taken out of the registry";
     const rows = [
       {
         answer: () => busOutageAnswer(503),
         warned:
-          "envoy: the listener's message bus did not answer a request to take a role's notice subjects out of the registry. The registry may already be without them. The session's next registration sets its consumer's filter to the topics the registry holds.",
+          "envoy: the listener's message bus did not answer a request to take a role's notice subjects or topics out of the registry. The registry may already be without them. The session's next registration sets its consumer's filter to the topics the registry holds.",
       },
       { answer: () => busOutageAnswer(500), warned: notTakenOut },
       {
@@ -74,7 +76,7 @@ describe("envoy OMP extension", () => {
         await subscribeLegionNotice("ses_notice", lane, context, role);
         // The role ends: its notice subject is closed and taken out of the registry.
         await claimEnvoyRole("ses_notice", "notice-other", context);
-        await until(() => warnings.length > index, `the warning about ${role}'s notices`);
+        await until(`the warning about ${role}'s notices`, () => warnings.length > index);
         expect(warnings[index]).toBe(row.warned);
       }
     } finally {

@@ -10,8 +10,9 @@
 // keys outside it every pod needs.
 //
 // Load reads the file and nothing it names: a path key (`instructions`, `private_name_rules_file`,
-// `envoy_token_file`, `nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`, `operator_token_file`,
-// `hooks[].prompt_file`, `runtime.kubernetes.kubeconfig`) is resolved
+// `envoy_token_file`, `nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`,
+// `nats_daemon_service_token_file`, `operator_token_file`, `hooks[].prompt_file`,
+// `runtime.kubernetes.kubeconfig`) is resolved
 // against the file's directory and kept as a path. What sits at that path is read at boot, by
 // ReadSecretPointer, ReadDeploymentInstructions, ReadHookPrompt, the daemon's read of the
 // private-name rule file (internal/daemon's launchSecrets), and the runtime's client, so a
@@ -184,13 +185,20 @@ type Config struct {
 	// a 0600 file of its own.
 	EnvoyTokenFile string
 	// NatsNkeySeedFile is the file holding the NATS nkey user seed every pane receives, and the
-	// daemon connects as when it has no seed of its own, "" when the file names none (natsauth.Seed
-	// then reads NATS_NKEY_SEED_FILE or NATS_NKEY_SEED from the daemon's environment).
+	// daemon connects as when it has neither a service token (NatsDaemonServiceTokenFile, else
+	// NATS_DAEMON_SERVICE_TOKEN_FILE) nor a seed of its own, "" when the file names none
+	// (natsauth.Seed then reads NATS_NKEY_SEED_FILE or NATS_NKEY_SEED from the daemon's environment).
 	NatsNkeySeedFile string
 	// NatsDaemonNkeySeedFile is the file holding the NATS nkey user seed the daemon's own connection
 	// authenticates with, never handed to a pane, "" when the file names none (natsauth.DaemonSeed
 	// then reads NATS_DAEMON_NKEY_SEED_FILE or NATS_DAEMON_NKEY_SEED from the daemon's environment).
 	NatsDaemonNkeySeedFile string
+	// NatsDaemonServiceTokenFile is the file holding the projected Kubernetes ServiceAccount token
+	// the daemon's own connection presents to a hub whose connections the NATS auth service admits
+	// (natsauth.ConnectService), read afresh at each connect and never handed to a pane, "" when the
+	// file names none (natsauth.DaemonCredential then reads NATS_DAEMON_SERVICE_TOKEN_FILE from the
+	// daemon's environment). A daemon seed setting beside it refuses boot naming both.
+	NatsDaemonServiceTokenFile string
 
 	// Stage 3's workflow dependencies. DispatchTokenFile remains a pointer here: boot reads the
 	// bearer only after every local configuration refusal has passed.
@@ -436,7 +444,7 @@ var tossedKeys = map[string]string{
 // own text (Config.Warnings, readKeys), which boot logs and `legion config check`
 // prints, so the operator reads what the refusal would have said and the daemon runs.
 var warnedKeys = map[string]string{
-	"max_fix_attempts":        "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml, where review_round_cap is the one cap left that blocks a pull request (dispatch://INFRA-956 R4)",
+	"max_fix_attempts":        "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue and sends the architect a pr-blocked notice, once for each value the cap holds, and the work goes on (dispatch://INFRA-956 R4)",
 	"pod_update_retask_hours": "no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
 	"pod_update_notice_hours": "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
 }
@@ -487,8 +495,10 @@ type fileConfig struct {
 	NatsNkeySeedFile     *string
 	// NatsDaemonNkeySeedFile is `nats_daemon_nkey_seed_file`.
 	NatsDaemonNkeySeedFile *string
-	DispatchURL            *string
-	DispatchTokenFile      *string
+	// NatsDaemonServiceTokenFile is `nats_daemon_service_token_file`.
+	NatsDaemonServiceTokenFile *string
+	DispatchURL                *string
+	DispatchTokenFile          *string
 	// DispatchTokenBroker is `dispatch_token_broker`, nil when the file leaves it out, and
 	// DispatchTokenTransitionFile `dispatch_token_transition_file`.
 	DispatchTokenBroker         *bool
@@ -1751,6 +1761,9 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	}
 	if file.NatsDaemonNkeySeedFile != nil {
 		cfg.NatsDaemonNkeySeedFile = underConfig(*file.NatsDaemonNkeySeedFile, configDir)
+	}
+	if file.NatsDaemonServiceTokenFile != nil {
+		cfg.NatsDaemonServiceTokenFile = underConfig(*file.NatsDaemonServiceTokenFile, configDir)
 	}
 	return nil
 }

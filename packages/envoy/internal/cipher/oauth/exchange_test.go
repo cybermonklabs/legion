@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -29,14 +30,17 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // The listed identities every exchange test is written against: pods of three accounts of one
 // cluster and runs of two workflows of one repository, each with the project and person an entry
-// gives it, and pods of a fourth account a read entry lists, whose tokens only read.
+// gives it, pods of a fourth account a read entry lists, whose tokens only read, and runs of a
+// third workflow a result entry lists, whose tokens write only their project's results.
 const (
 	exchangeGrant = "urn:ietf:params:oauth:grant-type:token-exchange"
 	account       = "system:serviceaccount:example-ns:example-worker"
@@ -63,6 +67,13 @@ const (
 	readAccount = "system:serviceaccount:example-ns:example-reader"
 	readService = "example-reader"
 	readSession = "example-reader-session"
+	// resultsWorkflow is the workflow the result entry lists on every branch one segment below
+	// refs/heads/: its runs are minted a token that holds the scope results and the project scope
+	// results, names resultsSession, the person and the project, and carries the run.
+	resultsWorkflow = ".github/workflows/ci-results.yaml"
+	resultsSession  = "ci-results:" + repository + "/" + resultsWorkflow
+	resultsBranch   = "refs/heads/topic"
+	commitSHA       = "0123456789abcdef0123456789abcdef01234567"
 	// podAudience and workflowAudience are what each issuer's tokens must be minted for; a token
 	// carrying anything else is not spendable at this broker.
 	podAudience      = "https://broker.example"
@@ -78,27 +89,28 @@ const (
 	registrar = "system:serviceaccount:legion-system:legion-daemon"
 )
 
-// newPolicy builds the exchange's listed identities with no read entry, failing the test on an
-// entry it refuses. machines are the Google accounts a test that drives the machine subject token
-// lists; every other test passes none.
+// newPolicy builds the exchange's listed identities with no read entry and no result entry,
+// failing the test on an entry it refuses. machines are the Google accounts a test that drives
+// the machine subject token lists; every other test passes none.
 func newPolicy(t *testing.T, accounts []exchange.AccountEntry, workflows []exchange.WorkflowEntry, machines ...exchange.GoogleEntry) *exchange.Set {
 	t.Helper()
-	return newPolicyReading(t, accounts, nil, workflows, machines...)
+	return newPolicyListing(t, accounts, nil, workflows, nil, machines...)
 }
 
-// newPolicyReading is newPolicy with read entries listed beside the accounts, as the exchange
-// fixture's own policy lists one.
-func newPolicyReading(t *testing.T, accounts []exchange.AccountEntry, reads []exchange.ReadEntry, workflows []exchange.WorkflowEntry, machines ...exchange.GoogleEntry) *exchange.Set {
+// newPolicyListing is newPolicy with read entries listed beside the accounts and result entries
+// beside the workflows, as the exchange fixture's own policy lists one of each.
+func newPolicyListing(t *testing.T, accounts []exchange.AccountEntry, reads []exchange.ReadEntry, workflows []exchange.WorkflowEntry, results []exchange.ResultWorkflowEntry, machines ...exchange.GoogleEntry) *exchange.Set {
 	t.Helper()
-	set, err := exchange.NewSet(accounts, reads, workflows, machines, signInDomain)
+	set, err := exchange.NewSet(accounts, reads, workflows, results, machines, signInDomain)
 	if err != nil {
 		t.Fatalf("exchange.NewSet: %v", err)
 	}
 	return set
 }
 
-// exchangeFixture is a fixture whose token exchange lists the accounts, the read entry and the
-// workflows above, with a local issuer standing in for the cluster's and another for GitHub's.
+// exchangeFixture is a fixture whose token exchange lists the accounts, the read entry, the
+// workflows and the result entry above, with a local issuer standing in for the cluster's and
+// another for GitHub's.
 type exchangeFixture struct {
 	*fixture
 	cluster    *oidctest.Issuer
@@ -124,7 +136,7 @@ func newExchangeFixture(t *testing.T, adjust func(*oauth.Config)) *exchangeFixtu
 		t.Fatalf("GitHub keys: %v", err)
 	}
 	config := oauth.ExchangeConfig{
-		Policy: newPolicyReading(t,
+		Policy: newPolicyListing(t,
 			[]exchange.AccountEntry{
 				{Account: account, Project: project, Person: person},
 				{Account: daemonAccount, Project: project, Person: person, Session: daemonSession},
@@ -134,7 +146,8 @@ func newExchangeFixture(t *testing.T, adjust func(*oauth.Config)) *exchangeFixtu
 			[]exchange.WorkflowEntry{
 				{Repository: repository, Workflow: workflow, Ref: ref, Project: project, Person: person},
 				{Repository: repository, Workflow: deployWorkflow, Ref: ref, Project: project, Person: person, Session: deploySession},
-			}),
+			},
+			[]exchange.ResultWorkflowEntry{{Repository: repository, Workflow: resultsWorkflow, RefPattern: "refs/heads/*", Project: project, Person: person}}),
 		Kubernetes: oauth.IssuerConfig{Issuer: cluster.URL(), Audience: podAudience, Keys: clusterKeys},
 		GitHub:     oauth.IssuerConfig{Issuer: github.URL(), Audience: workflowAudience, Keys: githubKeys},
 	}
@@ -208,6 +221,31 @@ func (f *exchangeFixture) workflowToken(t *testing.T, run string, change func(ma
 	return f.github.Mint(t, f.githubKey, claims)
 }
 
+// resultRunToken is the GitHub token of a run of resultsWorkflow on resultsBranch: a workflow
+// token, with the run's commit, its event, its attempt, its runner and the check run of its job,
+// which a result entry's token carries on as its run. Each call mints a fresh jti, as a run does.
+func (f *exchangeFixture) resultRunToken(t *testing.T, run string) string {
+	t.Helper()
+	return f.workflowToken(t, run, func(claims map[string]any) {
+		claims["sub"] = "repo:" + repository + ":ref:" + resultsBranch
+		claims["workflow_ref"] = repository + "/" + resultsWorkflow + "@" + resultsBranch
+		claims["job_workflow_ref"] = claims["workflow_ref"]
+		claims["ref"] = resultsBranch
+		claims["sha"] = commitSHA
+		claims["event_name"] = "push"
+		claims["run_attempt"] = "1"
+		claims["runner_environment"] = "github-hosted"
+		claims["check_run_id"] = "9" + run
+	})
+}
+
+// resultRunForm is the exchange request of a run of resultsWorkflow, naming no session, since
+// the result entry fixes it.
+func (f *exchangeFixture) resultRunForm(t *testing.T, run string) url.Values {
+	t.Helper()
+	return exchangeForm(f.resultRunToken(t, run), oauthwire.SubjectTokenTypeGitHub, "")
+}
+
 // exchangeForm is a complete token-exchange request a test spoils one field at a time: the
 // exchange client with no credential of its own, the subject token it presents, and the session
 // name it asks to write under.
@@ -278,8 +316,8 @@ func TestAPodExchangesItsTokenForOneThatIntrospects(t *testing.T) {
 	if !reflect.DeepEqual(answer, want) {
 		t.Errorf("Introspect = %+v, want %+v", answer, want)
 	}
-	if answer.ExpiresAt <= time.Now().Unix() {
-		t.Errorf("the token expires at %d, which is not in the future", answer.ExpiresAt)
+	if expires := f.storedExpiry(t, token); answer.ExpiresAt != expires.Unix() {
+		t.Errorf("the token's introspection expires at %d, want the expiry its session is stored with, %d (%s): the one fosite judged it live by", answer.ExpiresAt, expires.Unix(), expires)
 	}
 }
 
@@ -291,6 +329,34 @@ func (f *exchangeFixture) introspected(t *testing.T, token string) oauthwire.Int
 		t.Fatalf("Introspect: %v", err)
 	}
 	return answer
+}
+
+// storedExpiry is the expiry the store keeps for access token token, read from the token's own row
+// (oauthstore's insertAccessToken writes it from the token's session): the moment fosite judges the
+// token's liveness against, on its own clock.
+func (f *exchangeFixture) storedExpiry(t *testing.T, token string) time.Time {
+	t.Helper()
+	_, signature, _ := strings.Cut(token, ".")
+	var expires time.Time
+	if err := f.pool.QueryRow(context.Background(), `select expires_at from oauth_access_tokens where signature = $1`, signature).Scan(&expires); err != nil {
+		t.Fatalf("read the stored expiry of the access token: %v", err)
+	}
+	return expires
+}
+
+// expire ends access token token's life in the store, as its lifetime running out does: its
+// session's access-token expiry, which fosite judges the token by on its own clock, and its row's
+// expiry, both set to a moment long past on every clock, so no clock has to move for the token to
+// read as lapsed.
+func (f *exchangeFixture) expire(t *testing.T, token string) {
+	t.Helper()
+	_, signature, _ := strings.Cut(token, ".")
+	tag, err := f.pool.Exec(context.Background(), `update oauth_access_tokens set expires_at = timestamptz '2000-01-01 00:00:00+00',
+		request = jsonb_set(request, '{session,expires_at,access_token}', to_jsonb(timestamptz '2000-01-01 00:00:00+00'))
+		where signature = $1`, signature)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("expire the access token = %v, %v; want its one row updated", tag, err)
+	}
 }
 
 // readPodForm is an exchange request of a pod of the read entry's account, naming no session and
@@ -310,13 +376,14 @@ func (f *exchangeFixture) readPodForm(t *testing.T) url.Values {
 func TestAReadEntrysPodExchangesForATokenThatOnlyReads(t *testing.T) {
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	key := newKey(t)
-	answer := f.introspected(t, f.exchanged(t, f.readPodForm(t), key))
+	token := f.exchanged(t, f.readPodForm(t), key)
+	answer := f.introspected(t, token)
 	want := oauthwire.Introspection{Active: true, Scope: "read", ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), Session: readSession, Service: readService, ProjectScope: "none", ExpiresAt: answer.ExpiresAt}
 	if !reflect.DeepEqual(answer, want) {
 		t.Errorf("Introspect = %+v, want %+v", answer, want)
 	}
-	if answer.ExpiresAt <= time.Now().Unix() {
-		t.Errorf("the token expires at %d, which is not in the future", answer.ExpiresAt)
+	if expires := f.storedExpiry(t, token); answer.ExpiresAt != expires.Unix() {
+		t.Errorf("the token's introspection expires at %d, want the expiry its session is stored with, %d (%s): the one fosite judged it live by", answer.ExpiresAt, expires.Unix(), expires)
 	}
 	if rows := f.count(t, "oauth_pod_sessions"); rows != 0 {
 		t.Errorf("oauth_pod_sessions holds %d rows, want none: a read entry fixes its session and registers nothing", rows)
@@ -442,6 +509,98 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 			if !reflect.DeepEqual(answer, c.want) {
 				t.Errorf("Introspect = %+v, want %+v", answer, c.want)
 			}
+		})
+	}
+}
+
+// TestAResultGrantHoldsItsRun: a run of the result entry's workflow that asks for the airlock
+// placeholder is granted a row that holds the scope results and the project scope results, the
+// session and the person the entry gives and its one project, and the run its GitHub token names:
+// its repository, workflow, ref and commit, its event, its run and attempt, its runner and the
+// check run of its job. A results token the broker mints for the grant carries these claims.
+func TestAResultGrantHoldsItsRun(t *testing.T) {
+	f := newResultsFixture(t, func(*oauth.Config) {})
+	grant := f.grantOf(t, f.exchanged(t, askingForThePlaceholder(f.resultRunForm(t, "7")), newKey(t)))
+	want := oauthwire.CIRun{
+		Repository: repository, WorkflowRef: repository + "/" + resultsWorkflow + "@" + resultsBranch, Ref: resultsBranch,
+		SHA: commitSHA, EventName: "push", RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97",
+	}
+	raw, err := json.Marshal(grant.Extra[oauthwire.ClaimCI])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var run oauthwire.CIRun
+	if err := json.Unmarshal(raw, &run); err != nil || run != want {
+		t.Fatalf("the grant holds the run %s (%v), want %+v", raw, err, want)
+	}
+	if grant.Session != resultsSession || !reflect.DeepEqual(grant.Scopes, []string{oauthwire.ScopeResults}) ||
+		grant.Extra[oauth.ClaimSession] != resultsSession || grant.Extra[oauth.ClaimPerson] != person ||
+		grant.Extra[oauth.ClaimProjectScope] != oauthwire.ProjectScopeResults || grant.Extra[oauth.ClaimProjects] != project {
+		t.Errorf("the grant = %+v, want session %s, the scope results, person %s, the project scope results and the project %s", grant, resultsSession, person, project)
+	}
+}
+
+// TestAResultPlaceholderIsNoSubjectToken: the placeholder a result entry's run is granted,
+// presented back to the exchange as an access token, is refused, and nothing is minted or granted
+// from it: the placeholder is no token the broker knows.
+func TestAResultPlaceholderIsNoSubjectToken(t *testing.T) {
+	f := newResultsFixture(t, func(*oauth.Config) {})
+	key := newKey(t)
+	held := f.exchanged(t, askingForThePlaceholder(f.resultRunForm(t, "7")), key)
+	tokens, grants := f.count(t, "oauth_access_tokens"), f.count(t, "result_grants")
+	for _, form := range []url.Values{
+		exchangeForm(held, oauthwire.SubjectTokenTypeAccessToken, "a-session-of-its-own"),
+		askingForThePlaceholder(exchangeForm(held, oauthwire.SubjectTokenTypeAccessToken, "a-session-of-its-own")),
+	} {
+		status, body := f.exchange(t, form, key)
+		if status != http.StatusBadRequest || body["access_token"] != nil {
+			t.Fatalf("an exchange of the placeholder asking for %q = %d %v, want 400 and nothing answered", form.Get("requested_token_type"), status, body)
+		}
+	}
+	if after := f.count(t, "oauth_access_tokens"); after != tokens {
+		t.Errorf("access tokens after the refused exchanges = %d, want the %d there were", after, tokens)
+	}
+	if after := f.count(t, "result_grants"); after != grants {
+		t.Errorf("result grants after the refused exchanges = %d, want the %d there were", after, grants)
+	}
+}
+
+// TestARequestNamingTheResultsScopeIsRefusedUnderEveryEntry: the exchange client is not
+// registered for the scope results either, so the library refuses a request that names it
+// invalid_scope before the exchange decides anything, under a named entry, the read entry and the
+// result entry asking for its placeholder alike, and stores no token. The same request naming no
+// scope is then answered, so what refused it was the scope: the result entry grants results
+// without being asked.
+func TestARequestNamingTheResultsScopeIsRefusedUnderEveryEntry(t *testing.T) {
+	f := newResultsFixture(t, func(*oauth.Config) {})
+	key := newKey(t)
+	f.registers(t, account, "pod-uid-1", "implementer-g1")
+	runs := 0
+	for _, c := range []struct {
+		name string
+		form func(*testing.T) url.Values
+	}{
+		{name: "a named entry", form: func(t *testing.T) url.Values {
+			return exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1")
+		}},
+		{name: "the read entry", form: f.readPodForm},
+		{name: "the result entry", form: func(t *testing.T) url.Values {
+			runs++
+			return askingForThePlaceholder(f.resultRunForm(t, strconv.Itoa(runs)))
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			before := f.count(t, "oauth_access_tokens")
+			asked := c.form(t)
+			asked.Set("scope", oauthwire.ScopeResults)
+			status, body := f.exchange(t, asked, key)
+			if status != http.StatusBadRequest || body["error"] != "invalid_scope" || body["access_token"] != nil {
+				t.Fatalf("an exchange under %s naming the scope %s = %d %v, want 400 invalid_scope and no access token", c.name, oauthwire.ScopeResults, status, body)
+			}
+			if after := f.count(t, "oauth_access_tokens"); after != before {
+				t.Fatalf("access tokens after the refused exchange = %d, want the %d there were", after, before)
+			}
+			f.exchanged(t, c.form(t), key)
 		})
 	}
 }
@@ -617,13 +776,28 @@ func (f *exchangeFixture) devBoxToken(t *testing.T, key *ecdsa.PrivateKey, perso
 // devBoxTokenOf is devBoxToken for a login whose approval minted the launcher credential named.
 func (f *exchangeFixture) devBoxTokenOf(t *testing.T, key *ecdsa.PrivateKey, person, credential string) string {
 	t.Helper()
+	return f.devBoxTokenWith(t, key, map[string]any{"operator": person, "credential_id": credential})
+}
+
+// devBoxTokenWith is devBoxToken for a login whose approval gave its session extra, as
+// machine.Service.decideDevice writes it.
+func (f *exchangeFixture) devBoxTokenWith(t *testing.T, key *ecdsa.PrivateKey, extra map[string]any) string {
+	t.Helper()
 	deviceCode, userCode := f.authorize(t, key)
-	if err := f.provider.ApproveDevice(context.Background(), userCode, true,
-		map[string]any{"operator": person, "credential_id": credential}); err != nil {
+	if err := f.provider.ApproveDevice(context.Background(), userCode, true, extra); err != nil {
 		t.Fatalf("ApproveDevice: %v", err)
 	}
 	status, body := f.poll(t, deviceCode, key)
 	return accessTokenOf(t, status, body)
+}
+
+// signInToken is a Dispatch sign-in's access token: a device login of key for person whose
+// approval minted a credential holding scopes and wrote them on its session, as
+// machine.Service.ApplyDecision and decideDevice do.
+func (f *exchangeFixture) signInToken(t *testing.T, key *ecdsa.PrivateKey, person string, scopes []string) string {
+	t.Helper()
+	credential := f.newSignInCredential(t, scopes)
+	return f.devBoxTokenWith(t, key, map[string]any{"operator": person, "credential_id": credential, oauthwire.ExtraDispatchScopes: scopes})
 }
 
 // TestADevBoxSessionExchangesItsMachineToken: the machine access token's subject type never
@@ -648,6 +822,55 @@ func TestADevBoxSessionExchangesItsMachineToken(t *testing.T) {
 	if answer.Thumbprint != thumbprint(t, key) {
 		t.Errorf("Introspect answered thumbprint %q, want the machine's own key %q", answer.Thumbprint, thumbprint(t, key))
 	}
+}
+
+// TestADispatchSignInIsTradedOnlyWhereTheBrokerServesOne: a Dispatch sign-in's access token, whose
+// session names the scopes its person approved, trades for a consented token on a broker that
+// serves Dispatch sign-ins, and is refused 400 invalid_scope DISPATCH_SIGNIN_OFF, minting nothing,
+// on one that does not. Control: a machine login's token trades on the broker that serves none.
+//
+// The named revert: drop the sign-in gate from the trade, and the second broker mints the token.
+func TestADispatchSignInIsTradedOnlyWhereTheBrokerServesOne(t *testing.T) {
+	served := newExchangeFixture(t, func(c *oauth.Config) { c.DispatchSignIn = true })
+	key := newKey(t)
+	traded := served.exchanged(t, exchangeForm(served.signInToken(t, key, person, []string{oauthwire.ScopePerson}), oauthwire.SubjectTokenTypeAccessToken, "ada-signin"), key)
+	if got := served.introspected(t, traded); got.ProjectScope != oauthwire.ProjectScopeConsented || got.Scope != oauthwire.ScopePerson {
+		t.Fatalf("a sign-in's trade where sign-ins are served introspects as %q %q, want %q %q", got.ProjectScope, got.Scope, oauthwire.ProjectScopeConsented, oauthwire.ScopePerson)
+	}
+
+	off := newExchangeFixture(t, func(*oauth.Config) {})
+	key = newKey(t)
+	signIn := off.signInToken(t, key, person, []string{oauthwire.ScopePerson})
+	tokens := off.count(t, "oauth_access_tokens")
+	status, body := off.exchange(t, exchangeForm(signIn, oauthwire.SubjectTokenTypeAccessToken, "ada-signin"), key)
+	if description, _ := body["error_description"].(string); status != http.StatusBadRequest || body["error"] != "invalid_scope" || body["access_token"] != nil ||
+		description != "DISPATCH_SIGNIN_OFF: this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off" {
+		t.Fatalf("a sign-in's trade where none is served = %d %v, want 400 invalid_scope DISPATCH_SIGNIN_OFF and no token", status, body)
+	}
+	if n := off.count(t, "oauth_access_tokens"); n != tokens {
+		t.Fatalf("the refused trade left %d access tokens beside the %d before it, want none more", n, tokens)
+	}
+	machineKey := newKey(t)
+	off.exchanged(t, exchangeForm(off.devBoxToken(t, machineKey, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), machineKey)
+}
+
+// TestASignInSessionNamingNoListOfScopesIsTheBrokersOwnError: a login's session whose
+// dispatch_scopes is not a list of words is no session the broker writes, so its token's trade is
+// the broker's fault, 500 server_error, and mints nothing, rather than a token read as a machine
+// login's. Control: the same session with a list trades.
+//
+// The named revert: read an unreadable dispatch_scopes as none, and the trade mints a person token.
+func TestASignInSessionNamingNoListOfScopesIsTheBrokersOwnError(t *testing.T) {
+	f := newExchangeFixture(t, func(c *oauth.Config) { c.DispatchSignIn = true })
+	key := newKey(t)
+	credential := f.newSignInCredential(t, []string{oauthwire.ScopePerson})
+	token := f.devBoxTokenWith(t, key, map[string]any{"operator": person, "credential_id": credential, oauthwire.ExtraDispatchScopes: oauthwire.ScopePerson})
+	status, body := f.exchange(t, exchangeForm(token, oauthwire.SubjectTokenTypeAccessToken, "ada-signin"), key)
+	if status != http.StatusInternalServerError || body["error"] != "server_error" || body["access_token"] != nil {
+		t.Fatalf("a trade of a session whose dispatch_scopes is a string = %d %v, want 500 server_error and no token", status, body)
+	}
+	listKey := newKey(t)
+	f.exchanged(t, exchangeForm(f.signInToken(t, listKey, person, []string{oauthwire.ScopePerson}), oauthwire.SubjectTokenTypeAccessToken, "ada-signin"), listKey)
 }
 
 // TestADevBoxTradeNamingAWildcardSessionIsRefused: a machine login's trade that names the session
@@ -698,30 +921,25 @@ func postToken(tokenURL string, form url.Values, proof string) tokenAnswer {
 }
 
 // waitForBlocked returns once a backend running a statement matching like waits on a lock that
-// blocker holds, failing after ten seconds. Matching on the blocker, not only the statement,
-// keeps a test of another package sharing the database from answering for this one.
+// blocker holds. Matching on the blocker, not only the statement, keeps a test of another
+// package sharing the database from answering for this one.
 func waitForBlocked(t *testing.T, pool *pgxpool.Pool, blocker uint32, like string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
+	testwait.Until(t, fmt.Sprintf("a statement matching %s to wait on a lock backend %d holds", like, blocker), func() (int, bool) {
 		var waiting int
 		if err := pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
-			where wait_event_type = 'Lock' and $1 = any(pg_blocking_pids(pid)) and query like $2`, int32(blocker), like).Scan(&waiting); err != nil {
+			where $1 = any(pg_blocking_pids(pid)) and query like $2`, int32(blocker), like).Scan(&waiting); err != nil {
 			t.Fatalf("inspect database locks: %v", err)
 		}
-		if waiting > 0 {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatalf("no statement matching %s waited on a lock backend %d holds", like, blocker)
+		return waiting, waiting > 0
+	})
 }
 
 // waitForWaiting returns once backend pid waits on a lock in a statement matching like, failing
-// at once if the operation running there returns first, and after ten seconds.
+// at once if the operation running there returns first.
 func waitForWaiting(t *testing.T, pool *pgxpool.Pool, pid uint32, like string, returned <-chan error) {
 	t.Helper()
-	if !testwait.Holds(10*time.Second, 5*time.Millisecond, func() bool {
+	testwait.Until(t, fmt.Sprintf("backend %d to wait on a lock in a statement matching %s", pid, like), func() (int, bool) {
 		select {
 		case err := <-returned:
 			t.Fatalf("the operation returned (%v) before it waited on a lock in a statement matching %s", err, like)
@@ -729,13 +947,11 @@ func waitForWaiting(t *testing.T, pool *pgxpool.Pool, pid uint32, like string, r
 		}
 		var waiting int
 		if err := pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
-			where pid = $1 and wait_event_type = 'Lock' and query like $2`, int32(pid), like).Scan(&waiting); err != nil {
+			where pid = $1 and `+lockwaittest.Waiting+` and query like $2`, int32(pid), like).Scan(&waiting); err != nil {
 			t.Fatalf("inspect database locks: %v", err)
 		}
-		return waiting > 0
-	}) {
-		t.Fatalf("backend %d never waited on a lock in a statement matching %s", pid, like)
-	}
+		return waiting, waiting > 0
+	})
 }
 
 // TestAMachineExchangeHoldsItsCredentialAgainstARevoke: an exchange of a machine access token
@@ -785,21 +1001,22 @@ func TestAMachineExchangeHoldsItsCredentialAgainstARevoke(t *testing.T) {
 		}
 		revoked <- tx.Commit(ctx)
 	}()
-	pid, ok := <-pids
-	if !ok {
-		t.Fatalf("begin the revoke: %v", <-revoked)
+	// No backend has pid 0, so a 0 is the close that says the revoke's transaction did not begin.
+	pid := testwait.Receive(t, "the revoke's transaction to begin", pids)
+	if pid == 0 {
+		t.Fatalf("begin the revoke: %v", testwait.Receive(t, "the revoke's failure to begin", revoked))
 	}
 	waitForWaiting(t, f.pool, pid, "%from launcher_credentials%", revoked)
 
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release oauth_access_tokens: %v", err)
 	}
-	answer := <-exchanged
+	answer := testwait.Receive(t, "the exchange to answer once oauth_access_tokens is let go", exchanged)
 	if answer.err != nil {
 		t.Fatalf("the exchange: %v", answer.err)
 	}
 	token := accessTokenOf(t, answer.status, answer.body)
-	if err := <-revoked; err != nil {
+	if err := testwait.Receive(t, "the revoke to return behind the exchange", revoked); err != nil {
 		t.Fatalf("the revoke: %v", err)
 	}
 
@@ -962,16 +1179,15 @@ func TestAnUnregisteredPodSessionIsRetryable(t *testing.T) {
 // same session and is refused, because the lapse of a token hands no name over. The first pod's
 // next renewal is answered under its own person and project.
 func TestAnotherPrincipalIsRefusedANameAfterItsHoldersTokenLapses(t *testing.T) {
-	f := newExchangeFixture(t, func(c *oauth.Config) { c.AccessLifetime = time.Second })
+	// The token lapses in the store (expire), which is what fosite reads its life from, so the row
+	// waits for no clock to pass its expiry.
+	f := newExchangeFixture(t, func(*oauth.Config) {})
 	key := newKey(t)
 	const role = "019a-role-session"
 	f.registers(t, account, "pod-uid-1", role)
 	f.registers(t, otherAccount, "pod-uid-other", role)
 	first := f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, role), key)
-	time.Sleep(time.Second + 500*time.Millisecond)
-	if answer, err := f.provider.Introspect(context.Background(), first); err != nil || answer.Active {
-		t.Fatalf("Introspect of the holder's token past its lifetime = %+v, %v, want it lapsed", answer, err)
-	}
+	f.expire(t, first)
 	status, body := f.exchange(t, exchangeForm(f.podTokenOf(t, otherAccount, "pod-uid-other"), oauthwire.SubjectTokenTypeKubernetes, role), key)
 	refusedTheName(t, status, body, role)
 	renewed := f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, role), key)
@@ -1097,9 +1313,10 @@ func TestAPrincipalReclaimsItsOwnNameAsOftenAsItLikes(t *testing.T) {
 
 // TestIntrospectingATokenTheBrokerCannotStandBehind: a token it never minted, one it has revoked
 // and one whose life has passed are each answered as simply not live, with no error and nothing
-// else disclosed. The expired case is why the access lifetime is a setting: a second proves it.
+// else disclosed. The expired one's life is ended in the store (expire), as its lifetime running
+// out ends it, since that is what fosite reads it from.
 func TestIntrospectingATokenTheBrokerCannotStandBehind(t *testing.T) {
-	f := newExchangeFixture(t, func(c *oauth.Config) { c.AccessLifetime = time.Second })
+	f := newExchangeFixture(t, func(*oauth.Config) {})
 	ctx := context.Background()
 	key := newKey(t)
 	f.registers(t, account, "pod-uid-1", "implementer-g1")
@@ -1112,7 +1329,7 @@ func TestIntrospectingATokenTheBrokerCannotStandBehind(t *testing.T) {
 	if err != nil || !live.Active {
 		t.Fatalf("Introspect of a fresh token = %+v, %v, want it live", live, err)
 	}
-	time.Sleep(time.Second + 100*time.Millisecond)
+	f.expire(t, expired)
 	for name, token := range map[string]string{
 		"one the broker never minted": "a-token-nobody-issued",
 		"a revoked one":               revoked,
@@ -1172,7 +1389,7 @@ func TestIntrospectingALiveTokenWithACharacterAddedIsNotLive(t *testing.T) {
 // that access token has expired. It is answered as simply not live — both while the access token
 // issued beside it is live and once that access token has expired.
 func TestIntrospectionAnswersOnlyAnAccessToken(t *testing.T) {
-	f := newExchangeFixture(t, func(c *oauth.Config) { c.AccessLifetime = time.Second })
+	f := newExchangeFixture(t, func(*oauth.Config) {})
 	ctx := context.Background()
 	key := newKey(t)
 	deviceCode, userCode := f.authorize(t, key)
@@ -1181,7 +1398,7 @@ func TestIntrospectionAnswersOnlyAnAccessToken(t *testing.T) {
 		t.Fatalf("ApproveDevice: %v", err)
 	}
 	status, body := f.poll(t, deviceCode, key)
-	accessTokenOf(t, status, body)
+	access := accessTokenOf(t, status, body)
 	refreshToken, _ := body["refresh_token"].(string)
 	if refreshToken == "" {
 		t.Fatalf("the machine login's poll answered %v, which carries no refresh token", body)
@@ -1196,8 +1413,11 @@ func TestIntrospectionAnswersOnlyAnAccessToken(t *testing.T) {
 			t.Fatalf("Introspect of a refresh token = %+v, want not live and nothing else", answer)
 		}
 	}
+	if !f.introspected(t, access).Active {
+		t.Fatal("the access token issued beside the refresh token introspects not live; want it live, so the first check is made while it is")
+	}
 	t.Run("while the access token issued beside it is live", check)
-	time.Sleep(time.Second + 100*time.Millisecond)
+	f.expire(t, access)
 	t.Run("once that access token has expired", check)
 }
 
@@ -1602,16 +1822,19 @@ func TestASignInTradeAsksNoMemberKind(t *testing.T) {
 
 // TestANamedTradeIsRefusedWhenItsEntryPersonCannotSeeTheProject: an operator's entry maps a token
 // to one project and one person, and the exchange holds that pairing to Dispatch at every trade,
-// for each of the three settings that write such an entry.
+// for each of the three settings that write a named entry and for a result entry, whose grant
+// names its one project the same way.
 func TestANamedTradeIsRefusedWhenItsEntryPersonCannotSeeTheProject(t *testing.T) {
 	access := newFakeAccess()
 	access.sees[person] = []string{"PRIV"}
-	f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
+	f := newResultsFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
 	key := newKey(t)
 	f.registers(t, account, "pod-uid-1", "implementer-g1")
 	status, body := f.exchange(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
 	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "its entry names the project "+project+", which its person "+person+" cannot see")
 	status, body = f.exchange(t, exchangeForm(f.workflowToken(t, "4242", nil), oauthwire.SubjectTokenTypeGitHub, "ci-release"), key)
+	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "its entry names the project "+project+", which its person "+person+" cannot see")
+	status, body = f.exchange(t, askingForThePlaceholder(f.resultRunForm(t, "8")), key)
 	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "its entry names the project "+project+", which its person "+person+" cannot see")
 
 	machines := newSignInFixtureWith(t, func(c *oauth.Config) {
@@ -1625,6 +1848,9 @@ func TestANamedTradeIsRefusedWhenItsEntryPersonCannotSeeTheProject(t *testing.T)
 	access.set(func(a *fakeAccess) { a.sees[person] = []string{project} })
 	f.introspectsProjects(t, f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key),
 		oauthwire.ProjectScopeNamed, []string{project})
+	if grant := f.grantOf(t, f.exchanged(t, askingForThePlaceholder(f.resultRunForm(t, "9")), key)); grant.Extra[oauth.ClaimProjectScope] != oauthwire.ProjectScopeResults || grant.Extra[oauth.ClaimProjects] != project {
+		t.Errorf("the result grant's project scope and projects = %v and %v, want %s and %s", grant.Extra[oauth.ClaimProjectScope], grant.Extra[oauth.ClaimProjects], oauthwire.ProjectScopeResults, project)
+	}
 	machines.introspectsProjects(t, machines.exchanged(t, form, key), oauthwire.ProjectScopeNamed, []string{project})
 }
 
@@ -1720,7 +1946,7 @@ func TestAnAccountEntryWithNoProjectMintsANamedTokenWithNoProject(t *testing.T) 
 		mints(t, down)
 	})
 	t.Run("a workflow entry may not leave its project empty", func(t *testing.T) {
-		if _, err := exchange.NewSet(nil, nil, []exchange.WorkflowEntry{{Repository: repository, Workflow: workflow, Ref: ref, Person: person}}, nil, signInDomain); err == nil {
+		if _, err := exchange.NewSet(nil, nil, []exchange.WorkflowEntry{{Repository: repository, Workflow: workflow, Ref: ref, Person: person}}, nil, nil, signInDomain); err == nil {
 			t.Fatal("NewSet with a workflow entry naming no project = nil error, want a refusal")
 		}
 	})
@@ -1768,9 +1994,7 @@ func TestEveryTradeChecksAgainBecauseThereIsNoRefreshToken(t *testing.T) {
 func capturedLog(t *testing.T) *lockedBuffer {
 	t.Helper()
 	buffer := &lockedBuffer{}
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(buffer, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
+	logtest.SetDefault(t, slog.NewJSONHandler(buffer, nil))
 	return buffer
 }
 
