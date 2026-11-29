@@ -111,7 +111,6 @@ main=$(on "$main" "main edits v" put_binary v.bin 100 main)
 p11=$(on "$main" "priority edits s5" put s.txt "$(body s 5 's5 priority')")
 # #12 forked before main's t2 and edits t2 and t5: it conflicts with main at t2, lands t5 cleanly.
 p12=$(on "$root" "stale priority edits t2 and t5" put t.txt "$(body t 2 't2 stale' 5 't5 stale')")
-p13=$(on "$main" "unapproved priority edits o5" put o.txt "$(body o 5 'o5 unapproved')")
 p14=$(on "$main" "queued priority edits q5" put q.txt "$(body q 5 'q5 queued')")
 p15=$(on "$main" "priority adds a directory d" put d/inner.txt "inner")
 # #16 forked there too, edits t2, and sets w5 as main does, which merges cleanly with main.
@@ -141,7 +140,6 @@ p60=$(on "$p60" "stale priority edits n2" put p.txt "$(body n 2 'n2 sixty')")
 
 # Pull request #20's heads, one per case, and the run commit of each: its merge into main.
 m_conflict=$(merge_of "$main" "$(on "$main" "edit s5" put s.txt "$(body s 5 's5 mine')")")
-x_conflict=$(git_fixture -C "$fixture" rev-parse "$m_conflict^2")
 m_new=$(merge_of "$main" "$(on "$main" "add a file" put new.txt "new")")
 m_far=$(merge_of "$main" "$(on "$main" "edit s1" put s.txt "$(body s 1 's1 mine')")")
 m_apart=$(merge_of "$main" "$(on "$main" "edit t8" put t.txt "$(body t 2 't2 main' 8 't8 mine')")")
@@ -150,8 +148,6 @@ m_moved=$(merge_of "$main" "$(on "$main" "take #12's t2, edit t5" put t.txt "$(b
 m_shared=$(merge_of "$main" "$(on "$main" "edit w5" put w.txt "$(body w 5 'w5 mine')")")
 m_rename=$(merge_of "$main" "$(on "$main" "rename t to u" git_fixture mv t.txt u.txt)")
 m_file=$(merge_of "$main" "$(on "$main" "add a file d" put d "a file")")
-m_unapproved=$(merge_of "$main" "$(on "$main" "edit o5" put o.txt "$(body o 5 'o5 mine')")")
-m_queue=$(merge_of "$main" "$(on "$main" "edit q5" put q.txt "$(body q 5 'q5 mine')")")
 m_samename=$(merge_of "$main" "$(on "$main" "rename r to g, as #17 does" git_fixture mv r.txt g.txt)")
 m_literal=$(merge_of "$main" "$(on "$main" "edit k5" put k.txt "$(body k 1 '<<<<<<< fixture' 3 'k3 main' 5 'k5 mine')")")
 m_binary=$(merge_of "$main" "$(on "$main" "rename b to c" git_fixture mv b.bin c.bin)")
@@ -162,25 +158,12 @@ m_shortedit=$(merge_of "$main" "$(on "$main" "edit n8" put n.txt "$(body n 2 'n2
 m_shortsame=$(merge_of "$main" "$(on "$main" "rename n to p, as #60 does" git_fixture mv n.txt p.txt)")
 m_shortinside=$(merge_of "$main" "$(on "$main" "edit n2" put n.txt "$(body n 2 'n2 mine')")")
 
-# Merge groups: squash commits on the group's base. q11 is #11's squash in a group in front, whose
-# queue branch the origin holds; g30 and g31 are one group of two pull requests; g_dep lands
-# x_one, which #40 and #50 are stacked on, as the queue squashes it.
-g20=$(on "$main" "edit s5 (#20)" put s.txt "$(body s 5 's5 mine')")
-q11=$(on "$main" "priority edits s5 (#11)" put s.txt "$(body s 5 's5 priority')")
-g21=$(on "$q11" "edit s5 after the priority (#21)" put s.txt "$(body s 5 's5 mine after')")
-g22=$(on "$main" "a commit that names no pull request" put new.txt "new")
-g30=$(on "$main" "add a file (#30)" put thirty.txt "thirty")
-g31=$(on "$g30" "edit s5 (#31)" put s.txt "$(body s 5 's5 mine')")
-g_dep=$(on "$main" "a change #40 and #50 are stacked on edits x2 (#20)" put x.txt "$(body x 2 'x2 one')")
-
-for sha in "$p11" "$p12" "$p13" "$p14" "$p15" "$p16" "$p17" "$p18" "$p19" "$p40" "$p41" "$p50" "$p60" \
+for sha in "$p11" "$p12" "$p14" "$p15" "$p16" "$p17" "$p18" "$p19" "$p40" "$p41" "$p50" "$p60" \
   "$m_conflict" "$m_new" "$m_far" "$m_apart" "$m_inside" "$m_moved" "$m_shared" "$m_rename" \
-  "$m_file" "$m_unapproved" "$m_queue" "$m_samename" "$m_literal" "$m_binary" "$m_binedit" \
-  "$m_binsame" "$m_dep" "$m_shortedit" "$m_shortsame" "$m_shortinside" "$g20" "$g21" "$g22" \
-  "$g31" "$g_dep"; do
+  "$m_file" "$m_samename" "$m_literal" "$m_binary" "$m_binedit" "$m_binsame" "$m_dep" \
+  "$m_shortedit" "$m_shortsame" "$m_shortinside"; do
   git_fixture -C "$fixture" push -q "$origin" "$sha:refs/fixture/$sha"
 done
-git_fixture -C "$fixture" push -q "$origin" "$q11:refs/heads/gh-readonly-queue/main/pr-11-$main"
-for name in root main p11 p12 p13 p14 p15 p16 p17 p18 p19 p40 p41 p50 p60 x_one m_conflict m_new m_far m_apart m_inside m_moved m_shared m_rename m_samename m_shortedit m_shortsame m_shortinside m_literal m_binedit m_binary m_binsame m_file m_dep m_unapproved m_queue g20 q11 g21 g22 g30 g31 g_dep; do
+for name in root main p11 p12 p14 p15 p16 p17 p18 p19 p40 p41 p50 p60 x_one m_conflict m_new m_far m_apart m_inside m_moved m_shared m_rename m_samename m_shortedit m_shortsame m_shortinside m_literal m_binedit m_binary m_binsame m_file m_dep; do
   printf "%s %s\n" "$name" "${!name}"
 done

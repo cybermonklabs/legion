@@ -3,11 +3,16 @@ package conflicts
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 )
+
+// errStackNotUpToDate answers a question whose Below is not an ancestor of its Head: the upper
+// layer does not hold the lower layer's last commits, so how its landing lands is not judged.
+var errStackNotUpToDate = errors.New("the stack is not up to date: below is not an ancestor of head, so head's landing is not judged until head holds below")
 
 type mergeResult struct {
 	tree          string
@@ -87,70 +92,85 @@ func (g *gitRunner) squash(ctx context.Context, parent, tree string) (string, er
 	return strings.TrimSpace(string(out)), err
 }
 
-// judge is the script's judge for q: whether landing q.Head adds a conflict to q.Protected, by the
-// script's three steps. With q.Below set, the change's parent is the squash of Below on base, and
-// steps 2 and 3 take that squash as their base (the Question paragraph of plan-window-md).
-func (g *gitRunner) judge(ctx context.Context, base string, q Question) (string, []string, error) {
-	// The squash of what lies below lands first. The squash holds none of Below's ancestry, so the
-	// change's merge names its ancestor: the fork point of the two branches, which is Below itself
-	// for an up-to-date stack and an older commit when the lower branch was rewritten after the
-	// upper one forked. A bottom layer keeps git's own merge base.
+// judge answers whether landing q.Head on base adds a conflict to q.Protected: the change lands
+// as the queue lands it (land), then the script's three steps judge it (steps).
+func (g *gitRunner) judge(ctx context.Context, base string, q Question) (Verdict, []string, error) {
+	parent, change, conflicts, err := g.land(ctx, base, q)
+	if err != nil {
+		return VerdictError, nil, err
+	}
+	if conflicts != nil {
+		return VerdictChangeConflictsBase, conflicts, nil
+	}
+	return g.steps(ctx, parent, change, q.Protected)
+}
+
+// land answers the change the queue lands for q and its parent. A bottom layer's parent is base.
+// A stacked layer's parent is the squash of Below on base, and the change merges Head onto it
+// over Below, the commit Head's own layer starts from: the squash holds none of Below's ancestry,
+// so git's own merge base would judge from an older fork point. Where a landing conflicts, land
+// answers its files, sorted and never nil, and no commits.
+func (g *gitRunner) land(ctx context.Context, base string, q Question) (parent, change string, conflicts []string, err error) {
+	parent = base
 	var options []string
 	if q.Below != "" {
+		if _, err := g.run(ctx, nil, "merge-base", "--is-ancestor", "--", q.Below, q.Head); err != nil {
+			if exitOne(err) {
+				return "", "", nil, errStackNotUpToDate
+			}
+			return "", "", nil, err
+		}
 		below, err := g.merge(ctx, nil, "change", base, "priority", q.Below)
 		if err != nil {
-			return "", nil, err
+			return "", "", nil, err
 		}
 		if below.conflicted {
-			return "change_conflicts_base", normalNames(below.paths), nil
+			return "", "", normalNames(below.paths), nil
 		}
-		base, err = g.squash(ctx, base, below.tree)
-		if err != nil {
-			return "", nil, err
+		if parent, err = g.squash(ctx, base, below.tree); err != nil {
+			return "", "", nil, err
 		}
-		fork, err := g.run(ctx, nil, "merge-base", "--", q.Below, q.Head)
-		if err != nil {
-			return "", nil, err
-		}
-		ancestor := strings.TrimSpace(string(fork))
-		if !shaRule.MatchString(ancestor) {
-			return "", nil, fmt.Errorf("git returned no unique stack fork point")
-		}
-		options = []string{"--merge-base=" + ancestor}
+		options = []string{"--merge-base=" + q.Below}
 	}
-	landedHead, err := g.merge(ctx, options, "change", base, "priority", q.Head)
+	head, err := g.merge(ctx, options, "change", parent, "priority", q.Head)
 	if err != nil {
-		return "", nil, err
+		return "", "", nil, err
 	}
-	if landedHead.conflicted {
-		return "change_conflicts_base", normalNames(landedHead.paths), nil
+	if head.conflicted {
+		return "", "", normalNames(head.paths), nil
 	}
-	change, err := g.squash(ctx, base, landedHead.tree)
+	change, err = g.squash(ctx, parent, head.tree)
 	if err != nil {
-		return "", nil, err
+		return "", "", nil, err
 	}
+	return parent, change, nil, nil
+}
+
+// steps is the script's judge: whether change, one commit on base, adds a conflict to protected,
+// by the script's three steps.
+func (g *gitRunner) steps(ctx context.Context, base, change, protected string) (Verdict, []string, error) {
 	// Step 1: merge the change with the priority head, using git's merge base.
-	ours, err := g.merge(ctx, nil, "change", change, "priority", q.Protected)
+	ours, err := g.merge(ctx, nil, "change", change, "priority", protected)
 	if err != nil {
-		return "", nil, err
+		return VerdictError, nil, err
 	}
 	if !ours.conflicted {
-		return "clean", []string{}, nil
+		return VerdictClean, []string{}, nil
 	}
 	// Step 2: an already-stale priority head owns its conflicts with the base.
-	before, err := g.merge(ctx, nil, "change", base, "priority", q.Protected)
+	before, err := g.merge(ctx, nil, "change", base, "priority", protected)
 	if err != nil {
-		return "", nil, err
+		return VerdictError, nil, err
 	}
 	if !before.conflicted {
-		return "conflict", normalNames(ours.paths), nil
+		return VerdictConflict, normalNames(ours.paths), nil
 	}
 	// Step 3: apply the change's edits to the priority head merged into the base.
 	// Retry at 1% rename similarity. The retry may only clear the verdict; the
 	// first attempt keeps the paths when neither attempt clears it.
 	landed, err := g.squash(ctx, base, before.tree)
 	if err != nil {
-		return "", nil, err
+		return VerdictError, nil, err
 	}
 	comparison := comparison{g: g, entries: make(map[treePath]treeEntry), blobs: make(map[string][]byte)}
 	var first map[string]bool
@@ -161,23 +181,23 @@ func (g *gitRunner) judge(ctx context.Context, base string, q Question) (string,
 		}
 		applied, err := g.merge(ctx, options, "change", change, "landed", landed)
 		if err != nil {
-			return "", nil, err
+			return VerdictError, nil, err
 		}
 		caused := applied.paths
 		if !applied.conflicted {
 			caused, err = comparison.compare(ctx, base, change, ours, before, applied)
 			if err != nil {
-				return "", nil, err
+				return VerdictError, nil, err
 			}
 			if len(caused) == 0 {
-				return "clean", []string{}, nil
+				return VerdictClean, []string{}, nil
 			}
 		}
 		if attempt == 0 {
 			first = caused
 		}
 	}
-	return "conflict", normalNames(first), nil
+	return VerdictConflict, normalNames(first), nil
 }
 
 // normalNames is the script's unaside: each path without the ~change, ~priority or ~landed git

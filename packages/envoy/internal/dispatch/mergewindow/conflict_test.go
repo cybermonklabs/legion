@@ -15,6 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
+// scriptVerdict is one row of testdata/script_verdicts.json: the script's answer for one method
+// case of testdata/origin.sh against one priority head.
+type scriptVerdict struct {
+	Case, Protected, Verdict string
+	Files                    []string
+	About                    string
+}
+
 // TestConflictWorkerMatchesTheScript holds the worker to the answers
 // .github/scripts/priority-conflicts.sh gave on its own test cases. The expectations are the
 // script's, captured by testdata/gen-script-verdicts.sh, never computed by the port.
@@ -30,11 +38,7 @@ func TestConflictWorkerMatchesTheScript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var rows []struct {
-		Case, Protected, Verdict string
-		Files                    []string
-		About                    string
-	}
+	var rows []scriptVerdict
 	if err := json.Unmarshal(data, &rows); err != nil {
 		t.Fatal(err)
 	}
@@ -44,23 +48,45 @@ func TestConflictWorkerMatchesTheScript(t *testing.T) {
 	if len(rows) != 216 {
 		t.Fatalf("read %d script verdicts, want 216", len(rows))
 	}
+	// ask asks one parity row with head, and holds the answer to the script's.
+	ask := func(t *testing.T, head string, row scriptVerdict) {
+		t.Helper()
+		q := conflicts.Question{Head: head, Protected: origin.SHA(row.Protected)}
+		response, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: origin.SHA("main"), Questions: []conflicts.Question{q}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := response.Answers[0]
+		if string(a.Verdict) != row.Verdict || !slices.Equal(a.Files, row.Files) || a.FileCount != len(row.Files) {
+			t.Fatalf("got %s %q of %d (%s), script says %s %q", a.Verdict, a.Files, a.FileCount, a.Error, row.Verdict, row.Files)
+		}
+		if a.Question != q {
+			t.Fatalf("answer question = %+v, want %+v", a.Question, q)
+		}
+	}
 	t.Run("script verdicts", func(t *testing.T) {
 		for _, row := range rows {
 			t.Run(row.Case+"/"+row.Protected, func(t *testing.T) {
 				t.Parallel()
-				q := conflicts.Question{Head: origin.SHA(row.Case), Protected: origin.SHA(row.Protected)}
-				response, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: origin.SHA("main"), Questions: []conflicts.Question{q}})
-				if err != nil {
-					t.Fatal(err)
-				}
-				a := response.Answers[0]
-				slices.Sort(a.Files)
-				if a.Verdict != row.Verdict || !slices.Equal(a.Files, row.Files) {
-					t.Fatalf("got %s %q (%s), script says %s %q", a.Verdict, a.Files, a.Error, row.Verdict, row.Files)
-				}
-				if a.Question != q {
-					t.Fatalf("answer question = %+v, want %+v", a.Question, q)
-				}
+				ask(t, origin.SHA(row.Case), row)
+			})
+		}
+	})
+	// Each case's commit is GitHub's test merge of a pull request's head into main, which is what
+	// the script reads; Dispatch asks with the head itself, the test merge's second parent. The
+	// worker lands the head on main as the queue's squash does, so the script's verdict holds.
+	t.Run("pull request heads", func(t *testing.T) {
+		work := cloneOrigin(t, origin)
+		heads := map[string]string{}
+		for _, row := range rows {
+			if heads[row.Case] == "" {
+				heads[row.Case] = gitRun(t, work, "rev-parse", origin.SHA(row.Case)+"^2")
+			}
+		}
+		for _, row := range rows {
+			t.Run(row.Case+"/"+row.Protected, func(t *testing.T) {
+				t.Parallel()
+				ask(t, heads[row.Case], row)
 			})
 		}
 	})
@@ -124,80 +150,143 @@ func TestForwardMergeOnly(t *testing.T) {
 	changed := commitOn(t, work, forward, "new change", map[string]string{"s.txt": "new change\n"})
 	side := commitOn(t, work, o.SHA("p14"), "side change", map[string]string{"side.txt": "side\n"})
 	foreign := mergeOn(t, work, forward, side, "merge side")
+	// A merge whose other parent, #14's head, the base does not hold, and whose tree adds a file
+	// neither parent has: its range holds no commit but the merge.
+	own := commitOn(t, work, o.SHA("p14"), "own change", map[string]string{"own.txt": "own\n"})
+	gitRun(t, work, "checkout", "--quiet", "--detach", own)
+	if err := os.WriteFile(filepath.Join(work, "edit.txt"), []byte("an edit the merge adds\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, work, "add", "-A")
+	evil := gitRun(t, work, "commit-tree", "-p", own, "-p", o.SHA("p14"), "-m", "merge #14's head, with an edit", gitRun(t, work, "write-tree"))
+	gitRun(t, work, "push", "--quiet", "origin", evil+":refs/fixture/"+evil)
 	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 2))
 	defer server.Close()
-	pairs := []conflicts.ForwardMergePair{{From: o.SHA("p14"), To: forward}, {From: o.SHA("p14"), To: changed}, {From: o.SHA("p14"), To: foreign}, {From: changed, To: forward}}
+	pairs := []conflicts.ForwardMergePair{{From: o.SHA("p14"), To: forward}, {From: o.SHA("p14"), To: changed}, {From: o.SHA("p14"), To: foreign}, {From: changed, To: forward}, {From: own, To: evil}}
 	r, err := conflicts.NewClient(server.URL, server.Client()).ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: pairs})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// From plus a merge of main; plus a commit of its own; plus a merge of a branch main lacks; and
-	// a From that is not below To.
-	for i, want := range []bool{true, false, false, false} {
+	// From plus a merge of main; plus a commit of its own; plus a merge of a branch main lacks; a
+	// From that is not below To; and a merge of a commit the base lacks.
+	for i, want := range []bool{true, false, false, false, false} {
 		if r.Answers[i].Error != "" || r.Answers[i].ForwardMergeOnly != want || !reflect.DeepEqual(r.Answers[i].Pair, pairs[i]) {
 			t.Errorf("pair %d: got %+v, want %v", i, r.Answers[i], want)
 		}
 	}
 }
 
-// TestStackedQuestions asks about a stack whose lower layer, L1, is x_one and whose upper layer,
-// L2, is the question's Head. Protected is never in the stack.
+// TestStackedQuestions asks about stacks: Below is the head of the lower layer, L1, and Head the
+// head of the upper layer, L2. Protected is never in the stack.
 func TestStackedQuestions(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
 	work := cloneOrigin(t, o)
+	main := o.SHA("main")
 	upperOnly := commitOn(t, work, o.SHA("x_one"), "the upper layer adds another file", map[string]string{"upper.txt": "upper only\n"})
 	upperS5 := commitOn(t, work, o.SHA("x_one"), "the upper layer edits s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 mine"})})
-	protectedX2 := commitOn(t, work, o.SHA("main"), "an independent pull request edits x2", map[string]string{"x.txt": body("x", map[int]string{2: "x2 protected"})})
-	stale := staleStackQuestion(t, o, work)
-	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 2))
+	protectedX2 := commitOn(t, work, main, "an independent pull request edits x2", map[string]string{"x.txt": body("x", map[int]string{2: "x2 protected"})})
+	// The stacks of rows 5 to 7 land on fBase, main with f.txt, and Protected edits f3.
+	f := func(edits map[int]string) string { return body("f", edits) }
+	fBase := commitOn(t, work, main, "base adds f", map[string]string{"f.txt": f(nil)})
+	protectedF3 := commitOn(t, work, fBase, "protected edits f3", map[string]string{"f.txt": f(map[int]string{3: "f3 protected"})})
+	oldLower := commitOn(t, work, fBase, "lower edits f3", map[string]string{"f.txt": f(map[int]string{3: "f3 lower"})})
+	// Row 5: L1 rewritten after L2 forked from it, and L2 not rebased.
+	upperF3 := commitOn(t, work, oldLower, "upper edits f3 again", map[string]string{"f.txt": f(map[int]string{3: "f3 upper"})})
+	rewritten := commitOn(t, work, fBase, "lower rewritten", map[string]string{"f.txt": f(map[int]string{3: "f3 lower rewritten"})})
+	// Row 6: L1 undoes, after L2 forked from it, the change L2 carries.
+	upperG := commitOn(t, work, oldLower, "upper adds g", map[string]string{"g.txt": "upper\n"})
+	undone := commitOn(t, work, oldLower, "lower undoes f3", map[string]string{"f.txt": f(nil), "lower2.txt": "lower two\n"})
+	// Row 7: a criss-cross, where L1 and L2 merged each other, then L1 undid L2's f3.
+	b1 := commitOn(t, work, fBase, "lower adds lower", map[string]string{"lower.txt": "lower\n"})
+	h1 := commitOn(t, work, b1, "upper edits f3", map[string]string{"f.txt": f(map[int]string{3: "f3 upper"})})
+	b2 := commitOn(t, work, b1, "lower edits lower", map[string]string{"lower.txt": "lower 2\n"})
+	b3 := mergeOn(t, work, b2, h1, "lower merges upper")
+	h2 := mergeOn(t, work, h1, b2, "upper merges lower")
+	b4 := commitOn(t, work, b3, "lower undoes f3", map[string]string{"f.txt": f(nil)})
+	h3 := commitOn(t, work, h2, "upper adds g", map[string]string{"g.txt": "upper\n"})
+	gitDir := t.TempDir()
+	server := httptest.NewServer(conflicts.NewHandler(gitDir, o.URL(), 2))
 	defer server.Close()
 	client := conflicts.NewClient(server.URL, server.Client())
+	ask := func(t *testing.T, base string, q conflicts.Question) conflicts.Answer {
+		t.Helper()
+		r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: base, Questions: []conflicts.Question{q}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Answers[0]
+	}
+	notUpToDate := "the stack is not up to date"
 	for _, row := range []struct {
 		name     string
+		base     string
 		question conflicts.Question
-		verdict  string
+		verdict  conflicts.Verdict
 		files    []string
 	}{
-		// An up-to-date stack whose upper layer changes the line its lower layer changed, and a
+		// 1. An up-to-date stack whose upper layer changes the line its lower layer changed, and a
 		// Protected that touches neither. The squash of below holds no x_one in its ancestry, so
 		// only the merge base x_one keeps the stack's own edit from reading as a conflict.
-		{"same line twice", conflicts.Question{Below: o.SHA("x_one"), Head: o.SHA("p50"), Protected: o.SHA("p11")}, "clean", []string{}},
-		// L2 changes y2, which main changed.
-		{"upper conflicts with main", conflicts.Question{Below: o.SHA("x_one"), Head: o.SHA("p40"), Protected: o.SHA("p11")}, "change_conflicts_base", []string{"y.txt"}},
-		// L1's x2 conflicts with Protected, and L2 adds a file alone: steps 2 and 3 take the squash
-		// of below as their base, so L1's conflict is not charged to L2.
-		{"only lower conflicts", conflicts.Question{Below: o.SHA("x_one"), Head: upperOnly, Protected: protectedX2}, "clean", []string{}},
-		// L2's own s5 conflicts with Protected's s5.
-		{"upper adds a conflict", conflicts.Question{Below: o.SHA("x_one"), Head: upperS5, Protected: o.SHA("p11")}, "conflict", []string{"s.txt"}},
-		// L2 forked before L1 was amended, and adds upper.txt alone; L1's amendment adds
-		// amendment.txt, which Protected adds with other text. The add/add conflict is L1's: step 2
-		// finds it in the squash of below, so L2 is charged nothing and the answer is clean. Here the
-		// fork point of the two branches is main, the merge base git would take too.
-		{"rewritten lower branch", stale, "clean", []string{}},
+		{"same line twice", main, conflicts.Question{Below: o.SHA("x_one"), Head: o.SHA("p50"), Protected: o.SHA("p11")}, conflicts.VerdictClean, []string{}},
+		// 2. L2 changes y2, which main changed.
+		{"upper conflicts with main", main, conflicts.Question{Below: o.SHA("x_one"), Head: o.SHA("p40"), Protected: o.SHA("p11")}, conflicts.VerdictChangeConflictsBase, []string{"y.txt"}},
+		// 3. L1's x2 conflicts with Protected, and L2 adds a file alone: steps 2 and 3 take the
+		// squash of below as their base, so L1's conflict is not charged to L2.
+		{"only lower conflicts", main, conflicts.Question{Below: o.SHA("x_one"), Head: upperOnly, Protected: protectedX2}, conflicts.VerdictClean, []string{}},
+		// 4. L2's own s5 conflicts with Protected's s5.
+		{"upper adds a conflict", main, conflicts.Question{Below: o.SHA("x_one"), Head: upperS5, Protected: o.SHA("p11")}, conflicts.VerdictConflict, []string{"s.txt"}},
+		// 5. L1 rewritten after L2 forked from it, L2 not rebased: Below is not an ancestor of Head,
+		// so the stack is not judged. Merged over merge-base(Below, Head), fBase, both layers'
+		// f3 would read as Head's change against the base: change_conflicts_base.
+		{"lower rewritten, upper not rebased", fBase, conflicts.Question{Below: rewritten, Head: upperF3, Protected: protectedF3}, conflicts.VerdictError, []string{}},
+		// 6. L1 undoes L2's inherited f3 after L2 forked: merged over merge-base(Below, Head),
+		// L2's landing would keep f3 as it is and answer clean, where GitHub's squash of L2 lands
+		// "f3 lower" and conflicts with Protected.
+		{"lower undoes what upper carries", fBase, conflicts.Question{Below: undone, Head: upperG, Protected: protectedF3}, conflicts.VerdictError, []string{}},
+		// 7. A criss-cross: Below and Head have two merge bases, and Below is no ancestor of Head.
+		{"criss-cross", fBase, conflicts.Question{Below: b4, Head: h3, Protected: protectedF3}, conflicts.VerdictError, []string{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{row.question}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			a := r.Answers[0]
+			a := ask(t, row.base, row.question)
 			if a.Verdict != row.verdict || !slices.Equal(a.Files, row.files) {
 				t.Fatalf("got %s %q (%s), want %s %q", a.Verdict, a.Files, a.Error, row.verdict, row.files)
 			}
+			if row.verdict == conflicts.VerdictError && !strings.Contains(a.Error, notUpToDate) {
+				t.Fatalf("error %q, want one naming the stack as not up to date", a.Error)
+			}
 		})
 	}
-}
-
-// staleStackQuestion is a stack whose lower layer was amended after the upper layer forked from
-// it, and a Protected that adds the file the amendment adds, with other text.
-func staleStackQuestion(t *testing.T, o *mergewindowtest.Origin, work string) conflicts.Question {
-	t.Helper()
-	oldLower := commitOn(t, work, o.SHA("main"), "lower", map[string]string{"lower.txt": "lower\n"})
-	head := commitOn(t, work, oldLower, "upper", map[string]string{"upper.txt": "upper\n"})
-	below := commitOn(t, work, o.SHA("main"), "rewritten lower", map[string]string{"lower.txt": "lower\n", "amendment.txt": "lower amendment\n"})
-	protected := commitOn(t, work, o.SHA("main"), "protected", map[string]string{"amendment.txt": "protected amendment\n"})
-	return conflicts.Question{Below: below, Head: head, Protected: protected}
+	t.Run("a failed fetch's error is not kept, and a stack's that is not up to date is", func(t *testing.T) {
+		// A Head the origin does not hold yet: its fetch fails, and once the origin holds it the
+		// same question is judged.
+		gitRun(t, work, "checkout", "--quiet", "--detach", o.SHA("x_one"))
+		if err := os.WriteFile(filepath.Join(work, "late.txt"), []byte("late\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		gitRun(t, work, "add", "-A")
+		gitRun(t, work, "commit", "--quiet", "-m", "a head pushed late")
+		late := gitRun(t, work, "rev-parse", "HEAD")
+		q := conflicts.Question{Below: o.SHA("x_one"), Head: late, Protected: o.SHA("p11")}
+		if a := ask(t, main, q); a.Verdict != conflicts.VerdictError || strings.Contains(a.Error, notUpToDate) {
+			t.Fatalf("a head the origin lacks: %+v, want a fetch error", a)
+		}
+		pushHead(t, work)
+		if a := ask(t, main, q); a.Verdict != conflicts.VerdictClean {
+			t.Fatalf("the same question once the origin holds its head: %+v, want clean", a)
+		}
+		// Row 5 again, with the clone deleted and the origin gone: only a kept answer can answer.
+		if err := os.RemoveAll(filepath.Join(gitDir, "o", "r")); err != nil {
+			t.Fatal(err)
+		}
+		origin := filepath.Join(strings.TrimPrefix(o.URL(), "file://"), "o", "r.git")
+		if err := os.Rename(origin, origin+".away"); err != nil {
+			t.Fatal(err)
+		}
+		if a := ask(t, fBase, conflicts.Question{Below: rewritten, Head: upperF3, Protected: protectedF3}); !strings.Contains(a.Error, notUpToDate) {
+			t.Fatalf("row 5 with no clone and no origin: %+v, want its kept error", a)
+		}
+	})
 }
 
 // gitRun runs git in dir, a directory the test made, with none of the caller's git settings.

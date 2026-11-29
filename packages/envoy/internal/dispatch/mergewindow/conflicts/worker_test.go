@@ -2,11 +2,14 @@ package conflicts_test
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -84,6 +87,14 @@ func TestWorkerRefusesMalformedRequestsBeforeGit(t *testing.T) {
 	_, err := conflicts.NewClient(server.URL, server.Client()).Conflicts(t.Context(), tooMany)
 	if err == nil || !strings.Contains(err.Error(), "at most 64 questions") {
 		t.Fatalf("65 questions: %v", err)
+	}
+	tooManyPairs := conflicts.ForwardMergeRequest{Repo: "o/r", Base: sha, Pairs: make([]conflicts.ForwardMergePair, 65)}
+	for i := range tooManyPairs.Pairs {
+		tooManyPairs.Pairs[i] = conflicts.ForwardMergePair{From: sha, To: sha}
+	}
+	_, err = conflicts.NewClient(server.URL, server.Client()).ForwardMerges(t.Context(), tooManyPairs)
+	if err == nil || !strings.Contains(err.Error(), "at most 64 pairs") {
+		t.Fatalf("65 pairs: %v", err)
 	}
 	res, err := server.Client().Get(server.URL + "/livez")
 	if err != nil {
@@ -200,6 +211,8 @@ func TestWorkerKeepsTheFetchTokenOutOfItsFiles(t *testing.T) {
 	server := httptest.NewServer(conflicts.NewHandler(gitDir, o.URL(), 1))
 	defer server.Close()
 	const token = "fetch-token-1f0c6a2b"
+	// The token as git would write it: the value of the Authorization header the worker hands git.
+	header := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
 	client := conflicts.NewClient(server.URL, server.Client())
 	question := []conflicts.Question{{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}}
 	r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", FetchToken: token, Base: o.SHA("main"), Questions: question})
@@ -213,7 +226,7 @@ func TestWorkerKeepsTheFetchTokenOutOfItsFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Answers[0].Verdict != "error" || strings.Contains(r.Answers[0].Error, token) {
+	if r.Answers[0].Verdict != "error" || strings.Contains(r.Answers[0].Error, token) || strings.Contains(r.Answers[0].Error, header) {
 		t.Fatalf("answer of a failed fetch: %+v", r.Answers[0])
 	}
 	read := 0
@@ -226,7 +239,7 @@ func TestWorkerKeepsTheFetchTokenOutOfItsFiles(t *testing.T) {
 			return err
 		}
 		read++
-		if bytes.Contains(data, []byte(token)) {
+		if bytes.Contains(data, []byte(token)) || bytes.Contains(data, []byte(header)) {
 			t.Errorf("%s holds the fetch token", path)
 		}
 		return nil
@@ -237,6 +250,179 @@ func TestWorkerKeepsTheFetchTokenOutOfItsFiles(t *testing.T) {
 	if read == 0 {
 		t.Fatal("read no file of the worker's git directory")
 	}
+}
+
+// TestWorkerFetchesOnlyWhatItLacks: a request's missing commits arrive in one fetch, and a fetch
+// of commits just newer than one the clone holds transfers those commits alone, not their history.
+func TestWorkerFetchesOnlyWhatItLacks(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	work := cloneFixture(t, o)
+	// A chain of 200 commits on main, one tree, each pushed under a fixture ref.
+	tree := gitTest(t, work, "rev-parse", o.SHA("main")+"^{tree}")
+	chain := []string{o.SHA("main")}
+	for i := range 200 {
+		chain = append(chain, gitTest(t, work, "commit-tree", "-p", chain[len(chain)-1], "-m", fmt.Sprintf("chain %d", i), tree))
+	}
+	push := []string{"push", "--quiet", "origin"}
+	for _, sha := range chain[1:] {
+		push = append(push, sha+":refs/fixture/"+sha)
+	}
+	gitTest(t, work, push...)
+	gitDir := t.TempDir()
+	clone := filepath.Join(gitDir, "o", "r")
+	server := httptest.NewServer(conflicts.NewHandler(gitDir, o.URL(), 4))
+	defer server.Close()
+	client := conflicts.NewClient(server.URL, server.Client())
+	forward := func(base string, pairs ...conflicts.ForwardMergePair) {
+		t.Helper()
+		r, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: pairs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range r.Answers {
+			if a.Error != "" {
+				t.Fatalf("pair %+v: %s", a.Pair, a.Error)
+			}
+		}
+	}
+	inPack := func() int {
+		t.Helper()
+		for _, line := range strings.Split(gitTest(t, clone, "count-objects", "-v"), "\n") {
+			if value, ok := strings.CutPrefix(line, "in-pack: "); ok {
+				n, err := strconv.Atoi(value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+		}
+		t.Fatal("git count-objects printed no in-pack line")
+		return 0
+	}
+	last := len(chain) - 1
+	forward(chain[last-3], conflicts.ForwardMergePair{From: chain[last-3], To: chain[last-3]})
+	held := inPack()
+	if held < 200 {
+		t.Fatalf("the first fetch brought %d objects, want the chain's 200 commits and more: this test cannot see a fetch bring them again", held)
+	}
+	packs := count(t, clone, "objects/pack/*.pack")
+	// Three pairs whose three newer commits the clone lacks: one fetch.
+	forward(chain[last-3], conflicts.ForwardMergePair{From: chain[last-3], To: chain[last-2]}, conflicts.ForwardMergePair{From: chain[last-3], To: chain[last-1]}, conflicts.ForwardMergePair{From: chain[last-3], To: chain[last]})
+	if got := count(t, clone, "objects/pack/*.pack"); got != packs+1 {
+		t.Errorf("one request's three missing commits made %d packs, want 1", got-packs)
+	}
+	if got := inPack() - held; got > 10 {
+		t.Errorf("fetching three commits just past what the clone holds brought %d objects, want those 3: the fetch sent the history again", got)
+	}
+}
+
+// A clone whose setup stopped part of the way is answered from all the same: one whose git init
+// ran and nothing after it, and a directory with no repository in it.
+func TestWorkerRecoversAClonePartlyMade(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	req := conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}}}
+	for name, partly := range map[string]func(t *testing.T, dir string){
+		"init and no configuration": func(t *testing.T, dir string) {
+			gitTest(t, filepath.Dir(dir), "init", "--bare", "--quiet", "--template=", "--", dir)
+		},
+		"a directory with no HEAD": func(t *testing.T, dir string) {
+			if err := os.WriteFile(filepath.Join(dir, "config"), []byte("[core]\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gitDir := t.TempDir()
+			dir := filepath.Join(gitDir, "o", "r")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			partly(t, dir)
+			server := httptest.NewServer(conflicts.NewHandler(gitDir, o.URL(), 1))
+			defer server.Close()
+			r, err := conflicts.NewClient(server.URL, server.Client()).Conflicts(t.Context(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if a := r.Answers[0]; a.Verdict != conflicts.VerdictConflict {
+				t.Fatalf("answer from a clone partly made: %+v, want conflict", a)
+			}
+		})
+	}
+}
+
+// TestAnswersStayWithinTheirBounds: a Head that conflicts with Base in 5,000 files with
+// 190-byte names answers with the first files and their count, and 64 such questions are read as
+// one response.
+func TestAnswersStayWithinTheirBounds(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	work := cloneFixture(t, o)
+	const n = 5000
+	long := strings.Repeat("x", 180)
+	commit := func(parent, text string) string {
+		t.Helper()
+		gitTest(t, work, "checkout", "--quiet", "--detach", parent)
+		for i := range n {
+			if err := os.WriteFile(filepath.Join(work, fmt.Sprintf("f%04d-%s.txt", i, long)), []byte(text+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		gitTest(t, work, "add", "-A")
+		gitTest(t, work, "commit", "--quiet", "-m", text)
+		sha := gitTest(t, work, "rev-parse", "HEAD")
+		gitTest(t, work, "push", "--quiet", "origin", sha+":refs/fixture/"+sha)
+		return sha
+	}
+	root := commit(o.SHA("main"), "root")
+	base := commit(root, "main")
+	head := commit(root, "head")
+	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 8))
+	defer server.Close()
+	q := conflicts.Question{Head: head, Protected: o.SHA("p11")}
+	questions := make([]conflicts.Question, 64)
+	for i := range questions {
+		questions[i] = q
+	}
+	r, err := conflicts.NewClient(server.URL, server.Client()).Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: base, Questions: questions})
+	if err != nil {
+		t.Fatalf("64 questions with 5,000 files each: %v", err)
+	}
+	for _, a := range r.Answers {
+		if a.Verdict != conflicts.VerdictChangeConflictsBase || a.FileCount != n || len(a.Files) == 0 || len(a.Files) > 100 || a.Files[0] != fmt.Sprintf("f0000-%s.txt", long) {
+			t.Fatalf("answer: %s with %d of %d files, first %q", a.Verdict, len(a.Files), a.FileCount, a.Files[:min(1, len(a.Files))])
+		}
+	}
+}
+
+// cloneFixture clones the origin into a work tree of the test's own, with the origin's fixture
+// refs, which reach every commit the fixture names.
+func cloneFixture(t *testing.T, o *mergewindowtest.Origin) string {
+	t.Helper()
+	work := filepath.Join(t.TempDir(), "work")
+	gitTest(t, filepath.Dir(work), "clone", "--quiet", "--no-checkout", o.URL()+"/o/r.git", work)
+	gitTest(t, work, "fetch", "--quiet", "origin", "+refs/fixture/*:refs/fixture/*")
+	return work
+}
+
+// gitTest runs git in dir with none of the caller's git settings and the file protocol allowed.
+func gitTest(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "user.name=CI test", "-c", "user.email=ci-test@example.com", "-c", "protocol.file.allow=always"}, args...)...)
+	cmd.Dir = dir
+	for _, v := range os.Environ() {
+		if !strings.HasPrefix(v, "GIT_") {
+			cmd.Env = append(cmd.Env, v)
+		}
+	}
+	cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
 }
 
 func moveOriginAway(t *testing.T, o *mergewindowtest.Origin) {

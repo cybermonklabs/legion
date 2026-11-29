@@ -149,18 +149,27 @@ skip, except where `CI` is set, where they fail.
 questions for Dispatch: `POST /v1/conflicts` asks whether landing a pull request's head, on top of
 the layer below it in a stack, adds a conflict to another pull request's head, by the method of
 `.github/scripts/priority-conflicts.sh` at `MethodVersion`; `POST /v1/forward-merges` asks
-whether a head's new commits only merge the base in; `GET /livez` answers while it serves. A
-request carries at most 64 questions; a repository that is not `<owner>/<name>` in GitHub's
-characters, or a commit that is not a full 40-digit SHA, is refused `400` before any git runs.
-An answer is `clean`, `conflict` (with the files git
-names), `change_conflicts_base` or `error`. The worker keeps up to 200,000 verdicts in memory,
-keyed by `MethodVersion` and the commits, and keeps no `error`: the next request asks git again.
+whether a head's new commits only merge the base in, each one a merge whose other parents the base
+holds; `GET /livez` answers while it serves. A request carries at most 64 questions or pairs; a
+repository that is not `<owner>/<name>` in GitHub's characters, or a commit that is not a full
+40-digit SHA, is refused `400` before any git runs.
 
-It keeps one bare, blobless clone per repository and fetches only the commits it lacks, then
-merges with `git merge-tree` and checks out no tree. Every git it runs ignores the system and
-global configuration and its HOME, so no merge driver, hook or filter that a pull request's tree
-names can run. After every 256 comparisons it repacks a clone's fetched objects into one pack
-and deletes the loose objects its merges wrote. The method needs git 2.43 or later.
+An answer is `clean`, `conflict`, `change_conflicts_base` or `error`. `files` holds the first 100
+of the files git names, sorted, up to 8 KiB of names, and `file_count` counts them all, so a
+response stays within the size the client reads. A stacked head is judged only when the layer
+below it is one of its ancestors; otherwise the answer is `error`, naming the stack as not up to
+date. The worker keeps up to 200,000 answers in memory, keyed by `MethodVersion` and the commits:
+every verdict, and that `error`, which is a fact about the commits. It keeps no other `error`, so
+the next request asks git again.
+
+It keeps one bare, blobless clone per repository and fetches, once for a request, only the
+commits it lacks, each under a ref of its own (`refs/fetched/<sha>`), so the server sends only
+what the clone does not hold. It merges with `git merge-tree` and checks out no tree. Every git
+it runs ignores the system and global configuration and its HOME, so no merge driver, hook or
+filter that a pull request's tree names can run. After every 256 fetches, comparisons and
+forward-merge answers it repacks a clone's fetched objects into one pack, deletes the loose
+objects its merges wrote, and keeps the 1,024 newest fetched refs. The method needs git 2.43 or
+later.
 
 Each request carries the token the fetch uses, and git gets it only through its environment,
 lazy blob reads included: no argument, configuration file or answer holds it. The worker has
@@ -171,12 +180,14 @@ no authentication of its own, so its deployment admits Dispatch's pods alone.
 | `MERGE_WINDOW_LISTEN` | `:8780` |
 | `MERGE_WINDOW_GIT_DIR` | `/var/lib/merge-window` |
 | `MERGE_WINDOW_ORIGIN` | `https://github.com` |
-| `MERGE_WINDOW_PARALLEL`, the comparisons that run at once | the CPU count |
+| `MERGE_WINDOW_PARALLEL`, the comparisons that run at once | the container's CPU limit (`GOMAXPROCS`) |
 
 The release publishes it as `ghcr.io/cybermonklabs/legion/envoy-merge-window`, built from
 `docker/merge-window.Dockerfile`, which pull requests build too (CI's `merge-window-image` job).
 The `envoy-infra:gcp:Dispatch` input `mergeWindowImage` runs it beside Dispatch and sets the
-app's `DISPATCH_MERGE_WINDOW_WORKER_URL` (`infra/README.md`).
+app's `DISPATCH_MERGE_WINDOW_WORKER_URL` (`infra/README.md`). The release's first push creates
+the GHCR package `envoy-merge-window` private, and the component's pods pull with no credential,
+so an organization owner sets that package public after that first push.
 
 ## The edge listener
 

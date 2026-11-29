@@ -5,7 +5,7 @@
 //	MERGE_WINDOW_LISTEN    the address it serves on (:8780)
 //	MERGE_WINDOW_GIT_DIR   where it keeps its clones (/var/lib/merge-window)
 //	MERGE_WINDOW_ORIGIN    the server it fetches from (https://github.com)
-//	MERGE_WINDOW_PARALLEL  how many comparisons run at once (the CPU count)
+//	MERGE_WINDOW_PARALLEL  how many comparisons run at once (GOMAXPROCS: the container's CPU limit)
 package main
 
 import (
@@ -53,15 +53,22 @@ func run() error {
 	server := &http.Server{Addr: addr, Handler: conflicts.NewHandler(gitDir, origin, parallel), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	// A signal drains the server for up to 10 s: Shutdown makes ListenAndServe return at once, and
+	// run returns only once the requests in flight have answered or the drain's time is up.
+	drained := make(chan struct{})
 	go func() {
+		defer close(drained)
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = server.Shutdown(shutdown)
+		if err := server.Shutdown(shutdown); err != nil {
+			slog.Warn("merge window: requests were still in flight when the drain's time was up", "error", err)
+		}
 	}()
 	slog.Info("merge window: the worker serves", "address", addr, "git_dir", gitDir, "origin", origin, "parallel", parallel)
-	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	<-drained
 	return nil
 }

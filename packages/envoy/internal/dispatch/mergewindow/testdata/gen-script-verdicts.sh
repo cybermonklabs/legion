@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Capture the old script's answers, before its replacement is implemented.
+# Writes script_verdicts.json: .github/scripts/priority-conflicts.sh's answer for each method case
+# of origin.sh against each approved or queued priority head, read from the script's own output.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(git -C "$here" rev-parse --show-toplevel)

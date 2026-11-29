@@ -45,7 +45,7 @@ func (c *Client) post(ctx context.Context, path string, request, response any) e
 		reason, _ := io.ReadAll(io.LimitReader(res.Body, 512))
 		return fmt.Errorf("the conflict worker answered %s %s: %s", req.URL.Path, res.Status, strings.TrimSpace(string(reason)))
 	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(response); err != nil {
+	if err := json.NewDecoder(io.LimitReader(res.Body, maxResponseBytes)).Decode(response); err != nil {
 		return fmt.Errorf("read the conflict worker's answer: %w", err)
 	}
 	return nil

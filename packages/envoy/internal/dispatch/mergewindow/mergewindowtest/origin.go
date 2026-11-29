@@ -35,8 +35,8 @@ func NewOrigin(t testing.TB) *Origin {
 			o.shas[fields[0]] = fields[1]
 		}
 	}
-	if len(o.shas) != 43 {
-		t.Fatalf("origin returned %d named commits, want 43: %s", len(o.shas), out)
+	if len(o.shas) != 33 {
+		t.Fatalf("origin returned %d named commits, want 33: %s", len(o.shas), out)
 	}
 	return o
 }
