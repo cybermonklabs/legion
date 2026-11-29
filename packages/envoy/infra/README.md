@@ -4508,8 +4508,8 @@ It publishes to:
   A read is a direct get of the key's own subject, which a `Get` sends, and so does nats.go's
   `Create` after a write that failed. The entry holds no other call on the bucket: no get by
   revision, history, key list or watch, so no stream message get, no consumer create or delete
-  and no flow-control reply, and one machine's user cannot write or delete another machine's
-  lease, hand-back marks or ledger by a key write, nor request a read of one by a direct get.
+  and no flow-control reply, and one machine's user cannot write another machine's lease,
+  hand-back marks or ledger by a key write, nor request a read of one by a direct get.
   That is a subject's reach, and it does not make the bucket a machine's own: NATS grants act on
   subjects, not on headers or stream configuration. Every listener user of the fleet can purge
   the shared bucket through a rollup header (a write to its own key carrying `Nats-Rollup: all`,
