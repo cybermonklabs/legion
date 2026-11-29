@@ -1,9 +1,11 @@
 kind: Added
 body: |-
   The broker refuses developer-box token trades and renewals that list a closing or private
-  project, with `invalid_target` naming the project. The rule covers tokens that act as a person
-  from a machine login or a sign-in on a machine, including a Dispatch sign-in. A limited member's
-  `named` machine-login token follows the same rule. An operator entry's `named` token does not.
+  project the token's person can see, with `invalid_target` naming the project; a person who
+  cannot see the project is refused `invalid_request`, as before. The rule covers tokens that act
+  as a person from a machine login or a sign-in on a machine, including a Dispatch sign-in. A
+  limited member's `named` machine-login token follows the same rule. An operator entry's
+  `named` token does not.
   The broker uses Dispatch's `closed_to_developer_boxes` membership answer. It stores a
   developer-box token only while the oldest membership answer for its project list is younger
   than 30 seconds. Otherwise it refuses the trade with `temporarily_unavailable`.
@@ -19,15 +21,14 @@ body: |-
   No route mounts the switch yet: the project-access route calls it once that route takes
   `private`, so no project's visibility changes through it in this release.
   **At deploy:** a project whose stored visibility is already private (`projects.visibility =
-  'private'`, however it got there; no route of this release sets it)
-  is closed to developer boxes as soon as both this Dispatch and this broker run: every
-  developer-box trade naming it by a person who can see it, and its renewal, is refused
-  `invalid_target`, while a person who cannot see it is refused `invalid_request`, as before;
-  a token minted before lives out its own lifetime. A project before its full switch may have no
-  namespace of its own yet, where the refusal says to work on it. To undo the closure for a
-  project, its owner
-  sets it public (`PATCH /api/v1/projects/{key}/access` with `visibility: "public"`), which also
-  ends any closing state.
+  'private'`, however it got there; no route of this release sets it) is closed to developer
+  boxes as soon as both this Dispatch and this broker run: every developer-box trade naming it by
+  a person who can see it, and its renewal, is refused `invalid_target`, while a person who
+  cannot see it is refused `invalid_request`, as before; a token minted before lives out its own
+  lifetime. A project before its full switch may have no namespace of its own yet, where the
+  refusal says to work on it. To undo the closure for a project, its owner sets it public
+  (`PATCH /api/v1/projects/{key}/access` with `visibility: "public"`), which also ends any
+  closing state.
 time: 2026-11-28T21:31:00Z
 custom:
     Issue: devbox-tokens-closed-projects

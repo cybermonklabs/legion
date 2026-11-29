@@ -321,10 +321,10 @@ while :; do
 done
 EOF
 
-# --- bun print-trade.ts: the introspection of one trade, as print-trade.ts prints it. A pod's
-# exchange token is named [PRIV]; a person signed in is answered under the person scope with the
-# projects AGENT_SECRETS_PROJECTS lists, or refused when the person cannot see one; a machine with
-# no sign-in names no project. ---
+# --- bun print-trade.ts: the introspection or refusal of one trade, as print-trade.ts prints it.
+# The pod trades for named [PRIV]. The broker refuses carol's sign-in when it lists private PRIV
+# and alice's sign-in when it lists PRIV, which alice cannot see. A machine with no sign-in names
+# no project. ---
 fake "$fakes/bun" <<'EOF'
 set -euo pipefail
 scenario="$(cat "$state/scenario")"
@@ -332,10 +332,22 @@ printf 'bun %s | identity=%s projects=%s signins=%s\n' "$*" "${AGENT_SECRETS_MAC
 case "${1:-}" in */print-trade.ts) ;; *) echo "fake bun: unexpected $*" >&2; exit 2 ;; esac
 [ -s "${AGENT_SECRETS_ACCOUNT_TOKEN_FILE:-/nonexistent}" ] || { echo "print-trade: AGENT_SECRETS_ACCOUNT_TOKEN_FILE names no account token" >&2; exit 2; }
 answer() { printf '{"active":true,"person":"%s","service":"%s","project_scope":"%s","projects":%s}\n' "$@"; }
+refuse() { # <identity description> <status> <code> <description>
+  printf 'print-trade: the secrets broker refused %s: HTTP %s %s: %s\n' "$@" >&2
+  exit 3
+}
+invalid_request='The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed.'
 case "${AGENT_SECRETS_MACHINE_IDENTITY:-}" in
   kubernetes)
-    case "${AGENT_SECRETS_MACHINE_TOKEN_FILE:-}" in */priv-exchange-token) ;; *) echo "print-trade: invalid_grant: no exchange entry" >&2; exit 3 ;; esac
-    [ "${AGENT_SECRETS_SESSION:-legion-priv-worker-session}" = legion-priv-worker-session ] || { echo "print-trade: invalid_grant: session mismatch" >&2; exit 3; }
+    identity='the projected service-account token AGENT_SECRETS_MACHINE_TOKEN_FILE names'
+    case "${AGENT_SECRETS_MACHINE_TOKEN_FILE:-}" in
+      */priv-exchange-token) ;;
+      *) refuse "$identity" 400 invalid_request \
+        "$invalid_request The subject token was refused: exchange: no entry lists this identity: no entry lists the service account system:serviceaccount:legion-priv:unlisted-worker." ;;
+    esac
+    [ "${AGENT_SECRETS_SESSION:-legion-priv-worker-session}" = legion-priv-worker-session ] ||
+      refuse "$identity" 400 invalid_request \
+        "$invalid_request The subject token was refused: exchange: the request names a session the entry does not fix: system:serviceaccount:legion-priv:legion-priv-worker's tokens name the session legion-priv-worker-session."
     scope=named
     [ "$scenario" = pod-scope-person ] && scope=person
     answer carol@example.com "" "$scope" '["PRIV"]'
@@ -352,21 +364,28 @@ case "${AGENT_SECRETS_MACHINE_IDENTITY:-}" in
     fi
     case " ${AGENT_SECRETS_PROJECTS:-} " in
       *" PRIV "*)
+        identity="$person's sign-in on this machine"
         if [ "$person" = carol@example.com ]; then
           case "$scenario" in
             # f-trade-only: a broker whose machine check refuses the trade and not the enrollment.
-            f | f-trade-only) echo "print-trade: invalid_request: The subject token was refused: machine_not_registered: PRIV is private, and this machine is not registered to it" >&2; exit 3 ;;
-            carol-other-refusal) echo "print-trade: temporarily_unavailable: Dispatch could not be asked whether the token's person sees the projects it names; try again." >&2; exit 3 ;;
+            f | f-trade-only) refuse "$identity" 400 invalid_request \
+              "$invalid_request The subject token was refused: machine_not_registered: PRIV is private, and this machine is not registered to it" ;;
+            # A 5xx is no refusal to the client: BrokerTradeFailedError (cipher-client's
+            # broker-request.ts, brokerRefusal) names the trade, the endpoint, the status and the
+            # error's class, and never the broker's description.
+            carol-other-refusal)
+              echo "print-trade: trade $identity at ${AGENT_SECRETS_URL%/}/v1/oauth/token: HTTP 503: OAUTH_RESPONSE_BODY_ERROR" >&2
+              exit 3 ;;
             carol-other-list) answer "$person" "" person '["PUB"]'; exit 0 ;;
             carol-minted) answer "$person" "" person '["PRIV"]'; exit 0 ;;
           esac
-          echo "print-trade: invalid_target: The token names the project PRIV, which is private or turning private, and a developer box gets no token of such a project: work on it in a session of the project's own namespace." >&2
-          exit 3
+          refuse "$identity" 400 invalid_target \
+            "The requested resource is invalid, missing, unknown, or malformed. The token names the project PRIV, which is private or turning private, and a developer box gets no token of such a project: work on it in a session of the project's own namespace."
         elif [ "$scenario" = alice-minted ]; then
           answer "$person" "" person '["PRIV"]'
         else
-          echo "print-trade: invalid_request: The token names a project its person cannot see: PRIV." >&2
-          exit 3
+          refuse "$identity" 400 invalid_request \
+            "$invalid_request The token names a project its person cannot see: PRIV."
         fi
         ;;
       *) answer "$person" "" person '[]' ;;

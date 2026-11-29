@@ -771,12 +771,13 @@ func Oldest(a, b time.Time) time.Time {
 func (c *Client) clock() time.Time { return c.now() }
 
 // ListAllowed is the rule for the list of a token an operator's exchange entry maps, which the
-// exchange checks it by (oauth's projectAccess); a person's own credential is held to Visible
-// instead, and a restricted member's machine login to exactly one project before it is asked
-// (exchange.Set.Machine). A non-empty list must pass Visible. An empty list is refused with
-// ErrListRequired when MemberKind answers MemberRestricted, and with ErrUnknownMemberKind when it
-// answers a kind that is none of the three (restrictedKind); MemberFull and MemberNone answer nil,
-// so an entry whose person Dispatch has never seen mints as before. A MemberKind failure that is
+// exchange checks it by (oauth's projectAccess); a person's own credential, a restricted member's
+// machine login included, is held to DeveloperBoxAsOf instead, and a restricted member's machine
+// login to exactly one project before it is asked (exchange.Set.Machine). A non-empty list must
+// pass Visible. An empty list is refused with ErrListRequired when MemberKind answers
+// MemberRestricted, and with ErrUnknownMemberKind when it answers a kind that is none of the three
+// (restrictedKind); MemberFull and MemberNone answer nil, so an entry whose person Dispatch has
+// never seen mints as before. A MemberKind failure that is
 // dispatchread.ErrBrokerRefused or ErrUnknownMemberKind is returned as it is, and no caller mints
 // through either. Any other MemberKind failure answers an error that is ErrUnchecked and wraps it:
 // the entry's empty list is allowed while Dispatch cannot be reached, and the caller that goes on

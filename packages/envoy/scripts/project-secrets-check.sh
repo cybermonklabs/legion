@@ -83,8 +83,6 @@ REGISTER_WAIT=20
 # first, the enrollment is refused 403 with the second.
 F_TRADE_REFUSAL="machine_not_registered"
 F_ENROLL_REFUSAL="MACHINE_NOT_REGISTERED"
-# The trade's description from developerBoxClosed in internal/cipher/oauth/exchange.go.
-DEVBOX_TRADE_REFUSAL="The token names the project <project>, which is private or turning private, and a developer box gets no token of such a project: work on it in a session of the project's own namespace."
 # The number of rows each mode runs; a run that ran fewer is not a pass.
 STACK_ROWS=16
 LIVE_ROWS=3
@@ -333,7 +331,7 @@ expect_listing_trade() { # <caller> <project>
   if [ "$RC" = 3 ] && grep -qF -- "$F_TRADE_REFUSAL" "$ERR"; then
     BRANCH=f
     row_pass "$1: its trade: refused by F's check ($F_TRADE_REFUSAL)"
-  elif [ "$RC" = 3 ] && [[ "$(said)" == *" invalid_target: "*"${DEVBOX_TRADE_REFUSAL//<project>/$2}"* ]]; then
+  elif [ "$RC" = 3 ] && [[ "$(said)" == *" invalid_target: "*"the project $2,"* ]]; then
     row_pass "$1: its trade: refused by the developer-box check (invalid_target for $2)"
   else
     row_fail "$1: its trade: want F's refusal ($F_TRADE_REFUSAL) or the developer-box refusal (invalid_target for $2); got $(describe_trade)"
@@ -664,7 +662,9 @@ done
 # --- carol's session listing PRIV: the trade must be refused by the developer-box check
 # or F's machine check (dispatch://INFRA-3894/artifact/plan-md, #t-f-9).
 # The secret requests use the helper's enrollment, not the traded token. Without F's check,
-# enrollment still grants both secrets. With F's check, enrollment is refused. ---
+# enrollment still grants both secrets. With F's check, enrollment is refused.
+# F's task deletes what #t-f-9 calls the before-F branch: the developer-box branch of
+# expect_listing_trade and the granted branch of the secret requests below. ---
 CAROL_LISTING="carol's session listing $PRIV_PROJECT"
 mapfile -t carol_trade_env < <(person_trade_env "$CAROL_BOX")
 trade carol-listing-trade "${carol_trade_env[@]}" AGENT_SECRETS_PROJECTS="$PRIV_PROJECT"

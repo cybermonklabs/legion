@@ -59,12 +59,14 @@ machine login, even though the limited member's token uses `named` scope for one
 An operator entry's `named` token is not a developer-box token.
 
 The broker refuses a developer-box trade with `invalid_target` if its project list
-(`AGENT_SECRETS_PROJECTS`) includes a project that Dispatch reports as closed to developer boxes.
-The refusal names the project. Dispatch reports a project as closed to developer boxes while it
-is closing or private. Renewal is another trade and follows the same rule, including for limited
-members. Trades that list only other projects are unchanged. Work on a private project takes place
-in a session of that project's own namespace. The broker stores a developer-box token only while
-the oldest membership answer for its project list is younger than 30 seconds. Otherwise it
+(`AGENT_SECRETS_PROJECTS`) includes a project that Dispatch reports as closed to developer boxes
+and that the token's person can see; a person who cannot see the project is refused
+`invalid_request`, as before. The refusal names the project. Dispatch reports a project as closed
+to developer boxes while it is closing or private. Renewal is another trade and follows the same
+rule, including for limited members. Trades that list only other projects are unchanged. Work on a
+private project takes place in a session of that project's own namespace. The broker stores a
+developer-box token only while the oldest membership answer for its project list is younger than
+30 seconds. Otherwise it
 refuses the trade with `temporarily_unavailable`, and the client can retry. Dispatch completes a
 switch to private only once the broker counts no live developer-box token that lists the project
 (`GET /v1/admin/machine-tokens`). This release does not expose a route to switch to private.
