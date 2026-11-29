@@ -25,7 +25,10 @@ body: |-
   its status) from the run's own remote when the call comes, with GitHub's 422 for a commit that
   the remote does not hold; a commit that the remote holds has no check runs yet. Each answer that
   holds a pull request gives the head that its branch has in the remote at that time, as GitHub
-  moves a pull request onto each push to its branch.
+  moves a pull request onto each push to its branch. It also answers `gh run list -w`/`--workflow
+  <name>` with the runs of the workflow it names, by its name in any case or by its file
+  `<name>.yml`. A name that no run of the world carries gets gh's refusal: `could not find any
+  workflows named <name>` on stderr, and exit 1.
 
   The rig's scored Job, `scored-job.sh`, runs the new scenario beside `owner-walk`:
   `scored-job.sh fix-judge <head|control|main> --case <unrelated-test|touched-test> [--count <n>]`

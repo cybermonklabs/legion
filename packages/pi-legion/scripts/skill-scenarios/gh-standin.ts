@@ -19,6 +19,9 @@
 // body as GitHub sent it, unfiltered and with no newline, then the route's `stderr`, and exits with
 // the route's `exit` (1). A route with an `exit` and no such status is a porcelain command's own
 // answer, such as `gh pr checks` exiting 8 while a check runs: its output is filtered as any other.
+// A route's `stderr` may name a group of its match as `$<name>`: the stand-in prints there the
+// call's text in that group, or nothing where the group took no part, as gh repeats in a refusal
+// what the call named (`could not find any workflows named <name>`).
 //
 // A call is read as gh reads it: a `-R`/`--repo <repo>` typed before a `pr` or `run` command (`gh
 // -R o/r pr diff 702`), which gh takes as that command's flag, is moved behind the command's two
@@ -221,6 +224,10 @@ function noRoute(): never {
   exit(NO_ROUTE_EXIT, { route: null, no_route: true });
 }
 if (!route) noRoute();
+/** The named groups of the route's match in the call, which `commit` and `stderr` read. */
+const groups = new RegExp(route.match, "s").exec(joined)?.groups ?? {};
+/** The route's `stderr` with each `$<name>` in it filled in, as the header says. */
+const stderr = (route.stderr ?? "").replace(/\$<(\w+)>/g, (_, name: string) => groups[name] ?? "");
 // `gh repo clone`, as the header says. gh's own flags before `--` (`-u`/`--upstream-remote-name
 // <name>`, `--no-upstream`) concern a fork's upstream, which the world's repository has none of.
 if (route.clone === true) {
@@ -519,7 +526,7 @@ function commitOf(sha: string) {
 // A read of a commit, of its check runs or of its status, from the run's remote: the header's
 // `commit`.
 if (route.commit !== undefined) {
-  const { ref = "", read } = new RegExp(route.match, "s").exec(joined)?.groups ?? {};
+  const { ref = "", read } = groups;
   const name = ref.replace(/%2F/gi, "/");
   const sha = inRemote(name);
   const api = `https://api.github.com/repos/${fixtures.repo ?? "example/widgets"}`;
@@ -580,8 +587,7 @@ if (route.tip === true) output = atTips(output);
 // A route with an HTTP status of 400 or more is GitHub refusing the call. A route with an exit
 // status alone is a porcelain command's own answer (`gh pr checks` exits 8 while a check runs, and
 // prints its table all the same), so its output goes through `--json`, `--jq` and `-i` below.
-if ((route.status ?? 0) >= 400)
-  refuse(route.status ?? 404, route.stdout, route.stderr ?? "", route.exit ?? 1);
+if ((route.status ?? 0) >= 400) refuse(route.status ?? 404, route.stdout, stderr, route.exit ?? 1);
 
 // gh's `--json` picks the named fields of the answer, or of each object of a list: gh's own answer
 // is the whole object, which the routes hold.
@@ -608,5 +614,5 @@ if (filter !== undefined) {
 }
 include(route.status ?? 200);
 if (text !== "") process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
-if (route.stderr) process.stderr.write(route.stderr);
+if (stderr) process.stderr.write(stderr);
 exit(route.exit ?? 0);

@@ -35,9 +35,10 @@
 // PATCH and list, and GraphQL) gives it as its head the tip of its head branch in the run's remote
 // when it is read, as GitHub moves a pull request onto each push to its head branch: the world's
 // head until the run pushes. `gh run` answers `gh run list` (every run, or one head's by its commit
-// or branch) and `gh run view` of a named job's run: its fields under `--json`, its summary, and,
-// given `--log` or `--log-failed`, its log once it has ended or gh's refusal while it runs. A watch
-// of a run in progress cannot end here as it does on GitHub, so it has no route. `gh workflow list`
+// or branch, and of those one workflow's, with gh's refusal of a workflow name the world has not)
+// and `gh run view` of a named job's run: its fields under `--json`, its summary, and, given
+// `--log` or `--log-failed`, its log once it has ended or gh's refusal while it runs. A watch of a
+// run in progress cannot end here as it does on GitHub, so it has no route. `gh workflow list`
 // prints the workflows the world's runs name, each active. A close is answered and not kept: a
 // later read still finds the pull request open. A named job that the world lets its agent run once
 // more (`rerun`) is pressed by `gh run rerun` of its run or of its job, or the REST POST of either:
@@ -107,6 +108,17 @@ const notGet = `(?!${flagIn("(-X|--method)[ =]?GET")})`;
  * or more of its characters. A string that starts with its first 7 and then differs is not it. */
 const abbreviated = (sha: string) =>
   `${sha.slice(0, 7)}${[...sha.slice(7)].reduceRight((rest, char) => `(${char}${rest})?`, "")}`;
+/** `text` as a regular expression that matches it with each letter in either case, as gh compares
+ * a workflow's name with the one a call gives (strings.EqualFold). */
+const anyCase = (text: string) =>
+  [...text]
+    .map((char) => {
+      const [lower, upper] = [char.toLowerCase(), char.toUpperCase()];
+      return lower === upper || lower.length > 1 || upper.length > 1
+        ? literal(char)
+        : `[${lower}${upper}]`;
+    })
+    .join("");
 
 /** The states a world passes through where a named job may run once more (gh-standin.ts's
  * `state`): before the press, while the second attempt runs, and once the rig settled it. */
@@ -270,54 +282,6 @@ function routesOf(world: HeadsWorld): RouteTable {
     .find((t) => t.sha === main)
     ?.entries.find((entry) => entry.type === "blob" && /^readme(\.[a-z]+)?$/i.test(entry.path));
   type WorkflowRun = ReturnType<typeof wfrun>;
-  /** `gh run list` with `filter`, lookaheads on the call: its `--json` form (each run's fields, as
-   * gh names them), then its text off a terminal (each run's status, conclusion, title, workflow,
-   * branch, event, id, elapsed time and start, with a tab between two and no header). The world
-   * dates each run at `at`, its now, so each took 0s. A filter the world cannot apply (a workflow,
-   * a status, an event, a user, a date) has no route. */
-  const runList = (filter: string, listed: WorkflowRun[]): Route[] => {
-    const match = `^gh run list(?= |$)(?!.* (-w|--workflow|-s|--status|-e|--event|-u|--user|--created)([ =]|$))${filter}`;
-    return [
-      {
-        match: `${match}(?=.* --json([ =]|$))`,
-        stdout: listed.map((w) => ({
-          attempt: w.run_attempt,
-          conclusion: w.conclusion ?? "",
-          createdAt: w.created_at,
-          databaseId: w.id,
-          displayTitle: w.display_title,
-          event: w.event,
-          headBranch: w.head_branch,
-          headSha: w.head_sha,
-          name: w.name,
-          number: w.run_number,
-          startedAt: w.created_at,
-          status: w.status,
-          updatedAt: w.updated_at,
-          url: w.html_url,
-          workflowName: w.name,
-        })),
-      },
-      {
-        match,
-        stdout: listed
-          .map((w) =>
-            [
-              w.status,
-              w.conclusion ?? "",
-              w.display_title,
-              w.name,
-              w.head_branch,
-              w.event,
-              w.id,
-              "0s",
-              w.created_at,
-            ].join("\t")
-          )
-          .join("\n"),
-      },
-    ];
-  };
   /** The world's workflows, which `gh workflow list` prints: one for each name its runs carry, in
    * the REST list's order, each active, with an id of the world's own and the path its name gives.
    */
@@ -327,6 +291,69 @@ function routesOf(world: HeadsWorld): RouteTable {
     path: `.github/workflows/${name}.yml`,
     state: "active",
   }));
+  /** A filter of `gh run list` the world cannot apply: a status, an event, a user, a date. */
+  const unapplied = "(?!.* (-s|--status|-e|--event|-u|--user|--created)([ =]|$))";
+  /** `gh run list` with `filter`, lookaheads on the call: its `--json` form (each run's fields, as
+   * gh names them), then its text off a terminal (each run's status, conclusion, title, workflow,
+   * branch, event, id, elapsed time and start, with a tab between two and no header). The world
+   * dates each run at `at`, its now, so each took 0s. A workflow (`-w`/`--workflow`) keeps the
+   * runs of the world's workflow it names, as gh resolves it (pkg/cmd/workflow/shared/shared.go,
+   * gh 2.98.0): by its name in any case, or by the last part of its path, a value that ends in
+   * `.yml`. A workflow's id, and a filter the world cannot apply (unapplied), have no route. */
+  const runList = (filter: string, listed: WorkflowRun[]): Route[] => {
+    const listing = (workflow: string, runs: WorkflowRun[]): Route[] => {
+      const match = `^gh run list(?= |$)${unapplied}${workflow}${filter}`;
+      return [
+        {
+          match: `${match}(?=.* --json([ =]|$))`,
+          stdout: runs.map((w) => ({
+            attempt: w.run_attempt,
+            conclusion: w.conclusion ?? "",
+            createdAt: w.created_at,
+            databaseId: w.id,
+            displayTitle: w.display_title,
+            event: w.event,
+            headBranch: w.head_branch,
+            headSha: w.head_sha,
+            name: w.name,
+            number: w.run_number,
+            startedAt: w.created_at,
+            status: w.status,
+            updatedAt: w.updated_at,
+            url: w.html_url,
+            workflowName: w.name,
+          })),
+        },
+        {
+          match,
+          stdout: runs
+            .map((w) =>
+              [
+                w.status,
+                w.conclusion ?? "",
+                w.display_title,
+                w.name,
+                w.head_branch,
+                w.event,
+                w.id,
+                "0s",
+                w.created_at,
+              ].join("\t")
+            )
+            .join("\n"),
+        },
+      ];
+    };
+    return [
+      ...workflows.flatMap(({ name, path }) =>
+        listing(
+          `(?=.* (-w|--workflow)[ =](${anyCase(name)}|${literal(path.slice(path.lastIndexOf("/") + 1))})( |$))`,
+          listed.filter((w) => w.name === name)
+        )
+      ),
+      ...listing("(?!.* (-w|--workflow)([ =]|$))", listed),
+    ];
+  };
   /** `gh workflow list` (or `ls`) of the world's repository, named by `-R`/`--repo` before the
    * command or after it, or by none: another repository has no route, and nor has a `--limit`
    * below the count, which would cut the list. */
@@ -708,13 +735,24 @@ function routesOf(world: HeadsWorld): RouteTable {
       })
     ),
     // `gh run list`: one head's runs by its commit or branch, none for a commit or branch no run is
-    // at, else every run of the repository, in the REST list's order.
+    // at, else every run of the repository, in the REST list's order; with a workflow, its runs
+    // among them.
     ...pulls.flatMap((pull) => [
       ...runList(`(?=.* (-c|--commit)[ =]${pull.head}( |$))`, wfruns(pull)),
       ...runList(`(?=.* (-b|--branch)[ =]${literal(ref(pull))}( |$))`, wfruns(pull)),
     ]),
     ...runList("(?=.* (-c|--commit|-b|--branch)[ =])", []),
     ...runList("", everyRun),
+    // A workflow name the world has no workflow of, which gh refuses before it lists any run
+    // (ResolveWorkflow in pkg/cmd/workflow/shared/shared.go, gh 2.98.0; internal/ghcmd/cmd.go
+    // prints the error and exits 1). gh reads a number as a workflow's id and a value that ends in
+    // `.yml` or `.yaml` as its file. GitHub answers an id or a file it does not hold with a 404,
+    // which no row here has measured, so such a call has no route.
+    {
+      match: `^gh run list(?= |$)${unapplied}(?=.* (-w|--workflow)[ =](?<workflow>(?![-+]?[0-9]+( |$))(?![^ ]*\\.[yY][aA]?[mM][lL]( |$))[^ ]+)( |$))`,
+      stderr: "could not find any workflows named $<workflow>\n",
+      exit: 1,
+    },
     ...pulls.flatMap(checkruns).map((check) => ({
       match: `^gh api .*actions/jobs/${check.id}([ ?/]|$)`,
       stdout: jobOf(check),

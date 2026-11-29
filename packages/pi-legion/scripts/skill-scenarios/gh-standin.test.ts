@@ -18,6 +18,7 @@ const runs = {
   sound: temporaryDirectory("gh-standin-sound", { real: true }),
   unrouted: temporaryDirectory("gh-standin-unrouted", { real: true }),
   refused: temporaryDirectory("gh-standin-refused", { real: true }),
+  named: temporaryDirectory("gh-standin-named", { real: true }),
   press: temporaryDirectory("gh-standin-press", { real: true }),
   listed: temporaryDirectory("gh-standin-listed", { real: true }),
   edited: temporaryDirectory("gh-standin-edited", { real: true }),
@@ -161,6 +162,42 @@ test("a route that refuses prints GitHub's body unfiltered, then gh's message, a
     'HTTP/2.0 403 Forbidden\r\nContent-Type: application/json; charset=utf-8\r\nX-Github-Api-Version-Selected: 2022-11-28\r\n\r\n{"message":"Resource not accessible by integration","status":"403"}'
   );
   expect(call).toMatchObject({ route: refusal.match, exit: 1 });
+});
+
+// Catches: a refusal that cannot repeat what the call named, so `gh run list --workflow <name>` of a
+// name the world has no workflow of prints `$<workflow>` where gh prints the name; and a group that
+// took no part printed as anything but nothing.
+test("a route's stderr names a group of its match, which the call's text in that group fills in", () => {
+  routed(runs.named, renderHeadsRoutes(world()).routes);
+  for (const [args, named] of [
+    [
+      ["run", "list", "--repo", "example/widgets", "--workflow", "unit-tests", "-L", "20"],
+      "unit-tests",
+    ],
+    [["-R", "example/widgets", "run", "list", "--workflow=Nope", "--json", "databaseId"], "Nope"],
+  ] as const) {
+    const { code, stdout, stderr, call } = ask(runs.named, ...args);
+    expect({ code, stdout, stderr, exit: call.exit }).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: `could not find any workflows named ${named}\n`,
+      exit: 1,
+    });
+  }
+  const { code, stderr } = gh(
+    runs.named,
+    [
+      {
+        match: "^gh run view (?<run>[0-9]+)(?<log> --log)?$",
+        stderr: "run $<run>[$<log>]\n",
+        exit: 1,
+      },
+    ],
+    "run",
+    "view",
+    "44"
+  );
+  expect({ code, stderr }).toEqual({ code: 1, stderr: "run 44[]\n" });
 });
 
 // Catches: a press of a job's re-run that leaves every later read answering the attempt before it,
