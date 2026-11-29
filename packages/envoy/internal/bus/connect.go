@@ -185,15 +185,23 @@ func connectInBackground(logger *slog.Logger, name string, urls []string, refusa
 // connection, at ERROR and on refusals' throttle, and returns once nc has connected or closed.
 // nats.go tells no callback of a refusal before a connection has first connected (it reports only
 // a dial that failed, through ReconnectErrCB), but keeps it as the connection's last error until
-// its next attempt, a reconnect wait later, so a read each second sees every run of refusals.
-func reportRefusalsUntilConnected(logger *slog.Logger, nc *nats.Conn, name string, urls []string, refusals *reconnectErrThrottle) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	for !nc.IsConnected() && !nc.IsClosed() {
+// its next attempt, a reconnect wait later, so a read each second sees every run of refusals. The
+// reads are the ticks of a clock.Ticker on readClock, the client's own clock (WithClock): the first
+// at once, and each later one armed only once the read before it has returned, so a test that sees
+// the next tick armed on a clocktest.Fake knows the read before it is done.
+func reportRefusalsUntilConnected(logger *slog.Logger, nc *nats.Conn, name string, urls []string, refusals *reconnectErrThrottle, readClock clock.Clock) {
+	ticks := clock.NewTicker(readClock, time.Second, true)
+	defer ticks.Stop()
+	for {
+		<-ticks.C()
+		ticks.Took()
+		if nc.IsConnected() || nc.IsClosed() {
+			return
+		}
 		if err := nc.LastError(); authorizationRefusal(err) && refusals.allow() {
 			logRefusal(logger, name, urls, err)
 		}
-		<-ticker.C
+		ticks.Next()
 	}
 }
 
@@ -201,13 +209,14 @@ func reportRefusalsUntilConnected(logger *slog.Logger, nc *nats.Conn, name strin
 // dial connects with the option it is handed added to the constructor's own settings, and here
 // that option is connectInBackground, so nats.go dials alone until the connection first connects.
 // The refusals of the credential before then are logged by reportRefusalsUntilConnected, on the
-// throttle connectInBackground logs the later ones on, a throttle on now (newReconnectErrThrottle).
+// throttle connectInBackground logs the later ones on, a throttle on now (newReconnectErrThrottle),
+// each read a tick of readClock, the client's own clock (WithClock).
 //
 // install, when not nil, records the connection dial returned; an error from it closes the
 // connection and is returned. connected, when not nil, runs on the first connection, and never
 // before install has returned: nats.go can connect the connection as soon as dial returns, and
 // connected may read what install records.
-func connectFirstInBackground(logger *slog.Logger, name string, urls []string, now func() time.Time, dial func(nats.Option) (*nats.Conn, error), connected func(*nats.Conn), install func(*nats.Conn) error) (*nats.Conn, error) {
+func connectFirstInBackground(logger *slog.Logger, name string, urls []string, now func() time.Time, readClock clock.Clock, dial func(nats.Option) (*nats.Conn, error), connected func(*nats.Conn), install func(*nats.Conn) error) (*nats.Conn, error) {
 	refusals := newReconnectErrThrottle(now)
 	installed := make(chan struct{})
 	defer close(installed)
@@ -227,7 +236,7 @@ func connectFirstInBackground(logger *slog.Logger, name string, urls []string, n
 			return nil, err
 		}
 	}
-	go reportRefusalsUntilConnected(logger, nc, name, urls, refusals)
+	go reportRefusalsUntilConnected(logger, nc, name, urls, refusals, readClock)
 	return nc, nil
 }
 
