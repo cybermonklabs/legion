@@ -54,9 +54,8 @@ func openShown(path, shown string) (*Store, error) {
 // kilobytes, and a path to /dev/zero or a file grown without end must not grow this process.
 const maxFileSize = 16 << 20
 
-// readFile is path's content, read only where what path names, a symbolic link followed as main's
-// read followed it, is a regular file (not a FIFO, a device or a directory) of at most
-// maxFileSize bytes. It opens path without waiting (O_NONBLOCK, so a FIFO's open cannot block)
+// readFile is path's content, read only where what path names, following a symbolic link, is a
+// regular file (not a FIFO, a device or a directory) of at most maxFileSize bytes. It opens path without waiting (O_NONBLOCK, so a FIFO's open cannot block)
 // and checks the file it opened, not the name, so a swap of the name between a check and the open
 // reads nothing it refuses. Its errors name the file as shown.
 func readFile(path, shown string) ([]byte, error) {

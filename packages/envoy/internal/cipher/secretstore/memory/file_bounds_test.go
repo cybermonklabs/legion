@@ -4,6 +4,7 @@ package memory_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,10 +60,10 @@ func TestTheMemoryFileIsReadOnlyAsARegularFileOfBoundedSize(t *testing.T) {
 }
 
 // TestASymlinkedMemoryFileIsReadButNotWritten: a memory secrets file the broker's settings name
-// through a symbolic link is read through it, as main's read followed it: the broker's store
-// (Open) and a writer's list and show (List, Describe) see the linked file's secrets. A write
-// (Set) refuses it, naming the link, because its rename would replace the link with a file of its
-// own, and the linked file and the link are as they were. Control: the same write over the linked
+// through a symbolic link is read through it: the broker's store (Open) and a writer's list and
+// show (List, Describe) see the linked file's secrets. A write (Set) refuses it, naming the link,
+// because its rename would replace the link with a file of its own, and touches nothing: the
+// linked file and the link are as they were, and no lock file is made beside the link. Control: the same write over the linked
 // file's own path is written.
 func TestASymlinkedMemoryFileIsReadButNotWritten(t *testing.T) {
 	t.Parallel()
@@ -108,6 +109,9 @@ func TestASymlinkedMemoryFileIsReadButNotWritten(t *testing.T) {
 	}
 	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
 		t.Errorf("the link after the refused write: %v, %v; want it still a symbolic link", info, err)
+	}
+	if _, err := os.Lstat(link + ".lock"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused write left %s.lock beside the link (%v); want no file made", filepath.Base(link), err)
 	}
 	if err := open(target).Set(ctx, "test/held", "v2"); err != nil {
 		t.Errorf("control: the same write over the linked file's own path: %v", err)

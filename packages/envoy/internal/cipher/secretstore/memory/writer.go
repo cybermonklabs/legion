@@ -73,8 +73,8 @@ const settingsFile = "memory_secrets_file"
 
 // OpenWriter opens the writer over the file the broker's settings name (memory_secrets_file). On a
 // system without a file lock between processes it refuses before any write (fileLockMissing). The
-// writer reads the file at its path, following a symbolic link as main's read did, writes it there
-// (edit, which refuses a path that is a symbolic link), and every line and error it makes names the file
+// writer reads the file at its path, following a symbolic link (readFile), writes it there (edit,
+// which refuses a path that is a symbolic link), and every line and error it makes names the file
 // as secretstore.Settings.Print prints it. A test sees it through its own options (Options, from
 // opts); it refuses options for it that are not an Options.
 func (Backend) OpenWriter(_ context.Context, s secretstore.Settings, opts secretstore.WriterOptions) (secretstore.Writer, error) {
@@ -169,12 +169,17 @@ func lostAnswer(call string) error {
 
 // edit changes the file under its lock: it reads the secrets, calls change with them, and, when
 // change answers no error, writes them back whole, then has the store read the file again. It
-// refuses, before it reads, a path that is a symbolic link, since the rename that puts the new
-// content in place would replace the link with a file of its own; a read follows the link. It
+// refuses a path that is a symbolic link, since the rename that puts the new content in place
+// would replace the link with a file of its own; a read follows the link. It checks before it
+// takes the lock, so a refused write creates no lock file beside the link, and again under the
+// lock, before it reads, so a link made after the first check is refused too. It
 // waits for the lock only until ctx ends, and checks ctx again before it writes, so a call whose
 // time ran out writes nothing. written reports whether it replaced the file, which it has done
 // whatever it answers after that.
 func (w *Writer) edit(ctx context.Context, change func(secrets []Secret) ([]Secret, error)) (written bool, err error) {
+	if err := w.refuseSymlink(); err != nil {
+		return false, err
+	}
 	unlock, err := lockFile(ctx, w.path+".lock")
 	if err != nil {
 		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
@@ -183,8 +188,8 @@ func (w *Writer) edit(ctx context.Context, change func(secrets []Secret) ([]Secr
 		return false, fileFailure("lock", w.shown, err)
 	}
 	defer unlock()
-	if info, err := os.Lstat(w.path); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return false, fmt.Errorf("write %s: it is a symbolic link, which a write would replace with a file of its own, so nothing was written: name the file it links to in memory_secrets_file", w.shown)
+	if err := w.refuseSymlink(); err != nil {
+		return false, err
 	}
 	removeStaleCopies(w.path)
 	data, err := readFile(w.path, w.shown)
@@ -247,6 +252,15 @@ func writeWhole(path string, secrets []Secret) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+// refuseSymlink refuses the file's path where it is a symbolic link, which a write's rename would
+// replace with a file of its own.
+func (w *Writer) refuseSymlink() error {
+	if info, err := os.Lstat(w.path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("write %s: it is a symbolic link, which a write would replace with a file of its own, so nothing was written: name the file it links to in memory_secrets_file", w.shown)
+	}
+	return nil
 }
 
 // syncDir syncs the directory path is in, so the rename that put path's new content in place

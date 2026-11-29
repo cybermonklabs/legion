@@ -1,9 +1,10 @@
 # Notes for the envoy-go job's steps
 
-The derivations of `.github/workflows/ci-job-envoy-go.yaml`, which points into this file. Each
-`# why:` line of that workflow names the section below that holds the derivation its step rests
-on. A value's own arithmetic stays beside the value. The legs themselves, and the rows that run
-alone, are `.github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs`.
+Derivations of `.github/workflows/ci-job-envoy-go.yaml`. Two of its steps, the unit step and the
+backend count, point here: each one's `# why:` line names the section below that holds the
+derivation it rests on. The workflow's other `# why:` lines name `.github/ci-notes/ci.md` or
+`docs/testing.md`. A value's own arithmetic stays beside the value. The legs themselves, and the
+rows that run alone, are `.github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs`.
 
 ## What the unit step counts and skips
 
@@ -43,8 +44,7 @@ fake, the in-process AWS store and a memory secrets file (`onEachStore`), and th
 a broker whose settings name each store, each row that runs the command reading the injection line
 that names its store's kind (`source.withSettings`), all in `./cmd/cipher/`; and
 `GET /v1/settings` answering each store's own fields beside the Google exchange audience, in
-`./internal/cipher/api/`. The step runs only those tests in only those two packages (`-run`, under
-`backend-count.sh`'s own 5-minute `-timeout`, which the step's budget counts) and counts the passes
-of each on every store the registry's files name, so a test whose half on one store was skipped or
-removed, or that lives in neither package, reads 0 there and fails, as the verification's check c8
-requires. It is their one run: the unit legs skip them by name.
+`./internal/cipher/api/`. The step runs only those tests in only those two packages and counts the
+passes of each on every store the registry's files name, so a test whose half on one store was
+skipped or removed, or that lives in neither package, reads 0 there and fails, as the
+verification's check c8 requires.
