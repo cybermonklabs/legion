@@ -85,8 +85,8 @@ function commentRow(view: RenderResult): Promise<HTMLElement> {
   });
 }
 
-// A link whose words hold a mark is one link, one stop of `f` and one link read aloud (decision
-// 407): Proof's schema ranks `link` first, so the painter draws one anchor holding the mark rather
+// A link whose words hold a mark is one link, one stop of `f` and one link read aloud: Proof's
+// schema ranks `link` first, so the painter draws one anchor holding the mark rather
 // than an anchor for each run of the words.
 test("a row's marked link is one stop of the f key", async () => {
   const user = userEvent.setup();

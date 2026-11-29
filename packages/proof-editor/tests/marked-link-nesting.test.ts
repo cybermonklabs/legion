@@ -1,8 +1,7 @@
 /**
  * A link whose words hold a mark - `[the **spec** rule](dispatch://CORE-1/spec)` - is one link
  * around all its words. ProseMirror nests a text's marks in the order the schema ranks them, so
- * both schemas rank `link` first, as Go's markdown writer does: ranked after emphasis, strong, code
- * and strikethrough, the link was nested inside each of them and drawn as an anchor for each run.
+ * both schemas rank `link` first, as Go's markdown writer does.
  */
 
 import { expect, test } from "bun:test";
@@ -60,10 +59,7 @@ function markedCharacters(doc: ProseMirrorNode): string[] {
 }
 
 // With `link` ranked first, a link that opens a run under emphasis and strong takes both inside it,
-// and the run goes on after it on its own. The headless engine's markdown writer opened that rest
-// of the run with a character reference of no character - `***[a](u) [b](v)***` was written as
-// `[***a***](u) *&#xNAN;**[b](v)***` - which reads back as the words `&#xNAN;`. Ranked after them,
-// the link never opened the run, and the text read back as it was written.
+// and the run goes on after it on its own.
 test("the headless engine writes a link that opens a bold and italic run back as the same words", async () => {
   const { parseMarkdown, serializeMarkdown } = await createHeadlessProof();
   for (const written of [

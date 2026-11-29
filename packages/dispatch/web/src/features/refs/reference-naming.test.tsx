@@ -1160,7 +1160,7 @@ function wordsBefore(element: Element, image: Element): string {
 
 // Proof's schema ranks `link` first, so the painter draws a link whose words hold a mark as one
 // anchor around all of its words, each mark inside it over its own words. Words formatted in part
-// are their author's (R8), so the link is one link holding them with their marks, painted, and
+// are their author's, so the link is one link holding them with their marks, painted, and
 // its projection is its words. The same link to a target that does not exist is those words with
 // their marks and no link, and one to a picture draws its thumbnail before them, inside the link.
 test("a link whose words hold a mark is one link with its words and marks", async () => {

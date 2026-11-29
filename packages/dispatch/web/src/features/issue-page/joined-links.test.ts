@@ -9,7 +9,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { joinSplitLinks } from "./joined-links";
 
 /**
- * A link whose words carry a mark draws as one anchor on the new page (decision 407). Proof's
+ * A link whose words carry a mark draws as one anchor on the new page. Proof's
  * schema ranks `link` first, so the painter draws such a link as one anchor and the join finds
  * nothing to join for it. The join stays as a guard for anchors drawn side by side with the same
  * attributes, which would be several stops of the `f` key and several links read aloud for one:

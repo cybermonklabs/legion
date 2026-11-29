@@ -14,11 +14,8 @@ import { asUser } from "./users";
 // around all its words wherever Dispatch draws it: one anchor holding `the `,
 // `<strong>spec</strong>` and ` rule`, one stop of Tab or of the new page's `f`, and one link read
 // aloud. Proof's schema ranks `link` first, in the live editor and in the engine that draws a
-// stored body, so the mark nests inside the link. Ranked after strong, the link nested inside the
-// strong and each surface drew the text as three anchors,
-// `<a>the </a><strong><a>spec</a></strong><a> rule</a>`: three links to the one target, each
-// reached on its own. The text is seeded through the API before any page loads, as the issue's
-// spec, its one comment and a priority's description.
+// stored body, so the mark nests inside the link. The text is seeded through the API before any
+// page loads, as the issue's spec, its one comment and a priority's description.
 
 /** The words of the link, as a reader hears its name. */
 const LINK_WORDS = "the spec rule";
