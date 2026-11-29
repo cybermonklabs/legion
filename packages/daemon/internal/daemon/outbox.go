@@ -6177,8 +6177,8 @@ func (r *outbox) roleRunAndRoot(ctx context.Context, tx pgx.Tx, role claim.Role,
 //     fact of the hold's end at once (workflowRuntime.workHoldEndedUnderStop), which starts the
 //     claim. Where the claim's issue has left the workflow meanwhile, a person's close committing
 //     while the process stops, the daemon applies the fact of that stop at once
-//     (workflowRuntime.workHoldStopAfterLeave), which ends the hold of the claim through the start
-//     of the retro the close found running. A read that fails is the decision's error, so the row
+//     (workflowRuntime.workHoldStopAfterLeave); what ends the stop is the workflow's rule
+//     (workflow's workHoldStopAfterLeave). A read that fails is the decision's error, so the row
 //     is asked again and posts the stop again, and that decision reads the row as the first item
 //     says.
 //   - The claim holds the stop for the agent's turn — the one in flight, or the one the message
@@ -6204,9 +6204,10 @@ func (r *outbox) roleRunAndRoot(ctx context.Context, tx pgx.Tx, role claim.Role,
 //     as the tree's work hold row (supervise.Store.WorkHoldStands) and answers
 //     supervise.ErrIssueLeftWorkflow, so no stop held over the claim from an earlier attempt is
 //     made either, at the turn's end or at the deadline. The row finishes with one line. A stop
-//     already made stays until the start of the issue's look or retro ends it
-//     (startOfAHeldClaim), and the decision tells the daemon of it as the read after a stop does
-//     (supervise.Deps.WorkHoldStopAfterLeave), so a retro the close found running gets its start.
+//     already made stands until what the workflow's rule names ends it (workflow's
+//     workHoldStopAfterLeave), and the decision tells the daemon of it as the read after a stop
+//     does (supervise.Deps.WorkHoldStopAfterLeave), so a retro the close found running gets its
+//     start.
 //
 // A read of the row that fails is an error, and the row is asked again rather than make the stop
 // on no read. A released claim the stop takes over keeps its session and its pending task; the
@@ -6233,7 +6234,7 @@ func (r *outbox) holdStop(ctx context.Context, row record.OutboxRow, payload rec
 		return nil
 	case errors.Is(err, supervise.ErrIssueLeftWorkflow):
 		if machine.Claim().WorkHeld() {
-			r.log.Info("outbox: the work hold's stop stands over a claim whose issue has left the workflow; the start of its look or its retro ends that hold",
+			r.log.Info("outbox: the work hold's stop stands over a claim whose issue has left the workflow; the issue's retro, look or leave ends that hold",
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "version", payload.HoldVersion)
 		} else {
 			r.log.Info("outbox: the issue left the workflow, which the work hold does not hold, before the work hold's stop was made; the stop is not made",

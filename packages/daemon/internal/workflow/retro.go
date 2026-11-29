@@ -211,8 +211,19 @@ func retroStartQueued(queued record.RoleRun, run uint64) bool {
 // (startRetroAfterClose). That start ends the hold of the claim with the retro's task alone, after
 // an operator's task the claim kept (internal/daemon's startOfAHeldClaim,
 // supervise.Machine.EndHold). The retro keeps the record the close opened, its bound and its entry
-// among them. Any other claim is left as it is: a look's start ends its own hold, and every other
-// claim of an issue out of the workflow is the issue's leave's.
+// among them. Any other claim is left as it is.
+//
+// This is the one statement of what ends the work hold's stop of a claim whose issue has left the
+// workflow, whether the stop was made before the leave or written after it:
+//   - the agent of the issue's open retro: the retro's start ends it (internal/daemon's
+//     startOfAHeldClaim, supervise.Machine.EndHold), the start the close queued, or for a stop
+//     written after the leave the start this handler queues;
+//   - the checking role a child's close spares where its pull request merged (the roles leave
+//     spares): its look's start ends it, as for the retro;
+//   - every other claim: the leave's own row takes the stop over or retires the claim, a child's
+//     issue_close, a park's plain suspend, or a root's linger suspend (beginLinger). A root's close
+//     spares only retro agents, so its linger suspend takes over its checking role's stop too, and
+//     it runs before the look's start on the issue's one lane.
 func (e *Engine) workHoldStopAfterLeave(ctx context.Context, tx pgx.Tx, fact intake.WorkHoldStopAfterLeave) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || record.InWorkflow(*issue) {

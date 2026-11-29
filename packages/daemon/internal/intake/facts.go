@@ -2110,9 +2110,9 @@ func (WorkHoldOpened) namedIssue() (string, bool) { return "", false }
 // (supervise.Deps.WorkHoldStopAfterLeave), under an event that names the claim, its generation and
 // the version. The stop's outbox row asked again does the same where its decision finds the issue
 // gone and the claim stopped. A close that read the claim working found the issue's retro running
-// and queued no start of it (workflow's retroAtClose), so the workflow queues that start, which
-// ends the hold of the claim with the retro's task alone (workflow's workHoldStopAfterLeave). It is
-// never decoded from an event.
+// and queued no start of it (workflow's retroAtClose), so where the claim is that retro's agent the
+// workflow queues that start; what ends the stop of each claim is the workflow's rule (workflow's
+// workHoldStopAfterLeave). It is never decoded from an event.
 type WorkHoldStopAfterLeave struct {
 	Issue string
 	Claim claim.Token

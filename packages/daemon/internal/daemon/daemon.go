@@ -1394,9 +1394,9 @@ type plan struct {
 	// ended under the stop (workflowRuntime.workHoldEndedUnderStop); nil without a workflow,
 	// where no tree holds work.
 	workHoldEndedUnderStop func(c supervise.Claim, version int)
-	// workHoldStopAfterLeave ends the hold of a claim the work hold stopped whose issue its machine
-	// found out of the workflow once the stop was written (workflowRuntime.workHoldStopAfterLeave);
-	// nil without a workflow, where no tree holds work.
+	// workHoldStopAfterLeave tells the workflow of a claim the work hold stopped whose issue its
+	// machine found out of the workflow once the stop was written
+	// (workflowRuntime.workHoldStopAfterLeave); nil without a workflow, where no tree holds work.
 	workHoldStopAfterLeave func(c supervise.Claim, version int)
 	// tools are the git and jj boot resolved on the host, by name, for workspace provisioning;
 	// nil without a repository, and under a runtime whose agents run the worker image's own.

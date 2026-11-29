@@ -1616,10 +1616,10 @@ type Deps struct {
 	// close committed while the process stopped. version is the version of the gated document that
 	// closed the gate, as the hold's stop named it (RequestSuspend.HoldVersion). The hold holds no
 	// work of such an issue, so the daemon applies the fact of that stop at once
-	// (intake.WorkHoldStopAfterLeave), which queues the start of the retro a close that read the
-	// claim working found running, and that start ends the hold of the claim (internal/daemon's
-	// startOfAHeldClaim, EndHold). nil tells nobody. It is called inside the machine's decision, and
-	// the fact it applies waits there for the lock every fact takes.
+	// (intake.WorkHoldStopAfterLeave), whose handler queues the start a retro is owed where the
+	// claim is that retro's agent; what ends the stop of each claim is the workflow's rule
+	// (workflow's workHoldStopAfterLeave). nil tells nobody. It is called inside the machine's
+	// decision, and the fact it applies waits there for the lock every fact takes.
 	WorkHoldStopAfterLeave func(c Claim, version int)
 	// Paused is the daemon's project pause flag (decision 18 of dispatch://INFRA-3759's plan):
 	// the id of the open pause and true while the project is paused, 0 and false while it runs.
@@ -1883,11 +1883,12 @@ var ErrWorkHoldEnded = errors.New("the work hold of the claim's tree has ended, 
 // stopped by the hold, the stop was made, and the issue may have left after the decision that made
 // it read the issue, so the daemon is told of that stop as the read after the stop tells it
 // (holdReadAfterStop, Deps.WorkHoldStopAfterLeave): the record decides whether a retro that a
-// close found running is owed its start, and the start of the issue's look or retro ends that hold
-// (Machine.EndHold). Where that claim's stop write is still owed, the decision answers an error
-// that wraps errClaimWriteOwed instead and tells nobody, so the row asks again. The outbox's stop
-// row reads it as the stop not made and finishes (internal/daemon's holdStop); where the claim
-// stands stopped by the hold, its line says that the start of its look or retro ends that hold.
+// close found running is owed its start, and what ends that hold is the workflow's rule (workflow's
+// workHoldStopAfterLeave). Where that claim's stop write is still owed, the decision answers an
+// error that wraps errClaimWriteOwed instead and tells nobody, so the row asks again. The outbox's
+// stop row reads it as the stop not made and finishes (internal/daemon's holdStop); where the
+// claim stands stopped by the hold, its line says that the issue's retro, look or leave ends that
+// hold.
 var ErrIssueLeftWorkflow = errors.New("the claim's issue has left the workflow, which the work hold does not hold, so its stop is not made")
 
 // ErrNoSuchDelivery is the store's refusal of a retirement of a delivery the claim's row no

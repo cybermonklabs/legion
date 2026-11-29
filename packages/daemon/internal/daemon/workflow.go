@@ -2762,7 +2762,8 @@ func (w *workflowRuntime) workHoldEndedUnderStop(c supervise.Claim, version int)
 // start of the retro it found running (workflow's retroAtClose). So the fact of that stop
 // (intake.WorkHoldStopAfterLeave) is applied at once, with version, the version that closed the
 // gate as the stop named it: the workflow queues the start of that retro where the record owes it,
-// and that start ends the hold of c with the retro's task alone (startOfAHeldClaim). One line
+// and that start ends the hold of c with the retro's task alone (startOfAHeldClaim); what ends the
+// stop of any other claim is the workflow's rule (workflow's workHoldStopAfterLeave). One line
 // names the issue, the role and the version.
 //
 // It is applied as workHoldEndedUnderStop applies the fact of the hold's end, for the same
