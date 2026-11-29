@@ -347,7 +347,7 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	} else {
 		place.Request = &request
 	}
-	started, err := e.StartNextChange(ctx, tx, *issue, requestedChangeReasons(open, issue.Generation+1), place)
+	started, err := e.StartNextChange(ctx, tx, *issue, requestedChangeReasons(open, nextGeneration(*issue)), place)
 	if err != nil || started == nil {
 		return nil, err
 	}
@@ -514,12 +514,7 @@ func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.
 		return false, err
 	}
 	if pending != nil {
-		if pending.Read.Requester == record.RequesterPerson {
-			if err := e.KeepRequest(ctx, tx, issue, requestOfRead(pending.Read)); err != nil {
-				return false, err
-			}
-		}
-		if err := e.store.CancelMergeRead(ctx, tx, issue.Key); err != nil {
+		if err := e.endPendingRead(ctx, tx, issue, Request{}, pending); err != nil {
 			return false, err
 		}
 		e.logOnCommit(ctx, "workflow: a move out of todo ends the merge read a request waited for", "issue", issue.Key,
@@ -566,8 +561,8 @@ func (e *Engine) MergeReadRequest(ctx context.Context, tx pgx.Tx, fact intake.Me
 }
 
 // requestOfRead is the request read, a standing merge_read row, keeps: who asked, its text and the
-// person who asked. The read's apply (MergeReadRequest) and a move that ends the read
-// (closedHistoryMove) both take the request from it.
+// person who asked. The read's apply (MergeReadRequest) and an end of the read that keeps a
+// person's request (endPendingRead) both take the request from it.
 func requestOfRead(read record.MergeRead) Request {
 	return Request{Requester: read.Requester, Text: read.Request, Person: read.Person}
 }

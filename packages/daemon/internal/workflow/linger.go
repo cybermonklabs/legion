@@ -188,7 +188,6 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	// still runs (the exception above).
 	merged := pr != nil && pr.State == record.PullRequestMerged
 	closing := status == "done" && merged
-	parked := status != "done" && merged
 	op := record.SuperviseOp("suspend")
 	if status == "done" {
 		op = "issue_close"
@@ -199,8 +198,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	// holds it while the child's check of this generation and merge is still to open or open; a
 	// check that closed already, as one that closed while the child waited in verifying, closed
 	// the checking role's claim and deleted nothing of the pod, so the close writes the one
-	// IssueSuspend (podFree). A park opens no check, and spares the checking role and keeps the
-	// pod only while the check runs.
+	// IssueSuspend (podFree).
 	var spared []claim.Role
 	if plan.kind != retroCloseNone {
 		spared = spareRole(spared, plan.agent)
@@ -209,7 +207,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		return err
 	}
 	podFree := len(spared) == 0
-	if (closing || parked) && e.checkRole() != "" {
+	if merged && e.checkRole() != "" {
 		check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
 		if err != nil {
 			return err

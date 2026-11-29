@@ -2832,7 +2832,10 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic,
 // recorded on an issue that this release closed on its checks (`closed-check-failed`, workflow's
 // tellClosedCheckFailed), which the controller routes as it routes any defect; an issue whose
 // next changes reached the count the owning architect is told of (`next-change-count`, workflow's
-// tellChangeCount), which that architect is told as well; one of
+// tellChangeCount), which that architect is told as well; a closed issue whose request for new
+// work waits because the merge read found no merge (`merge-unread`, workflow's tellMergeUnread),
+// sent once when the read ends with no answer and then once each UTC day while the request waits
+// (workflow's tellEachMergeUnread); one of
 // the controller's own programs its pod's memory guard ended (`memory-guard-kill`, workflow's
 // controllerMemoryGuardKill, once for each kill); the messages the intake gave up, counted in one
 // notice that waits a minute for

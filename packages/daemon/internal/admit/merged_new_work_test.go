@@ -1761,17 +1761,17 @@ func TestARequestAfterAPersonClosedAnOpenChangeStartsANewOne(t *testing.T) {
 // request: only the person's done ends a person's request with no pull request (R1). So change 3
 // must answer the parked change's request too, and its merge with its check passing ends both
 // requests and starts no third change. Carried by the parked change 2 alone, which never merges,
-// the first request was a reason again once change 3 merged (record.CarriedNow), and the judge of
-// the close started change 4 on it with nobody asking: the owner cannot withdraw a person's
-// request, so only another pull request or the person's done ended it.
+// the first request would be a reason again once change 3 merged (record.CarriedNow), and the
+// judge of the close would start change 4 on it with nobody asking: the owner cannot withdraw a
+// person's request, so only another pull request or the person's done would end it.
 //
-// The third row is the same fault in a rerun on today's path. A person's todo on a closed root
+// The third row holds the same rule in a rerun on today's path. A person's todo on a closed root
 // with no proof of its merge waits for the merge read; the person's backlog keeps the request and
 // confirms that the work never merged, and the todo after it reruns the work at generation 2, which
 // carries the request. That rerun is parked and asked again, so the second rerun at generation 3
 // must carry the request too, whatever earlier run carried it: its merge then ends the request and
-// starts no change. Carried by the parked rerun alone, the request was a reason again once the
-// second rerun merged, and the judge started a change on it with nobody asking.
+// starts no change. Carried by the parked rerun alone, the request would be a reason again once
+// the second rerun merged, and the judge would start a change on it with nobody asking.
 func TestARequestAfterAParkedChangeLeavesNoRequestBehind(t *testing.T) {
 	for _, who := range []string{"person", "controller"} {
 		t.Run("parked by the "+who, func(t *testing.T) {
@@ -1882,8 +1882,8 @@ func TestAKeptRequestEndsWithTheMergeOfTheRerunItsAskersTodoTakes(t *testing.T) 
 // the door, which answers that the work merged (RouteRequest) and ends the read. The door keeps
 // a-person's request as its row before it ends the read, as a move out of todo does
 // (closedHistoryMove), so the change it starts carries it beside the later request, each once.
-// Dropped with the read, a-person's request existed nowhere: no change carried it and no message
-// named it.
+// Dropped with the read, a-person's request would exist nowhere: no change would carry it and no
+// message would name it.
 func TestAWaitingRequestOfAPersonOutlivesTheMergeTheRecordFinds(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

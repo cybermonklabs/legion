@@ -79,7 +79,7 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		return nil, nil
 	}
 	now := e.now()
-	next := issue.Generation + 1
+	next := nextGeneration(issue)
 	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, err
@@ -175,6 +175,13 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		return nil, err
 	}
 	return &started, nil
+}
+
+// nextGeneration is the generation a next change of issue starts at. StartNextChange raises the
+// issue to it, and StartRequestedChange reads it for the requests the change carries on
+// (requestedChangeReasons), so both work it out in this one place.
+func nextGeneration(issue record.Issue) uint64 {
+	return issue.Generation + 1
 }
 
 // nextChangeReason is the next-change notice: the change's generation, each reason it carries and
