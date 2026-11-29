@@ -37,7 +37,7 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import { temporaryTmpdir } from "@legion/test-fixtures/temporary-tmpdir";
-import { timeLeft } from "@legion/test-fixtures/wait";
+import { settled, timeLeft } from "@legion/test-fixtures/wait";
 import type { DispatchSession } from "../../src/dispatch-session";
 import { HOST_SHUTDOWN_HANDLER_MS } from "../../src/session-shutdown";
 import * as core from "./askgate-core";
@@ -98,6 +98,17 @@ type DryRunner = (script: string, opts: DryRunOptions) => Promise<DryRunResult>;
  */
 const dryRunToGuard: DryRunner = (script, opts) =>
   core.spawnDryRun(script, { ...opts, timeoutMs: Math.floor(timeLeft()) });
+
+/**
+ * A clock held at the moment a row binds the gate, read once there: the gate's deadline and
+ * dry-run budgets do not move with the host's speed, and each marker it mints is dated at the
+ * bind, which the real CLI and `consumeMarker`, on the real clock, take for fresh
+ * (`MARKER_MAX_AGE_MS` in askgate-marker.ts), where HELD_CLOCK's 1970 would be stale.
+ */
+const clockHeldNow = (): (() => number) => {
+  const at = Date.now();
+  return () => at;
+};
 
 /** The Dispatch token the gate's session and the real CLI are handed. */
 const DISPATCH_TOKEN = fixtureSecret("dsp");
@@ -2158,11 +2169,13 @@ console.log(JSON.stringify(args, null, 2));
   test("a tool's end after the dry run, with the charter and rules calls both in flight, abandons both", async () => {
     const signals: AbortSignal[] = [];
     const both = Promise.withResolvers<void>();
-    // The gate's own default deadline: 90 s (`GATE_TIMEOUT_MS`), far past what this row takes, so
-    // a stop the tool's end misses shows at the `aborted` assertion and nothing the host's speed
-    // decides comes first. At the base the row set `OMP_ASKGATE_TIMEOUT_MS: "3000"`, which no floor
-    // raises (`deadlineAtBind` takes the lesser of it and the ceiling's), so on a loaded host the
-    // deadline fired before the tool's end and the row read `timeout` where it asserts `abandoned`.
+    // The gate's clock is held (HELD_CLOCK), so the deadline it arms when it asks the models is its
+    // whole 90 s (`GATE_TIMEOUT_MS`) however long the dry run took, far past the tool's end that
+    // follows at once: the deadline cannot fire before the tool's end, a stop the tool's end misses
+    // shows at the `aborted` assertion, and nothing the host's speed decides comes first. At the
+    // base the row set `OMP_ASKGATE_TIMEOUT_MS: "3000"`, which no floor raises (`deadlineAtBind`
+    // takes the lesser of it and the ceiling's), so on a loaded host the deadline fired before the
+    // tool's end and the row read `timeout` where it asserts `abandoned`.
     const g = bind({
       env: STUB,
       cwd: work,
@@ -2171,9 +2184,11 @@ console.log(JSON.stringify(args, null, 2));
         if (signals.length === 2) both.resolve();
         return untilAborted(req);
       },
+      dryRun: dryRunToGuard,
+      now: HELD_CLOCK,
     });
     const gated = g.bash("models-ended", ONE_LINE_ASK);
-    await both.promise;
+    await settled("the charter and rules calls both in flight", both.promise);
     expect(g.dryRuns).toHaveLength(1);
     expect(g.calls.filter(isCharter)).toHaveLength(1);
     expect(g.calls.filter(isRules)).toHaveLength(1);
@@ -2184,14 +2199,16 @@ console.log(JSON.stringify(args, null, 2));
     });
     // Both at once, before either call settles: the one stop the call holds aborts them together.
     expect(signals.map((s) => s.aborted)).toEqual([true, true]);
-    const result = await gated;
+    const result = await settled("the gate's answer to the abandoned call", gated);
     expect(result?.additionalContext).toContain('outcome="abandoned"');
     expect(g.entries).toMatchObject([
       { decision: "allow", outcome: "abandoned", ruleOutcome: "abandoned" },
     ]);
     expect(g.entries).toHaveLength(1);
     // What can hang is the dry run, a real `dispatch` subprocess the gate spawns through bash, or a
-    // model call that only the call's stop ends.
+    // model call that only the call's stop ends. The dry run runs under `dryRunToGuard`, so only
+    // the command's guard ends it. The row is measured at the rung where main's form of it fails,
+    // never below 96 (INFRA-6557's check `rows`).
   });
   test("dispatch search is not reviewed", async () => {
     const g = bind({ env: STUB, cwd: work });
@@ -4209,6 +4226,8 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
           env: { ...STUB, OMP_ASKGATE: "block" },
           cwd: work,
           complete: async () => ({ text: REVISE }),
+          dryRun: dryRunToGuard,
+          now: clockHeldNow(),
         });
         const ran = (await g.bash("rebutted", sent))?.input?.command as string;
         expect(ran).toContain("# '--advisor-rebuttal'");
@@ -4231,7 +4250,11 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         expect(run.consumed).toEqual({ ok: true });
         expect(markersIn(g.store)).toEqual([]);
       }
-      // What can hang is a gate call or the real bash the row runs.
+      // What can hang is a gate call, whose dry run is a real `dispatch` subprocess the gate spawns
+      // through bash, or the real bash the row runs. The dry runs run under `dryRunToGuard`, so only
+      // the command's guard ends them. The gate's clock is held at each bind's time
+      // (`clockHeldNow`), so the CLI stand-in takes the marker for fresh. The row is measured at the
+      // rung where main's form of it fails, never below 96 (INFRA-6557's check `rows`).
     });
 
     // Design 2: `scopedCommand` reads the override comment the gate itself writes, so the command
@@ -4290,12 +4313,15 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
           asked.resolve();
           return untilAborted(req);
         },
+        dryRun: dryRunToGuard,
+        now: clockHeldNow(),
       });
       const gated = g.bash("ends-in-review", ASK);
-      await asked.promise;
+      await settled("a model call of the review in flight", asked.promise);
       // The call's own tool ends while the gate is still waiting for its verdict.
       await g.event("tool_execution_end", { toolCallId: "ends-in-review", toolName: "bash" });
-      expect((await gated)?.block).toBeUndefined();
+      const ended = await settled("the gate's answer once the call's tool ended", gated);
+      expect(ended?.block).toBeUndefined();
       expect(markersIn(g.store)).toEqual([]);
       expect(g.entries).toMatchObject([
         { toolCallId: "ends-in-review", outcome: "abandoned", mintSkipped: "call-ended" },
@@ -4305,7 +4331,13 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       expect((await g.bash("ends-in-review", ASK))?.block).toBeUndefined();
       expect(markersIn(g.store)).toMatchObject([{ toolCallId: "ends-in-review" }]);
       expect(g.entries[1]?.mintSkipped).toBeUndefined();
-      // What can hang is the model call the row holds until its tool ends.
+      // What can hang is a gate call's dry run, a real `dispatch` subprocess the gate spawns
+      // through bash, or the model call the row holds until its tool ends. The dry runs run under
+      // `dryRunToGuard`, so only the command's guard ends them. The gate's clock is held at the
+      // bind's time (`clockHeldNow`), so the deadline the gate arms when it asks the model is its
+      // whole 90 s however long the dry run took, and the marker the second call mints is dated at
+      // the bind. The row is measured at the rung where main's form of it fails, never below 96
+      // (INFRA-6557's check `rows`).
     });
 
     // Design 9 names `tool_result` beside `tool_execution_end`: a result carrying the call's own
@@ -6502,17 +6534,6 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
   const NOTE = "The acceptance run passed on the staging cluster.\n";
   const CHANGED = "a file this write posts changed after AskGate read it";
   const LATER = "send this call again in a later message";
-
-  /**
-   * A clock held at the moment a row binds the gate, read once there: the gate's deadline and
-   * dry-run budgets do not move with the host's speed, and each marker it mints is dated at the
-   * bind, which the real CLI, on the real clock, takes for fresh (`MARKER_MAX_AGE_MS` in
-   * askgate-marker.ts), where HELD_CLOCK's 1970 would be stale.
-   */
-  const clockHeldNow = (): (() => number) => {
-    const at = Date.now();
-    return () => at;
-  };
 
   /** Makes the CLI ask for a marker from `store`, as the record of a session that chose block. */
   function holdRecord(store: string) {
