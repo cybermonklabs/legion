@@ -1593,8 +1593,9 @@ hold_supervise_table_tests()
 # them. Everything the lane decides is built from this list or held to it - the three steps' own
 # texts, the race legs' packages and the unit legs' (hold_envoy_legs: the race legs run every
 # package of the lane, each package under a tree's directory among them, and the unit legs run
-# none of those but the packages whose skips they count; a package added under a tree with no
-# line in the race legs fails the hold, since `unlisted` would run it plain), and the -run lists of
+# none of those but the packages whose skips they count and those ENVOY_RACE_AND_PLAIN names; a
+# package added under a tree with no line in the race legs fails the hold, since `unlisted` would
+# run it plain), and the -run lists of
 # the plain step that runs what a race build cannot (RACE_IMPOSSIBLE_SCRIPT below) - and
 # check-ci-filters.sh fails when ci.yaml's text for any of them differs from the text built here,
 # so a package added to the lane reaches all of them or the check goes red. internal/dispatch/pmdoc

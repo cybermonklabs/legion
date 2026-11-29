@@ -394,6 +394,31 @@ type namedTB struct {
 
 func (n namedTB) Name() string { return n.name }
 
+// Deadline is the deadline of the test n stands in for, when it has one, so a wait of this package
+// on a server's own fact - a Reload's among them - ends before that deadline and fails by name
+// (testDeadline) rather than waiting until go test's alarm.
+func (n namedTB) Deadline() (time.Time, bool) {
+	if timed, ok := n.TB.(interface{ Deadline() (time.Time, bool) }); ok {
+		return timed.Deadline()
+	}
+	return time.Time{}, false
+}
+
+// A test under another name keeps its test's deadline, so the waits of the hand-outs it asks for,
+// a Reload's among them, end before that deadline (testDeadline).
+func TestANamedTestKeepsItsTestsDeadline(t *testing.T) {
+	t.Parallel()
+	want, wantBounded := t.Deadline()
+	var named testing.TB = namedTB{t, "named"}
+	timed, ok := named.(interface{ Deadline() (time.Time, bool) })
+	if !ok {
+		t.Fatal("namedTB names no deadline, so a wait of the hand-outs it asks for waits until go test's alarm (testDeadline)")
+	}
+	if got, bounded := timed.Deadline(); bounded != wantBounded || !got.Equal(want) {
+		t.Fatalf("namedTB's deadline is %v (bounded %t), want its test's, %v (bounded %t)", got, bounded, want, wantBounded)
+	}
+}
+
 // ownAccountServer starts an account server of the test's own, declaring accounts accounts, which
 // is shut down and removed when the test ends.
 func ownAccountServer(t *testing.T, accounts int) *accountServer {
