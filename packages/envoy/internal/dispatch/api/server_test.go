@@ -140,6 +140,11 @@ type testServerOptions struct {
 	// store is the database the server runs on; nil opens one of its own (storetest.Open). A
 	// test that counts a read's round trips passes a traced store (storetest.Traced).
 	store *store.Store
+	// system is the server's system store (Deps.System), which its own work and each request's
+	// viewer resolution (access.Resolve) run on; nil is store. A test that counts a read's round
+	// trips on a traced store passes the untraced one here, so the resolution, the request
+	// layer's and not the read's, stays off the count.
+	system *store.Store
 	// renames is the rename pairs the server is given, as a boot gives its own (Deps.Renames).
 	// A test that seeds a pair by SQL reads them from its store after the seed (readRenames) and
 	// passes that store too. The zero value holds no pairs.
@@ -428,6 +433,9 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		agentSecretsTokenFile = accountTokenFile(t, credentialTestAccountToken)
 	}
 	stores := testDeps(t, database)
+	if options.system != nil {
+		stores.System = options.system
+	}
 	deps, err := NewDeps(DepsInput{
 		Store:            stores.Store,
 		System:           stores.System,
