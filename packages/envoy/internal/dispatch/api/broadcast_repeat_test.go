@@ -8,11 +8,11 @@ import (
 	"net/http/httptest"
 	"sort"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -139,22 +139,29 @@ func TestBroadcastRepeatIsAnsweredWhileTheListenerIsDown(t *testing.T) {
 // answer. One broadcast is written and each recipient is handed one frame.
 func TestConcurrentBroadcastsWithOneKeyMakeOneBroadcast(t *testing.T) {
 	t.Parallel()
-	reading, release := make(chan struct{}), make(chan struct{})
-	releaseOnce := sync.OnceFunc(func() { close(release) })
+	reading := make(chan struct{})
+	release, releaseReads := heldUntilReleased(t)
 	var reads atomic.Int32
 	listener, sends := newBroadcastListener(t, broadcastSessions, func(_ http.ResponseWriter, r *http.Request) bool {
-		// The first create's first per-session registry read waits; the create's other read and
-		// each recipient's delivery read after the 201 (envoy_resolve.go) go through.
-		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") && reads.Add(1) == 1 {
-			close(reading)
-			<-release
+		// The first create's two per-session registry reads wait, and the second to arrive says
+		// both are held; each recipient's delivery read after the 201 (envoy_resolve.go) goes
+		// through.
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
+			switch reads.Add(1) {
+			case 1:
+				<-release
+			case 2:
+				close(reading)
+				<-release
+			}
 		}
 		return false
 	})
-	// Registered after the listener's close, so it runs first and a failed test never leaves the
-	// held read blocking that close.
-	t.Cleanup(releaseOnce)
-	handler, database := newTargetedMessageHandler(t, listener.URL)
+	// The server's clock is held, so neither the resolution's budget nor the listener client's
+	// window on each held read ever ends: the first create holds the key for as long as the test
+	// holds its reads.
+	clock := clocktest.Held()
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clock)
 	send := func() *httptest.ResponseRecorder {
 		return postBroadcastKeyed(t, handler, map[string]any{
 			"body": "Status?", "delivery": "btw", "session_ids": []string{"planner", "tester"},
@@ -163,12 +170,15 @@ func TestConcurrentBroadcastsWithOneKeyMakeOneBroadcast(t *testing.T) {
 
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- send() }()
-	testwait.Receive(t, "the first send's read of the registry", reading)
+	testwait.Receive(t, "the first send's reads of the registry", reading)
+	// Both bounds that could end the first send's reads are on the held clock: the resolution's
+	// budget, armed before the reads began, and the window of each held read.
+	clock.AwaitArmed(t, "the first send's resolution budget and the windows of its two held reads", 3)
 	retry := send()
 	if code, _ := refusalOf(t, retry); retry.Code != http.StatusConflict || code != contracts.IdempotencyKeyInFlight {
 		t.Fatalf("a retry while the first runs: status=%d body=%s, want 409 %s", retry.Code, retry.Body.String(), contracts.IdempotencyKeyInFlight)
 	}
-	releaseOnce()
+	releaseReads()
 	first := awaitResponse(t, answered)
 	if first.Code != http.StatusCreated || replayed(first) {
 		t.Fatalf("the first send: status=%d body=%s", first.Code, first.Body.String())
@@ -234,12 +244,14 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 		t.Fatalf("the broadcast has no recipient %q", sessionID)
 		return model.Message{}
 	}
-	claimed := func(sessionID, ago string) {
+	// claimed writes the claim on sessionID's attempt at the database's now() plus from: a negative
+	// from is a claim written that long ago.
+	claimed := func(sessionID string, from time.Duration) {
 		t.Helper()
 		if _, err := database.Pool.Exec(context.Background(),
-			`update message_deliveries set claimed_at = now() - $2::interval where message_id = $1`,
-			recipient(sessionID).ID, ago); err != nil {
-			t.Fatalf("claim %s's attempt %s ago: %v", sessionID, ago, err)
+			`update message_deliveries set claimed_at = now() + make_interval(secs => $2) where message_id = $1`,
+			recipient(sessionID).ID, from.Seconds()); err != nil {
+			t.Fatalf("claim %s's attempt at now() %+v: %v", sessionID, from, err)
 		}
 	}
 	// The planner's frame landed before the process stopped.
@@ -247,9 +259,11 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 		t.Fatalf("deliver the one recipient the process reached: %v", err)
 	}
 	// The tester's sender claimed its attempt and died inside the send: the claim has lapsed.
-	claimed("tester", "5 minutes")
-	// The archivist's sender is alive and inside its claim's lease, so that attempt is its own.
-	claimed("archivist", "0 seconds")
+	claimed("tester", -5*time.Minute)
+	// The archivist's sender is alive and inside its claim's lease, so that attempt is its own. Its
+	// claim stands ahead of the database's now() by what is left of the run (runLeft), so it is
+	// inside model.DeliveryClaimLapse whenever the repeat reads it, however late in the run.
+	claimed("archivist", runLeft(t))
 	// The reviewer's attempt was never claimed at all: the write opened it and nothing took it.
 
 	repeat := postBroadcastKeyed(t, handler, input, "alice", "press-1")
@@ -295,7 +309,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 		return states
 	}
 	want := []string{"archivist 1 pending", "planner 1 sent", "reviewer 1 sent", "tester 1 sent"}
-	testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("the recipients to settle as %v (their states)", want), func() ([]string, bool) {
+	testwait.Until(t, fmt.Sprintf("the recipients to settle as %v (their states)", want), func() ([]string, bool) {
 		settled := settledStates()
 		return settled, equalStrings(settled, want)
 	})

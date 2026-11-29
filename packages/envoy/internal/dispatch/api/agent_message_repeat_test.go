@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -69,8 +71,9 @@ func messageAttempts(t *testing.T, database *store.Store, messageID string) []mo
 
 // commitKeyedMessage writes what alice's keyed send to s1 commits before its delivery starts - the
 // message, and its key holding the message as its recovery point - and nothing else, as a process
-// that died between the commit and the attempt leaves them: the key in flight, leased leasedAgo,
-// or finished with status when status is set.
+// that died between the commit and the attempt leaves them: the key in flight, leased leasedAgo
+// before the database's now() (a negative leasedAgo leases it ahead of now()), or finished with
+// status when status is set.
 func commitKeyedMessage(t *testing.T, database *store.Store, key, body, delivery string, leasedAgo time.Duration, status *int) string {
 	t.Helper()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -95,9 +98,9 @@ func commitKeyedMessage(t *testing.T, database *store.Store, key, body, delivery
 	return id
 }
 
-// strandAttempt opens messageID's first attempt as a sender that claimed it claimedAgo and never
-// came back leaves it: pending, naming sessionID (empty for one stranded before anything was
-// resolved).
+// strandAttempt opens messageID's first attempt as a sender that claimed it claimedAgo before the
+// database's now() (a negative claimedAgo claims it ahead of now()) and never came back leaves it:
+// pending, naming sessionID (empty for one stranded before anything was resolved).
 func strandAttempt(t *testing.T, database *store.Store, messageID, delivery, sessionID string, claimedAgo time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -192,6 +195,15 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" || !holding.CompareAndSwap(false, true) {
 			return false
 		}
+		// net/http watches a request's connection for its client's close only once the request's
+		// body has been read to its end, so the stand-in reads the send's body before it holds the
+		// send: a send Dispatch then gives up ends r.Context(). The fake reads the body again once
+		// the send is released.
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read the held send: %v", err)
+		}
+		r.Body = io.NopCloser(bytes.NewReader(data))
 		close(held)
 		select {
 		case <-release:
@@ -204,7 +216,11 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 	})
 	lifetime, shutDown := context.WithCancel(t.Context())
 	defer shutDown()
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, lifetime: lifetime})
+	// The server's clock is held, so the listener client's window on the held send never ends: the
+	// send answers only once the test releases it, however long the steps before that take.
+	handler, database, _ := newTestServer(t, testServerOptions{
+		envoyURL: listener.URL, lifetime: lifetime, clock: clocktest.Held(),
+	})
 	const body = "Ship it once the checks are green."
 	send := func() *httptest.ResponseRecorder {
 		return postAgentMessageKeyed(t, handler, "s1", map[string]any{"body": body, "delivery": "steer"}, "alice", "press-1")
@@ -214,13 +230,15 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 	go func() { answered <- send() }()
 	testwait.Receive(t, "the send to reach the listener", held)
 	// The deploy's signal, while the listener holds the send. A send cut off by it ends its
-	// listener request at once; given that long, the listener then answers the send the drain
-	// waits for.
+	// listener request at once; once the listener has heard nothing of that for half a second, it
+	// answers the send the drain waits for.
 	shutDown()
-	select {
-	case <-cut:
-	case <-time.After(500 * time.Millisecond):
-	}
+	testwait.Quiet(t, "the listener's report that Dispatch gave up the held send", cut, 500*time.Millisecond,
+		"a send the signal cut off ends at the listener only when Dispatch's HTTP client closes the "+
+			"connection and the stand-in's server reads that close, both on net/http's own goroutines: "+
+			"Dispatch records nothing of a send while the listener holds it, the call is real network "+
+			"I/O, which synctest cannot hold, and no later request is ordered behind that close, so "+
+			"the row holds the answer back for a span a close on loopback crosses many times over")
 	close(release)
 	created := testwait.Receive(t, "the answer of the send in flight at shutdown", answered)
 
@@ -328,7 +346,7 @@ func TestConcurrentSendsUnderOneKeyMakeOneMessage(t *testing.T) {
 func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 	t.Parallel()
 	sending := make(chan struct{})
-	release := make(chan struct{})
+	release, releaseSend := heldUntilReleased(t)
 	var held atomic.Bool
 	listener, sends := newBroadcastListener(t, agentSessions, func(_ http.ResponseWriter, r *http.Request) bool {
 		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" && held.CompareAndSwap(false, true) {
@@ -337,7 +355,9 @@ func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 		}
 		return false
 	})
-	handler, database := newTargetedMessageHandler(t, listener.URL)
+	// The server's clock is held, so the listener client's window on the held send never ends: the
+	// send answers only once the test releases it, after the page has given up.
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 
 	input := map[string]any{"body": "Deploy now.", "delivery": "steer"}
 	data, err := json.Marshal(input)
@@ -357,7 +377,7 @@ func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 	}()
 	testwait.Receive(t, "the send to reach the listener", sending)
 	cancel()
-	close(release)
+	releaseSend()
 	testwait.Receive(t, "the end of the cut-off send", answered)
 
 	var id string
@@ -390,7 +410,9 @@ func TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
 	handler, database := newTargetedMessageHandler(t, listener.URL)
-	id := commitKeyedMessage(t, database, "undelivered", "Still there?", "aside", 0, nil)
+	// The key's lease stands ahead of the database's now() by what is left of the run (runLeft),
+	// so the first retry reads it live however late in the run it comes.
+	id := commitKeyedMessage(t, database, "undelivered", "Still there?", "aside", -runLeft(t), nil)
 	retry := func() *httptest.ResponseRecorder {
 		t.Helper()
 		return postAgentMessageKeyed(t, handler, "s1", map[string]any{"body": "Still there?", "delivery": "aside"}, "alice", "undelivered")
@@ -445,7 +467,9 @@ func TestARetryOfAStrandedSendResumesItsAttempt(t *testing.T) {
 			listener, sends := newBroadcastListener(t, agentSessions)
 			handler, database := newTargetedMessageHandler(t, listener.URL)
 			id := commitKeyedMessage(t, database, "stranded", "Status?", "steer", 0, &created)
-			strandAttempt(t, database, id, "steer", pinned, 0)
+			// The claim stands ahead of the database's now() by what is left of the run (runLeft),
+			// so the first retry reads it live however late in the run it comes.
+			strandAttempt(t, database, id, "steer", pinned, -runLeft(t))
 			retry := func() model.Message {
 				t.Helper()
 				response := postAgentMessageKeyed(t, handler, "s1", map[string]any{"body": "Status?", "delivery": "steer"}, "alice", "stranded")
@@ -488,15 +512,23 @@ func TestARetryIsAnsweredWhileTheListenerIsDown(t *testing.T) {
 	t.Parallel()
 	var down atomic.Bool
 	var asked atomic.Int32
+	// The retry of the undelivered send meets the outage and waits out the listener take-over
+	// before it settles. The server runs on a fake clock the test moves through each backoff of
+	// that take-over while the retry runs (answerWhileCallsAreHeld), and the stand-in counts every
+	// call it serves during the outage, so no move cuts one short.
+	clock := clocktest.New(time.Now())
+	calls := &listenerCalls{}
+	calls.on(clock)
 	listener, sends := newBroadcastListener(t, agentSessions, func(w http.ResponseWriter, _ *http.Request) bool {
 		if !down.Load() {
 			return false
 		}
+		defer calls.took()()
 		asked.Add(1)
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return true
 	})
-	handler, database := newTargetedMessageHandler(t, listener.URL)
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clock)
 	input := map[string]any{"body": "Status?", "delivery": "btw"}
 	created := postAgentMessageKeyed(t, handler, "s1", input, "alice", "before-the-outage")
 	if created.Code != http.StatusCreated {
@@ -517,7 +549,11 @@ func TestARetryIsAnsweredWhileTheListenerIsDown(t *testing.T) {
 	}
 
 	id := commitKeyedMessage(t, database, "undelivered", "Still there?", "aside", 2*time.Minute, nil)
-	retry := postAgentMessageKeyed(t, handler, "s1", map[string]any{"body": "Still there?", "delivery": "aside"}, "alice", "undelivered")
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- postAgentMessageKeyed(t, handler, "s1", map[string]any{"body": "Still there?", "delivery": "aside"}, "alice", "undelivered")
+	}()
+	retry := answerWhileCallsAreHeld(t, clock, calls, answered)
 	if retry.Code != http.StatusCreated || !replayed(retry) {
 		t.Fatalf("a retry of an undelivered send while the listener is down: status=%d body=%s, want the message replayed", retry.Code, retry.Body.String())
 	}

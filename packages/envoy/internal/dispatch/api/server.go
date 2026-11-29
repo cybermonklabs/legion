@@ -259,14 +259,13 @@ type Deps struct {
 	// resolves its caller again (whileCallerResolves), the bound on each listener lookup of a
 	// comment's route and mentions (resolveMentionTarget's mentionLookupTimeout), the read of a
 	// role's holder (roleHolderMayBe), the bound on listRouteRoster's read of the listener's
-	// session list (routeRosterTimeout), the listener client's window, the take-over's tries
-	// (takeoverRetry), the related-item check's allowance
+	// session list (routeRosterTimeout), the budget of a broadcast's resolution of its recipients
+	// (resolveBroadcastSessions, broadcastResolveAllowance), the listener client's window, the
+	// take-over's tries (takeoverRetry), the related-item check's allowance
 	// (relatedBounds), an agent view's wait for its replay (agentStreamReplayTimeout) and the time
 	// each access-log line records (accesslog.HandlerOn), which a test hands AnswersLatency's
-	// clock too. One listener lookup bounds itself on the wall clock instead
-	// (context.WithTimeout), and only the listener client's window of it runs on this clock: a
-	// broadcast's resolution of its recipients (resolveBroadcastSessions,
-	// broadcastResolveAllowance). Nil, which every deployment leaves it, is clock.Real(), for a
+	// clock too. Every bound this package puts on a listener lookup runs on it, as the listener
+	// client's own window does. Nil, which every deployment leaves it, is clock.Real(), for a
 	// server Register builds and for one built directly alike (server.clock); a test passes a
 	// clocktest.Fake and moves it.
 	Clock clock.Clock
@@ -605,10 +604,13 @@ type server struct {
 	// place under the id a create will write, as a refusal whose insert landed but whose answer the
 	// server never read.
 	nearCopyRowID func() string
-	// broadcastResolveBudget overrides the budget a broadcast's recipient resolution runs under;
-	// zero, which every server the deployment builds leaves it, means broadcastResolveTimeout.
-	// Only a test sets it, so a budget that ends before every selected session is read is the
-	// test's choice rather than a race against five seconds of wall clock (INFRA-249).
+	// broadcastResolveBudget overrides the budget a broadcast's recipient resolution runs under,
+	// on the server's clock (Deps.Clock); zero, which every server the deployment builds leaves it,
+	// means broadcastResolveTimeout. Only a test sets it, for a budget already over when the
+	// resolution first looks at it (INFRA-249), as
+	// TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesItsKeyFree needs:
+	// no clock a test moves can give that, since a fake fires a positive budget only once the test
+	// moves it, and the resolution looks before any move can.
 	broadcastResolveBudget time.Duration
 	// mentionLookupBound replaces mentionLookupTimeout, the bound on each try of each listener
 	// lookup a comment's creation makes, for the target that lookup is of (commentLookupBound);
