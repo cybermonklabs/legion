@@ -88,7 +88,12 @@ import {
 import { focusHolder } from "./focus";
 import { nextFrames, settledScrollTop } from "./frames";
 import { drawer, peekTrigger, seedAsk } from "./inbox-drawer";
-import { assigneeFilter, assigneeOptions, openFilterFields } from "./inbox-filter";
+import {
+  assigneeFilter,
+  assigneeOptions,
+  openFilterFields,
+  showPhoneOptions,
+} from "./inbox-filter";
 import {
   askCard,
   askControls,
@@ -119,7 +124,7 @@ import { rowSnooze } from "./keyboard-inbox";
 import { modKey } from "./keyboard-palette";
 import { seedLegionDaemon } from "./legion-seed";
 import { sql } from "./psql";
-import { hasReadingPane } from "./reading-pane";
+import { hasReadingPane, isPhone } from "./reading-pane";
 import { sessionIds } from "./session-ids";
 import { expandedState, settledState, settledValue } from "./settled";
 import {
@@ -958,7 +963,9 @@ test("the Inbox's chips that the line has no room for are listed behind one +N m
 
 /** Where the keyboard focus is, as the chips line reads it: on a chip, by its name, of the line or
  *  of the panel its `+N more` opens; on the row's filter trigger; on Clear filters; or anywhere
- *  else - the body included - with how much of the focused element the reader can see. */
+ *  else - the body included - with how much of the focused element the reader can see. On a phone
+ *  the filter trigger stands in the panel Inbox options opens (`ControlRow`'s `phone`), and with
+ *  that panel shut its place is Inbox options, in the bar at the head of the row. */
 async function focusInRow(
   row: Locator
 ): Promise<{ where: "chip" | "trigger" | "clear" | "elsewhere"; label: string; whole: boolean }> {
@@ -978,7 +985,9 @@ async function focusInRow(
       const label = focused.getAttribute("aria-label") ?? focused.textContent?.trim() ?? "";
       const control = focused.getAttribute("data-control");
       if (control === "chip") return { where: "chip", label, whole } as const;
-      if (control === "panel-trigger") return { where: "trigger", label, whole } as const;
+      const atTrigger =
+        control === "panel-trigger" || focused.getAttribute("aria-label") === "Inbox options";
+      if (atTrigger) return { where: "trigger", label, whole } as const;
       if (label === "Clear filters") return { where: "clear", label, whole } as const;
       return { where: "elsewhere", label, whole } as const;
     },
@@ -1266,8 +1275,12 @@ test("the selection bar gone from the keyboard hands the focus to the row marked
       (await inboxBox(1).getAttribute("aria-label")) ?? ""
     );
     // The bar never held the focus, so it is not the bar's to move: on a control of the page's
-    // own, Escape clears the selection and leaves the focus there.
-    const trigger = control(controlRow(main), CONTROL.panelTrigger).first();
+    // own, Escape clears the selection and leaves the focus there. On a phone the filter trigger
+    // stands in the panel Inbox options opens (`ControlRow`'s `phone`), whose Escape is the
+    // panel's own, so the page's control there is Inbox options, in the bar, which holds it.
+    const trigger = isPhone(page)
+      ? page.getByRole("button", { exact: true, name: "Inbox options" })
+      : control(controlRow(main), CONTROL.panelTrigger).first();
     await mark(inboxBox(1));
     await trigger.focus();
     await page.keyboard.press("Escape");
@@ -4794,8 +4807,12 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
     const thread = await createIssue({ project: "CORE", title: `Nightly mirror at ${at}` });
     await seedCommentThread(thread.key, "Is the nightly job still at 02:00?", "It moved to 03:00.");
     await page.goto("/");
-    const markAll = row.getByRole("button", { exact: true, name: "Mark all read" });
-    const blocked = row.getByRole("button", { name: /^Blocked on you/ });
+    // On a phone Mark all read and Blocked on you stand in the panel Inbox options opens
+    // (`ControlRow`'s `phone`), the row's own line, which is opened first.
+    await showPhoneOptions(page);
+    const pageControls = isPhone(page) ? controlRow(page) : row;
+    const markAll = pageControls.getByRole("button", { exact: true, name: "Mark all read" });
+    const blocked = pageControls.getByRole("button", { name: /^Blocked on you/ });
     await expect(markAll, `${where}: Mark all read is not drawn`).toBeVisible();
     await expect(blocked, `${where}: Blocked on you is not drawn`).toBeVisible();
     await markAll.focus();

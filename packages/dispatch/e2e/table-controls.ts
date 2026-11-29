@@ -14,6 +14,8 @@ import { shownAgentRows } from "./agents";
 import { createAsk, createIssue, createIssueArtifact, createProject, patchIssue } from "./api";
 import { control, controlRow, openFilterPanel } from "./filters";
 import { drawer, peekTrigger } from "./inbox-drawer";
+import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
+import { isPhone } from "./reading-pane";
 import { expandedState, settledState } from "./settled";
 
 /** The eight pages R2 names, spelled as a failure spells them. */
@@ -169,8 +171,10 @@ export async function seedSurfaces(): Promise<SurfaceScene> {
 export interface Surface {
   readonly name: SurfaceName;
   /** What holds this surface's own controls and list: `<main>`, or the dialog the drawer and
-   *  the search bar draw in. Every reading is scoped to it, so the page under a drawer is no
-   *  part of the drawer's reading and the drawer is no part of the page's. */
+   *  the search bar draw in, or on a phone the page's body, which holds `<main>` and the panel
+   *  over it that the Inbox's row draws its first line in (`ControlRow`'s `phone`). Every reading
+   *  is scoped to it, so the page under a drawer is no part of the drawer's reading and the
+   *  drawer is no part of the page's. */
   readonly root: Locator;
   /** The one row of controls. */
   readonly row: Locator;
@@ -181,6 +185,11 @@ export interface Surface {
   readonly head: Locator;
   /** Puts one narrowing on, leaving no panel open. */
   readonly narrow: () => Promise<void>;
+  /** Opens the panel that holds the row's first line - the Inbox's Inbox options on a phone -
+   *  or undefined where the row's first line stands in the page. */
+  readonly openOptions?: () => Promise<void>;
+  /** Shuts that panel again, or undefined where there is none. */
+  readonly shutOptions?: () => Promise<void>;
   /** Opens the surface's filter panel, or undefined where it draws none. */
   readonly panel?: () => Promise<void>;
   /** Opens the surface's display menu, or undefined where it draws none. */
@@ -347,23 +356,37 @@ export async function resetScroll(page: Page, firstRow: Locator): Promise<void> 
   });
 }
 
-/** The Inbox, at `/`, with its first row drawn. */
+/** The Inbox, at `/`, with its first row drawn. On a phone (`isPhone`) its row's first line - the
+ *  Filter trigger, Mark all read, Blocked on you and View - stands in the panel Inbox options
+ *  opens over the page (`ControlRow`'s `phone`): the surface is read through the body, which holds
+ *  the page and that panel, its row is the one in the page, and each act that reaches the first
+ *  line opens that panel first (`showPhoneOptions`), which does nothing on a wider page. */
 async function openInbox(page: Page): Promise<Surface> {
-  const root = page.getByTestId("main-content");
+  const main = page.getByTestId("main-content");
+  const phone = isPhone(page);
+  const root = phone ? page.locator("body") : main;
   await page.goto("/");
   const firstRow = page.locator("[data-inbox-row]").first();
   await expect(firstRow).toBeVisible();
   return {
     name: "Inbox",
     root,
-    row: controlRow(root),
+    row: controlRow(main),
     firstRow,
-    head: root.getByRole("heading", { level: 1, name: "Inbox" }),
-    narrow: () => pickInboxField(page, "type", /^Question,/),
+    head: main.getByRole("heading", { level: 1, name: "Inbox" }),
+    narrow: async () => {
+      await showPhoneOptions(page);
+      await pickInboxField(page, "type", /^Question,/);
+      await hidePhoneOptions(page);
+    },
+    openOptions: phone ? () => showPhoneOptions(page) : undefined,
+    shutOptions: phone ? () => hidePhoneOptions(page) : undefined,
     panel: async () => {
+      await showPhoneOptions(page);
       await openFilterPanel(page, root);
     },
     display: async () => {
+      await showPhoneOptions(page);
       await openDisplay(page, root);
     },
     select: async () => {

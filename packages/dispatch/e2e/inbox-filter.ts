@@ -26,13 +26,23 @@ export function assigneeOptions(page: Page): Locator {
 }
 
 /** On a phone the Inbox page's one bar holds the row of Filter, Mark all read and View under
- *  Inbox options (`PhoneInboxBar`): opens them unless they are open. Nothing to do on a wider
- *  page. The drawer's row stands as it always has, so a row that drives the drawer never calls
- *  this. */
+ *  Inbox options, which opens them in a panel over the list (`ControlRow`'s `phone`): opens it
+ *  unless it is open. Nothing to do on a wider page. The drawer's row stands as it always has, so
+ *  a row that drives the drawer never calls this. */
 export async function showPhoneOptions(page: Page): Promise<void> {
   if (!isPhone(page)) return;
   const trigger = page.getByRole("button", { exact: true, name: "Inbox options" });
   if ((await expandedState("the Inbox's options", trigger)) === "shut") await trigger.click();
+  await expect(page.getByRole("dialog", { name: "Inbox options" })).toBeVisible();
+}
+
+/** Shuts the panel `showPhoneOptions` opens, as a reader does, by Inbox options itself, unless it
+ *  is shut. Nothing to do on a wider page. */
+export async function hidePhoneOptions(page: Page): Promise<void> {
+  if (!isPhone(page)) return;
+  const trigger = page.getByRole("button", { exact: true, name: "Inbox options" });
+  if ((await expandedState("the Inbox's options", trigger)) === "open") await trigger.click();
+  await expect(page.getByRole("dialog", { name: "Inbox options" })).toHaveCount(0);
 }
 
 /** Opens the page's five filter fields unless they are open already, and hands back the panel

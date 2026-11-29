@@ -3017,40 +3017,48 @@ function InboxBody({
   // portalled over the page (`AnchoredPanel`), the selection bar is drawn over the list, and the
   // chips are the one part of the row that may take a second line.
   //
-  // On a phone the header is one bar of 44 px (`PhoneInboxBar`): the shell's navigation, the
-  // page's name with its count, Inbox search, which opens the same search box in the bar, and
-  // Inbox options, which opens Answered by you and a control row of the same Filter trigger, the
-  // page's own controls and the display menu under the bar. The options stand in the page's
-  // flow, so opening them moves the list down by their height. The chips of a narrowed list and
-  // Clear filters stand under the bar in a control row of their own, outside the options: a
-  // narrowed list says so whether or not the options are open.
+  // On a phone the header is the same one control row, whose parts stand in three places
+  // (`ControlRow`'s `phone`): its head is one bar of 44 px (`PhoneInboxBar`) - the shell's
+  // navigation, the page's name with its count, Inbox search, which opens the row's search box in
+  // the bar, and Inbox options - and Inbox options opens the row's panel over the list, which
+  // holds Answered by you and the row's first line: the same Filter trigger, the page's own
+  // controls and the display menu. Opening it moves no row. The chips of a narrowed list and
+  // Clear filters stand under the bar, the row's one more line of 52 px, outside the panel: a
+  // narrowed list says so whether or not the panel is open.
   const header = phonePage ? (
     <div>
-      <PhoneInboxBar
-        // No number while a read it adds up has not answered (`useInboxCount`), as the
-        // navigation's badge draws none then.
-        count={inboxCount ?? 0}
-        onCloseSearch={() => {
-          typeQuery("");
-          setPhoneSearching(false);
-        }}
-        onOpenSearch={openPhoneSearch}
-        options={
-          <>
+      <ControlRow
+        chips={chips}
+        display={displayMenu}
+        onClear={clearFilters}
+        phone={{
+          bar: ({ options, search }) => (
+            <PhoneInboxBar
+              // No number while a read it adds up has not answered (`useInboxCount`), as the
+              // navigation's badge draws none then.
+              count={inboxCount ?? 0}
+              onCloseSearch={() => {
+                typeQuery("");
+                setPhoneSearching(false);
+              }}
+              onOpenSearch={openPhoneSearch}
+              options={options}
+              searchBox={search}
+              searching={phoneSearching}
+            />
+          ),
+          label: "Inbox options",
+          lead: (
             <Link className={`inline-flex text-sm ${linkText} ${linkHoverText}`} to={ANSWERS_PATH}>
               Answered by you
             </Link>
-            <ControlRow display={displayMenu} trigger={filterTrigger}>
-              {pageControls}
-            </ControlRow>
-          </>
-        }
-        searchBox={searchBox}
-        searching={phoneSearching}
-      />
-      {chips === undefined ? null : (
-        <ControlRow chips={chips} className="pb-2" onClear={clearFilters} />
-      )}
+          ),
+        }}
+        search={searchBox}
+        trigger={filterTrigger}
+      >
+        {pageControls}
+      </ControlRow>
       <CredentialRequestsSection credentials={credentials} />
     </div>
   ) : (

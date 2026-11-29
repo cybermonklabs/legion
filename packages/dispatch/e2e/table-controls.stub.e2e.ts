@@ -83,6 +83,10 @@ test("each page draws one row of controls, and nothing else between its title an
         phone,
         searchTerm: SURFACE_SEARCH_TERM,
       });
+      // At a phone's width the Inbox's row draws its first line - its Filter trigger, its own
+      // controls and View - in the panel Inbox options opens over the page (`ControlRow`'s
+      // `phone`), which is opened first; elsewhere there is no such panel.
+      await surface.openOptions?.();
       const where = `${name} at ${size.width}x${size.height}`;
       await expect(surface.row, `${where}: not exactly one control row`).toHaveCount(1);
       const height = Math.round(await heightOf(surface.row));
@@ -151,8 +155,12 @@ test("no narrowing, panel, display menu or selection moves the first row of a li
 
       // Each of the remaining acts draws over the page rather than in it, so each leaves the
       // top exactly where the narrowing left it, and within the same one line of the first
-      // reading.
+      // reading. On a phone the Inbox's row draws its first line in a panel its Inbox options
+      // opens over the page (`ControlRow`'s `phone`): opening and shutting that panel are acts of
+      // their own, and each act that reaches the first line opens it first (`openInbox`).
       for (const [act, run] of [
+        ["the options panel opened", surface.openOptions],
+        ["the options panel shut", surface.shutOptions],
         ["the filter panel opened", surface.panel],
         ["the display menu opened", surface.display],
         ["a row selected", surface.select],

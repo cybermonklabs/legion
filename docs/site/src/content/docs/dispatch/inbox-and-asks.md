@@ -444,8 +444,9 @@ Inbox page itself, since the page already shows everything the drawer would.
 On a phone the Inbox page has one bar, 44 px tall, which scrolls away with the list: **☰** for
 the navigation, **Inbox** with its count, **Inbox search**, which opens the search box in the bar,
 and **Inbox options**, which opens **Answered by you**, **Filter**, **Mark all read**, **Blocked on
-you** and **View** under the bar. The chips of a narrowed list and **Clear filters** stand under
-the bar whether or not the options are open. The first row starts right under the bar, and the
+you** and **View** in a panel over the list, so the list does not move; `Escape` or a tap outside
+closes it. The chips of a narrowed list and **Clear filters** stand under the bar whether or not
+the options are open. The first row starts right under the bar, and the
 first band has no heading over it, so it cannot be folded there; each row still shows its priority
 and its issue or document. While the Inbox loads, or if it fails to load, the Dispatch bar and its
 **Menu** stay at the top.

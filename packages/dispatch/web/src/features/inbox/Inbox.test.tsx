@@ -10067,6 +10067,141 @@ function narrowToPhone(): () => void {
   return () => window_.happyDOM.setViewport({ width: was });
 }
 
+/** The Inbox page on a phone (`narrowToPhone`), its list drawn under its one bar. Answers what
+ *  puts the page and the width back. */
+async function renderPhoneInbox(): Promise<() => void> {
+  const widthWas = narrowToPhone();
+  const rows = [
+    inboxIssue("ask-a", "CORE-1", "Which approach?"),
+    inboxIssue("ask-b", "CORE-2", "Which format?"),
+  ];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const { unmount } = renderInbox("/?group=none");
+  await screen.findByText("Which format?");
+  await screen.findByRole("button", { name: "Inbox options" });
+  return () => {
+    unmount();
+    widthWas();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  };
+}
+
+/** The page's own box around the list and what stands above it: the elements the page draws
+ *  in its flow from the top of the page to the list's first row, each by its tag and its marks. */
+function flowAboveList(): string[] {
+  const first = document.querySelector("[data-inbox-row]");
+  if (first === null) throw new Error("the list draws no row");
+  const drawn: string[] = [];
+  for (const element of document.body.querySelectorAll("*")) {
+    if (element === first) break;
+    if (first.contains(element) || element.contains(first)) continue;
+    const marks = [...element.attributes]
+      .filter((mark) => mark.name.startsWith("data-") || mark.name === "role")
+      .map((mark) => `[${mark.name}=${mark.value}]`)
+      .join("");
+    drawn.push(`${element.tagName.toLowerCase()}${marks}`);
+  }
+  return drawn;
+}
+
+// On a phone Inbox options opens the control row's panel (`ControlRow`'s `phone`), which is
+// portalled over the page: nothing is drawn in the page's flow above the list's first row that
+// was not there before, so no row moves. The panel holds Answered by you, Filter and View.
+test("on a phone, Inbox options opens its panel over the list, and nothing above the first row moves it", async () => {
+  const user = userEvent.setup();
+  const done = await renderPhoneInbox();
+  try {
+    const options = screen.getByRole("button", { name: "Inbox options" });
+    expect(screen.queryByRole("button", { name: "Filter" })).toBeNull();
+    const before = flowAboveList();
+    await user.click(options);
+    const panel = screen.getByRole("dialog", { name: "Inbox options" });
+    expect(options).toHaveAttribute("aria-expanded", "true");
+    expect(options).toHaveAttribute("aria-controls", panel.id);
+    // Portalled to the body, after the page: no part of the page's flow above the first row.
+    expect(panel.parentElement).toBe(document.body);
+    expect(
+      panel.compareDocumentPosition(shortRow("ask-a")) & Node.DOCUMENT_POSITION_PRECEDING
+    ).toBe(Node.DOCUMENT_POSITION_PRECEDING);
+    expect(flowAboveList()).toEqual(before);
+    expect(within(panel).getByRole("link", { name: "Answered by you" })).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "Filter" })).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "View" })).toBeTruthy();
+  } finally {
+    done();
+  }
+});
+
+// The panel is dismissed as every panel is: Escape closes it and hands the focus back to Inbox
+// options, and a press outside it - on the list - closes it too.
+test("on a phone, Escape and a press outside close Inbox options' panel, and Escape hands the focus back to Inbox options", async () => {
+  const user = userEvent.setup();
+  const done = await renderPhoneInbox();
+  try {
+    const options = screen.getByRole("button", { name: "Inbox options" });
+    await user.click(options);
+    const panel = screen.getByRole("dialog", { name: "Inbox options" });
+    expect(panel.contains(document.activeElement)).toBe(true);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Inbox options" })).toBeNull();
+    expect(options).toHaveAttribute("aria-expanded", "false");
+    expect(options).toHaveFocus();
+
+    await user.click(options);
+    expect(screen.getByRole("dialog", { name: "Inbox options" })).toBeTruthy();
+    await user.click(within(shortRow("ask-a")).getByRole("checkbox"));
+    expect(screen.queryByRole("dialog", { name: "Inbox options" })).toBeNull();
+    expect(options).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    done();
+  }
+});
+
+// Filter, opened from the panel, nests in it as the shared panels nest (`AnchoredPanel`): a press
+// in the Filter panel, or in a list opened from it, is no press outside Inbox options' panel, and
+// each Escape closes the innermost one alone, the focus going back to the control that opened it.
+test("on a phone, Filter opened from Inbox options nests in its panel: a press in it keeps both, and each Escape closes the innermost", async () => {
+  const user = userEvent.setup();
+  const done = await renderPhoneInbox();
+  try {
+    const options = screen.getByRole("button", { name: "Inbox options" });
+    await user.click(options);
+    const filter = within(screen.getByRole("dialog", { name: "Inbox options" })).getByRole(
+      "button",
+      { name: "Filter" }
+    );
+    await user.click(filter);
+    const fields = screen.getByRole("dialog", { name: "Filter" });
+    const type = within(fields).getByRole("button", { name: pickNamed("Filter by type") });
+    await user.click(type);
+    const list = await screen.findByRole("listbox", { name: "Type options" });
+    await user.click(within(list).getAllByRole("option")[0] as HTMLElement);
+    expect(screen.getByRole("dialog", { name: "Inbox options" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Filter" })).toBeTruthy();
+
+    // The list, then the Filter panel, then Inbox options' panel.
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox", { name: "Type options" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Filter" })).toBeTruthy();
+    act(() =>
+      within(screen.getByRole("dialog", { name: "Filter" }))
+        .getByRole("button", { name: pickNamed("Filter by type") })
+        .focus()
+    );
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Inbox options" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Filter" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Inbox options" })).toBeNull();
+    expect(options).toHaveFocus();
+  } finally {
+    done();
+  }
+});
+
 /** Where the focus rests: the page's body, else what holds it - a row's mark, or the control by
  *  its label - and the row it stands in. */
 function focusPlace(): string {
