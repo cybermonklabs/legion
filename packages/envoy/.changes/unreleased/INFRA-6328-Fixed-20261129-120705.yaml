@@ -6,7 +6,10 @@ body: |-
   a rolling release replay every message after it. A take-over now keeps a durable that has
   delivered more than the GitHub intake's in-flight window (4) past its ack floor and that no
   holder is bound to, and moves only its delivery to the new holder, which is then delivered again
-  only the messages the durable had not had acknowledged. A stop that releases its hold now also
+  only the messages the durable had not had acknowledged. A network split still repeats every
+  message above the ack floor: a take-over of a process cut off from the network, rather than
+  stopped or killed, creates the durable again at its ack floor and so delivers again every message
+  after the oldest one that process had not settled. A stop that releases its hold now also
   flushes its NATS connection first when it handed nothing back, so the acknowledgements its
   handlers published reach NATS before a standby reads the durable.
 time: 2026-11-29T12:07:05Z

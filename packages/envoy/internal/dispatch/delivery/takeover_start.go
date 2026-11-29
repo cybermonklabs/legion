@@ -102,9 +102,16 @@ func keptConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig) (na
 // is at most that, as the two intakes' durables are. The floor rule below holds it where the
 // durable was delivered at most intakeMaxAckPending stream sequences past its floor, and keeping
 // the durable holds it everywhere else. It does not hold where the take-over cannot keep a durable
-// this rule keeps -- one still bound to a cut-off holder's subject, or one whose config an update
-// cannot move, is created again at its floor (takeOver, keptConfig) -- nor where the stream was cut
-// or created again below what the durable was delivered (below).
+// this rule keeps -- one whose config an update cannot move is created again at its floor
+// (takeOver, keptConfig) -- nor where the stream was cut or created again below what the durable
+// was delivered (below). Nor does it hold for a network split, which repeats every message above
+// the floor. A take-over of a holder cut off rather than stopped or killed, whose connection the
+// server still holds, finds the durable still bound to that holder's subject, which nats-server
+// refuses to move (takeOver), so it creates the durable again at the floor plus one. It delivers
+// again every message above the floor, however far past the floor the holder had been delivered,
+// and none at or below it, and it replaces the holder within intakeHoldTTL plus one
+// durableBindInterval of the holder's last renewal, the bound held_durable.go states for a holder
+// that dies (TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor).
 //
 // A durable with an ack floor starts right after it, the floor the session consumers read
 // (bus.AckFloor, over consumerPosition): created again there, the durable redelivers at once every
