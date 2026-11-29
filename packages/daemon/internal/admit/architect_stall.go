@@ -540,9 +540,9 @@ func architectClaimUnreachable(root record.Issue, row record.PhaseEntry, run rec
 // The later of the admission and the raised entry is the issue's own decision. A root a person
 // answered after a six hour wait comes back to admitted holding the admission row it has held all
 // along, so its admitted moment is six hours old and the bound would be past the moment it
-// resumed. The entry its resume raised is what says when the work came back to it. For a first
-// admission and for a re-admission the two are one moment, since the promotion that takes the
-// slot raises the entry in the same transaction (promoteHolds).
+// resumed. The entry its resume raised is what says when the work came back to it. For the first
+// admission of a run, a new run's included, the two are one moment, since the promotion that takes
+// the slot raises the entry in the same transaction (promoteHolds).
 //
 // The architect can take no turn of the entry before the wake pacing lets its launch out, and a
 // resume lets every launch a pause held out through the pacing, 8 a minute by default. So a root

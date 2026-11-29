@@ -176,11 +176,8 @@ func (e *Engine) leaveWith(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	if err != nil {
 		return err
 	}
-	// A root has no architect above it to tell (tellAbove), so its notice is not composed.
-	if !chains.IsRoot(issue.Key) {
-		if err := e.tellAbove(ctx, tx, chains, issue.Key, status == "done", leftNotice(issue, status, pr, childrenNotDone(chains, issue.Key))); err != nil {
-			return err
-		}
+	if err := e.tellAbove(ctx, tx, chains, issue.Key, status == "done", leftNotice(issue, status, pr, childrenNotDone(chains, issue.Key))); err != nil {
+		return err
 	}
 	for _, key := range chains.Above(issue.Key) {
 		current, err := e.store.Issue(ctx, tx, key)

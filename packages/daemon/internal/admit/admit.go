@@ -124,10 +124,10 @@ type Admission struct {
 	// unclassifiedLogged is the generation at which the tick last logged each issue whose held
 	// row read unclassified (logUnclassified, C2 of dispatch://INFRA-3107). It is this daemon
 	// run's own memory and nothing durable, written and read inside the fact lock alone, so it
-	// takes none of the mutex above. A re-admission raises the generation and clears the phase,
-	// which is a state of that issue the log has not reported, so it is logged again; the
-	// generation is the value rather than half of the key because it never goes back for one
-	// record, which bounds the map at one entry per issue for the life of the run.
+	// takes none of the mutex above. A new run (workflow's NewRun) raises the generation and
+	// clears the phase, which is a state of that issue the log has not reported, so it is logged
+	// again; the generation is the value rather than half of the key because it never goes back
+	// for one record, which bounds the map at one entry per issue for the life of the run.
 	unclassifiedLogged map[string]uint64
 
 	// last is the last read of the project this pass took, and the judgement of the line it
@@ -861,8 +861,8 @@ func (a *Admission) tickRows(ctx context.Context, tx pgx.Tx, final func() (*line
 //
 // The run is the daemon's own: the mark lives in memory and a restart logs each such issue once
 // more, which is what a reader of a fresh run's log wants. It is keyed by the issue's own
-// generation beside its key, so that a re-admission, which raises the generation and clears the
-// phase, is a new state of that issue and earns a line of its own.
+// generation beside its key, so that a new run (workflow's NewRun), which raises the generation
+// and clears the phase, is a new state of that issue and earns a line of its own.
 //
 // Every write of unclassifiedLogged happens here, inside the one fact lock each intake fact
 // holds (intake.ApplyFact), and nothing outside a fact reads it: it needs none of the mutex
@@ -1168,9 +1168,9 @@ func (a *Admission) Reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 // holds, so every issue comes after its parent, and keeps the listing's own order among the issues
 // of one such depth. The workflow records a child only under a recorded parent, so an unrecorded
 // todo child under an unrecorded todo parent of a live tree is recorded in the same pass as that
-// parent, at any depth. A recorded issue is ordered by the same rule, so a root's own listed move —
-// a close, a re-admission — is applied before its children's, which is the order the tree's own
-// events carry: a child's re-entry then reads the tree as that move left it.
+// parent, at any depth. A recorded issue is ordered by the same rule, so a root's own listed move
+// — a close, a `todo` that opens a new run — is applied before its children's, which is the order
+// the tree's own events carry: a child's re-entry then reads the tree as that move left it.
 func parentsFirst(summaries []intake.DispatchIssue) []intake.DispatchIssue {
 	parents := make(map[string]string, len(summaries))
 	for _, summary := range summaries {
@@ -2588,7 +2588,7 @@ func (a *Admission) tellChildrenFirst(ctx context.Context, tx pgx.Tx, issues []r
 // work: its hand-over label or its current Dispatch claim makes a resume unsafe (workflow's
 // Unresumable), so nothing would ever start it again while its record went on saying it waits.
 // Legion starts nothing for it — it is someone else's work now, or a person's move to make — and
-// tells nobody: the controller re-admits nothing for it, and reads it from the state, a root at
+// tells nobody: the controller returns nothing of it to work, and reads it from the state, a root at
 // `phase: done` whose status is one only a running tree has (skill://legion-controller, "What
 // happened before you started"). The log line names why it left. A key Reconcile holds is left for
 // release to apply first, when respectHolds is set. It reports whether it released any.
@@ -3508,7 +3508,7 @@ func stopOutlivedStart(held *record.RoleClaim, owed record.OwedStart) bool {
 	// reach is gone, and its only effect when a slot came would be to start a stopped worker.
 	//
 	// A row above the mark took its number after it, so it is the workflow's own next start of
-	// this worker — a re-admitted tree's promotion, the held phase's retry — and the row is the
+	// this worker — a new run's promotion, the held phase's retry — and the row is the
 	// whole of that start. Ending it would end the way back: the issue would leave the waiting
 	// line, since the line's first part is the issues that owe a start (record.Waiting), and
 	// nothing would start that phase again, the slot repair being no backstop, as it skips a
