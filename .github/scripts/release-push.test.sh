@@ -548,7 +548,10 @@ for path_dir in "${path_dirs[@]}"; do
     fi
   done
 done
-ln -s "$(command -v jq)" "$work/jq-only/jq"
+# jq is linked by its real path: `command -v jq` answers a relative path where a relative PATH entry
+# holds jq, and a link to it from $work/jq-only would point at nothing, failing the control.
+jq_path=$(realpath "$(command -v jq)")
+ln -s "$jq_path" "$work/jq-only/jq"
 check "no jq on PATH: the PATH under test finds git and no jq" \
   "$(is "$(PATH="$work/no-jq" command -v git >/dev/null && echo git)|$(PATH="$work/no-jq" command -v jq || echo none)" "git|none")"
 NPM_TEST_VERSION=2.3.4 PATH="$work/no-jq:$work/jq-only" version_run "$work/v/c" pkg-v --first-npm @example/pkg -- packages/pkg/
