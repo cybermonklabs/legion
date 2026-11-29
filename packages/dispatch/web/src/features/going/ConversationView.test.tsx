@@ -592,6 +592,53 @@ test("the conversation follows new output until the person scrolls up, and New r
   }
 });
 
+// Design v2, state 8, against a browser's order of events: the view follows to its foot, and more
+// output lands before the browser dispatches the scroll that the follow made, so the scroll event
+// reads the view 88 px short of its new foot with no person's input (the tester's trace at cc3ef63d:
+// scrollTop 25 against a scrollHeight of 909 at the conversation's first overflow). It must keep
+// following, as it does for a person who stays at the foot; a person who scrolls up is the test above.
+test("a scroll the follow itself made, read after more output landed, keeps the conversation followed", () => {
+  let send: ((name: string, data: unknown) => void) | undefined;
+  const stream = spyOn(api, "streamGoingRunEvents").mockImplementation((_id, onFrame) => {
+    send = onFrame;
+    return new Promise<void>(() => {});
+  });
+  try {
+    openConversation({ id: "c-1", newest_at: new Date().toISOString(), runs: [record("working")] });
+    renderWithQueries(<Conversation />);
+    const view = screen.getByTestId("going-conversation-view");
+    let height = 1000;
+    let top = 0;
+    // A browser holds scrollTop between 0 and scrollHeight less clientHeight.
+    Object.defineProperty(view, "clientHeight", { configurable: true, value: 200 });
+    Object.defineProperty(view, "scrollHeight", { configurable: true, get: () => height });
+    Object.defineProperty(view, "scrollTop", {
+      configurable: true,
+      get: () => top,
+      set: (value: number) => {
+        top = Math.max(0, Math.min(value, height - 200));
+      },
+    });
+    act(() => send?.("call", { kind: "read", label: "Reading DEMO-15", step: 2, tool: "read" }));
+    expect(view.scrollTop).toBe(800);
+    height = 1088;
+    fireEvent.scroll(view);
+    act(() =>
+      send?.("tool", {
+        items: ["DEMO-15"],
+        kind: "read",
+        label: "Read DEMO-15",
+        step: 2,
+        tool: "read",
+      })
+    );
+    expect(view.scrollTop).toBe(888);
+    expect(screen.queryByTestId("going-new-reply")).toBeNull();
+  } finally {
+    stream.mockRestore();
+  }
+});
+
 // How far the reader follows is of one conversation (class search, entry 71). The side panel keeps
 // one view while the Inbox's Review opens another conversation in it, and that conversation
 // opened at the first one's scroll offset, under "↓ New reply" for output it never had.
