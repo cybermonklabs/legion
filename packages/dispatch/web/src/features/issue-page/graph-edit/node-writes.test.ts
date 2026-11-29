@@ -26,7 +26,7 @@ import { plainWrite, Writes } from "../../writes/write-store";
 import { KEY } from "../decisions-filter/decisions-fixtures";
 import { waitInAct } from "../outline-fixtures";
 import { ANSWER_LINES, CONTROL_LABELS } from "../page-words";
-import { mergeTreePages } from "../tree-read/tree-nodes";
+import { mergeTreePages, nextTreeCursor } from "../tree-read/tree-nodes";
 import {
   outlineQuery,
   readNextTreePage,
@@ -4012,7 +4012,8 @@ test("Move down on the row above a node at a place a refused page leaves unshown
 // The same Outdent, its page refused; the heading is then placed right after the paragraph, a
 // place the server's read does not show either. Move up on the heading passes the paragraph, so
 // it reads the page past the two first, which is refused, and ends with R8's line, sending no
-// `PATCH`. R7's re-read is held out.
+// `PATCH`. Indent on the heading would go under the paragraph, the sibling above it, so the menu
+// offers it as a read of that page too. R7's re-read is held out.
 test("Move up past a node at a place the server's read does not show reads the next page first", async () => {
   const { cursors } = answerPagesHoldingReread(refusedPage);
   const parent = `issue/${KEY}`;
@@ -4033,6 +4034,9 @@ test("Move up past a node at a place the server's read does not show reads the n
     HEADING,
   ]);
   expect(menuVerdicts(client, HEADING).move_up, "the menu's Move up").toEqual({
+    kind: "read_next",
+  });
+  expect(menuVerdicts(client, HEADING).indent, "the menu's Indent").toEqual({
     kind: "read_next",
   });
   let outcome: unknown;
@@ -4177,3 +4181,46 @@ test("an Outdent of a node left right after a sibling past a refused page goes w
     null,
   ]);
 });
+
+// On `converted`, a read that names no next page, the third statement is placed under an ask no
+// node of the read holds, so the server's read does not show its place and the statement stays
+// where the read holds it, right below the second. With no next page named, `planningOf` gives no
+// node as unshown, so Move down on the second statement is a move after the third, in the menu
+// and in the chain, and is taken. Were the third statement unshown there, the move would be a
+// read of a next page that resolves at once, asked again and again with no end: the menu's
+// verdict is read first, so such a case stops on it. R7's re-read is held out.
+test("a move next to a node a read with no next page does not show goes, with no page read", async () => {
+  const { cursors } = answerPagesHoldingReread(refusedPage);
+  const body = { after: null, parent: "ask/<gone>" };
+  const patches = answerPatches(
+    { body: { ...body, placement_seq: "<seq:statement-3>@2" }, status: 200 },
+    {
+      body: { after: STATEMENT, parent: "<criterion>", placement_seq: "<seq:statement-2>@2" },
+      status: 200,
+    }
+  );
+  const { client, writes } = mount(converted);
+  expect(nextTreeCursor(converted), "the read names a next page").toBeUndefined();
+  await act(async () => {
+    await placeNode(client, KEY, STATEMENT, body, "new_below");
+  });
+  await rereadsGone(cursors, 1);
+  expect(heldNode(client, STATEMENT)?.parent?.id, "the statement's parent").toBe("<criterion>");
+  expect(menuVerdicts(client, "<statement-2>").move_down, "the menu's Move down").toEqual({
+    body: { after: STATEMENT, parent: "<criterion>" },
+    kind: "move",
+  });
+  let outcome: unknown;
+  await act(async () => {
+    outcome = await writes().move("<statement-2>", "move_down");
+  });
+  expect(outcome).toEqual({ status: "taken" });
+  expect(patches.calls[1]?.body, "the Move down").toEqual({
+    after: STATEMENT,
+    parent: "<criterion>",
+  });
+  expect(
+    cursors.filter((each) => each !== null),
+    "the next pages read"
+  ).toEqual([]);
+}, 10_000);
