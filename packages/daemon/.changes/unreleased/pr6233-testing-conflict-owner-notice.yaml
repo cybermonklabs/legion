@@ -7,7 +7,8 @@ body: |-
     A base push reads every active pull request on that base in GraphQL batches. A head change
     reads its own pull request. When no merge request covers the conflict, the daemon holds
     the notice until the phase owner can receive it. It tells each launch once for that head
-    and drops the notice when the conflict no longer applies.
+    and drops the notice when the conflict no longer applies. An undelivered notice moves
+    to the next phase owner if the conflict still stands.
 time: 2026-11-29T07:16:31Z
 custom:
     Issue: pr6233

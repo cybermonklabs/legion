@@ -27,7 +27,7 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 	var pr *record.PullRequest
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		issue, pr, err = workflow.ConflictNoticeAt(ctx, r.records, tx, row.Issue, notice)
+		issue, pr, err = workflow.ConflictNoticeAt(ctx, r.records, tx, row.Issue, notice, token)
 		return err
 	}); err != nil {
 		return err

@@ -376,8 +376,9 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, issue rec
 		return err
 	}
 	notice := conflictNoticePayload(issue, pr)
-	fresh, err := e.store.MarkProcessed(ctx, tx, conflictNoticeQueued, conflictNoticeHead(issue.Key, notice))
-	if err != nil || !fresh {
+	head := conflictNoticeHead(issue.Key, notice)
+	told, err := e.store.Processed(ctx, tx, conflictNoticeTold, head)
+	if err != nil || told {
 		return err
 	}
 	role, owner := RoleFor(record.StandsAt(issue)), issue.Key
@@ -395,6 +396,12 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, issue rec
 	}
 	body := record.ConflictNotice(pr)
 	for _, to := range addressed {
+		if queued, err := e.store.QueuedConflictNotice(ctx, tx, issue.Key, to.token, notice); err != nil || queued {
+			return err
+		}
+		if _, err := e.store.MarkProcessed(ctx, tx, conflictNoticeQueued, head); err != nil {
+			return err
+		}
 		if _, err := e.store.MarkProcessed(ctx, tx, conflictNoticeOwner, conflictNoticeAssignment(issue.Key, notice, to.token)); err != nil {
 			return err
 		}

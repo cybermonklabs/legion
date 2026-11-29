@@ -57,6 +57,7 @@ An active testing or review round continues for all of these reasons.
 When no merge is requested, the daemon waits for the phase owner's session and tells it once for that head.
 The owning architect receives the notice when no worker owns the phase.
 A later launch receives the notice only while the same conflict and phase still apply.
+An undelivered notice goes to the new owner if the phase changes and the conflict still applies.
 If a reviewer completes its technical review but required CI cannot run on the conflicting head, the daemon can request the merge without advancing the issue.
 The technical review is not an approval.
 Do not accept code with failed required checks.

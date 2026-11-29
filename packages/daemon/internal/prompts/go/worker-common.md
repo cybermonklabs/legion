@@ -27,6 +27,7 @@ A confirmed conflict does not stop an active testing or review round, even if th
 Entry to either phase withdraws any earlier merge request.
 If no merge request covers the conflict, the daemon waits for the phase owner's session and tells it once for that head.
 A later launch receives the notice if the same conflict still applies to its phase.
+If the phase changes before delivery, the new owner receives the notice if the conflict still applies.
 If a reviewer records the technical review without approval because required CI cannot run, the daemon checks again and can ask the implementer to merge the base.
 Otherwise, if the confirmed conflict remains when the issue enters `merging`, the daemon asks the merger.
 In other phases that still need a mergeable head, an unreadable ruleset, a strict rule or a required check without a green result can still cause a merge request.

@@ -1,13 +1,18 @@
 package daemon
 
 import (
+	"context"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -66,5 +71,51 @@ func TestConflictNoticeWaitsForThePhaseOwner(t *testing.T) {
 	drainAt(t, runner, 20*time.Minute, "the queued conflict no longer applies")
 	if _, delivered := publisher.snapshot(); len(delivered) != 2 {
 		t.Fatalf("delivered %+v after the head moved, want no stale notice", delivered)
+	}
+}
+
+func TestUndeliveredConflictNoticeFollowsThePhase(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	publisher := &holderPublisher{}
+	runner, sup, pool, _ := mergeForwardRunner(t, publisher, nil)
+	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+	ctx := context.Background()
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return runner.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: "tester-claim", Entry: 1})
+	}); err != nil {
+		t.Fatalf("record the tester's phase: %v", err)
+	}
+	publisher.setAbsent(notify.RoleTopicPrefix + string(mustClaimToken(t, key, claim.RoleTester)))
+	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
+		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
+		Rules: &record.BaseRules{Required: []string{"ci"}}, ReadAt: time.Now().Add(-2 * time.Minute)}
+	applyFact(t, pool, "github", "conflict-first", read, engine)
+	read.ReadAt = read.ReadAt.Add(time.Minute)
+	applyFact(t, pool, "github", "conflict-second", read, engine)
+	applyFact(t, pool, "api", "tester-passed", intake.HandoffComplete{Issue: key, Generation: 1, Role: claim.RoleTester,
+		Claim: "tester-claim", Commit: read.HeadSHA, Verdict: "pass", Summary: "tested", HandoffRecord: "test-1", HandoffVersion: 1}, engine)
+	if issue, _, err := issueRecord(ctx, pool, runner.records, key); err != nil || issue == nil || issue.Phase != phase.Reviewing {
+		t.Fatalf("issue after the tester's pass: %+v, %v; want reviewing", issue, err)
+	}
+
+	// The reviewer now owns the phase, but the old notice has never had a delivery attempt.
+	token := launchedClaim(t, sup, key, key, claim.RoleReviewer)
+	machine, ok := sup.Machine(token)
+	if !ok {
+		t.Fatal("the reviewer has no claim")
+	}
+	publisher.holdBy(func() string { return machine.Claim().Session })
+	drainAt(t, runner, 4*time.Minute, "the reviewer owns the conflicting head")
+	_, delivered := publisher.snapshot()
+	want := record.ConflictNotice(&record.PullRequest{Repo: read.Repo, Number: read.Number, HeadSHA: read.HeadSHA, Base: read.Base})
+	var topics []string
+	for _, message := range delivered {
+		if message.message == want {
+			topics = append(topics, message.topic)
+		}
+	}
+	if len(topics) != 1 || topics[0] != notify.RoleTopicPrefix+string(token) {
+		t.Fatalf("conflict notice topics = %v, want one to the new phase owner", topics)
 	}
 }

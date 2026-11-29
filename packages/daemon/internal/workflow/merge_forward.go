@@ -125,13 +125,15 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 // ask their role still owes. Without an owed ask, merging asks the merger about a recorded
 // conflict. An outstanding ask carried to another phase is reconsidered with no fresh rules.
 func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) error {
-	if issue.Phase == phase.Implementing {
-		_, err := e.clearMergeForward(ctx, tx, issue.Key)
-		return err
-	}
 	pr, err := e.store.PullRequest(ctx, tx, issue.Key)
 	if err != nil || pr == nil {
 		return err
+	}
+	if issue.Phase == phase.Implementing {
+		if err := e.dropMergeForward(ctx, tx, pr); err != nil {
+			return err
+		}
+		return e.carryConflictNotice(ctx, tx, issue, pr)
 	}
 	if classify.ConflictDefersForRound(issue) {
 		if err := e.withdrawUnowed(ctx, tx, issue, pr); err != nil {
@@ -158,7 +160,10 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, issue recor
 			}
 		}
 	}
-	return e.withdrawUnowed(ctx, tx, issue, pr)
+	if err := e.withdrawUnowed(ctx, tx, issue, pr); err != nil {
+		return err
+	}
+	return e.carryConflictNotice(ctx, tx, issue, pr)
 }
 
 // heldWorker is the worker of the phase issue stands at that the merge owed at the head pr stands
@@ -542,11 +547,18 @@ func (e *Engine) clearMergeForward(ctx context.Context, tx pgx.Tx, issue string)
 		return nil, err
 	}
 	before := *pr
-	pr.MergeForward = nil
-	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+	if err := e.dropMergeForward(ctx, tx, pr); err != nil {
 		return nil, err
 	}
 	return &before, nil
+}
+
+func (e *Engine) dropMergeForward(ctx context.Context, tx pgx.Tx, pr *record.PullRequest) error {
+	if pr.MergeForward == nil {
+		return nil
+	}
+	pr.MergeForward = nil
+	return e.putPullRequest(ctx, tx, *pr)
 }
 
 // mergeForwardLanded records that a merge forward landed (dispatch://INFRA-4374 R1): pr's head,
