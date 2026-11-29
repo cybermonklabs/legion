@@ -79,7 +79,11 @@ func phaseOwnerOf(t *testing.T, run *uint64) *harness {
 // that answers while a read of the claim's row is owed, after a refused claim write whose read
 // failed, touches neither the claim nor the store (rereadWait): it ends the send, one Error line
 // names the commit, and the machine carries the commit until the read lands, writes it once the
-// window after that read ends, and names it in the next prompt.
+// window after that read ends, and names it in the next prompt. A refused write of the commit for
+// a send that is no longer the pending task's, the adoption of an older send answering after the
+// task moved on, ends that send too (leftEdits): one Error line names the commit, and the machine
+// carries the commit across the rebuild, writes it once the window ends, and names it in the next
+// prompt, which sends the task under its own id.
 func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 	task := RequestDeliver{Claim: testToken, ID: "outbox:41", Task: "implement the plan", Phase: phase.Implementing, Generation: 1}
 	names := runtime.Adoption{EditsCommits: []string{staleEditsCommit}}
@@ -328,6 +332,47 @@ func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 		h.observe(runtime.Alive) // the sweep's send
 		if sent := h.wantPrompts(2)[1]; !namesTheEdits(sent.Message) {
 			t.Fatalf("the next prompt was %q, want it naming %s", sent.Message, staleEditsCommit)
+		}
+	})
+
+	t.Run("a refused write of the commit for a send that is no longer the task's carries the commit across the rebuild, and the next prompt names it", func(t *testing.T) {
+		h := adoptingHarness(t)
+		s := &refusingStore{memStore: h.store, err: checkRefusal(), now: h.clock.Now}
+		h.m.deps.Store = s
+		// The task's prompt is lost on the way, so the task waits unsent and its send's goroutine
+		// has ended (h.must waits for it): no send of the harness races the direct call below.
+		h.conn.FailPrompt(errBoom)
+		h.must(task)
+		h.wantPrompts(1)
+
+		// The store refuses the claim write that records the commit, of a send that is neither the
+		// machine's nor of the pending task: the adoption of an older send answering after the task
+		// moved on.
+		s.refuseWhere(func(_ string, c Claim) bool { return len(c.LeftEdits.Commits) > 0 })
+		mark := s.mark()
+		h.m.mu.Lock()
+		send := &sending{id: "outbox:40", generation: h.m.claim.Generation}
+		h.m.mu.Unlock()
+		next, prompt, outcome := h.m.leftEdits(h.ctx, send, []string{staleEditsCommit})
+		if outcome != leftEditsEnded || prompt != "" || !reflect.DeepEqual(next, Delivery{}) {
+			t.Fatalf("leftEdits answered %+v, %q, outcome %d; want an empty delivery and prompt, and the send ended (%d)", next, prompt, outcome, leftEditsEnded)
+		}
+		s.wantOneRefusalLast(t, mark, "")
+		s.refuseWhere(nil)
+		if lines := h.logs.lines("level=ERROR", staleEditsCommit); len(lines) != 1 {
+			t.Fatalf("Error lines naming %s = %d (%v), want one", staleEditsCommit, len(lines), lines)
+		}
+		if lines := h.logs.lines("the claim's next prompt names the commit"); len(lines) != 0 {
+			t.Fatalf("false Warn lines = %v, want none", lines)
+		}
+
+		h.advance(testProbe)
+		h.wantLeftEdits([]string{staleEditsCommit}, "", "once the window after the refusal ends")
+		h.conn.FailPrompt(nil)
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
+		h.observe(runtime.Alive) // the sweep's send
+		if sent := h.wantPrompts(2)[1]; sent.DeliveryID != task.ID || !namesTheEdits(sent.Message) {
+			t.Fatalf("the next prompt was %+v, want the task %s naming %s", sent, task.ID, staleEditsCommit)
 		}
 	})
 }
