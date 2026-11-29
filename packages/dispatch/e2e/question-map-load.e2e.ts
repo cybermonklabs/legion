@@ -72,6 +72,7 @@ import {
   rotateLiveSockets,
 } from "./api";
 import { expect, type Page, type Request, type Response, test } from "./test";
+import { watchTraffic } from "./traffic";
 import { asUser } from "./users";
 
 /** One shape of the seeded issue A. */
@@ -742,17 +743,7 @@ test("unknown event types refresh only their issue over eight events per minute"
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const gets: string[] = [];
-    const inFlight = new Set<Request>();
-    page.on("request", (request) => {
-      const url = new URL(request.url());
-      if (request.method() === "GET" && url.pathname.startsWith("/api/")) {
-        gets.push(`${url.pathname}${url.search}`);
-        inFlight.add(request);
-      }
-    });
-    page.on("requestfinished", (request) => inFlight.delete(request));
-    page.on("requestfailed", (request) => inFlight.delete(request));
+    const { gets, quietFor } = watchTraffic(page);
     const rewritten: string[] = [];
     const resumes: string[] = [];
     const unscoped: string[] = [];
@@ -812,7 +803,7 @@ test("unknown event types refresh only their issue over eight events per minute"
       .toBe(true);
     // Observe the normal refresh window before counting events, so reader-startup work cannot enter a measured event row.
     await delay(SETTLE_MS);
-    await expect.poll(() => inFlight.size).toBe(0);
+    await expect.poll(() => quietFor(0)).toBe(true);
     const loaded = [...gets];
     for (const path of [
       `/api/v1/issues/${unrelated.key}/summary`,
@@ -839,13 +830,23 @@ test("unknown event types refresh only their issue over eight events per minute"
     );
     // Place each event midway between real polling ticks while every client timer keeps running.
     await delay(pollPhaseMs);
-    await expect.poll(() => inFlight.size).toBe(0);
+    await expect.poll(() => quietFor(0)).toBe(true);
     gets.length = 0;
-    const rows: { event: number; at: number; reads: string[] }[] = [];
     const started = performance.now();
+    // A real workspace-level priority event carries no issue, document or project id.
+    await createPriority(
+      { id: "compatibility-unscoped", title: "Compatibility unscoped event" },
+      BOB
+    );
+    await expect.poll(() => unscoped.length).toBe(1);
+    await expect(page.getByRole("button", { name: "Reload", exact: true })).toBeVisible();
+    // Watch a whole refresh window for forbidden reads; an empty synchronous queue alone cannot prove the event starts none.
+    await delay(SETTLE_MS);
+    expect(gets, "an unknown event with no identifiers starts no reads").toEqual([]);
+    const rows: { event: number; at: number; reads: string[] }[] = [];
     for (let index = 0; index < 8; index += 1) {
       // Schedule real server writes seven and a half seconds apart; the client refresh timers must keep running between them.
-      await delay(Math.max(0, started + index * cadenceMs - performance.now()));
+      await delay(Math.max(0, started + (index + 1) * cadenceMs - performance.now()));
       const start = gets.length;
       const at = performance.now();
       await patchIssue(changed.key, { title: `Changed reference ${index}` }, BOB);
@@ -853,7 +854,7 @@ test("unknown event types refresh only their issue over eight events per minute"
       // Observe the entire refresh window, including delayed family reads, rather than ending when the first reference text changes.
       await delay(SETTLE_MS);
       await expect(turns).toContainText(`Changed reference ${index}`);
-      await expect.poll(() => inFlight.size).toBe(0);
+      await expect.poll(() => quietFor(0)).toBe(true);
       rows.push({ event: index, at, reads: gets.slice(start) });
     }
     console.log(JSON.stringify({ compatibility: shapeName, events: rewritten, rows }));
@@ -887,23 +888,6 @@ test("unknown event types refresh only their issue over eight events per minute"
     // Keep the refresh timers running for their full window to prove a known correction still reaches the reopened reader.
     await delay(SETTLE_MS);
     await expect(turns).toContainText("Known correction after resume");
-    // A real workspace-level priority event carries no issue, document or project id.
-    await page.reload();
-    await expect(turns).toContainText("Known correction after resume");
-    await expect(turns).toContainText("Unrelated cached block.");
-    // Observe the startup refresh window after navigation, so the no-identifier assertion measures only its own subsequent event.
-    await delay(SETTLE_MS);
-    await expect.poll(() => inFlight.size).toBe(0);
-    gets.length = 0;
-    await createPriority(
-      { id: "compatibility-unscoped", title: "Compatibility unscoped event" },
-      BOB
-    );
-    await expect.poll(() => unscoped.length).toBe(1);
-    await expect(page.getByRole("button", { name: "Reload", exact: true })).toBeVisible();
-    // Watch a whole refresh window for forbidden reads; an empty synchronous queue alone cannot prove the event starts none.
-    await delay(SETTLE_MS);
-    expect(gets, "an unknown event with no identifiers starts no reads").toEqual([]);
   } finally {
     await alice.close();
   }
