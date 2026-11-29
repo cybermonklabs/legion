@@ -18,6 +18,7 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { focusVisibleRing, quoteAccentBorder } from "../../theme/classes";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { liveTextQueryOptions, ProofDocument, type ProofDocumentProps } from "../doc/ProofDocument";
+import { moveTheBox } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { holdSection, type SectionHold } from "./pane-placement";
 
@@ -303,7 +304,7 @@ function useDocumentAtBlock({
         // offset the question before it left. A section whose own heading is not drawn is
         // written not at all, as it is not today: the start of the document is not where it is.
         if (headingId === undefined) {
-          column.scrollTop = 0;
+          moveTheBox(column, -column.scrollTop);
         } else if (heading !== null) {
           scrollElementToTop(heading, column);
         }
