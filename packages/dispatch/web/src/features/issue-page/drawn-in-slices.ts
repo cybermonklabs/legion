@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
+import { notePageScroll, scrollPageBy } from "./page-scroll";
 import { abortOnReaderAct } from "./useNodeEditing";
 
 /**
@@ -555,7 +556,11 @@ function keepReference(
   // as the next target: a series of subpixel differences otherwise adds up to whole pixels.
   const wanted = reference.top - ledger.scrollBefore;
   const moved = Math.round(top) - Math.round(wanted);
-  if (moved !== 0) window.scrollBy({ behavior: "instant", top: moved });
+  // The page's own anchoring, which a hold goes on through (`page-scroll.ts`): its scroll, or,
+  // where the browser's anchoring for these rows moved the window and left the reference where it
+  // stood, the place that left it.
+  if (moved !== 0) scrollPageBy({ behavior: "instant", top: moved });
+  else if (window.scrollY !== ledger.scrollBefore) notePageScroll();
   const scrolled = window.scrollY;
   ledger.scrollY = scrolled;
   ledger.reference = { above: drawnAbove(ledger, at), key: reference.key, top: wanted + scrolled };

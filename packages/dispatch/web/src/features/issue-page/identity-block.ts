@@ -1,5 +1,6 @@
 import { type RefObject, useEffect, useLayoutEffect, useState } from "react";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
+import { scrollPageBy } from "./page-scroll";
 
 /**
  * How tall the band that stays at the top of the screen is right now, on the document element,
@@ -41,7 +42,8 @@ export const CLEARANCE = 8;
  * Each height is the one number its owner publishes rather than a measurement taken here, so
  * nothing guesses at it. An element already whole and clear is left where it is, so a key never
  * scrolls the page for nothing; one under the foot's box is scrolled up until its bottom clears
- * the box where it fits between the two, and to the top band otherwise.
+ * the box where it fits between the two, and to the top band otherwise. The scroll is the page's
+ * own (`page-scroll.ts`), which a hold on the element goes on through.
  *
  * Details' drawer (`margin/Margin.tsx`) is a layer over the page, the block included, with a
  * scroll box of its own: a target inside it is brought into that box, and the page under it,
@@ -61,7 +63,7 @@ export function bringOnScreen(element: HTMLElement): void {
   const floor = window.innerHeight - height(FOOT_HEIGHT_PROPERTY);
   const box = element.getBoundingClientRect();
   if (box.top >= clear && box.bottom <= floor) return;
-  window.scrollBy({
+  scrollPageBy({
     top:
       box.bottom > floor && box.height <= floor - clear
         ? box.bottom - floor + CLEARANCE

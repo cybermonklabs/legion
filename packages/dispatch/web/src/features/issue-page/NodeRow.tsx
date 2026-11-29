@@ -65,6 +65,7 @@ import { documentWord } from "./node-row-chip";
 import { shortDay } from "./node-time";
 import { type ThreadMark, ThreadReadMark } from "./outline-thread-read";
 import { type OutlineWriter, replyItemOf, takesAnswer, useOutlineWriter } from "./outline-writer";
+import { scrollPageBy } from "./page-scroll";
 import { authorText, freeze, pageChrome } from "./page-structure";
 import {
   ANSWER_LINES,
@@ -686,7 +687,7 @@ function belowWhatStays(element: HTMLElement, below: number): void {
   const stays = Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop);
   if (!Number.isFinite(stays)) return;
   const top = element.getBoundingClientRect().top;
-  if (top < stays) window.scrollBy({ top: top - stays - below });
+  if (top < stays) scrollPageBy({ top: top - stays - below });
 }
 
 /** The kinds of node the page draws no tag for: what somebody said, which is the conversation's

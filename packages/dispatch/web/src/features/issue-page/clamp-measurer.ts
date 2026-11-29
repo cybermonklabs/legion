@@ -1,5 +1,7 @@
 import { flushSync } from "react-dom";
 
+import { scrollPageBy } from "./page-scroll";
+
 /** The prototype's `CUT_LINES`: how many lines of an agent's words or an answered question a row
  *  draws before it cuts them. */
 const CUT_LINES = 6;
@@ -311,11 +313,11 @@ class ClampMeasurer {
     if (anchor === undefined) this.#write(read);
     else {
       // The rows draw their cuts now, in this frame, so the anchor's new top can be read and the
-      // page scrolled before the frame is painted.
+      // page scrolled before the frame is painted, by the page's own scroll (`page-scroll.ts`).
       flushSync(() => this.#write(read));
       if (anchor.element.isConnected) {
         const moved = anchor.element.getBoundingClientRect().top - anchor.top;
-        if (moved !== 0) window.scrollBy({ behavior: "instant", top: moved });
+        if (moved !== 0) scrollPageBy({ behavior: "instant", top: moved });
       }
     }
     if (this.#due.size > 0) this.#frame = window.requestAnimationFrame(this.#measure);

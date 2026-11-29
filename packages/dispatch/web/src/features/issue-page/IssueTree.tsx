@@ -37,6 +37,7 @@ import { useFocusBranch, useTakeOutlineRequest } from "./outline-request";
 import type { ThreadMark } from "./outline-thread-read";
 import { conversationItem, useOutlineWriter } from "./outline-writer";
 import { pageRequestedEngine } from "./page-engine-load";
+import { abortOnForeignScroll, notePageScroll, scrollPageBy } from "./page-scroll";
 import { authorText, KEY_REPORTS, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, nodeStateWord } from "./page-words";
 import { type Press, trackPress, usePressFocus } from "./press-focus";
@@ -1645,6 +1646,15 @@ function CrumbName({ node }: { node: TreeNode }): ReactNode {
  * header and not the row. Measured with the comments' read answering after the question's, the
  * question opened on at 496 px down a 900 px screen ended 2854 px down, at the page's top. A
  * reader's own act (`READER_ACTS`) ends the hold, and so does the focus having left the row.
+ * So does a scroll of the window the page did not make (`page-scroll.ts`) - a script's, find in
+ * page's, an assistive tool's - as a reader's act does: the page then grows without moving the
+ * window from where that scroll put it. At 390 px a row scrolled the window to the top after the
+ * opening had landed on the question, and the rest of the outline, drawn after the question's
+ * screen, grew the page in the frame after: the hold scrolled the header out of sight again. The
+ * page's own scrolls - the landing's, its guard's, the hold's own and the slices' anchoring - do
+ * not end it, so a landing still holds while the outline arrives. Where the page grows, the
+ * window as that growth left it, the browser's own anchoring for it included, is the page's; a
+ * scroll the page did not make is read first, in the frame's scroll steps, before the growth is.
  * Answers the hold, which aborting ends sooner.
  *
  * It is exported for the page's views, which are to draw trees of their own and hold the row
@@ -1652,10 +1662,15 @@ function CrumbName({ node }: { node: TreeNode }): ReactNode {
  */
 export function holdOnScreen(row: HTMLElement): AbortController {
   const hold = abortOnReaderAct();
+  abortOnForeignScroll(hold);
   if (typeof ResizeObserver === "undefined") return hold;
   const grown = new ResizeObserver(() => {
-    if (row.contains(document.activeElement)) bringOnScreen(row);
-    else hold.abort();
+    if (!row.contains(document.activeElement)) {
+      hold.abort();
+      return;
+    }
+    notePageScroll();
+    bringOnScreen(row);
   });
   grown.observe(document.body);
   hold.signal.addEventListener("abort", () => grown.disconnect());
@@ -1777,7 +1792,7 @@ function keepPlacedAsLineGrows(row: HTMLElement, line: HTMLElement, signal: Abor
   const placed = row.getBoundingClientRect().top;
   const grown = new ResizeObserver(() => {
     const moved = row.getBoundingClientRect().top - placed;
-    if (row.isConnected && moved !== 0) window.scrollBy({ top: moved });
+    if (row.isConnected && moved !== 0) scrollPageBy({ top: moved });
   });
   grown.observe(line);
   signal.addEventListener("abort", () => grown.disconnect());
