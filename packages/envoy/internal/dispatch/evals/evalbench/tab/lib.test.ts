@@ -52,6 +52,7 @@ import {
   type PayloadFrame,
   PROFILE_INTERVAL_US,
   partsText,
+  passPartsText,
   payloadSplitLines,
   payloadTexts,
   profileLines,
@@ -68,6 +69,7 @@ import {
   sectionsDrawn,
   sectionsPainted,
   serverLines,
+  slowPassOf,
   sourceFileName,
   sourceMapLookup,
   sourceMapsOf,
@@ -1441,5 +1443,79 @@ describe("the functions the page runs", () => {
     expect(run(sectionsPainted, record({ ci: painted }, [7, 8, 9]), ["ci"])).toBe(true);
     expect(run(sectionsPainted, record({ ci: painted }, [7]), ["ci"])).toBe(false);
     expect(run(sectionsPainted, undefined, ["cards"])).toBe(false);
+  });
+});
+
+describe("the refresher's slow passes", () => {
+  const T = Date.UTC(2026, 10, 29, 18, 0, 0, 0);
+  /** A line in slog's text form, as the server writes it, logged at `time`. */
+  const logLine = (time: string, level: string, msg: string, attrs: Record<string, unknown>) =>
+    `time=${time} level=${level} msg=${JSON.stringify(msg)} ${Object.entries(attrs)
+      .map(([key, value]) => `${key}=${value}`)
+      .join(" ")}`;
+  /** A pass's parts line (evals' refreshed.logSlow), each part's ms by its name, the rest 0. */
+  const slow = (time: string, total: number, parts: Record<string, number>) =>
+    logLine(time, "INFO", LOGGED.slowPass, {
+      total_ms: total,
+      batch: "none",
+      yielded: false,
+      walks_left: false,
+      pages: 1,
+      changes: 3,
+      ...Object.fromEntries(
+        ["drain", "seed", "horizon", "changes", "events", "settings", "kept", "defaults", "work"]
+          .concat(["commit", "owed", "walk_reads", "delivery_walk", "next"])
+          .map((part) => [`${part}_ms`, parts[part] ?? 0])
+      ),
+    });
+  const iso = (at: number) => new Date(at).toISOString();
+  const log = [
+    // A page of pass A, which began 0.4 ms after T: a debug line, not a parts line.
+    logLine(iso(T + 120), "DEBUG", LOGGED.page, {
+      after: 4,
+      through: 7,
+      pass_began_unix_us: T * 1000 + 400,
+    }),
+    // Pass A, 140.7 ms, logged as it ended: its moment and its total each cut to the millisecond.
+    slow(iso(T + 141), 140, { horizon: 1, changes: 30, events: 2, work: 90, commit: 12, owed: 5 }),
+    // Pass B began at once after it, 450.9 ms.
+    slow(iso(T + 592), 450, { changes: 41, work: 380, commit: 29 }),
+    // Pass C began at T + 700 and took under 100 ms: no line. Pass D began at T + 1000, logged in
+    // another zone's offset.
+    slow("2026-11-29T19:00:01.130+01:00", 120, { settings: 100, commit: 20 }),
+  ];
+  const read = async (): Promise<Logged[]> => {
+    const dir = mkdtempSync(join(tmpdir(), "evalbench-passes-"));
+    try {
+      writeFileSync(join(dir, "server.log"), `${log.join("\n")}\n`);
+      return await serverLines(join(dir, "server.log"), 0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  test("each pass's parts line, matched by its beginning: none for a pass under 100 ms", async () => {
+    const lines = await read();
+    expect(lines.map((line) => line.msg)).toEqual([
+      LOGGED.page,
+      LOGGED.slowPass,
+      LOGGED.slowPass,
+      LOGGED.slowPass,
+    ]);
+    const began = lines[0]?.at("pass_began_unix_us") ?? null;
+    expect(slowPassOf(lines, began)).toBe(lines[1] ?? null);
+    expect(slowPassOf(lines, T + 141.5)).toBe(lines[2] ?? null);
+    expect(slowPassOf(lines, T + 700)).toBeNull();
+    expect(slowPassOf(lines, T + 1000)).toBe(lines[3] ?? null);
+    expect(slowPassOf(lines, null)).toBeNull();
+  });
+
+  test("a pass's parts above 0, in the line's order", async () => {
+    const lines = await read();
+    expect(passPartsText(slowPassOf(lines, T + 0.4))).toBe(
+      "[horizon:1,changes:30,events:2,work:90,commit:12,owed:5]"
+    );
+    expect(passPartsText(slowPassOf(lines, T + 1000))).toBe("[settings:100,commit:20]");
+    expect(passPartsText(null)).toBe("none");
   });
 });

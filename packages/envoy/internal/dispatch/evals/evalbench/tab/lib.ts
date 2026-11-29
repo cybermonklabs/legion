@@ -2668,16 +2668,19 @@ export class Replay {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The server's debug lines
+// The server's log lines
 
-/** The messages of the server's debug lines the steps read (cmd/dispatch/README.md, Logging): a
- *  page of the eval day-row refresher that read changes, a read of the change log by the live
- *  hub, a recompute of the hub, and a snapshot or delta a live socket wrote. */
+/** The messages of the server's lines the steps read (cmd/dispatch/README.md, Logging): at debug,
+ *  a page of the eval day-row refresher that read changes, a read of the change log by the live
+ *  hub, a recompute of the hub, and a snapshot or delta a live socket wrote; and at info, the parts
+ *  of a refresher pass of 100 ms or more (evals' refreshed.logSlow: its slowPass, a constant no
+ *  setting of the server's moves, so a faster pass logs no parts). */
 export const LOGGED = {
   page: "dispatch: the eval day-row refresher read a page of changes",
   changes: "dispatch: delivery live hub read changes",
   recompute: "dispatch: delivery live hub timed a recompute",
   frame: "dispatch: live socket wrote a frame",
+  slowPass: "dispatch: the eval day-row refresher's pass took 100 ms or more",
 } as const;
 
 /** One of slog's attributes in a line of its text form, `key=value` or `key="quoted value"`. */
@@ -2710,6 +2713,58 @@ export class Logged {
     const micros = this.number(key);
     return micros === null || micros === 0 ? null : micros / 1000;
   }
+
+  /** The line's attributes' keys, in the order the line holds them. */
+  keys(): string[] {
+    return [...this.attrs.keys()];
+  }
+
+  /** When the server logged the line (slog's `time`, to the millisecond), in milliseconds since
+   *  the epoch, null where the line states no moment. */
+  loggedAt(): number | null {
+    const at = Date.parse(this.text("time"));
+    return Number.isFinite(at) ? at : null;
+  }
+}
+
+/** How far a slow pass's beginning, read off its line (slowPassOf), may stand from the beginning a
+ *  page line states and still be that pass's: the line's moment and its total_ms are each cut to
+ *  the millisecond, and the pass logs its parts a few microseconds after its last part ends. A pass
+ *  that logs its parts runs 100 ms or more, so two such passes' beginnings stand that far apart. */
+const PASS_MATCH_MS = 25;
+
+/** The parts line (LOGGED.slowPass) of the refresher pass that began at `began`, milliseconds
+ *  since the epoch (a page line's pass_began_unix_us), null where `began` is unread or the server
+ *  logged none for it: a pass under 100 ms logs no parts. The pass logs the line as it ends, so its
+ *  moment less its `total_ms` is its beginning; the line whose beginning so read is nearest
+ *  `began`, within PASS_MATCH_MS, is the pass's. */
+export function slowPassOf(lines: readonly Logged[], began: number | null): Logged | null {
+  if (began === null) return null;
+  let best: Logged | null = null;
+  let bestGap = PASS_MATCH_MS;
+  for (const line of lines) {
+    const logged = line.msg === LOGGED.slowPass ? line.loggedAt() : null;
+    const total = line.number("total_ms");
+    if (logged === null || total === null) continue;
+    const gap = Math.abs(logged - total - began);
+    if (gap <= bestGap) {
+      best = line;
+      bestGap = gap;
+    }
+  }
+  return best;
+}
+
+/** A slow pass's parts on a trace line: each part its line states (`<part>_ms`, total_ms aside)
+ *  that took more than 0 ms, in the line's order, `[<part>:<ms>,…]`; `none` where no line was
+ *  matched (slowPassOf). */
+export function passPartsText(line: Logged | null): string {
+  if (line === null) return "none";
+  const parts = line
+    .keys()
+    .filter((key) => key.endsWith("_ms") && key !== "total_ms" && (line.number(key) ?? 0) > 0)
+    .map((key) => `${key.slice(0, -"_ms".length)}:${line.number(key)}`);
+  return `[${parts.join(",")}]`;
 }
 
 /** How many bytes the server's log at path holds now, 0 where it does not exist yet: where a read

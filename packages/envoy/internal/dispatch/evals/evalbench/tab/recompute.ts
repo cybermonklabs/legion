@@ -44,18 +44,22 @@
 // its own change written and entered in the change log (a job write's in its own transaction; a
 // facts write's by the Legion facts pass), the eval day-row refresher's page that was running as
 // the write committed (its pass's beginning, its rewrite's commit and its end), the refresher's
-// pass and the page that read the write's change, the page's rewrite of the family's day rows
-// (begun, folded, committed) and its own eval_days change, written in that rewrite and entered in
-// the log by a drain, the live hub's read of the log that marked the view for it, the view's first
-// and last marks and when they made it due, the recompute whose answer carried it (its change
-// position is the frame's): when the worker picked it, when it began, how long its steps took and
-// when it ended, with every recompute either of the hub's lanes ran between the view's due moment
-// and that beginning (`ran_before_begin`: view, lane, cause, begin and end), how long the serial
-// lane was busy in that span and, where the view's own last recompute was still under way at its
-// due moment, when that one ended; and the frame's write, arrival and presentation. The changes
-// are delivery_changes' rows (their `at` and the commit of the transaction that entered each,
-// track_commit_timestamp on); the server's steps its debug lines (lib.ts's LOGGED) in the log
-// --server-log names. The trace judges nothing.
+// pass and the page that read the write's change, each pass's parts where it logged them (its
+// total and each part above 0, `prior_pass_total_ms` and `prior_pass=[<part>:<ms>,…]`,
+// `pass_total_ms` and `pass=[…]`: the server logs a pass's parts at info only for a pass of 100
+// ms or more, a bound no setting of the server's moves, so a faster pass's are `none`; each line
+// matched to its pass by the pass's beginning, lib.ts's slowPassOf), the page's rewrite of the
+// family's day rows (begun, folded, committed) and its own eval_days change, written in that
+// rewrite and entered in the log by a drain, the live hub's read of the log that marked the view
+// for it, the view's first and last marks and when they made it due, the recompute whose answer
+// carried it (its change position is the frame's): when the worker picked it, when it began, how
+// long its steps took and when it ended, with every recompute either of the hub's lanes ran
+// between the view's due moment and that beginning (`ran_before_begin`: view, lane, cause, begin
+// and end), how long the serial lane was busy in that span and, where the view's own last
+// recompute was still under way at its due moment, when that one ended; and the frame's write,
+// arrival and presentation. The changes are delivery_changes' rows (their `at` and the commit of
+// the transaction that entered each, track_commit_timestamp on); the server's steps its debug and
+// info lines (lib.ts's LOGGED) in the log --server-log names. The trace judges nothing.
 //
 //   bun recompute.ts --url <server> --database <url> --project INFRA [--rate stated|ten] \
 //     [--token-file <file holding the agent token>] [--split 1 --server-log <file>] [--traced 10] \
@@ -83,6 +87,7 @@ import {
   numberOf,
   OWN,
   type Page,
+  passPartsText,
   pathOf,
   pathText,
   queryOf,
@@ -97,6 +102,7 @@ import {
   serverLines,
   serverLogOf,
   shown,
+  slowPassOf,
   splitOf,
   type View,
   type ViewState,
@@ -1227,6 +1233,10 @@ async function traceWrites(
         line !== page &&
         (line.at("pass_began_unix_us") ?? Number.POSITIVE_INFINITY) <= commit
     );
+    // The parts of the prior pass and of the pass that read the write's change, each matched by
+    // its beginning (lib.ts's slowPassOf); none for a pass under 100 ms, which logs no parts.
+    const priorParts = slowPassOf(lines, prior?.at("pass_began_unix_us") ?? null);
+    const passParts = slowPassOf(lines, page?.at("pass_began_unix_us") ?? null);
     const wrote = lines.findLast(
       (line) =>
         line.msg === LOGGED.frame &&
@@ -1244,7 +1254,9 @@ async function traceWrites(
         `own_change_seq=${own?.seq ?? "none"} own_change_written_ms=${ms(from(own?.at))} own_change_logged_ms=${ms(from(own?.logged))} ` +
         `prior_pass_began_ms=${ms(from(prior?.at("pass_began_unix_us")))} prior_rewrite_committed_ms=${ms(from(prior?.at(`${family}_committed_unix_us`)))} ` +
         `prior_page_ended_ms=${ms(from(prior?.at("ended_unix_us")))} ` +
+        `prior_pass_total_ms=${priorParts?.number("total_ms") ?? "none"} prior_pass=${passPartsText(priorParts)} ` +
         `refresher_pass_began_ms=${ms(from(page?.at("pass_began_unix_us")))} refresher_read_ms=${ms(from(readAt))} ` +
+        `pass_total_ms=${passParts?.number("total_ms") ?? "none"} pass=${passPartsText(passParts)} ` +
         `rewrite_began_ms=${ms(from(page?.at(`${family}_began_unix_us`)))} rewrite_folded_ms=${ms(from(page?.at(`${family}_folded_unix_us`)))} ` +
         `rewrite_committed_ms=${ms(from(rewritten))} rewrite_spans=${spans} refresher_page_ended_ms=${ms(from(page?.at("ended_unix_us")))} ` +
         `day_change_seq=${dayChange?.seq ?? "none"} day_change_written_ms=${ms(from(dayChange?.at))} day_change_logged_ms=${ms(from(dayChange?.logged))} ` +
