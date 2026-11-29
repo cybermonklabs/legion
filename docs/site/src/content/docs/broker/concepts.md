@@ -69,6 +69,12 @@ refuses the trade with `temporarily_unavailable`, and the client can retry. Disp
 switch to private only once the broker counts no live developer-box token that lists the project
 (`GET /v1/admin/machine-tokens`). This release does not expose a route to switch to private.
 
+A project whose stored visibility is already private when this release deploys, however it got
+there, is closed to developer boxes from then on: its developer-box trades and their renewals are
+refused, and a token minted before lives out its own lifetime. A project made private before its
+full switch may have no namespace of its own yet, where the refusal says to work on it. Its owner
+undoes the closure by setting the project public.
+
 A Kubernetes pod trades its own projected ServiceAccount token at the same exchange for a Dispatch
 access token alone: that trade mints no machine login and enrols nothing. The entry that lists the
 pod's account decides what the token is. An entry of `BROKER_EXCHANGE_ACCOUNTS` gives it a person
