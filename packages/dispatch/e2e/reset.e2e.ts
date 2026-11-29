@@ -1,54 +1,62 @@
-/** The row stays on the real stack: `resetDatabase()` empties a database the harness's real
- *  Dispatch migrated, asks that server to close its documents first, and runs under the psql
- *  session a worker holds, and the abandoned reset it stands up is a backend of that database.
- *  A stub has none of these. */
+/** The row stays on the real stack for the reason its exemption in e2e/no-browser-rows.ts gives:
+ *  its claim is `resetDatabase()` itself, on the harness's real Dispatch, the database that
+ *  server migrated and the psql session a worker holds. */
 import { once } from "node:events";
 
 import { harnessApplicationName, spawnPsql, sql } from "./psql";
 import { resetDatabase, sqlLiteral } from "./seed";
 import { expect, test } from "./test";
 
-// The reset a row gave up on (dispatch://INFRA-3149, run 46190736647): at the row's deadline
-// Playwright ends the worker and its psql with it, and PostgreSQL goes on running the statement
-// that psql sent, the reset's DO block, holding every table it locked. The next row's reset then
-// met those locks. This row stands that abandoned reset up and requires the next reset to finish:
+// The reset its row gave up on, which the comment above `resetDatabaseOnce` (e2e/seed.ts) tells
+// of. This row stands one up and requires the next reset to end it and empty the database:
 //
 // - The abandoned reset is a psql under the harness's name (`harnessApplicationName`) that holds
 //   ACCESS EXCLUSIVE on agent_read_tokens, the first table the reset locks, inside a statement that
 //   does not end on its own: it waits for an advisory lock a second psql holds.
 // - That psql is ended with SIGTERM, as the worker's exit ends the harness's own psql, and its
-//   backend is read still running its statement, holding the table: PostgreSQL does not see the
-//   client that left.
-// - `resetDatabase()` then has to finish, and the backend has to be gone.
+//   backend is read still running its statement.
+// - `resetDatabase()` then has to finish, the abandoned backend has to be gone, the holder's
+//   backend has to be alive, and a person the row wrote has to be gone with the rest.
 //
 // The holder of the advisory lock is a psql under another name, as a server process or a person's
 // session is: the reset may not end it, and it holds no table the reset locks, so it is what keeps
 // the abandoned statement running and nothing more. Neither psql's statement names a time: the
 // abandoned one ends when the reset ends its backend, and the holder when the row closes its
-// stdin, which psql reads as the end of its input.
+// stdin, which psql reads as the end of its input. Every query of the row reads this database
+// alone, as the reset's own queries do: the server's activity view holds every database's sessions.
 //
 // Without the reset's terminate the reset waits for agent_read_tokens for as long as the abandoned
 // backend lives, which is to the row's deadline, and its last line on the worker's stderr names the
-// table and that backend.
-//
-// The row drives no browser and is in this suite anyway, on the exemption e2e/no-browser-rows.ts
-// gives it: `resetDatabase()` empties a database the harness's real Dispatch migrated and asks
-// that server to close its documents first, and no bun test has either.
+// table and that backend. A terminate that took every backend of the database would take the
+// holder's too, which the row reads.
 const key = "hashtext('the abandoned reset of e2e/reset.e2e.ts')";
+const thisDatabase = "(select oid from pg_database where datname = current_database())";
 
 test("a reset ends the backend of a reset its row gave up on, then empties the database", async () => {
   const holderName = "dispatch-e2e-reset-row-holder";
   const holder = spawnPsql(holderName);
   const abandoned = spawnPsql();
+  // A psql that could not be started is an `error` of its child: held here rather than thrown at
+  // the process, and thrown by the first poll, which a started psql answers.
+  let spawnError: Error | undefined;
+  for (const child of [holder, abandoned]) {
+    child.on("error", (error) => {
+      spawnError ??= error;
+    });
+  }
   try {
+    await sql("insert into people (email) values ('carol')");
     holder.stdin.write(`select pg_advisory_lock(${key});\n`);
     await expect
       .poll(
-        () =>
-          sql(
+        () => {
+          if (spawnError !== undefined) throw spawnError;
+          return sql(
             `select count(*) from pg_locks l join pg_stat_activity a on a.pid = l.pid
-              where l.locktype = 'advisory' and l.granted and a.application_name = ${sqlLiteral(holderName)}`
-          ),
+              where l.locktype = 'advisory' and l.granted and l.database = ${thisDatabase}
+                and a.datname = current_database() and a.application_name = ${sqlLiteral(holderName)}`
+          );
+        },
         { message: "the holder's psql took its advisory lock" }
       )
       .toBe("1");
@@ -63,7 +71,8 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
           pid = await sql(
             `select a.pid from pg_locks l join pg_stat_activity a on a.pid = l.pid
               where l.relation = 'agent_read_tokens'::regclass and l.mode = 'AccessExclusiveLock'
-                and l.granted and a.application_name = ${sqlLiteral(harnessApplicationName)}
+                and l.granted and l.database = ${thisDatabase} and a.datname = current_database()
+                and a.application_name = ${sqlLiteral(harnessApplicationName)}
                 and a.wait_event_type = 'Lock' and a.wait_event = 'advisory'`
           );
           return pid;
@@ -91,13 +100,24 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
       })
       .toBe("0");
     expect(
+      await sql(
+        `select count(*) from pg_stat_activity
+          where datname = current_database() and application_name = ${sqlLiteral(holderName)}`
+      ),
+      "the reset spared the holder's backend, a session under another name than the harness's"
+    ).toBe("1");
+    expect(
       await sql("select string_agg(email, ',' order by email) from people"),
-      "the reset emptied the database and wrote back the people the scenarios act as"
+      "the reset took the person the row wrote and wrote back the people the scenarios act as"
     ).toBe("alice,bob");
   } finally {
     abandoned.kill("SIGTERM");
-    const closed = once(holder, "exit");
-    holder.stdin.end();
-    await closed;
+    // A holder that already exited fired its `exit` before this line, and one that never started
+    // fires none, so only a holder still running is waited for.
+    if (holder.exitCode === null && holder.signalCode === null && spawnError === undefined) {
+      const closed = once(holder, "exit");
+      holder.stdin.end();
+      await closed;
+    }
   }
 });

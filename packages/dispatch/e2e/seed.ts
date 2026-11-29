@@ -101,10 +101,13 @@ const tables = [
 // installs (pmdoc/schemanodes) and the targets `block_pointer_targets` reads for `graph_edges`,
 // so a reset that took them would leave the instance with no block type at all. `source_event`
 // tells them apart for nothing: the kind does, and that is what these predicates keep.
-const storeDeletes: ReadonlyArray<{ table: string; keep?: string }> = [
+//
+// Each entry's `rows` is the one text of the rows the reset takes from its table, which the probe
+// counts and the delete takes, so "rows at the start" counts exactly what the delete removes.
+const storeDeletes = [
   { table: "graph_tuples", keep: "from_kind IN ('supertag', 'attribute')" },
   { table: "graph_nodes", keep: "kind IN ('supertag', 'attribute')" },
-];
+].map(({ table, keep }) => ({ table, rows: `${table} WHERE NOT (${keep})` }));
 
 /** `value` as a SQL string literal, with every quote of its own doubled. psql interpolates no
  *  variable inside a quoted literal, so text reaches Postgres as written. */
@@ -166,28 +169,36 @@ export async function clearIssueCreator(issueKey: string): Promise<void> {
 // The wait has no bound of its own (`lock_timeout` 0 for the block): a table that is never let go
 // ends the row at the row's own deadline, and the line naming its holders is the reset's last.
 //
-// A reset its row gave up on is still running. At the row's deadline Playwright ends the worker,
-// psql goes with it (the exit handler in e2e/psql.ts), and PostgreSQL does not see a client that
-// left while one of its statements runs, so that statement runs on, holding every table it locked.
-// So each reset first ends every other backend of its database that a harness psql opened
-// (`harnessApplicationName`, e2e/psql.ts): a worker runs one row at a time and the reset is its
-// row's first statement, so each such backend is one an earlier row left running. A terminate
-// returns once its signal is sent, before the backend has ended. The lock loop after it is what
-// waits for it: a backend lets go of its locks only as it ends, so a try that meets one of them
-// waits for that table, and holds none while it does.
+// A reset its row gave up on is still running (dispatch://INFRA-3149, run 46190736647). At the
+// row's deadline Playwright ends the worker, psql goes with it (the exit handler in e2e/psql.ts),
+// and PostgreSQL does not see a client that left while one of its statements runs, so that
+// statement - the reset's own DO block - runs on, holding every table it locked, and the next
+// row's reset meets those locks. So each reset first ends every other backend of its database
+// that a harness psql opened (`harnessApplicationName`, e2e/psql.ts): a worker runs one row at a
+// time and the reset is its row's first statement, so each such backend is one an earlier row left
+// running. A backend under any other name - the Dispatch server's, a person's session - is not
+// the reset's to end. A terminate returns once its signal is sent, before the backend has ended.
+// The lock loop after it is what waits for it: a backend lets go of its locks only as it ends, so
+// a try that meets one of them waits for that table, and holds none while it does. This is the
+// one account of the abandoned reset; e2e/psql.ts, e2e/no-browser-rows.ts and the row that stands
+// one up, e2e/reset.e2e.ts, point here.
 //
-// The block keeps a record of itself, which nothing reads back. Each phase ends with a line of its
-// own, `reset: <phase> …`, with the phase's time, and the first names how many rows each table it
+// The block keeps a record of itself, which nothing but the shard record reads back
+// (.github/scripts/dispatch-browser-shard-record.sh). Each phase ends with a line of its own,
+// `reset: <phase> …`, with the phase's time, and the first names how many rows each table it
 // empties held at its start; a login that may not load auto_explain (below) adds one more, `reset:
 // no statement plans: …`. Those lines are raised at LOG, which the server writes to its log (a
 // stack's `postgres.log`, which the shard record keeps) at the default `log_min_messages` and does
-// not send to psql at the default `client_min_messages`, so the job's log stays lean. The lines a
-// reader of a row that hangs in its reset needs - the backends it ended or may not end, the table
-// it waits for and who holds it - are raised at WARNING, which the server writes to its log and
-// sends to psql as it is raised, and e2e/psql.ts copies to the worker's stderr. Where the login may
-// load auto_explain (the harness's own Postgres signs in as its superuser), the block loads it, and
-// a statement of the block that runs longer than `slowStatementMs` writes its plan, with each
-// trigger's time and calls, into the server's log.
+// not send to psql at the default `client_min_messages`, so the job's log stays lean. The server
+// would also write the whole block after each of them, as the `STATEMENT:` of a message it ranks
+// at `log_min_error_statement` (ERROR, by default) or above, which LOG is in its log's ranking; the
+// block sets that to PANIC for its own transaction where the login may (the harness's own Postgres
+// signs in as its superuser), and a login that may not keeps the copies. The lines a reader of a
+// row that hangs in its reset needs - the backends it ended or may not end, the table it waits for
+// and who holds it - are raised at WARNING, which the server writes to its log and sends to psql as
+// it is raised, and e2e/psql.ts copies to the worker's stderr. Where the login may load
+// auto_explain, the block loads it, and a statement of the block that runs longer than
+// `slowStatementMs` writes its plan, with each trigger's time and calls, into the server's log.
 
 /** How long a statement of the reset runs before auto_explain writes its plan into the server's
  *  log: well past what the statements of a reset after an ordinary row take, which is tens of
@@ -221,11 +232,20 @@ async function resetDatabaseOnce(): Promise<void> {
         holders text;
         others int[];
         other int;
+        ended int[] := '{}';
         tries int := 0;
         restarted int := 0;
         reset_start timestamptz := clock_timestamp();
         phase_start timestamptz := clock_timestamp();
       BEGIN
+        -- No copy of this block after each of its LOG lines (the comment above this function).
+        -- set_config's third argument makes the setting this transaction's alone, and the block
+        -- is one transaction, so the next statement on the session logs as it did before.
+        BEGIN
+          PERFORM set_config('log_min_error_statement', 'panic', true);
+        EXCEPTION WHEN insufficient_privilege THEN
+          NULL;
+        END;
         -- No wait of this block has a bound of its own, whatever the session set.
         PERFORM set_config('lock_timeout', '0', true);
         BEGIN
@@ -243,14 +263,17 @@ async function resetDatabaseOnce(): Promise<void> {
             AND application_name = ${sqlLiteral(harnessApplicationName)};
         FOREACH other IN ARRAY others LOOP
           BEGIN
-            PERFORM pg_terminate_backend(other);
+            -- False for a pid that ended on its own before the terminate reached it.
+            IF pg_terminate_backend(other) THEN
+              ended := ended || other;
+            END IF;
           EXCEPTION WHEN insufficient_privilege THEN
             -- Another login's backend under this name: the lock loop names it if it holds a table.
             RAISE WARNING 'reset: may not end the backend %: %', other, SQLERRM;
           END;
         END LOOP;
-        IF cardinality(others) > 0 THEN
-          RAISE WARNING 'reset: ended the backends % an earlier row left running', others;
+        IF cardinality(ended) > 0 THEN
+          RAISE WARNING 'reset: ended the backends % an earlier row left running', ended;
         END IF;
         -- The closure a TRUNCATE ... CASCADE of these tables would empty, which is the closure
         -- the deletes below reach. packages/envoy/internal/pgmigrate/touched.go
@@ -263,7 +286,7 @@ async function resetDatabaseOnce(): Promise<void> {
             WHERE c.contype = 'f'
         )
         SELECT array_agg(rel ORDER BY rel::text) INTO targets FROM truncated;
-        -- Every table this block empties, which is the closure plus the store's own three: the
+        -- Every table this block empties, which is the closure plus the store's own two: the
         -- locks cover what the scoped deletes below touch as well, so nothing writes a node or a
         -- tuple between the projection's delete and theirs.
         locked := targets || ARRAY[${storeDeletes.map((entry) => sqlLiteral(entry.table)).join(", ")}]::regclass[];
@@ -328,7 +351,7 @@ async function resetDatabaseOnce(): Promise<void> {
 ${storeDeletes
   .map(
     (entry) =>
-      `            SELECT count(*) INTO held FROM ${entry.table}${entry.keep === undefined ? "" : ` WHERE NOT (${entry.keep})`};\n            counts := counts || format('%s=%s', ${sqlLiteral(entry.table)}, held);`
+      `            SELECT count(*) INTO held FROM ${entry.rows};\n            counts := counts || format('%s=%s', ${sqlLiteral(entry.table)}, held);`
   )
   .join("\n")}
             RAISE LOG 'reset: probe % ms; rows at the start: %', ${elapsedMs},
@@ -357,7 +380,7 @@ ${storeDeletes
 ${storeDeletes
   .map(
     (entry) =>
-      `        DELETE FROM ${entry.table}${entry.keep === undefined ? "" : ` WHERE NOT (${entry.keep})`};\n        RAISE LOG 'reset: ${entry.table} % ms', ${elapsedMs};\n        phase_start := clock_timestamp();`
+      `        DELETE FROM ${entry.rows};\n        RAISE LOG 'reset: ${entry.table} % ms', ${elapsedMs};\n        phase_start := clock_timestamp();`
   )
   .join("\n")}
         -- What RESTART IDENTITY did, for the tables that were emptied: the sequences their own
@@ -388,6 +411,11 @@ ${storeDeletes
         INSERT INTO user_sessions (login, generation) VALUES ${resetLogins
           .map((login) => `(${sqlLiteral(login)}, 0)`)
           .join(", ")};
+        -- The reset's last line, one per reset that ended, which
+        -- .github/scripts/dispatch-browser-shard-record.sh reads: it counts the server's own LOG
+        -- lines of these words as the resets and orders them by the block's time, so a change of
+        -- the words is a change of that script. (This comment does not spell the line the script
+        -- matches, so a copy of the block the server writes cannot match it either.)
         RAISE LOG 'reset: people and sessions % ms; the block % ms', ${elapsedMs},
           round(1000 * extract(epoch FROM clock_timestamp() - reset_start));
       END

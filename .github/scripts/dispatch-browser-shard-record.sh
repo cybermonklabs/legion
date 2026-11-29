@@ -33,27 +33,31 @@ for log in "$RUNNER_TEMP"/dispatch-e2e-run-*/worker-*/log/*.log; do
   tail -30 "$log"
 done
 echo "=== each stack's Postgres log: the five slowest resets ==="
+# A reset's last line is the server's own `LOG:  reset: people and sessions …; the block <ms> ms`
+# (e2e/seed.ts, at the RAISE of that line). The pattern is the server's line and not the words
+# alone: a login that may not stop them has the server write the whole reset block after each
+# LOG line as its `STATEMENT:`, and that copy holds the RAISE's source, `RAISE LOG 'reset: people
+# and sessions % ms; …`, which is no reset.
+reset_end='LOG:  reset: people and sessions'
 for log in "$RUNNER_TEMP"/dispatch-e2e-run-*/worker-*/postgres.log; do
   [ -f "$log" ] || continue
-  echo "--- $log ($(grep -c 'reset: people and sessions' "$log" || true) resets)"
-  # The last line of each reset names the whole block's time: `…; the block <ms> ms`.
-  grep 'reset: people and sessions' "$log" |
+  echo "--- $log ($(grep -c "$reset_end" "$log" || true) resets)"
+  grep "$reset_end" "$log" |
     awk '{ for (i = 1; i < NF; i++) if ($i == "block") print $(i + 1), $0 }' |
     sort -n | tail -5 | cut -d' ' -f2- || true
 done
 record="$RUNNER_TEMP/dispatch-e2e-record"
 mkdir -p "$record/workers"
 [ ! -f "$RUNNER_TEMP/weed.log" ] || cp "$RUNNER_TEMP/weed.log" "$record/"
-for log in "$RUNNER_TEMP"/dispatch-e2e-run-*/worker-*/log/*.log; do
-  [ -f "$log" ] || continue
-  worker=$(basename "$(dirname "$(dirname "$log")")")
-  mkdir -p "$record/workers/$worker"
-  cp "$log" "$record/workers/$worker/"
-done
-for log in "$RUNNER_TEMP"/dispatch-e2e-run-*/worker-*/postgres.log; do
-  [ -f "$log" ] || continue
-  worker=$(basename "$(dirname "$log")")
-  mkdir -p "$record/workers/$worker"
-  cp "$log" "$record/workers/$worker/"
+# Each stack's server logs (`worker-<n>/log/*.log`) and its Postgres log (`worker-<n>/postgres.log`)
+# go into one directory of the record, named after the stack.
+for stack in "$RUNNER_TEMP"/dispatch-e2e-run-*/worker-*/; do
+  [ -d "$stack" ] || continue
+  worker=$(basename "$stack")
+  for log in "$stack"log/*.log "$stack"postgres.log; do
+    [ -f "$log" ] || continue
+    mkdir -p "$record/workers/$worker"
+    cp "$log" "$record/workers/$worker/"
+  done
 done
 ls -lR "$record"

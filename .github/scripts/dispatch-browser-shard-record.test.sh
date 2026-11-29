@@ -46,35 +46,65 @@ run_record() {
 }
 
 # A reset's last line in a stack's Postgres log, as e2e/seed.ts raises it at LOG.
-reset_line() { # reset_line <block ms>
-  echo "2026-11-28 21:34:49.400 UTC [1529] LOG:  reset: people and sessions 1 ms; the block $1 ms"
+reset_line() { # reset_line <second of the minute> <block ms>
+  echo "2026-11-28 21:34:$1.400 UTC [1529] LOG:  reset: people and sessions 1 ms; the block $2 ms"
+}
+
+# The copy of the reset block the server writes after a LOG line, as its `STATEMENT:`, where the
+# login may not stop it (e2e/seed.ts): every line after the first starts with a tab, and one holds
+# the source of the RAISE whose line `reset_line` writes.
+statement_copy() { # statement_copy <second of the minute>
+  printf '%s\n' \
+    "2026-11-28 21:34:$1.400 UTC [1529] STATEMENT:  DO \$\$" \
+    $'\t      DECLARE' \
+    $'\t        RAISE LOG \'reset: people and sessions % ms; the block % ms\', round(1000 * extract(epoch FROM clock_timestamp() - phase_start)),' \
+    $'\t          round(1000 * extract(epoch FROM clock_timestamp() - reset_start));' \
+    $'\t      END' \
+    $'\t    $$'
 }
 
 echo "case: a leg of two stacks keeps each stack's server logs and its Postgres log"
 dir=$(fixture two-stacks)
 run="$dir/dispatch-e2e-run-abc123"
-for worker in worker-0 worker-1; do
-  mkdir -p "$run/$worker/log"
-  echo "$worker dispatch says" > "$run/$worker/log/dispatch.log"
-  {
-    reset_line 40
-    reset_line 73000
-    reset_line 12
-  } > "$run/$worker/postgres.log"
-done
+mkdir -p "$run/worker-0/log" "$run/worker-1/log"
+echo "worker-0 dispatch says" > "$run/worker-0/log/dispatch.log"
+echo "worker-1 dispatch says" > "$run/worker-1/log/dispatch.log"
+# Seven resets, in neither the order of their times nor the order their times have as text, so a
+# sort that is not numeric, a sort keyed on anything but the block's time and a count of other
+# than five each print other lines than the five slowest in ascending order.
+{
+  reset_line 10 800
+  statement_copy 10
+  reset_line 11 3
+  reset_line 12 73000
+  reset_line 13 9
+  reset_line 14 120
+  reset_line 15 61000
+  reset_line 16 5
+  statement_copy 16
+} > "$run/worker-0/postgres.log"
+{
+  reset_line 20 40
+  reset_line 21 12
+} > "$run/worker-1/postgres.log"
 echo "weed says" > "$dir/weed.log"
 run_record "$dir"
 check "exits 0" "$(is "$status" 0)"
 record="$dir/dispatch-e2e-record"
 check "keeps worker-0's server log" "$(is "$(cat "$record/workers/worker-0/dispatch.log")" "worker-0 dispatch says")"
+check "keeps worker-1's server log" "$(is "$(cat "$record/workers/worker-1/dispatch.log")" "worker-1 dispatch says")"
 check "keeps worker-0's Postgres log whole" \
   "$(is "$(cat "$record/workers/worker-0/postgres.log")" "$(cat "$run/worker-0/postgres.log")")"
 check "keeps worker-1's Postgres log whole" \
   "$(is "$(cat "$record/workers/worker-1/postgres.log")" "$(cat "$run/worker-1/postgres.log")")"
 check "keeps the file store's log" "$(is "$(cat "$record/weed.log")" "weed says")"
-check "counts each stack's resets" "$(contains "$out" "worker-0/postgres.log (3 resets)")"
-check "prints the slowest reset last" \
-  "$(is "$(grep -A3 'worker-1/postgres.log (3 resets)' <<<"$out" | tail -1)" "$(reset_line 73000)")"
+check "counts the server's reset lines and no copy of the block" \
+  "$(contains "$out" "worker-0/postgres.log (7 resets)")"
+check "counts a stack of fewer resets" "$(contains "$out" "worker-1/postgres.log (2 resets)")"
+slowest=$(printf '%s\n' "$(reset_line 13 9)" "$(reset_line 14 120)" "$(reset_line 10 800)" \
+  "$(reset_line 15 61000)" "$(reset_line 12 73000)")
+check "prints exactly the five slowest resets, the slowest last" \
+  "$(is "$(grep -A5 'worker-0/postgres.log (7 resets)' <<<"$out" | tail -n +2)" "$slowest")"
 
 echo "case: a Postgres log with no reset in it, as a stack that never ran a row leaves"
 dir=$(fixture no-reset)

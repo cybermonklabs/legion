@@ -823,12 +823,16 @@ Each stack's Postgres log is collected beside them, from `worker-<its index>/pos
 binaries provider's `-l`, e2e/harness-postgres.ts). It holds every reset's own lines - `reset:
 <phase> …`, each phase's time and the rows each table held at the reset's start (e2e/seed.ts) -
 and the plan auto_explain wrote of any statement of a reset that ran slow, so a reset that ran
-long names the statement it spent the time in. Those lines are in the server's log alone, at LOG;
-the job's log carries only the WARNING lines a hung row needs (the backends a reset ended, the
-table it waits for and who holds it), which psql prints on the worker's stderr. The browser step
-keeps the run's logs whether the leg passed or not (`DISPATCH_E2E_KEEP_LOGS=1`,
-e2e/global-teardown.ts), so a green leg's record holds them too, and the step prints each stack's
-five slowest resets.
+long names the statement it spent the time in. Those lines are in the server's log alone, at LOG.
+What e2e/psql.ts copies to a worker's stderr, which reaches the job's log, is
+every WARNING and NOTICE line psql prints for a statement of the worker's session - the reset's
+WARNING lines a hung row needs (the backends it ended, the table it waits for and who holds it)
+among them, and a notice such as a `drop … if exists` of nothing - but not the warning of the
+ROLLBACK the session sends of its own after a failed statement. The browser step keeps the run's
+logs whether the leg passed or not (`DISPATCH_E2E_KEEP_LOGS=1`, e2e/global-teardown.ts), so a
+green leg's record holds them too, and this job's step "What the run left behind"
+(.github/scripts/dispatch-browser-shard-record.sh) prints each stack's count of resets and its
+five slowest.
 
 Always, not `if: failure()`: the config retries a failed row once on CI
 (`retries: process.env.CI ? 1 : 0`), so a flaky row passes on its retry and this leg
