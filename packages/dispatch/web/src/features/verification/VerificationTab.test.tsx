@@ -286,9 +286,7 @@ test("a check names each role's newest result at the compared commit, a newer fa
 // the server names its pass in no_role, never as a role named "": a recorded check's head line
 // names such a session's newest result beside each role's, as a session with no role of the issue,
 // and the result's role cell says it holds none, naming the issue it recorded on where that is not
-// this one. (#6082 asserted "from tester, a session with no role" on the roles a recorded check's
-// pass stands from; this branch's recorded check names each role's newest result there instead,
-// and keeps the roles for a check CI proves.)
+// this one.
 test("a pass of a session with no role reads as such, beside the roles and alone", async () => {
   const { getIssueResults, view } = renderTab(verification, [
     check(

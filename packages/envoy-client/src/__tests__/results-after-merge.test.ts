@@ -208,9 +208,7 @@ test("a before-merge check's head line gives the answer, then each role's newest
 // A session that holds no role of the issue it recorded on records its result with no role, and
 // the server names its pass in no_role, never as a role of its own: a recorded check's head line
 // names that session's newest result beside each role's, or alone, as a session with no role of
-// the issue, and the result's line names that session. (#6082 asserted "yes, from tester and from
-// a session with no role of the issue" here; this branch's recorded check names each role's newest
-// result after the answer instead, so the first case holds the no-role result its no_role names.)
+// the issue, and the result's line names that session.
 test("a before-merge check names a pass of a session with no role, with and without roles", () => {
   const head = { kind: "pull_request" as const, commit, pull_request: 7 };
   const headLine = `- live (before_merge). Compared with the head of pull request #7 at ${commit}. A pass stands:`;

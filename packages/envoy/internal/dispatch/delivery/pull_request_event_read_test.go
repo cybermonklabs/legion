@@ -354,11 +354,11 @@ func TestAnEnvelopeWritesGitHubsHeadAndStateAndNotItsOwn(t *testing.T) {
 	}
 }
 
-// #6176's first test, carried from the reconcile's backfill of a merged pull request's
-// attribution inputs, which this branch removed, to the read that every reader of commit messages
-// here makes (fetchCommitMessagesWithToken), at the intake: a page of a pull request's commits past
-// githubapp's generic 1 MiB response limit (100 commits of 20,000-character messages, about 2 MB)
-// is read whole (commitPageLimit), and the stored texts hold the messages of both pages.
+// A page of a pull request's commits past githubapp's generic 1 MiB response limit is read whole
+// at the intake. The intake reads the messages over REST from the first page
+// (fetchCommitMessagesWithToken), and each page is read within commitPageLimit
+// (readGitHubPageWithin): a first page of 100 commits of 20,000-character messages, about 2 MB,
+// is read, and the stored texts hold both pages' 101 messages.
 func TestTheIntakeReadsACommitsPagePastOneMiB(t *testing.T) {
 	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
@@ -391,12 +391,11 @@ func TestTheIntakeReadsACommitsPagePastOneMiB(t *testing.T) {
 	}
 }
 
-// #6176's second test, carried the same way: a page of commits past commitPageLimit is given up,
-// with the client's *githubapp.ResponseTooLargeError naming that page's path and the limit, and
-// the head is written with its messages unread and no read time, so a later read reads it again;
-// the next pull request's read is not held up by it. On main the test drove the backfill pass and
-// read its attempt's cause and last_error; that pass is gone from this branch, and the intake's
-// failed read of the messages writes its error to the log (storePullRequestFacts).
+// A page of commits past commitPageLimit is given up: the client answers a
+// *githubapp.ResponseTooLargeError naming that page's path and the limit, the intake logs that
+// failure (storePullRequestFacts) and writes the head with its messages unread and no read time,
+// so a later read reads them again. The pull request read after it stores its own message, so a
+// page nobody can read holds up no other read.
 func TestTheIntakeGivesUpACommitsPagePastItsLimitAndReadsTheNext(t *testing.T) {
 	fastPageRetries(t)
 	logs := captureLogsAt(t, slog.LevelDebug)

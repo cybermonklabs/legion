@@ -5861,13 +5861,14 @@ function seedHeadIssue(title: string, repo?: string, project = headProject): Pro
   );
 }
 
-/** Records a pass of k1 on `key` at `commit`, by `role`. */
-async function recordHeadPass(key: string, commit: string, role: string): Promise<void> {
+/** Records a pass of k1 on `key` at `commit`. Dispatch stores the role the recording session
+ *  holds on the issue, which `seedIssue` makes tester, and never the role a call names
+ *  (`record` names tester), so every head-check pass here is stored as the tester's. */
+async function recordHeadPass(key: string, commit: string): Promise<void> {
   await record(key, {
     check: "k1",
     commit,
     observed: `a pass at ${commit.slice(0, 12)}`,
-    role,
     run: "bash scripts/e2e/verification-results.sh",
     surface: "cli",
   });
@@ -5939,7 +5940,7 @@ async function headNoSettings(seed: Record<string, FakeRepository>): Promise<str
     note(`${kind.name}: ${kind.repo}`);
 
     const key = await seedHeadIssue(`The change in ${kind.repo}`, kind.own);
-    await recordHeadPass(key, commit("1"), "implementer");
+    await recordHeadPass(key, commit("1"));
     const t0 = Date.now();
     const opened = await publishHeadPull(
       seed,
@@ -5985,7 +5986,7 @@ async function headNoSettings(seed: Record<string, FakeRepository>): Promise<str
       s2.met && s2.ms <= headAfterEventMs,
       `S2 ${kind.name}: within ${headAfterEventMs} ms of the push the pass at C1 stands at none of the compared commits and no pass stands (${late(s2)})`
     );
-    await recordHeadPass(key, commit("2"), "tester");
+    await recordHeadPass(key, commit("2"));
     const atNewHead = await resultsCommand(key);
     expect(
       k1Line(atNewHead).includes(`pull request #${kind.pr} at ${commit("2")}`) &&
@@ -6009,7 +6010,7 @@ async function headNoSettings(seed: Record<string, FakeRepository>): Promise<str
       s3.met && s3.ms <= headAfterEventMs,
       `S3 ${kind.name}: with no result yet dispatch results names #${kind.pr3} within ${headAfterEventMs} ms of the event (${late(s3)})`
     );
-    await recordHeadPass(key3, commit("3"), "implementer");
+    await recordHeadPass(key3, commit("3"));
     const atHead3 = await resultsCommand(key3);
     expect(
       passStands(k1Line(atHead3), "yes") &&
@@ -6036,7 +6037,7 @@ async function headFromGithub(seed: Record<string, FakeRepository>): Promise<str
   // L. GitHub holds #48 as each event leaves it: open at the opening, closed at the close, and
   // still closed, with a later update time, at each later event.
   const key = await seedHeadIssue("L: the change");
-  await recordHeadPass(key, c.l1, "implementer");
+  await recordHeadPass(key, c.l1);
   const event = async (action: string, at: number, state: "open" | "closed") => {
     const payload = headPayload(headRepo, 48, action, c.l1, at, key);
     await holdPull(seed, headRepo, "48", { ...pullAfter(payload), state });
@@ -6141,7 +6142,7 @@ async function headFromGithub(seed: Record<string, FakeRepository>): Promise<str
   };
 
   const k1 = await seedHeadIssue("F1: the change");
-  await recordHeadPass(k1, c.f1old, "implementer");
+  await recordHeadPass(k1, c.f1old);
   const f1Opening = await publishHeadPull(
     seed,
     headPayload(headRepo, 61, "opened", c.f1, ago(60_000), k1)
@@ -6163,7 +6164,7 @@ async function headFromGithub(seed: Record<string, FakeRepository>): Promise<str
   );
 
   const k2 = await seedHeadIssue("F2: the change");
-  await recordHeadPass(k2, c.f2, "implementer");
+  await recordHeadPass(k2, c.f2);
   const f2Opening = await publishHeadPull(
     seed,
     headPayload(headRepo, 62, "opened", c.f2, ago(60_000), k2)
@@ -6183,7 +6184,7 @@ async function headFromGithub(seed: Record<string, FakeRepository>): Promise<str
   );
 
   const k3 = await seedHeadIssue("F3: the change");
-  await recordHeadPass(k3, c.f3, "implementer");
+  await recordHeadPass(k3, c.f3);
   const f3Opening = await publishHeadPull(
     seed,
     headPayload(headRepo, 63, "opened", c.f3, ago(120_000), k3)
@@ -6203,7 +6204,7 @@ async function headFromGithub(seed: Record<string, FakeRepository>): Promise<str
   );
 
   const k4 = await seedHeadIssue("F4: the change");
-  await recordHeadPass(k4, c.f4, "implementer");
+  await recordHeadPass(k4, c.f4);
   note(
     `F4 forged opening of #64, which GitHub does not have (404): ${await forge("F4", headRepo, 64, "opened", c.f4, Date.now(), k4)}`
   );
@@ -6224,7 +6225,7 @@ async function headFromGithub(seed: Record<string, FakeRepository>): Promise<str
   );
 
   const k5b = await seedHeadIssue("F5b: the change", undefined, "LOCK");
-  await recordHeadPass(k5b, c.f5b, "implementer");
+  await recordHeadPass(k5b, c.f5b);
   note(
     `F5b forged opening of ${lockedHeadRepo}#66, whose read GitHub refuses (403): ${await forge("F5b", lockedHeadRepo, 66, "opened", c.f5b, Date.now(), k5b)}`
   );
@@ -6236,7 +6237,7 @@ async function headFromGithub(seed: Record<string, FakeRepository>): Promise<str
   );
 
   const k6 = await seedHeadIssue("F6: the change");
-  await recordHeadPass(k6, c.f6b, "implementer");
+  await recordHeadPass(k6, c.f6b);
   const f6Opening = await publishHeadPull(
     seed,
     headPayload(headRepo, 67, "opened", c.f6a, ago(60_000), k6)
@@ -6273,7 +6274,7 @@ async function githubOutage(seed: Record<string, FakeRepository>): Promise<strin
   const { expect, failure } = expectations();
   const keyOpened = await seedHeadIssue("Opens during the outage");
   const keyPushed = await seedHeadIssue("Pushed during the outage");
-  await recordHeadPass(keyPushed, outageCommits.pushed, "implementer");
+  await recordHeadPass(keyPushed, outageCommits.pushed);
   note(
     `${keyOpened} gets #2001, which opens during the outage, and holds no result; ${keyPushed} gets #3001, pushed during it, and holds a pass at its pushed head ${outageCommits.pushed.slice(0, 12)}`
   );

@@ -200,8 +200,8 @@ function passFromText(pass: CheckPassStands): string {
  *  branch (after_merge, default_branch) names the fact that decides it. Otherwise the answer
  *  stands alone: a check CI proves names whom its pass stands from after it (ciCheckLines,
  *  passFromText), and a recorded check's head line names the newest result of each role
- *  (recordedPassText). At a cut
- *  (`asOf`) whether a pass stands is left out: it is read from GitHub and the deploys now. */
+ *  (recordedPassText). At a cut (`asOf`) whether a pass stands is left out: it is read from
+ *  GitHub and the deploys now. */
 function passStandsText(
   pass: CheckPassStands | undefined,
   {
