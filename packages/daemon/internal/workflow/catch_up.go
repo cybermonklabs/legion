@@ -46,7 +46,14 @@ import (
 // differently: a merge forward still owed to its role is asked again at a launch later than the one
 // a row of the ask was last delivered at (askAgainAtLaunch), the worker another role's open merge
 // holds is held again (holdSentWorker), and it is given its phase's task again when it holds that
-// phase with no work pending (supervise.HoldsWork, readyWorkerTask).
+// phase with no work pending (supervise.HoldsWork, readyWorkerTask). Each of the three is the work
+// of the claim that works the role's step (record.WorkerClaim), so the ready of another claim of
+// that role (intake.ClaimReady.Claim) - a claim of an earlier version of the plan, still stored
+// beside the agent of a key that now works the role's step - reads nothing more: an ask sent at
+// its launch would name that launch on the row to the step's agent
+// (record.MergeForwardMessage.SentLaunch), and the agent's own later launches up to it would never
+// be told the merge they owe. A ready that names no claim is the step's agent's, by the role's
+// rule.
 //
 // The catch-up a start writes in place of a launch (intake.ClaimReady.Paced) is a wake of the
 // architect — it reads its whole context when the catch-up arrives, which is what the per-minute
@@ -70,13 +77,20 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		return intake.Result{}, err
 	}
 	if fact.Role != claim.RoleArchitect {
-		if err := e.askAgainAtLaunch(ctx, tx, *issue, fact); err != nil {
+		token, err := e.workerClaim(ctx, tx, *issue, fact.Role)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if fact.Claim != "" && fact.Claim != token {
+			return intake.Result{}, nil
+		}
+		if err := e.askAgainAtLaunch(ctx, tx, *issue, fact, token); err != nil {
 			return intake.Result{}, err
 		}
 		if err := e.holdSentWorker(ctx, tx, *issue, fact.Role); err != nil {
 			return intake.Result{}, err
 		}
-		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, fact)
+		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, fact, token)
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		if issue.Lingers() || record.OutOfWorkflow(issue.Status) {
@@ -224,14 +238,15 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 //
 // The conditions are the ones a resume by rule already uses (resume.go's booted), read for this
 // one claim: the issue is recorded and in the workflow, the worker of its open phase (OpenRoleOf,
-// the role of its running step at step) is this claim's, its tree does not linger, and its phase's
-// own terminating fact has not arrived (PhaseFinished) — a merged root stands in merging for as
-// long as the rest of its tree runs, and its merger must not be handed merging again at every
-// launch. A claim of another project's issue finds no record here, as a claim of an issue nobody
-// records finds none: the daemon's store reads no record of another project (internal/daemon's
-// projectRecords). A claim that holds a task is left alone: it has work, and a second task would
-// be a second prompt for work under way. So is a role a queued row already covers
-// (queuedRowCovers).
+// the role of its running step at step) is this claim's - token, the claim of the worker on the
+// role the ready names (record.WorkerClaim), which claimReady reads and holds the ready's own
+// claim to - its tree does not linger, and its phase's own terminating fact has not arrived
+// (PhaseFinished) — a merged root stands in merging for as long as the rest of its tree runs, and
+// its merger must not be handed merging again at every launch. A claim of another project's issue
+// finds no record here, as a claim of an issue nobody records finds none: the daemon's store reads
+// no record of another project (internal/daemon's projectRecords). A claim that holds a task is
+// left alone: it has work, and a second task would be a second prompt for work under way. So is a
+// role a queued row already covers (queuedRowCovers).
 //
 // The ready is the first moment a phase worker relaunched by an update round's replacement of its
 // pod is given its task back: the turn in which it answered the round retired the task it held
@@ -283,7 +298,7 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // is work the claim does not have, and its start waits until the issue holds a slot again, as the
 // slot repair's does (admit's resumeSlottedWorkers). The rule is "Admission and the `legion`
 // label" in docs/site/src/content/docs/legion/concepts.md.
-func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimReady) error {
+func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimReady, token claim.Token) error {
 	if record.OutOfWorkflow(issue.Status) {
 		return nil
 	}
@@ -297,10 +312,6 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	finished, err := e.phaseFinished(ctx, tx, issue)
 	if err != nil || finished {
-		return err
-	}
-	token, err := e.workerClaim(ctx, tx, issue, role)
-	if err != nil {
 		return err
 	}
 	run, err := e.store.RoleRun(ctx, tx, token, issue.Key, role, issue.Generation)

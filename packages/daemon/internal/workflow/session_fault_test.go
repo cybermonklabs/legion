@@ -31,9 +31,10 @@ func seedTestingIssue(t *testing.T, pool *pgxpool.Pool, key string) {
 // (dispatch://INFRA-4108 R3): the notice's kind is part of what the architect hears, since the
 // outbox publishes each notice as `<kind> on <issue>`. A keyed agent's claim is named as that agent
 // on its step, with each later step of that agent running in the fresh session, in either cause's
-// words: one whose name is another role's than the step it lost its session on, and one on its
-// first step, whose role its name is, which the plan the issue runs keys (dispatch://INFRA-4112
-// R4). A claim named by its own role on an issue with no plan rows keeps the role's sentence.
+// words, wherever the plan the issue runs keys it: one whose name is another role's than the step
+// it lost its session on, and one on its first step, whose role its name is (dispatch://INFRA-4112
+// R4). A claim named by its own role on an issue with no plan rows, which has no key, keeps the
+// role's sentence.
 func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 	t.Parallel()
 	const session = "01a1f5de-4835-7667-b005-e99e3e17edd3"
@@ -71,7 +72,8 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 			denies: []string{"lost", "no session store"},
 		},
 		{
-			name: "not-resumed-by-id of a keyed agent",
+			name:  "not-resumed-by-id of a keyed agent",
+			steps: []string{"implementer:a", "tester:a", "reviewer"},
 			fact: intake.SessionLost{Issue: "LEGION-209", Role: claim.RoleTester, Cause: "not-resumed-by-id", Session: session,
 				Claim:  claim.Token(token(t, "LEGION-209", claim.RoleImplementer)),
 				Detail: "the pod's launcher could not look the session " + session + " up by its id"},

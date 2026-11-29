@@ -120,7 +120,9 @@ func LoadController(path, daemonURL string) (ControllerConfig, error) {
 		return ControllerConfig{}, err
 	}
 	if cfg.Project, err = claim.ProjectToken(project); err != nil {
-		return ControllerConfig{}, err
+		// By the key alone: claim.ProjectToken's refusal quotes the value, which holds no letter or
+		// digit and so fits no project's grammar.
+		return ControllerConfig{}, errors.New("project in the controller configuration must include at least one letter or digit")
 	}
 	fileDaemonURL, err := required("daemon_url")
 	if err != nil {

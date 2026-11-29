@@ -12,28 +12,31 @@
 # --agents names a JSON file that gives each claim its harness (omp or claude), its transcript
 # and its setModel. setModel is the model that the deployment's settings give the claim's role,
 # the role its name ends in, with a number after it for a second agent of one role
-# (`…-implementer-2`). A claim that runs steps of other roles, a keyed agent such as the
-# implementer of `implementer:a tester:a`, also gives setModelByRole: an object from each such role
-# to the model the settings give that role. Read each from those settings, never from a record,
-# and keep a copy of the settings as evidence.
+# (`…-implementer-2`), and the architect's acceptance step too. A claim that runs steps of other
+# roles, a keyed agent such as the implementer of `implementer:a tester:a`, also gives
+# setModelByRole: an object from each such role to the model the settings give that role. Read
+# each from those settings, never from a record, and keep a copy of the settings as evidence.
 #
 # For each harness of the agents file, c-real takes the first step that its agent ended. Both
 # reads of that step must lie more than 2 s from any response of the transcript. The end read
 # leaves out the response of the step's completion call, a call of the legion tool with the op
 # handoff_complete or sign_off. The step's set model must be the model the settings give the
-# step's own role: its role's in setModelByRole, else setModel. Its counts must be known, at
-# least 1, and equal to the transcript's responses between the two reads, with the completion's
-# response. No record may name a model its transcript does not hold.
+# step's own role: its role's in setModelByRole, else setModel where the step's role is the
+# claim's own. A step of a role the file gives its claim no model of is UNKNOWN, unless another
+# of the four things fails it. Its counts must be known, at least 1, and equal to the
+# transcript's responses between the two reads, with the completion's response. No record may
+# name a model its transcript does not hold.
 # live-at-both-reads holds a step that another fact ended to the same four things. --lower-one
 # lowers the first count of each taken step by 1, the negative control. Each verdict whose
 # comparison took a step then FAILs. A comparison that took none still prints UNKNOWN.
 #
 # Its last two lines are `c-real: PASS|FAIL|UNKNOWN` and `live-at-both-reads: PASS|FAIL|UNKNOWN`.
 # It exits with the c-real verdict's code: 0, 1 or 2. It answers UNKNOWN, exit 2, for a harness
-# with no step to take. It answers UNKNOWN too when it could read nothing to judge. That is a
-# failed command, a line of other than 16 words, or a log with no read line. So does a log line
-# that holds the read line's message and is no JSON, and a record that names a set, answering or
-# last model whose agent the agents file lacks. The line
+# with no step to take, or whose step's role the agents file gives no model. It answers UNKNOWN
+# too when it could read nothing to judge. That is a failed command, a line of other than 16
+# words, or a log with no read line. So does a log line that holds the read line's message and is
+# no JSON, a record that names a set, answering or last model whose agent the agents file lacks,
+# and an agents file that names a claim by no claim token of an issue's agent. The line
 # `Experiment <experiment>: variant <variant>.` is no run, and is read only right after the
 # header, as step-records-read.sh reads it. A usage error is exit 2 too, with the usage on stderr.
 #
