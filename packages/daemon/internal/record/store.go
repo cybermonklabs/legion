@@ -1838,6 +1838,16 @@ func (s *Postgres) ReleaseHeldDecisions(ctx context.Context, tx pgx.Tx, token cl
 	return trees, nil
 }
 
+func (s *Postgres) ReleaseHeldApproval(ctx context.Context, tx pgx.Tx, token claim.Token, delivery, tree string,
+	approval KeptApproval) error {
+	if _, err := tx.Exec(ctx, `update readmitted_approvals set held_by_claim = null, held_by_delivery = null
+		where issue = $1 and approved_version = $2 and latest_version = $3 and held_by_claim = $4 and held_by_delivery = $5`,
+		tree, approval.Approved, approval.Latest, string(token), delivery); err != nil {
+		return fmt.Errorf("release the approval of %s the task %s held for %s names: %w", tree, delivery, token, err)
+	}
+	return nil
+}
+
 func (s *Postgres) HeldKeptRefs(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) ([]string, error) {
 	rows, err := tx.Query(ctx, `select ref from parked_decisions where held_by_claim = $1 and held_by_delivery = $2`,
 		string(token), delivery)

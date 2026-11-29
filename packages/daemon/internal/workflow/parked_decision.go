@@ -88,8 +88,10 @@ func (e *Engine) treeRoot(ctx context.Context, tx pgx.Tx, key string) (*record.I
 // forgets: the caller enqueues the task with the record of what it named (record.KeptDecisions)
 // and claims those rows for it in the same transaction (EnqueueNaming). A catch-up that published
 // tells what it named (Store.ForgetKeptDecisions) and a start's task tells it at the confirmation
-// of the delivery the claim queued it as; one that reached no architect hands it over
-// (HandOverKept). Both results are zero when there is nothing to name.
+// of the delivery the claim queued it as, each but a kept approval that the told standing alone
+// withholds from the text the architect is given (KeptApprovalWithheld), whose row stays kept;
+// one that reached no architect hands it over (HandOverKept). Both results are zero when there is
+// nothing to name.
 func ParkedDecisionTask(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, root record.Issue) (string, *record.KeptDecisions, error) {
 	decisions, approval, err := store.UnclaimedKept(ctx, tx, root.Key)
 	if err != nil {
@@ -225,7 +227,8 @@ func ForgetSuperseded(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 // step closed (R3). A step with no gate row reads closed, so its kept approval is named.
 // ForgetSuperseded forgets the pair's row only where the step's gate stands open
 // (record.GateOpen), so where the gate of a step told open reads closed while a newer version owes
-// its digest, the kept approval is neither named here nor forgotten by ForgetSuperseded.
+// its digest, the kept approval is neither named here nor forgotten by ForgetSuperseded: the told
+// standing alone withholds it (KeptApprovalWithheld), and kept is without it.
 //
 // In version mode the told standing is record.GateOpen, since the row stores none, so the kept
 // approval is named while the gate reads closed. The gate stands open on the kept approval there
@@ -312,6 +315,26 @@ func keptApprovalStands(gates KeptGates, steps []record.DesignStep, tree string,
 		StepApprovalStands(gates[tree], step, owed.Artifact, owed.Approved, false)
 }
 
+// KeptApprovalWithheld is whether the told standing alone withholds the approval a re-admission
+// kept for tree (owed), asked of tree's gates in gates under steps, the steps the deployment
+// gates: the approval is still the person's word (keptApprovalStands), the step's gate does not
+// stand open (record.GateOpen), and the step is told open (record.ToldStanding). The two
+// standings differ only in hash mode while a version owes its digest (record.ToldOpenAfter), so
+// this is a fill window: the step was told open, on the approval or on an ancestor's approval
+// beside which the gate keeps it apart, and a newer version owes its digest. KeptDecisionsTask
+// names no such approval and ForgetSuperseded forgets no such row, and neither thing that ends a
+// kept approval's row has happened: no later decision superseded the approval, and the gate does
+// not stand open on it. So it is the one test a delivery makes before it lets go of the row of a
+// kept approval its text does not name: where it answers true the row stays kept, as a compose
+// leaves it (ParkedDecisionTask), for the next start or ready to name once the owed digest
+// reports the approval not current and the step is told closed. The send of a held task asks it
+// of the gates it writes the task from (the daemon's rootTask), and the delivery of a catch-up of
+// the gates it writes Decided from (the daemon's readNoticeTree).
+func KeptApprovalWithheld(gates KeptGates, steps []record.DesignStep, tree string, owed record.KeptApproval) bool {
+	gate := gates[tree][owed.Step.OrSpec()]
+	return keptApprovalStands(gates, steps, tree, owed) && !record.GateOpen(gate) && record.ToldStanding(gate)
+}
+
 // keptSuperseded is what took the place of the kept decision mark (SupersedingApproval), nil while
 // it stands, asked of gates, the gates of the issue it was made on, under steps, the steps the
 // deployment gates. It is asked of the step whose document its reference names (RefSuperseded),
@@ -337,8 +360,10 @@ func (e *Engine) ParkedDecisionTask(ctx context.Context, tx pgx.Tx, root record.
 // whose task names kept of what tree is owed (ParkedDecisionTask), and claims those rows for that
 // outbox row in the same transaction (Store.ClaimKeptDecisions), so no other start or catch-up of
 // that tree names them until that row settles them: a catch-up that published tells them, a start
-// whose task the claim queued leaves them to that delivery's confirmation, and a row that reached
-// no architect hands them over (HandOverKept). A nil kept enqueues payload as enqueueAt does.
+// whose task the claim queued leaves them to that delivery's confirmation, each but a kept
+// approval that the told standing alone withholds from the text the architect is given, which it
+// leaves KEPT (KeptApprovalWithheld), and a row that reached no architect hands them over
+// (HandOverKept). A nil kept enqueues payload as enqueueAt does.
 func EnqueueNaming(ctx context.Context, tx pgx.Tx, store record.Store, issue, tree string, payload record.OutboxPayload,
 	kept *record.KeptDecisions, at time.Time) error {
 	if kept == nil {

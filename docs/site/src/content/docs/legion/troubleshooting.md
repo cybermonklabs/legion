@@ -602,15 +602,18 @@ JSON log names the issue and the root on each of these lines but one, which the 
   root architect's start task met a parked, lingering or waiting tree. It is sent when the tree's
   next start runs; nothing to do.
 - `supervise: this held task is written again as the record stands at this send, without any item
-  that no longer stands or is owed to another tree`, or `supervise: nothing this held task named
-  still stands or is owed to this tree; it is retired rather than sent`: while the task waited, the
-  record moved under what it named, and the send writes it again from the record as it stands then.
+  that is no longer this tree's to tell now`, or `supervise: nothing this held task named is this
+  tree's to tell now; it is retired rather than sent`: while the task waited, the record moved under
+  what it named, and the send writes it again from the record as it stands then.
   It drops an item for reasons such as these: the person's later word superseded it; the step's
   gate now stands open while it holds the kept approval it named, opened by the person's approval
   or by an ancestor's approval while the gate keeps the person's apart, so no approval is owed for
-  it; the deployment no longer gates the step of that approval; or it was decided on an issue that
-  left this tree. A rewrite can also drop nothing, where the kept approval it names is now named at
-  a later version of its document. What left is owed to the tree it stands in now, whose architect
+  it; the step of the kept approval it named was told open and a newer version of its document
+  still owes Dispatch's digest, so the send withholds that approval and keeps it for the tree's
+  next start or ready, which names it once the digest reports the approval not current; the
+  deployment no longer gates the step of that approval; or it was decided on an issue that left
+  this tree. A rewrite can also drop nothing, where the kept approval it names is now named at a
+  later version of its document. What left is owed to the tree it stands in now, whose architect
   is written a catch-up naming it at once; nothing to do.
 - `workflow: a session's reply on a parked tree is not relayed`, `workflow: a session's answer or
   resolution on a parked tree is not relayed`, or `workflow: a session's decision on a tree waiting

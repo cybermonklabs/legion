@@ -169,8 +169,10 @@ func queueCatchUp(ctx context.Context, tx pgx.Tx, records record.Store, steps []
 		// architect claim had ended, before this relaunch), and one a start or catch-up that
 		// reached no architect handed over, are told here. The catch-up names only what no other
 		// start or catch-up claims (a start still queued keeps its own), and claims what it names
-		// in this transaction; its publish forgets those rows (the outbox's notice), and a
-		// catch-up a newer one supersedes hands them to a fresh catch-up (HandOverKept).
+		// in this transaction; its publish forgets those rows (the outbox's notice), but for a kept
+		// approval that the told standing alone withholds from the text it is delivered with, which
+		// stays KEPT (KeptApprovalWithheld), and a catch-up a newer one supersedes hands them to a
+		// fresh catch-up (HandOverKept).
 		var decided string
 		if decided, kept, err = ParkedDecisionTask(ctx, tx, records, steps, issue); err != nil {
 			return err

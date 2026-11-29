@@ -217,10 +217,11 @@ type KeptApproval struct {
 // (SuperviseRequest.Kept, CatchUp.Kept) and is persisted with the delivery a claim queues it as,
 // which is what says which rows that delivery holds. A published catch-up tells exactly what it
 // named (Store.ForgetKeptDecisions), and a queued start's task tells it at its delivery's
-// confirmation. A start whose task reached no claim, and a catch-up a newer one supersedes, hand
-// every row over instead (workflow.HandOverKept): a fresh catch-up names them while the tree each
-// is owed to has an architect to tell, and otherwise they wait, KEPT, for the next start or
-// ready to name them.
+// confirmation, each but a kept approval that the told standing alone withholds from the text the
+// architect is given (workflow.KeptApprovalWithheld), whose row stays KEPT. A start whose task
+// reached no claim, and a catch-up a newer one supersedes, hand every row over instead
+// (workflow.HandOverKept): a fresh catch-up names them while the tree each is owed to has an
+// architect to tell, and otherwise they wait, KEPT, for the next start or ready to name them.
 //
 // The approval it names is the kept approval itself (KeptApproval), embedded: encoding/json
 // writes an embedded struct's own fields as fields of this one, so the stored shape is the
@@ -243,6 +244,18 @@ type KeptDecisions struct {
 // row it names, its original for a copy). A start needs none: its claim records the row with the
 // delivery (supervise.Claim.DeliveredRows).
 const KeptToldSource = "kept-told"
+
+// KeptApprovalWithheldSource is the processed-event source a catch-up marks beside KeptToldSource,
+// under the same dedupe key and in the same transaction, when the text its publish told the
+// architect did not name the kept approval its row claims because the told standing alone withheld
+// it (workflow.KeptApprovalWithheld). Only the key's first telling writes it: one key is one
+// telling, and a session that has that forward drops a later copy under the same key, so the text
+// the architect read is the first one. The row's payload cannot say it, since the text is written
+// again at each delivery and the row carries the payload it was queued with, and the gates cannot
+// say it later, since the owed digest can settle the step between the telling and the settle. The
+// settle of any row of that telling reads the mark and leaves the approval's row KEPT (the
+// daemon's settleTold).
+const KeptApprovalWithheldSource = "kept-approval-withheld"
 
 func (k KeptDecisions) validate() error {
 	for _, decision := range k.Decisions {

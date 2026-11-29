@@ -1800,13 +1800,26 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 // person's apart (record.DesignGate.KeptPerson). Nothing is owed for an approval the gate held
 // while the step stood open, so no later send asks the architect to request approval again.
 //
+// A kept approval that the told standing alone withholds (workflow.KeptApprovalWithheld: it still
+// stands and the step's gate does not stand open, but the step was told open and a newer version
+// owes its digest) is dropped from the task as well, and nothing has ended its row: no later
+// decision superseded it, and workflow.ForgetSuperseded forgot nothing. So the same write clears
+// this delivery's hold on that row (record.Store.ReleaseHeldApproval), which leaves it KEPT, as a
+// start or a ready that composes in that window leaves it (workflow.ParkedDecisionTask). The
+// delivery's confirmation deletes every row the delivery holds, so it then deletes no row whose
+// approval this task did not name, and once the owed digest reports the approval not current and
+// the step is told closed, the next start or ready names it at the version the gate records
+// then. No catch-up is written for it: it is owed to this tree still, and a catch-up composed in
+// the window would withhold it as this send does. A kept approval that no longer stands is
+// dropped while this delivery keeps its hold on that row, which the confirmation deletes.
+//
 // What stays is written again from the gates as they stand at this send
 // (workflow.KeptDecisionsTask), and the task is rewritten wherever the held task does not carry
 // that text as this send writes it, not only where an item was dropped: the kept approval's
 // sentence names as the latest version the higher of the pair's and the one the step's gate
-// records now, so a task held while a newer version was written is sent naming that version. A
-// task that carries the text as this send writes it, and drops nothing, is answered with the bytes
-// it holds.
+// records now, so a task held while a newer version was written names that version when it is
+// sent, where the step is told closed then. A task that carries the text as this send writes it,
+// and drops nothing, is answered with the bytes it holds.
 func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error) {
 	if len(d.Resume) > 0 {
 		task, err := w.resumeTaskNow(ctx, c, d)
@@ -1879,6 +1892,14 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 			return err
 		}
 		decided, stays = workflow.KeptDecisionsTask(gates, w.gatedSteps, c.Tree, stays)
+		// The told standing alone withholds the kept approval from this send, and nothing has ended
+		// its row, so this delivery lets go of it: held on, the confirmation would delete a row
+		// whose approval the task sent did not name.
+		if workflow.KeptApprovalWithheld(gates, w.gatedSteps, c.Tree, named.KeptApproval) {
+			if err := w.records.ReleaseHeldApproval(ctx, tx, c.Token, d.ID, c.Tree, named.KeptApproval); err != nil {
+				return err
+			}
+		}
 		narrowed = len(stays.Decisions) != len(named.Decisions) || stays.KeptApproval != named.KeptApproval ||
 			!strings.Contains(d.Task, decided)
 		if narrowed {
@@ -1920,8 +1941,9 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 	if task == "" {
 		return "", nil, nil, nil
 	}
-	// A task that names no decision now holds none: the rows it named were released above, and a
-	// kept record naming nothing would have this delivery hold what it no longer says.
+	// A task that names no decision now carries no kept record, which would have this delivery
+	// hold what it no longer says: the write above forgot or released each row the task named and
+	// this send dropped, but for the row of a kept approval that no longer stands.
 	var kept []byte
 	if len(stays.Decisions) > 0 || stays.Approved != 0 {
 		var err error

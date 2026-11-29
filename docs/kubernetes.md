@@ -3834,6 +3834,7 @@ A row is in hash mode while `latest_digest_version` is set, and its gate opens w
 A row is in version mode while `latest_digest_version` is null, and its gate opens on an approval of its latest version, as before.
 The migration leaves every row it finds in version mode, and sets `carried` on each copy of a gate that a hand-over carried at its root's current generation.
 The release adds no outbox kind and no field of an outbox payload.
+It marks `processed_events` rows of one new source, `kept-approval-withheld`, and they are harmless to a rollback: an earlier release reads no such mark, so each catch-up that it publishes forgets every kept decision and the kept approval that its row claimed, as that release does today.
 
 **Run the way back for the project before you pin an earlier release.**
 It is the required step of this rollback, as each rollback of this repository runs the steps of its release.

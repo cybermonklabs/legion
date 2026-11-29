@@ -167,7 +167,9 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 
 // noticeAnswered is what the listener's answer to one notice publish decides for its row:
 // published is that answer, payload the row's own Notice, which gives the notice as it went out
-// and its dedupe key (Notice.Published), and tree the snapshot the row was routed against.
+// and its dedupe key (Notice.Published), tree the snapshot the row was routed against, and
+// withheld whether the text of a catch-up that went out leaves out the kept approval its row
+// claims because the told standing alone withholds it (readNoticeTree's recomposedCatchUp).
 //
 // A publish the listener took writes one line naming the architect it reached (noticePublished).
 //
@@ -187,7 +189,7 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 // again, and finishes undelivered once nobody will. Any other failure is the row's, retried on
 // its backoff.
 func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, payload record.Notice,
-	tree treeSnapshot, architect claim.Token, published error,
+	tree treeSnapshot, withheld bool, architect claim.Token, published error,
 ) error {
 	// The same pair the publish went out as (Notice.Published): the notice as it was sent and the
 	// dedupe key it was sent under, derived here rather than passed in, so no caller can hand this
@@ -206,10 +208,11 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 			r.wakeRan(row, payload)
 		}
 		// The decisions the catch-up named and this row claims are told: the telling is recorded
-		// under the key it went out on, before anything forgets them, and the settle after this
-		// run forgets them (toldKept, settleTold).
+		// under the key it went out on, before anything forgets them, with whether its text
+		// withheld the kept approval, and the settle after this run forgets them and leaves that
+		// approval's row kept (toldKept, settleTold).
 		if payload.CatchUp != nil && payload.CatchUp.Kept != nil {
-			return r.toldKept(ctx, tree.root.Key, key)
+			return r.toldKept(ctx, tree.root.Key, key, withheld)
 		}
 		return nil
 	case errors.As(published, &notDelivered) && notDelivered.Reason == notify.ReasonReceiptTimeout:

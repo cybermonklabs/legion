@@ -1336,8 +1336,10 @@ type SuperviseRequest struct {
 	// Kept is what an architect start's Task named of the decisions its root keeps
 	// (workflow.Engine.ParkedDecisionTask). The start settles them once it has run (the outbox's
 	// settleKept): a task the root architect's claim queued forgets them
-	// (Store.ForgetKeptDecisions), and a start that reached no claim hands them over to a fresh
-	// catch-up (workflow.HandOverKept). Every other request carries none.
+	// (Store.ForgetKeptDecisions), but for a kept approval that the told standing alone withholds
+	// from the task at its send, which stays KEPT (workflow.KeptApprovalWithheld), and a start that
+	// reached no claim hands them over to a fresh catch-up (workflow.HandOverKept). Every other
+	// request carries none.
 	Kept *KeptDecisions `json:"kept,omitempty"`
 	// Awaiting is the wait an architect start answers when it is the resume task of a root a
 	// person answered (workflow.Engine.ResumeAwaitedRoot), and nil for every other start, which

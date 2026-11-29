@@ -13,22 +13,24 @@ import (
 // (each send's, itemStands) both name a person's approval of a version of a document, and one
 // predicate decides whether that approval is still the person's word (workflow.SupersedingApproval,
 // dispatch://INFRA-3136/spec R2). Driven through the same gate states, each at or above the pair's
-// latest version 3, the two agree on every state of the person's word where the step is told
-// closed (record.ToldStanding), so the predicate decides: a changes request that cleared the
-// approval, a later approved version, and a move of the step to another document each end it; the
-// same version approved again under a new mark, a new version that closed the gate, which keeps
-// the approval below the latest, and an approval Dispatch reports not current for the latest leave
-// it standing.
+// latest version 3, the two agree on every state of the person's word where the step's gate reads
+// closed, so the predicate decides: a changes request that cleared the approval, a later approved
+// version, and a move of the step to another document each end it; the same version approved
+// again under a new mark, a new version that closed the gate, which keeps the approval below the
+// latest, and an approval Dispatch reports not current for the latest leave it standing.
 //
 // Two rows diverge, and neither is a second rule of the person's word. One is a fact of the gate:
-// a step told open on the approval, here the approval of version 2 that Dispatch reports current
-// for version 3, needs no request to approve the latest again (R5 of dispatch://INFRA-6065,
-// dispatch://INFRA-6065/comment/ecf0c222-785c-4edb-9af0-57b5731f4465), so the kept approval is not
-// named while the news tells the item. The other is a fact of the tree. A clear of the generation
-// deleted the gate row, and a step with no row reads told closed: nothing recorded since can be the
-// person's later word, so the kept approval is named and the news's ask of the predicate stands
-// too, but the news drops the item, since a gate that is gone holds no approval to tell an
-// audience of.
+// a step that stands open on the approval, here the approval of version 2 that Dispatch reports
+// current for version 3, needs no request to approve the latest again (R5 of
+// dispatch://INFRA-6065), so the kept approval is not named while the news tells the item. The
+// other is a fact of the tree. A clear of the generation deleted the gate row, and a step with no
+// row reads closed: nothing recorded since can be the person's later word, so the kept approval is
+// named and the news's ask of the predicate stands too, but the news drops the item, since a gate
+// that is gone holds no approval to tell an audience of.
+//
+// No row owes a digest, so on each row the standing told (record.ToldStanding) is the one the gate
+// reads (record.GateOpen), and no row says which of the two the kept approval follows. The rows
+// of kept_approval_cleared_test.go in internal/workflow do: their fill windows part the two.
 func TestAKeptApprovalAndANewsItemAgreeOnThePersonsWord(t *testing.T) {
 	t.Parallel()
 	const (
@@ -53,8 +55,8 @@ func TestAKeptApprovalAndANewsItemAgreeOnThePersonsWord(t *testing.T) {
 		gate *record.DesignGate
 		// word is the predicate's answer for both: the approval of version 2 of document stands.
 		word bool
-		// named is whether the kept approval's task names it: the word stands and the step is told
-		// closed (record.ToldStanding).
+		// named is the expected answer: whether the kept approval's task names it. On these rows
+		// that is where the word stands and the step's gate reads closed.
 		named bool
 		// told is whether the news tells the item: the word stands and the tree holds a gate row.
 		told bool
@@ -79,9 +81,6 @@ func TestAKeptApprovalAndANewsItemAgreeOnThePersonsWord(t *testing.T) {
 			gates := map[record.DesignStep]record.DesignGate{}
 			if tc.gate != nil {
 				gates[record.DesignStepSpec] = *tc.gate
-			}
-			if rule := tc.word && !record.ToldStanding(gates[record.DesignStepSpec]); rule != tc.named {
-				t.Fatalf("the row names the kept approval = %t, want %t: the word stands and the step is told closed", tc.named, rule)
 			}
 			owed := record.KeptDecisions{KeptApproval: record.KeptApproval{Step: record.DesignStepSpec, Artifact: document,
 				Approved: 2, Latest: 3}}

@@ -348,3 +348,111 @@ func TestACatchUpDeliveredAfterAnApprovalNamesNoChangesRequestTheApprovalFollowe
 		})
 	}
 }
+
+// A catch-up that claimed the kept approval and is delivered in a fill window does not name it,
+// and its row stays kept. The catch-up is queued before the new generation registers the step, so
+// it names the pair (7, 8) beside a person's decision and claims both rows. The step then
+// registers in hash mode on the person's approval of 7, which Dispatch reports current for version
+// 8, and is told open; version 9 is written and owes its digest, which leaves the step told open
+// while its gate reads closed. There the told standing alone withholds the approval
+// (workflow.KeptApprovalWithheld): the delivery writes Decided again without the sentence, and
+// Kept stays the row's. The settle forgets the decision the text named and leaves the approval's
+// row standing, claimed and held by nothing (settleTold). The digest of version 9 then reports
+// the approval not current and the step is told closed, and the next catch-up names the pair at
+// version 9.
+func TestACatchUpDeliveredInAFillWindowKeepsTheKeptApprovalItWithholds(t *testing.T) {
+	t.Parallel()
+	const (
+		sentence = "A person approved version 7 of the primary document"
+		ask      = "dispatch://LEGION-1/ask/ask-named"
+	)
+	asks := func(version int) string {
+		return fmt.Sprintf("is now at version %d. Request approval of version %d,", version, version)
+	}
+	d := newCatchUpDelivery(t)
+	pair := record.KeptApproval{Step: record.DesignStepSpec, Artifact: "artifact-spec", Approved: 7, Latest: 8}
+	d.write(t, "keep the re-admission's approval", func(ctx context.Context, tx pgx.Tx) error {
+		return d.records.KeepReadmittedApproval(ctx, tx, "LEGION-1", pair)
+	})
+	keepDecision(t, d.pool, d.records, "LEGION-1", ask, time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC))
+	keptCatchUp(t, d.pool, d.records, "LEGION-1", 1, d.now)
+	if row, kept := readKeptApproval(t, d.pool, "LEGION-1"); !kept || row.claimedBy == 0 {
+		t.Fatalf("the kept approval after the queueing = %+v (kept %t), want its row claimed by the catch-up", row, kept)
+	}
+	// put writes LEGION-1's spec gate, and returns it as the record holds it.
+	put := func(gate record.DesignGate) record.DesignGate {
+		t.Helper()
+		var gates map[record.DesignStep]record.DesignGate
+		d.write(t, "write the spec gate", func(ctx context.Context, tx pgx.Tx) error {
+			if err := d.records.PutGate(ctx, tx, gate); err != nil {
+				return err
+			}
+			var err error
+			gates, err = d.records.GatesOf(ctx, tx, gate.Issue)
+			return err
+		})
+		return gates[record.DesignStepSpec]
+	}
+	// The step registers: Dispatch reports the approval of 7 current for version 8. No digest is
+	// owed, so the write rule tells the step what the gate reads, open.
+	gate := record.DesignGate{Issue: "LEGION-1", Step: record.DesignStepSpec, ArtifactID: pair.Artifact, LatestVersion: 8,
+		ApprovedVersion: new(7), ApprovedMark: record.EventMark{Seq: 7}, Verdict: &record.GateVerdict{Version: 8, Current: true}}
+	gate.ToldOpen = record.ToldOpenAfter(false, gate)
+	if open := put(gate); !record.GateOpen(open) || !record.ToldStanding(open) {
+		t.Fatalf("the gate after the registration = %#v, want it open on the approval of 7, and told open", open)
+	}
+	// Version 9 is written and owes its digest, which leaves the standing told as it was.
+	told := record.ToldStanding(gate)
+	gate.LatestVersion = 9
+	gate.ToldOpen = record.ToldOpenAfter(told, gate)
+	if window := put(gate); record.GateOpen(window) || !record.ToldStanding(window) || !record.DigestOwed(window) {
+		t.Fatalf("the gate after version 9 = %#v, want it closed and told open while version 9 owes its digest", window)
+	}
+
+	queued, published := d.deliver(t)
+	if queued.CatchUp.Kept == nil || queued.CatchUp.Kept.KeptApproval != pair ||
+		!strings.Contains(queued.CatchUp.Decided, sentence) || !strings.Contains(queued.CatchUp.Decided, asks(8)) {
+		t.Fatalf("the queued catch-up names %q (kept %+v), want it to ask approval of version 8 and to keep the pair %+v",
+			queued.CatchUp.Decided, queued.CatchUp.Kept, pair)
+	}
+	if len(published) != 1 {
+		t.Fatalf("the delivery published %d notices, want the one catch-up", len(published))
+	}
+	delivered := published[0].CatchUp
+	mustNotName(t, "the catch-up delivered in the fill window", delivered.Decided, sentence)
+	mustName(t, "the catch-up delivered in the fill window", delivered.Decided, ask)
+	if !reflect.DeepEqual(delivered.Kept, queued.CatchUp.Kept) {
+		t.Fatalf("the delivered catch-up keeps %+v, want what its row claimed, %+v", delivered.Kept, queued.CatchUp.Kept)
+	}
+	if left := keptDecisions(t, d.pool, d.records, "LEGION-1"); len(left) != 0 {
+		t.Fatalf("kept after the publish = %s, want nothing: the publish forgets the decision its text named", keptRefs(left))
+	}
+	want := keptApprovalRow{approved: pair.Approved, latest: pair.Latest}
+	if row, kept := readKeptApproval(t, d.pool, "LEGION-1"); !kept || row != want {
+		t.Fatalf("the kept approval after the settle = %+v (kept %t), want its row standing as %+v, claimed and held by nothing: "+
+			"the text delivered did not name it", row, kept, want)
+	}
+
+	// The digest of version 9 reports the approval of 7 not current: version 9 owes no digest then,
+	// so the write rule tells the step what the gate reads, closed.
+	told = record.ToldStanding(gate)
+	gate.Verdict = &record.GateVerdict{Version: 9, Current: false}
+	gate.ToldOpen = record.ToldOpenAfter(told, gate)
+	if closed := put(gate); record.GateOpen(closed) || record.ToldStanding(closed) || record.DigestOwed(closed) {
+		t.Fatalf("the gate after the digest of version 9 = %#v, want it closed and told closed", closed)
+	}
+	keptCatchUp(t, d.pool, d.records, "LEGION-1", 2, d.now)
+	catchUps := catchUpRows(t, d.pool, "LEGION-1")
+	decoded, err := record.DecodeOutboxPayload(catchUps[len(catchUps)-1])
+	if err != nil {
+		t.Fatalf("decode the next catch-up: %v", err)
+	}
+	next := decoded.(record.Notice).CatchUp
+	if next.Launch != 2 {
+		t.Fatalf("the newest catch-up of LEGION-1 is of launch %d, want the one queued after the digest, of launch 2", next.Launch)
+	}
+	mustName(t, "the next catch-up", next.Decided, sentence, asks(9))
+	if next.Kept == nil || next.Kept.KeptApproval != pair {
+		t.Fatalf("the next catch-up keeps %+v, want the pair as it was kept, %+v", next.Kept, pair)
+	}
+}

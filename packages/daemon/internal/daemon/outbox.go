@@ -2023,12 +2023,13 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // row's own issue as the snapshot holds it and its architect's claim as it runs now): the re-hold
 // reads the claim from memory and writes its copy outside ApplyFact's lock, so it can lose the
 // race to a ready and commit an older copy after the fresh catch-up. A catch-up that publishes
-// records the telling and forgets the decisions it named (toldKept, settleTold); one a newer
-// catch-up superseded hands them to a fresh catch-up instead (supersededKept), since the newer
-// one was composed without them; one that finishes any other way leaves them claimed until its
-// row's deletion releases them, for the architect's next ready to name. However the row ends, a
-// catch-up that told its decisions in any run forgets them here rather than let its ending release
-// what the architect has already heard.
+// records the telling and forgets the decisions it named (toldKept, settleTold), but for a kept
+// approval that the told standing alone withheld from the text it published, whose row it leaves
+// kept; one a newer catch-up superseded hands them to a fresh catch-up instead (supersededKept),
+// since the newer one was composed without them; one that finishes any other way leaves them
+// claimed until its row's deletion releases them, for the architect's next ready to name. However
+// the row ends, a catch-up that told its decisions in any run forgets them here rather than let
+// its ending release what the architect has already heard.
 //
 // A row the wake pacing held to its turn (record.Notice.PacedAt) writes the line a wake writes,
 // once, on the attempt that publishes it (noticeAnswered's wakeRan, notice_exceptions.go):
@@ -2118,7 +2119,10 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 // issue with itself and never be superseded. So Generation and Launch stay the row's. So does
 // Kept: the row's own queueing claimed those decisions for this row (workflow.EnqueueNaming), and
 // the settling that follows the publish (settleTold, supersededKept) is keyed to what the row
-// claimed, not to what a read at delivery would name.
+// claimed, not to what a read at delivery would name. The one thing the settling takes from the
+// read is whether Decided leaves out the kept approval because the told standing alone withholds
+// it (recomposedCatchUp.withheld), which the answer to the publish records with the telling
+// (noticeAnswered, toldKept).
 func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
 	if r.notices == nil {
 		return errors.New("notice executor has no Envoy publisher")
@@ -2151,6 +2155,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err != nil {
 		return fmt.Errorf("the architect of %s: %w", row.Issue, err)
 	}
+	var withheld bool
 	if payload.CatchUp != nil {
 		held := r.supervisedClaim(architect).Claim
 		if catchUpSuperseded(*payload.CatchUp, held, &issue) {
@@ -2182,6 +2187,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		delivered := *payload.CatchUp
 		delivered.CatchUpTree, delivered.Decided = recomposed.tree, recomposed.decided
 		payload.CatchUp, payload.Reason = &delivered, recomposed.reason
+		withheld = recomposed.withheld
 	}
 	// The architect whose stop_task stopped the task is answered by its own call, so a
 	// task-stopped notice that names it finishes here, and the one the issue's notices reach is
@@ -2247,7 +2253,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		return fmt.Errorf("%w: %s's notice row %d waits behind its row %d", errNoticeWaits, architect, row.ID, earlier)
 	}
 	published := r.publish(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, key)
-	return r.noticeAnswered(ctx, row, payload, tree, architect, published)
+	return r.noticeAnswered(ctx, row, payload, tree, withheld, architect, published)
 }
 
 // roleMessage publishes one message to a role's topic, keyed by the row so a retried row is one
