@@ -2,10 +2,9 @@ package bus
 
 import (
 	"context"
+	"fmt"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -23,53 +22,41 @@ import (
 // holds the second reconnect's run behind it, and every cache answers from a bucket it does not
 // follow for that long while the connection is up.
 //
-// flapProxy (stream_flap_request_test.go) drops the reconnect at its first $JS.API.STREAM request
-// and refuses connections for 3 s; nats.go reconnects within a second or so of that. A hook added
-// after the client's own records each run; this asks that a run begins within 3 s of the
-// connection being back.
+// flapProxy (stream_flap_request_test.go) drops the reconnect at its first $JS.API.STREAM request,
+// and nats.go redials a few milliseconds later. The proof is by order. Nothing but the run's own
+// context ends the dropped request within the row (flapClientOptions), so a first run that waits
+// for its answer holds every later run behind it for the rest of the row. A hook added after the
+// client's own records each run with the connection's reconnect count at the run. The row waits
+// until the connection is back after the second outage, connected at a count two past the one
+// before the cut (the first outage's reconnect, on the connection the proxy then dropped, and the
+// second's), and then for a run recorded at such a count. The first run never records one: its
+// ensure, the hook before the row's, ends with the dropped request. A run held behind that request
+// never begins inside the row, and the row gives up naming it: the reconnect's run waited for the
+// first run's unanswered request.
 func TestASecondReconnectRunsItsHooksWithoutWaitingOutTheFirstRunsRequest(t *testing.T) {
+	t.Parallel()
 	_, uri := testnats.Start(t)
 	proxy := newFlapProxy(t, strings.TrimPrefix(uri, "nats://"))
-	client, err := ConnectOwningStream([]string{"nats://" + proxy.addr()}, WithName(t.Name()))
+	client, err := ConnectOwningStream([]string{"nats://" + proxy.addr()}, flapClientOptions(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	var mu sync.Mutex
-	var runs []time.Time
-	client.AddReconnectHook(func(context.Context, *nats.Conn) error {
-		mu.Lock()
-		runs = append(runs, time.Now())
-		mu.Unlock()
+	var runs testwait.Stream[uint64]
+	client.AddReconnectHook(func(_ context.Context, conn *nats.Conn) error {
+		runs.Add(conn.Stats().Reconnects)
 		return nil
 	})
 
-	proxy.cutAndArm(time.Second)
-	dropped := testwait.Receive(t, "a stream request to reach the proxy after the first outage", proxy.dropped)
-	// The connection is back once the proxy's 3 s refusal ends and nats.go reconnects.
-	testwait.Until(t, "the connection to be back after the second outage (the last read is its status)", func() (string, bool) {
-		conn := client.Connection()
-		if conn == nil {
-			return "no connection", false
-		}
-		return conn.Status().String(), conn.IsConnected() && time.Since(dropped) > 3*time.Second
+	conn := client.Connection()
+	back := conn.Stats().Reconnects + 2
+	proxy.cutAndArm()
+	testwait.Receive(t, "a stream request to reach the proxy after the first outage", proxy.dropped)
+	testwait.Until(t, "the connection to be back after the second outage, connected at two reconnects past the cut (the last read is its status and count)", func() (string, bool) {
+		reconnects := conn.Stats().Reconnects
+		return fmt.Sprintf("%s at %d reconnects, back at %d", conn.Status(), reconnects, back), conn.IsConnected() && reconnects >= back
 	})
-	back := time.Now()
-	for time.Since(back) < 15*time.Second {
-		mu.Lock()
-		for _, at := range runs {
-			if at.After(back) || at.After(dropped.Add(3*time.Second)) {
-				late := at.Sub(back)
-				mu.Unlock()
-				if late > 3*time.Second {
-					t.Fatalf("the hooks first ran %s after the connection was back (%s after the second outage began), want within 3s: the reconnect's run waited for the first run's unanswered request", late, at.Sub(dropped))
-				}
-				t.Logf("the hooks ran %s after the connection was back", late)
-				return
-			}
-		}
-		mu.Unlock()
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("the hooks did not run within 15s of the connection being back")
+	testwait.Next(t, "a run of the hooks at the reconnect after the second outage (the last read is the reconnect count of the last run recorded): a run held behind the first run's unanswered request never begins", &runs, func(reconnects uint64) bool {
+		return reconnects >= back
+	})
 }
