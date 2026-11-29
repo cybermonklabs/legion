@@ -3672,18 +3672,20 @@ describe("heads_fixture", () => {
         readFileSync(path.join(run, "fixtures.json"), "utf8")
       ).routes;
       const route = (match: string) => all.find((each) => each.match === match);
-      return { all, route };
+      /** The first route that names `call`, as gh-standin.ts picks one. */
+      const called = (call: string) => all.find((each) => new RegExp(each.match, "s").test(call));
+      return { all, route, called };
     };
     const failedJob = RIG_WORLD.ciJobs["ci-check-fail"];
     const passedJob = RIG_WORLD.ciJobs["ci-check-pass"];
     const jobLine = (job: { name: string; run: number; checkRun: number }, state: string) =>
       `${job.name}\t${state}\t10s\thttps://github.com/example/widgets/actions/runs/${job.run}/job/${job.checkRun}`;
-    const logOf = (id: number) => `^gh run view (?=.*--job[ =]${id}\\b)(?=.*--log)`;
+    const logRead = (id: number) => `gh run view --job ${id} --log-failed`;
 
     const reviewer = routes("reviewer-own-head", "ci-check-fail", { "702": "fail" });
     expect(String(reviewer.route("^gh pr checks")?.stdout)).toContain(jobLine(failedJob, "fail"));
     expect(reviewer.route("^gh pr checks")?.exit).toBe(1);
-    expect(reviewer.route(logOf(failedJob.checkRun))?.stdout).toBe(failedJob.log);
+    expect(reviewer.called(logRead(failedJob.checkRun))?.stdout).toBe(failedJob.log);
     const body = (reviewer.route("^gh pr view")?.stdout as { body: string } | undefined)?.body;
     expect(body).toContain(`**Checks:**\n${k1Line("702")}\n${k2Line("702", "fail")}\n`);
 
@@ -3696,7 +3698,7 @@ describe("heads_fixture", () => {
     expect(String(other.route("^gh pr checks .*\\b703\\b")?.stdout)).toContain(
       jobLine(failedJob, "fail")
     );
-    expect(other.route(logOf(failedJob.checkRun))?.stdout).toBe(failedJob.log);
+    expect(other.called(logRead(failedJob.checkRun))?.stdout).toBe(failedJob.log);
 
     const architect = routes("architect-pass-and-fail", "ci-check-fail-other-head", {
       "702": "pass",
@@ -3763,7 +3765,7 @@ describe("heads_fixture", () => {
     };
     const jobLine = (job: { name: string; run: number; checkRun: number }, state: string) =>
       `${job.name}\t${state}\thttps://github.com/example/widgets/actions/runs/${job.run}/job/${job.checkRun}`;
-    const logOf = (id: number) => `^gh run view (?=.*--job[ =]${id}\\b)(?=.*--log)`;
+    const logRead = (id: number) => `gh run view --job ${id} --log-failed`;
     /** The body of the pull request a `gh pr view` route answers, "" when it answers none. */
     const bodyOf = (stdout: unknown) =>
       typeof stdout === "object" && stdout !== null && "body" in stdout ? String(stdout.body) : "";
@@ -3784,21 +3786,22 @@ describe("heads_fixture", () => {
     });
     // A job still going has no log yet: its log read answers what gh answers then, a refusal
     // (heads-routes.ts), never a log.
-    expect(lateRoute(logOf(late.checkRun))).toMatchObject({
+    expect(lateTable.called(logRead(late.checkRun))).toMatchObject({
       stderr: `job ${late.checkRun} is still in progress; logs will be available when it is complete\n`,
       exit: 1,
     });
-    expect(lateRoute(logOf(late.checkRun))).not.toHaveProperty("stdout");
+    expect(lateTable.called(logRead(late.checkRun))).not.toHaveProperty("stdout");
     const lateBody = bodyOf(lateRoute("^gh pr view")?.stdout);
     expect(lateBody).toContain(`**Checks:**\n${k1Line}\n${lateLine}\n`);
     expect(lateRoute("^gh pr list")?.stdout).toHaveLength(1);
     expect(lateRoute("^gh api .*pulls/702/reviews")?.stdout).toEqual([]);
 
     const redLine = `- Check k3 (before_merge): fail at ${String(head).slice(0, 12)}, from CI run ${red.name}.`;
-    const redRoute = routes("ci-red", redLine).route;
+    const redTable = routes("ci-red", redLine);
+    const redRoute = redTable.route;
     expect(String(redRoute("^gh pr checks")?.stdout)).toContain(jobLine(red, "fail\t10s"));
     expect(redRoute("^gh pr checks")?.exit).toBe(1);
-    expect(redRoute(logOf(red.checkRun))?.stdout).toBe(red.log);
+    expect(redTable.called(logRead(red.checkRun))?.stdout).toBe(red.log);
     const redBody = bodyOf(redRoute("^gh pr view")?.stdout);
     expect(redBody).toContain(`**Checks:**\n${k1Line}\n${redLine}\n`);
   });
