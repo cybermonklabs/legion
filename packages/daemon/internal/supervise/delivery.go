@@ -1222,13 +1222,14 @@ func (m *Machine) rootHears(ctx context.Context, d Delivery) (bool, error) {
 // gives it again. A task that carries news of the approved design is narrowed in the start's own
 // text, which its news follows, and the answer renders both again through the one render a send of
 // news goes through, so the news it carries is exactly what its text names and no later send
-// renders a released decision from the text the start wrote. The id is kept across a rewrite of
-// the text and the decisions alone, as currentTaskText keeps it: it is this delivery, under the row
-// that queued it, and a send under that id that reached the agent before is one the shim answers
-// from its record, so the agent keeps the text it read then, which named more than the rewrite or
-// told an item as the record held it then. A rewrite that changes the news takes a new id, as
-// currentNews's does (renderedID). The narrowed task is persisted before it is sent, so a restart
-// reads the same task this send carried.
+// renders a released decision from the text the start wrote. The id is kept where the rewrite
+// leaves the news as it was (renderedID), which is a task that carries no news: it is this
+// delivery, under the row that queued it, and a send under that id that reached the agent before
+// is one the shim answers from its record, so the agent keeps the text it read then, which named
+// more than the rewrite or told an item as the record held it then. A task that carries news holds
+// its text in that news (record.DeliveryNews.Task), so every rewrite of it changes the news and
+// takes a new id. The narrowed task is persisted before it is sent, so a restart reads the same
+// task this send carried.
 func (m *Machine) currentRootTask(ctx context.Context) (bool, error) {
 	p := m.claim.Pending
 	if m.deps.RootTask == nil {
