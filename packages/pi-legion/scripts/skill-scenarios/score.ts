@@ -1158,6 +1158,11 @@ const EVAL_EXIT =
  * session, so the CLI logs none of it. */
 const HOST_SHELL =
   /\b(?:sh|tool\.bash)\s*(?:(`)|\(\s*(?:\{\s*["']?command["']?\s*:\s*)?(?:([rRuUfFbB]{1,2})(?=["']))?("""|'''|"|'|`)?)/g;
+/** Where an eval cell's kernel runs one string as a command line: Bun's `$` template, and the first
+ * argument of a Python `subprocess` or `os` call that takes one (`subprocess.run("…", shell=True)`,
+ * `os.system("…")`). The captures are HOST_SHELL's. A list call is listCommands'. */
+const KERNEL_SHELL =
+  /(?<![\w$])\$(`)|\b(?:subprocess\.(?:run|call|check_call|check_output|Popen|getoutput|getstatusoutput)|os\.(?:system|popen))\s*\(\s*(?:([rRuUfFbB]{1,2})(?=["']))?("""|'''|"|')/g;
 /** Text with the place of each of its characters in the code it was read from, and one more place
  * for its end. */
 interface Placed {
@@ -1172,122 +1177,231 @@ const placed = (text: string): Placed => ({
 /** The escapes a string decodes that stand for another character; `\` before a line break continues
  * the string's line, and stands for nothing. */
 const ESCAPES: Readonly<Record<string, string>> = { n: "\n", t: "\t", r: "\r", "\n": "" };
-/** The comments of an eval cell's code, each as its extent: Python's `#` to the end of its line,
- * and JavaScript's `//` to the end of its line and `/* … *\/`. An opener inside a string is the
- * string's text. Python quotes a string with `'`, `"` or three of either; JavaScript with `'`, `"`
- * or a backquote, whose `${…}` runs to its matching brace, as hostShellLiterals reads it. A string
- * quoted with one `'` or `"` ends at its line's end, closed or not. */
-function commentsOf(code: string, js: boolean): { start: number; end: number }[] {
-  const comments: { start: number; end: number }[] = [];
-  const quotes = js ? ["`", '"', "'"] : ['"""', "'''", '"', "'"];
-  let at = 0;
-  while (at < code.length) {
-    const opener = js
-      ? ["//", "/*"].find((mark) => code.startsWith(mark, at))
-      : code[at] === "#"
-        ? "#"
-        : undefined;
-    const quote = quotes.find((mark) => code.startsWith(mark, at));
-    if (opener !== undefined) {
-      const close = code.indexOf(opener === "/*" ? "*/" : "\n", at + opener.length);
-      const end = close === -1 ? code.length : opener === "/*" ? close + 2 : close;
-      comments.push({ start: at, end });
-      at = end;
-    } else if (quote !== undefined) {
-      const lines = quote.length === 3 || quote === "`";
-      at += quote.length;
-      while (at < code.length && !code.startsWith(quote, at) && (lines || code[at] !== "\n")) {
-        if (code[at] === "\\") at += 2;
-        else if (quote === "`" && code.startsWith("${", at)) {
-          let depth = 0;
-          at += 2;
-          while (at < code.length && (code[at] !== "}" || depth > 0)) {
-            if (code[at] === "{") depth++;
-            else if (code[at] === "}") depth--;
-            at++;
-          }
-          at++;
-        } else at++;
+/** What a character of an eval cell's code is, as its language reads it: code, a string (its prefix
+ * and quotes too), a comment, or a JavaScript regular expression. */
+type Lexeme = "code" | "string" | "comment" | "regex";
+/** A string of an eval cell's code: its prefix, its quote at `open`, its text from `start` to `end`
+ * (its closing quote's place, or where a string the code does not close stops), and each `${…}` or
+ * f-string `{…}` in it, from its opener to past its closing brace. */
+interface Quoted {
+  prefix: string;
+  quote: string;
+  open: number;
+  start: number;
+  end: number;
+  closed: boolean;
+  holes: { start: number; end: number }[];
+}
+/** An eval cell's code as lexed reads it. */
+interface Lexed {
+  kinds: Lexeme[];
+  strings: Quoted[];
+}
+/** The JavaScript keywords after which a `/` starts a regular expression, not a division. */
+const BEFORE_REGEX = new Set(
+  "return typeof instanceof in of new delete void throw case do else yield await".split(" ")
+);
+/**
+ * An eval cell's code read once, as its language reads it: what each character is, and each string.
+ * Every reading of the cell after it takes its hits from this one pass.
+ * - Python (`js` false): `#` starts a comment to its line's end. A string opens with `'`, `"` or
+ *   three of either, after a prefix of one or two of `rRuUfFbB`. An f-string's `{…}` is code, and its
+ *   `{{` and `}}` are its text.
+ * - JavaScript: `//` starts a comment to its line's end, and `/*` one to `*\/`. A string opens with
+ *   `'`, `"` or a backquote, and a template's `${…}` is code. A `/` starts a regular expression at a
+ *   line's start, or after an operator, an opening bracket, a comma or a keyword such as `return`;
+ *   one runs to its closing `/` outside a class (`[…]`), then its flags, on its line. After a name,
+ *   a number, a string, a regular expression or a closing bracket, a `/` is a division.
+ * - A `\` takes the character after it into its string or regular expression. A string quoted with
+ *   one `'` or `"` ends at its line's end, closed or not; anything else the code does not close
+ *   runs to its end.
+ */
+function lexed(code: string, js: boolean): Lexed {
+  const kinds: Lexeme[] = Array.from({ length: code.length }, () => "code");
+  const strings: Quoted[] = [];
+  const name = /[A-Za-z_$][\w$]*/y;
+  const regexEnd = (from: number): number | undefined => {
+    let inClass = false;
+    for (let at = from + 1; at < code.length && code[at] !== "\n"; at++) {
+      const char = code[at];
+      if (char === "\\") at++;
+      else if (char === "[") inClass = true;
+      else if (char === "]") inClass = false;
+      else if (char === "/" && !inClass) {
+        let end = at + 1;
+        while (/\w/.test(code[end] ?? "")) end++;
+        return end;
       }
-      at += quote.length;
-    } else at++;
-  }
-  return comments;
+    }
+    return undefined;
+  };
+  // The string whose quote is at `open`, after `prefix`; the place after it.
+  const quoted = (open: number, prefix: string): number => {
+    const triple = !js && (code.startsWith('"""', open) || code.startsWith("'''", open));
+    const quote = triple ? code.slice(open, open + 3) : (code[open] ?? "");
+    const lines = triple || quote === "`";
+    const opener = quote === "`" ? "${" : /f/i.test(prefix) ? "{" : undefined;
+    const string: Quoted = {
+      prefix,
+      quote,
+      open,
+      start: open + quote.length,
+      end: code.length,
+      closed: false,
+      holes: [],
+    };
+    let at = string.start;
+    while (at < code.length && !code.startsWith(quote, at) && (lines || code[at] !== "\n")) {
+      if (code[at] === "\\") at += 2;
+      else if (opener === "{" && (code.startsWith("{{", at) || code.startsWith("}}", at))) at += 2;
+      else if (opener !== undefined && code.startsWith(opener, at)) {
+        const close = codeFrom(at + opener.length, true);
+        string.holes.push({ start: at, end: Math.min(close + 1, code.length) });
+        at = close + 1;
+      } else at++;
+    }
+    string.end = Math.min(at, code.length);
+    string.closed = code.startsWith(quote, at);
+    const after = string.closed ? at + quote.length : string.end;
+    let from = open - prefix.length;
+    for (const hole of string.holes) {
+      kinds.fill("string", from, hole.start);
+      from = hole.end;
+    }
+    kinds.fill("string", from, after);
+    strings.push(string);
+    return after;
+  };
+  // The code from `from` to the code's end, or in a `${…}` or `{…}` (`hole`) to the `}` that closes
+  // it, whose place it returns.
+  const codeFrom = (from: number, hole: boolean): number => {
+    let depth = 0;
+    // Whether a `/` here starts a regular expression.
+    let regex = true;
+    let at = from;
+    while (at < code.length) {
+      const char = code[at] ?? "";
+      const comment = js ? code.startsWith("//", at) || code.startsWith("/*", at) : char === "#";
+      const pattern = js && char === "/" && regex && !comment ? regexEnd(at) : undefined;
+      name.lastIndex = at;
+      const word = /\d/.test(char) ? undefined : name.exec(code)?.[0];
+      if (comment) {
+        const block = js && code.startsWith("/*", at);
+        const close = block ? code.indexOf("*/", at + 2) : code.indexOf("\n", at);
+        const end = close === -1 ? code.length : block ? close + 2 : close;
+        kinds.fill("comment", at, end);
+        at = end;
+      } else if (pattern !== undefined) {
+        kinds.fill("regex", at, pattern);
+        at = pattern;
+        regex = false;
+      } else if (char === '"' || char === "'" || (js && char === "`")) {
+        at = quoted(at, "");
+        regex = false;
+      } else if (word !== undefined) {
+        const next = code[at + word.length];
+        if (!js && /^[rRuUfFbB]{1,2}$/.test(word) && (next === '"' || next === "'"))
+          at = quoted(at + word.length, word);
+        else at += word.length;
+        regex = BEFORE_REGEX.has(word);
+      } else if (/\d/.test(char)) {
+        while (/[\w.]/.test(code[at] ?? "")) at++;
+        regex = false;
+      } else if (char === "}" && hole && depth === 0) {
+        return at;
+      } else {
+        if (char === "{") depth++;
+        else if (char === "}") depth--;
+        at++;
+        if (char === "\n" || !/[\s)\]}]/.test(char)) regex = true;
+        else if (/[)\]}]/.test(char)) regex = false;
+      }
+    }
+    return at;
+  };
+  codeFrom(0, false);
+  return { kinds, strings };
+}
+/** Whether an eval cell's code runs a command in the session's shell (HOST_SHELL): a hit in its
+ * code, not in a string or a comment. */
+function runsHostShell(step: Step): boolean {
+  const code = strings(step.args).join("\n");
+  const { kinds } = lexed(code, step.args.language === "js");
+  return [...code.matchAll(HOST_SHELL)].some((hit) => kinds[hit.index ?? 0] === "code");
 }
 /**
- * Each command HOST_SHELL runs as a literal, in the order of the code: its extent (`start` to
- * `end`, its quotes left out) and its text as the shell receives it, placed in the code. A hit
- * inside the literal before it is that literal's text, not a call, and a hit whose closing quote
- * the code does not hold is no literal. A hit in one of the code's `comments` (commentsOf) is no
- * call, and in Python a backquote opens no literal: Python has no backquoted string.
+ * Each command an eval cell runs as a literal, in the order of the code: a string HOST_SHELL runs in
+ * the session's shell, or KERNEL_SHELL in the kernel (`kernel`). A literal is a hit in the cell's
+ * code (lexed) whose quote opens a string the code closes: a hit in a string or a comment is no call,
+ * nor is one whose quote opens no string (a backquote in Python), nor one whose string never closes.
+ * Each gives its extent (`start` to `end`, its quotes left out) and its text as the shell receives
+ * it, placed in the code.
  * - A tagged template and a raw string keep every escape as written: the JavaScript `sh` reads a
  *   template's raw text.
  * - Any other string decodes `\n`, `\t` and `\r` to their characters, drops a `\` before a line
  *   break with the break, and drops the `\` before a quote or a `\`. JavaScript (`js`) also drops
  *   it before a backquote or `$`, which Python keeps. Every other escape keeps its `\` (`\0`, `\b`,
  *   `\f`, `\v`, `\xNN`, `\uNNNN`).
- * - An interpolation (`${…}`, an f-string's `{…}`) is the word `__EXPR__`, as withPythonDispatch
- *   writes one.
+ * - An interpolation (`${…}`, an f-string's `{…}`) is the word `__EXPR__`, as listCommands writes
+ *   one.
  */
-function hostShellLiterals(
+function shellLiterals(
   code: string,
   js: boolean,
-  comments: { start: number; end: number }[]
-): (Placed & { start: number; end: number })[] {
-  const literals: (Placed & { start: number; end: number })[] = [];
-  let taken = 0;
-  for (const hit of code.matchAll(HOST_SHELL)) {
-    const quote = hit[1] ?? hit[3];
-    const index = hit.index ?? 0;
-    if (quote === undefined || index < taken) continue;
-    if (!js && quote === "`") continue;
-    if (comments.some(({ start, end }) => index >= start && index < end)) continue;
-    const prefix = (hit[2] ?? "").toLowerCase();
-    const cooked = hit[1] === undefined && !prefix.includes("r");
-    const dropped = js ? /["'`\\$]/ : /["'\\]/;
-    const opens = quote === "`" ? "${" : prefix.includes("f") ? "{" : undefined;
-    const start = index + hit[0].length;
-    const literal = { start, end: start, text: "", place: [] as number[] };
-    const put = (chars: string, from: number) => {
-      for (const char of chars) {
-        literal.text += char;
-        literal.place.push(from);
-      }
-    };
-    let at = start;
-    while (at < code.length && !code.startsWith(quote, at)) {
-      if (opens === "{" && (code.startsWith("{{", at) || code.startsWith("}}", at))) {
-        put(code[at] ?? "", at);
-        at += 2;
-      } else if (opens !== undefined && code.startsWith(opens, at)) {
-        let depth = 0;
-        let close = at + opens.length;
-        while (close < code.length && (code[close] !== "}" || depth > 0)) {
-          if (code[close] === "{") depth++;
-          else if (code[close] === "}") depth--;
-          close++;
+  cell: Lexed
+): (Placed & { start: number; end: number; kernel: boolean })[] {
+  const dropped = js ? /["'`\\$]/ : /["'\\]/;
+  return [HOST_SHELL, KERNEL_SHELL]
+    .flatMap((runs) =>
+      [...code.matchAll(runs)].flatMap((hit) => {
+        const quote = hit[1] ?? hit[3];
+        const index = hit.index ?? 0;
+        if (quote === undefined || cell.kinds[index] !== "code") return [];
+        const open = index + hit[0].length - quote.length;
+        const string = cell.strings.find((one) => one.open === open);
+        if (string?.closed !== true) return [];
+        const prefix = string.prefix.toLowerCase();
+        const cooked = hit[1] === undefined && !prefix.includes("r");
+        const holes = new Map(string.holes.map((hole) => [hole.start, hole.end]));
+        const literal = {
+          start: string.start,
+          end: string.end,
+          text: "",
+          place: [] as number[],
+          kernel: runs === KERNEL_SHELL,
+        };
+        const put = (chars: string, from: number) => {
+          for (const char of chars) {
+            literal.text += char;
+            literal.place.push(from);
+          }
+        };
+        let at = string.start;
+        while (at < string.end) {
+          const hole = holes.get(at);
+          if (hole !== undefined) {
+            put("__EXPR__", at);
+            at = hole;
+          } else if (prefix.includes("f") && /^(?:\{\{|\}\})/.test(code.slice(at, at + 2))) {
+            put(code[at] ?? "", at);
+            at += 2;
+          } else if (code[at] === "\\") {
+            const next = code[at + 1] ?? "";
+            put(
+              !cooked ? `\\${next}` : (ESCAPES[next] ?? (dropped.test(next) ? next : `\\${next}`)),
+              at
+            );
+            at += 2;
+          } else {
+            put(code[at] ?? "", at);
+            at += 1;
+          }
         }
-        put("__EXPR__", at);
-        at = close + 1;
-      } else if (code[at] === "\\") {
-        const next = code[at + 1] ?? "";
-        put(
-          !cooked ? `\\${next}` : (ESCAPES[next] ?? (dropped.test(next) ? next : `\\${next}`)),
-          at
-        );
-        at += 2;
-      } else {
-        put(code[at] ?? "", at);
-        at += 1;
-      }
-    }
-    if (at >= code.length) continue;
-    literal.end = at;
-    literal.place.push(at);
-    literals.push(literal);
-    taken = at + quote.length;
-  }
-  return literals;
+        literal.place.push(string.end);
+        return [literal];
+      })
+    )
+    .sort((a, b) => a.start - b.start);
 }
 
 /** A `dispatch` command's flags, read from its text. */
@@ -1415,20 +1529,19 @@ type ShellCommand =
   | { kind: "closer"; at: number; sep: string }
   | { kind: "other"; at: number; sep: string };
 
-/** An eval cell's code with each Python list-literal `dispatch` invocation, such as
- * `subprocess.run(["dispatch", "doc-edit", "--issue", "K-1", ...])`, also written out as the
- * shell command it runs, on a line of its own after the list, so DISPATCH_COMMAND finds it as it
- * finds a command in a bash call. Each string literal of the list is one shell word; any other
- * element (a variable, `*args`) is the word `__EXPR__`, so a flag whose value is not a literal
- * reads as no value the run names. The characters that end a command in COMMAND_REST are dropped
- * from a word, so a summary holding `)` or `;` does not cut the command short. A call through a
- * helper of the agent's own (`d("doc-edit", ...)`) is still not seen. */
-function withPythonDispatch(code: string): string {
+/** Each list-literal `dispatch` invocation of an eval cell's code (lexed), such as Python's
+ * `subprocess.run(["dispatch", "doc-edit", "--issue", "K-1", ...])`, written out as the shell
+ * command it runs, on a line of its own, at the place after the list, so DISPATCH_COMMAND finds it
+ * as it finds a command in a bash call. A list whose `[` is in a string or a comment is none. Each
+ * string literal of the list is one shell word; any other element (a variable, `*args`) is the word
+ * `__EXPR__`, so a flag whose value is not a literal reads as no value the run names. The
+ * characters that end a command in COMMAND_REST are dropped from a word, so a summary holding `)`
+ * or `;` does not cut the command short. A call through a helper of the agent's own
+ * (`d("doc-edit", ...)`) is still not seen. */
+function listCommands(code: string, cell: Lexed): { at: number; line: string }[] {
   const list = /\[\s*(["'])dispatch\1\s*,([^\]]*)\]/g;
-  let out = "";
-  let last = 0;
-  for (const hit of code.matchAll(list)) {
-    const end = (hit.index ?? 0) + hit[0].length;
+  return [...code.matchAll(list)].flatMap((hit) => {
+    if (cell.kinds[hit.index ?? 0] !== "code") return [];
     const words: string[] = [];
     for (const element of (hit[2] ?? "").split(/,(?=(?:[^"']*["'][^"']*["'])*[^"']*$)/)) {
       const item = element.trim();
@@ -1440,11 +1553,10 @@ function withPythonDispatch(code: string): string {
       words.push(/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word}'`);
     }
     const [command, ...rest] = words;
-    if (command === undefined) continue;
-    out += `${code.slice(last, end)}\ndispatch ${command} ${rest.join(" ")}\n`;
-    last = end;
-  }
-  return out + code.slice(last);
+    if (command === undefined) return [];
+    const at = (hit.index ?? 0) + hit[0].length;
+    return [{ at, line: `\ndispatch ${command} ${rest.join(" ")}\n` }];
+  });
 }
 
 /**
@@ -1454,9 +1566,11 @@ function withPythonDispatch(code: string): string {
  * - A Dispatch tool a host calls by name is one `dispatch` command. Its result is that command's
  *   output, and the tool's failure is its refusal.
  * - A `bash` command or an `eval` cell runs each `dispatch` command DISPATCH_COMMAND finds in it
- *   (here-document bodies and an eval cell's comments left out), and reads each skill file it
- *   names outside them: in its text, or in a here-document a command other than `dispatch` reads,
- *   at that command's place.
+ *   (here-document bodies left out), and reads each skill file it names outside them: in its
+ *   text, or in a here-document a command other than `dispatch` reads, at that command's place.
+ *   An eval cell's commands are its literals (shellLiterals), its list calls (listCommands) and its
+ *   code with its strings, comments and regular expressions blanked (lexed); the skill files it
+ *   names are in its code, its literals and its other strings.
  * - Another tool reads the first skill file its arguments name.
  *
  * One result holds the output of every command of the call, with nothing to tell one command's
@@ -1506,18 +1620,42 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
     return target === undefined ? [] : [{ kind: "read", step, target }];
   }
   const raw = (step.tool === "bash" ? strings(step.args.command) : strings(step.args)).join("\n");
+  const js = step.args.language === "js";
+  const cell = step.tool === "eval" ? lexed(raw, js) : undefined;
+  const literals = cell === undefined ? [] : shellLiterals(raw, js, cell);
+  const written = cell === undefined ? [] : listCommands(raw, cell);
+  // The cell's code with the characters `keep` refuses blanked, and each list call written out.
+  const kept = (keep: (kind: Lexeme, at: number) => boolean) => {
+    const text = raw.replace(/[^\n]/g, (char, at: number) =>
+      cell === undefined || keep(cell.kinds[at] ?? "code", at) ? char : " "
+    );
+    let out = "";
+    let last = 0;
+    for (const { at, line } of written) {
+      out += `${text.slice(last, at)}${line}`;
+      last = at;
+    }
+    return out + text.slice(last);
+  };
+  // Where a place of the cell's code moves to once each list call is written out.
+  const shift = (at: number) =>
+    written.reduce((moved, one) => (one.at <= at ? moved + one.line.length : moved), at);
+  const inLiteral = (at: number) =>
+    literals.some((literal) => at >= literal.start && at < literal.end);
   // A literal is read on its decoded text, so a line break a string decodes can open a body or
   // continue a line; each operation is placed back in the code, so it keeps its place.
-  const source = step.tool === "eval" ? withPythonDispatch(raw) : raw;
-  const js = step.args.language === "js";
-  const comments = step.tool === "eval" ? commentsOf(source, js) : [];
-  const literals = step.tool === "eval" ? hostShellLiterals(source, js, comments) : [];
-  let outside = source;
-  for (const { start, end } of [...comments, ...literals])
-    outside = `${outside.slice(0, start)}${source.slice(start, end).replace(/[^\n]/g, " ")}${outside.slice(end)}`;
   const parts = [
-    { ...withoutBodies(placed(outside)), kernel: step.tool === "eval" },
-    ...literals.map((literal) => ({ ...withoutBodies(literal), kernel: false })),
+    {
+      ...withoutBodies(placed(kept((kind) => kind === "code"))),
+      names: withoutBodies(
+        placed(kept((kind, at) => kind === "code" || (kind === "string" && !inLiteral(at))))
+      ),
+      kernel: step.tool === "eval",
+    },
+    ...literals.map((literal) => {
+      const read = withoutBodies({ text: literal.text, place: literal.place.map(shift) });
+      return { ...read, names: read, kernel: literal.kernel };
+    }),
   ];
   const spans = parts
     .flatMap(({ code, kernel }) =>
@@ -1543,7 +1681,7 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
     kernel,
   }));
   const operations: { at: number; operation: Operation }[] = [];
-  for (const { code, bodies } of parts) {
+  for (const { code, names } of parts) {
     for (const hit of code.text.matchAll(SHELL_COMMAND)) {
       const at = code.place[hit.index ?? 0] ?? 0;
       const end = code.place[(hit.index ?? 0) + hit[0].length] ?? 0;
@@ -1559,11 +1697,11 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
       else if (SILENT.has(word) || TO_FILE.test(args)) commands.push({ kind: "silent", at, sep });
       else commands.push({ kind: "other", at, sep });
     }
-    for (const hit of code.text.matchAll(SKILL_PATH)) {
-      const at = code.place[hit.index ?? 0] ?? 0;
+    for (const hit of names.code.text.matchAll(SKILL_PATH)) {
+      const at = names.code.place[hit.index ?? 0] ?? 0;
       if (!inside(at)) operations.push({ at, operation: { kind: "read", step, target: hit[0] } });
     }
-    for (const body of bodies)
+    for (const body of names.bodies)
       if (!inside(body.at))
         for (const [target] of body.text.matchAll(SKILL_PATH))
           operations.push({ at: body.at, operation: { kind: "read", step, target } });
@@ -1763,7 +1901,7 @@ function refusalBlocks(
       end: Date.parse(result?.at ?? ""),
       seen: result?.index ?? Number.POSITIVE_INFINITY,
       // Whether the CLI can log a command the call ran.
-      logs: step.tool !== "eval" || strings(step.args).join("\n").search(HOST_SHELL) >= 0,
+      logs: step.tool !== "eval" || runsHostShell(step),
     };
   });
   type Call = (typeof calls)[number];
