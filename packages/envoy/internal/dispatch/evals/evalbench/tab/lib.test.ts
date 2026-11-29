@@ -36,9 +36,12 @@ import {
   inFirstScreen,
   judge,
   judgedByRule,
+  LOGGED,
+  type Logged,
   type MeasureWire,
   MODULE_CACHE_CHROMIUM,
   mainThreadTasks,
+  otherRecomputes,
   type Page,
   type PayloadFrame,
   PROFILE_INTERVAL_US,
@@ -49,10 +52,13 @@ import {
   profileOf,
   profileSpanLines,
   profileSpans,
+  recomputedOf,
+  recomputesWithin,
   type SectionPaint,
   type SourceLookup,
   type SourcePlace,
   screenPaint,
+  serverLines,
   sourceFileName,
   sourceMapLookup,
   sourceMapsOf,
@@ -61,6 +67,7 @@ import {
   splitPayload,
   startProfile,
   stopProfile,
+  type View,
   type WireBytes,
   wireOf,
 } from "./lib";
@@ -1174,5 +1181,120 @@ describe("dbTopLines", () => {
       `tab paint db_top ${head} kind=first_paint rank=1 ms=1.0 calls=1 share=1.000 queryid=4 query=${JSON.stringify(text)}`
     );
     expect(line).toContain('query="select \\"day\\", count(*) from');
+  });
+});
+
+describe("the server's recomputes within the first paint", () => {
+  /** The navigation's start, milliseconds since the epoch; the first paint 300 ms after it. */
+  const START = 1_764_400_000_000;
+  const PAINT = 300;
+  /** A debug line in slog's text form, as the server writes it. */
+  const logLine = (msg: string, attrs: Record<string, string | number | boolean>) =>
+    `time=2026-11-29T18:00:00.000Z level=DEBUG msg=${JSON.stringify(msg)} ${Object.entries(attrs)
+      .map(([key, value]) => `${key}=${value === "" ? '""' : value}`)
+      .join(" ")}`;
+  /** A recompute's line (delivery_live_hub_worker.go's recomputeTrace.log) of a view that began
+   *  `at` ms after the navigation (null: no moment, 0 in the line). */
+  const recompute = (
+    view: string,
+    cause: string,
+    at: number | null,
+    readMs: number,
+    more: { kind?: string; narrowed?: boolean; slug?: string; sort?: string; sent?: number } = {}
+  ) =>
+    logLine(LOGGED.recompute, {
+      view,
+      evals_kind: more.kind ?? "",
+      offset: "",
+      narrowed: more.narrowed ?? false,
+      slug: more.slug ?? "",
+      sort: more.sort ?? "",
+      preset: 84,
+      lane: "evals",
+      cause,
+      seq: 12,
+      sent: more.sent ?? 1,
+      failed: false,
+      began_unix_us: at === null ? 0 : (START + at) * 1000,
+      head_ms: 0.5,
+      read_ms: readMs,
+      ended_unix_us: at === null ? 0 : (START + at + readMs) * 1000,
+    });
+  const delivery: View = { kind: "evals", query: "window=84d&kind=delivery" };
+  const items: View = { kind: "items", slug: "pr-ci", query: "sort=median" };
+  const legionRead: View = { kind: "legion-read" };
+  const log = [
+    // Before the navigation, and of no moment: neither is in the window.
+    recompute("evals", "change", -5, 30, { kind: "delivery" }),
+    recompute("evals", "subscribe", 50, 40.25, { kind: "delivery" }),
+    recompute("items", "subscribe", 60, 10, { slug: "pr-ci", sort: "median" }),
+    recompute("evals", "subscribe", 100, 20, { kind: "experiment" }),
+    // The delivery view read again within the paint, sending one more frame.
+    recompute("evals", "change", 200, 38.5, { kind: "delivery", sent: 2 }),
+    logLine(LOGGED.frame, { type: "snapshot", sub: "evals-1", wrote_unix_us: (START + 90) * 1000 }),
+    recompute("evals", "subscribe", 250, 12, { kind: "delivery", narrowed: true }),
+    // At the first paint itself, which the window holds.
+    recompute("legion-read", "subscribe", PAINT, 2),
+    recompute("evals", "expiry", 400, 35, { kind: "delivery" }),
+    recompute("evals", "change", null, 35, { kind: "delivery" }),
+  ];
+  const read = async (): Promise<Logged[]> => {
+    const dir = mkdtempSync(join(tmpdir(), "evalbench-log-"));
+    try {
+      writeFileSync(join(dir, "server.log"), `${log.join("\n")}\n`);
+      return await serverLines(join(dir, "server.log"), 0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  test("the recomputes that began from the navigation to the first paint, in the order logged", async () => {
+    const lines = await read();
+    expect(lines).toHaveLength(log.length);
+    const within = recomputesWithin(lines, START, START + PAINT);
+    expect(
+      within.map((line) => [line.text("view"), line.text("evals_kind"), line.text("cause")])
+    ).toEqual([
+      ["evals", "delivery", "subscribe"],
+      ["items", "", "subscribe"],
+      ["evals", "experiment", "subscribe"],
+      ["evals", "delivery", "change"],
+      ["evals", "delivery", "subscribe"],
+      ["legion-read", "", "subscribe"],
+    ]);
+    expect(recomputesWithin(lines, START + 400, START + 400)).toHaveLength(1);
+    expect(recomputesWithin(lines, START + 401, START + 500)).toEqual([]);
+  });
+
+  test("each view's recomputes in the window, and every recompute of no view of the first payload", async () => {
+    const within = recomputesWithin(await read(), START, START + PAINT);
+    // The unnarrowed delivery view twice, its narrowed one apart.
+    expect(recomputedOf(within, delivery, false)).toEqual({
+      count: 2,
+      causes: ["subscribe", "change"],
+      sent: 3,
+      readMs: 78.75,
+    });
+    expect(recomputedOf(within, delivery, true)).toEqual({
+      count: 1,
+      causes: ["subscribe"],
+      sent: 1,
+      readMs: 12,
+    });
+    expect(recomputedOf(within, items, false)).toEqual({
+      count: 1,
+      causes: ["subscribe"],
+      sent: 1,
+      readMs: 10,
+    });
+    expect(recomputedOf(within, legionRead, false).count).toBe(1);
+    // Another order of the same eval's items is another view.
+    expect(recomputedOf(within, { ...items, query: "sort=failures" }, false).count).toBe(0);
+    const firstPayload = [delivery, items, legionRead].map((view) => ({ view, narrowed: false }));
+    expect(otherRecomputes(within, firstPayload, START)).toEqual([
+      "evals:experiment:subscribe:20.0:100.0",
+      "evals:delivery:subscribe:12.0:250.0:narrowed",
+    ]);
+    expect(otherRecomputes(within, [], START)).toHaveLength(within.length);
   });
 });

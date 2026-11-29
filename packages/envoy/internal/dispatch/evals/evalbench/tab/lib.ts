@@ -2648,6 +2648,62 @@ export function recomputes(line: Logged, view: View, narrowed: boolean): boolean
   );
 }
 
+/** The recompute lines (LOGGED.recompute) among `lines` whose recompute began within [from, to],
+ *  milliseconds since the epoch (`began_unix_us`), in the order the server logged them. */
+export function recomputesWithin(lines: readonly Logged[], from: number, to: number): Logged[] {
+  return lines.filter((line) => {
+    const began = line.msg === LOGGED.recompute ? line.at("began_unix_us") : null;
+    return began !== null && began >= from && began <= to;
+  });
+}
+
+/** What the recomputes of one view did (recomputedOf): how many, their causes in the order the
+ *  server logged them, and the frames they sent and the time their reads took, each summed. */
+export interface Recomputed {
+  count: number;
+  causes: string[];
+  sent: number;
+  readMs: number;
+}
+
+/** The Recomputed of `view` among recompute lines (recomputesWithin): the lines recomputes says
+ *  are the view's, `narrowed` whether a facet narrows it. */
+export function recomputedOf(lines: readonly Logged[], view: View, narrowed: boolean): Recomputed {
+  const out: Recomputed = { count: 0, causes: [], sent: 0, readMs: 0 };
+  for (const line of lines) {
+    if (!recomputes(line, view, narrowed)) continue;
+    out.count++;
+    out.causes.push(line.text("cause"));
+    out.sent += line.number("sent") ?? 0;
+    out.readMs += line.number("read_ms") ?? 0;
+  }
+  return out;
+}
+
+/** Each recompute line of `lines` that recomputes none of `views`, each a view and whether a
+ *  facet narrows it, as paint.ts's recomputes line lists it, in the order logged:
+ *  `<view>:<evals_kind>:<cause>:<read_ms>:<began_ms>`, its moment in milliseconds from `start`
+ *  (the navigation), `-` for an empty attribute, and `:narrowed` after it where a facet narrows
+ *  the view. */
+export function otherRecomputes(
+  lines: readonly Logged[],
+  views: readonly { view: View; narrowed: boolean }[],
+  start: number
+): string[] {
+  return lines
+    .filter((line) => !views.some((one) => recomputes(line, one.view, one.narrowed)))
+    .map((line) => {
+      const began = line.at("began_unix_us");
+      return (
+        [line.text("view"), line.text("evals_kind"), line.text("cause")]
+          .map((text) => (text === "" ? "-" : text))
+          .join(":") +
+        `:${ms(line.number("read_ms"))}:${ms(began === null ? null : began - start)}` +
+        (line.text("narrowed") === "true" ? ":narrowed" : "")
+      );
+    });
+}
+
 // ---------------------------------------------------------------------------------------------
 // The database
 

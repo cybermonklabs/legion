@@ -74,11 +74,18 @@
 // their fold and the delivery freshness, and the encode of the body), how long the socket took to
 // encode its snapshot frame and to compress and write it and when the write ended, when the frame
 // arrived at the page's handler and when its parse ended, how long the page's long tasks ran
-// between the frame's write and that arrival (`busy_before_arrival_ms`), and its size; for each
-// section and CI job list, when its drawing committed and when the browser presented it, and for
-// each section when its box was presented; and every long task of the page from the navigation to
-// the paint, its start and its length. The server's times are its debug lines (lib.ts's LOGGED) in
-// the log --server-log names.
+// between the frame's write and that arrival (`busy_before_arrival_ms`), its size, and of the
+// server's recomputes of its view that began from the navigation to the first paint, how many
+// (`recomputes`), their causes in the order logged (`causes`), the frames they sent and their
+// reads' time, each summed (`sent`, `read_ms_all`; lib.ts's recomputesWithin, recomputedOf), so a
+// view read twice within the paint shows; for each section and CI job list, when its drawing
+// committed and when the browser presented it, and for each section when its box was presented;
+// and every long task of the page from the navigation to the paint, its start and its length. The
+// server's times are its debug lines (lib.ts's LOGGED) in the log --server-log names. Beside it a
+// `RESULT tab paint recomputes` line lists every recompute in that window of a view no frame of
+// the first payload answers, the narrowed view's among them, each
+// `<view>:<evals_kind>:<cause>:<read_ms>:<began_ms>`, with `:narrowed` where a facet narrows it
+// (lib.ts's otherRecomputes).
 //
 // A split run's `RESULT tab paint main` line splits the page's main thread from the navigation to
 // the first paint, every task of it however short, where the long tasks show none under 50 ms; it
@@ -203,8 +210,8 @@
 // machine type or CPU model fails nothing. A bundle load alone over 400 ms fails nothing: its line
 // goes to the architect with its numbers (ledger item 62). Each line is a RESULT, each missed budget
 // a FAIL, and the step exits 3 (lib.ts's MISSED_EXIT) when any FAIL was printed; the boot's, the
-// split's, the payload split's, the narrowed read's, the db_top and the RECORD lines' fields judge
-// nothing.
+// split's, the payload split's, the narrowed read's, the db_top, the recomputes and the RECORD
+// lines' fields judge nothing.
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -248,6 +255,7 @@ import {
   need,
   numberOf,
   OWN,
+  otherRecomputes,
   type Page,
   partsText,
   payloadSplitLines,
@@ -261,7 +269,9 @@ import {
   type Rect,
   readCpu,
   readInstrument,
+  recomputedOf,
   recomputes,
+  recomputesWithin,
   recordLine,
   resetStatements,
   result,
@@ -1133,16 +1143,27 @@ if (split) {
     `server_log=${serverLog !== undefined}`,
     `server_lines=${logged.length}`,
   ];
-  for (const one of snapshots) {
-    if (one.name.startsWith("narrowed.")) continue;
+  // The server's recomputes that began from the navigation to the first paint (the header), none
+  // where the server's log or the first paint is unread.
+  const inPaint =
+    serverLog === undefined || firstPaint === null
+      ? null
+      : recomputesWithin(logged, record.start, record.start + firstPaint);
+  const firstPayload = snapshots.filter((one) => !one.name.startsWith("narrowed."));
+  for (const one of firstPayload) {
     for (const [key, value] of timesByName.get(one.name) ?? [])
       fields.push(`${one.name}.${key}=${ms(value)}`);
     const written = timeOf(one.name, "written_ms");
     const arrived = timeOf(one.name, "arrived_ms");
+    const recomputed = inPaint === null ? null : recomputedOf(inPaint, one.view, false);
     fields.push(
       `${one.name}.busy_before_arrival_ms=${written === null || arrived === null ? "none" : ms(busyWithin(record, record.start + written, record.start + arrived))}`,
       `${one.name}.raw_bytes=${wireBytes(one.frame.text).raw}`,
-      `${one.name}.wire_l1_bytes=${wireBytes(one.frame.text).wire}`
+      `${one.name}.wire_l1_bytes=${wireBytes(one.frame.text).wire}`,
+      `${one.name}.recomputes=${recomputed?.count ?? "none"}`,
+      `${one.name}.causes=${recomputed === null || recomputed.count === 0 ? "none" : recomputed.causes.join(",")}`,
+      `${one.name}.sent=${recomputed?.sent ?? "none"}`,
+      `${one.name}.read_ms_all=${ms(recomputed?.readMs)}`
     );
   }
   for (const one of perSection) {
@@ -1166,12 +1187,27 @@ if (split) {
     `long_tasks=[${tasks.map((task) => `${ms(since(task.at))}+${ms(task.ms)}`).join(" ")}]`
   );
   result(`tab paint split case=${which} rate=${rate} ${fields.join(" ")}`);
+  // Every recompute in the same window of a view no frame of the first payload answers (the
+  // header).
+  const others =
+    inPaint === null
+      ? null
+      : otherRecomputes(
+          inPaint,
+          firstPayload.map((one) => ({ view: one.view, narrowed: false })),
+          record.start
+        );
+  result(
+    `tab paint recomputes case=${which} rate=${rate} window_to_ms=${ms(firstPaint)} ` +
+      `in_window=${inPaint?.length ?? "none"} others=${others?.length ?? "none"} ` +
+      `other_recomputes=[${(others ?? []).join(" ")}]`
+  );
 
   // Each frame of the first payload, in the order it arrived: what the main line and the first
   // paint's profile split the paint at.
-  const frames = snapshots.flatMap((one) => {
+  const frames = firstPayload.flatMap((one) => {
     const arrived = timeOf(one.name, "arrived_ms");
-    if (one.name.startsWith("narrowed.") || arrived === null) return [];
+    if (arrived === null) return [];
     const entry = record.frames.find(
       (frame) => frame.socket === one.frame.socket && frame.index === one.frame.index
     );
