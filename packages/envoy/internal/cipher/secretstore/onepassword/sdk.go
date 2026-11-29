@@ -124,19 +124,15 @@ func (c sdkClient) Get(ctx context.Context, ids ...string) ([]Item, error) {
 
 // Create makes item as an API Credential item of the vault.
 func (c sdkClient) Create(ctx context.Context, item Item) (Item, error) {
-	params, err := sdkCreateParams(c.vault, item)
-	if err != nil {
-		return Item{}, err
-	}
-	made, err := c.items.Create(ctx, params)
+	made, err := c.items.Create(ctx, sdkCreateParams(c.vault, item))
 	if err != nil {
 		return Item{}, fmt.Errorf("1Password ItemsCreate: %w", sdkError(err))
 	}
 	return sdkItem(made), nil
 }
 
-// Put writes item onto the SDK item it was read as (sdkPutItem), and refuses, calling nothing, an
-// item the SDK did not read.
+// Put writes item onto the SDK item it was read as (sdkPutItem). An item the SDK did not read is
+// ErrUnreadPut, and calls nothing.
 func (c sdkClient) Put(ctx context.Context, item Item) (Item, error) {
 	sent, err := sdkPutItem(item)
 	if err != nil {
@@ -202,28 +198,19 @@ func sdkItem(item sdk.Item) Item {
 
 // sdkCreateParams is the create of item as an API Credential item of vault: its credential, and
 // a section titled cipher holding its cipher fields.
-func sdkCreateParams(vault string, item Item) (sdk.ItemCreateParams, error) {
-	sections, fields, err := writeItem(nil, nil, item, sdkSections, sdkFields)
-	if err != nil {
-		return sdk.ItemCreateParams{}, err
-	}
-	return sdk.ItemCreateParams{Category: sdk.ItemCategoryAPICredentials, VaultID: vault, Title: item.Title, Sections: sections, Fields: fields}, nil
+func sdkCreateParams(vault string, item Item) sdk.ItemCreateParams {
+	sections, fields := writeItem(nil, nil, item, sdkSections, sdkFields)
+	return sdk.ItemCreateParams{Category: sdk.ItemCategoryAPICredentials, VaultID: vault, Title: item.Title, Sections: sections, Fields: fields}
 }
 
 // sdkPutItem is the SDK item a Put of item sends: the SDK item item was read as, with item's title
-// and Version, and its sections and fields as writeItem writes item over them. An item the SDK
-// did not read is refused (errUnreadPut): ItemsPut replaces the whole item, so an item built from
-// Cipher's fields alone would drop every field Cipher does not own.
+// and Version, and its sections and fields as writeItem writes item over them, or ErrUnreadPut.
 func sdkPutItem(item Item) (sdk.Item, error) {
 	base, ok := item.base.(sdk.Item)
 	if !ok {
-		return sdk.Item{}, errUnreadPut
+		return sdk.Item{}, ErrUnreadPut
 	}
 	base.Title, base.Version = item.Title, item.Version
-	sections, fields, err := writeItem(base.Sections, base.Fields, item, sdkSections, sdkFields)
-	if err != nil {
-		return sdk.Item{}, err
-	}
-	base.Sections, base.Fields = sections, fields
+	base.Sections, base.Fields = writeItem(base.Sections, base.Fields, item, sdkSections, sdkFields)
 	return base, nil
 }

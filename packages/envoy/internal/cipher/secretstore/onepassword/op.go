@@ -310,10 +310,7 @@ func (c opClient) Get(ctx context.Context, ids ...string) ([]Item, error) {
 
 // Create runs op item create with item as an API Credential template on op's standard input.
 func (c opClient) Create(ctx context.Context, item Item) (Item, error) {
-	template, err := opWrite(opObject{"category": opJSON("API_CREDENTIAL")}, item)
-	if err != nil {
-		return Item{}, err
-	}
+	template := opWrite(opObject{"category": opJSON("API_CREDENTIAL")}, item)
 	out, err := c.op(ctx, opJSON(template), "item", "create", "--vault", c.vault, "--format", "json", "-")
 	if err != nil {
 		return Item{}, err
@@ -322,24 +319,19 @@ func (c opClient) Create(ctx context.Context, item Item) (Item, error) {
 }
 
 // Put runs op item edit with item written onto the JSON op answered for it (opWrite) on op's
-// standard input: op takes an item's own JSON as the template of its edit. It refuses, running
-// nothing, an item op did not read: the edit replaces the whole item, so a template built from
-// the item's fields alone would drop every field Cipher does not own.
+// standard input: op takes an item's own JSON as the template of its edit. An item op did not
+// read is ErrUnreadPut, and runs no op.
 func (c opClient) Put(ctx context.Context, item Item) (Item, error) {
 	raw, ok := item.base.([]byte)
 	if !ok {
-		return Item{}, errUnreadPut
+		return Item{}, ErrUnreadPut
 	}
 	var top opObject
 	if err := json.Unmarshal(raw, &top); err != nil {
 		return Item{}, fmt.Errorf("the item op answered is no JSON object: %w", err)
 	}
 	top["version"] = opJSON(item.Version)
-	template, err := opWrite(top, item)
-	if err != nil {
-		return Item{}, err
-	}
-	out, err := c.op(ctx, opJSON(template), "item", "edit", item.ID, "--vault", c.vault, "--format", "json")
+	out, err := c.op(ctx, opJSON(opWrite(top, item)), "item", "edit", item.ID, "--vault", c.vault, "--format", "json")
 	if err != nil {
 		return Item{}, err
 	}
@@ -353,20 +345,17 @@ func (c opClient) Archive(ctx context.Context, id string) error {
 }
 
 // opWrite is top, an item's JSON, with item's title, and its sections and fields as writeItem
-// writes item over them, or writeItem's refusal.
-func opWrite(top opObject, item Item) (opObject, error) {
+// writes item over them.
+func opWrite(top opObject, item Item) opObject {
 	top = maps.Clone(top)
 	var sections, fields []opObject
 	_ = json.Unmarshal(top["sections"], &sections)
 	_ = json.Unmarshal(top["fields"], &fields)
-	sections, written, err := writeItem(sections, fields, item, opSections, opFields)
-	if err != nil {
-		return nil, err
-	}
+	sections, written := writeItem(sections, fields, item, opSections, opFields)
 	top["title"] = opJSON(item.Title)
 	if len(sections) > 0 {
 		top["sections"] = opJSON(sections)
 	}
 	top["fields"] = opJSON(written)
-	return top, nil
+	return top
 }

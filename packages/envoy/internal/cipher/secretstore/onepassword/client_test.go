@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os/exec"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,10 +40,7 @@ func TestSDKItemRoundTrips(t *testing.T) {
 		Credential: "deel-value",
 		Cipher:     map[string]string{"owner": "ada@example.com", "tier": "agent", "type": "github-app", CreateField: "0123456789abcdef0123456789abcdef"},
 	}
-	params, err := sdkCreateParams(testVault, made)
-	if err != nil {
-		t.Fatalf("sdkCreateParams: %v", err)
-	}
+	params := sdkCreateParams(testVault, made)
 	if params.Category != sdk.ItemCategoryAPICredentials || params.VaultID != testVault {
 		t.Fatalf("create params category %q vault %q, want %q in %q", params.Category, params.VaultID, sdk.ItemCategoryAPICredentials, testVault)
 	}
@@ -92,26 +90,31 @@ func TestSDKItemRoundTrips(t *testing.T) {
 	}
 }
 
-// TestAPutOfAnItemNoClientReadIsRefused: each client's Put writes Cipher's fields onto the item as
-// that client read it, since the write replaces the whole item; an item no client read would lose
-// every field Cipher does not own, so both clients refuse it before any call: the SDK's calls no
-// ItemsPut, and op's runs no op.
+// TestAPutOfAnItemNoClientReadIsRefused: both clients answer ErrUnreadPut for an item they did not
+// read, before any call: the SDK's calls no ItemsPut, and op's runs no op. The refusal is a
+// definite one, worded as made before any call.
 func TestAPutOfAnItemNoClientReadIsRefused(t *testing.T) {
 	unread := Item{ID: "item000000000000000000000a", Title: "cipher-deel-api-key", Version: 3, Credential: "v", Cipher: map[string]string{"owner": "ada@example.com"}}
 	put := false
-	if _, err := (sdkClient{items: putRecorder{put: &put}, vault: testVault}).Put(context.Background(), unread); !errors.Is(err, errUnreadPut) {
-		t.Errorf("the SDK client's Put of an item it did not read = %v; want errUnreadPut", err)
+	if _, err := (sdkClient{items: putRecorder{put: &put}, vault: testVault}).Put(context.Background(), unread); !errors.Is(err, ErrUnreadPut) {
+		t.Errorf("the SDK client's Put of an item it did not read = %v; want ErrUnreadPut", err)
 	}
 	if put {
 		t.Error("the SDK client's Put of an item it did not read called ItemsPut; it must refuse before any call")
 	}
 	ran := false
 	op := NewOpClient(opVault, func(*exec.Cmd) error { ran = true; return nil })
-	if _, err := op.Put(context.Background(), unread); !errors.Is(err, errUnreadPut) {
-		t.Errorf("op's Put of an item it did not read = %v; want errUnreadPut", err)
+	if _, err := op.Put(context.Background(), unread); !errors.Is(err, ErrUnreadPut) {
+		t.Errorf("op's Put of an item it did not read = %v; want ErrUnreadPut", err)
 	}
 	if ran {
 		t.Error("op's Put of an item it did not read ran op; it must refuse before any call")
+	}
+	if !definiteRefusal(ErrUnreadPut) {
+		t.Error("ErrUnreadPut is not a definite refusal, though nothing was written")
+	}
+	if words := failureWords(ErrUnreadPut, 0); !strings.Contains(words, "before any call") {
+		t.Errorf("ErrUnreadPut is worded %q; want words saying it was refused before any call", words)
 	}
 }
 
