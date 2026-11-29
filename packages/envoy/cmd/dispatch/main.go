@@ -791,12 +791,10 @@ func main() {
 	//     writes' own sweep - the Idempotency-Keys past their window, and the deliveries a process
 	//     that died left owed - keeps a timer of its own below, because no wake announces either:
 	//     a death commits nothing.
-	//   - boot passes, which run at start, and again only as stated here: the embedding coverage
-	//     pass (on a process with an embedder, embedqueue.Run starts it once this process has
-	//     registered, runs it again whole every identityRecheckInterval while it fails, and after
-	//     it succeeds repeats only its identity steps and its record of issues' inputs on that
-	//     interval for as long as the process runs) and the task progress reconciliation
-	//     (retrying, briefly, rows another writer held).
+	//   - boot passes, which run at start: the embedding coverage pass, which embedqueue.Run starts
+	//     on a process with an embedder once it has registered and repeats for as long as the
+	//     process runs (embedqueue's runCoverage), and the task progress reconciliation (retrying,
+	//     briefly, rows another writer held).
 	//   - timers that stay, because GitHub has no feed of what they would miss - a webhook that
 	//     never arrived, a delivery that failed: the delivery reconcile and the architecture
 	//     import every 5 minutes, each starting after a random delay within one interval
@@ -3164,9 +3162,9 @@ func testHookPoolBudget(env settingValues, testHooksEnabled bool) (int, error) {
 	return budget, nil
 }
 
-// openDatabase opens the server's database: at production's pool sizes (store.Open), which every
-// deployment runs, or, for a test process given DISPATCH_TEST_POOL_BUDGET, with every pool scaled
-// to that budget (store.OpenWithin), whose sizes it logs so a test can read what the process runs.
+// openDatabase opens the server's database at production's pool sizes (store.Open), or for a test
+// process given DISPATCH_TEST_POOL_BUDGET within that budget (store.OpenWithin), whose scaled pool
+// sizes (store.PoolSizes) it logs so a test can read them.
 func openDatabase(ctx context.Context, boot bootConfig) (*store.Store, error) {
 	if boot.PoolBudget == 0 {
 		return store.Open(ctx, boot.DatabaseURL)

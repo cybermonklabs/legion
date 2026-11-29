@@ -100,13 +100,8 @@ type TmuxPlace struct {
 	Zoomed bool   `json:"zoomed"`
 }
 
-// APIError is the body of a /v1 error answer. Code names an answer a caller acts on beyond its
-// status (the list routes' refilling 503, code refilling; a send's or publish's 503 that may have
-// stored the message, CodeMaybeStored; the 503 of an identity token the listener could not check,
-// CodeIdentityUnchecked; a role claim's 503 that stands with no handover recorded,
-// CodeHandoverUnrecorded; and the Legion agent registry's 500 for a record it cannot decode,
-// CodeMalformedRecord); every other answer leaves it out. Expected names the request fields the
-// refusal is about.
+// APIError is the body of a /v1 error answer. Code, where an answer has one, names it beyond its
+// status; Expected names the request fields the refusal is about.
 //
 // Two answers say more in Error than their status says. A request whose work on the message bus
 // got no answer, as in a NATS reconnect, is 503 with Retry-After: 1, and its Error begins with
@@ -131,8 +126,7 @@ const CodeMaybeStored = "maybe_stored"
 // its identity token: it has not read the token's issuer's discovery document or key set within the
 // check's budget, from its start while that issuer cannot be read or during a key rotation. The
 // answer carries Retry-After: 1, and it is given before any route runs, so the request did nothing
-// and the same request made again after that wait is no repeat; it is answered once the listener
-// has read the issuer.
+// and the same request made again after that wait is no repeat.
 const CodeIdentityUnchecked = "identity_unchecked"
 
 // CodeHandoverUnrecorded is the code of POST /v1/roles/set's 503 for a claim that landed and

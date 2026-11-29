@@ -501,17 +501,11 @@ func (b windowedBody) Close() error {
 // Error, and the delivery records that failure. A 401 is answered before the listener's route runs
 // (cmd/listener, apiAuth), so a try it answered did nothing and the next is no repeat.
 //
-// A try on the identity token the listener could not check - it has not read the token's issuer
-// yet, and answers 503 with listenerwire.CodeIdentityUnchecked and a Retry-After - is made again
-// on the same token once that Retry-After has passed (identityUnchecked), as often as the call's
-// window allows: while the time since the call began, with that wait added, is still inside the
-// window every listener call gets (CallWindow, WithTimeout), and ctx has not ended. That 503
-// is answered before any route runs too, so the tries are no repeat, and none of them is ever made
-// on the shared token: the listener answers it once it has read the issuer, which a listener that
-// started while the issuer could not be read does within seconds of the issuer answering. Each try
-// has the whole window of its own (roundTrip). A call whose window has no room left for the next
-// wait ends with the last 503, which the caller reads as ErrUnavailable and ErrUnreachable, as
-// every 503 is.
+// A try the listener answered 503 with listenerwire.CodeIdentityUnchecked, which says it could not
+// check the identity token, is made again on Dispatch's identity after that answer's Retry-After,
+// while the client's window (CallWindow, WithTimeout), counted from the call's start, holds the
+// wait (identityUnchecked). That 503 is given before any route runs too, so the next try is no
+// repeat, and it is no refusal of the token, so it never sends the call to the shared token.
 func (c *Client) do(ctx context.Context, route string, marked bool, build func() (*http.Request, error), transport func(error) error) (*http.Response, error) {
 	began := c.clock.Now()
 	try := func(shared bool) (*http.Response, error) {
@@ -571,12 +565,10 @@ func (c *Client) do(ctx context.Context, route string, marked bool, build func()
 const identityUncheckedBodyLimit = 64 << 10
 
 // identityUnchecked reports whether a try was answered 503 with listenerwire.CodeIdentityUnchecked
-// and a Retry-After of one whole second or more, and that wait; a Retry-After of none, of 0 or
-// that is no number of seconds asks for no try the client paces, and one of more seconds than a
-// time.Duration holds is the longest wait, which no call's window holds. It reads the body of such
-// an answer, up to identityUncheckedBodyLimit, and puts back what it read; a read that fails asks
-// for no try either, and the body put back gives what was read and then that read's error, so the
-// caller sees it.
+// and a Retry-After that strconv.Atoi reads as one second or more, and that wait, capped at the
+// longest time.Duration so it cannot wrap round to a short one. It reads the body of a 503 with
+// such a Retry-After, up to identityUncheckedBodyLimit, and puts back what it read; when that read
+// fails it reports false, and the body put back ends in the read's error, so the caller sees it.
 func identityUnchecked(response *http.Response, err error) (time.Duration, bool) {
 	if err != nil || response.StatusCode != http.StatusServiceUnavailable {
 		return 0, false

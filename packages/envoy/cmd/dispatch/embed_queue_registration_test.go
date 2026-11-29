@@ -27,10 +27,9 @@ const (
 	registeredLine = `msg="dispatch: registered this server process"`
 	// coveragePassLine is the embedding queue's boot coverage pass (embedqueue.Cover), which
 	// names the identity the process looked up as active (activeIdentity) and how many other
-	// identities' vectors it dropped (foreignVectorsDropped). It is the start of the line, so
-	// both INFO lines of the pass hold it: the one with the search coverage counts and the one
-	// logged while the counts loop has not filled them yet. The pass can run before that loop's
-	// first fill.
+	// identities' vectors it dropped (foreignVectorsDropped). Both INFO lines of the pass hold it:
+	// the one with the search coverage counts and the one logged while the counts loop has not
+	// filled them yet, since the pass can run before that loop's first fill.
 	coveragePassLine = `level=INFO msg="dispatch embedqueue: coverage pass`
 )
 
