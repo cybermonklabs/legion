@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The daemon API schemas say what the daemon API entry 20261127102132 (`fix-beside-review`)
+  adds: an issue's `fix` while a fix of its task runs (its task, step, check, head, the `dir` of
+  its working copy, `entry` and `givenEntry`, each optional), the `holdReason` values `fix` and
+  `ci`, and the `admission.held` reasons `fix_running` and `ci_at_head`, whose `heldBy` names the
+  fix's check and head, or each check a CI job runs that has not passed at the head. Each `heldBy`
+  entry is now read as a non-empty word, not an issue key. Dispatch's schema adds
+  `PUT /api/v1/issues/{key}/steps/{id}/commits`, a step record's `start_commit`, `end_commit` and
+  `fix_check`, and a finished issue's `fixes`; the `dispatch steps` and `dispatch plans`
+  descriptions say how each prints them.
+time: 2026-11-29T00:48:38Z
+custom:
+  Issue: fix-beside-steps

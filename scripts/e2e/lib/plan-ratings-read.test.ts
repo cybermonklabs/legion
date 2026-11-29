@@ -168,11 +168,33 @@ const groupedAnswer: ProjectPlans = {
   }),
 };
 
-/** The whole answer's lines as `dispatch plans` printed them, the line of the issue judged, and the
- *  grouped answer's lines. */
+// The answers of older Dispatch servers, which the contract's type does not admit, so each is cast
+// to it, as plans.ts reads such an answer: a Dispatch before the count of fixes sends no `fixes`,
+// and one before the counts against the set model sends no `set_model_steps` either.
+function beforeFixes(plans: ProjectPlans): ProjectPlans {
+  return {
+    ...plans,
+    issues: (plans.issues ?? []).map(({ fixes: _fixes, ...sent }) => sent as FinishedIssue),
+  };
+}
+function beforeCounts(plans: ProjectPlans): ProjectPlans {
+  return {
+    ...plans,
+    issues: (plans.issues ?? []).map(
+      ({ fixes: _fixes, set_model_steps: _counts, ...sent }) => sent as FinishedIssue
+    ),
+  };
+}
+
+/** The whole answer's lines as `dispatch plans` printed them, the line of the issue judged, the
+ *  grouped answer's lines, and the lines of both as a Dispatch before the count of fixes answers
+ *  them, and of the whole answer as a Dispatch before the counts answers it. */
 let whole: string[] = [];
 let line42 = "";
 let grouped: string[] = [];
+let noFixes: string[] = [];
+let noFixesGrouped: string[] = [];
+let noCounts: string[] = [];
 // read runs the script with args against the fake dispatch, which prints err on stderr and out on
 // stdout and exits exit, on path, which by default finds the fake first.
 const read = fakeDispatchRead(script, dir, [project, key]);
@@ -195,7 +217,13 @@ async function render(plans: ProjectPlans): Promise<string[]> {
   return rendered.text.split("\n");
 }
 beforeAll(async () => {
-  [whole, grouped] = await Promise.all([render(answer), render(groupedAnswer)]);
+  [whole, grouped, noFixes, noFixesGrouped, noCounts] = await Promise.all([
+    render(answer),
+    render(groupedAnswer),
+    render(beforeFixes(answer)),
+    render(beforeFixes(groupedAnswer)),
+    render(beforeCounts(answer)),
+  ]);
   line42 = whole.find((line) => line.startsWith(`${key} `)) ?? "";
 });
 
@@ -229,16 +257,32 @@ describe("plan-ratings-read.sh", () => {
     expect(code).toBe(0);
   });
 
-  // A Dispatch before the three counts sends none, and the command prints `-` for each.
+  // A Dispatch before the three counts sends none, and no count of fixes either: the command
+  // prints `-` for each count and leaves `fixes <n>` out.
   test("a line with no count from a Dispatch before the counts passes, exit 0", () => {
-    const { code, stdout } = read(
-      changed(whole, /^INFRA-42 /, (line) =>
-        line.replace(" on set model 7 off 1 unknown 2 ", " on set model - off - unknown - ")
-      )
-    );
-    expect(stdout).toContain(" failed steps 1 on set model - off - unknown - fixes 2\n");
+    const { code, stdout } = read(printed(noCounts));
+    expect(stdout).toContain(" failed steps 1 on set model - off - unknown -\n");
     expect(stdout).toContain(`PASS: ${key}: ${plan}, ratings 4/5`);
     expect(code).toBe(0);
+  });
+
+  // A Dispatch before the count of fixes sends none, and the command leaves `fixes <n>` out: the
+  // line ends at its counts, or at its variant where it names one.
+  test("a line with no count of fixes from a Dispatch before that count passes, exit 0, naming its variant where it has one", () => {
+    const plain = read(printed(noFixes));
+    expect(plain.stdout).toContain(" failed steps 1 on set model 7 off 1 unknown 2\n");
+    expect(plain.stdout).toContain(
+      `PASS: ${key}: ${plan}, ratings 4/5 "The plan fit the work; the review sent it back once.", time 2h20m, failed steps 1\n`
+    );
+    expect(plain.code).toBe(0);
+    const drawnLine = read(printed(noFixesGrouped));
+    expect(drawnLine.stdout).toContain(
+      " failed steps 1 on set model 7 off 1 unknown 2 variant planning/b\n"
+    );
+    expect(drawnLine.stdout).toContain(
+      `PASS: ${key}: ${plan}, ratings 4/5 "The plan fit the work; the review sent it back once.", time 2h20m, failed steps 1, variant planning/b\n`
+    );
+    expect(drawnLine.code).toBe(0);
   });
 
   // The command before the counts ended each line at its failed steps. A read of such a line

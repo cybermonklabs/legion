@@ -62,11 +62,9 @@ func finishedBy(issue record.Issue, pr *record.PullRequest) bool {
 // It goes once no checkout a comparison run can name predates dispatch://INFRA-2800: then
 // daemon-pane.go calls phase.RoleFor against every checkout it is built inside, and this module
 // holds one exported name for the rule again rather than two a new caller could pick between.
-// Until then this name has callers of its own inside this module: leftItsPhase and noticeFor's
-// two reads (engine.go), startFix (fix_start.go), tellStepsOfFix (fix_tell.go) and
-// moveFromHold (fix_end.go), mergeForward and mergeForwardLanded (merge_forward.go),
-// tellChecks (review.go) and one test (checks_red_test.go). Each reads the same table as a
-// caller of phase.RoleFor, since that is the one definition and this forwards to it.
+// Until then this name has callers of its own inside this module, in internal/workflow,
+// internal/admit and internal/daemon and in tests. Each reads the same table as a caller of
+// phase.RoleFor, since that is the one definition and this forwards to it.
 func RoleFor(p phase.Phase) claim.Role {
 	return phase.RoleFor(p)
 }
@@ -1012,22 +1010,25 @@ type startMarks struct {
 	fixFrom, fixBranch, moveTo string
 }
 
-// started enqueues the start each of its six callers makes, each of which has held role to one
+// started enqueues the start each of its eight callers makes, each of which has held role to one
 // that works a phase and composed the task itself, at the entry that task is of — 0 for a
 // resume that hands the role no new work, which is the boot's resume, the cutover's repair and
 // the silence repair of a claim level with the entry its phases row names (startSuspendedOwner,
-// which booted and cutoverMergerRepair share, and repairSilence) — and each of which names its
-// own marks. It is the one place a start of a phase worker is built, so a reader
-// asking what such a row carries reads this request and no other, and a field added here
-// reaches every one of those starts. It goes through startOrOwe, so the worker comes back on
-// the one row that carries its new task, and that row waits for the issue's admission slot where
-// the phase it starts holds one: a transition's start into a phase that keeps a slot puts a
-// worker to work on the change, which is exactly what the cap counts. The issue carries the
-// phase the transition wrote on it, so the rule reads the phase the start is for. Whether the
-// start is news of its issue is marks.reasserts, handed on as the movement startOrOwe marks or
-// leaves unmarked.
+// which booted and cutoverMergerRepair share, and repairSilence), and the resume of a running
+// fix that each of those and readyWorkerTask send a claim level with the fix's entry (resumeFix)
+// — and each of which names its own marks. It is the one place a start of a phase worker is
+// built, so a reader asking what such a row carries reads this request and no other, and a field
+// added here reaches every one of those starts. Every start but a fix's goes through startOrOwe,
+// so the worker comes back on the one row that carries its new task, and that row waits for the
+// issue's admission slot where the phase it starts holds one: a transition's start into a phase
+// that keeps a slot puts a worker to work on the change, which is exactly what the cap counts. The
+// issue carries the phase the transition wrote on it, so the rule reads the phase the start is
+// for. A fix's start and its resume (startFix, resumeFix: marks.fix) go through enqueueFixStart
+// instead, beside the line of starts that wait for a slot. Whether the start is news of its issue
+// is marks.reasserts, handed on as the movement startOrOwe or enqueueFixStart marks or leaves
+// unmarked.
 //
-// One of the six is called from outside the engine's own transitions: sendOwedEntry, which
+// One of the eight is called from outside the engine's own transitions: sendOwedEntry, which
 // admission calls through SendOwedEntry for the claims it sweeps and for the slot it repairs
 // (admit's owedEntryRoles and resumeSlottedWorkers), which readyWorkerTask calls for a worker
 // whose agent has just reported ready while its claim stands below the entry its phases row
@@ -1036,7 +1037,8 @@ type startMarks struct {
 // released mergers of cutoverMergerRepair), and which the silence repair calls for a silent claim
 // standing below it (repairSilence). A ready worker level with that row is given the phase's
 // resume task instead, and that one start is enqueued directly rather than built here, for the
-// reason StartOrOwe's own comment gives.
+// reason StartOrOwe's own comment gives, unless its work is a running fix, whose resume comes here
+// through resumeFix.
 func (e *Engine) started(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, task string, entry int64, marks startMarks) error {
 	move := newsOfTheIssue
 	if marks.reasserts {
@@ -1192,7 +1194,8 @@ func StartOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string
 // that are not are written through here all the same, so they take the slot mark, the one
 // statement that writes a start and the refusal of a start with no task or no phase from the one
 // implementation rather than from a second start path that would have to keep in step with this
-// one.
+// one. A fix's start is the one start written beside it (enqueueFixStart), since it takes no slot
+// mark and waits in no line.
 func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string, payload record.SuperviseRequest, at time.Time,
 	move movement,
 ) error {
@@ -1209,11 +1212,12 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string
 	}
 	// Putting a worker to work is a movement of the issue (the rule in workflow's dispatchIssue),
 	// and it is marked here rather than at each caller because this is where every start of a
-	// phase worker is written: every one of them is built by Engine.started, which a transition's
-	// start, the held phase's retry, admission's start of a mid-phase member, the sends of an
-	// owed entry and the three resumes of a claim level with its entry (the boot's, the cutover
-	// repair's and the silence repair's) all go through. The moment
-	// is the one the caller was handed, the fact's own, not a clock read again here.
+	// phase worker but a fix's is written, and enqueueFixStart marks a fix's: every one of them is
+	// built by Engine.started, which a transition's start, the held phase's retry, admission's
+	// start of a mid-phase member, the sends of an owed entry, the three resumes of a claim level
+	// with its entry (the boot's, the cutover repair's and the silence repair's) and a fix's start
+	// and resume all go through. The moment is the one the caller was handed, the fact's own, not a
+	// clock read again here.
 	//
 	// It is marked whether or not the row written takes out one the issue already owes: an issue
 	// that has waited for its slot since its first start and takes a later transition's task has
@@ -1641,9 +1645,10 @@ func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, issue record.Issue
 // stepStanding is where the work of the worker of issue's phase stands on w (standingPart), with
 // the daemon's lines of a fix and of the task's CI after the standing's own (fixLines): a step
 // beside a fix that reads its job or runs is told the fix's, and an implementation step of a task
-// that takes a fix the checks that fail at the head. Every task of a step's worker is composed
-// from it — a transition's start (start), a held phase's retry (restart) and every resume
-// (resumeTaskOn) — so each start of a step beside a fix carries the same lines.
+// that takes a fix the checks that fail at the head. A transition's start (start), a held phase's
+// retry (restart) and every resume (resumeTaskOn) compose their task from it, so each of those
+// starts of a step beside a fix carries the same lines. A parent's return out of awaiting_children
+// (ReturnFromChildren) composes its task from standingPart alone, so it carries none of them.
 func (e *Engine) stepStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (Standing, error) {
 	at, err := e.standingPart(ctx, tx, issue, w)
 	if err != nil {

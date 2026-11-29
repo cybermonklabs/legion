@@ -453,8 +453,8 @@ func planHold(issue record.Issue, stored bool) bool {
 }
 
 // fixOrCIHold says whether issue is held for a fix of its task or for the CI of its head, whatever
-// its walk: holds no plan makes, so planHold never reads them, and the one move out of either is
-// moveFromHold.
+// its walk: holds no plan makes, so planHold never reads them. Two moves end either: moveFromHold,
+// and, for a hold at the task's end (atTaskEnd), StartHeldRetro's release into the retro.
 func fixOrCIHold(issue record.Issue) bool {
 	return record.HeldFor(issue, record.HoldForFix) || record.HeldFor(issue, record.HoldForCI)
 }

@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  `PUT /api/v1/issues/{key}/steps/{id}/commits` writes the commits of one run of one step:
+  `start_commit` and `end_commit`, the commits the run's task's head was at when the run started
+  and when it ended, each 40 lowercase hexadecimal digits, and `fix_check`, the block id of the CI
+  check a fix run fixes, which only a run of kind step names. The Legion daemon writes them under
+  the id of the run, with the identity fields `PUT /api/v1/issues/{key}/steps/{id}` takes; each
+  field the record does not hold yet is set and every field it holds is left, so each lands once,
+  before or after the run's start and end. Only a Legion daemon's session writes it, as it writes
+  a step record (`403 STEP_WRITER`); a commit outside its form, or a `fix_check` on a retro or a
+  merge, is `400 STEP_INPUT`. Every step record, in `GET /api/v1/issues/{key}/steps` among the
+  rest, carries the three, null where it holds none, and `GET /api/v1/projects/{key}/plans`
+  answers each finished issue's `fixes`, the count of its step records that name a `fix_check`.
+time: 2026-11-29T00:48:38Z
+custom:
+  Issue: fix-beside-steps

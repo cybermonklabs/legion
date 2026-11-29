@@ -4,15 +4,18 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 
 // 20261127102132 fix-beside-review: a check that a CI job runs and that fails at the head of a
 // task starts the task's first implementation step again as a fix, in a working copy of its own,
-// while the other steps go on. The shim's `adopt-working-copy` takes two optional members, each a
-// full commit id (40 lowercase hex digits, else the frame is malformed): `fixFrom`, the commit the
-// fix's working copy starts from, which the shim makes or moves in the directory beside its own
-// workspace (workspace.FixDir) and adopts in place of that workspace, and `moveTo`, the commit the
-// task's working copy moves to before anything else runs. Its answer echoes each member it acted
-// on: `fixDir`, the fix's directory, and `movedTo`. A shim built before this entry ignores both
-// members and answers with neither echo, which the daemon reads as a pod that its update round
-// must replace, and the fix's task waits, with no charge to its prompt budget, until the round
-// does.
+// while the other steps go on. The shim's `adopt-working-copy` takes three optional members:
+// `fixFrom` and `moveTo`, each a full commit id (40 lowercase hex digits, else the frame is
+// malformed), and `fixBranch`, a branch beside a fix (else the frame is malformed). `fixFrom` is
+// the commit the fix's working copy starts from, which the shim makes or moves in the directory
+// beside its own workspace (workspace.FixDir) and adopts in place of that workspace; `moveTo` is
+// the commit the task's working copy moves to before anything else runs; and `fixBranch` is the
+// fix's own branch, at whose head on origin the shim makes the fix's working copy where the
+// directory holds none and origin holds the branch, and at `fixFrom` otherwise. Its answer echoes
+// `fixFrom` and `moveTo` where it acted on them: `fixDir`, the fix's directory, and `movedTo`. A
+// shim built before this entry ignores all three members and answers with neither echo, which the
+// daemon reads as a pod that its update round must replace, and the fix's task waits, with no
+// charge to its prompt budget, until the round does.
 // `GET /legion/v1/state` and `GET /legion/v1/issues/{key}/record` serve an issue's `fix` while a
 // fix of its task runs, and an issue's `holdReason` takes two more values: `fix`, an issue held
 // before its retro while a fix of its task runs, and `ci`, an issue held before its retro until
@@ -43,10 +46,10 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 //
 // FixBesideReviewContract is the id of this entry, at whose number
 // (entryNumber(FixBesideReviewContract)) a failed CI check starts a fix beside the other steps:
-// the adoption's `fixFrom` and `moveTo` with their echoes, an issue's `fix` in the served state,
-// the hold reasons `fix` and `ci` with their held words `fix_running` and `ci_at_head`, and the
-// refusals `FIX_RUNNING` and `CI_PENDING`. Every served value that arrives with the fix arrives at
-// that number, and a caller below it is served none.
+// the adoption's `fixFrom`, `moveTo` and `fixBranch` with the echoes of the first two, an issue's
+// `fix` in the served state, the hold reasons `fix` and `ci` with their held words `fix_running`
+// and `ci_at_head`, and the refusals `FIX_RUNNING` and `CI_PENDING`. Every served value that
+// arrives with the fix arrives at that number, and a caller below it is served none.
 const FixBesideReviewContract = 20261127102132
 
 func init() {

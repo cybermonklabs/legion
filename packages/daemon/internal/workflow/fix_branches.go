@@ -96,10 +96,11 @@ func (e *Engine) refuseFixName(ctx context.Context, tx pgx.Tx, pass *fixPass, ch
 // binding stands until that step's run ends, also after the fix ended with its way pending; the
 // implementer pushes to its own branch F while its fix runs (OwnFix), and pushes nothing while the
 // fix reads its job (FixReads), since neither its copy nor F exists yet and the task's branch has
-// one writer then. Every other role gets the zero push, main's ask: the reviewer, which creates no
-// commit, and a step whose start no fix named. An issue with no fix, and one whose run has no plan
-// rows, gets nothing but zero pushes. The role of each step is the role of its phase, a phase of a
-// step of the plan, which admitted, the architect's phase of the tree's design, never is.
+// one writer then. Every other role gets the zero push, the ask of a task with no fix: the
+// reviewer, which creates no commit, and a step whose start no fix named. An issue with no fix,
+// and one whose run has no plan rows, gets nothing but zero pushes. The role of each step is the
+// role of its phase, a phase of a step of the plan, which admitted, the architect's phase of the
+// tree's design, never is.
 func (e *Engine) UpdatePushes(ctx context.Context, tx pgx.Tx, key string) (map[claim.Role]supervise.UpdatePush, error) {
 	pushes := map[claim.Role]supervise.UpdatePush{}
 	issue, err := e.store.Issue(ctx, tx, key)

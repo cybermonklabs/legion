@@ -107,13 +107,13 @@ func fixReader(fix record.TaskFix) *record.CIReader {
 	return &record.CIReader{Fix: fix.Fix, Entry: fix.Entry}
 }
 
-// ciReceivers is who is told of a settlement of issue's pull request, as main tells it: the
-// architect that owns the issue (owningArchitect), the role of the step the issue stands in, and
-// the implementer, whose code the checks ran on, except in merging, where the merge and what
-// breaks it are the merger's (cybermonklabs/legion#4979). A phase the architect itself holds
-// (accepting) is the owner's own step, so the owner is told once, as the owner. Who is told is not
-// who reads: each receiver's row carries the work ciReaders gives it (readerOf), so a receiver that
-// reads for no current work gets a row the outbox finishes undelivered.
+// ciReceivers is who is told of a settlement of issue's pull request: the architect that owns the
+// issue (owningArchitect), the role of the step the issue stands in, and the implementer, whose
+// code the checks ran on, except in merging, where the merge and what breaks it are the merger's
+// (cybermonklabs/legion#4979). A phase the architect itself holds (accepting) is the owner's own
+// step, so the owner is told once, as the owner. Who is told is not who reads: each receiver's row
+// carries the work ciReaders gives it (readerOf), so a receiver that reads for no current work gets
+// a row the outbox finishes undelivered.
 func (e *Engine) ciReceivers(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]roleRecipient, error) {
 	owner, err := e.owningArchitect(ctx, tx, issue)
 	if err != nil {
@@ -273,7 +273,7 @@ func newObservations(before, pr record.PullRequest, head string) ([]record.CIRun
 }
 
 // settledRuns is every run and commit status the record holds at the checked head of pr: what a
-// settlement of a task that takes no fix says, as main's message (settledChecks) names it, which
+// settlement of a task that takes no fix says, as its role message (settledChecks) names it, which
 // a report of what Legion does next carries in that message's place.
 func settledRuns(pr record.PullRequest) ([]record.CIRun, []record.CIStatus) {
 	return newObservations(record.PullRequest{}, pr, pr.CheckedHead)
@@ -326,7 +326,7 @@ func (e *Engine) eachRecipient(project string, recipients []roleRecipient, tell 
 // that takes a fix, w being the walk of its run, and before the record as it stood before the
 // settlement was applied. A settlement at a head the task has left tells nothing. Otherwise its
 // new observations at the task's head (newObservations), every job whether a check names it or
-// not, go to each of main's receivers (ciReceivers) once, in one row (record.CINewsRuns) that
+// not, go to each receiver of a settlement (ciReceivers) once, in one row (record.CINewsRuns) that
 // names the receiver's current work where it is a current reader (ciReaders), so the row wakes
 // it, and what Legion does next for it (ciNext). A settlement with no new observation, a replay
 // or the same runs under a new fact id, writes nothing. The text the settlement leaves is not read

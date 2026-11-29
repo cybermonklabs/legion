@@ -105,10 +105,6 @@ go packages/envoy/internal/dispatch/api ^TestOneEventForEachChangeOfAStateAndNon
 # v-outside-text: no settler and no state event, so the test does not build.
 go packages/envoy/internal/dispatch/api ^TestAnEditOfThePullRequestBodyChangesNoState$ packages/envoy/internal/dispatch/api/results_outside_text_test.go packages/envoy/internal/dispatch/api/check_states_test.go packages/envoy/internal/dispatch/api/check_states_ci_test.go
 
-# v-the-daemon-runs-with-the-setting-off: the daemon has no state event (intake.DispatchCheckState)
-# and the engine no TestingLeavesCI, so the test does not build. Its state events are built by the
-# shared package checkstatetest.
-go packages/daemon/internal/daemon ^TestTheDaemonWiresTheTestingMoveToReadEveryCheck$ packages/daemon/internal/daemon/check_states_wiring_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
 # v-a-ci-failure-reaches-the-implementer, its live case: the e2e driver does not build, as for
 # v-one-record-decides; and at that commit no state event of a CI job's failure reaches the
 # implementer.

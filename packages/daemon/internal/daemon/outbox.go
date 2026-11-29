@@ -2455,7 +2455,7 @@ func (r *outbox) deliverRoleMessage(ctx context.Context, row record.OutboxRow, r
 }
 
 // ciNews delivers a row of a task's CI news (record.CINews) to the claim it names. A row with no
-// reader is a role message, and deliverRoleMessage delivers it as main delivers one. A row for a
+// reader is a role message, which deliverRoleMessage delivers as it does every other. A row for a
 // reader is owed to that reader while its work is current (ciNewsStale): one whose work is not
 // finishes with one INFO line and wakes nothing. Otherwise a released reader is woken
 // (wakeForDelivery), as a hook prompt's role is, and the row waits on its backoff, or for the

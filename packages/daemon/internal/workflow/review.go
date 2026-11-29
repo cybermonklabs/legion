@@ -689,15 +689,16 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // runs that keep the word success (changesOnlySkippedRuns, below) gets no report either, for the
 // reason it tells no other task.
 //
-// Every other task is told as main tells it: told is what the settlement standing for the head
-// said before this one (settledView), so a second settlement of the same head that leaves the
-// same conclusions tells nobody again, and so does a settlement that stands for no head. Each
-// receiver gets the settlement's line in one role message (record.RoleMessage), but where Legion
-// itself acts next for the task (ciNext: the task held at its end for its CI or for its fix, a fix
-// that runs, the testing move waiting for Dispatch's states), which then gets one report of the
-// settlement's runs and statuses naming that act (record.CINews with Next) in its place, so no
-// receiver is told to decide what Legion decides. A settlement that reports no run and no status
-// has nothing such a report can carry, and is told by the role message.
+// Every other task, one whose run takes no fix, is told by role message: told is what the
+// settlement standing for the head said before this one (settledView), so a second settlement of
+// the same head that leaves the same conclusions tells nobody again, and so does a settlement that
+// stands for no head. Each receiver gets the settlement's line in one role message
+// (record.RoleMessage), but where Legion itself acts next for the task (ciNext: the task held at
+// its end for its CI or for its fix, a fix that runs, the testing move waiting for Dispatch's
+// states), which then gets one report of the settlement's runs and statuses naming that act
+// (record.CINews with Next) in its place, so no receiver is told to decide what Legion decides. A
+// settlement that reports no run and no status has nothing such a report can carry, and is told
+// by the role message.
 //
 // Nor is a settlement of the same head told whose only change since told is runs of checks it
 // names skipped, each new to the head or a newer run of its name, beside newer runs of checks that

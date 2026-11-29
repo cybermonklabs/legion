@@ -9883,7 +9883,7 @@ The wakes are these:
 
 - a CI settlement the daemon records for the head of the issue's pull request, while a phase worker of the pod has its phase open (the Envoy listener's settlement fact: the daemon reads no check run of its own, and its own reads of a pull request run at the moments [Running Legion](https://cybermonklabs.github.io/legion/legion/running-legion/) names).
   One head can settle more than once as its checks finish, and each settlement wakes a released pod at most once.
-  On a task that takes a fix the settlement wakes nobody itself: its report of the runs that newly ended, and a prompt to read Dispatch when a check's state changes at the head (outbox rows of kind `ci_news`), wake the reader each names, the worker of the step that runs or the implementer of a running fix, as a hook prompt does;
+  On a task that takes a fix the settlement wakes nobody itself: its report of the runs that newly ended, and a prompt to read Dispatch when a check's state changes at the head (outbox rows of kind `ci_news`), wake the reader each names, the worker of the step that runs, the architect that owns the issue while the issue is in `accepting`, or the implementer of a running fix, as a hook prompt does;
 
 - a message published to the role topic of a role of the pod, which the Envoy listener reports to the daemon, one sent with `keep: false` included.
   A message that Envoy kept for the role reaches the woken role, for one hour after Envoy kept it: until the `kept_until` its publish answers with.

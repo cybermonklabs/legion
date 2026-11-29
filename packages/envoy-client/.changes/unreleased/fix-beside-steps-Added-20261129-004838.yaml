@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `dispatch steps` ends the line of a run whose record holds a commit with `at <start>..<end>`:
+  the commits its task's head was at when the run started and when it ended, each its first 10
+  characters, or `-` for one not recorded yet. A run that fixes a failed CI check then ends with
+  `fix of <check>`, the check's id, as it stands where it is a plain word and otherwise as one
+  JSON string, so an id that holds a space, a line break or a character that shows nothing prints
+  as the id Dispatch holds. A record from a Dispatch that holds neither ends at its models, as
+  before. `dispatch plans` prints each finished issue's count of fixes, `fixes <n>`, after its
+  counts against the set model and before its variant, and leaves the pair out where an older
+  Dispatch sends no count.
+time: 2026-11-29T00:48:38Z
+custom:
+  Issue: fix-beside-steps

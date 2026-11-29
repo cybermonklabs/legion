@@ -812,11 +812,11 @@ workflow, and the finished tree **lingers** for
 `linger_hours` (72 by default) in case work resumes, each member's conversation kept in the session
 database; then its Sandboxes are deleted, once no member's check is open. Closing a root yourself
 from the Dispatch dashboard lingers the tree at once, children and all: your decision outranks
-that order. What a stop keeps is the conversation and whatever was pushed to the issue's branch, or
-beside a fix to its own branches, which a stop leaves in place: a
+that order. What a stop keeps is the conversation and whatever was pushed to the issue's branch: a
 workspace lives as long as the pod it was provisioned in, and the next pod provisions it again
-from that branch. Setting a done root back to `todo` runs it again as a new generation, starting
-from its architect.
+from that branch. The branches beside a fix stay through `stop_task`, and Legion deletes them once
+no step of the task can run again, as when the issue leaves the workflow at this close. Setting a
+done root back to `todo` runs it again as a new generation, starting from its architect.
 
 ## Supervision
 

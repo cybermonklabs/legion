@@ -28,9 +28,9 @@ import (
 // A step whose current start named this fix (toldByStart: it started while the fix read its job)
 // was told by its own start's task, and the owner by the row of its move into accepting
 // (tellOwnerOfFix), so each is told once. A step that has not started is told by its start (task).
-// The tester's testing step still judges each check a CI job runs, this one among them, so its
-// report can fail for it, and a step that fails beside a fix moves nothing until the way after the
-// fix (besideFix); no other step's report fails for it.
+// No step's report fails for this check, since the testing step judges no check a CI job runs
+// (judgeStates), and a step that fails beside a fix for another cause moves nothing until the way
+// after the fix (besideFix).
 //
 // Each other step's open start is marked as one the fix runs beside (record.StepStart.BesideFix),
 // whether or not its step is told: what ReviewBesideFix reads of a review step that started before

@@ -371,7 +371,9 @@ type PodUpdateOpen struct {
 //
 // push is where role pushes (UpdatePush): its zero value gives the text above, step 1 pushing to
 // the issue's branch, and a step beside a fix, the fix, and the implementer while a fix reads its
-// job each get their own step 1 (updatePushStep), every other sentence the same.
+// job each get their own step 1 (updatePushStep). The implementer while a fix reads its job
+// (FixReads) pushes nothing, so, as for the reviewer, step 2 and the sentence on work that finishes
+// after the answer ask no commit or push of what its work made. Every other sentence is the same.
 //
 // The step to answer is the one step a role can be unable to do: the op list its `legion` tool
 // holds is a closed enum compiled into its plugin, and a plugin below PodUpdateContract has no

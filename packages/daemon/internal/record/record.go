@@ -355,8 +355,9 @@ type Issue struct {
 	// RunningFix is the number of the fix of the issue's task that runs at its generation, 0 for
 	// none (TaskFix, in state FixRunning). A fix that still reads its failed job is none here: its
 	// entry is not raised, so no task of it is the issue's work yet. Every read of the record
-	// selects it (migrations.RunningFixSQL), and no write names it: a fix's own writes move it
-	// (PutFix, UpdateFix), so PutIssue keeps none.
+	// selects it (migrations.RunningFixSQL), and no write names it: the fix's own write moves it
+	// (UpdateFix, which puts the fix in FixRunning and ends it; PutFix writes a new fix only in
+	// FixReading), so PutIssue keeps none.
 	RunningFix int
 }
 
@@ -600,8 +601,9 @@ const HoldForChildren HoldReason = "children"
 
 // HoldForFix is a hold on an issue whose task's fix runs (TaskFix) where the issue may not go on
 // yet: a step beside the fix failed and its return waits for the fix, or its last step passed and
-// the retro waits for it. From is the phase the issue was held from, whose slot it keeps. The fix's
-// claim keeps working: its task is the issue's work while the fix runs (PhaseHolds).
+// the retro waits for it. From is the phase the issue was held from: the failed step's phase, whose
+// slot the hold keeps where that phase keeps one (KeepsSlot), or phase.Retro, which holds none. The
+// fix's claim keeps working: its task is the issue's work while the fix runs (PhaseHolds).
 const HoldForFix HoldReason = "fix"
 
 // HoldForCI is a hold that stands in place of the retro of an issue whose task's last step passed

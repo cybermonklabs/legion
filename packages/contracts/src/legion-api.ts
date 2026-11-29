@@ -928,11 +928,11 @@ const legionIssue = z.object({
    * stop_task, and `children` while a parent whose task's last step is not the owner's acceptance
    * waits, before its retro, for the issues beneath it, the roots that rest on its approval or its
    * open Dispatch children; and from entry 20261127102132 (fix-beside-review) `fix` while an issue
-   * waits before its retro for a fix of its task that runs, and `ci` while it waits before its
-   * retro until each check a CI job runs passes at its head. A caller whose contract (the one it
-   * states, else its pod's lowest) is below the contract a reason arrived at is served an issue
-   * held for that reason with no `holdReason` (the daemon's value strip
-   * `withoutUnadmittedHoldReason`). `heldFrom` beside it is the phase
+   * waits for a fix of its task that runs, before its retro or after a step beside the fix failed,
+   * and `ci` while it waits before its retro until each check a CI job runs passes at its head. A
+   * caller whose contract (the one it states, else its pod's lowest) is below the contract a reason
+   * arrived at is served an issue held for that reason with no `holdReason` (the daemon's value
+   * strip `withoutUnadmittedHoldReason`). `heldFrom` beside it is the phase
    * the hold took the issue out of, and is absent for an issue that is not held. The linger
    * suppression is `holdReason`'s alone:
    * the reason is absent while the issue's tree lingers or is closed, until it is re-admitted,
@@ -3103,7 +3103,7 @@ export const LegionTaskStopRequest = z.strictObject({
 });
 /** What plugin code takes the value of in one issue's record: `legion-phase-ops.ts` reads the
  * issue's phase and the directory of a running fix for a fieldless `handoff_complete`; a named
- * check report reads no record. `phase-reminder.ts` reads whether a fix runs.
+ * check report reads no record.
  * The controller's `read_state` summary (`pi-legion/src/tools.ts`) reads each issue's status, hold
  * reason, slot and design gate, and the spec step's entry in its gated steps (its step, status and
  * basis). It also reads the state and both turn times of the architect's claim and every worker's

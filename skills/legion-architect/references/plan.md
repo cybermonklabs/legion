@@ -42,7 +42,8 @@ The table lists the steps in the order of the default steps:
 Without `acceptance:owner`, retro holds the checks (`skill://legion-retro`), and so does a reviewer step where the task has one.
 A reviewer step approves only once a pass stands for every `before_merge` check at the head, but the check a running fix holds.
 And retro's first step sends back a check with no pass standing there, except a `ci_check` whose run has not concluded or cannot be read.
-Legion holds every task before its retro until each `ci_check` check passes at its head, so no such check reaches the merge without its pass.
+Legion holds every task before its retro until each `ci_check` check passes at its head.
+A `ci_check` check that fails at a later head, in `retro` or `merging`, holds nothing: Legion records the failure as the merger's.
 
 ## What Legion refuses
 

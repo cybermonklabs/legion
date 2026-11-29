@@ -155,16 +155,19 @@ func releaseBackstop(cfg config.Config) time.Duration {
 // pod is live then (store.IssueHasLiveRoleTx, decision 6) — and its role's open resume closed
 // (store.CloseRoleOpenResumeTx); and either the launch it is owed — a held wake of the pause
 // (store.PodRecords.TakePodWake with pods.WakePause, which cancels the role's own backstop)
-// with its start row (workflow.PauseWakeRow) — or, owed none as the worker of the issue's open
-// phase, its backstop, where it gets one by the rule a release's backstop reads (getsBackstop,
+// with its start row (workflow.PauseWakeRow) — or, owed none as a worker of the issue's open phase
+// (workflow.OpenRoles: the worker of the phase, and the implementer of a fix that runs beside its
+// step), its backstop, where it gets one by the rule a release's backstop reads (getsBackstop,
 // dispatch://INFRA-2746 R1). That rule reads the run and the entry the worker serves from the
 // whole claim, as the owed answer reads them (supervise.Claim.ServingAt), so the stop reads no run
 // of its own and asks it whatever run the claim was left serving: a fresh claim whose first task
 // of the issue's run is not yet delivered serves that task's run and owes its phase. A worker that
 // owes that phase nothing gets no backstop but for the two kinds of such worker that rule keeps,
 // each holding a task of the issue's run and phase that no turn has confirmed, which getsBackstop
-// states. A stop the machine makes of a claim that holds a task no turn has taken already owes it
-// a launch (supervise's holdsTask), which brings it back at the resume.
+// states. The implementer of a running fix owes the fix whatever its phases row records, so it
+// gets one while it serves the issue's run, by the same rule. A stop the machine makes of a claim
+// that holds a task no turn has taken already owes it a launch (supervise's holdsTask), which
+// brings it back at the resume.
 // A start owed once the pause has ended, with no pause open after it, is logged as a released held
 // row (decision 23), and the outbox runs it at once through the pacing; a later open pause holds
 // it, and that pause's resume logs it.

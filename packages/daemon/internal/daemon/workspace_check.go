@@ -401,9 +401,10 @@ func keptNoticeDecline(issue, pod string, readAt time.Time, work runtime.Workspa
 // keeps its work is asked once, and its role is told once: a read after a turn that finds the same
 // work keeps the decline and tells nobody. A decline made while the project is paused, where the
 // release had stopped a role, records each such role as stopped by the pause rather than resuming
-// it, holds the pod and arms the open phase's worker's backstop as a cancel does, by the same rule
-// (pausedCancel, outbox.getsBackstop). Its hold carries the read's sentence as its detail, where a
-// cancel's carries none, and is otherwise recorded as a cancel's is (cancelRelease), as is its line.
+// it, holds the pod and arms the backstop of each worker of the open phase (workflow.OpenRoles,
+// the implementer of a running fix among them) as a cancel does, by the same rule (pausedCancel,
+// outbox.getsBackstop). Its hold carries the read's sentence as its detail, where a cancel's
+// carries none, and is otherwise recorded as a cancel's is (cancelRelease), as is its line.
 func (r *outbox) declineRelease(ctx context.Context, issue string, payload record.IssueWorkspaceCheck, readAt time.Time, work runtime.WorkspaceWork, failed error) error {
 	decline, hold, why, err := r.declineFor(ctx, issue, payload, readAt, work, failed)
 	if err != nil {

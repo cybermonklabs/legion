@@ -1,0 +1,32 @@
+kind: Added
+body: |-
+  On a task whose run started on this release, a check that a CI job runs (`ci_check`) and that
+  fails at the task's head while a later step of the task runs or waits starts a fix: the daemon
+  reads the failed job from Dispatch, then starts the task's first implementation step again in a
+  working copy of its own beside the issue's workspace (`<workspace>-fix`), while the other steps
+  go on. Each other step pushes to a branch of its own beside the fix
+  (`legion-beside/<issue>/…/<role>`), and the fix takes their commits before its one push to the
+  task's branch, at its end. Legion deletes those branches once no step of the task can run again;
+  a stop and a failed claim of the fix delete none. A step that fails beside a running fix holds
+  its issue for `fix`, and the fix's end decides what runs next. Every task whose last step passed
+  is held before its retro while a fix of it runs (`fix`), and until each check a CI job runs
+  passes at its head (`ci`). `retry_or_escalate` and `legion claims retry` answer either hold
+  `409 FIX_RUNNING` or `409 CI_PENDING` and change nothing. A check that fails at the task's end
+  starts a fix where none ran for it at that head; otherwise the owner gets one `ci-failed` notice.
+  The testing step no longer reads every check: it leaves each check a CI job runs to the end of
+  its task, so it waits on no such check whose job has not ended and fails on none.
+  On a task that takes a fix, a CI settlement sends each reader a report of the runs that newly
+  ended at the head, and a change of a check's state there sends the worker of the step that
+  runs, the fix's implementer and the owner in `accepting` a prompt to read Dispatch (outbox kind
+  `ci_news`). The daemon writes the commits each run of a step started and ended at, and the check
+  a fix fixes, with Dispatch's `PUT /api/v1/issues/{key}/steps/{id}/commits`.
+  Migration `20261127131056_fix_beside_steps` adds what records a fix, and `docs/kubernetes.md`
+  gives its way back. Contract entry `20261127102132` (`fix-beside-review`) serves an issue's
+  `fix`, the hold reasons `fix` and `ci`, the held words `fix_running` and `ci_at_head`, and the
+  shim adoption's `fixFrom`, `moveTo` and `fixBranch`. The implementer's, the tester's, the
+  reviewer's and the architect's prompts say what each does beside a fix: a review beside a fix
+  decides at the head its step started at, and neither that approval nor the owner's acceptance
+  waits for the fix's check.
+time: 2026-11-29T00:48:38Z
+custom:
+  Issue: fix-beside-steps

@@ -1518,12 +1518,12 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 }
 
 // workerFix is the fix a phase worker's move back ends (intake.BackwardMove.Fix), 0 for a move of
-// no fix: the implementer's claim serves the entry of the fix that runs beside its issue's step
-// (runningFix), the entry the fix raised and its task carries, as the completion route reads a
-// fix's completion. Every other role, an implementer whose claim serves another entry and a claim
-// the daemon supervises no machine for move no fix, and the workflow judges each as before. A
-// failed read is answered 500 RECORD_UNAVAILABLE; a daemon that holds no record leaves the fix
-// unread, and applyFact answers the move as it answers every fact there.
+// no fix: the implementer's claim serves (supervise.Claim.ServingEntry) the entry of the fix that
+// runs beside its issue's step (RunningFixOf), the entry the fix raised and its task carries.
+// Every other role, an implementer whose claim serves another entry and a claim the daemon
+// supervises no machine for move no fix, and the workflow judges each as before. A failed read is
+// answered 500 RECORD_UNAVAILABLE; a daemon that holds no record leaves the fix unread, and
+// applyFact answers the move as it answers every fact there.
 func (s *server) workerFix(w http.ResponseWriter, r *http.Request, grant credential.Grant) (int, bool) {
 	if grant.Role != claim.RoleImplementer || s.pool == nil || s.records == nil {
 		return 0, true
@@ -1543,9 +1543,9 @@ func (s *server) workerFix(w http.ResponseWriter, r *http.Request, grant credent
 	return fix.Fix, true
 }
 
-// issueFix is the fix that runs beside key's step (runningFix), read with the issue record and its
-// running task in one read-only transaction: nil where the record holds no such issue, the issue
-// has no plan rows or no fix runs.
+// issueFix is the fix that runs beside key's step (RunningFixOf), read with the issue record and
+// its running task in one read-only transaction: nil where the record holds no such issue, the
+// issue has no plan rows or no fix runs.
 func (s *server) issueFix(ctx context.Context, key string) (*record.TaskFix, error) {
 	var fix *record.TaskFix
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
