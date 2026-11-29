@@ -1831,7 +1831,9 @@ var ErrWorkHoldEnded = errors.New("the work hold of the claim's tree has ended, 
 // that the hold has ended, since the tree may still hold work. A claim the hold stopped before its
 // issue left stays stopped until the start of that issue's look or retro ends its hold
 // (Machine.EndHold). The outbox's stop row reads it as the stop not made and finishes
-// (internal/daemon's holdStop).
+// (internal/daemon's holdStop); where the claim stands stopped by the hold, its line says the stop
+// was made before the issue left, and the start of its look or retro, where one is queued, ends
+// that hold.
 var ErrIssueLeftWorkflow = errors.New("the claim's issue has left the workflow, which the work hold does not hold, so its stop is not made")
 
 // ErrNoSuchDelivery is the store's refusal of a retirement of a delivery the claim's row no

@@ -603,7 +603,7 @@ func TestWorkHoldLetsTheRetroAfterACloseStart(t *testing.T) {
 			t.Fatalf("the runtime stopped the implementer (%+v), want its process kept", stops)
 		}
 		m.drain()
-		if stops := heldStopsOf(t, m.workHoldRig, m.child.Key); len(stops) != 0 {
+		if stops := m.holdStopsOf(m.child.Key, claim.RoleImplementer); len(stops) != 0 {
 			t.Fatalf("the hold's stop still waits as %+v, want its row finished", stops)
 		}
 		endTurn(m.ctx, t, m.machine, m.token)
@@ -669,12 +669,12 @@ type heldMember struct {
 }
 
 // heldMemberAtWork is the work-hold rig's tree, its root implementing, with ownersChild beside the
-// root in phase at on its first run, its run started and, in retro, its retro's step row started a
-// minute ago. The child's implementer holds its phases row at entry 1 and is at work in a turn of
-// its phase's task (heldMemberTask). The rig's store reads a claim's issue by the workflow's status
-// rule, as the daemon wires it (store.Store.ReadOutOfWorkflowWith). The gate then closes at version
-// 4: the close message reaches the implementer, and the hold's stop is held for its turn, to 2
-// minutes after the message.
+// root in phase at on its first run, its run started and, in retro, its run's retro marked started
+// a minute ago (record.Store.MarkRetroStarted). The child's implementer holds its phases row at
+// entry 1 and is at work in a turn of its phase's task (heldMemberTask). The rig's store reads a
+// claim's issue by the workflow's status rule, as the daemon wires it
+// (store.Store.ReadOutOfWorkflowWith). The gate then closes at version 4: the close message reaches
+// the implementer, and the hold's stop is held for its turn, to 2 minutes after the message.
 func heldMemberAtWork(t *testing.T, at phase.Phase) *heldMember {
 	t.Helper()
 	r := newWorkHoldRig(t, legionTree(phase.Implementing, config.HoldWork))
@@ -826,19 +826,6 @@ func (m *heldMember) wantStartedAlone(start record.SuperviseRequest, what string
 	if stands, _, err := m.trees.WorkHoldStands(m.ctx, m.tree.key, ""); err != nil || !stands {
 		m.t.Fatalf("the tree's work hold after %s stands %t, %v; want it standing: the gate is still closed", what, stands, err)
 	}
-}
-
-// heldStopsOf is every work-hold stop the outbox holds for the child key's implementer, oldest
-// first.
-func heldStopsOf(t *testing.T, r *workHoldRig, key string) []record.SuperviseRequest {
-	t.Helper()
-	var stops []record.SuperviseRequest
-	for _, request := range startRequestsOf(t, r.pool, key, "suspend") {
-		if request.Role == claim.RoleImplementer && request.SuspendedBy == supervise.SuspendedByHold {
-			stops = append(stops, request)
-		}
-	}
-	return stops
 }
 
 // A retro start is fenced on the record of the run it names (INFRA-5602's P2), where a phase start

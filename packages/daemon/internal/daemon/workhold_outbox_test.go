@@ -593,11 +593,18 @@ func (r *workHoldRig) rows(kind record.OutboxKind, op string, role claim.Role) i
 	return n
 }
 
-// holdStops is every work-hold stop the outbox holds for role, oldest first.
+// holdStops is every work-hold stop the outbox holds for role of the rig's tree root, oldest first
+// (holdStopsOf).
 func (r *workHoldRig) holdStops(role claim.Role) []record.SuperviseRequest {
 	r.t.Helper()
+	return r.holdStopsOf(r.tree.key, role)
+}
+
+// holdStopsOf is every work-hold stop the outbox holds for role of the issue key, oldest first.
+func (r *workHoldRig) holdStopsOf(key string, role claim.Role) []record.SuperviseRequest {
+	r.t.Helper()
 	var stops []record.SuperviseRequest
-	for _, request := range startRequestsOf(r.t, r.pool, r.tree.key, "suspend") {
+	for _, request := range startRequestsOf(r.t, r.pool, key, "suspend") {
 		if request.Role == role && request.SuspendedBy == supervise.SuspendedByHold {
 			stops = append(stops, request)
 		}
@@ -4165,7 +4172,7 @@ func TestWorkHoldStartThatTookTheOpeningOnKeepsItsWorkWhenAnOperatorResumesDurin
 }
 
 // The opening's own start of a claim the hold stopped is written for no work of its own, so it
-// reads the claim again after its news (openingGoesOn), and a start that took the opening on alone
+// reads the claim once, after its news (openingGoesOn), and a start that took the opening on alone
 // decides on its one read before its news (openingTakenOff). The opening writes the stopped
 // implementer a start that carries its phase's work behind the opening's sentences, and that start
 // waits on its backoff. An operator resumes the implementer while that start reads its news, right

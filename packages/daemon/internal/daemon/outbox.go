@@ -3452,11 +3452,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// back, which leaves the issue in the workflow and its start a start. It is the issue's own
 		// status and not its root's, because a child carried into a tree of its own stands in the
 		// workflow while the tree it left lingers, and the tree is what the guard below reads. A
-		// production check's look is exempt — it is a start an issue out of the workflow
-		// still runs — which the enclosing payload.CheckLook == 0 gives it, and so are the starts
-		// of the retro after a close (retroStart), which runs after the close too: its record, which
-		// fenced the row above, holds it to an issue out of the workflow.
-		if payload.CheckLook == 0 && !retroStart {
+		// production check's look is exempt — it is a start an issue out of the workflow still
+		// runs — and so are the starts of the retro after a close (retroStart: its agent's, and the
+		// tree root's architect's wake for a finding of it), which runs after the close too: its
+		// record, which fenced the row above, holds it to an issue out of the workflow. The look and
+		// the start of the retro's agent are the work of an issue that has left the workflow
+		// (leftWorkflowStart), and the architect's wake carries record.SuperviseRequest.RetroWake.
+		if !leftWorkflowStart(payload) && !payload.RetroWake {
 			if record.OutOfWorkflow(issue.Status) {
 				r.log.Info("outbox start of an issue that has left the workflow; finished without acting", "row", row.ID,
 					"issue", issue.Key, "status", issue.Status, "role", payload.Role)
@@ -3513,8 +3515,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// carries no opening's sentences, and so goes on (openingTakenOff answers true once it
 		// takes them off). A second read after the news could answer otherwise after an operator's
 		// resume while the news is read, and a start that kept the sentences on the first read
-		// would then finish without acting, its own work lost.
-		openingClaim, goesOn := openingGoesOn(row, payload, machine, found)
+		// would then finish without acting, its own work lost. Every other start reads no claim
+		// here: one that carries no opening's sentences goes on, and the opening's own start reads
+		// the claim after its news, below.
+		openingClaim, goesOn := supervise.Claim{}, true
+		if payload.TookOpening {
+			openingClaim, goesOn = openingGoesOn(row, payload, machine, found)
+		}
 		payload, goesOn = r.openingTakenOff(row, payload, issue, openingClaim, found, goesOn)
 		news, finished, err := r.startNewsOf(ctx, row, issue, payload, machine, found, token)
 		if err != nil || finished {
@@ -3522,7 +3529,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		// A start of the opening the opening wrote (record.SuperviseRequest.Opening, with no
 		// TookOpening) is the hold's end of the claim the hold stopped and is written for no work
-		// of its own, so it reads the claim again after its news (openingGoesOn): where an
+		// of its own, so it reads the claim once, after its news (openingGoesOn): where an
 		// operator's resume while the news is read took the claim over, its task, the opening's
 		// sentences in front of the claim's work, would be a second task to the worker the operator
 		// resumed, and the row finishes without acting (openingStartFindsNoHold). A start that took
@@ -3678,14 +3685,17 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// Under `work`, any other start of a phase worker's claim that a start ran against before
 		// this row waits while that start is the opening's, still in flight behind an operator's
 		// task (openingMayBeInFlight, waitForOpeningInFlight); this costs that start one read
-		// transaction, and a `start` deployment pays nothing.
+		// transaction, and a `start` deployment pays nothing. A start of a production check's look
+		// or of the retro after a close (leftWorkflowStart) neither waits nor reads: it waits for no
+		// start of the opening, as it gives way to none where it ends the hold itself
+		// (startOfAHeldClaim).
 		if found {
 			switch held := machine.Claim(); {
 			case held.WorkHeld() || payload.Opening != "":
 				if done, err := r.startOfAHeldClaim(ctx, row, payload, issue, machine, held, task); done || err != nil {
 					return err
 				}
-			case r.openingMayBeInFlight(held, row):
+			case !leftWorkflowStart(payload) && r.openingMayBeInFlight(held, row):
 				if err := r.waitForOpeningInFlight(ctx, payload, issue, held); err != nil {
 					return err
 				}
@@ -5427,26 +5437,28 @@ func (r *outbox) treeGateTx(ctx context.Context, tx pgx.Tx, tree string) (record
 //     task: the claim takes that task first, and the start's own work, behind the opening's
 //     sentences, follows it. A news-only start the record owes nothing now finishes. Any other
 //     start carries its own text alone.
-//  4. A start that finds its claim stopped by the hold gives the claim a task behind the opening's
-//     sentences, which carry today's open message where the tree's record of its last opening
-//     names it (workflow.OpeningTellsTheGate). That task is the holder's one delivery of the
-//     opening, so its holder row is settled as told first (heldClaimStartTask, settleHeldOpening),
-//     and the news the start carries, and every send of it, names no second opening. That holds
-//     for a start that carries no opening's sentences and finds the claim keeping an operator's
-//     task that no turn has taken (supervise.KeptOperatorTask) too. It waits while the claim's own
-//     start of the opening is queued (openingGoesFirst, waitForOpeningInFlight), and that start
-//     gives the sentences. Where no such start is queued, it ends the hold itself, and takes the
-//     opening on: its task follows the operator's task, behind the opening's sentences, and its
-//     row carries them from then on (startOfAHeldClaim). A start of the opening that goes on with
-//     no hold (continuesTheOpening: the retry of the row whose earlier attempt ended the hold, or
-//     a start that took that row's place) settles the holder row again before its news is read:
-//     it gives the opening's sentences (openingStartFindsNoHold), and the role it starts may hold
-//     its member's phase only now, after a move of the phase, so the earlier attempt settled
-//     nothing (settleHeldOpening). Any other start that finds no claim the hold stopped settles
-//     nothing: a later opening can owe its holder the opening, and such a start gives no opening's
-//     sentences. Nor does a start of a production check's look or of the retro after a close
-//     (leftWorkflowStart): it ends the hold of a claim the hold stopped with its own task alone,
-//     and settles nothing.
+//  4. A start of work still in the workflow that finds its claim stopped by the hold gives the
+//     claim a task behind the opening's sentences, which carry today's open message where the
+//     tree's record of its last opening names it (workflow.OpeningTellsTheGate). That task is the
+//     holder's one delivery of the opening, so its holder row is settled as told first
+//     (heldClaimStartTask, settleHeldOpening), and the news the start carries, and every send of
+//     it, names no second opening. That holds for a start that carries no opening's sentences and
+//     finds the claim keeping an operator's task that no turn has taken
+//     (supervise.KeptOperatorTask) too. It waits while the claim's own start of the opening is
+//     queued (openingGoesFirst, waitForOpeningInFlight), and that start gives the sentences. Where
+//     no such start is queued, it ends the hold itself, and takes the opening on: its task follows
+//     the operator's task, behind the opening's sentences, and its row carries them from then on
+//     (startOfAHeldClaim). A start of the opening that goes on with no hold (continuesTheOpening:
+//     the retry of the row whose earlier attempt ended the hold, or a start that took that row's
+//     place) settles the holder row again before its news is read: it gives the opening's
+//     sentences (openingStartFindsNoHold), and the role it starts may hold its member's phase only
+//     now, after a move of the phase, so the earlier attempt settled nothing (settleHeldOpening).
+//     Any other start that finds no claim the hold stopped settles nothing: a later opening can
+//     owe its holder the opening, and such a start gives no opening's sentences. A start of a
+//     production check's look or of the retro after a close (leftWorkflowStart) is the exception:
+//     it neither waits for a start of the opening nor takes the opening on, and ends the hold of a
+//     claim the hold stopped with its own task alone, which an operator's task the claim kept
+//     still goes before. It settles nothing.
 func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
 	machine *supervise.Machine, found bool, token claim.Token) (news startNews, finished bool, err error) {
 	if payload.News {
@@ -5586,12 +5598,13 @@ func (r *outbox) startWaitsForTheHold(ctx context.Context, issue record.Issue, r
 
 // leftWorkflowStart is whether payload, a start, is of work of an issue that has left the
 // workflow, which the work hold does not hold: a production check's look
-// (record.SuperviseRequest.CheckLook) or the retro Legion runs after a close (RetroRun). Neither
-// waits at the hold's fence (startWaitsForTheHold), and either ends the hold of a claim the hold
-// stopped with its own task alone (startOfAHeldClaim, supervise.Machine.EndHold, which reads the
-// delivery the same way). No delivery's wake carries either mark.
+// (record.SuperviseRequest.CheckLook) or the retro Legion runs after a close (RetroRun), as
+// supervise.LeftWorkflow says, the rule the claim's machine reads of the delivery too
+// (supervise.Machine.EndHold). Neither waits at the hold's fence (startWaitsForTheHold), and
+// either ends the hold of a claim the hold stopped with its own task alone (startOfAHeldClaim). No
+// delivery's wake carries either mark.
 func leftWorkflowStart(payload record.SuperviseRequest) bool {
-	return payload.CheckLook != 0 || payload.RetroRun != 0
+	return supervise.LeftWorkflow(payload.CheckLook, supervise.RetroRun(payload.RetroRun))
 }
 
 // openingStartFindsNoHold is whether a start of the work hold's opening
@@ -5602,10 +5615,11 @@ func leftWorkflowStart(payload record.SuperviseRequest) bool {
 // (record.SuperviseRequest.TookOpening) decides on its one answer, read before its news, as
 // openingTakenOff hands it on: it is written for work of its own, and a second read after an
 // operator's resume while the news is read would finish it here, that work lost. A start of the
-// opening the opening wrote decides on a read made again after its news: it is written for no work
-// of its own, and an operator's resume while the news is read took the claim over. goesOn is true
-// for every start that carries no opening's sentences — openingGoesOn answers so, and
-// openingTakenOff answers true once it takes the sentences off — so goesOn alone decides.
+// opening the opening wrote decides on its one read, made after its news: it is written for no
+// work of its own, and an operator's resume while the news is read took the claim over. goesOn is
+// true for every start that carries no opening's sentences — the outbox's supervise reads no claim
+// for it and answers so, as openingGoesOn would, and openingTakenOff answers true once it takes the
+// sentences off — so goesOn alone decides.
 //
 // A start of the opening is the hold's end of a claim the hold stopped, and its task is that
 // claim's one task (startOfAHeldClaim). Where this daemon holds no claim of the role (found is
@@ -5647,7 +5661,7 @@ func (r *outbox) openingStartFindsNoHold(row record.OutboxRow, payload record.Su
 // its task is that work alone (supervise.OpeningWork), with no opening's sentences and no mark, and
 // the true it answers lets it through openingStartFindsNoHold, which reads that answer alone. A
 // start of the opening the opening wrote is written for no work of its own: it reads the claim
-// again after its news, and finishes without acting where an operator took the claim over
+// once, after its news, and finishes without acting where an operator took the claim over
 // (openingStartFindsNoHold). One line names the row, the issue, the role and the claim. Every other
 // start is answered as it is, with goesOn.
 func (r *outbox) openingTakenOff(row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue,
@@ -5700,12 +5714,14 @@ func continuesTheOpening(held supervise.Claim, row record.OutboxRow) bool {
 // that carries no opening's sentences (record.SuperviseRequest.Opening) goes on, and reads no
 // claim, so openingStartFindsNoHold, which reads the answer alone, lets it through.
 //
-// The outbox's supervise asks it for every start before the start's news is read, and asks it again
-// after that news for a start of the opening the opening wrote. A start that took the opening on
-// (record.SuperviseRequest.TookOpening) decides on its one answer before its news, in
-// openingTakenOff and openingStartFindsNoHold: it is written for work of its own, and a second read
-// after an operator's resume while the news is read would say it does not go on while it still
-// carries the sentences it kept on the first, and it would finish without acting, that work lost.
+// The outbox's supervise asks it once for a start of the opening: before the start's news for a
+// start that took the opening on (record.SuperviseRequest.TookOpening), and after that news for a
+// start of the opening the opening wrote. It asks it for no other start, which carries no opening's
+// sentences and goes on with the zero claim, as this answers for such a start. A start that took
+// the opening on decides on its one answer before its news, in openingTakenOff and
+// openingStartFindsNoHold: it is written for work of its own, and a second read after an
+// operator's resume while the news is read would say it does not go on while it still carries the
+// sentences it kept on the first, and it would finish without acting, that work lost.
 // A start of the opening the opening wrote decides on the answer after its news
 // (openingStartFindsNoHold): it is written for no work of its own, and where an operator's resume
 // while the news is read took the claim over, its task would be a second task to the worker the
@@ -5751,13 +5767,14 @@ func tookTheOpeningsPlace(held supervise.Claim, row record.OutboxRow) bool {
 // heldClaimStartTask is payload, a start that reached the claim machine holds, with what the work
 // hold's opening makes of its task, read before the start's news (startNewsOf, items 3 and 4):
 //
-//   - Where the start ends the hold of a claim the hold stopped — every start of such a claim gives
-//     it the opening's sentences, a start of the opening and one that takes the opening on alike
-//     (startOfAHeldClaim), or waits for the claim's own start of the opening, which gives them
-//     (openingGoesFirst) — or continues the start of the opening that ended the hold
-//     (continuesTheOpening), the holder row of its issue is settled as told (settleHeldOpening).
-//     A start of work of an issue that has left the workflow (leftWorkflowStart) gives no
-//     opening's sentences when it ends the hold, so it settles nothing.
+//   - Where a start of work still in the workflow ends the hold of a claim the hold stopped — every
+//     such start gives it the opening's sentences, a start of the opening and one that takes the
+//     opening on alike (startOfAHeldClaim), or waits for the claim's own start of the opening,
+//     which gives them (openingGoesFirst) — or continues the start of the opening that ended the
+//     hold (continuesTheOpening), the holder row of its issue is settled as told
+//     (settleHeldOpening). A start of a production check's look or of the retro after a close
+//     (leftWorkflowStart) is the exception: it neither waits for a start of the opening nor takes
+//     the opening on, so it settles nothing.
 //   - Where the start carries news (startReadsNews) and the hold's end keeps the task the claim
 //     stopped by the hold kept (supervise.OpeningKeeps), the start's task is that kept work, with
 //     its review round: the work the kept task's news carries (heldNews, record.DeliveryNews.Task),
@@ -5765,18 +5782,20 @@ func tookTheOpeningsPlace(held supervise.Claim, row record.OutboxRow) bool {
 //     the start carries them (supervise.OpeningTask). So the news is rendered over the work the
 //     hold's end gives (supervise.Machine.EndHold).
 //
-// It reads the claim as its machine holds it at each step.
+// It reads the claim as its machine holds it once, and again once it has settled the holder row,
+// since the claim may move while that write runs.
 func (r *outbox) heldClaimStartTask(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
 	machine *supervise.Machine) (record.SuperviseRequest, error) {
-	if held := machine.Claim(); !leftWorkflowStart(payload) && (held.StoppedByHold() || (payload.Opening != "" && continuesTheOpening(held, row))) {
+	held := machine.Claim()
+	if !leftWorkflowStart(payload) && (held.StoppedByHold() || (payload.Opening != "" && continuesTheOpening(held, row))) {
 		if err := r.settleHeldOpening(ctx, issue, payload.Role); err != nil {
 			return record.SuperviseRequest{}, err
 		}
+		held = machine.Claim()
 	}
 	if !startReadsNews(payload) {
 		return payload, nil
 	}
-	held := machine.Claim()
 	if !held.StoppedByHold() || !supervise.OpeningKeeps(held.Pending, payload.Generation, payload.Entry, payload.ResendEntry) {
 		return payload, nil
 	}
@@ -5806,11 +5825,13 @@ func (r *outbox) heldClaimStartTask(ctx context.Context, row record.OutboxRow, i
 // (supervise.Machine.EndHold) with its own task alone, and goes on as an ordinary start: no
 // opening's sentences, and not the task the claim kept before the stop, which is work of a phase
 // the issue has left. It gives way to no start of the opening and waits for none. A start of the
-// opening queued for the claim then meets a claim the hold no longer holds
-// (openingStartFindsNoHold). An operator's task the claim kept goes first, and this start's
-// delivery waits behind it (EndHold). A close that spared the claim of the retro's agent or of the
-// look's role, where the hold had stopped it, leaves its hold to this start (the architect's
-// decision of 2026-11-29 in dispatch://INFRA-4528's plan).
+// opening queued for the claim finishes at the outbox's fences before it reaches the claim, not at
+// openingStartFindsNoHold: at the phase fence where it carries a phase the issue has left, else at
+// the fence of an issue out of the workflow (record.OutOfWorkflow), both in the outbox's
+// supervise. An operator's task the claim kept goes first, and this start's delivery waits behind
+// it (EndHold). A close that spared the claim of the retro's agent or of the look's role, where
+// the hold had stopped it, leaves its hold to this start (the architect's decision of 2026-11-29
+// in dispatch://INFRA-4528's plan).
 //
 // Any other start reads the role's queued rows, the tree root and the tree's record of its hold in
 // one transaction (heldStartRead), and then:
@@ -6109,7 +6130,7 @@ func (r *outbox) holdStop(ctx context.Context, row record.OutboxRow, payload rec
 		return nil
 	case errors.Is(err, supervise.ErrIssueLeftWorkflow):
 		if machine.Claim().WorkHeld() {
-			r.log.Info("outbox: the work hold's stop was made before the issue left the workflow; the start of its look or its retro ends that hold",
+			r.log.Info("outbox: the work hold's stop was made before the issue left the workflow; the start of its look or its retro, where one is queued, ends that hold",
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "version", payload.HoldVersion)
 		} else {
 			r.log.Info("outbox: the issue left the workflow, which the work hold does not hold, before the work hold's stop was made; the stop is not made",
@@ -6146,12 +6167,12 @@ func (r *outbox) logHoldNotWork(row record.OutboxRow, stop record.SuperviseReque
 // The stop is queued only while the tree's standing gate still stands closed
 // (record.TreeGate.Standing) and the message's issue has not left the workflow (record.InWorkflow:
 // a person's close or a park while the message was on its way), both read in the same transaction
-// (treeGateTx) and under `work` alone, since under `start` the hold holds no running work and no
-// value of the hold holds work of an issue out of the workflow: a stop not yet made when the gate
-// opens again or the issue leaves is not made. The row the stop is written as stores the deadline,
-// so a restart posts it again as stored. The transaction is a store.Transact of its own, so the
-// records wake the supervise lane once the row has committed (projectRecords.wakeOnCommit,
-// store.OnCommit), and the lane finds the stop at that wake.
+// (treeGateTx, record.Store.Issue) and under `work` alone, since under `start` the hold holds no
+// running work and no value of the hold holds work of an issue out of the workflow: a stop not yet
+// made when the gate opens again or the issue leaves is not made. The row the stop is written as
+// stores the deadline, so a restart posts it again as stored. The transaction is a store.Transact
+// of its own, so the records wake the supervise lane once the row has committed
+// (projectRecords.wakeOnCommit, store.OnCommit), and the lane finds the stop at that wake.
 func (r *outbox) postHoldStop(ctx context.Context, row record.OutboxRow, payload record.RoleMessage, reached bool) error {
 	if payload.Stop == nil {
 		return nil

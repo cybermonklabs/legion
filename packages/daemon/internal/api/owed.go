@@ -193,7 +193,10 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // either, whatever it serves, while the hold holds it: the hold holds no work of an issue that has
 // left the workflow, so the start of that retro passes the hold's fence (the outbox's
 // startWaitsForTheHold) and ends the hold of a claim the hold stopped, with the retro's task alone
-// (the outbox's startOfAHeldClaim), and the claim owes the retro, as below, from that start on.
+// (the outbox's startOfAHeldClaim), and the claim owes the retro, as below, from that start on. A
+// claim whose stop is only held over the retro's turn that ran at the close gets no such start: it
+// owes the retro once its next decision drops that stop (supervise's readHoldForStop), and nothing
+// before.
 //
 // The retro Legion runs after the issue's close is read the same way, after the look and the work
 // hold: a claim serving that retro (servedRetroRun, the rule the completion route takes the

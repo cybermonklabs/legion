@@ -181,7 +181,10 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 // handed in, record.OutOfWorkflow, since this package cannot import record). The hold holds no
 // work of such an issue, so it does not stand over its claim. An issue the record does not hold,
 // an empty issue and a store the daemon handed no rule are read as in the workflow, so the row
-// alone decides.
+// alone decides, and the row's statement is the one statement sent. Otherwise the two statements
+// go in one round trip (pgx.Batch). The server runs them in order, each on a snapshot of its own,
+// so the issue is read once the row's lock is granted, after the commit of an opening that held
+// the row.
 //
 // The wait for the row ends at ctx's deadline, laid twice as the state route lays its bound
 // (internal/api's projectState): the context ends the Go side's wait, and the same bound is the
@@ -206,25 +209,30 @@ func (s *Store) WorkHoldStands(ctx context.Context, tree, issue string) (stands,
 				return fmt.Errorf("bound the wait for the row: %w", err)
 			}
 		}
-		var one int
-		switch err := tx.QueryRow(ctx, `select 1 from work_holds where tree = $1 for share`, tree).Scan(&one); {
-		case errors.Is(err, pgx.ErrNoRows):
-		case err != nil:
-			return err
-		default:
-			stands = true
-		}
 		if issue == "" || outOfWorkflow == nil {
-			return nil
+			var err error
+			stands, err = workHoldRowStands(tx.QueryRow(ctx, workHoldRow, tree))
+			return err
 		}
-		var status, at string
-		switch err := tx.QueryRow(ctx, `select status, phase from issues where key = $1`, issue).Scan(&status, &at); {
-		case errors.Is(err, pgx.ErrNoRows):
+		var read pgx.Batch
+		read.Queue(workHoldRow, tree).QueryRow(func(row pgx.Row) (err error) {
+			stands, err = workHoldRowStands(row)
+			return err
+		})
+		read.Queue(`select status, phase from issues where key = $1`, issue).QueryRow(func(row pgx.Row) error {
+			var status, at string
+			switch err := row.Scan(&status, &at); {
+			case errors.Is(err, pgx.ErrNoRows):
+				return nil
+			case err != nil:
+				return fmt.Errorf("read the standing of %s: %w", issue, err)
+			}
+			issueLeft = !pods.Standing{Phase: phase.Phase(at), Status: status}.InWorkflow(outOfWorkflow)
 			return nil
-		case err != nil:
-			return fmt.Errorf("read the standing of %s: %w", issue, err)
+		})
+		if err := tx.SendBatch(ctx, &read).Close(); err != nil {
+			return err
 		}
-		issueLeft = !pods.Standing{Phase: phase.Phase(at), Status: status}.InWorkflow(outOfWorkflow)
 		stands = stands && !issueLeft
 		return nil
 	})
@@ -232,6 +240,21 @@ func (s *Store) WorkHoldStands(ctx context.Context, tree, issue string) (stands,
 		return false, false, fmt.Errorf("read the work hold of %s: %w", tree, err)
 	}
 	return stands, issueLeft, nil
+}
+
+// workHoldRow is the read of a tree's work_holds row, taken for share (WorkHoldStands).
+const workHoldRow = `select 1 from work_holds where tree = $1 for share`
+
+// workHoldRowStands is whether row, the answer of workHoldRow, holds the tree's row.
+func workHoldRowStands(row pgx.Row) (bool, error) {
+	var one int
+	switch err := row.Scan(&one); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return true, nil
 }
 
 // ReadOutOfWorkflowWith hands the store the workflow's rule for a status that takes an issue out

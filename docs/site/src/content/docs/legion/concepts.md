@@ -505,12 +505,6 @@ After you approve a new version, a merger's start waits only until the daemon re
 Under `start`, the default, the first phase of each issue that has not started waits, and every phase that runs goes on.
 The daemon tells each phase worker of the tree and the root's architect that the gate closed, and tells each phase worker that its phase goes on.
 Under `work`, the gate also holds the tree's running work: no phase but `merging` starts.
-The gate does not hold the retro that Legion runs after an issue closes, because that issue has left the workflow.
-It does not hold the look of a production check either.
-If the hold stopped the worker of that retro or that look before the issue closed, the start of the retro or the look ends the hold for that worker.
-That worker then gets the task of the retro or the look, and no other task.
-The daemon does not stop a worker of an issue that has left the workflow.
-So if you close an issue in the 2 minutes before the daemon stops its worker, that worker is not stopped.
 The daemon tells every architect and phase worker of the tree that the gate closed.
 It tells the merger that its phase goes on, and tells each other phase worker to end its turn.
 It stops each phase worker but the merger, with its session kept, when its turn ends or 2 minutes after the message reached it.
@@ -519,6 +513,12 @@ A daemon restart or a late confirmation can make the stop later, by the length o
 A project pause can release a worker before its close message runs.
 The pause's resume then relaunches the worker, the worker gets the close message, and the daemon stops it 2 minutes later at most.
 The architects go on.
+The gate does not hold the retro that Legion runs after an issue closes, because that issue has left the workflow.
+It does not hold the look of a production check either.
+If the hold stopped the worker of that retro or that look before the issue closed, the start of the retro or the look ends the hold for that worker.
+That worker then gets the task of the retro or the look, after any task an operator gave it that no turn took.
+The daemon does not stop a worker of an issue that has left the workflow.
+So if you close an issue in the 2 minutes before the daemon stops its worker, that worker is not stopped.
 While the hold stands, the daemon keeps the pod of each worker it stopped.
 The `why` in the state of each issue at the phase of a worker that the hold stops names the hold and the version that closed the gate.
 When the gate opens again, the daemon starts each worker it stopped.
