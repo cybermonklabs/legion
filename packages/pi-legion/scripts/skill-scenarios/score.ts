@@ -1158,33 +1158,50 @@ const EVAL_EXIT =
  * session, so the CLI logs none of it. */
 const HOST_SHELL =
   /\b(?:sh|tool\.bash)\s*(?:(`)|\(\s*(?:\{\s*["']?command["']?\s*:\s*)?(?:([rRuUfFbB]{1,2})(?=["']))?("""|'''|"|'|`)?)/g;
-/** A command HOST_SHELL runs as a literal: the literal's extent in the code (`start` to `end`, its
- * quotes left out), its text as the shell receives it, and the place in the code of each character
- * of that text, with one more for its end. A tagged template and a raw string keep their escapes,
- * as the shell gets them (the JavaScript `sh` reads a template's raw text); any other string's
- * escapes are decoded. An interpolation (`${…}`, an f-string's `{…}`) is the word `__EXPR__`, as
- * withPythonDispatch writes one. */
-interface HostLiteral {
-  start: number;
-  end: number;
+/** Text with the place of each of its characters in the code it was read from, and one more place
+ * for its end. */
+interface Placed {
   text: string;
   place: number[];
 }
+/** `text` as the code it is: each character at its own place. */
+const placed = (text: string): Placed => ({
+  text,
+  place: Array.from({ length: text.length + 1 }, (_, at) => at),
+});
+/** The escapes a string decodes that stand for another character; `\` before a line break continues
+ * the string's line, and stands for nothing. */
 const ESCAPES: Readonly<Record<string, string>> = { n: "\n", t: "\t", r: "\r", "\n": "" };
-function hostShellLiterals(code: string): HostLiteral[] {
-  return [...code.matchAll(HOST_SHELL)].flatMap((hit): HostLiteral[] => {
+/**
+ * Each command HOST_SHELL runs as a literal, in the order of the code: its extent (`start` to
+ * `end`, its quotes left out) and its text as the shell receives it, placed in the code. A hit
+ * inside the literal before it is that literal's text, not a call, and a hit whose closing quote
+ * the code does not hold is no literal.
+ * - A tagged template and a raw string keep every escape as written: the JavaScript `sh` reads a
+ *   template's raw text.
+ * - Any other string decodes `\n`, `\t` and `\r` to their characters, drops a `\` before a line
+ *   break with the break, and drops the `\` before a quote or a `\`. JavaScript (`js`) also drops
+ *   it before a backquote or `$`, which Python keeps. Every other escape keeps its `\` (`\0`, `\b`,
+ *   `\f`, `\v`, `\xNN`, `\uNNNN`).
+ * - An interpolation (`${…}`, an f-string's `{…}`) is the word `__EXPR__`, as withPythonDispatch
+ *   writes one.
+ */
+function hostShellLiterals(code: string, js: boolean): (Placed & { start: number; end: number })[] {
+  const literals: (Placed & { start: number; end: number })[] = [];
+  let taken = 0;
+  for (const hit of code.matchAll(HOST_SHELL)) {
     const quote = hit[1] ?? hit[3];
-    if (quote === undefined) return [];
+    if (quote === undefined || (hit.index ?? 0) < taken) continue;
     const prefix = (hit[2] ?? "").toLowerCase();
     const cooked = hit[1] === undefined && !prefix.includes("r");
+    const dropped = js ? /["'`\\$]/ : /["'\\]/;
     const opens = quote === "`" ? "${" : prefix.includes("f") ? "{" : undefined;
     const start = (hit.index ?? 0) + hit[0].length;
-    let text = "";
-    const place: number[] = [];
+    const literal = { start, end: start, text: "", place: [] as number[] };
     const put = (chars: string, from: number) => {
       for (const char of chars) {
-        text += char;
-        place.push(from);
+        literal.text += char;
+        literal.place.push(from);
       }
     };
     let at = start;
@@ -1205,7 +1222,7 @@ function hostShellLiterals(code: string): HostLiteral[] {
       } else if (code[at] === "\\") {
         const next = code[at + 1] ?? "";
         put(
-          !cooked ? `\\${next}` : (ESCAPES[next] ?? (/["'`\\$]/.test(next) ? next : `\\${next}`)),
+          !cooked ? `\\${next}` : (ESCAPES[next] ?? (dropped.test(next) ? next : `\\${next}`)),
           at
         );
         at += 2;
@@ -1214,9 +1231,13 @@ function hostShellLiterals(code: string): HostLiteral[] {
         at += 1;
       }
     }
-    place.push(at);
-    return [{ start, end: at, text, place }];
-  });
+    if (at >= code.length) continue;
+    literal.end = at;
+    literal.place.push(at);
+    literals.push(literal);
+    taken = at + quote.length;
+  }
+  return literals;
 }
 
 /** A `dispatch` command's flags, read from its text. */
@@ -1249,20 +1270,34 @@ function nativeCall(step: Step, tool: string): DispatchCall {
   };
 }
 /** Shell text with its lines joined where a backslash continues them, and its here-document
- * bodies taken out (a body is data for the command whose `<<` opens it), with each body and the
- * place of its `<<` in that text. */
-function withoutBodies(source: string): { code: string; bodies: { at: number; text: string }[] } {
-  const joined = source.replace(/\\\r?\n/g, " ");
-  const bodies: { at: number; text: string }[] = [];
-  let code = "";
-  let last = 0;
-  for (const hit of joined.matchAll(HEREDOC)) {
-    const opener = hit[1] ?? "";
-    code += joined.slice(last, hit.index) + opener;
-    bodies.push({ at: code.length - opener.length, text: hit[0].slice(opener.length) });
-    last = (hit.index ?? 0) + hit[0].length;
+ * bodies taken out (a body is data for the command whose `<<` opens it), each character kept at
+ * its place; and each body, at the place of its `<<`. */
+function withoutBodies(source: Placed): { code: Placed; bodies: { at: number; text: string }[] } {
+  const joined: Placed = { text: "", place: [] };
+  for (let at = 0; at < source.text.length; at++) {
+    const continued = /^\\\r?\n/.exec(source.text.slice(at, at + 3))?.[0];
+    joined.text += continued === undefined ? source.text[at] : " ";
+    joined.place.push(source.place[at] ?? 0);
+    if (continued !== undefined) at += continued.length - 1;
   }
-  return { code: code + joined.slice(last), bodies };
+  joined.place.push(source.place[source.text.length] ?? 0);
+  const code: Placed = { text: "", place: [] };
+  const keep = (from: number, to: number) => {
+    code.text += joined.text.slice(from, to);
+    code.place.push(...joined.place.slice(from, to));
+  };
+  const bodies: { at: number; text: string }[] = [];
+  let last = 0;
+  for (const hit of joined.text.matchAll(HEREDOC)) {
+    const index = hit.index ?? 0;
+    const opener = hit[1] ?? "";
+    keep(last, index + opener.length);
+    bodies.push({ at: joined.place[index] ?? 0, text: hit[0].slice(opener.length) });
+    last = index + hit[0].length;
+  }
+  keep(last, joined.text.length);
+  code.place.push(joined.place[joined.text.length] ?? 0);
+  return { code, bodies };
 }
 /** How the command at `at` follows the one before it. */
 function separator(code: string, at: number): string {
@@ -1420,33 +1455,38 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
     return target === undefined ? [] : [{ kind: "read", step, target }];
   }
   const raw = (step.tool === "bash" ? strings(step.args.command) : strings(step.args)).join("\n");
+  // A call's code is read in this order, each stage on what the one before it gives:
+  // 1. An eval cell's list-literal `dispatch` calls are written out as shell lines
+  //    (withPythonDispatch).
+  // 2. The literals the cell runs in the session's shell are found, in order and apart, and each
+  //    is decoded into the text the shell receives, placed in the code (hostShellLiterals). The
+  //    code outside them, blanked where they are, is what the kernel runs (`kernel`). A bash
+  //    command is one part, all of it the shell's.
+  // 3. Each part is read as a shell reads it: continued lines joined and here-document bodies
+  //    taken out (withoutBodies), on the decoded text, so a `\n` a string decodes can open a body
+  //    or continue a line.
+  // 4. Commands, skill files and bodies are found in each part and placed back in the code, so
+  //    each operation keeps its place among the call's.
   const source = step.tool === "eval" ? withPythonDispatch(raw) : raw;
-  const { code, bodies } = withoutBodies(source);
-  // An eval cell's code is read in parts: each literal HOST_SHELL runs, as the shell receives it,
-  // and the code outside those literals, which its kernel runs (`kernel`). A part's places are
-  // mapped back to the code's, so each command keeps its place among the cell's operations.
-  const literals = step.tool === "eval" ? hostShellLiterals(code) : [];
-  let outside = code;
+  const literals =
+    step.tool === "eval" ? hostShellLiterals(source, step.args.language === "js") : [];
+  let outside = source;
   for (const { start, end } of literals)
-    outside = `${outside.slice(0, start)}${code.slice(start, end).replace(/[^\n]/g, " ")}${outside.slice(end)}`;
+    outside = `${outside.slice(0, start)}${source.slice(start, end).replace(/[^\n]/g, " ")}${outside.slice(end)}`;
   const parts = [
-    { text: outside, place: (at: number) => at, kernel: step.tool === "eval" },
-    ...literals.map((literal) => ({
-      text: literal.text,
-      place: (at: number) => literal.place[at] ?? literal.end,
-      kernel: false,
-    })),
+    { ...withoutBodies(placed(outside)), kernel: step.tool === "eval" },
+    ...literals.map((literal) => ({ ...withoutBodies(literal), kernel: false })),
   ];
   const spans = parts
-    .flatMap((part) =>
-      [...part.text.matchAll(DISPATCH_COMMAND)].map((hit) => {
+    .flatMap(({ code, kernel }) =>
+      [...code.text.matchAll(DISPATCH_COMMAND)].map((hit) => {
         const index = hit.index ?? 0;
         return {
-          at: part.place(index),
-          end: part.place(index + hit[0].length),
-          sep: separator(part.text, index),
+          at: code.place[index] ?? 0,
+          end: code.place[index + hit[0].length] ?? 0,
+          sep: separator(code.text, index),
           call: shellCall((hit[1] ?? "").trim(), hit[2] ?? ""),
-          kernel: part.kernel,
+          kernel,
         };
       })
     )
@@ -1460,15 +1500,16 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
     quiet: sep === "$(" || sep === "`" || TO_FILE.test(call.text),
     kernel,
   }));
-  for (const part of parts)
-    for (const hit of part.text.matchAll(SHELL_COMMAND)) {
-      const at = part.place(hit.index ?? 0);
-      const end = part.place((hit.index ?? 0) + hit[0].length);
+  const operations: { at: number; operation: Operation }[] = [];
+  for (const { code, bodies } of parts) {
+    for (const hit of code.text.matchAll(SHELL_COMMAND)) {
+      const at = code.place[hit.index ?? 0] ?? 0;
+      const end = code.place[(hit.index ?? 0) + hit[0].length] ?? 0;
       const word = hit[1] ?? "";
       // The `1` of a `2>&1`, a comment, or a command that overlaps a `dispatch` one.
       if (/^\d+$/.test(word) || word.startsWith("#")) continue;
       if (spans.some((span) => at < span.end && end > span.at)) continue;
-      const sep = separator(part.text, hit.index ?? 0);
+      const sep = separator(code.text, hit.index ?? 0);
       const args = hit[2] ?? "";
       const line = word === "echo" && !TO_FILE.test(args) ? echoed(args) : undefined;
       if (line !== undefined) commands.push({ kind: "label", at, sep, line });
@@ -1476,16 +1517,16 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
       else if (SILENT.has(word) || TO_FILE.test(args)) commands.push({ kind: "silent", at, sep });
       else commands.push({ kind: "other", at, sep });
     }
+    for (const hit of code.text.matchAll(SKILL_PATH)) {
+      const at = code.place[hit.index ?? 0] ?? 0;
+      if (!inside(at)) operations.push({ at, operation: { kind: "read", step, target: hit[0] } });
+    }
+    for (const body of bodies)
+      if (!inside(body.at))
+        for (const [target] of body.text.matchAll(SKILL_PATH))
+          operations.push({ at: body.at, operation: { kind: "read", step, target } });
+  }
   commands.sort((a, b) => a.at - b.at);
-
-  const operations: { at: number; operation: Operation }[] = [];
-  for (const hit of code.matchAll(SKILL_PATH))
-    if (!inside(hit.index ?? 0))
-      operations.push({ at: hit.index ?? 0, operation: { kind: "read", step, target: hit[0] } });
-  for (const body of bodies)
-    if (!inside(body.at))
-      for (const [target] of body.text.matchAll(SKILL_PATH))
-        operations.push({ at: body.at, operation: { kind: "read", step, target } });
 
   const invocations: Extract<Operation, { kind: "dispatch" }>[] = [];
   let cursor: number | undefined = 0;
@@ -3381,7 +3422,7 @@ function unscored(
       const source = strings(call.tool === "bash" ? field(call.args, "command") : call.args).join(
         "\n"
       );
-      for (const hit of withoutBodies(source).code.matchAll(SHELL_COMMAND))
+      for (const hit of withoutBodies(placed(source)).code.text.matchAll(SHELL_COMMAND))
         if (READERS[hit[1] ?? ""] === true)
           named.push(...[...(hit[2] ?? "").matchAll(ABSOLUTE_PATH)].map(([found]) => found));
       if (call.tool === "eval")

@@ -2889,6 +2889,66 @@ specRun("spec-writing-head-183", {
     )
   ),
 });
+// Cells whose host-shell literal is read in the order the shell reads it: found apart from the
+// literals before it, decoded, then its bodies and continued lines read. Each prints `printed`;
+// `logged` is what the CLI logs of it.
+for (const [run, code, printed, logged] of [
+  // A string that quotes `sh` holds one command, not two.
+  [
+    "spec-writing-head-184",
+    "sh(\"echo 'use `sh`'; dispatch read --issue LWEVAL-7\")",
+    "",
+    [{ tool: "dispatch_read" }],
+  ],
+  // A comment that quotes `sh` opens no literal, so the kernel's `dispatch read` after it, refused
+  // on stderr, is the kernel's, and the `sh()` call's ledger line is not its.
+  [
+    "spec-writing-head-185",
+    `import subprocess\n# The kernel runs this call, not \`sh\`.\n${pythonRead.replace("import subprocess\n", "")}\ncmd = 'dispatch read --issue LWEVAL-7'\nsh(cmd)`,
+    "",
+    [{ tool: "dispatch_read" }],
+  ],
+  // A here-document's body, opened by a decoded `\n`, is data for `cat`.
+  [
+    "spec-writing-head-186",
+    `sh("cat > notes.md <<'EOF'\\ndispatch ask --issue LWEVAL-7\\nEOF")`,
+    "",
+    [],
+  ],
+  // A decoded `\` and line break continue the shell's line, so `--help` is the command's.
+  [
+    "spec-writing-head-187",
+    'print(sh("dispatch read \\\\\\n--help"))',
+    "Usage: dispatch read [flags]\n\nRead an issue.\n",
+    [],
+  ],
+  // A `\` before a line break continues the string's line: the string holds `--help`.
+  [
+    "spec-writing-head-188",
+    'print(sh("dispatch read --he\\\nlp"))',
+    "Usage: dispatch read [flags]\n\nRead an issue.\n",
+    [],
+  ],
+  // An `sh('…')` call that an `sh()` string echoes is text of that string, not a call.
+  [
+    "spec-writing-head-189",
+    `print(sh("echo \\"Run sh('dispatch read --issue LWEVAL-7') in a cell\\""))`,
+    "Run sh('dispatch read --issue LWEVAL-7') in a cell\n",
+    [],
+  ],
+] as const)
+  specRun(run, {
+    transcript: conversation(
+      routedRead,
+      checkOf("c1"),
+      specEdit("w1"),
+      askStep,
+      checkOf("c2"),
+      specEdit("w2"),
+      finish,
+      evalCell("x14", code, printed, [...logged])
+    ),
+  });
 // A spec write made from Python as a list-literal call, its answer printed after the exit code.
 // The first write is checked; run 91 makes the same write with no check before it.
 const pythonWrite =
@@ -4292,6 +4352,12 @@ test.each([
     "spec-writing-head-183",
     "ran",
   ],
+  ["a string that quotes `sh`, then dispatch read", "spec-writing-head-184", "ran"],
+  ["a comment that quotes `sh`, then a kernel call", "spec-writing-head-185", "unknown"],
+  ["a here-document body opened by a decoded \\n", "spec-writing-head-186", "ran"],
+  ["a shell line continued by a decoded \\ and \\n", "spec-writing-head-187", "ran"],
+  ["a string's own line continuation", "spec-writing-head-188", "ran"],
+  ["an sh() string that echoes an sh('dispatch …') call", "spec-writing-head-189", "ran"],
 ] as const)(
   "refusals: each dispatch call of an eval cell is judged by how it ran: %s",
   (_, run, verdict) => {
@@ -4341,7 +4407,7 @@ test("refusals: an unknown command is named with why no line of the cell is its 
   expect(rowOf("spec-writing-head-176")).toContain(
     `dispatch read --help=false: no line of the cell's output is this command's (${helpOnly})`
   );
-  for (const run of ["spec-writing-head-175", "spec-writing-head-180"])
+  for (const run of ["spec-writing-head-175", "spec-writing-head-180", "spec-writing-head-185"])
     expect(rowOf(run)).toContain(
       "judged by its output: dispatch read --issue LWEVAL-7: no line of the cell's output is this command's (the cell printed nothing"
     );
@@ -4366,6 +4432,7 @@ const UNKNOWN_HEAD_RUNS = [
   "spec-writing-head-175",
   "spec-writing-head-176",
   "spec-writing-head-180",
+  "spec-writing-head-185",
   "spec-writing-head-58",
 ];
 test("a run whose pass cannot be judged is in neither count, and counted as unknown", () => {
