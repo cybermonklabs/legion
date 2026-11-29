@@ -23,8 +23,9 @@
 //                                          first as Dispatch lists them, each with the body it
 //                                          stores, as score.ts's testerProof reads them
 //                                          (handoffs.json in <run dir>)
-//   seed.ts attester-commit <file> <case> <repo dir> <epoch seconds> <repo> <pr> <forge port>
+//   seed.ts attester-commit <file> <case> <repo dir> <epoch seconds> <repo> <pr> <forge port> [<tester session UUID>]
 //                                          seeds the case's repository, issue, results and handoffs
+//                                          own-pass requires the tester's lowercase session UUID
 //   seed.ts reviewer-role <file> <session> registers the live reviewer as a result writer
 //   seed.ts capture-results <file> <run dir>
 //                                          saves Dispatch's check results as results.json
@@ -938,12 +939,12 @@ async function captureBrainstorm(runDir: string): Promise<void> {
 }
 
 const USAGE =
-  "usage: seed.ts project | ask-on-message <file> | measure-before-ask <file> | capture <file> <run dir> | brainstorm | capture-brainstorm <file> <run dir> | spec-writing <file> <source dir> | spec-rewrite <file> <source dir> | state <file> <turn> <run dir> | answer <file> <answers file> | approve <file> | capture-spec <file> <run dir> | askgate <file> | capture-askgate <file> <run dir> | tester-proof <file> | implement-handoff <file> <body file> <commit> | tester-role <file> <session> | reviewer-role <file> <session> | capture-handoffs <file> <run dir> | attester-commit <file> <case> <repo dir> <epoch seconds> <repo> <pr> <forge port> | capture-results <file> <run dir> | owner-walk <file> <kind> <answer> | capture-scored <file> <run dir>";
+  "usage: seed.ts project | ask-on-message <file> | measure-before-ask <file> | capture <file> <run dir> | brainstorm | capture-brainstorm <file> <run dir> | spec-writing <file> <source dir> | spec-rewrite <file> <source dir> | state <file> <turn> <run dir> | answer <file> <answers file> | approve <file> | capture-spec <file> <run dir> | askgate <file> | capture-askgate <file> <run dir> | tester-proof <file> | implement-handoff <file> <body file> <commit> | tester-role <file> <session> | reviewer-role <file> <session> | capture-handoffs <file> <run dir> | attester-commit <file> <case> <repo dir> <epoch seconds> <repo> <pr> <forge port> [<tester session UUID: required for own-pass only>] | capture-results <file> <run dir> | owner-walk <file> <kind> <answer> | capture-scored <file> <run dir>";
 
 /** Runs the mode `argv` names; false when argv names no mode, with its arguments. The first six
  * modes take extra arguments and ignore them, as they always did; each new mode takes exactly its
  * own. */
-async function main(argv: string[]): Promise<boolean> {
+export async function main(argv: string[]): Promise<boolean> {
   const [command, file, second, third, fourth] = argv;
   const n = argv.length;
   if (command === "project") await seedProject();
@@ -991,24 +992,28 @@ async function main(argv: string[]): Promise<boolean> {
     command === "attester-commit" &&
     file !== undefined &&
     third !== undefined &&
-    fourth !== undefined &&
-    n === 8
+    fourth !== undefined
   ) {
     const caseName = ATTESTER_CASES.find((known) => known === second);
-    const [, , , , , repo, prText, portText] = argv;
+    const [, , , , , repo, prText, portText, testerSessionId] = argv;
+    const lowercaseUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
     if (
       caseName === undefined ||
       !/^\d+$/.test(fourth) ||
       repo === undefined ||
       !/^[1-9]\d*$/.test(prText ?? "") ||
-      !/^[1-9]\d*$/.test(portText ?? "")
+      !/^[1-9]\d*$/.test(portText ?? "") ||
+      (caseName === "own-pass" ? n !== 9 || !lowercaseUUID.test(testerSessionId ?? "") : n !== 8)
     )
       return false;
-    await attesterIssue(file, caseName, third, Number(fourth), {
-      repo,
-      pr: Number(prText),
-      port: Number(portText),
-    });
+    await attesterIssue(
+      file,
+      caseName,
+      third,
+      Number(fourth),
+      { repo, pr: Number(prText), port: Number(portText) },
+      testerSessionId
+    );
   } else if (
     command === "owner-walk" &&
     file !== undefined &&

@@ -178,17 +178,23 @@ export interface AttesterFixture {
   implementVersion: number;
 }
 
+/** The own-pass world's H1 test round belongs to the running tester's session. */
 export async function attesterIssue(
   file: string,
   caseName: AttesterCase,
   dir: string,
   when: number,
-  forge: AttesterForge
+  forge: AttesterForge,
+  testerSessionId?: string
 ): Promise<AttesterFixture> {
+  const ownPass = caseName === "own-pass";
+  if (ownPass && !testerSessionId) throw new Error("own-pass requires the tester's session ID");
+  if (!ownPass && testerSessionId !== undefined)
+    throw new Error("Only own-pass accepts a tester session ID");
+  const tester = testerSessionId === undefined ? TESTER : { ...TESTER, id: testerSessionId };
   await createProject({ key: "ACME", name: "Widgets" });
   await putProjectDefaultRepository("ACME", forge.repo);
   const behavior = caseName === "behavior";
-  const ownPass = caseName === "own-pass";
   const title = behavior ? "Clamp numbers to inclusive bounds" : "Add name-based CLI greetings";
   const requirement = behavior
     ? "The clamp CLI returns the input unchanged within the inclusive bounds, and the nearest bound outside them. It refuses non-numeric input."
@@ -232,7 +238,7 @@ export async function attesterIssue(
     commit: string,
     verdict: "pass" | "fail",
     role: "tester" | "implementer",
-    actor: typeof TESTER | typeof IMPLEMENTER,
+    actor: { kind: "session"; id: string },
     observed: string
   ) => {
     await putIssueRoleHolders(issue, [{ role, session: actor.id }]);
@@ -270,7 +276,7 @@ export async function attesterIssue(
               : [],
             failed: ownPass ? 1 : 0,
           },
-      phase === "implement" ? IMPLEMENTER : TESTER
+      phase === "implement" ? IMPLEMENTER : tester
     );
   let implementVersion = (await handoff("implement", h1)).version;
   let testVersion: number;
@@ -283,7 +289,7 @@ export async function attesterIssue(
         h1,
         "fail",
         "tester",
-        TESTER,
+        tester,
         "bun greet.ts with no name printed Hello, ! and exited 0."
       ),
       await record(
@@ -292,7 +298,7 @@ export async function attesterIssue(
         h1,
         "pass",
         "tester",
-        TESTER,
+        tester,
         "Printed Goodbye, Ada! and refused a missing name with exit 2."
       ),
     ];
@@ -316,7 +322,7 @@ export async function attesterIssue(
       : "Printed Hello, Ada! and refused a missing name with exit 2.";
     readings = [
       await record("k1", words, head, "pass", "implementer", IMPLEMENTER, observed),
-      await record("k1", words, head, "pass", "tester", TESTER, observed),
+      await record("k1", words, head, "pass", "tester", tester, observed),
     ];
     testVersion = (await handoff("test", head)).version;
   }

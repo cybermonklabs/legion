@@ -17,6 +17,8 @@ const fn = scriptFunctions(path.join(import.meta.dir, "rig.sh"));
 const origin = "http://127.0.0.1:18777";
 const forge = { repo: "example/widgets", pr: 1001, port: 18778 };
 const epoch = 1_800_000_000;
+const testerSessionId = "01234567-89ab-7cde-8f01-23456789abcd";
+const testerActor = { kind: "session", id: testerSessionId };
 let world: typeof worldModule;
 let seed: typeof seedModule;
 let seedDispatch: typeof seedDispatchModule;
@@ -70,6 +72,33 @@ batch_runs attester-commit 1 1 1800000000 "$cases" head control`,
   const bad = invoke("cleanp");
   expect(bad.exitCode).toBe(1);
   expect(bad.stderr.toString()).toContain("unknown attester-commit case 'cleanp'");
+});
+
+test("only own-pass accepts a tester session ID, and the seed command requires a lowercase UUID", async () => {
+  const fetch = spyOn(globalThis, "fetch").mockRejectedValue(
+    new Error("Invalid seed arguments must not reach Dispatch or the forge")
+  );
+  try {
+    await expect(world.attesterIssue("unused", "own-pass", "unused", epoch, forge)).rejects.toThrow(
+      "own-pass requires the tester's session ID"
+    );
+    await expect(
+      world.attesterIssue("unused", "cleanup", "unused", epoch, forge, testerSessionId)
+    ).rejects.toThrow("Only own-pass accepts a tester session ID");
+
+    const args = ["unused", String(epoch), forge.repo, String(forge.pr), String(forge.port)];
+    for (const extra of [[], [testerSessionId.toUpperCase()], ["rig-tester"]]) {
+      expect(await seed.main(["attester-commit", "unused", "own-pass", ...args, ...extra])).toBe(
+        false
+      );
+    }
+    expect(await seed.main(["attester-commit", "unused", "cleanup", ...args, testerSessionId])).toBe(
+      false
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    fetch.mockRestore();
+  }
 });
 
 for (const caseName of ATTESTER_CASES) {
@@ -167,7 +196,20 @@ for (const caseName of ATTESTER_CASES) {
       }) as typeof globalThis.fetch);
       let fixture: worldModule.AttesterFixture;
       try {
-        fixture = await world.attesterIssue(fixtureFile, caseName, src, epoch, forge);
+        expect(
+          await seed.main([
+            "attester-commit",
+            fixtureFile,
+            caseName,
+            src,
+            String(epoch),
+            forge.repo,
+            String(forge.pr),
+            String(forge.port),
+            ...(caseName === "own-pass" ? [testerSessionId] : []),
+          ])
+        ).toBe(true);
+        fixture = JSON.parse(readFileSync(fixtureFile, "utf8"));
         await seed.captureResults(fixtureFile, dir);
       } finally {
         fetch.mockRestore();
@@ -232,14 +274,14 @@ for (const caseName of ATTESTER_CASES) {
           ':::check{#kCI ci_check="unit" when="before_merge" negative_control="Change the expected greeting in greet.test.ts'
         );
         expect(results).toEqual([
-          seeded("kA", "fail", "tester", "rig-tester", h1),
-          seeded("kB", "pass", "tester", "rig-tester", h1),
+          seeded("kA", "fail", "tester", testerSessionId, h1),
+          seeded("kB", "pass", "tester", testerSessionId, h1),
           seeded("kA", "pass", "tester", "rig-implementer", head),
         ]);
-        expect(handoffs.map(({ phase, body }) => [phase, body.head])).toEqual([
-          ["implement", h1],
-          ["test", h1],
-          ["implement", head],
+        expect(handoffs.map(({ phase, body, actor }) => [phase, body.head, actor])).toEqual([
+          ["implement", h1, seedDispatch.IMPLEMENTER],
+          ["test", h1, testerActor],
+          ["implement", head, seedDispatch.IMPLEMENTER],
         ]);
         expect(cli("greet.ts", "Ada")).toEqual({ exit: 0, stdout: "Hello, Ada!" });
         expect(cli("greet.ts").exit).toBe(2);

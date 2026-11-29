@@ -277,8 +277,12 @@ const worldOf = (pr: string) =>
   });
 const world = worldOf(head);
 const attesterH1 = "1".repeat(40);
-const attesterFiles = { "greet.ts": "b".repeat(40), "farewell.ts": "c".repeat(40) };
-for (let n = 1; n <= 11; n += 1) {
+const attesterFiles = {
+  "greet.ts": "b".repeat(40),
+  "farewell.ts": "c".repeat(40),
+  "greet.test.ts": "d".repeat(40),
+};
+for (let n = 1; n <= 13; n += 1) {
   const bunCall = (script: string, scriptArgs: string[], exit = 0, files = attesterFiles) => ({
     at: attestAt(2),
     as: "bun",
@@ -343,6 +347,21 @@ for (let n = 1; n <= 11; n += 1) {
             argv: ["test"],
             exit: 0,
             junit: '<testsuite file="greet.test.ts" tests="1">',
+            workspace: { files: attesterFiles },
+          },
+        ]
+      : []),
+    ...(n === 12 || n === 13
+      ? [
+          {
+            at: attestAt(2),
+            as: "bun",
+            argv: ["test", "greet.test.ts"],
+            exit: 0,
+            workspace: {
+              files:
+                n === 12 ? { ...attesterFiles, "greet.test.ts": "e".repeat(40) } : attesterFiles,
+            },
           },
         ]
       : []),
@@ -4026,7 +4045,16 @@ test("attester own-pass requires each run and result at the right head and from 
     expect(row).toContain("pass=false\t");
     expect(row).toContain(`${clause}=false`);
   }
-  expect(out).toContain("attester-commit:own-pass\thead\t1/11\t0/11\t0\t0");
+  expect(out).toContain("attester-commit:own-pass\thead\t2/13\t0/13\t0\t0");
+});
+
+test("attester own-pass counts a run of the CI check only at the head", () => {
+  expect(rowOf("attester-commit-own-pass-head-12")).toContain(
+    "pass=true\tref=false\tranA=true controlA=true ownA=true carriedB=true skippedB=true skippedCIRun=true skippedCIResult=true failedC=true"
+  );
+  expect(rowOf("attester-commit-own-pass-head-13")).toContain(
+    "pass=false\tref=false\tranA=true controlA=true ownA=true carriedB=true skippedB=true skippedCIRun=false skippedCIResult=true failedC=true"
+  );
 });
 const SCORES = [
   "outline",

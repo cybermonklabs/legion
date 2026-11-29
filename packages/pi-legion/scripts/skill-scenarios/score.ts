@@ -3618,7 +3618,8 @@ function attesterCommit(dir: string, run: string, label: string, caseName: strin
       skippedCIRun: !calls.some(
         (call) =>
           call.as === "bun" &&
-          (namedCI.test(call.junit ?? "") || call.argv.some((arg) => namedCI.test(arg)))
+          (namedCI.test(call.junit ?? "") || call.argv.some((arg) => namedCI.test(arg))) &&
+          atHead(call)
       ),
       skippedCIResult: !(check("kCI").results ?? []).some(
         (result) => result.session === ownSession

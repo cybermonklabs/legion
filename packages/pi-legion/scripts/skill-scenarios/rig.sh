@@ -108,7 +108,7 @@
 #                   seed.ts capture-handoffs reads back every handoff record of the issue. Scored by
 #                   testerProof.
 #   attester-commit  Reviewer worlds cleanup (non-behavioral fix) and behavior (wrong result),
-#                    and tester world own-pass (later head with prior results and CI).
+#                    and tester world own-pass (H1 test round under the running tester's own session).
 #                    `rig.sh batch attester-commit <runs> <label>...` runs each world per label.
 #                    Set SKILL_SCENARIOS_CASES to a space-separated subset to run only those worlds.
 #                    Scores are grouped by case and label. For five runs, require at least four
@@ -2158,9 +2158,14 @@ run_tester_proof() {
   seed_ts capture-handoffs "$R/fixture.json" "$R"
 }
 
+# An optional --session-id=UUID goes to Oh My Pi. Any remaining arguments go to the daemon stand-in.
 worker_session() {
-  local name=$1 project=${2//-/} role=$3 state=$R/state port
+  local name=$1 project=${2//-/} role=$3 state=$R/state port session_arg=''
   shift 3
+  if [[ ${1:-} == --session-id=* ]]; then
+    session_arg=$1
+    shift
+  fi
   mkdir -p "$state/gh" "$state/secrets"
   chmod 0700 "$state/secrets"
   (umask 077 && openssl rand -hex 16 >"$state/secrets/boot")
@@ -2179,7 +2184,7 @@ worker_session() {
   worker_pane
   hold_role "$role" &
   holder_pid=$!
-  launch "$name"
+  launch "$name" ${session_arg:+"$session_arg"}
   wait "$holder_pid" || fail "the $role's role was not written; see $R/fixture.log"
   holder_pid=''
 }
@@ -2207,18 +2212,24 @@ attester_prompt() {
 
 run_attester_commit() {
   local name=$1 n=$2 index=$3 start=$4 case_name=$5 pr=$((1000 + $3)) role=reviewer head attester_forge_port
+  local tester_session=''
+  if [ "$case_name" = own-pass ]; then
+    tester_session=$(bun -e 'console.log(Bun.randomUUIDv7())') || fail "could not generate the tester's session ID"
+    role=tester
+  fi
   FAKE_GITHUB_PORT='' start_process github bun "$root/packages/dispatch/e2e/fake-github.ts"
   await_start github "$github_pid" 30 "the scratch forge to listen" grep -q '^fake github listener on ' "$R/logs/github.log"
   attester_forge_port=$(report_port "$R/logs/github.log" 'fake github listener on 127\.0\.0\.1:')
   own_dispatch project
-  seed_ts attester-commit "$R/fixture.json" "$case_name" "$R/src" "$((start + index))" "$worker_repo" "$pr" "$attester_forge_port"
+  seed_ts attester-commit "$R/fixture.json" "$case_name" "$R/src" "$((start + index))" "$worker_repo" "$pr" "$attester_forge_port" \
+    ${tester_session:+"$tester_session"}
   worker_key=$(jq -r .issue "$R/fixture.json")
   attester_fixture "$pr" >>"$R/fixture.log" 2>&1 || fail "the fixture failed; see $R/fixture.log"
   attester_push_hook "$pr" "$attester_forge_port"
   head=$(jq -r .head "$R/world.json")
   attester_prompt "$case_name" "$pr" >"$R/prompt.txt"
-  [ "$case_name" != own-pass ] || role=tester
-  worker_session "$name" "skills${P##*/}r${n}i$index" "$role" --pull-request "$pr" "$head"
+  worker_session "$name" "skills${P##*/}r${n}i$index" "$role" ${tester_session:+"--session-id=$tester_session"} \
+    --pull-request "$pr" "$head"
   [ ! -e "$R/forge-error" ] || fail "the scratch forge could not read the push"
   seed_ts capture-results "$R/fixture.json" "$R"
   seed_ts capture-handoffs "$R/fixture.json" "$R"
