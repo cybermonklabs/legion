@@ -1145,6 +1145,15 @@ type Timeouts struct {
 	ClaimWrite time.Duration
 }
 
+// AdoptionBackgroundStall names a delivery and the claim whose background work keeps it waiting.
+type AdoptionBackgroundStall struct {
+	DeliveryID string
+	Phase      phase.Phase
+	Holder     claim.Token
+	Kinds      []string
+	HeldFor    time.Duration
+}
+
 // Deps is what a machine is built from.
 type Deps struct {
 	Runtime  runtime.Runtime
@@ -1222,15 +1231,16 @@ type Deps struct {
 	// that prompt's adoption go out (ClaimView.SendInFlight) — which is read without waiting on
 	// any decision in flight (Machine.View). nil holds no delivery back.
 	IssueInTurn func(issue string, except claim.Token) (claim.Token, bool)
-	// IssueBackgroundWork names a live claim of issue, any role's and the asking claim's own
-	// included, whose process reported background work of its own running since its last turn
-	// started (claim.ReadSessionWork's WorkRunning), with the kinds that report named, and reports
-	// whether there is one. Such work — a subagent, a job — goes on writing the working copy the
-	// issue's roles share after its turn ended, so a phase task that would adopt that working copy
-	// waits for it as it waits for a turn (sendPending). The report is read from the record, where
-	// the activity route writes it, since a machine's own claim holds it only as read at boot. nil
-	// holds no delivery back.
-	IssueBackgroundWork func(ctx context.Context, issue string) (holder claim.Token, kinds []string, running bool, err error)
+	// IssueBackgroundWork names the live claim holding adoption for background work, including
+	// the asking claim. Its current launch's running report holds even after a later turn.
+	// A recent turn without a fresh report holds briefly too. nil holds no delivery.
+	IssueBackgroundWork func(ctx context.Context, issue string) (holder claim.Token, kinds []string, held bool, err error)
+	// AdoptionBackgroundLimit is how long a delivery can wait for one holder before the
+	// architect is told. It is not permission to adopt under a running job.
+	AdoptionBackgroundLimit time.Duration
+	// AdoptionBackgroundStalled queues a notice to the issue's architect. A failed write is
+	// retried at the next adoption decision while the same claim still holds the delivery.
+	AdoptionBackgroundStalled func(context.Context, Claim, AdoptionBackgroundStall) error
 	// PhaseHolds says whether issue is still in phase p on run generation: the workflow enqueues a
 	// task for the phase and run its issue was in, and the outbox refuses to start a role for a
 	// phase the issue has left (daemon/outbox.go), so a delivery queued before the phase or the run
@@ -1814,10 +1824,11 @@ type Machine struct {
 	// (runtime.ErrPromptUnanswered). An entry is added with the news of the approved design its
 	// prompt carried, which a confirmation of that prompt's turn credits (turnAnswers, turnNews). A
 	// result or a refusal naming one removes it, and the result of a prompt that ran a turn ends the
-	// wait for them all (promptResulted). The wait for a turn that runs out (noTurn) takes the task
-	// back and keeps an acknowledged prompt here, and removes a held one before it sends that prompt
-	// again under its id, taking nothing back. The sweep's answer that the agent is in no prompt
-	// empties it (askTurnOver); a compaction does not, since it is Oh My Pi's handoff, which aborts
+	// wait for them all (promptResulted). The wait for a turn that runs out (noTurn) takes the
+	// task back and keeps an acknowledged prompt here. A held prompt stays until its resend
+	// begins, so a turn that starts while an adoption hold delays the resend can still confirm it.
+	// The sweep's answer that the agent is in no prompt empties the entries (askTurnOver); a
+	// compaction does not, since it is Oh My Pi's handoff, which aborts
 	// no turn (compactStart). letGo, retirePending — and with it queue, when a newer task takes the
 	// pending one's place — and interrupted empty it too, since what it waits on goes with the
 	// process or the task. Each of those empties it through forgetOutstanding.
@@ -1897,9 +1908,9 @@ type Machine struct {
 	// a claim still stale (refreshStalePlugins in internal/daemon), so a restart that forgets this
 	// mark finds the same claim again, and letGo drops it with the process it was made for.
 	staleRelaunch *string
-	// busyTurn is the claim recorded working by Oh My Pi's busy answer to a prompt of its pending
-	// task (recordBusyTurn): the agent said its session is in a prompt, preparing or running a
-	// turn, and no agent_start of that turn has been read yet. It arms the sweep's question
+	// busyTurn is the claim recorded working after the agent says it is in a prompt, preparing
+	// or running a turn, without an agent_start (recordAgentTurn). The report can come from a
+	// busy response or the pre-adoption streaming check. It arms the sweep's question
 	// whether the turn is over (askTurnOver), as askFirst does for a restored claim, and an answer
 	// of "streaming" leaves it armed: the record is the daemon's own reading of a refusal, and the
 	// turn it stands for may send no frame this daemon ever reads, so only the agent's word that
@@ -1913,7 +1924,7 @@ type Machine struct {
 	// turn started (startTurn, on each of the four paths into working), read where that turn ends
 	// (endTurn), and cleared with the turn, so the end line names what the start line named rather
 	// than what the claim is left holding. The one start that sets it without a start line of its
-	// own is the agent_start of a turn a busy answer recorded, whose start line was written at the
+	// own is the agent_start of a turn the agent already reported, whose start line was written at the
 	// record and named no delivery: that start names the task it confirms in a line of its own,
 	// and the end names it too (busyTurnBegun). It is memory only, as askFirst is: a daemon
 	// restarted mid-turn holds none, and the end line of that turn then names no delivery rather
@@ -2135,6 +2146,9 @@ type Machine struct {
 	// session it does not hold, so its Error line is written once per delivery rather than at every
 	// sweep that asks again. Memory only.
 	unheldDelivery string
+	// adoptionBackgroundHold keeps the first observation and notice of a delivery's current
+	// background hold. Nothing about it can authorize adoption.
+	adoptionBackgroundHold adoptionBackgroundHold
 	// refusalLogged is the Warn line holdRecorded last wrote for a refused hold, so a refusal asked
 	// again at every sweep (sendPending, for a claim that does not hold its session) is written
 	// once rather than every probe interval; a hold admitted clears it (warnRefusal). Memory only.
@@ -2228,9 +2242,8 @@ type sending struct {
 // My Pi admitted the prompt: a confirmation that rests on held entries alone is unproven, because
 // nothing yet says the turn was not another input's, so a let-go takes it back (sendUnproven), and
 // a wait for its turn that runs out charges it nothing and sends the prompt again under its id
-// (noTurn). No path acknowledges a held entry: the acknowledgement Oh My Pi writes after the
-// handoff reaches no request (stream's Conn.answer), and noTurn removes the entry before it sends
-// the prompt again.
+// (noTurn). The acknowledgement Oh My Pi writes after the handoff reaches no request (stream's
+// Conn.answer). The held entry stays until the machine can start the resend (startSend).
 type awaitedPrompt struct {
 	id   string
 	news []byte

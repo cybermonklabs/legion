@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
 // A phase task first hands the agent's working copy its role's App identity for the claim's
@@ -263,55 +266,44 @@ func TestATesterPhaseTaskWaitsForTheImplementersTurnToEnd(t *testing.T) {
 
 // Background work of a role — a subagent, a job — goes on writing the working copy the issue's
 // roles share after the role's turn ended, so a phase task that would adopt that working copy
-// waits while a claim of its issue reports such work running: another role's, and the claim's
-// own, whose job writes under the very adoption its next task would make. The hold reads the
-// claim's issue, adopts and sends nothing while the report stands, and the sweep's next
-// observation after the work ends adopts and sends the task, once.
+// waits while a claim of its issue reports such work running. The hold reads the claim's issue,
+// adopts and sends nothing while the report stands, and the sweep's next observation after the
+// work ends adopts and sends the task, once.
 func TestAPhaseTaskWaitsWhileAClaimOfItsIssueReportsBackgroundWork(t *testing.T) {
 	bot := runtime.GitIdentity{Name: "legion-tester[bot]", Email: "7+legion-tester[bot]@users.noreply.github.com"}
-	for _, tc := range []struct {
-		name   string
-		holder claim.Token
-	}{
-		{name: "another role's", holder: testToken},
-		{name: "its own", holder: testerToken},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newHarnessOf(t, testerClaim())
-			h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
-			running := true
-			var asked []string
-			h.deps.IssueBackgroundWork = func(_ context.Context, issue string) (claim.Token, []string, bool, error) {
-				asked = append(asked, issue)
-				if !running {
-					return "", nil, false, nil
-				}
-				return tc.holder, []string{"subagent"}, true, nil
-			}
-			h.restart()
-			h.reach(StateReady)
+	h := newHarnessOf(t, testerClaim())
+	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
+	running := true
+	var asked []string
+	h.deps.IssueBackgroundWork = func(_ context.Context, issue string) (claim.Token, []string, bool, error) {
+		asked = append(asked, issue)
+		if !running {
+			return "", nil, false, nil
+		}
+		return testToken, []string{"subagent"}, true, nil
+	}
+	h.restart()
+	h.reach(StateReady)
 
-			h.must(RequestDeliver{Claim: testerToken, Task: "test the branch", Phase: phase.Testing, Generation: 5})
+	h.must(RequestDeliver{Claim: testerToken, Task: "test the branch", Phase: phase.Testing, Generation: 5})
 
-			h.wantCalls("AdoptWorkingCopy", 0)
-			h.wantPrompts(0)
-			if p := h.pending(); p.Prompted || !p.ConfirmedAt.IsZero() {
-				t.Fatalf("pending %+v, want the task held, unprompted, while the background work runs", p)
-			}
-			if len(asked) == 0 || asked[0] != testerClaim().Issue {
-				t.Fatalf("background work was read for issues %v, want the claim's issue %s", asked, testerClaim().Issue)
-			}
+	h.wantCalls("AdoptWorkingCopy", 0)
+	h.wantPrompts(0)
+	if p := h.pending(); p.Prompted || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending %+v, want the task held, unprompted, while the background work runs", p)
+	}
+	if len(asked) == 0 || asked[0] != testerClaim().Issue {
+		t.Fatalf("background work was read for issues %v, want the claim's issue %s", asked, testerClaim().Issue)
+	}
 
-			running = false
-			h.observe(runtime.Alive)
+	running = false
+	h.observe(runtime.Alive)
 
-			if sent := h.wantPrompts(1)[0]; sent.Message != "test the branch" {
-				t.Fatalf("sent %+v, want the tester's task once the background work ended", sent)
-			}
-			if adoptions := h.wantCalls("AdoptWorkingCopy", 1); adoptions[0].Identity != bot {
-				t.Fatalf("adoptions = %+v, want one for %v", adoptions, bot)
-			}
-		})
+	if sent := h.wantPrompts(1)[0]; sent.Message != "test the branch" {
+		t.Fatalf("sent %+v, want the tester's task once the background work ended", sent)
+	}
+	if adoptions := h.wantCalls("AdoptWorkingCopy", 1); adoptions[0].Identity != bot {
+		t.Fatalf("adoptions = %+v, want one for %v", adoptions, bot)
 	}
 }
 
@@ -336,7 +328,9 @@ func TestAPhaseTaskWaitsForATurnOfItsAgentTheDaemonHasNotSeenStart(t *testing.T)
 	if p := h.pending(); p.Prompted || !p.ConfirmedAt.IsZero() {
 		t.Fatalf("pending %+v, want the task held, unprompted, while the agent's own turn runs", p)
 	}
-
+	if lines := h.logs.lines("its phase task waits for that turn's end rather than adopt the working copy under it"); len(lines) != 1 {
+		t.Fatalf("own-turn hold lines = %v, want one", lines)
+	}
 	h.conn.SetStreaming(false)
 	h.mustQuiet(StreamTurnEnd{Claim: testToken})
 
@@ -348,6 +342,138 @@ func TestAPhaseTaskWaitsForATurnOfItsAgentTheDaemonHasNotSeenStart(t *testing.T)
 	}
 }
 
+// When the agent says it is streaming while an earlier prompt of this same phase task is still
+// outstanding (noTurn rotated the pending id after the first prompt's turn started late), that
+// turn is the earlier prompt's own rather than a foreign turn whose end sends the task again.
+// adoptionHeld records the claim working with the earlier-prompt line, adopts and prompts nothing
+// more, and the late agent_start confirms the task under the agent-reported turn line.
+func TestAPhaseTaskWithAnOutstandingPromptLogsItsOwnTurnWhenStreaming(t *testing.T) {
+	bot := runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}
+	h := newHarness(t)
+	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
+	h.restart()
+	h.reach(StateReady)
+
+	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 5})
+	first := h.wantPrompts(1)[0].DeliveryID
+	h.wantCalls("AdoptWorkingCopy", 1)
+
+	// The wait for the first prompt's turn runs out, keeping first outstanding while rotating the
+	// pending id. At the next sweep the agent is streaming in first's pre-turn work.
+	h.advance(testRPC)
+	h.conn.SetStreaming(true)
+	h.observe(runtime.Alive)
+
+	h.wantState(StateWorking)
+	h.wantCalls("AdoptWorkingCopy", 1)
+	h.wantPrompts(1)
+	if lines := h.logs.lines("for an earlier prompt of this phase task"); len(lines) != 1 {
+		t.Fatalf("earlier-prompt turn lines = %v, want one", lines)
+	}
+	if lines := h.logs.lines("its phase task waits for that turn's end"); len(lines) != 0 {
+		t.Fatalf("foreign-turn hold lines = %v, want none while an earlier prompt is outstanding", lines)
+	}
+	if got := h.outstanding(); !slices.Equal(got, []string{first}) {
+		t.Fatalf("outstanding = %v, want %s kept", got, first)
+	}
+
+	task := h.pending().ID
+	h.must(StreamTurnStart{Claim: testToken})
+	if p := h.pending(); p.ID != task || p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending after start = %+v, want %s confirmed by the outstanding prompt's turn", p, task)
+	}
+	if run := h.claim().ServingRun(); run != 5 {
+		t.Fatalf("serving run = %d, want 5", run)
+	}
+	begun := h.records.of(busyTurnBegunLine)
+	if len(begun) != 1 {
+		t.Fatalf("agent-reported turn start lines = %d, want one", len(begun))
+	}
+	if delivery, named := begun[0].attr("delivery"); !named || delivery.String() != task {
+		t.Fatalf("begun line delivery = %v (named %v), want %s", delivery, named, task)
+	}
+
+	h.conn.SetStreaming(false)
+	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	h.must(StreamPromptResult{Claim: testToken, DeliveryID: first, AgentInvoked: true})
+	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 5 {
+		t.Fatalf("after result: pending %+v serving %d, want retired and serving 5", c.Pending, c.ServingGeneration)
+	}
+	h.wantCalls("AdoptWorkingCopy", 1)
+	h.wantPrompts(1)
+}
+
+// getStateCountingConn wraps a fake.Conn and counts every GetState call made against it so tests
+// can verify that a cheap in-memory hold exits before asking the agent.
+type getStateCountingConn struct {
+	*fake.Conn
+	getStates atomic.Int32
+}
+
+func (c *getStateCountingConn) GetState(ctx context.Context) (runtime.ConnState, error) {
+	c.getStates.Add(1)
+	return c.Conn.GetState(ctx)
+}
+
+// adoptionHeld reads IssueInTurn first as a cheap in-memory exit so a phase task held by another
+// claim's turn does not pay the background-work store scan or a get_state round trip at every
+// trigger while that turn runs. Once the other claim's turn ends, the probes run and the task is
+// adopted and sent once.
+func TestAPhaseTaskHeldByAnotherClaimsTurnSkipsAdoptionProbes(t *testing.T) {
+	bot := runtime.GitIdentity{Name: "legion-tester[bot]", Email: "7+legion-tester[bot]@users.noreply.github.com"}
+	h := newHarnessOf(t, testerClaim())
+	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
+	implementing := true
+	h.deps.IssueInTurn = func(issue string, except claim.Token) (claim.Token, bool) {
+		if issue != testerClaim().Issue || except != testerToken || !implementing {
+			return "", false
+		}
+		return testToken, true
+	}
+	bgReads := 0
+	h.deps.IssueBackgroundWork = func(context.Context, string) (claim.Token, []string, bool, error) {
+		bgReads++
+		return "", nil, false, nil
+	}
+	h.restart()
+	h.reach(StateReady)
+	cc := &getStateCountingConn{Conn: h.conn}
+	h.conns.Register(testerToken, cc)
+
+	h.must(RequestDeliver{Claim: testerToken, Task: "test the branch", Phase: phase.Testing, Generation: 5})
+	h.observe(runtime.Alive)
+	h.observe(runtime.Alive)
+
+	h.wantCalls("AdoptWorkingCopy", 0)
+	h.wantPrompts(0)
+	if bgReads != 0 {
+		t.Fatalf("IssueBackgroundWork read %d times while another claim was in a turn, want 0", bgReads)
+	}
+	if got := cc.getStates.Load(); got != 0 {
+		t.Fatalf("GetState called %d times while another claim was in a turn, want 0", got)
+	}
+
+	implementing = false
+	h.must(IssueTurnEnded{Claim: testerToken})
+
+	if sent := h.wantPrompts(1)[0]; sent.Message != "test the branch" {
+		t.Fatalf("sent %+v, want the tester's task once the implementer's turn ended", sent)
+	}
+	if adoptions := h.wantCalls("AdoptWorkingCopy", 1); adoptions[0].Identity != bot {
+		t.Fatalf("adoptions = %+v, want one for %v", adoptions, bot)
+	}
+	if bgReads != 1 {
+		t.Fatalf("IssueBackgroundWork read %d times after the turn ended, want 1", bgReads)
+	}
+	if got := cc.getStates.Load(); got != 1 {
+		t.Fatalf("GetState called %d times after the turn ended, want 1", got)
+	}
+}
+
+// adoptionHeld reads IssueInTurn again after the background-work scan and the agent's get_state
+// round trip so another claim starting a send or turn during those reads still holds the phase
+// task rather than letting two roles adopt the shared working copy together. This test covers the
+// background-work read's window only, not the get_state round trip's.
 func TestAPhaseTaskWaitsForASendThatStartsDuringAdoptionChecks(t *testing.T) {
 	bot := runtime.GitIdentity{Name: "legion-tester[bot]", Email: "7+legion-tester[bot]@users.noreply.github.com"}
 	h := newHarnessOf(t, testerClaim())
@@ -368,6 +494,44 @@ func TestAPhaseTaskWaitsForASendThatStartsDuringAdoptionChecks(t *testing.T) {
 
 	h.wantCalls("AdoptWorkingCopy", 0)
 	h.wantPrompts(0)
+}
+
+// Re-registering on the daemon's current plugin contract ends a legacy plugin round and releases
+// the phase task that round held back (reregister, endCurrentPluginRound, leaveRound, sendPending).
+// When the agent says it is streaming at that send, adoptionHeld records the claim working, so the
+// reregister row must allow StateWorking rather than reporting a move outside its destinations.
+func TestReregisterReleasingAPluginRoundRecordsAStreamingAgentWorking(t *testing.T) {
+	bot := runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}
+	h := newHarness(t)
+	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
+	h.restart()
+	h.reach(StateReady)
+
+	round := PluginRoundPrefix + "24"
+	h.openUpdate(round, "plugin drift")
+	h.signalUpdate("c0ffee")
+	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 5})
+	h.wantCalls("AdoptWorkingCopy", 0)
+	h.wantPrompts(0)
+
+	h.conn.SetStreaming(true)
+	h.must(RequestRegister{
+		Claim: testToken, Generation: h.generation(), Session: session, SessionFile: sessionFile,
+		CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract,
+	})
+
+	h.wantState(StateWorking)
+	h.wantCalls("AdoptWorkingCopy", 0)
+	h.wantPrompts(0)
+
+	h.conn.SetStreaming(false)
+	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	if sent := h.wantPrompts(1)[0]; sent.Message != "implement the plan" {
+		t.Fatalf("sent %+v, want the phase task once the agent's turn ended", sent)
+	}
+	if adoptions := h.wantCalls("AdoptWorkingCopy", 1); adoptions[0].Identity != bot {
+		t.Fatalf("adoptions = %+v, want one for %v", adoptions, bot)
+	}
 }
 
 // A delivery that is no phase task adopts nothing: a message another role sent, a notice, a

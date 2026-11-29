@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  A phase task no longer adopts an issue's working copy while other work still writes it. Before, the daemon ran the adoption (`jj new` under the role's identity) as soon as no other role of the issue was in a turn the daemon had seen start. Now the task also waits while any claim of the issue, the task's own included, reports background work running since its last turn started (a subagent or a job), and goes within a sweep of the report that the work ended. Before the adoption the daemon also asks the agent whether it is in a turn the daemon has not seen start, such as one an Envoy message started: an agent that is in one is recorded working, and the end of that turn sends the task.
+  The daemon now holds a phase task's working-copy adoption while any live claim of the issue reports background work, including the task's own claim. The architect receives a notice when that hold passes the configured limit. Before adoption the daemon also asks whether the receiving agent is already in a turn, and waits if it is.
 time: 2026-11-29T11:00:00Z
 custom:
   Issue: pr6270

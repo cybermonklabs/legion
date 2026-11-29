@@ -1168,64 +1168,14 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			return m.confirmCarrying(ctx, news)
 		}
 	}
-	// Every role of an issue works one jj workspace, so a task that adopts its working copy adopts
-	// it for all of them: an adoption run while another role is in a turn moves that role's worker
-	// onto a fresh commit mid-write, and the work it goes on to do lands authored by this role —
-	// a review App's adoption took the implementer's next commit that way (dispatch://INFRA-714).
-	// The task waits for that turn instead. Nothing is written and nothing moves: the delivery is
-	// left exactly as it was, and the hold is decided again, from the claims as they stand then,
-	// at the next trigger — the turn's end elsewhere on the issue, which the daemon posts here
-	// (IssueTurnEnded), the sweep's observation, the shim's hello, this claim's own ready. That is
-	// what keeps the task from being stranded by a turn that never ends: a claim whose process
-	// died, that was suspended, or whose issue closed is not in a turn any more, so the next
-	// trigger sends the task. It cannot be sent twice either, because every one of those triggers
-	// comes back through here, where a delivery already on its way (m.send), one waiting for its
-	// turn (TimerTurn), and a confirmed one each stop the send.
-	//
-	// The hold stays a check followed by an act, and counting a send in flight narrows that
-	// window rather than closing it: this machine holds its own lock across both halves, but the
-	// claim it asked about is another machine, free to start a send of its own the instant after
-	// it answered. What changes is how long such a send stays invisible. It used to be invisible
-	// for the whole of itself — an adoption of the working copy and a prompt RPC, seconds of it
-	// — because only StateWorking counted and no turn had started yet, so the miss was the rule
-	// rather than a race. Now it is invisible only from where startSend records it to where that
-	// machine's decision publishes (ClaimView.SendInFlight), a tail of its own locked section
-	// with no agent round trip in it. Two sends that start inside each other's tail are what
-	// remains, and no answer read outside the other machine's lock can rule that out.
-	//
-	// Two more writers of that working copy hold the task the same way. A claim of the issue whose
-	// process reported background work of its own running since its last turn started, this
-	// claim's included (Deps.IssueBackgroundWork), goes on writing after its turn ended: a subagent
-	// or a job. An Oh My Pi session reports again within seconds of that work's end (its pane reads
-	// its jobs every 5 s and reports a change), and the sweep's next observation decides the hold
-	// again, so the task goes within a sweep of that report. And this claim's own
-	// agent can be in a turn the daemon has not seen start, as one an Envoy message starts: the
-	// adoption runs before the prompt, so a send that meets only the agent's busy answer has
-	// already moved that turn's edits off its commit. So the agent is asked first (streaming),
-	// unless the question a restart left asked it above in this same decision, and an agent that
-	// says it is in a turn records the claim working for that turn, as a busy answer does
-	// (recordAgentTurn), and the end of that turn sends the task. An agent that cannot answer is
-	// sent the task as before, since its prompt meets the same fault.
+	// Every role of an issue works one jj workspace, so a phase task that adopts its working copy
+	// waits while another claim of the issue is in a turn or sending, while any claim of the issue
+	// reports background work running, or while this claim's own agent says it is in a turn
+	// (adoptionHeld).
 	if m.adopts(*p) {
-		holder, kinds, running, err := m.issueBackgroundWork(ctx)
-		if err != nil {
+		held, err := m.adoptionHeld(ctx, conn, *p, askAgent)
+		if err != nil || held {
 			return err
-		}
-		if running {
-			m.log.Info("supervise: a claim of this issue reports background work running; the phase task waits rather than adopt the working copy they share",
-				"delivery", p.ID, "issue", m.claim.Issue, "background", holder, "kinds", kinds)
-			return nil
-		}
-		if !askAgent {
-			if streaming, _ := m.streaming(ctx, conn); streaming {
-				return m.recordAgentTurn(ctx, "supervise: the agent is in a turn the daemon has not seen start; its phase task waits for that turn's end rather than adopt the working copy under it")
-			}
-		}
-		// Read the other claims last: a send or turn can start during either of the reads above.
-		if other, inTurn := m.issueInTurn(); inTurn {
-			m.log.Info("supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share",
-				"delivery", p.ID, "issue", m.claim.Issue, "inTurn", other)
-			return nil
 		}
 	}
 	// A resume task is written at its send, wherever that send is decided: one on a daemon that
@@ -1926,6 +1876,7 @@ func (m *Machine) retirePending(ctx context.Context) error {
 	// queue puts in its place is never taken for the turn one of them runs.
 	m.claim, m.unsaved = retired, false
 	m.forgetOutstanding()
+	m.adoptionBackgroundHold = adoptionBackgroundHold{}
 	if err != nil {
 		m.log.Warn("supervise: the store holds no such delivery; the refusal is of a retirement it has already made",
 			"delivery", p.ID, "error", err)
@@ -1985,11 +1936,20 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // delivery's, the pending delivery's News is what it carries. Its acknowledgement records that
 // news with the prompt (acked), and a turn taken for the task's while the send is in flight
 // credits the same (turnAnswers).
+//
+// A held prompt whose wait for its turn ran out (noTurn, keepHeldPrompt) stays outstanding through
+// sendPending's checks so an adoption hold or recordAgentTurn keeps it in flight for its own turn.
+// Once this send commits to going out, the held entry is dropped here: m.send keeps the turn in
+// flight while the send runs, and the shim's dedupe acknowledgement then records the prompt as
+// acknowledged (awaitResult).
 func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	if err := m.currentWorkingCopy(ctx); err != nil {
 		return err
 	}
 	d := *m.claim.Pending
+	if id, held := m.heldPrompt(); held {
+		m.answered(id)
+	}
 	token, generation, role, loc := m.claim.Token, m.claim.Generation, m.claim.Role, m.claim.Locator
 	adopting := m.adopts(d)
 	prompt, carried := d.message(m.claim)
@@ -2102,16 +2062,95 @@ func (m *Machine) issueInTurn() (claim.Token, bool) {
 	return m.deps.IssueInTurn(m.claim.Issue, m.claim.Token)
 }
 
+// adoptionHeld is whether the working copy adoption of phase task delivery must wait before
+// startSend runs.
+//
+// Every role of an issue works one jj workspace, so a task that adopts its working copy adopts it
+// for all of them: an adoption run while another role is in a turn moves that role's worker onto a
+// fresh commit mid-write, and the work it goes on to do lands authored by this role — a review
+// App's adoption took the implementer's next commit that way (dispatch://INFRA-714). The task waits
+// for that turn instead. Nothing is written and nothing moves: the delivery is left as it was, and
+// the hold is decided again, from the claims as they stand then, at the next trigger — the turn's
+// end elsewhere on the issue, which the daemon posts here (IssueTurnEnded), the sweep's
+// observation, the shim's hello, this claim's own ready. That is what keeps the task from being
+// stranded by a turn that never ends: a claim whose process died, that was suspended, or whose
+// issue closed is not in a turn any more, so the next trigger sends the task. It cannot be sent
+// twice either, because every one of those triggers comes back through sendPending, where a
+// delivery already on its way (m.send), one waiting for its turn (TimerTurn), and a confirmed one
+// each stop the send.
+//
+// The hold stays a check followed by an act, and counting a send in flight narrows that window
+// rather than closing it: this machine holds its own lock across both halves, but the claim it
+// asked about is another machine, free to start a send of its own the instant after it answered.
+// What changes is how long such a send stays invisible. It used to be invisible for the whole of
+// itself — an adoption of the working copy and a prompt RPC, seconds of it — because only
+// StateWorking counted and no turn had started yet, so the miss was the rule rather than a race.
+// Now it is invisible only from where startSend records it to where that machine's decision
+// publishes (ClaimView.SendInFlight), a tail of its own locked section with no agent round trip in
+// it. Two sends that start inside each other's tail are what remains, and no answer read outside
+// the other machine's lock can rule that out.
+//
+// Two more writers of that working copy hold the task the same way. A claim of the issue whose
+// process reported background work of its own running since its last turn started, this claim's
+// included (Deps.IssueBackgroundWork), goes on writing after its turn ended: a subagent or a job.
+// An Oh My Pi session reports again within seconds of that work's end (its pane reads its jobs
+// every 5 s and reports a change), and the sweep's next observation decides the hold again, so the
+// task goes within a sweep of that report. And this claim's own agent can be in a turn the daemon
+// has not seen start, as one an Envoy message starts, or the pre-turn work of an earlier prompt of
+// this task: the adoption runs before the prompt, so a send that meets only the agent's busy answer
+// has already moved that turn's edits off its commit. So the agent is asked first (streaming),
+// unless the question a restart left already asked it in this same decision (asked), and an agent
+// that says it is in a turn records the claim working for that turn (recordAgentTurn), so nothing
+// is adopted or sent; an agent that cannot answer is sent the task, since its prompt meets the same
+// fault.
+//
+// issueInTurn is read twice: first as a cheap in-memory exit so a task held by another claim's turn
+// pays neither the background-work store scan nor the get_state round trip at every trigger, and
+// again after both reads so another claim's send or turn that started during either read still
+// holds the task.
+func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery Delivery, asked bool) (bool, error) {
+	if other, inTurn := m.issueInTurn(); inTurn {
+		m.log.Info("supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share",
+			"delivery", delivery.ID, "issue", m.claim.Issue, "inTurn", other)
+		return true, nil
+	}
+	holder, kinds, running, err := m.issueBackgroundWork(ctx)
+	if err != nil {
+		return false, err
+	}
+	if running {
+		return true, m.noteAdoptionBackgroundHold(ctx, delivery, holder, kinds)
+	}
+	m.adoptionBackgroundHold = adoptionBackgroundHold{}
+	if !asked {
+		if streaming, _ := m.streaming(ctx, conn); streaming {
+			line := "supervise: the agent is in a turn the daemon has not seen start; its phase task waits for that turn's end rather than adopt the working copy under it"
+			if m.awaitsResult() {
+				line = "supervise: the agent is in a turn the daemon has not seen start, for an earlier prompt of this phase task; nothing is adopted or sent, and that prompt's result settles the task"
+			}
+			return true, m.recordAgentTurn(ctx, line)
+		}
+	}
+	// Read the other claims again after the store scan and the agent round trip: a send or turn can
+	// start during either read.
+	if other, inTurn := m.issueInTurn(); inTurn {
+		m.log.Info("supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share",
+			"delivery", delivery.ID, "issue", m.claim.Issue, "inTurn", other)
+		return true, nil
+	}
+	return false, nil
+}
+
 // issueBackgroundWork names a claim of this claim's issue, this claim included, whose process
 // reported background work of its own running since its last turn started, with the kinds that
 // report named (Deps.IssueBackgroundWork). A daemon that wires no answer, and a claim of no issue,
-// hold nothing. The read is of the record and bounded as a decision's writes are (bounded); one
-// that fails holds the task, and the next trigger reads again.
+// hold nothing. The deadline bounds the whole scan across the issue's live claims rather than one
+// store call; one that fails holds the task, and the next trigger reads again.
 func (m *Machine) issueBackgroundWork(ctx context.Context) (claim.Token, []string, bool, error) {
 	if m.deps.IssueBackgroundWork == nil || m.claim.Issue == "" {
 		return "", nil, false, nil
 	}
-	reading, cancel := m.bounded(ctx)
+	reading, cancel := context.WithTimeout(ctx, m.deps.claimWrite())
 	defer cancel()
 	holder, kinds, running, err := m.deps.IssueBackgroundWork(reading, m.claim.Issue)
 	if err != nil {

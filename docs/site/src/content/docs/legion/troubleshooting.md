@@ -1459,12 +1459,16 @@ Notices, hooks, merge-forward messages and phase reminders reach the agent throu
 **A phase task waits for the turns of the other roles, for background work, and for a turn of its own agent.**
 The daemon does not send a phase task while another claim of the same issue is in a turn, or while a prompt is on its way to one.
 It sends the task when that turn ends, and the adoption runs then.
-It also holds the task while any claim of the issue, the task's own claim included, reports background work running since its last turn started: a subagent or a job, which goes on writing the working copy after its turn ended.
-An Oh My Pi pane reports within seconds of that work's end, and the daemon's next sweep sends the task.
+It holds adoption while a live claim of the issue, including the waiting claim, reports background work running.
+A running report counts for the current launch until the session reports that its work ended or the runtime reports that its process stopped.
+After a recent turn, the daemon also waits briefly for a newer activity report.
+If the same claim holds the task for `worker_background_hours`, the daemon queues a `worker-background-stalled` notice for the issue's architect.
+The notice does not release the hold.
+End the job in the reporting session, or ask the controller to stop or retry that claim.
 Before the adoption, the daemon asks the agent whether it is in a turn, such as one that an Envoy message started.
 An agent that answers yes is recorded in a turn, and the end of that turn sends the task.
 
-**Six lines in the daemon's log show what each adoption did.**
+**The daemon's log shows what each adoption did.**
 Each line carries the `claim` attribute, whose value is `legion-<project>-<key in lower case>-<role>`, for example `legion-widgets-widgets-12-implementer`.
 So search the daemon's own log for the key and the `-` after it, without regard to case: the `-` keeps out the lines of a longer key, such as `WIDGETS-120` for `WIDGETS-12`.
 Read the log of the daemon's pod under Kubernetes, or the output of `legion start` under tmux:
@@ -1489,10 +1493,13 @@ A search that finds no line for a time before the first line does not show that 
 - `supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share` is a phase task that waits.
   `inTurn` names the claim whose turn holds it.
 
-- `supervise: a claim of this issue reports background work running; the phase task waits rather than adopt the working copy they share` is a phase task that waits for background work.
-  `background` names the claim that reported the work, and `kinds` names what runs: `subagent`, `async-job` or `claude-background-task`.
+- `supervise: a claim of this issue holds on background activity; the phase task waits rather than adopt the working copy they share` records the start of a background hold for a delivery and holder.
+  `background` names the holding claim, and `kinds` names the work the session reported, if any.
+  `supervise: background activity still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy` records the hold at its notice limit.
 
 - `supervise: the agent is in a turn the daemon has not seen start; its phase task waits for that turn's end rather than adopt the working copy under it` is a phase task that waits for a turn of its own agent.
+  If the turn belongs to an earlier prompt of this task, the log says that the earlier prompt's result settles the task.
+  A retry of a held prompt keeps its original ID so the daemon can still associate the turn with that prompt.
 
 - `supervise: the shim refused to adopt the working copy; the prompt was never sent` is an adoption that failed, with the shim's own words.
   The task stays queued, and the refusal counts against the prompt budget of the claim.
@@ -1697,12 +1704,11 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   acknowledgement, or in the prompt's result. That answer means the session is in a prompt, so a
   ready or idle claim is recorded `working`, with a `supervise: a turn started` line that names no
   delivery, and its task is held for that turn's end rather than sent again at every sweep and
-  hello. When the turn's own start comes, **`supervise: the turn a busy answer recorded has
-  begun`** says so, with the delivery it confirms, and writes no second start line. When no start
-  or end of the turn is ever read, the next sweep asks the agent: **`supervise: the agent is in no
-  prompt; the turn its busy answer recorded is over`** ends the turn and sends the task, and
-  `supervise: the agent did not say whether the turn its busy answer recorded is over; the claim
-  stays working and the next sweep asks again` is an ask nobody answered. Nothing to do.
+  hello. When the turn's start arrives, **`supervise: the turn the agent reported has begun`**
+  records the delivery it confirms, if any. The daemon logs no second start.
+  When no start or end arrives, the next sweep asks the agent.
+  **`supervise: the agent is in no prompt; the turn it reported is over`** ends the turn.
+  **`supervise: the agent did not say whether the turn it reported is over; the claim stays working and the next sweep asks again`** keeps it open.
 - **`supervise: the agent refused the prompt; it is busy with the turn of an earlier prompt of
   this task, whose result settles the task`** (and the same line for an acknowledged prompt, and
   for `Oh My Pi ran no turn for the prompt`) is a re-send of a task whose first prompt Oh My Pi
