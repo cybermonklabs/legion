@@ -3338,7 +3338,9 @@ func (w *workflowRuntime) sessionStoreFault(c supervise.Claim, detail string) {
 // the task's next refusal tells again.
 //
 // Each task is told once (startAtRefusedSource): the notice's transaction marks the claim and the
-// task, and a mark that stands already enqueues nothing and answers nil. The machine's own mark
+// task, and a mark that stands already enqueues nothing and answers nil. The task is named by what
+// a rewrite of it keeps (supervise's rewritePending), its run, its phase entry and its branch, not
+// by its delivery id, which a rewrite of the task's text replaces (rotateTaskID). The machine's own mark
 // (supervise's StartAt.Told) reaches the store only with the delivery's next write, so a machine
 // rebuilt over a row that never held it, after the store refused that write for good, or a daemon
 // that stopped between the notice's commit and that write, asks for the telling again.
@@ -3351,7 +3353,7 @@ func (w *workflowRuntime) startAtRefused(ctx context.Context, c supervise.Claim,
 		return err
 	}
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
-		fresh, err := w.records.MarkProcessed(ctx, tx, startAtRefusedSource, string(c.Token)+":"+d.ID)
+		fresh, err := w.records.MarkProcessed(ctx, tx, startAtRefusedSource, startAtRefusedKey(c, d))
 		if err != nil || !fresh {
 			return err
 		}
@@ -3363,8 +3365,15 @@ func (w *workflowRuntime) startAtRefused(ctx context.Context, c supervise.Claim,
 }
 
 // startAtRefusedSource is the processed-events source of a task whose refused start the owning
-// architect was told of (startAtRefused), keyed by the claim's token and the delivery's id.
+// architect was told of (startAtRefused), keyed by startAtRefusedKey.
 const startAtRefusedSource = "start-at-refused"
+
+// startAtRefusedKey names d, a task of claim c whose start the shim refused, for startAtRefusedSource:
+// the claim's token, the task's generation and phase entry, and the branch it starts at. A rewrite
+// of the task keeps all four and gives it a new delivery id, so the id is not part of it.
+func startAtRefusedKey(c supervise.Claim, d supervise.Delivery) string {
+	return fmt.Sprintf("%s:%d:%d:%s", c.Token, d.Generation, d.Entry, d.StartAt.Bookmark)
+}
 
 // startAtRefusedNotice is the owning architect's notice of a start the shim refused: which role's
 // task waits, at which branch, and the shim's words as the daemon keeps a far side's text.
