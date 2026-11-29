@@ -92,8 +92,9 @@ func requireClearedClaimRefresh(t *testing.T, r *SessionRegistry, sessionID, wha
 // its key, carrying none of the RePublish's fields: neither the cache nor a direct get can tell it
 // from a registration, and the leader's read can. Nor is it answered as the session's own record,
 // so cmd/listener's roleSetHandler takes the client instance its predecessor rule falls back to
-// from its own read of the claimant (liveSessionEntry) instead, which the cache answers where it
-// holds the session, and the cache reads the RePublish as a registration.
+// from its own read of the claimant instead (session.SessionRegistry.Get, and RefreshFromLeader
+// on a cache miss), which the cache answers where it holds the session, and the cache reads the
+// RePublish as a registration.
 func TestAClaimRefreshReplacesAServerWrittenRecordWithOneNamingItsKey(t *testing.T) {
 	client := setupNATS(t)
 	r := openBindingRegistry(t, client)
