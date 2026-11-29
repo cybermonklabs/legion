@@ -2718,6 +2718,12 @@ func MergeForwardHolds(pr *PullRequest, at phase.Phase, role claim.Role) bool {
 	return reaches && worker == role && role != asked.Asked()
 }
 
+// ConflictNotice is the informational message for a confirmed conflict that has no merge request.
+func ConflictNotice(pr *PullRequest) string {
+	return fmt.Sprintf("Pull request https://github.com/%s/pull/%d at %s conflicts with %s. No merge forward was requested.",
+		pr.Repo, pr.Number, pr.HeadSHA, pr.Base)
+}
+
 // MergeForwardMessage is one message of a merge forward (PullRequest.MergeForward,
 // dispatch://INFRA-4374 R1) to one role of the issue, on that role's own Envoy topic. The daemon
 // acts on a confirmed conflict without moving the issue out of its phase: it asks the implementer,

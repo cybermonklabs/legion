@@ -1484,24 +1484,6 @@ func FirstConflictReadWaits(pr record.PullRequest) bool {
 	return pr.ConflictRead != nil && pr.ConflictRead.Head == pr.HeadSHA
 }
 
-// MergeStateFact is the kind of fact that asks whether GitHub's merge state is read for a pull
-// request (MergeStateReadOwed). Workflow's askMergeState names it from the fact it applied, and
-// workflow's basePush names MergeStateFactBasePush for each pull request its walk recorded the
-// push on.
-type MergeStateFact int
-
-const (
-	// MergeStateFactOther is a fact that moves neither the head nor the base: a review, a CI
-	// settlement, a push to the pull request's branch, whose synchronize is the fact that moves
-	// the head.
-	MergeStateFactOther MergeStateFact = iota
-	// MergeStateFactHeadMove is a fact that moves the pull request's head or opens it at one: the
-	// pull request opened or reopened, a synchronize.
-	MergeStateFactHeadMove
-	// MergeStateFactBasePush is a push to the base branch the pull request sits on.
-	MergeStateFactBasePush
-)
-
 // MergeForwardStands says whether a merge forward is asked, and stands, where issue stands, on
 // line, the phases its task walks (the workflow's Walk.Line: one for each step, then retro and
 // merging; phase.Order for an issue with no plan rows): implementing, where the work already is,
@@ -1530,23 +1512,22 @@ func MergeForwardStands(issue record.Issue, line []phase.Phase) bool {
 	return at == phase.Implementing && implementing >= 0 || implementing >= 0 && here > implementing
 }
 
-// MergeStateReadOwed asks for a read when the head or base of an active issue's open pull request
-// moves. Either move can introduce a conflict, and GitHub sends no pull request event for a move
-// of its base. This read can find a conflict even where no merge forward is needed yet. The
-// workflow separately asks for reads for a review round that waits on GitHub's answer.
-func MergeStateReadOwed(issue record.Issue, fact MergeStateFact) bool {
-	return (fact == MergeStateFactHeadMove || fact == MergeStateFactBasePush) && record.InWorkflow(issue)
+// ConflictDefersForRound protects testing and reviewing from a new merge request, including
+// when an issue is held from one of those phases. A completed technical review is handled
+// separately by the workflow because it must know which head the review covered.
+func ConflictDefersForRound(issue record.Issue) bool {
+	at := record.StandsAt(issue)
+	return at == phase.Testing || at == phase.Reviewing
 }
 
-// ConflictNeedsMerge is R0's decision on a confirmed conflict (dispatch://INFRA-4374 R0): why the
-// head that conflicts with its base must be merged forward now, or "" when nothing needs that yet,
-// and the conflict is recorded and nothing else is done. line is the phases the issue's task walks
-// (the workflow's Walk.Line: one for each step, then retro and merging). The reasons are read in
-// this order, and the first that holds is the answer:
+// ConflictNeedsMerge gives the reason to merge a confirmed conflict before advancing the
+// workflow, or an empty reason to record the conflict without requesting a merge. The first
+// matching condition decides. The line is the order of the task's phases.
 //
 //   - record.ConflictMergeNext: the issue stands in merging, or is held from it. The merge is the
 //     merger's next step, GitHub merges no head that conflicts with its base, and the merger merges
 //     the base forward itself (record.MergeForwardAsker, cybermonklabs/legion#4979).
+//   - "": testing and reviewing keep their round for every base rule.
 //   - "": the merge comes next for the issue before merging (MergeComesNext): it stands in retro,
 //     or in accepting where no step of its task follows the acceptance, or is held from one of
 //     them. Every step of the task has run, so the conflict waits for merging, where the merger
@@ -1562,8 +1543,6 @@ func MergeStateReadOwed(issue record.Issue, fact MergeStateFact) bool {
 //   - record.ConflictRequiresCurrent: a ruleset of the base requires a pull request to be current
 //     with it (rules.Strict), so the head cannot merge whatever its checks say until the base is
 //     merged into it.
-//   - "": a missing or red required check does not interrupt a tester's round. Keep the
-//     confirmed conflict on record so the move into merging still asks for the merge forward.
 //   - record.ConflictCheckNotGreen: a context the base requires (rules.Required) is not green on
 //     the head (green, which is GreenContexts of the pull request). GitHub runs no checks on a
 //     head that conflicts with its base, so a required check that has not passed there never
@@ -1582,14 +1561,12 @@ func ConflictNeedsMerge(issue record.Issue, line []phase.Phase, rules *record.Ba
 	switch {
 	case record.StandsIn(issue, phase.Merging):
 		return record.ConflictMergeNext
-	case MergeComesNext(issue, line):
+	case ConflictDefersForRound(issue) || MergeComesNext(issue, line):
 		return ""
 	case rules == nil || rules.Unread != "":
 		return record.ConflictRulesUnread
 	case rules.Strict:
 		return record.ConflictRequiresCurrent
-	case record.StandsIn(issue, phase.Testing):
-		return ""
 	}
 	for _, required := range rules.Required {
 		if at := sort.SearchStrings(green, required); at == len(green) || green[at] != required {
@@ -1659,19 +1636,9 @@ func GreenContexts(pr record.PullRequest) []string {
 	return once
 }
 
-// ConflictRound says whether a backward move made now is a round a conflict with the base caused:
-// the record holds the pull request's own recorded head in a confirmed conflict
-// (record.PullRequest.ConflictingHead, which only the second CONFLICTING read of that head writes,
-// workflow's mergeability), whatever fact is making the move. The exemption keys on that mark
-// rather than on the cause, because every way back out of a conflicting head is the same round of
-// work - a reviewer's request for changes, a tester's fail, a worker's backward move to any
-// earlier step of its task - and what the conflict needs is the one forward merge, which the
-// implementer makes. That merge moves
-// the recorded head, the mark no longer equals it, and the next rejection counts, which is how the
-// exemption ends without a write of its own. The same mark is what says a head needs merging
-// forward before it can merge at all: an approval of it ends its review round (workflow's
-// reviewRound), and a move into accepting, retro or merging at it asks for the merge forward
-// (workflow's mergeForwardOnEntry).
+// ConflictRound reports a confirmed conflict at the current head. The second conflicting read
+// marks the head, and a mergeable read clears it. The review round, its cap and the merge on
+// phase entry use this mark. The work-back count also needs an outstanding merge request.
 func ConflictRound(pr record.PullRequest) bool {
 	return pr.ConflictingHead != "" && pr.ConflictingHead == pr.HeadSHA
 }

@@ -47,7 +47,7 @@
 // What the proof stands in for lies outside the change. The broker is a native nats-server the
 // script starts and names in LEGION_E2E_NATS_URL. GitHub is the harness's REST stand-in for the
 // issue's pull request (liveGitHub, in live_issue_proof_test.go), which answers the head
-// conflicting from the moment the driver says so, with the base's rules (conflictBaseRules). The
+// conflicting from the moment the driver says so, with the base's rules (conflictRulesFor). The
 // minute between the two reads is the daemon's own (workflow's conflictConfirmWait); no seam a
 // test may set shortens it, so step 1 waits it out. Dispatch is the board the package's
 // whole-daemon live proofs share (liveDispatch), which keeps every status the daemon writes, and
@@ -130,7 +130,7 @@ func newConflictMergerLive(t *testing.T) *conflictMergerLive {
 	t.Helper()
 	r := &conflictMergerLive{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/conflict-merger.sh",
 		conflictBase, "the accepted issue whose head starts conflicting with its base")}}
-	r.serveGitHub(&liveGitHub{sha: mergerAcceptedHead, also: conflictBaseRules()})
+	r.serveGitHub(&liveGitHub{sha: mergerAcceptedHead, also: conflictRulesFor(conflictBase, false)})
 	r.seed()
 	r.bootLogged()
 	r.watch = watchPhase(t, r.d, r.key)
@@ -193,8 +193,8 @@ func (r *conflictMergerLive) seed() {
 }
 
 // Step 1. Another pull request lands on the base and GitHub answers the accepted head conflicting
-// with it. The push onto the base asks the daemon to read every open pull request on that base
-// (classify.MergeStateReadOwed: the issue stands in accepting), and this read is its first
+// with it. The push onto the base asks the daemon to read open pull requests of active issues
+// on that base. This read is its first
 // conflicting one: the daemon queues its second read a minute on. The second read confirms the
 // conflict, and the daemon records it (record.PullRequest.ConflictingHead) and asks nobody
 // (classify.ConflictNeedsMerge answers none in accepting), logging a confirmed conflict that needs
@@ -225,8 +225,7 @@ func (r *conflictMergerLive) acceptingRecordsTheConflict() {
 		t.Fatalf("the daemon logged %q for %s in accepting with %v, want no merge forward asked before merging", asked[0].Message, r.key, asked[0].Attrs)
 	}
 	told := r.awaitHeard(claim.RoleArchitect, 1, bound)
-	want := fmt.Sprintf("Pull request https://github.com/%s/pull/%d at %s conflicts with %s. No merge forward was requested.",
-		liveRepo, r.number, mergerAcceptedHead, conflictBase)
+	want := record.ConflictNotice(&record.PullRequest{Repo: liveRepo, Number: r.number, HeadSHA: mergerAcceptedHead, Base: conflictBase})
 	if len(told) != 1 || told[0].Message != want {
 		t.Fatalf("the architect received %+v, want only %q", told, want)
 	}
@@ -242,7 +241,7 @@ func (r *conflictMergerLive) acceptingRecordsTheConflict() {
 		t.Fatalf("the role topics of %s refused %v publishes after the conflict, want %v as before", r.key, refused, r.refused)
 	}
 	r.note("read back: the architect alone received an informational conflict message, and no merge was requested")
-	pr := r.pullRequest()
+	pr := r.pullRequestOf(r.key)
 	if pr.ConflictingHead != mergerAcceptedHead || pr.MergeForward != nil {
 		t.Fatalf("the record of #%d holds conflicting head %q and merge forward %+v, want the conflict of %s recorded and no merge forward",
 			r.number, pr.ConflictingHead, pr.MergeForward, mergerAcceptedHead)
@@ -288,7 +287,7 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 	if asked := r.loggedFor(conflictAskedLine, r.key); len(asked) != 0 {
 		t.Fatalf("the daemon logged %q for %s with %v, want no merge forward asked in retro", asked[0].Message, r.key, asked[0].Attrs)
 	}
-	if pr := r.pullRequest(); pr.MergeForward != nil {
+	if pr := r.pullRequestOf(r.key); pr.MergeForward != nil {
 		t.Fatalf("the record of #%d holds merge forward %+v in retro, want none: the conflict waits for merging", r.number, pr.MergeForward)
 	}
 	if notices := r.architectNoticesSince(); len(notices) != 0 {
@@ -424,7 +423,7 @@ func (r *conflictMergerLive) mergerMergeLands() {
 	r.note("read back: the reviewer's role topic took the review ask — %s", asked[0].Message)
 	logged := r.awaitLogged("workflow: the merge forward landed", r.key, bound)
 	r.note("read back: the daemon logged %q for %s: head %v, landed %v, phase %v", logged.Message, r.key, logged.Attrs["head"], logged.Attrs["landed"], logged.Attrs["phase"])
-	pr := r.pullRequest()
+	pr := r.pullRequestOf(r.key)
 	if m := pr.MergeForward; m == nil || m.Asked() != claim.RoleMerger || m.Head != mergerAcceptedHead || m.Landed != mergerMergeHead || !m.ReviewAsked {
 		t.Fatalf("the record of #%d holds merge forward %+v, want the merger's merge of %s landed at %s with the review asked", r.number, pr.MergeForward, mergerAcceptedHead, mergerMergeHead)
 	}
@@ -585,14 +584,13 @@ func (r *conflictMergerLive) mergerPromptAsLaunched() {
 }
 
 // noMergeForwardTo holds that no merge-forward message of the issue was addressed to role: the
-// daemon logs every such message it delivers or ends undelivered with the role it names, and no
-// line of the whole run names role. The control is the merger's own delivery, which must be logged.
+// daemon logs every such message it delivers or ends undelivered with the role it names
+// (mergeForwardsLogged), and no line of the whole run names role. The control is the merger's own
+// delivery, which must be logged.
 func (r *conflictMergerLive) noMergeForwardTo(role claim.Role) {
 	t := r.t
 	t.Helper()
-	lines := r.logged.matching(func(kept loggedRecord) bool {
-		return strings.HasPrefix(kept.Message, "outbox merge-forward message") && kept.Attrs["issue"] == r.key
-	})
+	lines := r.mergeForwardsLogged(r.key)
 	var roles []string
 	for _, line := range lines {
 		named := fmt.Sprint(line.Attrs["role"])
@@ -605,22 +603,6 @@ func (r *conflictMergerLive) noMergeForwardTo(role claim.Role) {
 		t.Fatalf("the daemon logged the merge-forward messages %v for %s, want the merger's ask among them: a log that names none proves nothing", roles, r.key)
 	}
 	r.note("read back: the daemon logged merge-forward messages of %s to %v, none to the %s", r.key, roles, role)
-}
-
-// pullRequest is the issue's pull request as the store records it, which no route shows whole: its
-// conflicting head and its merge forward.
-func (r *conflictMergerLive) pullRequest() record.PullRequest {
-	r.t.Helper()
-	var pr *record.PullRequest
-	r.write("nothing: a read of the pull request of "+r.key, func(tx pgx.Tx) error {
-		var err error
-		pr, err = r.records.PullRequest(context.Background(), tx, r.key)
-		return err
-	})
-	if pr == nil {
-		r.t.Fatalf("the store records no pull request for %s", r.key)
-	}
-	return *pr
 }
 
 // phaseChangedLine is the line the daemon logs for each move of an issue its transition table

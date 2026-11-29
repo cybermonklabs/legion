@@ -1,8 +1,12 @@
 kind: Fixed
 body: |-
-    Missing or failed required checks no longer stop a tester's round when the pull request
-    conflicts with its base. If the daemon does not request a merge, it tells the phase owner
-    about the confirmed conflict once per pull request head.
+    A confirmed base conflict no longer interrupts active testing or review, even if rules are
+    strict or unreadable. Entry to either phase withdraws an earlier merge request. If required
+    CI cannot run on the conflicting head, the daemon can request a merge after the reviewer
+    records its technical review. The new head still needs its own approval and required checks.
+    A base push reads every active pull request on that base in GraphQL batches. A head change
+    reads its own pull request. The daemon tells the phase owner once per head when it confirms
+    a conflict without asking for a merge.
 time: 2026-11-29T07:16:31Z
 custom:
     Issue: pr6233

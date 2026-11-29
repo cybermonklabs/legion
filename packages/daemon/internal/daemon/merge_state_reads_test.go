@@ -153,7 +153,7 @@ func TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown(t *testing.T) {
 	forever := func(int32) pullAnswer { return unknownPull }
 
 	t.Run("unknown five times and then CONFLICTING is recorded and reaches R0's decision", func(t *testing.T) {
-		rig := newReadRig(t, approvedCapture, func(read int32) pullAnswer {
+		rig := newReadRig(t, captureInImplementing, func(read int32) pullAnswer {
 			if read <= mergeStateLadderReads {
 				return unknownPull
 			}
@@ -347,8 +347,8 @@ func TestTheMergeStateFollowsGitHubAfterASecondReadEndsOnUnknown(t *testing.T) {
 // INFRA-4374 R4): a start read that finds GitHub still computing the head's merge - merge state
 // `unknown`, or `mergeable` null - queues a ladder for the issue, which reads GitHub again and
 // records the state it answers then. A start read that answers a state queues none. The issue
-// stands in testing, where none of the facts these reads apply owes a read
-// (classify.MergeStateReadOwed), so a ladder here is the start read's alone.
+// stands in testing, where these merge-state answers queue no additional read. Only the start
+// read queues a ladder.
 func TestTheMergeStateFollowsGitHubAcrossARestart(t *testing.T) {
 	t.Parallel()
 	const pull = `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},`

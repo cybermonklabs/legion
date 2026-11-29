@@ -117,6 +117,17 @@ func marksConflicting(t *testing.T, pool *pgxpool.Pool, engine *Engine, head str
 	applyRefusingNothing(t, pool, engine, read)
 }
 
+// marksConflictWithPendingMerge models a conflict for which an older daemon had asked for a
+// merge in testing, without replacing the current head.
+func marksConflictWithPendingMerge(t *testing.T, pool *pgxpool.Pool, engine *Engine, head string) {
+	t.Helper()
+	marksConflicting(t, pool, engine, head)
+	pr := recordedPR(t, pool, "LEGION-208")
+	pr.MergeForward = &record.MergeForward{Head: head, Base: "main", Role: claim.RoleImplementer,
+		Phase: phase.Testing, Why: record.ConflictCheckNotGreen, AskedAt: engine.now()}
+	seedPR(t, pool, pr)
+}
+
 // Every move back is counted under its own "<from>-<to>" pair, and the pass the daemon has always
 // kept rises with all of them.
 //
@@ -129,11 +140,8 @@ func marksConflicting(t *testing.T, pool *pgxpool.Pool, engine *Engine, head str
 // architect's two moves are the same role's, made from the same phase: what tells them apart is
 // the phase they send the work to, which is half of what a pair is.
 //
-// The fifth move is made while the daemon's record holds the head conflicting with its base. It
-// raises no pair at all: nobody sent the work back, so the move is of no kind a hook or an
-// operator counts (recordPass). The pass rises on all five, because a phase completion's key is
-// built from it (record.PhaseRow.Pass, api's handoffPosition) and two passes through
-// one phase that carried the same number would collide.
+// The fifth move is made while the conflicting head has an outstanding merge request. It
+// raises no pair. The pass still rises because the phase completion key uses it.
 //
 // The review rounds review_round_cap bounds are counted apart from the pairs, and only a review
 // that requested changes opens one (recordRound): of the five moves here the one review's is the
@@ -178,9 +186,7 @@ func TestEveryBackwardMoveIsCountedByItsPair(t *testing.T) {
 		t.Fatalf("after the four moves back the implementer's row counts %d review rounds of which %d conflict rounds, want the one review's round and no conflict round: a round is a review that requested changes alone (recordRound), and none of these was made at a conflicting head", rounds, conflicts)
 	}
 
-	// The fifth move is made while the record holds the pull request's own head conflicting with
-	// its base, which is what keeps it out of the pairs whatever fact makes the move.
-	marksConflicting(t, pool, engine, headOne)
+	marksConflictWithPendingMerge(t, pool, engine, headOne)
 	testerFails(t, pool, engine, "2")
 
 	if pass := implementerPass(t, pool); pass != 5 {

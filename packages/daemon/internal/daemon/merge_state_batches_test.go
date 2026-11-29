@@ -283,11 +283,11 @@ func pushOntoMain(t *testing.T, pool *store.Pool, w *workflowRuntime, after stri
 }
 
 // A push to a base owes a read of the merge state of every open pull request on it whose issue
-// is still in the workflow (classify.MergeStateReadOwed), and the daemon reads them in GraphQL
+// is still in the workflow. The daemon reads them in GraphQL
 // queries that ask for those pull requests alone, by number, baseReadChunk to a query (two here):
 // no listing of the base's open pull requests, which on a busy repository GitHub cannot answer
 // within its 10 s, and no GET /pulls/{number} of each. Each owed pull request's answer is applied
-// as that GET's would be, including the issue in implementing.
+// as that GET's would be. A backlog issue's pull request on the same base is not read.
 func TestABasePushReadsItsOwedPullRequestsByNumberInChunks(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -295,7 +295,8 @@ func TestABasePushReadsItsOwedPullRequestsByNumberInChunks(t *testing.T) {
 	seedOnMain(t, pool, "CAPTURE-2", 87, phase.Testing, "testing", "V")
 	seedOnMain(t, pool, "CAPTURE-3", 88, phase.Testing, "testing", "W")
 	seedOnMain(t, pool, "CAPTURE-4", 89, phase.Implementing, "in_progress", "X")
-	states := map[int]string{86: "BLOCKED", 87: "BEHIND", 88: "UNSTABLE", 89: "BEHIND"}
+	seedOnMain(t, pool, "CAPTURE-5", 90, phase.Implementing, "backlog", "Y")
+	states := map[int]string{86: "BLOCKED", 87: "BEHIND", 88: "UNSTABLE", 89: "BEHIND", 90: "DIRTY"}
 	rig := newBatchRig(t, pool, func(_ int32, asked []int, _ http.Header) (int, string) {
 		var nodes []map[string]any
 		for _, number := range asked {
@@ -318,6 +319,9 @@ func TestABasePushReadsItsOwedPullRequestsByNumberInChunks(t *testing.T) {
 	})
 	if asked := rig.askedOf(); len(asked) != 2 || !slices.Equal(asked[0], []int{86, 87}) || !slices.Equal(asked[1], []int{88, 89}) {
 		t.Fatalf("the push asked GitHub for %v, want two queries, [86 87] and [88 89]", asked)
+	}
+	if pr := recordedPull(t, pool, "CAPTURE-5"); pr.MergeState != record.MergeStateClean || pr.Mergeability != record.MergeabilityMergeable || pr.ConflictRead != nil {
+		t.Fatalf("the backlog pull request holds %s/%s and conflict read %+v, want no new read", pr.Mergeability, pr.MergeState, pr.ConflictRead)
 	}
 	if got := rig.rest.Load(); got != 0 {
 		t.Fatalf("the push made %d REST reads, want none", got)

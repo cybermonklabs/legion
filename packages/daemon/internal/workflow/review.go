@@ -322,13 +322,24 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
+	var reviewer record.PhaseRow
+	if issue.Phase == phase.Reviewing {
+		reviewer, err = e.phaseRow(ctx, tx, issue.Key, claim.RoleReviewer)
+		if err != nil {
+			return intake.Result{}, err
+		}
+	}
 	if decide {
 		w, err := e.walk(ctx, tx, *issue)
 		if err != nil {
 			return intake.Result{}, err
 		}
 		green := classify.GreenContexts(*pr)
-		if why := classify.ConflictNeedsMerge(*issue, w.Line, fact.Rules, green); why != "" {
+		why := classify.ConflictNeedsMerge(*issue, w.Line, fact.Rules, green)
+		if issue.Phase == phase.Reviewing && reviewedConflictingHead(reviewer, pr) {
+			why = conflictPreventsReviewChecks(pr, fact.Rules)
+		}
+		if why != "" {
 			if err := e.mergeForward(ctx, tx, *issue, w.Line, pr, why); err != nil {
 				return intake.Result{}, err
 			}
@@ -348,7 +359,11 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 			return intake.Result{}, err
 		}
 	}
-	return intake.Result{}, e.reaskRound(ctx, tx, *issue, pr, prior, byMergeState)
+	if issue.Phase != phase.Reviewing {
+		return intake.Result{}, nil
+	}
+	_, err = e.settleRound(ctx, tx, *issue, reviewer, pr, e.reviewRound(*issue, reviewer, &prior), byMergeState)
+	return intake.Result{}, err
 }
 
 // tellConfirmedConflict informs the role that owns the current step if no merge-forward message
@@ -361,15 +376,15 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, issue rec
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
+	if _, asked := record.OwedMergeForward(*pr, record.StandsAt(issue)); asked {
+		return nil
+	}
 	id := fmt.Sprintf("%s:%s:%d:%s", issue.Key, pr.Repo, pr.Number, pr.HeadSHA)
 	fresh, err := e.store.MarkProcessed(ctx, tx, "pr-conflict-told", id)
 	if err != nil || !fresh {
 		return err
 	}
-	if _, asked := record.OwedMergeForward(*pr, record.StandsAt(issue)); asked {
-		return nil
-	}
-	role, owner := RoleFor(issue.Phase), issue.Key
+	role, owner := RoleFor(record.StandsAt(issue)), issue.Key
 	if role == "" || role == claim.RoleArchitect {
 		owner, err = e.owningArchitect(ctx, tx, issue)
 		if err != nil {
@@ -377,12 +392,12 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, issue rec
 		}
 		role = claim.RoleArchitect
 	}
-	addressed, err := e.addressRoles(issue.Project, []roleRecipient{{issue: owner, role: role, row: issue.Key}}, nil)
+	addressed, err := e.addressRoles(issue.Project, []roleRecipient{{issue: owner, role: role, row: issue.Key}},
+		e.logUnnamable(ctx, "workflow: could not address a conflict notice", "pullRequest", pr.Number))
 	if err != nil {
 		return err
 	}
-	body := fmt.Sprintf("Pull request https://github.com/%s/pull/%d at %s conflicts with %s. No merge forward was requested.",
-		pr.Repo, pr.Number, pr.HeadSHA, pr.Base)
+	body := record.ConflictNotice(pr)
 	for _, to := range addressed {
 		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body}); err != nil {
 			return err
@@ -1530,6 +1545,36 @@ func (e *Engine) implementationReady(ctx context.Context, tx pgx.Tx, issue recor
 	return e.transition(ctx, tx, issue, TriggerImplementationReady, "", row, pr, "")
 }
 
+// reviewedConflictingHead reports a technical review recorded at the current conflicting head
+// without an approval or request for changes. It is not an approval and does not move the issue.
+func reviewedConflictingHead(row record.PhaseRow, pr *record.PullRequest) bool {
+	return pr != nil && pr.State == record.PullRequestOpen && classify.ConflictRound(*pr) &&
+		row.HandoffRecord != "" && row.HandoffCommit == pr.HeadSHA &&
+		(row.Decision == nil || row.Decision.State == "")
+}
+
+// conflictPreventsReviewChecks decides whether a completed technical review needs a merge before
+// approval. A strict base by itself does not prevent approval. A check that already ran and
+// failed is not missing, and a successful approval still requires the new head's own checks.
+func conflictPreventsReviewChecks(pr *record.PullRequest, rules *record.BaseRules) record.ConflictWhy {
+	if pr.HeadChecks == record.HeadChecksRunning {
+		return ""
+	}
+	if rules == nil || rules.Unread != "" {
+		return record.ConflictRulesUnread
+	}
+	for _, required := range rules.Required {
+		if !slices.ContainsFunc(pr.CheckRuns, func(run record.AttemptRun) bool {
+			return run.Name == required && run.Head == pr.HeadSHA
+		}) && !slices.ContainsFunc(pr.Statuses, func(status record.CommitStatus) bool {
+			return status.Context == required && status.StampedWith(pr.HeadSHA)
+		}) {
+			return record.ConflictCheckNotGreen
+		}
+	}
+	return ""
+}
+
 // settleRound acts on what issue's review round comes to (reviewRound, with row its reviewer's and
 // pr its pull request as the fact left them), and says whether it moved the issue. An ended round
 // moves on, its request for changes back to implementing; a stuck round is told to the architect,
@@ -1558,6 +1603,15 @@ func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	case roundStuck:
 		if r.cause == stuckMergeState {
 			return false, e.tellStuckMergeState(ctx, tx, issue, row, r, by)
+		}
+		if r.cause == stuckUndecided && reviewedConflictingHead(row, pr) {
+			if _, owed := record.OwedMergeForward(*pr, issue.Phase); owed {
+				return false, nil
+			}
+			if read := e.cfg.ReadMergeState; by == byCompletion && read != nil {
+				store.OnCommit(ctx, func() { read(issue.Key) })
+				return false, nil
+			}
 		}
 		// Every other cause is deduped against the round as this fact found it, which the record
 		// answers for.
@@ -1666,8 +1720,7 @@ func toldFinding(r round) record.StuckTold {
 // askMergeState asks the daemon to read GitHub's merge state for the pull request fact is of,
 // when the fact owes that read (mergeStateOwed, Config.ReadMergeState): the round the fact has
 // just been applied to leaves waiting on GitHub's answer for the head (round.waitsOnMergeState),
-// or the fact moves the head of an active issue's open pull request, which can introduce a
-// conflict with the base (classify.MergeStateReadOwed).
+// or the fact moves the head of an active issue's open pull request.
 // It is the engine's own account of what the round is owed rather than a second reading of
 // the record beside it, and it runs on the commit, so the fact's transaction waits for no GitHub
 // call.
@@ -1675,7 +1728,7 @@ func toldFinding(r round) record.StuckTold {
 // Every fact that can change GitHub's answer asks, and the list is this function's switch rather
 // than a sentence in a comment and nine calls spread through the handlers: the pull request's own
 // events, a push to it, a review, a CI settlement, and a push to the base it sits on. The switch
-// also names which of them move the head (classify.MergeStateFactHeadMove): the pull request
+// also names which of them move the head: the pull request
 // opened or reopened, and a synchronize, which is the fact that moves the head a push to the
 // branch carries (its case says why the push is not one). Apply calls it once, after the handler,
 // so a handler's own early return cannot drop the read and no handler recomputes the round
@@ -1697,14 +1750,14 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	}
 	var pr *record.PullRequest
 	var err error
-	kind := classify.MergeStateFactOther
+	moved := false
 	switch fact := fact.(type) {
 	case intake.PullRequestOpened:
 		pr, err = e.pullRequestRowByBranch(ctx, tx, fact.Repo, fact.Branch)
-		kind = classify.MergeStateFactHeadMove
+		moved = true
 	case intake.PullRequestSynchronized:
 		pr, err = e.pullRequestRowByBranch(ctx, tx, fact.Repo, fact.Branch)
-		kind = classify.MergeStateFactHeadMove
+		moved = true
 	case intake.Push:
 		// The push moves no head of the record: its synchronize, from GitHub or from the per-issue
 		// read (daemon's followHead), is the fact that moves the head, and the one a head move is
@@ -1729,7 +1782,7 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	if err != nil || pr == nil {
 		return err
 	}
-	owed, err := e.mergeStateOwed(ctx, tx, pr, kind)
+	owed, err := e.mergeStateOwed(ctx, tx, pr, moved)
 	if err != nil || !owed {
 		return err
 	}
@@ -1738,16 +1791,11 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	return nil
 }
 
-// mergeStateOwed asks for a read when the head or base of an active issue's pull request moves
-// (classify.MergeStateReadOwed). It also asks for one when the issue's review round waits on
-// GitHub's answer for the head (reviewRound's waitsOnMergeState), or ended by an approval the
-// fact did not move on, worked out
-// here only for a fact the gate owes no read for. It is the one decision both askMergeState, for a
-// fact of one pull request, and basePush, for each pull request on a pushed base, read by. A pull
-// request that is not open is owed nothing: it merges nothing until a reopen, which asks again,
-// and its round waits on no answer (classify.RoundWaitsOnMergeState holds only for an open one),
-// so the test of its state here saves the store reads below.
-func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, fact classify.MergeStateFact) (bool, error) {
+// mergeStateOwed asks for a read when the head or base of an active issue's pull request moves.
+// When a technical review is recorded on the conflicting head but a merge is not yet owed,
+// a new fact such as CI settling can change whether a merge is needed. An approved review
+// can also need an updated merge state to advance.
+func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, moved bool) (bool, error) {
 	if pr.State != record.PullRequestOpen {
 		return false, nil
 	}
@@ -1755,7 +1803,10 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	if err != nil || issue == nil {
 		return false, err
 	}
-	if classify.MergeStateReadOwed(*issue, fact) {
+	if !record.InWorkflow(*issue) {
+		return false, nil
+	}
+	if moved {
 		return true, nil
 	}
 	// The round's own answer matters only where the fact and the phase owe no read: every phase
@@ -1767,6 +1818,10 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	reviewer, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleReviewer)
 	if err != nil {
 		return false, err
+	}
+	if issue.Phase == phase.Reviewing && reviewedConflictingHead(reviewer, pr) {
+		_, owed := record.OwedMergeForward(*pr, issue.Phase)
+		return !owed, nil
 	}
 	r := e.reviewRound(*issue, reviewer, pr)
 	return r.waitsOnMergeState || r.outcome == roundApproved, nil
@@ -1788,11 +1843,9 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 // review requesting changes opens (recordRound): a hook standing on that count would never see a
 // tester's fail or a worker's own move back.
 //
-// A move the record holds as a conflict with the base raises no pair and fires no hook: nobody
-// sent the work back, so there is no move of a kind for a hook to count, and the pass it still
-// raises is the completion key's alone. Everything is written in the move's own transaction, so
-// a move the record holds and a prompt nobody wrote cannot happen, and nothing here holds the
-// move back: the transition starts the next role whatever a hook said.
+// A conflict with an outstanding merge request raises the pass for the completion key alone.
+// A recorded conflict without an outstanding request does not suppress a real backward move
+// or its hook. The count and hook prompt commit together with the move.
 //
 // waiting is whether the move's start is held because a Dispatch child of the issue is open, so
 // the issue goes to awaiting_children instead (dispatch://INFRA-3320 R10): the pass and the pair
@@ -1806,8 +1859,10 @@ func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	counts.Pass++
-	if pr != nil && classify.ConflictRound(*pr) {
-		return e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, task, counts)
+	if pr != nil {
+		if ask, open := record.OpenMergeForward(*pr); open && !ask.Withdrawn {
+			return e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, task, counts)
+		}
 	}
 	if counts.BackwardMoves == nil {
 		counts.BackwardMoves = make(map[string]int, 1)

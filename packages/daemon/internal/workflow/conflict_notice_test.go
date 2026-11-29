@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -48,7 +47,7 @@ func TestConfirmedConflictTellsTheCurrentRoleOncePerHead(t *testing.T) {
 			}
 			notice := func(head string) record.RoleMessage {
 				return record.RoleMessage{Role: treeRoleToken(t, key, tc.role),
-					Body: fmt.Sprintf("Pull request https://github.com/sjawhar/legion/pull/42 at %s conflicts with main. No merge forward was requested.", head)}
+					Body: record.ConflictNotice(&record.PullRequest{Repo: pr.Repo, Number: pr.Number, HeadSHA: head, Base: pr.Base})}
 			}
 			assertRoleMessages(t, pool, key, []record.RoleMessage{notice(conflictHead)})
 
@@ -77,4 +76,19 @@ func TestConfirmedConflictTellsTheCurrentRoleOncePerHead(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a merge request already covers the conflict", func(t *testing.T) {
+		pool := seedConflictIssue(t, phase.Implementing, "in_progress", record.PullRequest{})
+		confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+		askedOnce(t, pool, phase.Implementing, "in_progress", record.ConflictCheckNotGreen, "")
+		assertRoleMessages(t, pool, key, nil)
+	})
+	t.Run("a held tester is told on the tester topic", func(t *testing.T) {
+		pool := seedConflictIssue(t, phase.Testing, "testing", record.PullRequest{})
+		holdFrom(t, pool, key, phase.Testing)
+		confirmsConflict(t, pool, &record.BaseRules{Strict: true})
+		pr := recordedPR(t, pool, key)
+		assertRoleMessages(t, pool, key, []record.RoleMessage{{
+			Role: treeRoleToken(t, key, claim.RoleTester), Body: record.ConflictNotice(&pr),
+		}})
+	})
 }

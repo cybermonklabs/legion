@@ -46,8 +46,8 @@ func clearsConflicting(t *testing.T, pool *pgxpool.Pool, engine *Engine, head st
 // A build that counted every move back for both hooks fires the second hook at the third move
 // back of the run, which is a tester's and two reviews, where the hook has counted two of its
 // own; a build that read the first hook of the list and stopped leaves the second hook's firings
-// missing altogether. The move made at a conflicting head fires neither hook, since it raised no
-// pair: nobody sent the work back. Every move whose hook's count is not a multiple fires nothing,
+// missing altogether. The move while a merge is outstanding raises no pair and fires neither
+// hook. Every move whose hook's count is not a multiple fires nothing,
 // which is what the steps between the firings read.
 func TestAHookFiresOnTheMovesItSelects(t *testing.T) {
 	t.Parallel()
@@ -91,9 +91,9 @@ func TestAHookFiresOnTheMovesItSelects(t *testing.T) {
 			reviewLoop: []int{3},
 		},
 		{
-			moved: "a tester's fail at a head the record holds conflicting with its base, which raises no pair",
+			moved: "a tester's fail while a merge request is outstanding, which raises no pair",
 			drive: func() {
-				marksConflicting(t, pool, engine, headOne)
+				marksConflictWithPendingMerge(t, pool, engine, headOne)
 				testerFails(t, pool, engine, "2")
 				clearsConflicting(t, pool, engine, headOne)
 			},
