@@ -294,13 +294,9 @@ func (w *workflowRuntime) hearBackfilled(ctx context.Context, spelled string) er
 		return err
 	}
 	store.OnCommit(ctx, func() {
-		if err := w.hearRepository(ctx, repo); err != nil {
-			w.log.Error("workflow: GitHub intake could not hear the backfilled repository", "repo", repo.String(), "error", err)
-		}
+		w.hearOrLog(ctx, repo, "workflow: GitHub intake could not hear the backfilled repository")
 		if partner, paired := w.repositories.renames.Partner(repo.String()); paired {
-			if err := w.hearRepository(ctx, partner); err != nil {
-				w.log.Error("workflow: GitHub intake could not hear the backfilled repository's rename partner", "repo", partner.String(), "error", err)
-			}
+			w.hearOrLog(ctx, partner, "workflow: GitHub intake could not hear the backfilled repository's rename partner")
 		}
 		w.wakeLive()
 	})

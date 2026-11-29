@@ -3,6 +3,7 @@ package intake
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -46,11 +47,7 @@ type heldRig struct {
 // newHeldRig starts a heldRig, the hub run with options beside the held entry's own.
 func newHeldRig(t *testing.T, options ...testnatscallout.Option) *heldRig {
 	t.Helper()
-	options = append([]testnatscallout.Option{
-		testnatscallout.WithExchange(map[string]testnatscallout.ExchangeEntry{daemonGrantAccount: {Person: heldPerson, Projects: []string{"CAPTURE"}}}),
-		testnatscallout.WithDispatch(testnatscallout.Dispatch{Seen: map[string][]string{"CAPTURE": {heldPerson}}, MemberKinds: map[string]string{heldPerson: "full"}}),
-	}, options...)
-	hub := testnatscallout.Start(t, "daemon/-/-="+daemonGrantAccount, readDaemonGrantToken, options...)
+	hub := testnatscallout.Start(t, "daemon/-/-="+daemonGrantAccount, readDaemonGrantToken, append(heldOptions(), options...)...)
 	conn := hub.Admin(t)
 	admin, err := jetstream.New(conn)
 	if err != nil {
@@ -66,6 +63,14 @@ func newHeldRig(t *testing.T, options ...testnatscallout.Option) *heldRig {
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	return &heldRig{hub: hub, admin: admin, conn: conn, stream: stream, pool: pool, logs: logs, spec: consumerSpec(logs), token: daemonGrantTokenFile(t)}
+}
+
+// heldOptions sets up the exchange entry and its full member's access to CAPTURE.
+func heldOptions() []testnatscallout.Option {
+	return []testnatscallout.Option{
+		testnatscallout.WithExchange(map[string]testnatscallout.ExchangeEntry{daemonGrantAccount: {Person: heldPerson, Projects: []string{"CAPTURE"}}}),
+		testnatscallout.WithDispatch(testnatscallout.Dispatch{Seen: map[string][]string{"CAPTURE": {heldPerson}}, MemberKinds: map[string]string{heldPerson: "full"}}),
+	}
 }
 
 // connect is the daemon's connection by its service token (natsauth.ConnectService, as the
@@ -86,9 +91,31 @@ func (r *heldRig) connect(t *testing.T, which string) jetstream.JetStream {
 	return js
 }
 
+// connectStatic opens JetStream as a static user with the held account's inbox prefix.
+func (r *heldRig) connectStatic(t *testing.T, seed, which string) jetstream.JetStream {
+	t.Helper()
+	return connectStaticHeld(t, r.hub, seed, which, r.spec.Logger)
+}
+
+// connectStaticHeld closes the static user's connection when t ends.
+func connectStaticHeld(t *testing.T, hub *testnatscallout.Hub, seed, which string, logger *slog.Logger) jetstream.JetStream {
+	t.Helper()
+	conn, err := natsauth.Connect([]string{hub.URL()}, seed, t.Name()+" "+which,
+		nats.CustomInboxPrefix(natsgrant.InboxPrefix(daemonGrantAccount)), natsauth.LogEvents(logger))
+	if err != nil {
+		t.Fatalf("connect as %s: %v", which, err)
+	}
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatalf("open JetStream as %s: %v", which, err)
+	}
+	return js
+}
+
 // refusals is every line in which the daemon's log or the hub's server log names a permission the
 // server refused the daemon (daemonGrantRefusals).
-func (r *heldRig) refusals() string { return daemonGrantRefusals(r.logs, r.hub) }
+func (r *heldRig) refusals() string { return daemonGrantRefusals(r.logs, r.hub.ServerLog()) }
 
 // watchCreates is every consumer create or update the server is asked for, by anyone, from now on
 // (a subscription of the admin's on the API subject of every create, which a core subscriber is
@@ -105,27 +132,55 @@ func (r *heldRig) watchCreates(t *testing.T) *nats.Subscription {
 	return watch
 }
 
-// consumerCreates is the subject of each create watch was handed since the last read, in order,
-// read until none comes for 200 ms.
-func consumerCreates(watch *nats.Subscription) []string {
-	var creates []string
-	for {
-		message, err := watch.NextMsg(200 * time.Millisecond)
+// consumerCreates flushes the admin connection and reads the creates already queued on watch.
+func (r *heldRig) consumerCreates(t *testing.T, watch *nats.Subscription) []string {
+	t.Helper()
+	if err := r.conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush before reading the watched consumer creates: %v", err)
+	}
+	pending, _, err := watch.Pending()
+	if err != nil {
+		t.Fatalf("count queued consumer creates: %v", err)
+	}
+	creates := make([]string, 0, pending)
+	for range pending {
+		message, err := watch.NextMsg(0)
 		if err != nil {
-			return creates
+			t.Fatalf("read a queued consumer create: %v", err)
 		}
 		creates = append(creates, message.Subject)
 	}
+	return creates
+}
+
+// awaitRefusedRequest cancels a request after the server logs its permission refusal.
+func (r *heldRig) awaitRefusedRequest(t *testing.T, subject string, request func(context.Context) error) error {
+	t.Helper()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- request(ctx) }()
+	testwait.Eventually(t, "the server refusing "+subject, func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("request on %s returned %v before cancellation: want it refused without an answer\n%s", subject, err, r.refusals())
+		default:
+		}
+		return strings.Contains(r.refusals(), subject)
+	})
+	cancel()
+	err := testwait.Receive(t, "the refused request on "+subject+" to end", done)
+	if err == nil {
+		t.Fatalf("request on %s succeeded despite the refusal", subject)
+	}
+	return err
 }
 
 // pullRequestOpenedOn is the opened of repo#number on LEGION-208's branch, an event of its own,
 // published on repo's subjects (githubRepositoryPrefix).
 func pullRequestOpenedOn(t *testing.T, repo string, number int) (subject string, data []byte) {
 	t.Helper()
-	data = envelopeJSON(t, fmt.Sprintf("pr-opened-%s-%d", repo, number), "github", fmt.Sprintf(`{"action":"opened","author":"author","base_ref":"main",`+
-		`"body":"Dispatch: LEGION-208","head_ref":"legion/LEGION-208","head_sha":"head-%d","kind":"pr","merged":"false","number":"%d",`+
-		`"repo":%q,"title":"a pull request","updated_at":"2026-09-23T00:00:00Z","url":"https://github.com/%s/pull/%d"}`,
-		number, number, repo, repo, number))
+	data = pullRequestOpenedEnvelopeFor(t, repo, number, fmt.Sprintf("pr-opened-%s-%d", repo, number))
 	return fmt.Sprintf("%s.pr.%d", githubRepositoryPrefix(ghrepo.MustParse(repo)), number), data
 }
 
@@ -145,7 +200,7 @@ func TestARepositoryAddedMidRunIsHeardWithNoConsumerCall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenConsumers under the held grant: %v\n%s", err, rig.refusals())
 	}
-	if creates := consumerCreates(watch); len(creates) != len(tableNames(rig.spec.Project)) {
+	if creates := rig.consumerCreates(t, watch); len(creates) != len(tableNames(rig.spec.Project)) {
 		t.Fatalf("the boot asked for creates %q, want one for each consumer of the table, so the watch shows nothing", creates)
 	}
 	stop := runConsumers(t, consumers, factMarks())
@@ -168,7 +223,7 @@ func TestARepositoryAddedMidRunIsHeardWithNoConsumerCall(t *testing.T) {
 	if got := writeHandlers(t, rig.pool); !slices.Equal(got, []string{"pr-6"}) {
 		t.Fatalf("applied %q, want pr-6 once", got)
 	}
-	if creates := consumerCreates(watch); len(creates) != 0 {
+	if creates := rig.consumerCreates(t, watch); len(creates) != 0 {
 		t.Fatalf("the server was asked for consumer creates %q after the boot, want none", creates)
 	}
 	if lines := rig.refusals(); lines != "" {
@@ -176,17 +231,13 @@ func TestARepositoryAddedMidRunIsHeardWithNoConsumerCall(t *testing.T) {
 	}
 
 	// Control: the earlier release's update, one filter per repository.
-	refused, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	_, err = rig.connect(t, "control").CreateOrUpdateConsumer(refused, notificationStream, jetstream.ConsumerConfig{
-		Durable: github, AckPolicy: jetstream.AckExplicitPolicy,
-		FilterSubjects: []string{githubRepositoryPrefix(capturedRepositories[0]) + ".>", githubRepositoryPrefix(ghrepo.MustParse("acme/added")) + ".>"},
-	})
-	if err == nil {
-		t.Fatal("the earlier release's per-repository update of the GitHub consumer went through the held grant, so this test shows nothing")
-	}
-	testwait.Eventually(t, "a refusal naming the earlier release's per-repository update", func() bool {
-		return strings.Contains(rig.refusals(), "$JS.API.CONSUMER.CREATE."+notificationStream+"."+github)
+	control := rig.connect(t, "control")
+	rig.awaitRefusedRequest(t, "$JS.API.CONSUMER.CREATE."+notificationStream+"."+github, func(ctx context.Context) error {
+		_, err := control.CreateOrUpdateConsumer(ctx, notificationStream, jetstream.ConsumerConfig{
+			Durable: github, AckPolicy: jetstream.AckExplicitPolicy,
+			FilterSubjects: []string{githubRepositoryPrefix(capturedRepositories[0]) + ".>", githubRepositoryPrefix(ghrepo.MustParse("acme/added")) + ".>"},
+		})
+		return err
 	})
 }
 
@@ -195,16 +246,29 @@ func TestARepositoryAddedMidRunIsHeardWithNoConsumerCall(t *testing.T) {
 // drop names taken out.
 func heldGrant(t *testing.T, drop ...string) natsgrant.Permissions {
 	t.Helper()
+	removed := 0
+	grant := heldGrantWithout(t, func(subject string) bool {
+		if !slices.Contains(drop, subject) {
+			return false
+		}
+		removed++
+		return true
+	})
+	if removed != len(drop) {
+		t.Fatalf("the held grant did not publish every entry in %q", drop)
+	}
+	return grant
+}
+
+// heldGrantWithout removes every publish entry matched by drop. Nil keeps the full grant.
+func heldGrantWithout(t *testing.T, drop func(subject string) bool) natsgrant.Permissions {
+	t.Helper()
 	grant, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"CAPTURE"}, daemonGrantAccount)
 	if err != nil {
 		t.Fatalf("WithinProjects: %v", err)
 	}
-	for _, entry := range drop {
-		held := len(grant.Publish)
-		grant.Publish = slices.DeleteFunc(grant.Publish, func(subject string) bool { return subject == entry })
-		if len(grant.Publish) != held-1 {
-			t.Fatalf("the held grant does not publish %s: %q", entry, grant.Publish)
-		}
+	if drop != nil {
+		grant.Publish = slices.DeleteFunc(grant.Publish, drop)
 	}
 	return grant
 }

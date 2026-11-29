@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -249,8 +248,7 @@ func configOf(fields map[string]any) map[string]any { return fields["config"].(m
 // its own replaced, is the fixture's (written by -update, and failing the row when the server's
 // answer moves), the probe's reading of it is the shape's, and the same reading comes from the
 // fixture read back through a stand-in connection, which is what the parser's tests read
-// (TestAProbeAnswerThatIsNotThisCreatesReadsAsUnconfirmed). Probing leaves the stream's consumers
-// as they were once the probe's inactive threshold passed.
+// (TestAProbeAnswerThatIsNotThisCreatesReadsAsUnconfirmed).
 func TestTheProbeAnswersAreTheServers(t *testing.T) {
 	t.Parallel()
 	row := tableRow("CAPTURE", "dispatch")
@@ -453,22 +451,10 @@ func TestAProbeAnswerThatIsNotThisCreatesReadsAsUnconfirmed(t *testing.T) {
 		}}
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		if last, err := (&probes{conn: stand}).last(ctx, row); err == nil {
-			t.Fatalf("the probe read %+v with an ended context, want an error", last)
+		if last, err := (&probes{conn: stand}).last(ctx, row); !errors.Is(err, context.Canceled) {
+			t.Fatalf("the probe read %+v, %v with a canceled context, want context.Canceled", last, err)
 		}
 	})
-}
-
-// clusterMemberOf is the index of the cluster's member named name.
-func clusterMemberOf(t *testing.T, cluster *testnatscallout.Cluster, name string) int {
-	t.Helper()
-	for i := range cluster.Members() {
-		if cluster.Name(i) == name {
-			return i
-		}
-	}
-	t.Fatalf("the cluster has no member named %q", name)
-	return -1
 }
 
 // streamLeader is the member of cluster that leads the notification stream, read as admin reads it.
@@ -484,7 +470,11 @@ func streamLeader(t *testing.T, cluster *testnatscallout.Cluster, admin jetstrea
 	if info.Cluster == nil || info.Cluster.Leader == "" {
 		t.Fatalf("the notification stream names no leader: %+v", info.Cluster)
 	}
-	return clusterMemberOf(t, cluster, info.Cluster.Leader)
+	member := cluster.Member(info.Cluster.Leader)
+	if member < 0 {
+		t.Fatalf("the cluster has no member named %q", info.Cluster.Leader)
+	}
+	return member
 }
 
 // awaitNoStreamLeader waits until member's local /jsz reports no leader for stream (an empty
@@ -541,8 +531,7 @@ func awaitNoStreamLeader(t *testing.T, cluster *testnatscallout.Cluster, member 
 func TestTheProbeReadsTheStreamLeadersStoreOnAThreeNodeCluster(t *testing.T) {
 	t.Parallel()
 	cluster := testnatscallout.StartCluster(t, 3, "daemon/-/-="+daemonGrantAccount, readDaemonGrantToken,
-		testnatscallout.WithExchange(map[string]testnatscallout.ExchangeEntry{daemonGrantAccount: {Person: heldPerson, Projects: []string{"CAPTURE"}}}),
-		testnatscallout.WithDispatch(testnatscallout.Dispatch{Seen: map[string][]string{"CAPTURE": {heldPerson}}, MemberKinds: map[string]string{heldPerson: "full"}}))
+		heldOptions()...)
 	admin, err := jetstream.New(cluster.Admin(t))
 	if err != nil {
 		t.Fatalf("open JetStream as the cluster's admin: %v", err)
@@ -567,20 +556,11 @@ func TestTheProbeReadsTheStreamLeadersStoreOnAThreeNodeCluster(t *testing.T) {
 		return conn
 	}
 	refusals := func() string {
-		var lines []string
-		for line := range strings.SplitSeq(logs.String(), "\n") {
-			if strings.Contains(line, "NATS refused the daemon a permission") {
-				lines = append(lines, line)
-			}
-		}
+		serverLogs := make([]string, 0, cluster.Members())
 		for i := range cluster.Members() {
-			for line := range strings.SplitSeq(cluster.ServerLog(i), "\n") {
-				if strings.Contains(line, "Publish Violation") || strings.Contains(line, "Subscription Violation") {
-					lines = append(lines, line)
-				}
-			}
+			serverLogs = append(serverLogs, cluster.ServerLog(i))
 		}
-		return strings.Join(lines, "\n")
+		return daemonGrantRefusals(logs, serverLogs...)
 	}
 	row := tableRow(spec.Project, "private-dispatch")
 	stored := publish(t, admin, privateIssueSubject, envelopeWithID(t, capturedIssueUpdatedEnvelope(t), "dispatch-private-1"))
@@ -657,7 +637,7 @@ func TestTheProbeReadsTheStreamLeadersStoreOnAThreeNodeCluster(t *testing.T) {
 	if err == nil {
 		t.Fatalf("the probe with no stream leader read %+v, want it unconfirmed", last)
 	}
-	read, cancel = context.WithTimeout(context.Background(), 2*probeBound)
+	read, cancel = context.WithTimeout(context.Background(), probeBound)
 	target, err := consumers.DispatchTarget(read)
 	cancel()
 	if !errors.Is(err, ErrTargetUnconfirmed) {

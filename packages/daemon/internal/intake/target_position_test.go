@@ -170,20 +170,7 @@ func (r *positionRig) positions(t *testing.T) []DispatchConsumerPosition {
 
 // warnings is how many WARN lines of the consumers' log hold every one of parts.
 func (r *positionRig) warnings(parts ...string) int {
-	var n int
-	for line := range strings.SplitSeq(r.logs.String(), "\n") {
-		if !strings.Contains(line, "level=WARN") {
-			continue
-		}
-		held := true
-		for _, part := range parts {
-			held = held && strings.Contains(line, part)
-		}
-		if held {
-			n++
-		}
-	}
-	return n
+	return logLines(r.logs.String(), append([]string{"level=WARN"}, parts...)...)
 }
 
 // runHolding runs the consumers with a handler that applies the first apply facts at once and

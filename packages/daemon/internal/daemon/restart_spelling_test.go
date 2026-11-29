@@ -85,8 +85,8 @@ func TestARestartStillHearsARecordsRepositoryInGitHubsSpelling(t *testing.T) {
 		t.Fatal(err)
 	}
 	restarted.consumers = consumers
-	if filters := heardGitHubSubjects(t, stream, restarted); !slices.Contains(filters, "notifications.github.Acme.Widgets.>") {
-		t.Fatalf("GitHub intake hears %v after the restart, want Acme/Widgets heard in GitHub's spelling", filters)
+	if heard := heardRepositories(t, stream, restarted); !slices.Contains(heard, "Acme/Widgets") {
+		t.Fatalf("GitHub intake hears %v after the restart, want Acme/Widgets heard in GitHub's spelling", heard)
 	}
 	if _, err := js.Publish(ctx, "notifications.github.Acme.Widgets.pr.42", []byte(`{}`)); err != nil {
 		t.Fatal(err)

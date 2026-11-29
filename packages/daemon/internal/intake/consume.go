@@ -365,7 +365,7 @@ func (t *tableConsumer) opened(handle jetstream.Consumer, at time.Time) {
 // published since, including what lands while the listing is read. A consumer that applied
 // messages before and is now missing starts at the last one it applied.
 //
-// Then each private consumer's first create is made, each within privateCreateBound
+// Then the private consumers' first creates run concurrently, each within privateCreateBound
 // (openPrivate). One that does not go through neither fails OpenConsumers nor stops the boot: it
 // is logged, and Run tries it again until it goes through. pool is required: it is where facts are
 // applied and positions kept.
@@ -401,16 +401,18 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	consumers := &Consumers{spec: spec, pool: pool, js: js, probes: &probes{conn: probeConn}, remade: &remadeFailures{},
 		sweepEvery: failureSweepEvery, repos: slices.Clone(spec.Repositories)}
 	for _, row := range rows {
-		consumers.table = append(consumers.table, &tableConsumer{DaemonConsumer: row, progress: &consumerProgress{name: row.Name}})
+		consumers.table = append(consumers.table, &tableConsumer{DaemonConsumer: row, progress: &consumerProgress{}})
 	}
 	if err := consumers.openPublic(ctx); err != nil {
 		return nil, err
 	}
+	var opens sync.WaitGroup
 	for _, consumer := range consumers.table {
 		if consumer.Private {
-			consumers.openPrivate(ctx, consumer)
+			opens.Go(func() { consumers.openPrivate(ctx, consumer) })
 		}
 	}
+	opens.Wait()
 	return consumers, nil
 }
 
@@ -930,8 +932,6 @@ type ConsumerLag struct {
 // when it last handled a message of it (Run). Run writes both while a state read reads them, so
 // they are kept under mu.
 type consumerProgress struct {
-	name string
-
 	mu      sync.Mutex
 	opened  time.Time
 	handled time.Time

@@ -2082,10 +2082,15 @@ func (w *workflowRuntime) hearRecorded(ctx context.Context, recorded string) {
 	store.OnCommit(ctx, func() {
 		w.repositories.addLive(repo)
 		w.cacheRepository(repo)
-		if err := w.hearRepository(ctx, repo); err != nil {
-			w.log.Error("workflow: GitHub intake could not hear the recorded repository", "repo", repo.String(), "error", err)
-		}
+		w.hearOrLog(ctx, repo, "workflow: GitHub intake could not hear the recorded repository")
 	})
+}
+
+// hearOrLog adds repo to GitHub intake and logs message if intake cannot hear it.
+func (w *workflowRuntime) hearOrLog(ctx context.Context, repo ghrepo.Repository, message string) {
+	if err := w.hearRepository(ctx, repo); err != nil {
+		w.log.Error(message, "repo", repo.String(), "error", err)
+	}
 }
 
 // hearRepository adds repo to the GitHub decoder's in-memory repository set. If the set
@@ -2480,9 +2485,7 @@ func (w *workflowRuntime) dropLaunchedRepository(issue string) {
 // live records replaces the cache set (refreshLive).
 func (w *workflowRuntime) workLaunched(ctx context.Context, repo ghrepo.Repository) {
 	w.cacheRepository(repo)
-	if err := w.hearRepository(ctx, repo); err != nil {
-		w.log.Error("workflow: GitHub intake could not hear the launched repository", "repo", repo.String(), "error", err)
-	}
+	w.hearOrLog(ctx, repo, "workflow: GitHub intake could not hear the launched repository")
 }
 
 // recordOf is key's issue record, nil when the workflow does not record it.

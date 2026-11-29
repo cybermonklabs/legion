@@ -34,8 +34,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// wakeGrantSubject is the listener wake that the seed-connected daemon handles.
-const wakeGrantSubject = "notifications.legion.wake"
+// unsubscribeAll ends each subscription.
+func unsubscribeAll(subscriptions []*nats.Subscription) {
+	for _, sub := range subscriptions {
+		_ = sub.Unsubscribe()
+	}
+}
 
 // The deployment and this proof share natsgrant.Daemon: core wraps the same values as the
 // NATS server grant, while this test drives the daemon's real connection, durable consumers,
@@ -43,6 +47,11 @@ const wakeGrantSubject = "notifications.legion.wake"
 func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
 	table := daemonGrantConsumers(t, daemonGrantConfig("").Project)
+	wake := slices.IndexFunc(table, func(row natsgrant.DaemonConsumer) bool { return !row.Private && strings.HasSuffix(row.Name, "-wake") })
+	if wake < 0 {
+		t.Fatal("the consumer table has no public wake row")
+	}
+	wakeSubject := table[wake].Filter
 	for _, image := range testnatsimages.Images {
 		t.Run(image.Name, func(t *testing.T) {
 			t.Run("the daemon restarts, reads its consumers' lag, acknowledges Dispatch, GitHub and the listener's wake, and receives exceptions", func(t *testing.T) {
@@ -75,18 +84,14 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 				if err != nil {
 					t.Fatalf("subscribe to role-lane exceptions: %v", err)
 				}
-				defer func() {
-					for _, subscription := range subscriptions {
-						_ = subscription.Unsubscribe()
-					}
-				}()
+				defer unsubscribeAll(subscriptions)
 				if err := conn.Flush(); err != nil {
 					t.Fatalf("flush the exceptions subscription: %v", err)
 				}
 
 				issueSubject := publishDaemonGrantFixture(t, js, "../intake/testdata/dispatch/issue-updated.json")
 				githubSubject := publishDaemonGrantFixture(t, js, "../intake/testdata/github/pr-opened.json")
-				publishDaemonGrantEnvelope(t, js, wakeGrantSubject, "envoy", "listener-wake-grant",
+				publishDaemonGrantEnvelope(t, js, wakeSubject, "envoy", "listener-wake-grant",
 					fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli()))
 				// Before the consumers run, each has its one event waiting, so the state's lag read
 				// makes the request it makes under the grant: each consumer's info, which also names
@@ -95,7 +100,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 				// read waits for the server to count each consumer's event first (awaitWaiting).
 				var published []string
 				for _, row := range table {
-					if row.Holds(issueSubject) || row.Holds(githubSubject) || row.Holds(wakeGrantSubject) {
+					if row.Holds(issueSubject) || row.Holds(githubSubject) || row.Holds(wakeSubject) {
 						published = append(published, row.Name)
 						awaitWaiting(t, stream, row.Name, 1)
 					}

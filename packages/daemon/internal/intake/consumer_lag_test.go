@@ -12,13 +12,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
 
-	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -168,24 +165,10 @@ func TestConsumerLagReadsTheAckFloorAndNoStreamState(t *testing.T) {
 		}
 	}
 	rig := newHeldRig(t, testnatscallout.WithStaticUser(public, grant))
-	conn, err := natsauth.Connect([]string{rig.hub.URL()}, seed, t.Name()+" static user",
-		nats.CustomInboxPrefix(natsgrant.InboxPrefix(daemonGrantAccount)), natsauth.LogEvents(rig.spec.Logger))
-	if err != nil {
-		t.Fatalf("connect as the static user holding the held grant: %v", err)
-	}
-	t.Cleanup(conn.Close)
-	daemon, err := jetstream.New(conn)
-	if err != nil {
-		t.Fatalf("open JetStream as the static user: %v", err)
-	}
-	refusedRead, cancel := context.WithTimeout(ctx, 2*time.Second)
-	_, err = daemon.Stream(refusedRead, notificationStream)
-	cancel()
-	if err == nil {
-		t.Fatal("the static user read the stream's info, so this test shows nothing about reads it may not make")
-	}
-	testwait.Eventually(t, "the server's refusal of the stream info read", func() bool {
-		return strings.Contains(rig.refusals(), "$JS.API.STREAM.INFO."+notificationStream)
+	daemon := rig.connectStatic(t, seed, "static user")
+	rig.awaitRefusedRequest(t, "$JS.API.STREAM.INFO."+notificationStream, func(ctx context.Context) error {
+		_, err := daemon.Stream(ctx, notificationStream)
+		return err
 	})
 	refusedBefore := rig.refusals()
 

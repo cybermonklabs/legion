@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testnatscallout"
-
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
@@ -59,18 +57,19 @@ func daemonGrantTokenFile(t *testing.T) string {
 	return path
 }
 
-// daemonGrantRefusals is every line in which the daemon's log (LogEvents) or the hub's server log
-// names a permission the server refused the daemon's connection, the subject among them, joined.
-func daemonGrantRefusals(logs *lockedBuffer, hub *testnatscallout.Hub) string {
+// daemonGrantRefusals joins the permission refusals in the daemon's log and the servers' logs.
+func daemonGrantRefusals(logs *lockedBuffer, serverLogs ...string) string {
 	var lines []string
 	for line := range strings.SplitSeq(logs.String(), "\n") {
 		if strings.Contains(line, "NATS refused the daemon a permission") {
 			lines = append(lines, line)
 		}
 	}
-	for line := range strings.SplitSeq(hub.ServerLog(), "\n") {
-		if strings.Contains(line, "Publish Violation") || strings.Contains(line, "Subscription Violation") {
-			lines = append(lines, line)
+	for _, serverLog := range serverLogs {
+		for line := range strings.SplitSeq(serverLog, "\n") {
+			if strings.Contains(line, "Publish Violation") || strings.Contains(line, "Subscription Violation") {
+				lines = append(lines, line)
+			}
 		}
 	}
 	return strings.Join(lines, "\n")

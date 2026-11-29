@@ -2596,15 +2596,12 @@ notice comes once per handoff commit, from whichever read finds it first.
   applied, so the messages published while it was missing are delivered; the one at `start`,
   applied already, is dropped as a duplicate. Nothing to do. A consumer the daemon has no applied
   message recorded for starts at the next message instead, with no line.
-- **`intake: a missing durable consumer's last applied message is older than the stream's first
-  message; …`** (a warning with `consumer`, `start` and `stream_first`). The stream keeps 72 hours
-  of messages, and the last message the consumer applied is older than the oldest it still holds.
-  Only an applied event, or one the daemon gave up, moves that position, not one the daemon
-  acknowledged without acting on, so on a quiet project the consumer may have handled every event
-  between `start` and `stream_first` before it went missing. Any it had not reached may have been
-  missed: the daemon applied none of them, and nothing replays them, so an issue one of them would
-  have moved waits for its next event, or for the daemon's own read of its pull request at that
-  issue's next handoff.
+- **`intake: a missing durable consumer's last applied message is no longer in the stream; …`** (a warning with `consumer`, `start` and `first`).
+  After recreating the consumer, the daemon found that its first matching message (`first`) was newer than its stored position (`start`).
+  Only an applied event or one the daemon gave up moves `start`.
+  On a quiet project, the consumer may have handled every event between `start` and `first` before it went missing.
+  The daemon does not replay any events it missed.
+  An issue a missed event would have moved waits for its next event or for the daemon to read its pull request at the next handoff.
 - **`agent-secrets: the token login failed; retrying`** (an error line with the cause, the class
   it was sorted into and the retry schedule that class takes).
   With `runtime.kubernetes.agent_secrets` set, the daemon logs in to the

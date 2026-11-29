@@ -37,11 +37,7 @@ func TestARoleLaneExceptionInTheNewFormQueuesTheNoticeAgain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	t.Cleanup(func() {
-		for _, sub := range subscriptions {
-			_ = sub.Unsubscribe()
-		}
-	})
+	t.Cleanup(func() { unsubscribeAll(subscriptions) })
 	topic := "notifications.role.LEGION.legion-legion-legion-1-architect"
 	report := laneReport{"evt-exception", "delivery_failed", topic, "design-approved on LEGION-1", record.Notice{Kind: "design-approved", Version: 3}, "legion-outbox:9", "ses_live"}
 	if err := conn.Publish("notifications.envoy.exceptions."+topic, report.envelope(t)); err != nil {
@@ -89,11 +85,7 @@ func TestARoleLaneExceptionInThePrivateFormQueuesTheNoticeAgain(t *testing.T) {
 			if err != nil {
 				t.Fatalf("subscribe: %v", err)
 			}
-			t.Cleanup(func() {
-				for _, sub := range subscriptions {
-					_ = sub.Unsubscribe()
-				}
-			})
+			t.Cleanup(func() { unsubscribeAll(subscriptions) })
 			report := laneReport{"evt-exception", "delivery_failed", original, "design-approved on LEGION-1", record.Notice{Kind: "design-approved", Version: 3}, "legion-outbox:9", "ses_live"}
 			if err := conn.Publish("private.LEGION.notifications.envoy.exceptions."+lane, report.envelope(t)); err != nil {
 				t.Fatalf("publish the report: %v", err)

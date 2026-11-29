@@ -206,7 +206,7 @@ func requireHeldRefusals(t *testing.T, logs *testlog.Buffer, hub *testnatscallou
 			warnings = append(warnings, line)
 		}
 	}
-	refusals := intake.GrantRefusals(logs, hub)
+	refusals := intake.GrantRefusals(logs, hub.ServerLog())
 	if !refusedPrivate {
 		if refusals != "" || len(warnings) != 0 {
 			t.Errorf("unexpected permission violations:\n%s\n%s", refusals, strings.Join(warnings, "\n"))

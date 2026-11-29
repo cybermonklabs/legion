@@ -10,6 +10,9 @@ var (
 	GrantTokenFile          = daemonGrantTokenFile
 	GrantRefusals           = daemonGrantRefusals
 	GrantConsumerSpec       = consumerSpec
+	GrantWithout            = heldGrantWithout
+	GrantConnectStatic      = connectStaticHeld
+	GrantLogLines           = logLines
 	GrantPool               = migratedPool
 	GrantPublish            = publish
 	GrantAwaitWaiting       = awaitWaiting

@@ -1431,7 +1431,8 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	options := []nats.Option{natsauth.LogEvents(w.log), natsauth.ReconnectForever()}
 	var conn *nats.Conn
 	var err error
-	if nc.credential.Source() == natsauth.SourceServiceToken {
+	serviceToken := nc.credential.Source() == natsauth.SourceServiceToken
+	if serviceToken {
 		file, setting, _ := nc.credential.ServiceToken()
 		conn, err = natsauth.ConnectService(cfg.NatsURLs, file, setting, name, options...)
 	} else {
@@ -1441,7 +1442,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		return fmt.Errorf("connect Envoy NATS: %w", err)
 	}
 	w.conn.Store(conn)
-	w.serviceToken = nc.credential.Source() == natsauth.SourceServiceToken
+	w.serviceToken = serviceToken
 	js, err := jetstream.New(conn)
 	if err != nil {
 		conn.Close()

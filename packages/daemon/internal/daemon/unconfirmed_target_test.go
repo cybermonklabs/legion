@@ -128,13 +128,16 @@ func TestAnUnconfirmedTargetIsTriedAgainAtTheBoot(t *testing.T) {
 			}},
 			dispatchProject: "CAPTURE", bootID: "test-boot", log: log, consumers: consumers, holdPollInterval: 20 * time.Millisecond,
 		}
-		// Each attempt is bounded as the boot bounds it, more briefly, so the first one's
-		// unconfirmed target ends with its bound rather than the boot's 30 s.
-		reconcile := readinessAttempt(w.reconcile, 5*time.Second, reconcileTransient)
+		// The first attempt needs only enough time to retry a refused probe. Allow
+		// later attempts more time to read from the server.
 		var attempts int
 		if err := bootprobe.Run(ctx, probe, fast, log, func(ctx context.Context) bootprobe.Outcome {
 			attempts++
-			outcome := reconcile(ctx)
+			bound := 5 * time.Second
+			if attempts == 1 {
+				bound = time.Second
+			}
+			outcome := readinessAttempt(w.reconcile, bound, reconcileTransient)(ctx)
 			gate.answering.Store(true)
 			return outcome
 		}); err != nil {

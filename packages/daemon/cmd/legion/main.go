@@ -1568,8 +1568,8 @@ func webhookAppLines(gaps []api.WebhookAppGapView) []string {
 
 // consumerLines are the lines an operator reads for the daemon's durable consumers
 // (api.ConsumerLagView), one per consumer in the state's order: how many messages wait for it and
-// how long ago its ack floor last moved, the most the oldest of them has waited (unknown when the
-// server names no such moment), and, when it is stalled, how long it has handled none as of now,
+// how long ago its ack floor last moved (unknown when the server names no such moment), and,
+// when it is stalled, how long it has handled none as of now,
 // since its last handled message or, before the first, since the daemon started at startedAt; then
 // what is not known and why, alone on the line when nothing else is known: a consumer that is not
 // open, or whose info NATS did not answer. With no consumers (a daemon with no workflow) the one

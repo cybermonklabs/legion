@@ -412,6 +412,9 @@ func (c *Cluster) MemberURL(i int) string { return c.cluster.Servers[i].URL() }
 // Name is member i's server_name, which a stream's info names its leader and replicas by.
 func (c *Cluster) Name(i int) string { return c.cluster.Name(i) }
 
+// Member is the index of the member whose server_name is name, or -1 when none has it.
+func (c *Cluster) Member(name string) int { return c.cluster.Member(name) }
+
 // MemberMonitorURL is member i's monitoring endpoint (testnats.Server.MonitorURL), as
 // Hub.MonitorURL reads a lone server's: "" while member i is stopped.
 func (c *Cluster) MemberMonitorURL(i int) string { return c.cluster.Servers[i].MonitorURL() }

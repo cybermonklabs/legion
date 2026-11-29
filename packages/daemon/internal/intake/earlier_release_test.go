@@ -11,14 +11,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -139,9 +136,8 @@ func take(t *testing.T, stream jetstream.Stream, consumer string, n int, ack boo
 	return taken
 }
 
-// requireUpdatedInPlace holds the consumer before is the info of to filter exactly, on one filter
-// and no list, with before's creation, ack floor and deliveries: updated in place, not made again
-// (#4743's requireUpdatedInPlace).
+// requireUpdatedInPlace checks that the consumer now has exactly one filter and keeps its
+// creation time, ack floor and delivery count.
 func requireUpdatedInPlace(t *testing.T, stream jetstream.Stream, before *jetstream.ConsumerInfo, filter string) {
 	t.Helper()
 	after := consumerInfo(t, stream, before.Name)
@@ -270,20 +266,13 @@ func TestTheIntakeKeepsItsPlaceOverAnEarlierReleasesConsumers(t *testing.T) {
 		rig := newHeldRig(t, testnatscallout.WithStaticUser(public, heldGrant(t, narrowing)))
 		earlier := leaveEarlierRelease(t, rig)
 
-		conn, err := natsauth.Connect([]string{rig.hub.URL()}, seed, t.Name()+" stopped",
-			nats.CustomInboxPrefix(natsgrant.InboxPrefix(daemonGrantAccount)), natsauth.LogEvents(rig.spec.Logger))
-		if err != nil {
-			t.Fatalf("connect as the static user without the narrowing: %v", err)
-		}
-		js, err := jetstream.New(conn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		stopped, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_, err = OpenConsumers(stopped, js, rig.pool, rig.spec)
-		cancel()
-		conn.Close()
-		if err == nil || !strings.Contains(err.Error(), dispatch) {
+		js := rig.connectStatic(t, seed, "stopped")
+		err := rig.awaitRefusedRequest(t, narrowing, func(ctx context.Context) error {
+			_, err := OpenConsumers(ctx, js, rig.pool, rig.spec)
+			return err
+		})
+		js.Conn().Close()
+		if !strings.Contains(err.Error(), dispatch) {
 			t.Fatalf("OpenConsumers without the narrowing = %v, want it stopped at %s", err, dispatch)
 		}
 		if info := consumerInfo(t, rig.stream, dispatch); !slices.Equal(info.Config.FilterSubjects, earlier.dispatch.Config.FilterSubjects) {

@@ -1082,7 +1082,7 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 	if booted.Config.FilterSubject != "notifications.github.>" || len(booted.Config.FilterSubjects) != 0 {
 		t.Fatalf("GitHub consumer filters = %q %v, want exactly notifications.github.>", booted.Config.FilterSubject, booted.Config.FilterSubjects)
 	}
-	stop := runConsumers(t, consumers, writeHandler("github", nil))
+	stop := runConsumers(t, consumers, factMarks())
 	defer stop()
 
 	opened := strings.ReplaceAll(string(capturedGitHubEnvelope(t, "pr-opened.json")), "sjawhar/legion", "acme/widgets")
@@ -1095,8 +1095,15 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 	if err := consumers.SetRepositories(context.Background(), widgets); err != nil {
 		t.Fatalf("SetRepositories: %v", err)
 	}
-	publish(t, js, "notifications.github.acme.widgets.pr.43", []byte(strings.ReplaceAll(opened, `\"number\":42`, `\"number\":43`)))
-	testwait.Eventually(t, "the newly listed repository's event applied", func() bool { return writeCount(t, pool) == 1 })
+	const id = "widgets-pr-43"
+	publish(t, js, "notifications.github.acme.widgets.pr.43", pullRequestOpenedEnvelopeFor(t, "acme/widgets", 43, id))
+	waitDelivered(t, stream, github)
+	if got := writeHandlers(t, pool); !slices.Equal(got, []string{"pr-43"}) {
+		t.Fatalf("applied %q, want only the newly listed repository's event pr-43", got)
+	}
+	if got := appliedEvents(t, pool); !slices.Equal(got, []string{id}) {
+		t.Fatalf("recorded event IDs %q, want only %q", got, id)
+	}
 
 	if err := consumers.SetRepositories(context.Background(), capturedRepositories); err != nil {
 		t.Fatalf("SetRepositories: %v", err)

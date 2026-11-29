@@ -9,16 +9,15 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/subjectforms"
+	"github.com/sjawhar/envoy/testnatscallout"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// privateFamilies is the subjects the notification stream carries once it carries the private
-// form of each project's notifications (contracts.PrivateSubject), beside the public ones, as a
-// test writes them until Envoy's stream carries them (bus.StreamCarriedSubjects).
-var privateFamilies = []string{"notifications.>", subjectforms.PrivateSubject("*", "notifications.>")}
+// privateFamilies is Envoy's notification stream's subject list, including the private forms.
+var privateFamilies = testnatscallout.NotificationStreamSubjects()
 
 // privateIssueSubject is the subject of CAPTURE-3's issue.updated in the private form of CAPTURE.
 var privateIssueSubject = subjectforms.PrivateSubject("CAPTURE", "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated")

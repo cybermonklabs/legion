@@ -506,9 +506,8 @@ func TestRecordingAnIssueOnANewRepositoryHearsItInTheSamePass(t *testing.T) {
 	ctx := context.Background()
 	w, client, _, stream := preparationRig(t, &installations{})
 	engine, admission := rigHandlers(w)
-	heard := "notifications.github." + strings.ReplaceAll(strangerNamed, "/", ".") + ".>"
-	if filters := heardGitHubSubjects(t, stream, w); slices.Contains(filters, heard) {
-		t.Fatalf("GitHub filters = %v before any record, want %s unheard", filters, heard)
+	if heard := heardRepositories(t, stream, w); slices.Contains(heard, strangerNamed) {
+		t.Fatalf("GitHub intake hears %v before any record, want %s unheard", heard, strangerNamed)
 	}
 	if cached := repositoryNames(w.cacheRepositories()); slices.Contains(cached, strangerNamed) {
 		t.Fatalf("the repository caches follow %v before any record, want %s among none of them", cached, strangerNamed)
@@ -529,8 +528,8 @@ func TestRecordingAnIssueOnANewRepositoryHearsItInTheSamePass(t *testing.T) {
 	if got := recordedIssue(t, w, "LEGION-941"); got == nil || got.Repo != strangerNamed {
 		t.Fatalf("LEGION-941 = %+v, want it recorded on %s", got, strangerNamed)
 	}
-	if filters := heardGitHubSubjects(t, stream, w); !slices.Contains(filters, heard) {
-		t.Fatalf("GitHub filters = %v, want %s heard from the record that names it", filters, heard)
+	if heard := heardRepositories(t, stream, w); !slices.Contains(heard, strangerNamed) {
+		t.Fatalf("GitHub intake hears %v, want %s heard from the record that names it", heard, strangerNamed)
 	}
 	if cached := repositoryNames(w.cacheRepositories()); !slices.Contains(cached, strangerNamed) {
 		t.Fatalf("the repository caches follow %v, want %s among them: a live record names it", cached, strangerNamed)
@@ -553,8 +552,7 @@ func TestALaunchAddsItsRepositoryToTheCacheSetAndTheHeardSet(t *testing.T) {
 	ctx := context.Background()
 	w, _, installs, stream := preparationRig(t, &installations{})
 	putOutboxIssue(t, w.pool, w.records.(projectRecords).Store, doneOn("LEGION-942", "LEGION", strangerNamed, "trunk"))
-	heard := "notifications.github." + strings.ReplaceAll(strangerNamed, "/", ".") + ".>"
-	if slices.Contains(repositoryNames(w.cacheRepositories()), strangerNamed) || slices.Contains(heardGitHubSubjects(t, stream, w), heard) {
+	if slices.Contains(repositoryNames(w.cacheRepositories()), strangerNamed) || slices.Contains(heardRepositories(t, stream, w), strangerNamed) {
 		t.Fatalf("%s cached or heard before the launch, want neither: no live record names it and the boot did not read its record", strangerNamed)
 	}
 	repo, branch, err := launchedRepository(ctx, w, "LEGION-942")
@@ -567,8 +565,8 @@ func TestALaunchAddsItsRepositoryToTheCacheSetAndTheHeardSet(t *testing.T) {
 	if cached := repositoryNames(w.cacheRepositories()); !slices.Contains(cached, strangerNamed) {
 		t.Fatalf("the cache set after the launch = %v, want %s in it", cached, strangerNamed)
 	}
-	if filters := heardGitHubSubjects(t, stream, w); !slices.Contains(filters, heard) {
-		t.Fatalf("GitHub filters after the launch = %v, want %s heard", filters, heard)
+	if heard := heardRepositories(t, stream, w); !slices.Contains(heard, strangerNamed) {
+		t.Fatalf("GitHub intake hears %v after the launch, want %s heard", heard, strangerNamed)
 	}
 }
 

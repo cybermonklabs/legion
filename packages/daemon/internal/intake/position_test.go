@@ -152,65 +152,52 @@ func requireNoConsumers(t *testing.T, read func() (context.Context, context.Canc
 // SetRepositories mid-run no longer makes the consumer again: it makes no JetStream call.)
 func TestAMissingGitHubConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
 	t.Parallel()
-	for _, reopen := range []struct {
-		name string
-		open func(t *testing.T, js jetstream.JetStream, pool *pgxpool.Pool, spec ConsumerSpec, missing func()) func()
-	}{
-		{"OpenConsumers", func(t *testing.T, js jetstream.JetStream, pool *pgxpool.Pool, spec ConsumerSpec, missing func()) func() {
-			missing()
-			return startConsume(t, js, spec, pool, factMarks())
-		}},
-	} {
-		t.Run(reopen.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			createWrites(t, pool)
-			js, stream := testJetStream(t)
-			logs := &lockedBuffer{}
-			spec := consumerSpec(logs)
-			github := githubConsumerName(spec.Project)
+	pool := migratedPool(t)
+	createWrites(t, pool)
+	js, stream := testJetStream(t)
+	logs := &lockedBuffer{}
+	spec := consumerSpec(logs)
+	github := githubConsumerName(spec.Project)
 
-			stop := startConsume(t, js, spec, pool, factMarks())
-			publish(t, js, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
-			waitDelivered(t, stream, github)
-			testwait.Eventually(t, "the first event applied", func() bool { return slices.Equal(writeHandlers(t, pool), []string{"pr-1"}) })
-			stop()
+	stop := startConsume(t, js, spec, pool, factMarks())
+	publish(t, js, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
+	waitDelivered(t, stream, github)
+	testwait.Eventually(t, "the first event applied", func() bool { return slices.Equal(writeHandlers(t, pool), []string{"pr-1"}) })
+	stop()
 
-			defer reopen.open(t, js, pool, spec, func() {
-				if err := stream.DeleteConsumer(context.Background(), github); err != nil {
-					t.Fatalf("delete the GitHub consumer: %v", err)
-				}
-				for number := 2; number <= 4; number++ {
-					publish(t, js, fmt.Sprintf("notifications.github.sjawhar.legion.pr.%d", number), pullRequestOpenedEnvelope(t, number))
-				}
-			})()
-			waitDelivered(t, stream, github)
-			want := []string{"pr-1", "pr-2", "pr-3", "pr-4"}
-			testwait.Eventually(t, "the events published while the consumer was missing applied", func() bool {
-				return len(writeHandlers(t, pool)) >= len(want)
-			})
-			if got := writeHandlers(t, pool); !slices.Equal(got, want) {
-				t.Fatalf("applied %q, want each event applied once, %q", got, want)
-			}
-			if line := logLine(logs.String(), "level=INFO", "created at the last message it applied", "consumer="+github); line == "" {
-				t.Errorf("no INFO line names the consumer created at its position; logs:\n%s", logs)
-			}
-			if line := logLine(logs.String(), "level=ERROR", "consumer="+github); line != "" {
-				t.Errorf("a consumer whose position the stream still holds logged an error: %s", line)
-			}
-			if line := logLine(logs.String(), "level=WARN", "consumer="+github); line != "" {
-				t.Errorf("a consumer whose stored message the stream still holds logged a warning: %s", line)
-			}
-			if line := logLine(logs.String(), "could not be checked", "consumer="+github); line != "" {
-				t.Errorf("a consumer whose stored message the stream still holds logged an unchecked start: %s", line)
-			}
-			info, err := stream.Info(context.Background())
-			if err != nil {
-				t.Fatalf("stream info: %v", err)
-			}
-			if seq := storedStreamSeq(t, pool, github); seq != int64(info.State.LastSeq) {
-				t.Errorf("stored stream_seq = %d, want the last applied message's, %d", seq, info.State.LastSeq)
-			}
-		})
+	if err := stream.DeleteConsumer(context.Background(), github); err != nil {
+		t.Fatalf("delete the GitHub consumer: %v", err)
+	}
+	for number := 2; number <= 4; number++ {
+		publish(t, js, fmt.Sprintf("notifications.github.sjawhar.legion.pr.%d", number), pullRequestOpenedEnvelope(t, number))
+	}
+	defer startConsume(t, js, spec, pool, factMarks())()
+	waitDelivered(t, stream, github)
+	want := []string{"pr-1", "pr-2", "pr-3", "pr-4"}
+	testwait.Eventually(t, "the events published while the consumer was missing applied", func() bool {
+		return len(writeHandlers(t, pool)) >= len(want)
+	})
+	if got := writeHandlers(t, pool); !slices.Equal(got, want) {
+		t.Fatalf("applied %q, want each event applied once, %q", got, want)
+	}
+	if line := logLine(logs.String(), "level=INFO", "created at the last message it applied", "consumer="+github); line == "" {
+		t.Errorf("no INFO line names the consumer created at its position; logs:\n%s", logs)
+	}
+	if line := logLine(logs.String(), "level=ERROR", "consumer="+github); line != "" {
+		t.Errorf("a consumer whose position the stream still holds logged an error: %s", line)
+	}
+	if line := logLine(logs.String(), "level=WARN", "consumer="+github); line != "" {
+		t.Errorf("a consumer whose stored message the stream still holds logged a warning: %s", line)
+	}
+	if line := logLine(logs.String(), "could not be checked", "consumer="+github); line != "" {
+		t.Errorf("a consumer whose stored message the stream still holds logged an unchecked start: %s", line)
+	}
+	info, err := stream.Info(context.Background())
+	if err != nil {
+		t.Fatalf("stream info: %v", err)
+	}
+	if seq := storedStreamSeq(t, pool, github); seq != int64(info.State.LastSeq) {
+		t.Errorf("stored stream_seq = %d, want the last applied message's, %d", seq, info.State.LastSeq)
 	}
 }
 
@@ -354,10 +341,16 @@ func factMarks() Handler {
 // of its own.
 func pullRequestOpenedEnvelope(t *testing.T, number int) []byte {
 	t.Helper()
-	return envelopeJSON(t, fmt.Sprintf("pr-opened-%d", number), "github", fmt.Sprintf(`{"action":"opened","author":"author","base_ref":"main",`+
+	return pullRequestOpenedEnvelopeFor(t, "sjawhar/legion", number, fmt.Sprintf("pr-opened-%d", number))
+}
+
+// pullRequestOpenedEnvelopeFor builds a pull request opened event on LEGION-208's branch.
+func pullRequestOpenedEnvelopeFor(t *testing.T, repo string, number int, id string) []byte {
+	t.Helper()
+	return envelopeJSON(t, id, "github", fmt.Sprintf(`{"action":"opened","author":"author","base_ref":"main",`+
 		`"body":"Dispatch: LEGION-208","head_ref":"legion/LEGION-208","head_sha":"head-%d","kind":"pr","merged":"false","number":"%d",`+
-		`"repo":"sjawhar/legion","title":"a pull request","updated_at":"2026-09-23T00:00:00Z","url":"https://github.com/sjawhar/legion/pull/%d"}`,
-		number, number, number))
+		`"repo":%q,"title":"a pull request","updated_at":"2026-09-23T00:00:00Z","url":"https://github.com/%s/pull/%d"}`,
+		number, number, repo, repo, number))
 }
 
 // waitDelivered waits until consumer has delivered and had acknowledged every message it has.
@@ -385,9 +378,24 @@ func storedStreamSeq(t *testing.T, pool *pgxpool.Pool, consumer string) int64 {
 // logLine is the first line of logs holding every one of parts, or "" when none does.
 func logLine(logs string, parts ...string) string {
 	for line := range strings.SplitSeq(logs, "\n") {
-		if !slices.ContainsFunc(parts, func(part string) bool { return !strings.Contains(line, part) }) {
+		if logLineMatches(line, parts) {
 			return line
 		}
 	}
 	return ""
+}
+
+// logLines counts the lines that contain every part.
+func logLines(logs string, parts ...string) int {
+	var count int
+	for line := range strings.SplitSeq(logs, "\n") {
+		if logLineMatches(line, parts) {
+			count++
+		}
+	}
+	return count
+}
+
+func logLineMatches(line string, parts []string) bool {
+	return !slices.ContainsFunc(parts, func(part string) bool { return !strings.Contains(line, part) })
 }

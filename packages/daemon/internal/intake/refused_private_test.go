@@ -2,11 +2,9 @@ package intake_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -14,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/natsgrant"
@@ -26,12 +23,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -39,9 +34,6 @@ import (
 const (
 	// refusedProject is the project of the daemon whose private creates its grant refuses.
 	refusedProject = "CAPTURE"
-	// refusedAccount is the account the static users' grants are held to, whose inbox prefix each
-	// one's connection takes its replies under (natsgrant.InboxPrefix).
-	refusedAccount = "system:serviceaccount:legion-example:legion-daemon"
 	// refusedNotOpened is the line openPrivate logs for each create of a private consumer that did
 	// not go through.
 	refusedNotOpened = "intake: a private consumer was not opened"
@@ -83,7 +75,6 @@ func (refusedHandler) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result
 type refusedRig struct {
 	hub       *testnatscallout.Hub
 	admin     jetstream.JetStream
-	stream    jetstream.Stream
 	pool      *pgxpool.Pool
 	logs      *testlog.Buffer
 	spec      intake.ConsumerSpec
@@ -102,7 +93,7 @@ func newRefusedRig(t *testing.T, grants ...natsgrant.Permissions) *refusedRig {
 		seeds = append(seeds, seed)
 		options = append(options, testnatscallout.WithStaticUser(public, grant))
 	}
-	hub := testnatscallout.Start(t, "daemon/-/*="+refusedAccount, func(context.Context, string) (string, bool, time.Time, time.Time, error) {
+	hub := testnatscallout.Start(t, "daemon/-/*="+intake.GrantAccount, func(context.Context, string) (string, bool, time.Time, time.Time, error) {
 		return "", false, time.Time{}, time.Time{}, errors.New("this hub admits its static users alone")
 	}, options...)
 	admin, err := jetstream.New(hub.Admin(t))
@@ -111,71 +102,36 @@ func newRefusedRig(t *testing.T, grants ...natsgrant.Permissions) *refusedRig {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 	defer cancel()
-	stream, err := admin.CreateStream(ctx, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS",
-		Subjects: []string{"notifications.>", subjectforms.PrivateSubject("*", "notifications.>")}})
-	if err != nil {
+	if _, err := admin.CreateStream(ctx, jetstream.StreamConfig{Name: intake.GrantStream, Subjects: testnatscallout.NotificationStreamSubjects()}); err != nil {
 		t.Fatalf("create the notification stream as the hub's admin: %v", err)
 	}
 	logs := &testlog.Buffer{}
 	log := slog.New(slog.NewTextHandler(logs, nil))
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: refusedProject, Repositories: refusedRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, log)
-	return &refusedRig{hub: hub, admin: admin, stream: stream, pool: testpg.ClonePool(t, "legion_intake_refused_test"), logs: logs,
+	return &refusedRig{hub: hub, admin: admin, pool: intake.GrantPool(t), logs: logs,
 		spec: intake.ConsumerSpec{Project: refusedProject, Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")},
 			AckWait: 200 * time.Millisecond, NakDelay: 25 * time.Millisecond, PrivateRetry: 100 * time.Millisecond, Logger: log},
 		engine: engine, admission: admit.New(records, engine, 1, refusedProject, log), seeds: seeds}
 }
 
-// connect is the daemon's connection as the rig's static user of index user, taking its replies
-// under its account's prefix as a token connection does, closed when t ends, as JetStream.
-func (r *refusedRig) connect(t *testing.T, user int) (*nats.Conn, jetstream.JetStream) {
+// connect opens JetStream as the rig's static user of index user.
+func (r *refusedRig) connect(t *testing.T, user int) jetstream.JetStream {
 	t.Helper()
-	conn, err := natsauth.Connect([]string{r.hub.URL()}, r.seeds[user], fmt.Sprintf("%s static user %d", t.Name(), user),
-		nats.CustomInboxPrefix(natsgrant.InboxPrefix(refusedAccount)), natsauth.LogEvents(r.spec.Logger))
-	if err != nil {
-		t.Fatalf("connect as the static user %d: %v", user, err)
-	}
-	t.Cleanup(conn.Close)
-	js, err := jetstream.New(conn)
-	if err != nil {
-		t.Fatalf("open JetStream as the static user %d: %v", user, err)
-	}
-	return conn, js
+	return intake.GrantConnectStatic(t, r.hub, r.seeds[user], fmt.Sprintf("static user %d", user), r.spec.Logger)
 }
 
 // publishIssue publishes CAPTURE-3's issue.updated, the captured fixture under event id id, on
 // subject.
 func (r *refusedRig) publishIssue(t *testing.T, subject, id string) *jetstream.PubAck {
 	t.Helper()
-	data, err := os.ReadFile("testdata/dispatch/issue-updated.json")
-	if err != nil {
-		t.Fatalf("read the captured issue.updated envelope: %v", err)
-	}
-	var envelope map[string]any
-	if err := json.Unmarshal(data, &envelope); err != nil {
-		t.Fatalf("read the envelope: %v", err)
-	}
-	envelope["event_id"], envelope["dedupe_key"] = id, id
-	if data, err = json.Marshal(envelope); err != nil {
-		t.Fatalf("write the envelope: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
-	defer cancel()
-	ack, err := r.admin.Publish(ctx, subject, data)
-	if err != nil {
-		t.Fatalf("publish %s: %v", subject, err)
-	}
-	return ack
+	return intake.GrantPublish(t, r.admin, subject, intake.GrantEnvelopeWithID(t, intake.GrantIssueEnvelope(t), id))
 }
 
 // applied reports whether the daemon applied the fact of event id (processed_events).
 func (r *refusedRig) applied(t *testing.T, id string) bool {
 	t.Helper()
-	var held bool
-	if err := r.pool.QueryRow(context.Background(), `select exists(select 1 from processed_events where event_id = $1)`, id).Scan(&held); err != nil {
-		t.Fatalf("read processed_events: %v", err)
-	}
-	return held
+	return slices.Contains(intake.GrantAppliedEvents(t, r.pool), id)
 }
 
 // reconcile reads the target and a reconcile's position, as the boot's reconcile reads them after
@@ -230,34 +186,24 @@ func (r *refusedRig) release(t *testing.T, consumers *intake.Consumers, id strin
 
 // lines is how many of the logs' lines hold every one of parts.
 func (r *refusedRig) lines(parts ...string) int {
-	var n int
-	for line := range strings.SplitSeq(r.logs.String(), "\n") {
-		if !slices.ContainsFunc(parts, func(part string) bool { return !strings.Contains(line, part) }) {
-			n++
-		}
-	}
-	return n
+	return intake.GrantLogLines(r.logs.String(), parts...)
 }
 
-// heldWithout is the held grant of CAPTURE, natsgrant.WithinProjects(natsgrant.Daemon(), [CAPTURE],
-// refusedAccount), with each consumer create whose consumer's name drop says is dropped taken out;
-// a nil drop takes out nothing.
+// heldWithout removes the creates whose consumer names match drop from the held grant.
 func heldWithout(t *testing.T, drop func(name string) bool) natsgrant.Permissions {
 	t.Helper()
-	grant, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{refusedProject}, refusedAccount)
-	if err != nil {
-		t.Fatalf("WithinProjects: %v", err)
-	}
-	if drop == nil {
-		return grant
-	}
-	const creates = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."
-	held := len(grant.Publish)
-	grant.Publish = slices.DeleteFunc(grant.Publish, func(subject string) bool {
-		name, _, _ := strings.Cut(strings.TrimPrefix(subject, creates), ".")
-		return strings.HasPrefix(subject, creates) && drop(name)
+	const creates = "$JS.API.CONSUMER.CREATE." + intake.GrantStream + "."
+	removed := false
+	grant := intake.GrantWithout(t, func(subject string) bool {
+		rest, ok := strings.CutPrefix(subject, creates)
+		name, _, _ := strings.Cut(rest, ".")
+		if !ok || !drop(name) {
+			return false
+		}
+		removed = true
+		return true
 	})
-	if len(grant.Publish) == held {
+	if !removed {
 		t.Fatal("the held grant holds no create the row drops, so the row shows nothing")
 	}
 	return grant
@@ -272,8 +218,8 @@ func privateConsumer(name string) bool {
 // boot's readings or an admission hold, and is tried again; with PrivateRetry 100 ms:
 //
 //   - The grant refuses the private creates and their probes (a static user of the hub holding the
-//     held grant without them): OpenConsumers returns within the bound of each private consumer's
-//     first try, and Run tries each again, each refusal logged with its consumer and project at
+//     held grant without them): OpenConsumers waits for the concurrent first tries, and Run
+//     tries each again, each refusal logged with its consumer and project at
 //     least twice. DispatchTarget, ReconcilePosition and DispatchPosition answer with no error and
 //     leave the private Dispatch consumers out, saying so. A root held behind its log (admit's
 //     reconcile over them) is released once the public Dispatch consumers are caught up, the
@@ -303,12 +249,12 @@ func TestARefusedPrivateCreateIsTriedAgainAndStopsNothing(t *testing.T) {
 	t.Run("the grant refuses the private creates and their probes", func(t *testing.T) {
 		t.Parallel()
 		rig := newRefusedRig(t, heldWithout(t, privateConsumer))
-		_, js := rig.connect(t, 0)
+		js := rig.connect(t, 0)
 		started := time.Now()
 		consumers, err := intake.OpenConsumers(context.Background(), js, rig.pool, rig.spec)
-		if took := time.Since(started); err != nil || took > time.Duration(len(privates)+1)*intake.PrivateCreateBound {
-			t.Fatalf("OpenConsumers with every private create refused = %v after %s, want it open within each private consumer's first try (%s each)\n%s",
-				err, took, intake.PrivateCreateBound, rig.logs)
+		bound := 2 * intake.PrivateCreateBound // One private try plus time for the public opens.
+		if took := time.Since(started); err != nil || took > bound {
+			t.Fatalf("OpenConsumers with every private create refused = %v after %s, want it open within %s\n%s", err, took, bound, rig.logs)
 		}
 		public := rig.publishIssue(t, refusedPublicIssue, "dispatch-public-1")
 		if target := rig.reconcile(t, consumers); target != int64(public.Sequence) {
@@ -320,15 +266,7 @@ func TestARefusedPrivateCreateIsTriedAgainAndStopsNothing(t *testing.T) {
 			}
 		}
 
-		ctx, stop := context.WithCancel(context.Background())
-		consumed := make(chan error, 1)
-		go func() { consumed <- consumers.Run(ctx, refusedHandler{}) }()
-		t.Cleanup(func() {
-			stop()
-			if err := <-consumed; err != nil {
-				t.Errorf("Run: %v", err)
-			}
-		})
+		defer intake.GrantRun(t, consumers, refusedHandler{})()
 		testwait.Eventually(t, "the public Dispatch event applied", func() bool { return rig.applied(t, "dispatch-public-1") })
 		var position intake.DispatchConsumerPosition
 		for i := 0; rig.admission.Held(); i++ {
@@ -361,9 +299,9 @@ func TestARefusedPrivateCreateIsTriedAgainAndStopsNothing(t *testing.T) {
 
 	t.Run("the grant refuses the private creates but not their probes", func(t *testing.T) {
 		t.Parallel()
-		rig := newRefusedRig(t, heldWithout(t, func(name string) bool { return privateConsumer(name) && !strings.HasSuffix(name, "-probe") }), heldWithout(t, nil))
+		rig := newRefusedRig(t, heldWithout(t, func(name string) bool { return privateConsumer(name) && !strings.HasSuffix(name, "-probe") }), intake.GrantWithout(t, nil))
 		stored := rig.publishIssue(t, refusedPrivateIssue, "dispatch-private-1")
-		conn, js := rig.connect(t, 0)
+		js := rig.connect(t, 0)
 		consumers, err := intake.OpenConsumers(context.Background(), js, rig.pool, rig.spec)
 		if err != nil {
 			t.Fatalf("OpenConsumers with the private creates refused: %v", err)
@@ -372,9 +310,8 @@ func TestARefusedPrivateCreateIsTriedAgainAndStopsNothing(t *testing.T) {
 			t.Fatalf("the target = %d, want the private Dispatch event's %d: a private consumer not open counts through its probe", target, stored.Sequence)
 		}
 
-		ctx, stop := context.WithCancel(context.Background())
-		consumed := make(chan error, 1)
-		go func() { consumed <- consumers.Run(ctx, refusedHandler{}) }()
+		stop := intake.GrantRun(t, consumers, refusedHandler{})
+		defer stop()
 		rig.publishIssue(t, refusedPublicIssue, "dispatch-public-1")
 		testwait.Eventually(t, "the public Dispatch event applied while the root is held", func() bool { return rig.applied(t, "dispatch-public-1") })
 		if position := rig.release(t, consumers, "release-held"); position.Idle || position.AckFloorStream != 0 || !rig.admission.Held() {
@@ -385,26 +322,15 @@ func TestARefusedPrivateCreateIsTriedAgainAndStopsNothing(t *testing.T) {
 			t.Fatal("the private event was applied while its consumer's create was refused")
 		}
 		stop()
-		if err := <-consumed; err != nil {
-			t.Fatalf("Run: %v", err)
-		}
-		conn.Close()
+		js.Conn().Close()
 
 		// The hub now admits the private creates: the daemon connects again as the second user.
-		_, js = rig.connect(t, 1)
+		js = rig.connect(t, 1)
 		consumers, err = intake.OpenConsumers(context.Background(), js, rig.pool, rig.spec)
 		if err != nil {
 			t.Fatalf("OpenConsumers with the whole held grant: %v", err)
 		}
-		ctx, stop = context.WithCancel(context.Background())
-		consumed = make(chan error, 1)
-		go func() { consumed <- consumers.Run(ctx, refusedHandler{}) }()
-		t.Cleanup(func() {
-			stop()
-			if err := <-consumed; err != nil {
-				t.Errorf("Run: %v", err)
-			}
-		})
+		defer intake.GrantRun(t, consumers, refusedHandler{})()
 		testwait.Eventually(t, "the private event applied once its consumer opened", func() bool { return rig.applied(t, "dispatch-private-1") })
 		var position intake.DispatchConsumerPosition
 		for i := 0; rig.admission.Held(); i++ {

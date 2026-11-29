@@ -241,7 +241,7 @@ func requirePresentedTheFilesToken(t *testing.T, given []string, token string) {
 // (natsauth.DaemonCredential) is the connection's (chooseNATSConnection), and workflow.connect
 // dials it through natsauth.ConnectService: the auth service is given the file's token at every
 // CONNECT and admits it as daemon/<account>, under the name the daemon's connection carries
-// (natsauth.ConnectionName). On that connection the connect creates the project's three durable
+// (natsauth.ConnectionName). On that connection the workflow creates the project's seven durable
 // consumers; natsauth.SubscribeRoleExceptions, given the project and the connect's reading that it
 // presents the service token, receives the admin's role-lane exception in the public form and in
 // the project's private form; and neither the daemon's log nor the server's names a refused
@@ -297,11 +297,7 @@ func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T)
 	if err != nil {
 		t.Fatalf("subscribe to role-lane exceptions: %v", err)
 	}
-	defer func() {
-		for _, subscription := range subscriptions {
-			_ = subscription.Unsubscribe()
-		}
-	}()
+	defer unsubscribeAll(subscriptions)
 	if err := conn.Flush(); err != nil {
 		t.Fatalf("flush the exceptions subscriptions: %v", err)
 	}

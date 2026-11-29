@@ -189,12 +189,9 @@ func prepareAsDelivered(t *testing.T, w *workflowRuntime, fact intake.DispatchIs
 	return prepared, err
 }
 
-// heardGitHubSubjects is the family of each repository GitHub intake hears, the set intake's decoder
-// keeps (intake.Consumers.Records), written as Envoy writes a repository's subjects,
-// notifications.github.<owner>.<name>.>, a `.` in either written `_`. It first holds the GitHub
-// consumer to its one filter, every repository's events (notifications.github.>): what intake hears
-// is the set its decoder keeps, never a filter.
-func heardGitHubSubjects(t *testing.T, stream jetstream.Stream, w *workflowRuntime) []string {
+// heardRepositories checks that the GitHub consumer keeps its one filter and returns the
+// repositories the decoder currently hears.
+func heardRepositories(t *testing.T, stream jetstream.Stream, w *workflowRuntime) []string {
 	t.Helper()
 	consumer, err := stream.Consumer(context.Background(), "legion-go-LEGION-github")
 	if err != nil {
@@ -207,12 +204,7 @@ func heardGitHubSubjects(t *testing.T, stream jetstream.Stream, w *workflowRunti
 	if info.Config.FilterSubject != "notifications.github.>" || len(info.Config.FilterSubjects) != 0 {
 		t.Fatalf("the GitHub consumer filters %q %v, want exactly notifications.github.>", info.Config.FilterSubject, info.Config.FilterSubjects)
 	}
-	heard := w.consumers.Records().Repositories()
-	subjects := make([]string, 0, len(heard))
-	for _, repo := range heard {
-		subjects = append(subjects, "notifications.github."+strings.ReplaceAll(repo.Owner(), ".", "_")+"."+strings.ReplaceAll(repo.Name(), ".", "_")+".>")
-	}
-	return subjects
+	return repositoryNames(w.consumers.Records().Repositories())
 }
 
 func recordedIssue(t *testing.T, w *workflowRuntime, key string) *record.Issue {
@@ -257,8 +249,8 @@ func TestAClosedTreesRepositoryStaysHeardAcrossARestart(t *testing.T) {
 	if got := recordedIssue(t, w, "LEGION-300"); got == nil || got.Phase != phase.Admitted || got.Repo != "orbit/gadgets" {
 		t.Fatalf("LEGION-300 = %+v, want it re-admitted on orbit/gadgets", got)
 	}
-	if filters := heardGitHubSubjects(t, stream, w); !slices.Contains(filters, "notifications.github.orbit.gadgets.>") {
-		t.Fatalf("GitHub intake hears %v, want orbit/gadgets heard for the readmitted root", filters)
+	if heard := heardRepositories(t, stream, w); !slices.Contains(heard, "orbit/gadgets") {
+		t.Fatalf("GitHub intake hears %v, want orbit/gadgets heard for the readmitted root", heard)
 	}
 }
 
@@ -348,8 +340,8 @@ func TestAProjectServingNoRepositoryStartsServingOnceItsAppIsInstalled(t *testin
 			t.Fatalf("%s recorded on %v, entry %+v; want nothing recorded on it and its review App named missing", repo, recordsOn(w, repo), entry)
 		}
 	}
-	if filters := heardGitHubSubjects(t, stream, w); !slices.Contains(filters, "notifications.github.acme.widgets.>") || !slices.Contains(filters, "notifications.github.zeta.tools.>") {
-		t.Fatalf("GitHub filters = %v, want both repositories the records name heard", filters)
+	if heard := heardRepositories(t, stream, w); !slices.Contains(heard, "acme/widgets") || !slices.Contains(heard, "zeta/tools") {
+		t.Fatalf("GitHub intake hears %v, want both repositories the records name heard", heard)
 	}
 	engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger())
 	admission := admit.New(w.records, engine, 1, "LEGION", quietLogger())
@@ -377,8 +369,8 @@ func TestAProjectServingNoRepositoryStartsServingOnceItsAppIsInstalled(t *testin
 	if got := recordedIssue(t, w, "LEGION-301"); got == nil || got.Repo != "acme/widgets" {
 		t.Fatalf("LEGION-301 = %+v once the App is installed, want it recorded on acme/widgets", got)
 	}
-	if filters := heardGitHubSubjects(t, stream, w); !slices.Contains(filters, "notifications.github.acme.widgets.>") {
-		t.Fatalf("GitHub filters = %v, want acme/widgets heard", filters)
+	if heard := heardRepositories(t, stream, w); !slices.Contains(heard, "acme/widgets") {
+		t.Fatalf("GitHub intake hears %v, want acme/widgets heard", heard)
 	}
 }
 
@@ -424,8 +416,8 @@ func TestAnIssueOnARepositoryNoRecordNamesIsAdmittedAsDispatchNowShowsIt(t *test
 			if got == nil || got.Repo != tc.wantOn {
 				t.Fatalf("LEGION-302 = %+v, want it recorded on %s", got, tc.wantOn)
 			}
-			if filters := heardGitHubSubjects(t, stream, w); !slices.Contains(filters, "notifications.github."+strings.ReplaceAll(tc.wantOn, "/", ".")+".>") {
-				t.Fatalf("GitHub filters = %v, want %s heard", filters, tc.wantOn)
+			if heard := heardRepositories(t, stream, w); !slices.Contains(heard, tc.wantOn) {
+				t.Fatalf("GitHub intake hears %v, want %s heard", heard, tc.wantOn)
 			}
 		})
 	}
@@ -674,8 +666,8 @@ func TestARepositoryWhoseInstallationReadFailedIsServedOnceARetryReadsIt(t *test
 	if bad := w.badAnswers(); len(bad) != 1 || !strings.HasPrefix(bad[0], "acme/widgets: ") {
 		t.Fatalf("bad answers = %q, want acme/widgets alone", bad)
 	}
-	if filters := heardGitHubSubjects(t, stream, w); !slices.Contains(filters, "notifications.github.zeta.tools.>") || !slices.Contains(filters, "notifications.github.acme.widgets.>") {
-		t.Fatalf("GitHub filters = %v, want acme/widgets and zeta/tools heard", filters)
+	if heard := heardRepositories(t, stream, w); !slices.Contains(heard, "zeta/tools") || !slices.Contains(heard, "acme/widgets") {
+		t.Fatalf("GitHub intake hears %v, want acme/widgets and zeta/tools heard", heard)
 	}
 	testwait.Eventually(t, "LEGION-301 admitted on zeta/tools with no one moving it", func() bool {
 		got := recordedIssue(t, w, "LEGION-301")
