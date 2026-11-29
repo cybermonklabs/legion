@@ -312,7 +312,10 @@ func TestTheBackgroundWaitWaitsForARunningKeyedHandler(t *testing.T) {
 
 // backgroundWork's wait returns only once nothing runs, however work starts and ends around it:
 // work that starts while it waits, which a sync.WaitGroup forbids, is waited for too. The
-// synctest bubble lets the waiter run before the test starts more work and tests for early return.
+// synctest bubble lets the waiter run before the test starts more work, and moves its clock on by
+// keyedHandlerLimit before it reads for an early return, so a wait that gave up at a bound of its
+// own shorter than that would have returned by then. Only synctest.Wait and a select follow, so no
+// shared wait meets the moved clock.
 func TestTheBackgroundWaitWaitsForWorkStartedWhileItWaits(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
@@ -327,7 +330,7 @@ func TestTheBackgroundWaitWaitsForWorkStartedWhileItWaits(t *testing.T) {
 		synctest.Wait()
 		work.start()
 		work.done()
-		synctest.Wait()
+		testwait.Idle(t, keyedHandlerLimit, "backgroundWork arms no timer, and among the work it waits for is a keyed handler's run past its client, which keyedHandlerLimit ends: a wait that gave up at a bound of its own shorter than that would return under a run still inside its limit")
 		select {
 		case <-waited:
 			t.Fatal("the wait returned with work still running")
