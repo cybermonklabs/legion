@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,21 +15,18 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 const (
-	// testKeepInterval is the keeper's period (WithKeepInterval) of the keepers of
+	// testKeepInterval is the keeper's period on the wall clock (WithKeepInterval) of the rows of
 	// stream_max_consumers_test.go and stream_max_consumers_live_test.go, which run their passes on
-	// the wall clock; those two files are the only ones that still use it. No row of this file or
-	// of keeper_hold_test.go shortens a keeper's period: each of their keepers keeps the default
-	// period on a fake clock of its own (keptOnFake), and the row moves that clock. It sets how
-	// often a pass comes and decides no verdict: those rows wait for what a pass makes (awaitKept)
-	// or count the passes that ended (keeperPasses).
+	// the wall clock. It decides no verdict: those rows wait for what a pass makes (awaitKept) or
+	// count the passes that ended (heldFor, keeperPasses).
 	testKeepInterval = 250 * time.Millisecond
 	// keeperByteLimit is the byte limit of the program whose settings the keeper restores.
 	keeperByteLimit = 2_000_000
@@ -679,14 +677,7 @@ func TestStoppingTheClientStopsItsKeeper(t *testing.T) {
 				<-closed
 			}}
 			client.mu.Unlock()
-			// A pass takes the client's JetStream context once, as it starts (keepPass), so a pass
-			// in flight at the swap still holds the context with no gate: had it read the stream
-			// after the lowering below, it would raise the stream again unheld, every later pass
-			// would find nothing to restore, and the row would wait for an update that never comes.
-			// This wait sees the keeper arm its next period, so any such pass has ended, and drives
-			// a whole pass after it, so every pass that reads the lowered stream took the gated
-			// context.
-			keeperPasses(t, []*Client{client}, 1)
+			// The gate is in place before any pass begins: only the row moves the keeper's clock.
 			lowered := info.Config
 			lowered.Replicas = 1
 			testnats.UpdateStream(t, js, lowered)
@@ -724,18 +715,27 @@ func TestStoppingTheClientStopsItsKeeper(t *testing.T) {
 // (reconcileSubjects), and no byte limit, which the keeper restores. A pass that read the stream
 // before the reconcile's write and wrote after it would put the replaced subject back, and as the
 // keeper only adds subjects, nothing would ever remove it again. The client is made while the
-// server is down, with its keeper's period on a fake clock of its own (keptOnFake), on which a
-// keeper arms its first period as it starts (keep). While the row waits for the reconcile, each
-// ask reads what is armed on that clock and only then reads the stream: a period armed before a
-// read that still finds the stream not reconciled is a keeper started before the first reconcile,
-// and fails the row by name, an order no span decides. Each ask also moves the clock to a period
-// armed, so a keeper started early runs passes against the stream not reconciled yet. Once the
-// reconcile is read, the row drives ten keeper passes (keeperPasses): the replaced subject is still
-// gone, and no keeper pass failed on a stream not reconciled yet. That order check, and not the
-// count of passes after the reconcile, is what proves no pass ran before it: the ten passes show
-// that the passes of a keeper started in time keep the subject gone. The first connection after
-// the server is back waits nats.go's ReconnectWait, a few milliseconds here (WithReconnectWait): no
-// verdict reads how long that took.
+// server is down, with its keeper's period on a fake clock of its own (WithKeepClock), on which a
+// keeper arms its first period as it starts (keep).
+//
+// The exact check reads no clock. The first connection's ensure reads the server's version,
+// through the client's version read (withConnectedVersion), before it writes the reconcile, and a
+// keeper started in time starts only once that ensure has succeeded (startKeeperOnce). The row's
+// read records, at its first call, whether the client had started its keeper by then (keeperDone)
+// and whether anything was armed on its keep clock, and once the reconcile is read the row fails
+// by name when either was so: a keeper started before the first reconcile. While the row waits
+// for the reconcile, each ask also reads what is armed on the keep clock and only then reads the
+// stream: a period armed before a read that still finds the stream not reconciled is a keeper
+// started early too, and fails the row by name, in the exact check's words when its record already
+// shows that keeper. That order check sees an early keeper only when an ask lands between the
+// keeper's start and the reconcile. Each ask also moves the clock to a period armed, so a keeper
+// started early runs passes against the stream not reconciled yet. Once the reconcile is read, the
+// row drives ten keeper passes (keeperPasses): the replaced subject is still gone, and no keeper
+// pass failed on a stream not reconciled yet. The two checks of the order, and not the count of
+// passes after the reconcile, are what prove no pass ran before it: the ten passes show that the
+// passes of a keeper started in time keep the subject gone. The first connection after the server
+// is back waits nats.go's ReconnectWait, a few milliseconds here (WithReconnectWait): no verdict
+// reads how long that took.
 func TestTheKeeperOfABackgroundClientRunsNoPassBeforeItsFirstReconcile(t *testing.T) {
 	t.Parallel()
 	const replaced, replacing = "notifications.github.*", "notifications.github.>"
@@ -755,13 +755,39 @@ func TestTheKeeperOfABackgroundClientRunsNoPassBeforeItsFirstReconcile(t *testin
 	deploy.Close()
 	srv.Stop(t)
 
+	// keeperAtRead is what the client's version read found of its keeper at its first call.
+	type keeperAtRead struct {
+		started bool        // the client had started its keeper (keeperDone, set by startKeeper)
+		armed   []time.Time // what was armed on the keep clock
+	}
+	keeps := clocktest.New(time.Now())
+	// owner is the client, for its version read, which runs on the client's own goroutines; the row
+	// stores it before the server starts, so before the first connection can make that read.
+	var owner atomic.Pointer[Client]
+	var atFirstRead atomic.Pointer[keeperAtRead]
+	versionRead := func(ctx context.Context, conn *nats.Conn) (string, error) {
+		if atFirstRead.Load() == nil {
+			client := owner.Load()
+			client.mu.Lock()
+			started := client.keeperDone != nil
+			client.mu.Unlock()
+			atFirstRead.CompareAndSwap(nil, &keeperAtRead{started: started, armed: keeps.Armed()})
+		}
+		return natsversion.ConnectedVersion(ctx, conn)
+	}
+	// earlyKeeper fails the row by name when the version read's first call found a keeper started.
+	earlyKeeper := func() {
+		if at := atFirstRead.Load(); at != nil && (at.started || len(at.armed) > 0) {
+			t.Fatalf("at the first connection's read of the server's version, which its ensure makes before it writes the reconcile, the client had started its keeper (%t) and armed %v on its keep clock: a keeper started before the first reconcile", at.started, at.armed)
+		}
+	}
 	logs := captureLogs()
-	client, err := ConnectOwningStream([]string{uri}, WithConnectInBackground(), WithReconnectWait(5*time.Millisecond), WithStreamMaxBytes(keeperByteLimit), keptOnFake(), WithLogger(logs.logger))
+	client, err := ConnectOwningStream([]string{uri}, WithConnectInBackground(), WithReconnectWait(5*time.Millisecond), WithStreamMaxBytes(keeperByteLimit), WithKeepClock(keeps), withConnectedVersion(versionRead), WithLogger(logs.logger))
 	if err != nil {
 		t.Fatalf("connect owning the stream while the server is down: %v", err)
 	}
 	t.Cleanup(func() { closeClient(t, client) })
-	keeps := keepClockOf(t, client)
+	owner.Store(client)
 	srv.Start(t)
 
 	reader := testnats.Connect(t, uri)
@@ -779,11 +805,16 @@ func TestTheKeeperOfABackgroundClientRunsNoPassBeforeItsFirstReconcile(t *testin
 			return read, true
 		}
 		if read.err == nil && len(armed) > 0 {
+			earlyKeeper()
 			t.Fatalf("the keeper had armed its period, due at %v, before a read that still found the stream not reconciled, %v: a keeper started before the first reconcile", armed, read)
 		}
 		toArmedPeriod(keeps)
 		return read, false
 	})
+	if atFirstRead.Load() == nil {
+		t.Fatal("the stream was reconciled with no call of the client's version read, which the first connection's ensure makes before it writes: nothing recorded whether a keeper had started by then")
+	}
+	earlyKeeper()
 	// Ten keeper passes begun after the reconcile was read: a pass that read the stream before the
 	// reconcile has ended by then, and the subject it put back would stay, since the keeper only
 	// adds subjects.
@@ -803,10 +834,7 @@ func TestTheKeeperOfABackgroundClientRunsNoPassBeforeItsFirstReconcile(t *testin
 // started would be running by the stop. nats.go retries the first connection of a client that
 // connects in the background as it reconnects (connectInBackground), so the wait between those
 // two dials is nats.go's ReconnectWait, a few milliseconds here (WithReconnectWait): no verdict
-// reads how long the dials took. The keeper's period runs on a clock that counts the timers armed
-// on it (armingsCounted): a keeper arms its first period as it starts (keep), and its stop disarms
-// that period again, so the count, and not what is armed once the client has stopped, says that no
-// keeper ever started.
+// reads how long the dials took.
 func TestStoppingABackgroundClientBeforeItsFirstConnectionStartsNoKeeper(t *testing.T) {
 	t.Parallel()
 	for _, stop := range []struct {
@@ -819,8 +847,7 @@ func TestStoppingABackgroundClientBeforeItsFirstConnectionStartsNoKeeper(t *test
 		t.Run(stop.name, func(t *testing.T) {
 			t.Parallel()
 			uri, dials := dialsCounted(t)
-			keeps := &armingsCounted{Fake: clocktest.New(time.Now())}
-			client, err := ConnectOwningStream([]string{uri}, WithConnectInBackground(), WithReconnectWait(5*time.Millisecond), WithKeepClock(keeps))
+			client, err := ConnectOwningStream([]string{uri}, WithConnectInBackground(), WithReconnectWait(5*time.Millisecond), keptOnFake())
 			if err != nil {
 				t.Fatalf("connect owning the stream while no server answers: %v", err)
 			}
@@ -840,26 +867,8 @@ func TestStoppingABackgroundClientBeforeItsFirstConnectionStartsNoKeeper(t *test
 			if started {
 				t.Fatalf("a client that never reconciled the stream started a keeper")
 			}
-			if n := keeps.armed.Load(); n != 0 {
-				t.Fatalf("a client that never reconciled the stream armed %d timers on its keeper's clock, want none: a keeper started", n)
-			}
 		})
 	}
-}
-
-// armingsCounted is a keep clock (WithKeepClock) that counts the timers armed on it through
-// NewTimer, the call through which a keeper arms its first period as it starts (keep,
-// clock.NewTicker). The keeper's stop disarms that period (clock.Ticker.Stop), so what is pending
-// on a stopped client's keep clock says nothing of whether a keeper ever ran, and the count does.
-// The timers are the clocktest.Fake's, which nothing moves.
-type armingsCounted struct {
-	*clocktest.Fake
-	armed atomic.Int64
-}
-
-func (c *armingsCounted) NewTimer(d time.Duration) clock.Timer {
-	c.armed.Add(1)
-	return c.Fake.NewTimer(d)
 }
 
 // dialsCounted listens on a port of its own, closes every connection it accepts at once and

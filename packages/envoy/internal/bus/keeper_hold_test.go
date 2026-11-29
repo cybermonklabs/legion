@@ -34,19 +34,18 @@ func keepClockOf(t *testing.T, keeper *Client) *clocktest.Fake {
 }
 
 // toArmedPeriod moves keeps, a keeper's keep clock, to the period the keeper armed on it, when one
-// is armed, and reports whether it moved. The keeper arms each period only once the pass before it
-// has ended (keep), so the move never lands while a pass runs, and the keeper begins its next pass
-// at once. It waits for nothing: the period is a channel timer, which the move fires with one send,
-// and the question and the move are one hold of the fake's lock (SetWhen), so a read func of a
-// testwait wait may call it.
-func toArmedPeriod(keeps *clocktest.Fake) bool {
-	_, moved := keeps.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+// is armed. The keeper arms each period only once the pass before it has ended (keep), so the move
+// never lands while a pass runs, and the keeper begins its next pass at once. It waits for
+// nothing: the period is a channel timer, which the move fires with one send, and the question and
+// the move are one hold of the fake's lock (SetWhen), so a read func of a testwait wait may call
+// it.
+func toArmedPeriod(keeps *clocktest.Fake) {
+	keeps.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 		if len(armed) == 0 {
 			return now, false
 		}
 		return armed[0], true
 	})
-	return moved
 }
 
 // startNextPass waits until keeper has armed its next period, so the pass before it has ended, and

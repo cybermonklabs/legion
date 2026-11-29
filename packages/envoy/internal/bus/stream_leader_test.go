@@ -378,7 +378,7 @@ func (js *earlyAnswerJetStream) AddStream(cfg *nats.StreamConfig, opts ...nats.J
 	if err != nil {
 		return nil, err
 	}
-	if err := js.conn.PublishRequest("$JS.API.STREAM.CREATE."+cfg.Name, js.conn.NewInbox(), create); err != nil {
+	if err := js.conn.PublishRequest(jsAPI("STREAM.CREATE", cfg.Name), js.conn.NewInbox(), create); err != nil {
 		return nil, err
 	}
 	if err := js.conn.FlushWithContext(js.flush); err != nil {

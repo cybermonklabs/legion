@@ -168,11 +168,10 @@ func TestAStreamReadTheServerNeverAnswersIsGivenUpOn(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	ctx, cancel := fake.WithTimeout(withWaitClock(t.Context(), fake), wait)
 	defer cancel()
-	ended := make(chan error, 1)
-	go func() {
+	ended := errorOf(func() error {
 		_, err := ensureStreamWithConfig(ctx, slog.Default(), lost, &cfg, capsAnUnsetStream, atStart)
-		ended <- err
-	}()
+		return err
+	})
 
 	testwait.Until(t, "the start to send the stream read again while its wait lasts (the last read is the reads sent)", func() (int, bool) {
 		reads, _ := lost.sent()
@@ -190,9 +189,6 @@ func TestAStreamReadTheServerNeverAnswersIsGivenUpOn(t *testing.T) {
 	}
 	if want := Stream + " STREAM.INFO"; !strings.Contains(err.Error(), want) {
 		t.Fatalf("a start whose stream read is never answered = %v, want it to name %q", err, want)
-	}
-	if reads, _ := lost.sent(); reads < 2 {
-		t.Fatalf("stream reads sent = %d, want the read sent again while the start's wait lasted", reads)
 	}
 }
 

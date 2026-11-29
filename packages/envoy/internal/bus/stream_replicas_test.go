@@ -443,7 +443,7 @@ func TestRaisingTheStreamWhileAPublisherSendsKeepsEveryAcknowledgedMessage(t *te
 					return
 				}
 				mark(fmt.Sprintf("%s, sent %d times with no answer yet", data, sends), false)
-				if ack, err = send(data); !errors.Is(err, nats.ErrTimeout) && !errors.Is(err, context.DeadlineExceeded) {
+				if ack, err = send(data); !unanswered(err) {
 					mark(fmt.Sprintf("%s, answered on its send %d", data, sends), false)
 					break
 				}
