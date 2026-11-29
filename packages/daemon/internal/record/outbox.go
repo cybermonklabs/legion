@@ -4198,9 +4198,11 @@ func designReview(decision DecisionKind) bool {
 // `merge-forward-lost` is an ask or a review of a merge forward that will not reach its agent,
 // another agent than the issue's owner, because that agent's claim has failed or retired (the
 // daemon's mergeForwardLost): its role is the role the message did not reach, its phase the phase
-// the issue stays in, and its reason names the head and what nobody does for that message. A move
-// back into that role's step starts the claim again, and so does an operator's retry of it; the
-// daemon asks once for each head, so nothing asks again at that head. It is a kind of its own and
+// the issue stays in, and its reason names the head and what nobody does for that message. An ask
+// is told lost only where the end of its row still finds the claim failed or retired under the
+// fact lock: a claim started again by then is sent the ask at its ready, and nobody is told. A
+// move back into that role's step starts the claim again, and so does an operator's retry of it,
+// and a review is sent no second time. It is a kind of its own and
 // not `checks-red`, which says only that a merge forward was asked (workflow's mergeForward). No
 // earlier release decodes it, so the way back of the release that adds it deletes its unsent rows
 // (docs/kubernetes.md, "Rolling back the release whose owner does a step of any role").

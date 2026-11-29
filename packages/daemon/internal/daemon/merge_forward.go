@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -60,11 +62,14 @@ var errMergeForwardWaits = wait.New("the merge-forward message waits for its own
 // its failure where the child stands at a step or a retro only the owner ends (the workflow's
 // restartFailedOwner), and else at the child's next phase start (reviveArchitect); a re-admission
 // of a mid-phase child (admit's startMidPhaseMembers), an operator's retry and the controller's
-// fresh_session start it too. An ask or a review to another agent's claim that failed or retired
-// finishes undelivered, and the architect that owns the issue is told it will not reach that agent
-// (mergeForwardLost). A hold or a landed to such a claim finishes undelivered with no more: its
-// agent is the worker of the step the issue stands at, whose failed claim holds that step, and
-// whose retry starts it again at the record's head.
+// fresh_session start it too. A review to another agent's claim that failed or retired finishes
+// undelivered, and the architect that owns the issue is told it will not reach that agent
+// (mergeForwardLost). An ask to such a claim finishes undelivered too, and its end tells the
+// architect only where it finds that no launch of the claim gets the ask (endMergeForwardAsk): a
+// relaunch of the claim is sent the ask, by that end or by the new launch's ready. A hold or a
+// landed to such a claim finishes undelivered with no more: its agent is the worker of the step the
+// issue stands at, whose failed claim holds that step, and whose retry starts it again at the
+// record's head.
 //
 // A row of an ask ends in a transaction of its own that holds the fact lock (endMergeForwardAsk),
 // whether it ends undelivered or delivered, because the ready of a launch of the asked role sends
@@ -102,14 +107,14 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		left = "the issue is not recorded"
 	}
 	attributes := []any{"row", row.ID, "issue", row.Issue, "role", payload.Role, "step", payload.Step, "head", payload.Head}
-	var end func(context.Context, bool, uint64) error
+	var end func(context.Context, bool, uint64, supervise.ClaimState) error
 	if payload.Step == record.MergeForwardAsk {
-		end = func(ctx context.Context, delivered bool, told uint64) error {
-			return r.endMergeForwardAsk(ctx, row, payload, token, delivered, told, attributes)
+		end = func(ctx context.Context, delivered bool, told uint64, ended supervise.ClaimState) error {
+			return r.endMergeForwardAsk(ctx, row, payload, token, delivered, told, ended, attributes)
 		}
 	}
 	if left != "" {
-		if err := r.endUndelivered(ctx, row, end); err != nil {
+		if err := r.endUndelivered(ctx, row, end, ""); err != nil {
 			return err
 		}
 		r.log.Info("outbox merge-forward message finished undelivered: the workflow no longer delivers it", append(attributes, "why", left)...)
@@ -131,10 +136,16 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		// or the controller's fresh_session: the row waits for that start.
 		return wait.Errorf("the merge-forward %s of %s waits for its %s's claim, which has %s, to be started again", payload.Step, row.Issue, payload.Role, delivered.ended)
 	case delivered.ended != "":
-		if err := r.mergeForwardLost(ctx, row, *issue, token, payload, delivered.ended); err != nil {
-			return err
+		// An ask's end tells the architect where it finds that no launch gets the ask
+		// (endMergeForwardAsk). No ready sends a review again, so the claim's end loses it.
+		if payload.Step == record.MergeForwardReview {
+			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return r.mergeForwardLost(ctx, tx, row, issue.Phase, token, payload, delivered.ended)
+			}); err != nil {
+				return err
+			}
 		}
-		if err := r.endUndelivered(ctx, row, end); err != nil {
+		if err := r.endUndelivered(ctx, row, end, delivered.ended); err != nil {
 			return err
 		}
 		r.log.Info(mergeForwardEndedLine, append(attributes, "state", delivered.ended)...)
@@ -145,7 +156,7 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		}
 	}
 	if end != nil {
-		return end(ctx, true, delivered.launch)
+		return end(ctx, true, delivered.launch, "")
 	}
 	return nil
 }
@@ -198,15 +209,17 @@ func (r *outbox) ownerSlotActs(ctx context.Context, row record.OutboxRow, token 
 	return r.ownerSlotFor(ctx, row, token, payload.Role, errMergeForwardWaits, "merge-forward "+string(payload.Step)+" row")
 }
 
-// mergeForwardLost tells the architect that owns issue, with one merge-forward-lost notice
-// (record.MergeForwardLostNotice) routed as every notice of the issue but an owner-step is, that an
-// ask or a review of a merge forward will not reach token, its agent, another agent than the
-// issue's owner, whose claim has failed or retired (state): the issue keeps its phase, nobody
-// merges or reviews for that message, and the workflow asks once for each head, so nothing asks
-// again at that head. The notice's role is the role not reached, and its reason names what starts
-// that claim again: a move back into its step, or an operator's retry of it. A hold or a landed
-// tells nobody more (mergeForwardMessage).
-func (r *outbox) mergeForwardLost(ctx context.Context, row record.OutboxRow, issue record.Issue, token claim.Token, payload record.MergeForwardMessage, state supervise.ClaimState) error {
+// mergeForwardLost queues in tx one merge-forward-lost notice (record.MergeForwardLostNotice) to
+// the architect that owns row's issue, routed as every notice of the issue but an owner-step is:
+// an ask or a review of a merge forward did not reach token, its agent, another agent than the
+// issue's owner, whose claim has failed or retired (state). Its phase is at, the phase the issue
+// stands in. The issue keeps that phase, and nobody merges or reviews for that message until the
+// claim starts again. The notice's role is the role not reached, and its reason names what starts
+// that claim again: a move back into its step, or an operator's retry of it. A review's attempt
+// queues it where it reads the claim's end, and an ask's end where it finds that no launch gets
+// the ask (mergeForwardMessage, endMergeForwardAsk); a hold or a landed tells nobody more.
+func (r *outbox) mergeForwardLost(ctx context.Context, tx pgx.Tx, row record.OutboxRow, at phase.Phase, token claim.Token, payload record.MergeForwardMessage,
+	state supervise.ClaimState) error {
 	var lost string
 	switch payload.Step {
 	case record.MergeForwardAsk:
@@ -218,7 +231,11 @@ func (r *outbox) mergeForwardLost(ctx context.Context, row record.OutboxRow, iss
 	}
 	reason := fmt.Sprintf("the merge-forward %s of head %s did not reach the %s: its claim %s has %s, so %s. A move back into that role's step starts the claim again, and so does an operator's retry of it",
 		payload.Step, payload.Head, payload.Role, token, state, lost)
-	return r.enqueueNotice(ctx, row.Issue, record.Notice{Kind: record.MergeForwardLostNotice, Role: payload.Role, Phase: issue.Phase, Reason: reason})
+	notice, err := record.NewOutboxRow(row.Issue, record.Notice{Kind: record.MergeForwardLostNotice, Role: payload.Role, Phase: at, Reason: reason}, r.now().UTC())
+	if err != nil {
+		return fmt.Errorf("queue the merge-forward-lost notice of %s: %w", row.Issue, err)
+	}
+	return r.records.Enqueue(ctx, tx, notice)
 }
 
 // endMergeForwardAsk ends row, a row of payload's ask, in one transaction that holds the fact lock
@@ -233,14 +250,25 @@ func (r *outbox) mergeForwardLost(ctx context.Context, row record.OutboxRow, iss
 // after it finds the row gone. The settle that follows finds the row finished. A lease another
 // attempt took since is record.ErrOutboxLeaseLost, and that attempt ends the row.
 //
+// Where the row ends undelivered because the claim of token had failed or retired when deliverHeld
+// read it (ended, its state then; "" for a row that ends on any other read), and the workflow sends
+// the ask to no launch, the end reads the claim once more, last before it commits. Only where the
+// claim has still failed or retired, or the daemon supervises none, does no launch get the ask, and
+// the end tells the architect that owns the issue so, in this transaction (mergeForwardLost, at the
+// phase the issue stands in under the lock). A claim relaunched since the reads that decided the
+// sending holds a launch whose ready waits for the fact lock: applied after this end, it finds no
+// row of the ask and sends the ask itself (the workflow's askAgainAtLaunch), so nobody is told the
+// ask was lost. A relaunch after that last read and before the commit is told as lost all the same,
+// and the notice names the retry that starts the claim again.
+//
 // The claim's machine is found under the lock without the supervisor's lock, in the lock-free
-// list of the machines the daemon supervises (supervisor.supervisedMachine), and its view is read
-// there too, as a fact's step record reads its agent (workflowRuntime.stepAgent). A lookup through
-// the supervisor's lock (supervisor.Machine) under the fact lock would wait on a
-// supervisor.Create, which holds that lock while its admission waits on the fact lock
-// (store.Store.AdmitClaim): a wait PostgreSQL cannot see, until the idle bound of this
-// transaction ended it and lost the row's end.
-func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, payload record.MergeForwardMessage, token claim.Token, delivered bool, told uint64, attributes []any) error {
+// list of the machines the daemon supervises (claimNow), and its view is read there too, as a
+// fact's step record reads its agent (workflowRuntime.stepAgent). A lookup through the
+// supervisor's lock (supervisor.Machine) under the fact lock would wait on a supervisor.Create,
+// which holds that lock while its admission waits on the fact lock (store.Store.AdmitClaim): a wait
+// PostgreSQL cannot see, until the idle bound of this transaction ended it and lost the row's end.
+func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, payload record.MergeForwardMessage, token claim.Token, delivered bool, told uint64,
+	ended supervise.ClaimState, attributes []any) error {
 	var launch uint64
 	var asked bool
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -250,15 +278,21 @@ func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, p
 		if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}
-		launch = 0
-		if machine, supervised := r.supervisor.supervisedMachine(token); supervised {
-			if held := machine.View(); !claimEnded(held.State) {
-				launch = held.Generation
-			}
-		}
+		launch, _ = r.claimNow(token)
 		var err error
 		asked, err = workflow.MergeForwardAskEnded(ctx, r.records, tx, r.deployment, row.Issue, payload, token, delivered, told, launch, r.now().UTC())
-		return err
+		if err != nil || asked || ended == "" {
+			return err
+		}
+		_, state := r.claimNow(token)
+		if !claimEnded(state) {
+			return nil
+		}
+		issue, err := r.records.Issue(ctx, tx, row.Issue)
+		if err != nil || issue == nil {
+			return err
+		}
+		return r.mergeForwardLost(ctx, tx, row, issue.Phase, token, payload, cmp.Or(state, ended))
 	}); err != nil {
 		return fmt.Errorf("end the merge-forward ask of %s to its %s: %w", row.Issue, payload.Role, err)
 	}
@@ -266,4 +300,20 @@ func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, p
 		r.log.Info("outbox merge-forward ask sent again, to a launch its row did not reach", append(attributes, "told", told, "launch", launch)...)
 	}
 	return nil
+}
+
+// claimNow is token's claim as its machine's view shows it now, found in the lock-free list of the
+// machines the daemon supervises (supervisor.supervisedMachine), so the end of an ask's row reads
+// it under the fact lock (endMergeForwardAsk): its launch, 0 where the claim has failed or retired
+// or the daemon supervises none, and the state of that view, "" for none.
+func (r *outbox) claimNow(token claim.Token) (uint64, supervise.ClaimState) {
+	machine, supervised := r.supervisor.supervisedMachine(token)
+	if !supervised {
+		return 0, ""
+	}
+	held := machine.View()
+	if claimEnded(held.State) {
+		return 0, held.State
+	}
+	return held.Generation, held.State
 }

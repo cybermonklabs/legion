@@ -309,17 +309,19 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 
 // endUndelivered is the end of row, a held message's, undelivered: the test's hook between the read
 // that ends it and the end (beforeUndeliveredEnd), then end, where the message has one (a
-// merge-forward ask's, endMergeForwardAsk), as undelivered to no launch. Both ways a held message
-// ends undelivered take it: the workflow's rule of a merge-forward message (mergeForwardMessage)
-// and a claim that failed or retired (deliverHeld).
-func (r *outbox) endUndelivered(ctx context.Context, row record.OutboxRow, end func(context.Context, bool, uint64) error) error {
+// merge-forward ask's, endMergeForwardAsk), as undelivered to no launch, with ended, the state
+// deliverHeld read the claim in where it had failed or retired, and "" where the workflow's rule
+// ended the row. Both ways a held message ends undelivered take it: the workflow's rule of a
+// merge-forward message (mergeForwardMessage) and a claim that failed or retired (deliverHeld).
+func (r *outbox) endUndelivered(ctx context.Context, row record.OutboxRow, end func(context.Context, bool, uint64, supervise.ClaimState) error,
+	ended supervise.ClaimState) error {
 	if r.beforeUndeliveredEnd != nil {
 		r.beforeUndeliveredEnd(row)
 	}
 	if end == nil {
 		return nil
 	}
-	return end(ctx, false, 0)
+	return end(ctx, false, 0, ended)
 }
 
 // mergingAt reads, in one transaction, what a merge-queue row reads of its issue before it acts:
