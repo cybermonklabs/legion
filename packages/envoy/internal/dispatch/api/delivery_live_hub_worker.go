@@ -233,6 +233,8 @@ func (h *deliveryHub) nextWakeLocked(g *hubGeneration, now time.Time) (time.Time
 
 // deliveryViewRead is one recompute's read and compute. p0 is the open P0 issues it read
 // (delivery.OpenP0Keys), nil for a view that shows no unowned P0 list, which reads none.
+// components is whether it read the component model an architecture import rewrites
+// (deliveryView.components).
 type deliveryViewRead struct {
 	seq               int64
 	changedAt         *time.Time
@@ -245,6 +247,7 @@ type deliveryViewRead struct {
 	expiry            time.Time
 	issues, ancestors map[string]struct{}
 	sessions          map[string]string
+	components        bool
 	p0                map[string]struct{}
 	prs, runs         int
 	unfetchable       int
@@ -387,7 +390,7 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		view.rules, view.pop, view.pipe, view.readFrom = read.rules, read.pop, read.pipe, read.from
 		view.body, view.seq, view.changedAt = &read.body, read.seq, read.changedAt
 		view.from, view.at, view.expiry, view.through = read.from, read.at, read.expiry, read.through
-		view.issues, view.ancestors, view.sessions = read.issues, read.ancestors, read.sessions
+		view.issues, view.ancestors, view.sessions, view.components = read.issues, read.ancestors, read.sessions, read.components
 		sent = h.sendLocked(g, view)
 		if classes.reads != viewReadsDelivery {
 			// A view that reads no delivery row holds no delivery rules, so it judges no
@@ -510,7 +513,7 @@ func (h *deliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLive
 	if err != nil {
 		return nil, err
 	}
-	// Every issue the daemon reports, so an event about one marks the view (dirtyIssueLocked); a
+	// Every issue the daemon reports, so an event about one marks the view (deliveryView.movedBy); a
 	// stored facts row moves it through the issue_facts change kind (touchedBy) instead, and the
 	// board shows no session, so it names none.
 	read.issues = board.issueKeys()
@@ -571,8 +574,10 @@ func (h *deliveryHub) readLegionReadView(ctx context.Context, spec deliveryLiveS
 // (deliveryLiveSpec.narrowed) builds its evals that count pull requests from the delivery rows
 // themselves, so a change of one marks it too (touchedByDeliveryRow), and it names, as a timeline
 // does (nameShown), each issue those pull requests name, with the ancestors of each, and each
-// session with the title it shows, whose write can move what a facet selects. An unnarrowed view
-// names no issue and no session.
+// session with the title it shows, whose write can move what a facet selects; one that selects by
+// priority or component reads the component model too (evalNarrowing.components), which an
+// architecture import moves. An unnarrowed view names no issue and no session, and reads no
+// component.
 func (h *deliveryHub) readEvalsView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
 	answer, narrowing, err := h.server.readProjectEvalList(ctx, spec.evalsQuery(now), spec.project, now, read.listTimes)
 	if err != nil {
@@ -583,7 +588,7 @@ func (h *deliveryHub) readEvalsView(ctx context.Context, spec deliveryLiveSpec, 
 		read.through = answer.Compare.To
 	}
 	if narrowing != nil && narrowing.issues != nil {
-		read.issues, read.sessions = narrowing.issues, narrowing.sessions
+		read.issues, read.sessions, read.components = narrowing.issues, narrowing.sessions, narrowing.components
 		if read.ancestors, err = delivery.IssueAncestors(ctx, h.server.deps.Store.Pool, slices.Sorted(maps.Keys(read.issues)), parentDepthCap); err != nil {
 			return nil, err
 		}
@@ -720,16 +725,20 @@ func (h *deliveryHub) finishPopulationRead(ctx context.Context, spec deliveryLiv
 }
 
 // nameShown records on read what its population shows that an event can move: each issue its pull
-// requests and waiting entries name, with the ancestors of each, and each session they name with
-// the title it shows (deliveryPopulation.named). A population read without its labels (a measures
-// view selecting nothing) shows no fact of the issues its pull requests name and no session by its
-// title, so no write of those issues, of their ancestors or of a session's title moves its answer:
-// it records none of them, and so reads no ancestors. The one issue fact it shows, the unowned P0
-// list, moves with a P0's write, which showsIssue's p0 rule marks every view showing that list for.
+// requests and waiting entries name, with the ancestors of each, each session they name with the
+// title it shows (deliveryPopulation.named), and whether it read the component model, which the
+// labels hold (readDeliveryLabels: the components of the issues it names and of their projects),
+// so an architecture import moves it. A population read without its labels (a measures view
+// selecting nothing) shows no fact of the issues its pull requests name, no session by its title
+// and no component, so no write of those issues, of their ancestors or of a session's title, and
+// no import, moves its answer: it records none of them, and so reads no ancestors. The one issue
+// fact it shows, the unowned P0 list, moves with a P0's write, which showsIssue's p0 rule marks
+// every view showing that list for.
 func (h *deliveryHub) nameShown(ctx context.Context, read *deliveryViewRead) error {
 	read.issues, read.sessions = map[string]struct{}{}, map[string]string{}
 	if read.pop.labeled() {
 		read.issues, read.sessions = read.pop.named()
+		read.components = true
 	}
 	var err error
 	read.ancestors, err = delivery.IssueAncestors(ctx, h.server.deps.Store.Pool, slices.Sorted(maps.Keys(read.issues)), parentDepthCap)

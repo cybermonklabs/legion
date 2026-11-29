@@ -145,8 +145,9 @@ func recomputeOfView(t *testing.T, frame DeliveryLiveView) func(deliveryHubNote)
 // nothing. The timeline shows none of them and is sent nothing at all.
 //
 // It holds the hub to one recompute of the board for each write of its project and to none of
-// any other view: the hub recomputes every view when its event feed is taken again, which no
-// write of this test caused, so another recompute here is a mark this row did not ask for.
+// any other view: the hub recomputes every view an event can move when its event feed is taken
+// again, which no write of this test caused, so another recompute here is a mark this row did not
+// ask for.
 func TestAnIssueFactsWriteSendsTheLegionBoardItsEntryAndNoFreshness(t *testing.T) {
 	t.Parallel()
 	rig := newHubRig(t, nil)

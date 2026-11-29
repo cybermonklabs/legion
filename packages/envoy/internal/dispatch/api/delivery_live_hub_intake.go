@@ -69,8 +69,8 @@ func (h *deliveryHub) intake(g *hubGeneration) {
 			if !more {
 				// The feed fell its buffer behind, or the relay's generation ended (a reset of the
 				// event log): events may have gone by unapplied. Subscribe again, then read the
-				// open P0 issues afresh and recompute every view, which reads what the missed
-				// events changed (applyFeed).
+				// open P0 issues afresh and recompute every view a missed event can have moved
+				// (applyFeed).
 				open = false
 				h.note(deliveryHubNote{what: "feed closed"})
 				h.seedEvents(g)
@@ -136,16 +136,27 @@ func (h *deliveryHub) seedEvents(g *hubGeneration) {
 }
 
 // applyFeed takes the feed seedEvents stood up, with the open P0 issues read with it, and marks
-// every view dirty: a view computed before it read the database at a moment the hub cannot place
-// against the feed's head, so it may have missed an event at or below it, which no feed will carry.
+// dirty every view an event can move (deliveryView.movedBy's rule for an event the hub did not
+// see): a view computed before it read the database at a moment the hub cannot place against the
+// feed's head may have missed an event at or below it, which no feed will carry. A view no event
+// moves keeps its answer, as an evals view no facet narrows, an items view, a legion-read view and
+// the Pipeline do: what moves it reaches the hub on the change log, a notification or its expiry,
+// none of which waits for the feed. A view whose read is under way is judged by the answer that
+// read installs rather than by the one it holds (heardFeed, recheckHeardLocked), since the read
+// may have passed a row before an event at or below the head committed; and a view with no answer
+// is marked by none of it (movedBy reads its body), since its read is still ahead or under way.
+// A read that has not yet taken its change position takes it under the hub's lock after this, so
+// it reads after every event at or below the head.
+//
 // For the same reason it drops the P0 state recorded for a recompute's read under way (p0Heard),
 // so that recompute installs nothing over the set read here: its read may have missed an event of
-// the gap between the two feeds, which neither carried, and the mark recomputes it again anyway.
+// the gap between the two feeds, which neither carried, and the view shows the unowned P0 list,
+// which an event can move, so recheckHeardLocked marks it to be read again.
 func (h *deliveryHub) applyFeed(g *hubGeneration, taken hubEventFeed) {
 	now := h.clock.Now()
 	h.mu.Lock()
 	g.p0, g.p0Heard = taken.p0, nil
-	h.dirtyAllLocked(g, now)
+	h.dirtyMovedLocked(g, hubEvent{unseen: true}, now)
 	h.mu.Unlock()
 	h.note(deliveryHubNote{what: "events seeded", eventID: taken.feed.head})
 }
@@ -247,14 +258,15 @@ func (h *deliveryHub) receive(g *hubGeneration, event model.Event) {
 	h.note(deliveryHubNote{what: "event", eventID: event.ID})
 }
 
-// applyEventLocked marks the views one event can touch: an issue write or claim the views whose
-// issues or their ancestors hold the issue, and every timeline and measures view when the issue
-// is a P0 before or after it (the unowned P0 count each shows); an architecture import every
-// view; and a session's titled write every view that shows the session under another title than
-// the one it wrote under, while a write carrying no title takes no name away and marks nothing.
-// A project write (project.updated, which a write of its default repository appends) marks no
-// view: every view reads the published default repositories, which the refresher's commit moves
-// and logs (delivery.EvalDaysWrittenByDefaults, touchedBy).
+// applyEventLocked marks the views one event can touch, by the rule deliveryView.movedBy holds,
+// which applyFeed marks by too: an issue write or claim the views whose issues or their ancestors
+// hold the issue, and every timeline and measures view when the issue is a P0 before or after it
+// (the unowned P0 count each shows); an architecture import every view whose answer read the
+// component model; and a session's titled write every view that shows the session under another
+// title than the one it wrote under, while a write carrying no title takes no name away and marks
+// nothing. A project write (project.updated, which a write of its default repository appends)
+// marks no view: every view reads the published default repositories, which the refresher's
+// commit moves and logs (delivery.EvalDaysWrittenByDefaults, touchedBy).
 // Those are every writer of a field the Delivery page shows (Task 0 Step 18: route has one writer,
 // PATCH /api/v1/issues/{key}, whose event is issue.updated or issue.closed). The event is the
 // relay's, shared with every other subscriber, and is only read. Every issue event is applied, a
@@ -262,11 +274,12 @@ func (h *deliveryHub) receive(g *hubGeneration, event model.Event) {
 // take from the issue it writes appends a quiet issue.updated on each of them, and that is all
 // that tells the hub of their new priority (J3 of dispatch://INFRA-5793).
 //
-// A mark judges a view by the issues, ancestors and sessions its last answer names (none before
-// its first), while a view whose read is under way (reading, set as that read took its change
-// position) names its own only once the read lands: an event about an issue or a session only
-// that read names marks nothing here. So an issue or session event also records on such a view
-// what it touched, for recompute to check against the answer its read gives (recheckHeardLocked).
+// A mark judges a view by the issues, ancestors and sessions its last answer names, and by the
+// component model it read (none of them before its first), while a view whose read is under way
+// (reading, set as that read took its change position) names its own only once the read lands:
+// an event about an issue or a session only that read names, or an import of a model only that
+// read reads, marks nothing here. So every event also records on such a view what it touched
+// (hearLocked), for recompute to check against the answer its read gives (recheckHeardLocked).
 func (h *deliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now time.Time) {
 	var issueKey string
 	if event.IssueKey != nil {
@@ -294,13 +307,13 @@ func (h *deliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now 
 		if decided && g.p0Heard != nil {
 			g.p0Heard[key] = after
 		}
-		h.dirtyIssueLocked(g, key, before || after, now)
+		h.dirtyMovedLocked(g, hubEvent{issue: key, p0: before || after}, now)
 	case "issue.claimed", "issue.released":
 		// A claim carries no priority (IssueClaimEventPayload), so p0 answers for it.
 		_, p0 := g.p0[issueKey]
-		h.dirtyIssueLocked(g, issueKey, p0, now)
+		h.dirtyMovedLocked(g, hubEvent{issue: issueKey, p0: p0}, now)
 	case "architecture.synced":
-		h.dirtyAllLocked(g, now)
+		h.dirtyMovedLocked(g, hubEvent{architecture: true}, now)
 	}
 	if event.Actor.Kind == "session" && event.Actor.ID != "" {
 		origin := event.Actor.Origin
@@ -311,18 +324,7 @@ func (h *deliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now 
 			// recheckHeardLocked would replay as one.
 			return
 		}
-		title := origin.SessionTitle
-		for _, view := range g.views {
-			if view.showsSessionRetitled(event.Actor.ID, title) {
-				h.markDirtyLocked(g, view, now, deliveryCauseChange)
-			}
-			if view.reading {
-				if view.heardSessions == nil {
-					view.heardSessions = map[string]string{}
-				}
-				view.heardSessions[event.Actor.ID] = title
-			}
-		}
+		h.dirtyMovedLocked(g, hubEvent{session: event.Actor.ID, title: origin.SessionTitle}, now)
 	}
 }
 
@@ -380,45 +382,114 @@ func (g *hubGeneration) installP0Locked(open map[string]struct{}) {
 	g.p0 = open
 }
 
-func (h *deliveryHub) dirtyIssueLocked(g *hubGeneration, key string, p0 bool, now time.Time) {
+// hubEvent is what the hub's marks read of one of the relay's events (deliveryView.movedBy): the
+// issue an issue write or claim is about, with p0 when the issue is an open P0 before or after it;
+// the session a titled write was made by, with the title it wrote under; an architecture import;
+// or, unseen, an event the hub did not see, one at or below the head of a feed taken after a
+// view's read (applyFeed), which may be any of those.
+type hubEvent struct {
+	issue          string
+	p0             bool
+	session, title string
+	architecture   bool
+	unseen         bool
+}
+
+// movedBy is whether event can move the view's answer: the one rule applyEventLocked marks views
+// by, recheckHeardLocked judges a read's answer by, and applyFeed marks by for the events no feed
+// carried. A view is judged by the issues, ancestors and sessions its last answer names and by
+// whether that answer read the component model (components), none of them before its first:
+//
+//   - an issue write or claim moves a view whose answer names the issue or holds it among the
+//     ancestors of the issues it names, and, for an open P0 before or after it, every view that
+//     shows the unowned P0 list (showsIssue);
+//   - a session's titled write moves a view that shows the session under another title
+//     (showsSessionRetitled);
+//   - an architecture import, which rewrites a project's components, moves a view whose answer
+//     read them: a population read with its labels (nameShown: a timeline, a project timeline
+//     and a measures view whose query selects), and a narrowed evals view that selects by
+//     priority or component (evalNarrowing.components). Nothing else a view reads holds a
+//     component: the Pipeline's lead times select nothing, and an evals view no facet narrows,
+//     an items view and every Legion view read no issue's components;
+//   - an event the hub did not see moves a view any of those can move, one that names an issue,
+//     an ancestor or a session, shows the unowned P0 list or read the component model, where it
+//     holds an answer: a view with no body holds none such an event can have moved, since before
+//     its first answer its read is still ahead or under way, and after a refusal
+//     (viewReads.refusal) its subscribers hold no body. So an evals view no facet narrows, an
+//     items view, a legion-read view, a legion_issue view and the Pipeline are moved by no event.
+func (view *deliveryView) movedBy(event hubEvent) bool {
+	switch {
+	case event.unseen:
+		return view.body != nil && (len(view.issues) > 0 || len(view.ancestors) > 0 || len(view.sessions) > 0 ||
+			view.spec.classes().unownedP0 || view.components)
+	case event.architecture:
+		return view.components
+	case event.session != "":
+		return view.showsSessionRetitled(event.session, event.title)
+	default:
+		return view.showsIssue(event.issue, event.p0)
+	}
+}
+
+// dirtyMovedLocked marks every view of g that event can move (movedBy), and records event on each
+// view whose read is under way (hearLocked), whose answer recompute judges by it once that read
+// lands (recheckHeardLocked).
+func (h *deliveryHub) dirtyMovedLocked(g *hubGeneration, event hubEvent, now time.Time) {
 	for _, view := range g.views {
-		if view.showsIssue(key, p0) {
+		if view.movedBy(event) {
 			h.markDirtyLocked(g, view, now, deliveryCauseChange)
 		}
 		if view.reading {
-			if view.heardIssues == nil {
-				view.heardIssues = map[string]bool{}
-			}
-			view.heardIssues[key] = view.heardIssues[key] || p0
+			view.hearLocked(event)
 		}
 	}
 }
 
-// recheckHeardLocked marks view dirty when an event heard since its read took its change position
-// touches the answer recompute has just installed, by the rules applyEventLocked marks with, and
-// clears the record.
-func (h *deliveryHub) recheckHeardLocked(g *hubGeneration, view *deliveryView, now time.Time) {
-	for key, p0 := range view.heardIssues {
-		if view.showsIssue(key, p0) {
-			h.markDirtyLocked(g, view, now, deliveryCauseChange)
-			break
+// hearLocked records event on a view whose read is under way (reading): an issue with whether it
+// was a P0 before or after any event heard of it, a session with the newest title it wrote under,
+// and whether an architecture import was heard, or a feed taken (applyFeed).
+func (view *deliveryView) hearLocked(event hubEvent) {
+	switch {
+	case event.unseen:
+		view.heardFeed = true
+	case event.architecture:
+		view.heardArchitecture = true
+	case event.session != "":
+		if view.heardSessions == nil {
+			view.heardSessions = map[string]string{}
 		}
+		view.heardSessions[event.session] = event.title
+	default:
+		if view.heardIssues == nil {
+			view.heardIssues = map[string]bool{}
+		}
+		view.heardIssues[event.issue] = view.heardIssues[event.issue] || event.p0
+	}
+}
+
+// recheckHeardLocked marks view dirty when an event heard since its read took its change position
+// can move the answer recompute has just installed (movedBy), and clears the record.
+func (h *deliveryHub) recheckHeardLocked(g *hubGeneration, view *deliveryView, now time.Time) {
+	moved := view.heardFeed && view.movedBy(hubEvent{unseen: true}) ||
+		view.heardArchitecture && view.movedBy(hubEvent{architecture: true})
+	for key, p0 := range view.heardIssues {
+		moved = moved || view.movedBy(hubEvent{issue: key, p0: p0})
 	}
 	for session, title := range view.heardSessions {
-		if view.showsSessionRetitled(session, title) {
-			h.markDirtyLocked(g, view, now, deliveryCauseChange)
-			break
-		}
+		moved = moved || view.movedBy(hubEvent{session: session, title: title})
 	}
-	view.reading, view.heardIssues, view.heardSessions = false, nil, nil
+	if moved {
+		h.markDirtyLocked(g, view, now, deliveryCauseChange)
+	}
+	view.reading, view.heardIssues, view.heardSessions, view.heardArchitecture, view.heardFeed = false, nil, nil, false, false
 }
 
 // showsIssue is whether a write to the issue key, a P0 before or after it when p0, can move the
 // view's answer: the view's population, or its ancestors, names the issue, or the view shows the
 // unowned P0 list and the issue is a P0. A Legion board names its own issues and shows no P0
 // list, so only the first rule reaches it; a legion_issue view names no issue, and an evals view
-// neither names one nor shows the list, so no issue write reaches either (an evals view's
-// unowned-p0 count is a stored row, whose rewrite the change log carries).
+// no facet narrows neither names one nor shows the list, so no issue write reaches either (an
+// evals view's unowned-p0 count is a stored row, whose rewrite the change log carries).
 func (view *deliveryView) showsIssue(key string, p0 bool) bool {
 	_, named := view.issues[key]
 	_, ancestor := view.ancestors[key]
@@ -641,7 +712,7 @@ func (view *deliveryView) touchedBy(change delivery.Change, now time.Time) bool 
 		return false
 	default:
 		// A delivery row. A view that reads none moves by other things: a Legion board by a read
-		// of its daemon (legion.StateChannel) or a write of one of its issues (dirtyIssueLocked),
+		// of its daemon (legion.StateChannel) or a write of one of its issues (deliveryView.movedBy),
 		// a legion_issue view by a read of its project's daemon or a write of one of its runs
 		// (workflowstore.RunsChannel), and an evals view by the eval kinds above; an items view
 		// reads pr-ci's runs and their jobs themselves besides (touchedByItemsRun), and a narrowed

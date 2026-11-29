@@ -87,9 +87,9 @@ func TestTheLegionReadViewAnswersTheBoardsHeaderRead(t *testing.T) {
 	if never := requireTheBoardsHeaderRead(t, rig.handler, "INFRA", "a daemon never read", held); never.ReadAt != nil || never.OK || never.Error != nil {
 		t.Fatalf("the read of a daemon never read = %+v, want no time, no success and no failure", never)
 	}
-	// The listener's connection and the relay's feed each mark the view (dirtyLegionViews,
-	// applyFeed): both are answered before the daemon is read, so their recomputes read nothing
-	// the rows below write.
+	// The listener's connection marks the view (dirtyLegionViews), and settle waits for the relay's
+	// feed too, which marks no view no event moves (applyFeed): both are answered before the daemon
+	// is read, so no recompute reads what the rows below write.
 	rig.waitFor(t, 0, "the listener's connection", listenerConnected)
 	rig.settle(t)
 

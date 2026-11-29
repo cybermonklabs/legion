@@ -1667,8 +1667,8 @@ func newSettingsRewritePage(t *testing.T, configure func(*deliveryHub)) *setting
 // the rewrite's or as another writer's (writeDays).
 func (p *settingsRewritePage) saveSettings(t *testing.T) {
 	t.Helper()
-	// Every mark the page's setup left (the feed's seeding marks every view) is answered first, so
-	// a recompute after the save is the save's.
+	// Every mark the page's setup left is answered first, so a recompute after the save is the
+	// save's.
 	p.rig.quiesce(t, p.frame)
 	before, mark := latestChange(t, p.rig.database), p.rig.mark()
 	settings, read := seededDeliveryRules(t, p.rig.database.Pool).For("acme/widgets")
@@ -2128,8 +2128,8 @@ func TestADefaultsPublishIsRecomputedAtOnce(t *testing.T) {
 func TestARebuildsCommitSendsTheEvalsPageOneDeltaAtOnce(t *testing.T) {
 	t.Parallel()
 	page := newSettingsRewritePage(t, nil)
-	// Every mark the setup's feed writes left is answered first, so a recompute after writeDaysAs
-	// is the rebuild's alone (as saveSettings does before its write).
+	// Every mark the setup's writes left is answered first, so a recompute after writeDaysAs is the
+	// rebuild's alone (as saveSettings does before its write).
 	page.rig.quiesce(t, page.frame)
 	mark, _ := page.writeDaysAs(t, time.Second, delivery.EvalDaysWrittenByRebuild)
 	delta := page.dayRowsDelta(t, "the rebuild")

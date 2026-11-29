@@ -332,12 +332,12 @@ func (r *hubRig) settle(t *testing.T) {
 // heard, and every frame it owed its subs is queued on them.
 //
 // The intake is read first and the views last, with a barrier between them: the relay's feed is
-// applied on the intake's goroutine and marks every view dirty there (applyFeed), so a read of
-// the views taken before the "events seeded" note can hold none of those marks and find a hub
-// that owes nothing while the apply is still to come. deliveryHub.catchUpNow runs on that same
-// goroutine and returns once it has, so everything the intake had taken in when intakeOwes read
-// it - that apply among them - has run before the views are read. The wait's one bound is the
-// test binary's deadline.
+// applied on the intake's goroutine and marks every view an event can move dirty there
+// (applyFeed), so a read of the views taken before the "events seeded" note can hold none of
+// those marks and find a hub that owes nothing while the apply is still to come.
+// deliveryHub.catchUpNow runs on that same goroutine and returns once it has, so everything the
+// intake had taken in when intakeOwes read it - that apply among them - has run before the views
+// are read. The wait's one bound is the test binary's deadline.
 func (r *hubRig) waitNothingOwed(t *testing.T, latest int64) {
 	t.Helper()
 	owed := func() (int64, []string) {
@@ -430,10 +430,10 @@ func reconciledAt(at time.Time) func(deliveryFreshnessHeard) bool {
 // can mark a view for a change committed since the cursor reached latest.
 //
 // The relay subscription is taken on a goroutine of its own and handed to the intake on g.feeds
-// (seedEvents), and applying it marks every view dirty (applyFeed). Until the "events seeded"
-// note that apply ends with, the hand-over may be anywhere between the subscribe and the apply,
-// which the channel alone would not show; settle's wait on the event cursor passes it by whenever
-// the event log is empty, since then there is no event to wait for.
+// (seedEvents), and applying it marks every view an event can move dirty (applyFeed). Until the
+// "events seeded" note that apply ends with, the hand-over may be anywhere between the subscribe
+// and the apply, which the channel alone would not show; settle's wait on the event cursor passes
+// it by whenever the event log is empty, since then there is no event to wait for.
 func (r *hubRig) intakeOwes() string {
 	r.hub.mu.Lock()
 	generation := r.hub.generation
@@ -445,7 +445,7 @@ func (r *hubRig) intakeOwes() string {
 	case len(generation.connected) > 0:
 		return "the catch-up a connected listener is owed"
 	case r.count(0, seeded) == 0:
-		return "the relay's feed, whose apply marks every view dirty"
+		return "the relay's feed, whose apply marks every view an event can move dirty"
 	}
 	return ""
 }
@@ -1425,8 +1425,9 @@ func TestAParentsComponentChangeReachesPagesHoldingItsChildren(t *testing.T) {
 // as the relay's start read finds it (firstRelayCursor), and that read runs on a goroutine of the
 // hub's own (seedEvents), which nothing orders before the test's next write: a start read that a
 // loaded machine schedules after the retitle starts the feed at the retitle, which then never
-// arrives on it, and the view's second recompute is the feed's (applyFeed marks every view dirty)
-// rather than the one the event heard during the read asks for (recheckHeardLocked).
+// arrives on it, and the view's second recompute is the feed's (applyFeed marks every view an
+// event can move, this one among them) rather than the one the event heard during the read asks
+// for (recheckHeardLocked).
 func TestTheHubRecomputesAViewAgainAfterAnEventDuringItsRead(t *testing.T) {
 	t.Parallel()
 	reading := make(chan struct{})
@@ -1517,8 +1518,8 @@ func TestASessionWriteDuringAViewsReadThatItsAnswerDoesNotShowRecomputesNothing(
 	upsertPR(t, rig.database, prNaming(1, rig.clock.Now().Add(-3*time.Hour), key))
 	// A measures view starts the generation and holds it open while the timeline view, the one
 	// measured here, subscribes after it: the relay's feed, taken on a goroutine of the
-	// generation's own, marks every view it finds dirty when it arrives (applyFeed), and that
-	// recompute belongs to none of what this measures.
+	// generation's own, marks every view an event can move dirty when it arrives (applyFeed), and
+	// that recompute belongs to none of what this measures.
 	warm := newFakeLiveConn()
 	rig.hub.Subscribe(warm, subscribeFrame("m", presetView(deliveryLiveMeasures, 28, "")))
 	warm.snapshot(t, "m")
@@ -1671,22 +1672,179 @@ func TestAnUnownedP0ChangeReachesEveryTimelineAndMeasuresView(t *testing.T) {
 	}
 }
 
-func TestAnArchitectureSyncReachesEveryView(t *testing.T) {
+// answerEach subscribes each frame, by sub, on a conn of its own, and reads its first snapshot.
+func answerEach(t *testing.T, rig *hubRig, frames map[string]DeliveryLiveView) {
+	t.Helper()
+	for sub, frame := range frames {
+		conn := newFakeLiveConn()
+		rig.hub.Subscribe(conn, subscribeFrame(sub, frame))
+		conn.snapshot(t, sub)
+	}
+}
+
+// TestAnArchitectureSyncReachesTheViewsThatReadComponents: an architecture import
+// (architecture.synced) rewrites a project's components, so it marks each view whose answer read
+// them (deliveryView.movedBy): the timeline, which reads its rows' labels, and a measures view
+// whose query selects, which reads them to select by. A measures view that selects nothing, the
+// Pipeline and an evals view no facet narrows read no component, and the import recomputes none
+// of them. An issue's event still marks the timeline that names the issue.
+func TestAnArchitectureSyncReachesTheViewsThatReadComponents(t *testing.T) {
 	t.Parallel()
 	rig := newHubRig(t, nil)
 	seedHubSettings(t, rig.database)
-	createHubIssue(t, rig.handler, map[string]any{"title": "Anything"})
-	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
-	rig.hub.Subscribe(conn, subscribeFrame("m", measuresRange(time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 8, 0, 0, 0, 0, time.UTC), "")))
-	rig.hub.Subscribe(conn, subscribeFrame("p", livePipelineView(nil)))
-	conn.firstSnapshots(t, "t", "m", "p")
+	key := createHubIssue(t, rig.handler, map[string]any{"title": "Ship widgets"})
+	upsertPR(t, rig.database, prNaming(1, rig.clock.Now().Add(-3*time.Hour), key))
+	frames := map[string]DeliveryLiveView{
+		"t":  presetView(deliveryLiveTimeline, 7, ""),
+		"ms": presetView(deliveryLiveMeasures, 7, "author=octocat"),
+		"m":  presetView(deliveryLiveMeasures, 28, ""),
+		"p":  livePipelineView(nil),
+		"e":  evalsLiveView("HUB", DeliveryLiveWindow{Preset: new(7)}, ""),
+	}
+	answerEach(t, rig, frames)
+	// Every mark the setup left, the feed's among them, is answered first, so a recompute after
+	// the import is the import's.
+	rig.settle(t)
+
 	start := rig.mark()
-	appendHubEvent(t, rig, projectOwner("HUB").event("architecture.synced", model.Actor{Kind: "system", ID: "architecture-importer"}, map[string]any{"commit": "c2"}))
-	for _, kind := range []string{deliveryLiveTimeline, deliveryLiveMeasures, deliveryLivePipeline} {
-		rig.waitForEvent(t, start, "the "+kind+" view's recompute", func(note deliveryHubNote) bool {
-			return note.what == "recompute begin" && strings.HasPrefix(note.view, kind)
-		})
+	imported := appendHubEvent(t, rig, projectOwner("HUB").event("architecture.synced", model.Actor{Kind: "system", ID: "architecture-importer"}, map[string]any{"commit": "c2"}))
+	rig.waitForEvent(t, start, "the import on the hub's feed", func(note deliveryHubNote) bool {
+		return note.what == "event" && note.eventID == imported.ID
+	})
+	for _, sub := range []string{"t", "ms"} {
+		rig.waitFor(t, start, "the "+sub+" view's recompute for the import", recomputeOfView(t, frames[sub]))
+	}
+	rig.settle(t)
+	for _, sub := range []string{"m", "p", "e"} {
+		if n := rig.count(start, recomputeOfView(t, frames[sub])); n != 0 {
+			t.Errorf("the import recomputed the %s view %d times, want none: its answer reads no component", sub, n)
+		}
+	}
+
+	retitled := rig.mark()
+	patchHubIssue(t, rig.handler, key, map[string]any{"title": "Ship the widgets"})
+	rig.waitForEvent(t, retitled, "the timeline's recompute for the retitle of the issue it names", recomputeOfView(t, frames["t"]))
+}
+
+// TestTakingTheFeedRecomputesOnlyTheViewsAnEventCanMove: a generation takes the relay's feed on a
+// goroutine of its own (seedEvents), and on a loaded machine the feed stands only after its views'
+// first reads, as it does here, where its hand-over is held until an evals view no facet narrows,
+// an items view and a timeline view have each answered. Taking it then (applyFeed) recomputes the
+// timeline, whose read may have missed an event at or below the feed's head, which no feed
+// carries: it names the issue its pull request names and shows the unowned P0 list
+// (deliveryView.movedBy). Neither the evals view nor the items view is recomputed: no event moves
+// either answer, so each keeps its first read.
+func TestTakingTheFeedRecomputesOnlyTheViewsAnEventCanMove(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	rig := newHubRig(t, func(hub *deliveryHub) {
+		observe := hub.observe
+		hub.observe = func(note deliveryHubNote) {
+			observe(note)
+			if note.what == "feed ready" {
+				// seedEvents makes this note as its hand-over begins: hold the feed there.
+				<-release
+			}
+		}
+	})
+	// Registered after the rig's, so it runs first: a failed test never leaves the feed held.
+	t.Cleanup(releaseOnce)
+	seedHubSettings(t, rig.database)
+	key := createHubIssue(t, rig.handler, map[string]any{"title": "Ship widgets"})
+	now := rig.clock.Now()
+	upsertPR(t, rig.database, prNaming(1, now.Add(-3*time.Hour), key))
+	if logged := evalRequest(t, rig.handler, http.MethodPost, "/api/v1/projects/HUB/evals/review-time/readings",
+		map[string]any{"readings": []any{reading("minutes", 10, now.Add(-time.Hour))}}, "feed-held-reading"); logged.Code != http.StatusCreated {
+		t.Fatalf("log the reading: status %d, body %s", logged.Code, logged.Body.String())
+	}
+	frames := map[string]DeliveryLiveView{
+		"e": evalsLiveView("HUB", DeliveryLiveWindow{Preset: new(7)}, ""),
+		"i": itemsLiveView("HUB", "review-time", DeliveryLiveWindow{Preset: new(7)}, ""),
+		"t": presetView(deliveryLiveTimeline, 7, ""),
+	}
+	answerEach(t, rig, frames)
+	if n := rig.count(0, noteIs("events seeded")); n != 0 {
+		t.Fatalf("the feed was taken %d times before the views answered, want it held", n)
+	}
+
+	start := rig.mark()
+	releaseOnce()
+	rig.waitForEvent(t, start, "the hub's feed taken", noteIs("events seeded"))
+	rig.waitFor(t, start, "the timeline's recompute for the feed", recomputeOfView(t, frames["t"]))
+	rig.settle(t)
+	for sub, what := range map[string]string{"e": "evals", "i": "items"} {
+		if n := rig.count(start, recomputeOfView(t, frames[sub])); n != 0 {
+			t.Errorf("taking the feed recomputed the %s view %d times, want none: no event moves its answer", what, n)
+		}
+	}
+}
+
+// TestAFeedTakenDuringAReadIsJudgedByTheAnswerThatReadInstalls: the relay's feed is taken while a
+// timeline view's first read and an evals view's first read are both under way, each held between
+// its read and its answer. Neither holds an answer the feed could judge, so the feed marks neither
+// at once, and each read's answer is judged once it lands (recheckHeardLocked): the timeline's,
+// which names an issue and shows the unowned P0 list, can have missed an event at or below the
+// feed's head, and is read again; the evals view's, which no event moves, is not.
+func TestAFeedTakenDuringAReadIsJudgedByTheAnswerThatReadInstalls(t *testing.T) {
+	t.Parallel()
+	frames := map[string]DeliveryLiveView{
+		"e": evalsLiveView("HUB", DeliveryLiveWindow{Preset: new(7)}, ""),
+		"t": presetView(deliveryLiveTimeline, 7, ""),
+	}
+	reading := map[string]chan struct{}{}
+	held := map[string]*atomic.Bool{}
+	for _, frame := range frames {
+		spec, refusal := parseDeliveryLiveView(frame)
+		if refusal != nil {
+			t.Fatalf("read the %s view: %+v", frame.Kind, refusal)
+		}
+		reading[spec.key], held[spec.key] = make(chan struct{}), new(atomic.Bool)
+	}
+	feedHeld, readsHeld := make(chan struct{}), make(chan struct{})
+	releaseFeed, releaseReads := sync.OnceFunc(func() { close(feedHeld) }), sync.OnceFunc(func() { close(readsHeld) })
+	rig := newHubRig(t, func(hub *deliveryHub) {
+		observe := hub.observe
+		hub.observe = func(note deliveryHubNote) {
+			observe(note)
+			switch {
+			case note.what == "feed ready":
+				<-feedHeld
+			case note.what == "recompute read" && held[note.view] != nil && held[note.view].CompareAndSwap(false, true):
+				// Hold each view's first recompute between its read and its answer.
+				close(reading[note.view])
+				<-readsHeld
+			}
+		}
+	})
+	// Registered after the rig's, so they run first: a failed test never leaves the hub held.
+	t.Cleanup(func() {
+		releaseFeed()
+		releaseReads()
+	})
+	seedHubSettings(t, rig.database)
+	key := createHubIssue(t, rig.handler, map[string]any{"title": "Ship widgets"})
+	upsertPR(t, rig.database, prNaming(1, rig.clock.Now().Add(-3*time.Hour), key))
+	conns := map[string]*fakeLiveConn{}
+	for sub, frame := range frames {
+		conns[sub] = newFakeLiveConn()
+		rig.hub.Subscribe(conns[sub], subscribeFrame(sub, frame))
+	}
+	for view, read := range reading {
+		testwait.Receive(t, "the first recompute of "+view+", held between its read and its answer", read)
+	}
+
+	start := rig.mark()
+	releaseFeed()
+	rig.waitForEvent(t, start, "the hub's feed taken", noteIs("events seeded"))
+	releaseReads()
+	for sub, conn := range conns {
+		conn.snapshot(t, sub)
+	}
+	rig.waitFor(t, start, "the timeline's second read, for the feed taken during its first", recomputeOfView(t, frames["t"]))
+	rig.settle(t)
+	if n := rig.count(start, recomputeOfView(t, frames["e"])); n != 0 {
+		t.Errorf("the feed taken during the evals view's first read recomputed it %d times, want none: no event moves its answer", n)
 	}
 }
 
@@ -1737,12 +1895,13 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	}
 	patchHubIssue(t, rig.handler, key, map[string]any{"title": "Ship the widgets"})
 	// The delta comes from the first recompute that reads the retitle. When the recompute the hub's
-	// first feed asked for (applyFeed) read before it, that is the recompute of every view the hub
-	// takes once it has a feed again, which stands once the relay's next generation does, behind a
-	// horizon proven after the reset (firstRelayCursor); or, when the relay found the reset before
-	// the retitle committed and the new feed began below the retitle's event, the one that event
-	// asks for, which the relay publishes once the horizon has passed it. An event write of the
-	// server's database held open puts off either, so the wait is the horizon's.
+	// first feed asked for (applyFeed) read before it, that is the recompute the hub takes of every
+	// view an event can move once it has a feed again, which stands once the relay's next
+	// generation does, behind a horizon proven after the reset (firstRelayCursor); or, when the
+	// relay found the reset before the retitle committed and the new feed began below the
+	// retitle's event, the one that event asks for, which the relay publishes once the horizon has
+	// passed it. An event write of the server's database held open puts off either, so the wait is
+	// the horizon's.
 	delta := conn.eventDelta(t, rig.database, "t")
 	if got := liveMapValues(t, delta, "issue_titles"); got[key] != "Ship the widgets" {
 		t.Fatalf("after the event log's reset the delta's issue_titles = %v, want %s retitled", got, key)
@@ -1760,10 +1919,10 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	// Again, with the log refilled past the relay's cursor in the commit that resets it: the row at
 	// its cursor was created at another time than the relay read, so that is a reset too. The title
 	// changes in that commit with no event of its own, so only a recompute that reads after it can
-	// show it. The reset ends the hub's feed too, and the recompute of every view the hub takes once
-	// it has a feed again (applyFeed) reads after it; that feed stands once a horizon proven after
-	// the reset does (firstRelayCursor). So the wait for that feed is the horizon's, and the delta
-	// after it waits on nothing more.
+	// show it. The reset ends the hub's feed too, and the recompute the hub takes of every view an
+	// event can move once it has a feed again (applyFeed), this one among them, reads after it;
+	// that feed stands once a horizon proven after the reset does (firstRelayCursor). So the wait
+	// for that feed is the horizon's, and the delta after it waits on nothing more.
 	reset := rig.mark()
 	if _, err := rig.database.Pool.Exec(t.Context(), `
 		truncate events restart identity cascade;
@@ -2652,20 +2811,21 @@ func TestARunStampedInTheNextDayJoinsAPipelineViewAtMidnight(t *testing.T) {
 // until then, so the run itself crossing a real UTC midnight decides nothing.
 //
 // The feed is waited for because a generation takes it on a goroutine of its own (seedEvents), so
-// it can reach the intake at any moment until then, and its apply marks every view dirty
-// (applyFeed). Landing after the clock moved, that mark makes the view due as a change rather than
-// as the expiry: a change recompute then sends the moved days and no expiry recompute runs. That
-// recompute reads at the moved clock, so the page is still answered right, but the row then proves
-// nothing about the timer.
+// it can reach the intake at any moment until then, and its apply marks every view an event can
+// move dirty (applyFeed). A pipeline view is none of those, and the wait keeps the row from
+// resting on that: a mark of the feed's landing after the clock moved would make the view due as
+// a change rather than as the expiry, a change recompute would then send the moved days and no
+// expiry recompute would run. That recompute reads at the moved clock, so the page is still
+// answered right, but the row then proves nothing about the timer.
 //
 // So the hook is installed only once the feed's apply has made its note, which it makes after its
 // mark: no arm can then ask the hook while the feed is still to come, and no arm can be missed by
 // a hook that saw the mark's wake spent before the note was made. The row then wakes the worker
 // itself, as any mark would, so that the hook is asked. It installs the hook and sends that wake
 // in one hold of the hub's lock, which the hook takes (catchUpNow, then its read of the view)
-// before it can answer: a hook asked in between, by the arm that follows the feed's change
-// recompute, waits for the lock and then finds the row's wake pending, so it answers false, and
-// the row's wake is spent before the clock moves rather than standing in for the timer after it.
+// before it can answer: a hook asked in between, by an arm that follows the feed's apply, waits
+// for the lock and then finds the row's wake pending, so it answers false, and the row's wake is
+// spent before the clock moves rather than standing in for the timer after it.
 // A wake can also still be on its way from an earlier arm's timer: its callback can have won its
 // timer's one run and be descheduled before it sends, and the worker's Stop of that timer cannot
 // take the run back. Sent after the clock moved, it too would wake the worker in the timer's place.
@@ -3166,8 +3326,8 @@ func TestIdenticalViewsShareOneRecompute(t *testing.T) {
 	upsertPR(t, rig.database, hubPR(1, rig.clock.Now().Add(-30*time.Hour)))
 	// A measures view starts the generation and holds it open while the timeline views measured
 	// here subscribe after it: the relay's feed, taken on a goroutine of the generation's own,
-	// marks every view it finds dirty when it arrives (applyFeed), and that recompute belongs to
-	// none of what this measures.
+	// marks every view an event can move dirty when it arrives (applyFeed), and that recompute
+	// belongs to none of what this measures.
 	warm := newFakeLiveConn()
 	rig.hub.Subscribe(warm, subscribeFrame("m", presetView(deliveryLiveMeasures, 28, "")))
 	warm.snapshot(t, "m")

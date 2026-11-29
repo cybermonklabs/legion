@@ -1,6 +1,8 @@
 package api
 
 import (
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -14,10 +16,14 @@ import (
 // moved it first (catchUpChanges drains the outbox before it reads). The boot of the next server
 // drains the outbox before it serves (cmd/dispatch's main calls delivery.DrainPending), and its
 // drain's notification wakes the hub, which reads the moved change and recomputes a live evals
-// view of its project; the time from the drain to the recompute is recorded. A pending row left by
-// a writer killed between its commit and its drain is moved by the next drain of any process, or
-// else by the next process's boot before it serves (delivery.DrainPending states the bound); this
-// test drives the boot's.
+// view of its project that lists its eval (listsChanged: a reading of an eval the view does not
+// list, dated inside its window, moves no page of the list); the time from the drain to the
+// recompute is recorded. A pending row left by a writer killed between its commit and its drain
+// is moved by the next drain of any process, or else by the next process's boot before it serves
+// (delivery.DrainPending states the bound); this test drives the boot's.
+//
+// The hub's listener has connected, and its catch-up run, before the row is left, so no catch-up
+// of the hub's own drains the row ahead of the boot's.
 func TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains(t *testing.T) {
 	t.Parallel()
 	rig := newHubRig(t, nil)
@@ -26,14 +32,18 @@ func TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains(t *testin
 	frame := evalsLiveView("HUB", DeliveryLiveWindow{Preset: new(28)}, "")
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("e", frame))
-	conn.snapshot(t, "e")
+	listed := slices.Sorted(maps.Keys(conn.snapshot(t, "e").Revs.Items["items"]))
+	if len(listed) == 0 {
+		t.Fatal("the evals view lists no eval of HUB, so no reading can be one it lists")
+	}
+	rig.waitFor(t, 0, "the listener's connection", noteIs("connected"))
 	rig.settle(t)
 
 	mark := rig.mark()
 	measured := rig.clock.Now().Add(-time.Hour)
 	if _, err := rig.database.Pool.Exec(t.Context(), `
-		insert into delivery_changes_pending (kind, repo, ref, t_old, t_new) values ('eval_readings', 'HUB', 'HUB/crash-left', $1, $1)
-	`, measured); err != nil {
+		insert into delivery_changes_pending (kind, repo, ref, t_old, t_new) values ('eval_readings', 'HUB', $1, $2, $2)
+	`, listed[0], measured); err != nil {
 		t.Fatalf("leave a pending change as a crash between commit and drain leaves it: %v", err)
 	}
 
@@ -51,6 +61,6 @@ func TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains(t *testin
 	if left != 0 {
 		t.Errorf("%d changes are still pending after the boot's drain", left)
 	}
-	t.Logf("the pending change woke nothing until the boot's drain moved it; the view's recompute began %s after the drain (the hub waits %s of quiet before a recompute)",
-		woke.Round(time.Millisecond), viewQuiet)
+	t.Logf("the pending reading of %s, an eval the view lists, woke nothing until the boot's drain moved it; the view's recompute began %s after the drain (the hub waits %s of quiet before a recompute)",
+		listed[0], woke.Round(time.Millisecond), viewQuiet)
 }

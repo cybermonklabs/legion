@@ -619,9 +619,9 @@ func (r *eventStreamRelay) publish(g *relayGeneration, page []relayedEvent) {
 // from the last id it applied, a since the new subscription clamps to the log as it now stands.
 //
 // The delivery hub, one of those subscriptions, answers the closed feed by subscribing again and
-// marking every view dirty rather than by dropping anything, because it holds a projection of its
-// own that it can recompute from the database; an events subscription holds nothing but a
-// reader's feed, which only that reader can rebuild.
+// marking dirty every view an event can move rather than by dropping anything, because it holds a
+// projection of its own that it can recompute from the database; an events subscription holds
+// nothing but a reader's feed, which only that reader can rebuild.
 //
 // It answers ok false for a check that failed, which it logs, so run reads again.
 func (r *eventStreamRelay) resetCursor(ctx context.Context, g *relayGeneration) (reset, ok bool) {

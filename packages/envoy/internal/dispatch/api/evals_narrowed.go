@@ -31,12 +31,15 @@ import (
 // by it, issues and sessions are what the pull requests it selected from name, each session with
 // the title it shows: what a write of one of those issues, or a session's title, can move the read's
 // answer by, which marks a live view that reads it (readEvalsView, as nameShown marks a
-// timeline's).
+// timeline's); and components is whether it read the component model, the components of those
+// issues and of their projects, which it reads where it selects by priority or component and an
+// architecture import moves (deliveryView.movedBy).
 type evalNarrowing struct {
-	query    url.Values
-	applied  []string
-	issues   map[string]struct{}
-	sessions map[string]string
+	query      url.Values
+	applied    []string
+	issues     map[string]struct{}
+	sessions   map[string]string
+	components bool
 }
 
 // parseEvalNarrowing is the narrowing an eval list read's query names, nil where it sets no facet
@@ -71,7 +74,8 @@ func parseEvalNarrowing(query url.Values) *evalNarrowing {
 // requests name, which it records, and where it sets priority or component the facts of the issues
 // they name and those issues' projects' components (readDeliveryLabels), and where it sets
 // parent_agent the session groups a Parent agent is read from. It records the issues and the
-// sessions those pull requests name (issues, sessions; deliveryPopulation.named).
+// sessions those pull requests name (issues, sessions; deliveryPopulation.named), and whether it
+// read the component model with the issues' facts (components).
 func (n *evalNarrowing) keep(ctx context.Context, q delivery.Querier, input evals.NarrowInput) ([]bool, error) {
 	pop := deliveryPopulation{query: n.query, prs: input.PullRequests, jobsByRun: map[int64][]delivery.DeliveryRunJob{}}
 	if n.query.Has("parent_agent") {
@@ -80,7 +84,8 @@ func (n *evalNarrowing) keep(ctx context.Context, q delivery.Querier, input eval
 			return nil, err
 		}
 	}
-	if err := readDeliveryLabels(ctx, q, &pop, n.query.Has("priority") || n.query.Has("component")); err != nil {
+	withIssues := n.query.Has("priority") || n.query.Has("component")
+	if err := readDeliveryLabels(ctx, q, &pop, withIssues); err != nil {
 		return nil, err
 	}
 	rules := make([]delivery.DeliverySettings, len(input.Sources))
@@ -95,5 +100,6 @@ func (n *evalNarrowing) keep(ctx context.Context, q delivery.Querier, input eval
 		keep[i] = derived.rows[i].matches(derived.selection, "")
 	}
 	n.issues, n.sessions = pop.named()
+	n.components = withIssues
 	return keep, nil
 }

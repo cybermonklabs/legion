@@ -357,14 +357,18 @@ type deliveryView struct {
 	cause                   string
 	computing               bool
 	// reading is set once recompute's read holds its change position and takes the view's marks
-	// over, and until it installs that read's answer. heardIssues and heardSessions record what
-	// the events applied meanwhile acted on (applyEventLocked): each issue with whether it was a
-	// P0 before or after one of them, and each writing session with its newest title. The read
-	// may have passed a row before its event committed, so recompute checks them against the
-	// answer it installs (recheckHeardLocked).
-	reading       bool
-	heardIssues   map[string]bool
-	heardSessions map[string]string
+	// over, and until it installs that read's answer. heardIssues, heardSessions,
+	// heardArchitecture and heardFeed record what the events applied meanwhile acted on
+	// (deliveryView.hearLocked): each issue with whether it was a P0 before or after one of them,
+	// each writing session with its newest title, whether an architecture import was among them,
+	// and whether a feed was taken meanwhile (applyFeed), whose head can hold an event the read
+	// missed. The read may have passed a row before its event committed, so recompute checks them
+	// against the answer it installs (recheckHeardLocked).
+	reading           bool
+	heardIssues       map[string]bool
+	heardSessions     map[string]string
+	heardArchitecture bool
+	heardFeed         bool
 	// rules, pop and pipe are as of the last read, rules those the stored day rows stand built
 	// under (readDeliveryRules), and readFrom the window start pop was read for: an expiry narrows
 	// them without a read.
@@ -390,9 +394,14 @@ type deliveryView struct {
 	// of a day at or past it can move the answer whatever evals it lists (listsChanged).
 	through time.Time
 	// issues are the issue keys the population names, ancestors theirs, and sessions each
-	// session the population names with the title it shows.
+	// session the population names with the title it shows. components is whether the answer read
+	// the component model an architecture import rewrites, the components of the issues the
+	// population names and of their projects (readDeliveryLabels with the issues' facts), which a
+	// population read with its labels reads (nameShown) and so does a narrowed evals view's
+	// narrowing that selects by priority or component (evalNarrowing.components).
 	issues, ancestors map[string]struct{}
 	sessions          map[string]string
+	components        bool
 	// itemsRuns is what a pr-ci items view's query reads at one moment that a change of a
 	// pull-request checks run can move (itemsRunScopeAt): every change of a page of the change
 	// log is judged at one moment (markChangesLocked), so the query is read once a page.

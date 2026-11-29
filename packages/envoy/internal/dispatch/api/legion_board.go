@@ -669,7 +669,7 @@ func (p *legionBoardPopulation) readPhaseWork(ctx context.Context, pool *store.P
 
 // issueKeys is every issue the daemon reported, the issues the board may draw a card of, which is
 // what the live hub marks its view dirty by on an issue's event (delivery_live_hub_intake.go's
-// dirtyIssueLocked). The issues the answer carries only a stored row of are not among them: an
+// deliveryView.movedBy). The issues the answer carries only a stored row of are not among them: an
 // event on such an issue moves the answer through the stored rows the facts consumer writes
 // after it, its own and those of the issues whose tree it moved, and the change of each marks the
 // board of its project at once (touchedBy's issue_facts arm), so a mark of the event itself would
