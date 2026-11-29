@@ -1,5 +1,5 @@
 diff --git a/packages/daemon/internal/prompts/go/architect-common.md b/packages/daemon/internal/prompts/go/architect-common.md
-index 8a67f50221f..564ab20a320 100644
+index 6c6da3398c0..a35e30a71b8 100644
 --- a/packages/daemon/internal/prompts/go/architect-common.md
 +++ b/packages/daemon/internal/prompts/go/architect-common.md
 @@ -1,7 +1,9 @@
