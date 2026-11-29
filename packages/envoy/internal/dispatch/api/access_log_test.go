@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -17,11 +18,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -157,12 +162,17 @@ func TestARefusedRequestIsLoggedWithNoCaller(t *testing.T) {
 // A socket that outlives its request resolves its caller again on every heartbeat, and that
 // resolution names no one on the line: a shared-token bearer's re-resolution would otherwise
 // replace the session the socket was admitted as with a nameless shared token. The socket stays
-// open until ten of those resolutions have returned, so the line is written after them.
+// open until ten of those resolutions have returned, so the line is written after them. The
+// heartbeats are the server's own, at the production interval, on the server's clock: a fake the
+// handler moves through ten of them (driveHeartbeats), each only once the socket has armed it.
 func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	_, _, deps := newTestServer(t, testServerOptions{streamHeartbeat: 10 * time.Millisecond})
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	_, _, deps := newTestServer(t, testServerOptions{clock: fake})
 	logged := captureLog(t)
 	served := directServer(deps)
+	heartbeat := deps.StreamHeartbeat
 	var resolved atomic.Int32
 	stillResolves := func(r *http.Request) error {
 		defer resolved.Add(1)
@@ -171,6 +181,10 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 	socket := accesslog.Handler("/ws/live", served.whileCallerResolves(stillResolves, func(w http.ResponseWriter, r *http.Request) {
 		accesslog.Note(r.Context(), accesslog.KindSharedToken, "")
 		accesslog.Note(r.Context(), accesslog.KindSession, "session-0123456789abcdef")
+		// The socket arms its next heartbeat as each one fires, before it resolves its caller
+		// again, so the eleventh seen armed proves the tenth fired; its resolution is waited for
+		// on its own.
+		driveHeartbeats(t, fake, opened.Add(heartbeat), 10, heartbeat, 1)
 		testwait.Until(t, "ten heartbeats to resolve the socket's caller again (the resolutions returned)", func() (int32, bool) {
 			if r.Context().Err() != nil {
 				t.Fatalf("the socket closed after %d heartbeat resolutions: %v", resolved.Load(), context.Cause(r.Context()))
@@ -344,6 +358,43 @@ func requireNoQueryOnTheLine(t *testing.T, line string, query url.Values) {
 	}
 }
 
+// awaitSafeHorizon waits for an observation of served's event horizon taken during the call to be
+// proven safe (events.Horizon.Await), so every event committed before the call is at or below the
+// horizon. It is safeHorizon (suggestion_outcomes_test.go) under the shared wait's bound: the wait
+// runs on testwait.Context, which ends where every shared wait gives up, so a horizon that never
+// comes safe fails the test naming it rather than holding it until go test's alarm.
+func awaitSafeHorizon(t *testing.T, served *server) {
+	t.Helper()
+	if _, err := served.horizon().Await(testwait.Context(t)); err != nil {
+		t.Fatalf("await the safe event horizon: %v", err)
+	}
+}
+
+// awaitTextVersionsPast runs the keyword table's fill up to the event horizon
+// (textversions.FillToHorizon, as fillTextVersions does) until the reach the table answers
+// (store.TextVersionsReach) is at or past cut, so a search at cut reads the table and is not
+// refused (store.TextVersionsAt). The reach stays a second behind the database's clock, and behind
+// every transaction still open that can write an event, so a cut read from that clock is reached
+// only once that clock, which no test moves, has gone a second past it. The wait is the shared one
+// (testwait.Until), at its pace and to its bound, and its failure names the cut and the reach it
+// last read; the fill and the read run on testwait.Context, so a fill that waits on a horizon that
+// never comes safe ends at the same bound. It is fillTextVersionsPast (search_as_of_test.go)
+// without that helper's own pace and thirty-second bound.
+func awaitTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	testwait.Until(t, "the keyword table's reach to come to the cut "+cut.String()+" (the reach last read)", func() (string, bool) {
+		if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+			t.Fatalf("fill the keyword table: %v", err)
+		}
+		reach, reached, err := database.TextVersionsReach(ctx)
+		if err != nil {
+			t.Fatalf("read the keyword table's reach: %v", err)
+		}
+		return fmt.Sprintf("%s (reached: %t)", reach.Format(time.RFC3339Nano), reached), reached && !reach.Before(cut.Time())
+	})
+}
+
 // A search at a cut names its key and its shape on its request line as a search of the present
 // does (TestASearchsRequestLineNamesItsKeyAndShape): keyword and keyword-degraded for the keyword
 // statement at the cut, meaning-as-of for the one meaning statement a search at a cut runs, whatever
@@ -359,9 +410,9 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)
 	awaitBackgroundWrites(t, served)
-	safeHorizon(t, served)
+	awaitSafeHorizon(t, served)
 	cut := databaseCut(t, database)
-	fillTextVersionsPast(t, database, cut)
+	awaitTextVersionsPast(t, database, cut)
 	logged := captureLog(t)
 
 	at := func(query url.Values) url.Values {
@@ -406,18 +457,20 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 // one as_of sent twice.
 //
 // A search at a cut is answered only once the keyword table's fill has reached the cut
-// (store.TextVersionsAt), so the test takes its two cuts, the later 5 ms after the earlier, and
-// fills the table past the later before it searches.
+// (store.TextVersionsAt), so the test takes its two cuts, the later the first the database's clock
+// reads past the earlier, and fills the table past the later before it searches.
 func TestEachSearchParameterMovesTheKey(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	createInteractionIssue(t, handler, "MOVE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	awaitBackgroundWrites(t, served)
-	safeHorizon(t, served)
+	awaitSafeHorizon(t, served)
 	earlier := databaseCut(t, database)
-	time.Sleep(5 * time.Millisecond)
-	later := databaseCut(t, database)
-	fillTextVersionsPast(t, database, later)
+	later := testwait.Until(t, "the database's clock to read a cut past the earlier one, "+earlier.String()+" (the cut last read)", func() (asof.Cut, bool) {
+		cut := databaseCut(t, database)
+		return cut, cut.Time().After(earlier.Time())
+	})
+	awaitTextVersionsPast(t, database, later)
 	logged := captureLog(t)
 	base := func() url.Values { return url.Values{"q": {"lighthouse"}} }
 	_, baseKey := sendSearch(t, handler, logged, "/api/v1/search", base(), false)
