@@ -168,12 +168,6 @@ type Deps struct {
 	// Persistence the caller hands, which keeps its builder's), the ygo server's lines
 	// (Server.Logger) and the lease lines of the service's duty loops.
 	Logger *slog.Logger
-	// Request is the request store (api.Deps.Store), whose statements run as dispatch_app under the
-	// viewer the context carries: the document socket's admission reads its room on it under the
-	// person's viewer, and so does each recheck on an access change or a heartbeat (plan D1, D11).
-	// Store stays the system store.
-	// INFRA-6168 scaffold: work step 7 reads the socket's admission and recheck on it.
-	Request *store.Store
 }
 
 // VersionedStore is Dispatch's transactional extension of ygo's durable room

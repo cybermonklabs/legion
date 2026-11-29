@@ -135,8 +135,6 @@ type rlsServerConfig struct {
 	// agentStream is the live agent conversation relay (Deps.AgentStream); nil is the deployment
 	// with none.
 	agentStream agentstream.Source
-	// envoyURL points the listener client at a fake listener; empty leaves it unconfigured.
-	envoyURL string
 	// requestTracer, when set, sees every statement of the request store and of nothing else: the
 	// request store is opened from a traced store on database (storetest.TracedStore), and the
 	// system store stays database itself.
@@ -190,9 +188,8 @@ func (m *recordingMux) mounted() []string {
 }
 
 // newRLSServer builds a server on database as production builds one: Store the request store and
-// System database (testDeps), a document service on the system store whose socket admission reads
-// on the request store (docs.Deps.Request), the header identity, the deployment's shared token,
-// and what config adds.
+// System database (testDeps), a document service on the system store, the header identity, the
+// deployment's shared token, and what config adds.
 func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *rlsServer {
 	t.Helper()
 	requestBase := database
@@ -210,7 +207,7 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 		input.System = config.system
 	}
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Request: input.Store, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond, Identity: headerIdentity(database)})
+	documents := docs.New(docs.Deps{Store: database, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond, Identity: headerIdentity(database)})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)
@@ -229,7 +226,6 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 	input.Embedder = config.embedder
 	input.StreamHeartbeat = config.streamHeartbeat
 	input.AgentStream = config.agentStream
-	input.EnvoyURL, input.EnvoyAccountTokenFile = config.envoyURL, testEnvoyAccountTokenFile(t, config.envoyURL)
 	input.App, input.GitHubAPIBase = config.app, config.githubAPIBase
 	input.Answerer, input.OIDC = config.answerer, config.oidc
 	input.ParentStatusRule = ParentStatusRule{on: config.parentStatusRule}
