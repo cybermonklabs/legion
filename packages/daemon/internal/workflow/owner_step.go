@@ -660,10 +660,12 @@ func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
 // held for its stopped task from a phase the owner worked (record.Issue.RoleAt of the phase its
 // hold left is the architect, the running role the held issue keeps), which is how the architect
 // above, or the controller for a root, stops an owner that fails at each start: a later failure of
-// the owner's claim starts nothing.
+// the owner's claim starts nothing. A stop at admitted is none: the architect works admitted as
+// itself, and no step stands there, so a failure there is told as at any place the owner does not
+// work (ownerElsewhere), as record.Issue.OwnersPlace answers no owner's place at admitted.
 func stoppedAtOwnersStep(issue record.Issue) bool {
 	hold := issue.Hold
-	return hold != nil && hold.Reason == record.HoldTaskStopped && issue.RoleAt(hold.From) == claim.RoleArchitect
+	return hold != nil && hold.Reason == record.HoldTaskStopped && hold.From != phase.Admitted && issue.RoleAt(hold.From) == claim.RoleArchitect
 }
 
 // Each path of the repair at the boot names itself in its log line (ownersAcceptanceRepair).

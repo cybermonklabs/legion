@@ -190,28 +190,34 @@ answers_http() {
 	[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$1$2")" != 000 ]
 }
 
-# v1_answers <port> <status> [curl args...] is whether GET /v1/sessions answers status: the
-# listener's /v1 gate is open once it answers anything but its starting 503.
+# v1_answers <port> <status> [bearer] is whether GET /v1/sessions answers status, sent with the
+# capture's bearer when the third word is `bearer` and with no Authorization header otherwise: the
+# listener's /v1 gate is open once it answers anything but its starting 503. curl reads the
+# bearer's header on its standard input (`-H @-`), so no process's arguments hold it.
 v1_answers() {
-	local port=$1 want=$2
-	shift 2
-	[ "$(curl -s -o /dev/null -w '%{http_code}' "$@" "http://127.0.0.1:$port/v1/sessions")" = "$want" ]
+	local port=$1 want=$2 url="http://127.0.0.1:$1/v1/sessions"
+	if [ "${3:-}" = bearer ]; then
+		[ "$(printf 'Authorization: Bearer %s' "$token" | curl -s -o /dev/null -w '%{http_code}' -H @- "$url")" = "$want" ]
+	else
+		[ "$(curl -s -o /dev/null -w '%{http_code}' "$url")" = "$want" ]
+	fi
 }
 
 # await_v1 <port> waits until the listener's /v1 serves the capture's bearer.
 await_v1() {
-	until_true 180 "the listener on $1 opening /v1" v1_answers "$1" 200 -H "Authorization: Bearer $token"
+	until_true 180 "the listener on $1 opening /v1" v1_answers "$1" 200 bearer
 }
 
 # api <port> <method> <path> [body] is one call of the listener's own routes with the capture's
-# bearer, which fails unless it is answered 2xx; it prints the answer's body.
+# bearer, which curl reads on its standard input, as v1_answers sends it; it fails unless the call
+# is answered 2xx, and prints the answer's body.
 api() {
 	local port=$1 method=$2 path=$3 body=${4:-} status
-	local args=(-sS -o "$work/api.out" -w '%{http_code}' -X "$method" -H "Authorization: Bearer $token")
+	local args=(-sS -o "$work/api.out" -w '%{http_code}' -X "$method" -H @-)
 	if [ -n "$body" ]; then
 		args+=(-H 'Content-Type: application/json' --data-binary "$body")
 	fi
-	status=$(curl "${args[@]}" "http://127.0.0.1:$port$path")
+	status=$(printf 'Authorization: Bearer %s' "$token" | curl "${args[@]}" "http://127.0.0.1:$port$path")
 	case $status in
 	2??) cat "$work/api.out" ;;
 	*) die "$method $path on $port answered $status: $(cat "$work/api.out")" ;;

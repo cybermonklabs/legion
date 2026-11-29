@@ -44,15 +44,19 @@ type roleForReader struct {
 // roleForReaders is every non-test reader of phase.RoleFor in the daemon, read directly or through
 // one of its forwarders (internal/workflow's RoleFor, record.Issue.RoleAt and Walk.RoleAt), and the
 // tests that hold each one's behaviour. A reader is a call, or the function passed as a value to a
-// caller that calls it. Four of them have a guard of their own for admitted, the phase RoleFor
+// caller that calls it. Six of them have a guard of their own for admitted, the phase RoleFor
 // answers the architect for: Walk.endingRole reads the role whose step a move ends, which
 // noticeFor leaves out of the notice of the move out of admitted; Engine.leftItsPhase records
 // no worker's completion while the issue stands at admitted; the completion's entry fence
 // (intake.EntryFence, which the completion route and the workflow's handoff both ask) answers a
-// completion at admitted as one of a phase its role does not work; and the stalled-tree
+// completion at admitted as one of a phase its role does not work; the stalled-tree
 // notice's reason tells an issue at admitted as standing in a phase no role works, the words it
-// wrote before RoleFor named the architect there. Every other site reaches its answer through a
-// guard that starts, resumes or reports no architect as a phase worker (OpenRoleOf, the worker of
+// wrote before RoleFor named the architect there; record.Issue.OwnersPlace, the rule of the
+// owner's own place, answers false at admitted, where the owner does no step; and
+// stoppedAtOwnersStep reads a task stopped at admitted as stopped at no step of the owner's, so
+// a failure of the architect's claim there is told to the architect above as at any place the
+// owner does not work. Every other site reaches its answer through a guard that starts, resumes
+// or reports no architect as a phase worker (OpenRoleOf, the worker of
 // an open phase, answers none for the architect's phases, so the paths that read it are no readers
 // here), or names the role an admitted root's entry numbers are of, or names the architect in the
 // notice of a task its owner stopped in the architect's phase, where the stop ends no process
@@ -71,11 +75,14 @@ type roleForReader struct {
 // Walk.RoleAt of the retro, never the architect, even for an issue that closes at admitted), or a
 // current completion's role at the place its task runs at (completionOf, which reads the phase alone
 // only on a run with no plan rows, as phase.Of does), or answers RoleFor's role for every phase but
-// step to the readers this list holds (record.Issue.RoleAt), or reads the phase a held issue's retry
-// restores only past the refusal of a plan's own hold, which is the one hold an issue at admitted
-// takes (Engine.retryOrEscalate, for the retry of a named claim), or reads the role of the merge
-// alone, the place that stands after every step, and gives a task at no act, as at admitted, its
-// role's first place (record's rolePlace), or never reads admitted at all because a
+// step to the readers this list holds (record.Issue.RoleAt), or names the worker of the step a task
+// stands at as a message to it is addressed, which at admitted is RoleAt's architect with no claim,
+// for the architect's own row to name (record.Issue.StepWorker), or reads the owner of an
+// acceptance the architect works only at accepting (Engine.startAgent), or reads the phase a held
+// issue's retry restores only past the refusal of a plan's own hold, which is the one hold an issue
+// at admitted takes (Engine.retryOrEscalate, for the retry of a named claim), or reads the role of
+// the merge alone, the place that stands after every step, and gives a task at no act, as at
+// admitted, its role's first place (record's rolePlace), or never reads admitted at all because a
 // check before it refuses that phase, which is what each named test holds it to. A parent's wait
 // on its open children (awaiting_children.go, dispatch://INFRA-3320) is of the last kind: each of
 // its readers runs only past record.OpenChildHolds, which refuses admitted, or on the start a hold
@@ -144,6 +151,18 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/record/plan.go", fn: "StoredPlan.Running"}: {calls: 1, tests: []string{
 		"TestALaterVersionChangesTheTextOfARunningTaskAlone", "TestRunningNamesTheRoleOfEachRunningActAndRefusesAPlaceNoRoleWorks"}},
 	{file: "internal/record/record.go", fn: "Issue.RoleAt"}: {calls: 1, tests: []string{"TestAnIssueReadsTheRoleOfItsRunningStep"}},
+	// The owner's own place: a step of the key owner, the owner's retro, or, on an issue with no
+	// plan rows, accepting. Its own guard answers false at admitted, where the architect works the
+	// issue as itself. The operator's retry (api's ownersOwnPlace), the review round, the owner's
+	// wake and backstop, the catch-up and the owner's step judged at accepting read it.
+	{file: "internal/record/record.go", fn: "Issue.OwnersPlace"}: {calls: 1, tests: []string{
+		"TestTheOwnersPlaceIsAPlaceTheOwnerWorksAndNeverAdmitted", "TestAnOwnersReviewStepEndsByItsReport",
+		"TestAnApprovalOnGitHubAtTheOwnersReviewStepAsksForNoMergeStateRead"}},
+	// The worker of the step a task stands at, as a message to it is addressed: the step's own role
+	// and the owner's claim at a place the owner works (OwnersRowRole), else RoleAt's role with no
+	// claim, for that role's phases row to name. At admitted that is the architect with no claim.
+	{file: "internal/record/record.go", fn: "Issue.StepWorker"}: {calls: 1, tests: []string{
+		"TestTheStepWorkerIsTheOwnerAtItsOwnPlaceAndTheRolesRowElsewhere"}},
 	{file: "internal/workflow/architect_start.go", fn: "writeCarriedPhase"}: {calls: 1, tests: []string{
 		"TestTheArchitectTaskOfEachShape", "TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole"}},
 	// A parent's wait on its open children: the stop of a started parent, the start it finds
@@ -195,6 +214,11 @@ var roleForReaders = map[roleForSite]roleForReader{
 	// issue with none.
 	{file: "internal/workflow/line.go", fn: "Walk.endingRole"}: {calls: 2, tests: []string{
 		"TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole", "TestAHeldStepOfTheDeploymentNamesItsRole"}},
+	// Whether a held task was stopped at a step of its owner's, so that a failure of the owner's
+	// claim starts nothing: a stop at admitted is none, by its own guard, and a failure there is
+	// told to the architect above as at any place the owner does not work.
+	{file: "internal/workflow/owner_step.go", fn: "stoppedAtOwnersStep"}: {calls: 1, tests: []string{
+		"TestTheArchitectAboveStopsAnOwnerThatFailsAtEachStart"}},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.restartTask"}: {calls: 1, tests: []string{
 		"TestATodoOnAStoppedRootStartsItsTaskAtStepOne", "TestARetryOfADeploymentStepRestartsItsRole"}},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}: {calls: 1, tests: []string{
@@ -213,8 +237,10 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}: {calls: 1, tests: []string{
 		"TestASettlementMovesNothingAndTellsTheThreeRoles", "TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole"}},
 	{file: "internal/workflow/standing.go", fn: "reportsBefore"}: {calls: 1, tests: []string{"TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt"}},
-	{file: "internal/workflow/steps.go", fn: "Engine.startAgent"}: {calls: 1, tests: []string{
-		"TestAnIssueAtAdmittedRunsNoStep", "TestTheStartOfADeploymentStepNamesItsAgent"}},
+	// The owner of an acceptance the architect works (record.OwnerClaim), read only at accepting,
+	// and the role whose claim the start of every other place names.
+	{file: "internal/workflow/steps.go", fn: "Engine.startAgent"}: {calls: 2, tests: []string{
+		"TestAnIssueAtAdmittedRunsNoStep", "TestTheStartOfADeploymentStepNamesItsAgent", "TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove"}},
 	// The role the step's agent runs the step as, which its start compares with the role the
 	// agent's claim holds now (Engine.keepStartTotals, record.AgentLaunches.StartTotals): the
 	// issue's RoleAt, not the step's own role (standing.role), which names acceptance where the
