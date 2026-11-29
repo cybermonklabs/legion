@@ -298,7 +298,7 @@ func TestWaveReleaseGoesOnPastAChildLeftForAnUnreadRepository(t *testing.T) {
 			t.Fatalf("%s has a release-retry record, want none", key)
 		}
 	}
-	if want := []statusWrite{{issue: q, status: "todo"}}; !slices.Equal(u.statuses.writes, want) {
+	if want := []statusWrite{{issue: q, status: "todo", seq: 3}}; !slices.Equal(u.statuses.writes, want) {
 		t.Fatalf("Dispatch writes = %#v, want only %s's: %s waits for %s", u.statuses.writes, q, g, c)
 	}
 	if want := []string{"zeta/tools " + unreadRoot + " " + c, "zeta/tools " + unreadRoot + " " + g}; !slices.Equal(u.awaited, want) {
@@ -503,7 +503,7 @@ func TestWaveReleaseRecordsATodoChildOfAChildTheSameWaveReleases(t *testing.T) {
 			if got := recordedChild(t, h, child); got == nil || got.Tree != root || got.LastDispatchSeq != 5 {
 				t.Fatalf("the child after the release = %#v, want it recorded in %s's tree at Dispatch's sequence 5", got, root)
 			}
-			if want := []statusWrite{{issue: parent, status: "todo"}}; len(statuses.writes) != 1 || statuses.writes[0] != want[0] {
+			if want := []statusWrite{{issue: parent, status: "todo", seq: 2}}; len(statuses.writes) != 1 || statuses.writes[0] != want[0] {
 				t.Fatalf("Dispatch writes = %#v, want only the parent's release", statuses.writes)
 			}
 		})

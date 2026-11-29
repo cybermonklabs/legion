@@ -356,7 +356,7 @@ func TestASecondControllerSecretRevokesTheFirst(t *testing.T) {
 	if status.Code != http.StatusOK {
 		t.Fatalf("issue status with the second controller's grant = %d; body %s", status.Code, status.Body)
 	}
-	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: "LEGION-208", status: "backlog"}) {
+	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: "LEGION-208", status: "backlog", seq: 7}) {
 		t.Fatalf("Dispatch writes = %+v, want LEGION-208 backlog", statuses.writes)
 	}
 }

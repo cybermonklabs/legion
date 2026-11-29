@@ -335,7 +335,7 @@ func TestReleaseAdoptsAQueuedRootFromBacklog(t *testing.T) {
 	if got := a.record(adoptionChild); got.Tree != adoptionTree || got.Generation != 2 || got.Phase != phase.Done || got.Lingers() {
 		t.Fatalf("%s when the release answered = %#v, want it parked at done in the tree of %s at generation 2, no linger of its own", adoptionChild, got, adoptionTree)
 	}
-	if want := []statusWrite{{issue: adoptionChild, status: "todo"}}; !reflect.DeepEqual(a.statuses.writes, want) {
+	if want := []statusWrite{{issue: adoptionChild, status: "todo", seq: 3}}; !reflect.DeepEqual(a.statuses.writes, want) {
 		t.Fatalf("Dispatch writes = %#v, want %#v", a.statuses.writes, want)
 	}
 

@@ -173,7 +173,7 @@ func TestRerunChildBeforeTheDaemonTookTheBacklogSaysToWait(t *testing.T) {
 		if len(statuses.reads) != 0 {
 			t.Fatalf("the rerun the record took read %v from Dispatch, want nothing", statuses.reads)
 		}
-		if want := []statusWrite{{issue: statusChild, status: "todo"}}; !slices.Equal(statuses.writes, want) {
+		if want := []statusWrite{{issue: statusChild, status: "todo", seq: 5}}; !slices.Equal(statuses.writes, want) {
 			t.Fatalf("Dispatch writes = %v, want %v", statuses.writes, want)
 		}
 	})

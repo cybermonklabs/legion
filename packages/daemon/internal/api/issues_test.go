@@ -19,7 +19,7 @@ func TestIssueStatusUsesAControllerGrantForSynchronousDispatch(t *testing.T) {
 	}
 	var response IssueStatusResponse
 	decodeInto(t, recorder, &response)
-	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: "LEGION-208", status: "todo"}) {
+	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: "LEGION-208", status: "todo", seq: 7}) {
 		t.Fatalf("Dispatch writes = %#v", statuses.writes)
 	}
 }

@@ -169,3 +169,54 @@ func TestStatusIssueUsage(t *testing.T) {
 		}
 	}
 }
+
+// The operator's `legion issue status` sends the sequence of the reading it was given, --sequence,
+// as the request's expectedSequence, so the daemon writes the status at that sequence and a move
+// made since the operator's reading is refused rather than written over
+// (dispatch://INFRA-3109/spec R-stale-status). --sequence is required and is at least 1: a run
+// with none, or with 0, is a usage error, and the daemon is never reached. The request is read as
+// the JSON the daemon took, not as the Go type that encodes it.
+func TestIssueStatusSendsTheSequenceItIsGiven(t *testing.T) {
+	t.Parallel()
+	tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
+	t.Run("--sequence 7", func(t *testing.T) {
+		d := newControllerDaemon(t)
+		code, _, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "7")
+		if code != 0 || errb != "" {
+			t.Fatalf("legion issue status --sequence 7 = %d, stderr %q; want 0", code, errb)
+		}
+		requests := d.requests()
+		if len(requests) != 2 || requests[1].path != "/legion/v1/issues/status" {
+			t.Fatalf("%d requests reached the daemon, want the grant and the status", len(requests))
+		}
+		var sent map[string]any
+		decoder := json.NewDecoder(bytes.NewReader(requests[1].body))
+		decoder.UseNumber()
+		if err := decoder.Decode(&sent); err != nil {
+			t.Fatalf("the status request's body %s: %v", requests[1].body, err)
+		}
+		if sent["expectedSequence"] != json.Number("7") || sent["issue"] != "LEGSMOKE-3" || sent["status"] != "backlog" {
+			t.Fatalf("the status request's body = %s, want expectedSequence 7 for LEGSMOKE-3 backlog", requests[1].body)
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"no --sequence", nil},
+		{"--sequence 0", []string{"--sequence", "0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newControllerDaemon(t)
+			args := append([]string{"LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port)}, tc.args...)
+			code, out, errb := issueStatus(t, args...)
+			if code != 2 || out != "" || !strings.HasPrefix(errb, "legion issue status: ") || !strings.Contains(errb, "--sequence") ||
+				strings.Contains(errb, "unknown flag") {
+				t.Fatalf("legion issue status %v = %d, stdout %q, stderr %q; want a usage error of the command's own that names --sequence", args, code, out, errb)
+			}
+			if n := len(d.requests()); n != 0 {
+				t.Fatalf("%d requests reached the daemon, want none", n)
+			}
+		})
+	}
+}
