@@ -657,9 +657,9 @@ func (b *goldenBuild) checkLooks(r goldenRendering) {
 	issue := record.Issue{Key: r.key(20), Title: r.title("look")}
 	check := record.ProductionCheck{Issue: issue.Key, Repo: r.repo, Number: 300 + r.n, MergeSHA: r.sha("look/merge"),
 		OpenedAt: r.at(0), BoundAt: r.at(0).Add(time.Duration(2+r.n) * 24 * time.Hour), Role: []claim.Role{claim.RoleTester, claim.RoleImplementer}[r.n-1],
-		Looks: 2 + r.n}
+		Looks: 2 + r.n, LookID: r.sha("look/id")}
 	want := func(woken string) map[string]string {
-		return goldenWant("issue", issue.Key, "title", issue.Title, "look", check.Looks, "woken_by", woken,
+		return goldenWant("issue", issue.Key, "title", issue.Title, "look", check.Looks, "look_id", check.LookID, "woken_by", woken,
 			"pull_request", texts.PullRequestRef(r.repo, check.Number), "merge_commit", check.MergeSHA,
 			"bound_days", 2+r.n, "last_look", check.BoundAt)
 	}

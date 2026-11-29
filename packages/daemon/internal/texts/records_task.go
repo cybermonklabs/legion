@@ -308,6 +308,11 @@ const (
 	LastLookUnreported        = "not_run"
 )
 
+// LookIDKey is the key of the field that gives a look's id in a look's task (the json key of
+// CheckLookRecord.LookID), so the task has the line `look_id: <id>`. The operator claim view finds
+// each such line by it and withholds the id (api's withheldLookIDLines).
+const LookIDKey = "look_id"
+
 // CheckLookRecord is the task of a look of a closed issue's production check (workflow's
 // checkTask). Its first line is its lead, kept word for word, since the legion tool's
 // description names it; the lead names the issue and its title, so they are no fields.

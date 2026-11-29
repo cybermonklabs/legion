@@ -280,14 +280,14 @@ func podShapeDrift(s *sandbox, want string) runtime.DriftReasons {
 	}
 	var was podShapeRecord
 	if err := json.Unmarshal([]byte(held), &was); err != nil {
-		return runtime.DriftReasons{movedSetting(runtime.DriftUnreadableShape, "shape", fmt.Sprintf("its recorded shape %q cannot be read: %v", held, err))}
+		return runtime.DriftReasons{runtime.MovedSetting(runtime.DriftUnreadableShape, "shape", fmt.Sprintf("its recorded shape %q cannot be read: %v", held, err))}
 	}
 	var drifted runtime.DriftReasons
 	named := func(kind runtime.DriftKind, inPod, handed any) {
 		if equality.Semantic.DeepEqual(inPod, handed) {
 			return
 		}
-		drifted = append(drifted, movedSetting(kind, string(kind), string(kind)+" "+shapeValue(inPod)+", now "+shapeValue(handed)))
+		drifted = append(drifted, runtime.MovedSetting(kind, string(kind), string(kind)+" "+shapeValue(inPod)+", now "+shapeValue(handed)))
 	}
 	if was.Image != now.Image {
 		drifted = append(drifted, movedImage(was.Image, now.Image))
@@ -296,7 +296,7 @@ func podShapeDrift(s *sandbox, want string) runtime.DriftReasons {
 	named(runtime.DriftVolumes, was.Volumes, now.Volumes)
 	named(runtime.DriftMounts, was.Mounts, now.Mounts)
 	if !sameQuantity(was.Disk, now.Disk) {
-		drifted = append(drifted, movedSetting(runtime.DriftDisk, string(runtime.DriftDisk), "disk "+was.Disk+", now "+now.Disk))
+		drifted = append(drifted, runtime.MovedSetting(runtime.DriftDisk, string(runtime.DriftDisk), "disk "+was.Disk+", now "+now.Disk))
 	}
 	named(runtime.DriftSandbox, was.Sandbox, now.Sandbox)
 	return drifted
@@ -310,12 +310,6 @@ func movedImage(held, handed string) runtime.DriftReason {
 		DriftItem: runtime.DriftItem{Key: string(runtime.DriftImage), Image: handed},
 		Text:      "image " + held + ", now " + handed,
 	}
-}
-
-// movedSetting is the drift of kind in the setting key, which the item names by its key alone,
-// with the text an operator reads.
-func movedSetting(kind runtime.DriftKind, key, text string) runtime.DriftReason {
-	return runtime.DriftReason{Kind: kind, DriftItem: runtime.DriftItem{Key: key}, Text: text}
 }
 
 // shapeValue is one part of a shape as a drift reason names it: its own JSON, which is how the
@@ -529,7 +523,7 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 	// in a pod on an account the operator replaced, so the round over it replaces the pod after the
 	// read of its workspace whatever the read finds (R7 of #5285, spec v23).
 	if account, accountDrifted := accountDrift(pod, r.pod.ServiceAccount); accountDrifted {
-		drifted = append(drifted, movedSetting(runtime.DriftAccount, "account", "account "+account+", now "+serviceAccountOr(r.pod.ServiceAccount)))
+		drifted = append(drifted, runtime.MovedSetting(runtime.DriftAccount, "account", "account "+account+", now "+serviceAccountOr(r.pod.ServiceAccount)))
 	}
 	// The facets that are a role's own, for each role read. The exchange identity's kind breaks
 	// only where a launch of that role into this pod is refused until a round replaces it
@@ -537,7 +531,7 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 	// kinds is one reason, of the kind that breaks (runtime.DriftReasons.Union).
 	for _, role := range roles {
 		for _, facet := range r.driftedFacets(pod, role) {
-			drifted = drifted.Union(movedSetting(facet.kind, facet.moved.key, facet.moved.String()))
+			drifted = drifted.Union(runtime.MovedSetting(facet.kind, facet.moved.key, facet.moved.String()))
 		}
 	}
 	if reason, below := r.floorDrift(annotations); below {
@@ -589,7 +583,7 @@ func (r *Runtime) floorDrift(annotations map[string]string) (runtime.DriftReason
 // floorReason is the floor's reason with the text an operator reads, which the item names by the
 // kind's own key.
 func floorReason(text string) runtime.DriftReason {
-	return movedSetting(runtime.DriftFloor, string(runtime.DriftFloor), text)
+	return runtime.MovedSetting(runtime.DriftFloor, string(runtime.DriftFloor), text)
 }
 
 // PodRepository satisfies runtime.Runtime: the repository the pod k's process runs in was built

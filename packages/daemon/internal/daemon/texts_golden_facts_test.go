@@ -74,6 +74,8 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"dispatch_words", "note"}},
 	{kind: texts.CheckLook, from: "workflow/check.go:checkTask, wokenBy",
 		keys: []string{"look", "woken_by", "pull_request"}},
+	{kind: texts.CheckLook, from: "workflow/check.go:checkTask at 1cc898294 (This look has the look id <id>.)",
+		keys: []string{"look_id"}},
 	{kind: texts.CheckLook, variants: []string{"merge", "named", "retry"}, from: "workflow/check.go:checkTask (merge commit)",
 		keys: []string{"merge_commit"}},
 	{kind: texts.CheckLook, variants: []string{"named"}, from: "workflow/check.go:wokenBy (the wake named at the last look)",

@@ -30,7 +30,7 @@ const (
 	hiddenLookID     = "LOOKIDSECRET77777777777777"
 	hiddenCheckRoot  = "LEGION-208"
 	hiddenCheckChild = "LEGION-209"
-	// hiddenLookTaskFmt is a look's task as workflow's checkTask writes it: the issue, the check's
+	// hiddenLookTaskFmt is a look's task as the release before wrote it: the issue, the check's
 	// opening time twice and, on a line of its own, the look-id line (intake.LookIDLine).
 	hiddenLookTaskFmt = "Production check of %s: child.\nRepository acme/widgets, pull request #42, merge commit merge-42. Look 1, woken by the merge. The check opened at `%s`: your report names it with check_opened_at `%s`.\n%s\nDo what the deployment instructions say to reach production."
 )

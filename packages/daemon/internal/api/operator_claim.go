@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // OperatorClaim is a claim as the operator sees it: every field of the claim record the decision
@@ -314,12 +315,12 @@ const lookIDWithheld = "<look id withheld>"
 
 // withheldTask is the text of d as the operator claim view writes it: every occurrence of the look
 // id its delivery holds (supervise.Delivery.LookID) replaced by lookIDWithheld, and the id that
-// each look-id line of the text gives too (withheldLookIDLines). The second covers a look's task
-// whose delivery holds no look id, or another look's, while its text gives the look's id: a
-// delivery the release before wrote after a rollback (docs/kubernetes.md, "Rolling back the
-// release whose look report gives its look id"). A task that names no look has no such line and
-// stays as it is. The rest of the text stays, so an operator still reads which check, which look
-// and which wake the task is of.
+// each look-id line and each look_id field of the text gives too (withheldLookIDLines). The second
+// covers a look's task whose delivery holds no look id, or another look's, while its text gives
+// the look's id: a delivery the release before wrote after a rollback (docs/kubernetes.md,
+// "Rolling back the release whose look report gives its look id"). A task that names no look has
+// no such line and stays as it is. The rest of the text stays, so an operator still reads which
+// check, which look and which wake the task is of.
 func withheldTask(d supervise.Delivery) string {
 	task := d.Task
 	if d.LookID != "" {
@@ -328,10 +329,18 @@ func withheldTask(d supervise.Delivery) string {
 	return withheldLookIDLines(task)
 }
 
-// withheldLookIDLines is task with the text between intake.LookIDLineOpen and
+// withheldLookIDLines is task with the id of each look-id line and of each look_id field line
+// withheld. A look's task the texts package renders gives the id as a field line, texts.LookIDKey
+// and the id (withheldLookIDFields); a task from the release before gives it as a look-id line
+// (intake.LookIDLine, withheldLookIDSentences).
+func withheldLookIDLines(task string) string {
+	return withheldLookIDFields(withheldLookIDSentences(task))
+}
+
+// withheldLookIDSentences is task with the text between intake.LookIDLineOpen and
 // intake.LookIDLineClose of each look-id line (intake.LookIDLine) replaced by lookIDWithheld. A
 // line whose close is missing, and everything after it, stays.
-func withheldLookIDLines(task string) string {
+func withheldLookIDSentences(task string) string {
 	if !strings.Contains(task, intake.LookIDLineOpen) {
 		return task
 	}
@@ -353,6 +362,25 @@ func withheldLookIDLines(task string) string {
 	}
 	withheld.WriteString(task)
 	return withheld.String()
+}
+
+// withheldLookIDFields is task with the value of each line that opens, after any indentation, with
+// texts.LookIDKey and a colon replaced by lookIDWithheld, whatever the value is: the texts encoder
+// writes a string as it is or in quotes, and the whole of the line's rest goes either way. A line
+// whose value is empty gives no id and stays.
+func withheldLookIDFields(task string) string {
+	const field = texts.LookIDKey + ":"
+	if !strings.Contains(task, field) {
+		return task
+	}
+	lines := strings.Split(task, "\n")
+	for i, line := range lines {
+		indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+		if value, ok := strings.CutPrefix(line[len(indent):], field); ok && strings.TrimSpace(value) != "" {
+			lines[i] = indent + field + " " + lookIDWithheld
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // operatorAnswer is the answer every operator route about one claim writes: the claim its caller

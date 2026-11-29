@@ -2534,7 +2534,8 @@ const LookIDRule = "A report gives check_opened_at and look_id from the task of 
 
 // LookIDLineOpen and LookIDLineClose are the text of a look-id line (LookIDLine) right before and
 // right after the look's id. The operator claim view finds each such line by them and withholds
-// the id between them (api's withheldTask), whatever look id the task's delivery holds.
+// the id between them (api's withheldLookIDLines), whatever look id the task's delivery holds. A
+// look's task of this release gives its id as a field instead (texts.LookIDKey).
 const (
 	LookIDLineOpen  = "This look has the look id `"
 	LookIDLineClose = "`"
@@ -2542,8 +2543,10 @@ const (
 
 // LookIDLine is the line of a look's task that gives the look's id, id, and says that the report
 // gives check_opened_at and look_id from the task: LookIDLineOpen, the id, LookIDLineClose and
-// that sentence. It is the one form of that line, which workflow's checkTask writes on a line of
-// its own.
+// that sentence. It is the form of that line in the task the release before wrote, which the
+// operator claim view still withholds from a delivery that release left, and no code writes it:
+// the tests of the view's sentence form build the line with it, so that they hold to the form
+// the view reads.
 func LookIDLine(id string) string {
 	return LookIDLineOpen + id + LookIDLineClose + ". Your report gives check_opened_at and look_id from this task."
 }

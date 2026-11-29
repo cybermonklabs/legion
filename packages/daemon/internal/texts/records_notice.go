@@ -1042,11 +1042,11 @@ type ProviderErrorsRecord struct {
 // (supervise's refusedWrite and SortClaimWriteFailure, told by workflow's claimWriteRefused with
 // the notice that workflow's ClaimWriteRefusedNotice builds): the store, the server or the driver
 // judged the row the daemon's memory held, so the same write would be refused again. The daemon
-// put the claim back to the row the store holds and asks the agent for
-// its state. It names the claim's role and generation (Role, Generation), the store call that was
-// refused (StoreCall: PutClaim, PutDelivery, PutClaimAndDelivery, RetireDelivery, AdmitClaim,
-// ReleaseHolds or PauseStopped), the state the store holds (StoredState) and the state the daemon
-// tried to write (RefusedState), the server's code (SQLState) and the constraint it names
+// put the claim back to the row the store holds and asks the agent for its state. It names the
+// claim's role and generation (Role, Generation), the store call that was refused (StoreCall:
+// PutClaim, PutDelivery, PutClaimAndDelivery, RetireDelivery, AdmitClaim, ReleaseHolds or
+// PauseStopped), the state the store holds (StoredState) and the state the daemon tried to write
+// (RefusedState), the server's code (SQLState) and the constraint it names
 // (Constraint). A refusal the store made itself has no SQLState, and Constraint holds the store's
 // rule word in its place: bigint-fit, int4-fit, json-encode or pause-stop, a row the store
 // refused before it sent a statement, or other-delivery, a retirement it refused because the

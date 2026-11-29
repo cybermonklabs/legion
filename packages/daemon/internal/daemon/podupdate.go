@@ -4200,7 +4200,7 @@ const repositoryDriftKey = string(runtime.DriftRepository)
 // whose text is repositoryReason's: of runtime.DriftRepository, with the item that names it by
 // repositoryDriftKey alone.
 func repositoryDriftReason(text string) runtime.DriftReason {
-	return runtime.DriftReason{Kind: runtime.DriftRepository, DriftItem: runtime.DriftItem{Key: repositoryDriftKey}, Text: text}
+	return runtime.MovedSetting(runtime.DriftRepository, repositoryDriftKey, text)
 }
 
 // recordedRepositoryOf is the reader the plan takes (plan.recordedRepository), built

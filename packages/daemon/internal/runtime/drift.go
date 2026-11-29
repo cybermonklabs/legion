@@ -134,6 +134,12 @@ type DriftReason struct {
 	Text string
 }
 
+// MovedSetting is the drift of kind in the setting key, which its item names by its key alone,
+// with the text an operator reads.
+func MovedSetting(kind DriftKind, key, text string) DriftReason {
+	return DriftReason{Kind: kind, DriftItem: DriftItem{Key: key}, Text: text}
+}
+
 // DriftReasons is every reason one read of a pod's drift gave.
 type DriftReasons []DriftReason
 
@@ -158,21 +164,16 @@ func (rs DriftReasons) Kinds() []DriftKind {
 	return kinds
 }
 
-// Items is each reason's item, in the order String writes the reasons: each reason of a kind that
-// breaks first, then every other, each group in order, so an item stands beside its reason in the
-// round's record.
+// Items is each reason's item, in the order String writes the reasons (roundOrder), so an item
+// stands beside its reason in the round's record.
 func (rs DriftReasons) Items() []DriftItem {
 	if len(rs) == 0 {
 		return nil
 	}
-	marked := rs.Marked()
-	items := make([]DriftItem, 0, len(rs))
-	for _, breaking := range []bool{true, false} {
-		for i, r := range rs {
-			if Breaks(marked[i]) == breaking {
-				items = append(items, r.DriftItem)
-			}
-		}
+	order := roundOrder(rs.Marked())
+	items := make([]DriftItem, len(order))
+	for i, at := range order {
+		items[i] = rs[at].DriftItem
 	}
 	return items
 }

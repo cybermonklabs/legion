@@ -289,7 +289,7 @@ func plannerUnder(key, task string) string {
 func holdsOwnersText(t *testing.T, who, task, want string, not ...string) {
 	t.Helper()
 	if want == defaultText {
-		if taskFieldsOf(task)["task"] != "default" || strings.Contains(task, "<task_text") {
+		if taskFieldsOf(task)["task"] != planwords.DefaultTask || strings.Contains(task, "<task_text") {
 			t.Fatalf("the %s's start task = %q,\nwant it to run the task default and carry no text block", who, task)
 		}
 	} else if !strings.Contains(task, "\n"+want+"\n</task_text>") {

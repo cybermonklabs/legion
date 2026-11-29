@@ -362,7 +362,7 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 		told.RefusedState != string(supervise.StateSuspended) || told.SQLState != "23514" || told.Constraint != constraint || told.Reason != "" {
 		t.Errorf("the controller notice carries %+v, want the implementer's refusal at generation 1: PutClaim, idle, suspended, SQLSTATE 23514, constraint %s and no reason", told, constraint)
 	}
-	// Each line the controller's prompt tells it to find is a line the refusal left in the log.
+	// Each line the refusal logs is in the log.
 	for _, line := range []string{supervise.RefusedWriteLine, supervise.RereadLine} {
 		if len(loggedMessages(t, rig.logs.String(), line)) == 0 {
 			t.Errorf("the log holds no line %q", line)

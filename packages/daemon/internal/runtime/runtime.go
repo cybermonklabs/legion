@@ -276,21 +276,31 @@ func Breaks(reason string) bool { return strings.HasPrefix(reason, BreakingDrift
 // RoundReasons is the one string an update round records of the reasons it is over
 // (supervise.Claim.UpdateReasons), each one marked where its kind breaks (DriftReasons.Marked):
 // each reason of a drift that breaks the pod (Breaks) first, then every other, each group in the
-// order given, joined with ", ". The string opens on BreakingDrift exactly where a reason does
-// (Breaks).
+// order given (roundOrder), joined with ", ". The string opens on BreakingDrift exactly where a
+// reason does (Breaks).
 func RoundReasons(reasons []string) string {
-	ordered := make([]string, 0, len(reasons))
-	for _, reason := range reasons {
-		if Breaks(reason) {
-			ordered = append(ordered, reason)
-		}
-	}
-	for _, reason := range reasons {
-		if !Breaks(reason) {
-			ordered = append(ordered, reason)
-		}
+	order := roundOrder(reasons)
+	ordered := make([]string, len(order))
+	for i, at := range order {
+		ordered[i] = reasons[at]
 	}
 	return strings.Join(ordered, ", ")
+}
+
+// roundOrder is the index of each of reasons, marked as DriftReasons.Marked marks them, in the
+// order a round records them: each reason of a drift that breaks the pod (Breaks) first, then
+// every other, each group in the order given. RoundReasons writes the reasons in it and
+// DriftReasons.Items the items, so an item stands beside its reason in the round's record.
+func roundOrder(reasons []string) []int {
+	order := make([]int, 0, len(reasons))
+	for _, breaking := range []bool{true, false} {
+		for i, reason := range reasons {
+			if Breaks(reason) == breaking {
+				order = append(order, i)
+			}
+		}
+	}
+	return order
 }
 
 // TakenPod is what a launch's own replacement of an issue pod takes (R7 of #5285):

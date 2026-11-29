@@ -4,11 +4,17 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // The operator claim view of a claim that holds a look's task writes the task's text with
@@ -108,6 +114,68 @@ func TestTheOperatorClaimViewWithholdsTheLookID(t *testing.T) {
 				t.Fatalf("the view carries the look id its task's line gives: %s", encoded)
 			}
 			if want := line(lookIDWithheld); view.Pending.Task != want {
+				t.Fatalf("the view shows the task %q, want %q", view.Pending.Task, want)
+			}
+		})
+	}
+}
+
+// A look's task of this release is the record texts renders (workflow's CheckLook), which gives
+// the look's id as the field line `look_id: <id>`, in quotes where the texts encoder quotes the
+// string. The delivery of such a task that the release before wrote after a rollback holds no look
+// id, or another look's, so the view finds the id by the field line alone (withheldLookIDLines).
+func TestTheOperatorClaimViewWithholdsTheLookIDOfALooksRecord(t *testing.T) {
+	opened := time.Date(2026, 11, 27, 10, 0, 0, 123456000, time.UTC)
+	render := func(lookID string) string {
+		t.Helper()
+		issue := record.Issue{Key: "LEGION-209", Title: "child"}
+		check := record.ProductionCheck{Issue: issue.Key, Repo: "acme/widgets", Number: 42, MergeSHA: "merge-42", Role: claim.RoleTester,
+			OpenedAt: opened, BoundAt: opened.Add(48 * time.Hour), Looks: 1, LookID: lookID}
+		task, err := texts.Render(workflow.CheckLook(issue, check, texts.WokenByMerge, "merge-42", false))
+		if err != nil {
+			t.Fatalf("render the look task: %v", err)
+		}
+		return task
+	}
+	for _, id := range []struct{ name, id, field string }{
+		{name: "an id the encoder writes as it is", id: hiddenLookID, field: texts.LookIDKey + ": " + hiddenLookID},
+		{name: "an id the encoder writes in quotes", id: "7777777777777777", field: texts.LookIDKey + `: "7777777777777777"`},
+	} {
+		for _, held := range []struct{ name, lookID string }{
+			{name: "a delivery that holds no look id"},
+			{name: "a delivery that holds another look's id", lookID: "ANOTHERLOOKIDOFLOOKONEABCD"},
+		} {
+			t.Run(id.name+", "+held.name, func(t *testing.T) {
+				task := render(id.id)
+				if !slices.Contains(strings.Split(task, "\n"), id.field) || strings.Count(task, id.id) != 1 {
+					t.Fatalf("the look task\n%s\ndoes not give the look id once, on the line %q", task, id.field)
+				}
+				view := operatorView(supervise.Claim{Token: "legion-legion-legion-209-tester", Pending: &supervise.Delivery{ID: "outbox:look-1",
+					Task: task, CheckLook: supervise.CheckLook{Look: 1, OpenedAt: opened}, LookID: held.lookID}}, supervise.StepRecord{})
+				encoded, err := json.Marshal(view)
+				if err != nil {
+					t.Fatalf("encode the view: %v", err)
+				}
+				if strings.Contains(string(encoded), id.id) {
+					t.Fatalf("the view carries the look id its task's field gives: %s", encoded)
+				}
+				if want := strings.Replace(task, id.field, texts.LookIDKey+": "+lookIDWithheld, 1); view.Pending.Task != want {
+					t.Fatalf("the view shows the task\n%q\nwant the look's task with its look id withheld and the rest of it whole\n%q", view.Pending.Task, want)
+				}
+			})
+		}
+	}
+
+	// The field line is found after any indentation, and a line with no value gives no id.
+	for _, tc := range []struct{ name, line, want string }{
+		{name: "a field line indented with spaces", line: "  look_id: " + hiddenLookID, want: "  look_id: " + lookIDWithheld},
+		{name: "a field line indented with a tab", line: "\tlook_id: " + hiddenLookID, want: "\tlook_id: " + lookIDWithheld},
+		{name: "a field line with no value", line: "look_id: ", want: "look_id: "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := "Production check of LEGION-209: child.\nkind: check-look\n" + tc.line + "\nlook: 2"
+			view := operatorView(supervise.Claim{Token: "legion-legion-legion-209-tester", Pending: &supervise.Delivery{ID: "outbox:look-2", Task: task}}, supervise.StepRecord{})
+			if want := "Production check of LEGION-209: child.\nkind: check-look\n" + tc.want + "\nlook: 2"; view.Pending.Task != want {
 				t.Fatalf("the view shows the task %q, want %q", view.Pending.Task, want)
 			}
 		})

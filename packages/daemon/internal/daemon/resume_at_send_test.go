@@ -155,7 +155,8 @@ func TestAResumeAnsweredByAChangesRequestAnApprovalSupersededNamesTheApproval(t 
 	r.runStart(id)
 	task := r.prompted()
 	mustName(t, "the resume task", task, "\nact: changes_requested\n", "\nlater_approval: 19\n", "\ngate_open: true\n")
-	mustNotName(t, "the resume task", task, "\nversion: 13\n", "\ndocument_version: 13\n", "<reason>")
+	mustNotName(t, "the resume task", task, "\nversion: 13\n", "\ndocument_version: 13\n", "\nlater_changes_version: 13\n", "\napproval_request: 13\n",
+		"\nbasis_version: 13\n", "<reason>")
 	held := r.machine().Claim().Pending
 	if held == nil || len(held.Resume) == 0 || held.Task == "" || !strings.Contains(task, held.Task) {
 		t.Fatalf("the delivery after its send = %+v, want it to keep the wait it is written from and the text it was sent as", held)
@@ -247,7 +248,8 @@ func TestAResumeAndTheCatchUpOfItsLaunchStateOneGateVersion(t *testing.T) {
 		t.Fatalf("the delivered catch-up states the gates %+v, want the spec at version 19, approved at 19", gates)
 	}
 	mustName(t, "the resume task of the same launch", task, "\nlater_approval: 19\n", "\ndocument_version: 19\n")
-	mustNotName(t, "the resume task of the same launch", task, "\nversion: 13\n", "\ndocument_version: 13\n")
+	mustNotName(t, "the resume task of the same launch", task, "\nversion: 13\n", "\ndocument_version: 13\n", "\nlater_changes_version: 13\n", "\napproval_request: 13\n",
+		"\nbasis_version: 13\n")
 }
 
 // The kept approval a start names (workflow.KeptDecisionsTask: the approved field at 2, latest at 3,

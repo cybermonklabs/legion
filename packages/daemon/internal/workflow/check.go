@@ -214,10 +214,10 @@ func lastWakeCause(check record.ProductionCheck) string {
 const retryOfLook = "the retry of a look nobody reported: "
 
 // earlierRetryCause is whether cause is one an earlier release's endLook wrote after retryOfLook
-// on the wake of a retry, which it did not mark: main's endLook at d46ec4e0, c03d3afe and
-// b32d942f, whose callers name a look's bound, an operator's or the controller's hold on its
-// start, and its role's failed claim (failedLookCause: the first, and each after it with the count
-// of looks in a row), the failed claim also as the look after it ended (afterTheLookEnded).
+// on the wake of a retry, which it did not mark: its callers name a look's bound, an operator's or
+// the controller's hold on its start, and its role's failed claim (failedLookCause: the first, and
+// each after it with the count of looks in a row), the failed claim also as the look after it
+// ended (afterTheLookEnded).
 func earlierRetryCause(cause string) bool {
 	switch cause {
 	case "look bound", "operator hold", "controller hold":

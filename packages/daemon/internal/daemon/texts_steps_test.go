@@ -15,7 +15,7 @@ import (
 // goldenStep is one step this change took out of a daemon text, for one set of its readers: the
 // kind, main's sentence as the Go literal of its builder at b4a566cb, or at 237f31c7, 724196ef,
 // c7e1cbd5, 3d2dddd0, 6d50ef31, a4cd4949, 5f2bf9af, d46ec4e0, c03d3afe, b537812f, 2f7ee6dc,
-// 054cd5ca, 74cb6855, 7cb1f229, 7df64124, f8a5195a, 40b01992, 1e54a54b, 5d64e1b7, b32d942f or c296381d4 for a sentence main wrote since (a format verb, %s, %[1]s or %d, and …
+// 054cd5ca, 74cb6855, 7cb1f229, 7df64124, f8a5195a, 40b01992, 1e54a54b, 5d64e1b7, b32d942f, 1cc898294 or c296381d4 for a sentence main wrote since (a format verb, %s, %[1]s or %d, and …
 // stand for any text), and the readers.
 type goldenStep struct {
 	kind     texts.Kind
@@ -76,6 +76,7 @@ var goldenSteps = []goldenStep{
 	{texts.CheckLook, "At that report the daemon stops this process and keeps this session, and your next look resumes it with a task naming the summary you gave as what woke it.", "implementer"},
 	{texts.CheckLook, " Wait for nothing in this session: end the turn with the report.", "tester"},
 	{texts.CheckLook, " Wait for nothing in this session: end the turn with the report.", "implementer"},
+	{texts.CheckLook, "Your report gives check_opened_at and look_id from this task.", "tester, implementer"},
 	{texts.RootResume, "Your ask %s on %s was retracted when its decision block left the spec, so no person will answer it. Read the spec as it stands; if you still need the decision, ask again.", "architect (root)"},
 	{texts.RootResume, "Your ask %s on %s was closed by %s, so no person will answer it. Read its thread; if you still need the decision, ask again.", "architect (root)"},
 	{texts.RootResume, " Waiting on you: %s; read each thread and reply.", "architect (root)"},

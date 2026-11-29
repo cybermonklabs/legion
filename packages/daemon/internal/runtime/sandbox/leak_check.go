@@ -94,5 +94,5 @@ func (r *Runtime) leakCheckDrift(held string, recorded bool) runtime.DriftReason
 	if now == "" {
 		now = "none"
 	}
-	return runtime.DriftReasons{movedSetting(runtime.DriftLeakCheck, leakguard.CheckerVar, "leak check manifest "+held+", now "+now)}
+	return runtime.DriftReasons{runtime.MovedSetting(runtime.DriftLeakCheck, leakguard.CheckerVar, "leak check manifest "+held+", now "+now)}
 }

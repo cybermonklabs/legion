@@ -2408,7 +2408,7 @@ The release before's one write of a delivery names no look id, so it leaves a ne
 It writes a task of a look only when it starts a new look, or when it runs a start of a look that this release queued and the block took `lookId` off, whose text is this release's and gives the look id that the start carried.
 A start gives its task once, so a delivery that the release before writes holds no look id, or an id that its task does not give.
 At the roll forward this release sends a look's task only while the look id its delivery holds is the current look's, so it drops such a task, and the boot gives the look a new look id and a new task where this section's paragraph on the boot says.
-The operator's claim view withholds the look id of each look-id line of a task's text, whatever look id the delivery holds, so a delivery that holds no look id shows none.
+The operator's claim view withholds the look id of each look-id line and each `look_id` field of a task's text, whatever look id the delivery holds, so a delivery that holds no look id shows none.
 
 Stop every daemon of the database.
 Then run the block below in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session ([Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand)), once for each project that rolls back, with `<PROJECT>` replaced by the project's key: `project` in its `legion.yaml`, the part of each of its issue keys before the hyphen, such as `LEGION`.
