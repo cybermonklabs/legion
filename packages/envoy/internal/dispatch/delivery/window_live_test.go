@@ -249,7 +249,7 @@ func liveStackSchema(t *testing.T, ctx context.Context, repos []string) map[stri
 	}
 	return map[string]any{
 		"about": fmt.Sprintf("GitHub's GraphQL schema of pull request stacks and the stacked pull requests among the newest 1,000 of each repository read, captured on %s by TestWindowReconcileLive through gh's user token with the commands below; "+
-			"the PullRequest type is cut to its stack and stackEntry fields. The window reads stack{number baseRefName size} and stackEntry{position} in its search and direct reads, so no REST read of a pull request's stack is made. "+
+			"the PullRequest type is cut to its stack and stackEntry fields. The window reads stack{number baseRefName} in its search and direct reads. "+
 			"Where stacked lists no pull request for a repository, no stack object was there to capture, and its shape is this schema's.", time.Now().UTC().Format(time.DateOnly)),
 		"commands":  commands,
 		"responses": responses,

@@ -20,5 +20,9 @@ create table merge_window_repositories (
     read_at timestamptz not null
 );
 
-create trigger merge_window_notify after insert or update or delete on merge_window_repositories
-    for each statement execute function merge_window_notify();
+create trigger merge_window_notify_insert after insert on merge_window_repositories
+    referencing new table as changed for each statement execute function merge_window_notify();
+create trigger merge_window_notify_update after update on merge_window_repositories
+    referencing new table as changed for each statement execute function merge_window_notify();
+create trigger merge_window_notify_delete after delete on merge_window_repositories
+    referencing old table as changed for each statement execute function merge_window_notify();

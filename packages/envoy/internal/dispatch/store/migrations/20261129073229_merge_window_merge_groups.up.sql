@@ -7,10 +7,12 @@
 --   head_ref      its gh-readonly-queue branch; empty where the reconcile read the group from a
 --                 queue entry, which names no branch.
 --   base_sha      the default branch's commit the group was made on.
---   received_at   when Dispatch first recorded it; the reconcile deletes a group no queue entry
---                 heads once it is an hour old.
---   destroyed_at  when GitHub's destroyed event reached Dispatch, null while the group is open:
---                 the row stays, so a queue read older than the event cannot record it again.
+--   received_at   when Dispatch first recorded it.
+--   destroyed_at  when GitHub's destroyed event reached Dispatch, or when the reconcile found no
+--                 queue entry heading the group an hour after it was recorded; null while the
+--                 group is open. The row stays 72 hours after that, as long as Dispatch's webhook
+--                 redelivery can bring the group's checks_requested back, so neither a late
+--                 delivery nor a queue read older than the event records the group open again.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
@@ -25,5 +27,9 @@ create table merge_window_merge_groups (
     primary key (repo, head_sha)
 );
 
-create trigger merge_window_notify after insert or update or delete on merge_window_merge_groups
-    for each statement execute function merge_window_notify();
+create trigger merge_window_notify_insert after insert on merge_window_merge_groups
+    referencing new table as changed for each statement execute function merge_window_notify();
+create trigger merge_window_notify_update after update on merge_window_merge_groups
+    referencing new table as changed for each statement execute function merge_window_notify();
+create trigger merge_window_notify_delete after delete on merge_window_merge_groups
+    referencing old table as changed for each statement execute function merge_window_notify();

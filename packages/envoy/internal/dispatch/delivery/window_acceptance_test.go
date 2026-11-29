@@ -83,7 +83,7 @@ func TestAReviewWithNoAuthorIsNoOpinion(t *testing.T) {
 	if err != nil || read.Repository == nil {
 		t.Fatalf("the repository after the pass = %+v, %v; want its complete read recorded", read.Repository, err)
 	}
-	if got, want := factsRow(t, r, 8), "head=head-8 queued=false failed=[] checks= unread=[]"; got != want {
+	if got, want := factsRow(t, r, 8), "head=head-8 queued=false failed=[] checks= unread=[checks]"; got != want {
 		t.Fatalf("#8's facts = %q, want %q: its reviews read, and no checks read for a pull request nobody approved", got, want)
 	}
 	var reviews int
@@ -104,15 +104,14 @@ func TestAReviewWithNoAuthorIsNoOpinion(t *testing.T) {
 func TestASettlementsRunningChecksAreNoFailedChecks(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: "h1", HeadRef: "feature", BaseRef: "main", State: "open"}); err != nil {
-		t.Fatal(err)
-	}
+	seedApprovedSeven(t, ctx, pool, "h1")
 	if _, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"},
 		`{"kind":"checks","repo":"acme/widgets","number":"7","sha":"h1","failed":{"count":1,"checks":["lint"]},"running":{"count":1,"checks":["ci-ok"]},"queued":{"count":1,"checks":["pr-title"]}}`); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := windowRows(t, ctx, pool), "facts head=h1 draft=<nil> queued=false failed=[lint] checks=h1 stack=/:<nil>/<nil> unread=[state]"; got != want {
-		t.Fatalf("the window's rows after a settlement with running checks:\n%s\nwant\n%s", got, want)
+	p := windowCurrentChecks(t, ctx, pool)
+	if want := "checks=h1 failed=[lint] unread=false"; p != want {
+		t.Fatalf("the current check observation = %s, want %s", p, want)
 	}
 }
 

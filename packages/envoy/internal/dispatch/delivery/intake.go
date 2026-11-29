@@ -29,6 +29,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -81,7 +82,11 @@ type Intake struct {
 // production's values, which StartIntakes passes, or a test's.
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
 	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor}
-	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, intakeKey, in.deliver)
+	// The key reads the window's repositories when each message arrives: StartIntakes sets them
+	// once the intake is built, before any message can arrive.
+	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
+		return intakeKey(msg, in.windowRepos)
+	}, in.deliver)
 	return in
 }
 
@@ -190,18 +195,24 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, raw str
 		}
 	}
 	var handle func(context.Context, *DeliverySettings, map[string]string) (bool, error)
-	var payload map[string]string
+	window := len(in.windowRepos) != 0
 	switch kind {
 	case "pr":
 		handle = in.handlePullRequestEnvelope
 	case "workflow":
 		handle = in.routeWorkflowEnvelope
 	case "push":
-		payload = flatPayload(fields)
-		err = in.handlePushEnvelope(ctx, payload)
+	case "review", "checks", "merge_group":
+		if !window {
+			return false, nil
+		}
+	default:
+		return false, nil
 	}
-	if handle != nil {
-		payload = flatPayload(fields)
+	payload := flatPayload(fields)
+	if kind == "push" {
+		err = in.handlePushEnvelope(ctx, payload)
+	} else if handle != nil {
 		var wrote bool
 		wrote, err = handle(ctx, settings, payload)
 		if wrote {
@@ -209,9 +220,11 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, raw str
 		}
 		handled = settings != nil
 	}
-	if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, payload, fields); windowErr != nil {
-		in.tuning.log.Error("dispatch delivery: record the merge window's facts; the window's reconcile repairs them",
-			"kind", kind, "error", windowErr)
+	if window {
+		if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, payload, fields); windowErr != nil {
+			in.tuning.log.Error("dispatch delivery: record the merge window's facts; the window's reconcile repairs them",
+				"kind", kind, "error", windowErr)
+		}
 	}
 	return handled, err
 }

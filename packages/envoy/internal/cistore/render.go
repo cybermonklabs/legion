@@ -1,6 +1,7 @@
 package cistore
 
 import (
+	"slices"
 	"sort"
 )
 
@@ -193,28 +194,31 @@ func group(names []string) StatusGroup {
 	return StatusGroup{Count: len(names), Checks: names}
 }
 
-// FailedChecks names every failed or cancelled run and failed commit status, sorted.
-// It shares the settlement's classification, including future unknown conclusions.
+// SummaryOf is the settlement a record renders (renderSummary): what the listener publishes of it
+// once it settles. A consumer that reads a record rather than a settlement, Dispatch's merge
+// window reconcile, reads it in that shape, so the record and the settlement are one kind of
+// observation, ordered and named by one rule.
+func SummaryOf(s State) Summary {
+	return renderSummary(s)
+}
+
+// FailedChecks names every failed or cancelled run and failed commit status of the record,
+// sorted: the names its settlement's FailedChecks gives.
 func FailedChecks(s State) []string {
-	names := make(map[string]struct{})
-	for key, check := range s.Checks {
-		if category := classify(check); category == catFailed || category == catCancelled {
-			name := check.Name
-			if name == "" {
-				name = key
-			}
-			names[name] = struct{}{}
-		}
-	}
-	for name, status := range s.Statuses {
+	return renderSummary(s).FailedChecks()
+}
+
+// FailedChecks names every check the settlement puts in its failed or cancelled group, and every
+// commit status in failure or error, sorted and each once: a check run and a status of one name
+// are one name here. Which group a run is in stays the listener's classification (classify),
+// unknown future conclusions included.
+func (s Summary) FailedChecks() []string {
+	names := slices.Concat(s.Failed.Checks, s.Cancelled.Checks)
+	for _, status := range s.Statuses {
 		if statusFailed(status.State) {
-			names[name] = struct{}{}
+			names = append(names, status.Context)
 		}
 	}
-	failed := make([]string, 0, len(names))
-	for name := range names {
-		failed = append(failed, name)
-	}
-	sort.Strings(failed)
-	return failed
+	slices.Sort(names)
+	return slices.Compact(append([]string{}, names...))
 }

@@ -870,6 +870,12 @@ func githubEnvelopeData(t *testing.T, topic, payload string) []byte {
 	return data
 }
 
+// intakeKeyWithoutWindow is intakeKey of an intake with the merge window off, for a test that
+// hands a durable its key function.
+func intakeKeyWithoutWindow(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
+	return intakeKey(msg, nil)
+}
+
 // The repository a message's subject names decides whether the intake wants it: the one the
 // payload names is the canonical one, and a subject naming another is the copy the listener
 // publishes under a renamed repository's former name (internal/ghrename), which the original
@@ -878,7 +884,9 @@ func githubEnvelopeData(t *testing.T, topic, payload string) []byte {
 // cannot be judged, and a pull request or a workflow run is keyed as it was keyed before the rule.
 // A push of a branch is wanted under its subject's repository, whether or not its envelope
 // decodes, and a push of a tag is not wanted at all. A pull request's review and checks are keyed
-// with the pull request, a merge group by its repository, and a mention is not wanted.
+// with the pull request, and a merge group by its repository, for a repository of the merge
+// window's alone: with the window off, or for another repository, those subjects are not wanted,
+// and hold none of the intake's in-flight slots. A mention is not wanted.
 func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T) {
 	t.Parallel()
 	const (
@@ -896,7 +904,22 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 		key      string
 		wanted   bool
 		envelope bool
+		// windowOff runs the row with no merge window repository; every other row runs with
+		// cybermonklabs/legion the window's one repository.
+		windowOff bool
 	}{
+		{name: "a review with the window off", subject: "notifications.github.cybermonklabs.legion.pr.42.review", payload: prPayload, windowOff: true},
+		{name: "the checks of a pull request with the window off", subject: "notifications.github.cybermonklabs.legion.pr.42.checks", payload: prPayload, windowOff: true},
+		{name: "a merge group with the window off", subject: "notifications.github.cybermonklabs.legion.merge_group", payload: mergeGroupPayload, windowOff: true},
+		{
+			name:    "a pull request with the window off",
+			subject: "notifications.github.cybermonklabs.legion.pr.42", payload: prPayload, windowOff: true,
+			key: "pr cybermonklabs/legion#42", wanted: true, envelope: true,
+		},
+		{
+			name:    "a review of a repository outside the window",
+			subject: "notifications.github.acme.widgets.pr.42.review", payload: `{"kind":"review","repo":"acme/widgets","number":"42"}`,
+		},
 		{
 			name:    "a pull request under its payload's repository",
 			subject: "notifications.github.cybermonklabs.legion.pr.42", payload: prPayload,
@@ -1003,7 +1026,11 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 			if data == nil {
 				data = githubEnvelopeData(t, tc.subject, tc.payload)
 			}
-			key, envelope, wanted := intakeKey(&natsgo.Msg{Subject: tc.subject, Data: data})
+			repos := []string{"cybermonklabs/legion"}
+			if tc.windowOff {
+				repos = nil
+			}
+			key, envelope, wanted := intakeKey(&natsgo.Msg{Subject: tc.subject, Data: data}, repos)
 			if wanted != tc.wanted || key != tc.key {
 				t.Fatalf("intakeKey(%s) = key %q, wanted %t; want key %q, wanted %t", tc.subject, key, wanted, tc.key, tc.wanted)
 			}
@@ -1054,7 +1081,7 @@ func TestTheCopyUnderARepositorysFormerNameRunsNoSecondHandler(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode the envelope of %s: %v", item.Topic, err)
 		}
-		if key, _, wanted := intakeKey(&natsgo.Msg{Subject: item.Topic, Data: data}); wanted {
+		if key, _, wanted := intakeKey(&natsgo.Msg{Subject: item.Topic, Data: data}, nil); wanted {
 			keys[key]++
 		}
 	}

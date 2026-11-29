@@ -1105,6 +1105,10 @@ func main() {
 	if appCfg != nil {
 		gitHubReadsWake = listenerHub.Wake(githubreads.Channel)
 	}
+	var windowQueueWake <-chan struct{}
+	if len(boot.MergeWindowRepos) != 0 && appCtx.GitHub() != nil {
+		windowQueueWake = listenerHub.Wake(delivery.MergeWindowQueueChannel)
+	}
 	// The keyword fill's own wakes (textversions.Run): a commit that wrote an event wakes its
 	// holder's next pass, and a hold's release its standby's next try for the hold. A Wake is a
 	// channel of its own with one buffered signal, which one reader takes, so the fill registers
@@ -1323,11 +1327,7 @@ func main() {
 	default:
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, boot.MergeWindowRepos, slog.Default()).
 			WithHeads(attributor, broker)
-		go duty.RunLeased(ctx, windowReconcileLeases, "merge-window-reconcile", delivery.WindowReconcileInterval, duty.TickAtStart, func(ctx context.Context) {
-			if err := window.Pass(ctx); err != nil {
-				slog.Error("dispatch: merge window reconcile", "error", err)
-			}
-		})
+		go window.Run(ctx, windowReconcileLeases, windowQueueWake)
 	}
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead

@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -18,11 +21,12 @@ import (
 func windowRows(t *testing.T, ctx context.Context, pool *store.Pool) string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
-		select 'facts head=' || head_sha || ' draft=' || coalesce(draft::text, '<nil>') || ' queued=' || queued::text
-			|| ' failed=[' || array_to_string(failed_checks, ' ') || '] checks=' || checks_head
-			|| ' stack=' || stack_head || '/' || stack_base || ':' || coalesce(stack_number::text, '<nil>') || '/' || coalesce(stack_base_ref, '<nil>')
-			|| ' unread=[' || array_to_string(unread, ' ') || ']'
-		from pull_request_window_facts
+		select 'facts head=' || f.head_sha || ' draft=' || coalesce(f.draft::text, '<nil>') || ' queued=' || f.queued::text
+			|| ' failed=[' || coalesce(array_to_string(c.failed_checks, ' '), '') || '] checks=' || coalesce(c.head_sha, '')
+			|| ' stack=' || f.stack_head || '/' || f.stack_base || ':' || coalesce(f.stack_number::text, '<nil>') || '/' || coalesce(f.stack_base_ref, '<nil>')
+			|| ' unread=[' || array_to_string(f.unread, ' ') || ']'
+		from pull_request_window_facts f
+		left join pull_request_window_checks c on (c.repo, c.number, c.head_sha) = (f.repo, f.number, f.head_sha)
 		union all select 'review ' || reviewer || ' ' || review_id || ' ' || state || ' ' || commit_sha from pull_request_reviews
 		union all select 'group ' || head_sha || ' ' || head_ref || ' ' || base_sha || case when destroyed_at is null then '' else ' destroyed' end
 			from merge_window_merge_groups
@@ -170,10 +174,8 @@ func TestReadWindowStepsOntoNoForksBranch(t *testing.T) {
 	}
 }
 
-// A pull_request event older than the newest one applied, by GitHub's updated_at, writes none of
-// its facts: GitHub does not deliver in order, and a delivery can come again. Equal times apply,
-// and an event with no time applies. The queue place is ordered by queue moves alone: a queue move
-// delivered after a newer event that said nothing of the queue, a label, still applies.
+// An older pull_request event must not move the head back. Queue webhooks are hints:
+// whatever GitHub's updated_at says, neither webhook order establishes membership.
 func TestALatePullRequestEventDoesNotMoveTheFactsBack(t *testing.T) {
 	t.Parallel()
 	const early, middle, late = "2026-01-01T00:00:00Z", "2026-01-01T00:02:00Z", "2026-01-01T00:05:00Z"
@@ -184,7 +186,7 @@ func TestALatePullRequestEventDoesNotMoveTheFactsBack(t *testing.T) {
 	}{
 		{"an enqueue, then a dequeue delivered late",
 			[]map[string]any{{"action": "enqueued", "head_sha": "h1", "updated_at": late}, {"action": "dequeued", "head_sha": "h1", "updated_at": early}},
-			"head=h1 queued=true"},
+			"head=h1 queued=false"},
 		{"a dequeue, then an enqueue delivered late",
 			[]map[string]any{{"action": "dequeued", "head_sha": "h1", "updated_at": late}, {"action": "enqueued", "head_sha": "h1", "updated_at": early}},
 			"head=h1 queued=false"},
@@ -202,7 +204,7 @@ func TestALatePullRequestEventDoesNotMoveTheFactsBack(t *testing.T) {
 			"head=h1 queued=false"},
 		{"a dequeue, a newer label, then the enqueue between them delivered late",
 			[]map[string]any{{"action": "dequeued", "head_sha": "h1", "updated_at": early}, {"action": "labeled", "head_sha": "h1", "updated_at": late}, {"action": "enqueued", "head_sha": "h1", "updated_at": middle}},
-			"head=h1 queued=true"},
+			"head=h1 queued=false"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -304,16 +306,275 @@ func TestAPullRequestEventIsFencedByTheRowItLocks(t *testing.T) {
 func TestALateSettlementLeavesTheHeadsChecksUnread(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "synchronize", "number": "7", "head_sha": "h2", "base_ref": "main", "draft": "false"})
-	if _, err := pool.Exec(ctx, `update pull_request_window_facts set unread = '{checks}' where repo = 'acme/widgets' and number = 7`); err != nil {
-		t.Fatal(err)
-	}
+	seedApprovedSeven(t, ctx, pool, "h2")
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "checks", "number": "7", "sha": "h1", "failed": map[string]any{"checks": []string{"ci-ok"}}})
-	if got, want := windowRows(t, ctx, pool), "facts head=h2 draft=false queued=false failed=[ci-ok] checks=h1 stack=/:<nil>/<nil> unread=[checks]"; got != want {
-		t.Fatalf("after a late settlement of h1:\n%s\nwant\n%s", got, want)
+	if got, want := windowCurrentChecks(t, ctx, pool), "checks= failed=[] unread=true"; got != want {
+		t.Fatalf("after a late settlement of h1, #7 reads %s, want %s", got, want)
 	}
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "checks", "number": "7", "sha": "h2"})
-	if got, want := windowRows(t, ctx, pool), "facts head=h2 draft=false queued=false failed=[] checks=h2 stack=/:<nil>/<nil> unread=[]"; got != want {
-		t.Fatalf("after the settlement of h2:\n%s\nwant\n%s", got, want)
+	if got, want := windowCurrentChecks(t, ctx, pool), "checks=h2 failed=[] unread=false"; got != want {
+		t.Fatalf("after the settlement of h2, #7 reads %s, want %s", got, want)
+	}
+}
+
+// recordWindowSettlement records a checks settlement of #7 of acme/widgets, as the listener
+// publishes one (cistore.Summary), failing the test on an error.
+func recordWindowSettlement(t *testing.T, ctx context.Context, pool *store.Pool, s cistore.Summary) {
+	t.Helper()
+	s.Kind, s.Repo, s.Number = "checks", "acme/widgets", "7"
+	raw, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"}, string(raw)); err != nil {
+		t.Fatalf("record the settlement %s: %v", raw, err)
+	}
+}
+
+// windowSettlement is a settlement of sha at generation: each run named with its id and what it
+// concluded (failure, cancelled or success), in the groups the listener puts it in, and statuses.
+func windowSettlement(sha string, generation uint64, runs []windowSettledRun, statuses ...cistore.StatusRef) cistore.Summary {
+	s := cistore.Summary{SHA: sha, Generation: generation, Snapshot: fmt.Sprintf("%s-%d-%v-%v", sha, generation, runs, statuses), Statuses: statuses,
+		Failed: cistore.StatusGroup{Checks: []string{}}, Cancelled: cistore.StatusGroup{Checks: []string{}}, Passed: cistore.StatusGroup{Checks: []string{}}}
+	for _, run := range runs {
+		s.CheckRuns = append(s.CheckRuns, cistore.CheckRunRef{Name: run.name, ID: run.id, Conclusion: run.conclusion})
+		group := &s.Passed
+		switch run.conclusion {
+		case "failure":
+			group = &s.Failed
+		case "cancelled":
+			group = &s.Cancelled
+		}
+		group.Checks, group.Count = append(group.Checks, run.name), group.Count+1
+	}
+	return s
+}
+
+type windowSettledRun struct {
+	name       string
+	id         uint64
+	conclusion string
+}
+
+// windowCurrentChecks is #7 as ReadWindow answers it: the head its checks fact is at, the failed
+// checks there, and whether checks is unread.
+func windowCurrentChecks(t *testing.T, ctx context.Context, pool *store.Pool) string {
+	t.Helper()
+	read, err := ReadWindow(ctx, pool, "acme/widgets")
+	if err != nil {
+		t.Fatalf("ReadWindow: %v", err)
+	}
+	for _, p := range read.PullRequests {
+		if p.Head.Number == 7 && p.Facts != nil {
+			return fmt.Sprintf("checks=%s failed=%v unread=%t", p.Facts.ChecksHead, p.Facts.FailedChecks, slices.Contains(p.Facts.Unread, mergewindow.UnreadChecks))
+		}
+	}
+	t.Fatalf("ReadWindow answered no facts of #7: %+v", read.PullRequests)
+	return ""
+}
+
+// seedApprovedSeven writes #7's head row at head and an approval of it, so ReadWindow answers #7.
+func seedApprovedSeven(t *testing.T, ctx context.Context, pool *store.Pool, head string) {
+	t.Helper()
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: head, HeadRef: "feature", BaseRef: "main", State: "open"}); err != nil {
+		t.Fatal(err)
+	}
+	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "synchronize", "number": "7", "head_sha": head, "base_ref": "main", "draft": "false"})
+	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "review", "action": "submitted", "number": "7", "head_sha": head, "author": "alice",
+		"review_id": "1", "state": "approved", "commit_id": head, "submitted_at": "2026-01-01T00:00:00Z"})
+}
+
+// The window reads a head's checks as one fact per head, reduced from every settlement of that
+// head by the order packages/contracts/README.md gives consumers: each check name by its newest
+// run id, the same attempt set by generation, and each status by its created_at. A settlement can
+// reach Dispatch before the push that made its head the pull request's, a record recreated after
+// its TTL can leave out a check that failed, two settlements can each hold the newer run of a
+// different check, and an older settlement can come last; none of them loses a failure or brings
+// one back.
+func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
+	t.Parallel()
+	ok, failed := "success", "failure"
+	for _, row := range []struct {
+		name  string
+		steps func(t *testing.T, ctx context.Context, pool *store.Pool)
+		want  string
+	}{
+		{"a red settlement before its push", func(t *testing.T, ctx context.Context, pool *store.Pool) {
+			seedApprovedSeven(t, ctx, pool, "h1")
+			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"ci-ok", 100, ok}}))
+			recordWindowSettlement(t, ctx, pool, windowSettlement("h2", 1, []windowSettledRun{{"ci-ok", 200, failed}}))
+			seedApprovedSeven(t, ctx, pool, "h2")
+		}, "checks=h2 failed=[ci-ok] unread=false"},
+		{"a sparse replay that leaves out an earlier failure", func(t *testing.T, ctx context.Context, pool *store.Pool) {
+			seedApprovedSeven(t, ctx, pool, "h1")
+			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 2, []windowSettledRun{{"ci-ok", 100, failed}, {"lint", 101, ok}}))
+			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 3, []windowSettledRun{{"lint", 102, ok}}))
+		}, "checks=h1 failed=[ci-ok] unread=false"},
+		{"mixed attempts, each name by its newest run", func(t *testing.T, ctx context.Context, pool *store.Pool) {
+			seedApprovedSeven(t, ctx, pool, "h1")
+			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 3, []windowSettledRun{{"ci-ok", 901, ok}, {"lint", 800, failed}}))
+			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 2, []windowSettledRun{{"ci-ok", 900, failed}, {"lint", 801, ok}}))
+		}, "checks=h1 failed=[] unread=false"},
+		{"an older settlement delivered last", func(t *testing.T, ctx context.Context, pool *store.Pool) {
+			seedApprovedSeven(t, ctx, pool, "h1")
+			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 3, []windowSettledRun{{"ci-ok", 901, ok}}))
+			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 2, []windowSettledRun{{"ci-ok", 900, failed}}))
+		}, "checks=h1 failed=[] unread=false"},
+		{"a later commit status, then an older one", func(t *testing.T, ctx context.Context, pool *store.Pool) {
+			seedApprovedSeven(t, ctx, pool, "h1")
+			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 5, []windowSettledRun{{"ci-ok", 100, ok}},
+				cistore.StatusRef{Context: "legacy", State: "failure", CreatedAt: "2026-01-01T00:02:00Z"}))
+			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 4, []windowSettledRun{{"ci-ok", 100, ok}},
+				cistore.StatusRef{Context: "legacy", State: "success", CreatedAt: "2026-01-01T00:01:00Z"}))
+		}, "checks=h1 failed=[legacy] unread=false"},
+		{"a later status in an otherwise stale settlement", func(t *testing.T, ctx context.Context, pool *store.Pool) {
+			seedApprovedSeven(t, ctx, pool, "h1")
+			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 5, []windowSettledRun{{"ci-ok", 100, failed}},
+				cistore.StatusRef{Context: "legacy", State: "failure", CreatedAt: "2026-01-01T00:02:00Z"}))
+			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 4, []windowSettledRun{{"ci-ok", 99, ok}},
+				cistore.StatusRef{Context: "legacy", State: "success", CreatedAt: "2026-01-01T00:03:00Z"}))
+		}, "checks=h1 failed=[ci-ok] unread=false"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			row.steps(t, ctx, pool)
+			if got := windowCurrentChecks(t, ctx, pool); got != row.want {
+				t.Fatalf("#7's checks = %s, want %s", got, row.want)
+			}
+		})
+	}
+}
+
+// windowReviewRows is #7's review rows, one line each.
+func windowReviewRows(t *testing.T, ctx context.Context, pool *store.Pool) string {
+	t.Helper()
+	rows := windowRows(t, ctx, pool)
+	var reviews []string
+	for line := range strings.SplitSeq(rows, "\n") {
+		if strings.HasPrefix(line, "review ") {
+			reviews = append(reviews, line)
+		}
+	}
+	return strings.Join(reviews, "\n")
+}
+
+// GitHub delivers a review's dismissal and its submission in either order, and Dispatch's
+// redelivery sweep can send the submission again an hour later. A dismissal that arrives first
+// keeps the review dismissed when its submission comes, so the approval never stands; a newer
+// review of the same reviewer stands, and the dismissal of the older one delivered again does not
+// dismiss it.
+func TestWindowDoesNotRestoreADismissedReview(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	review := func(id, state, action, submitted string) map[string]any {
+		return map[string]any{"kind": "review", "action": action, "number": "7", "head_sha": "h1", "author": "alice",
+			"review_id": id, "state": state, "commit_id": "h1", "submitted_at": submitted}
+	}
+	for _, step := range []struct {
+		name    string
+		payload map[string]any
+		want    string
+	}{
+		{"the dismissal of review 5, before it", review("5", "dismissed", "dismissed", "2026-01-01T00:00:00Z"), "review alice 5 DISMISSED h1"},
+		{"review 5's approval", review("5", "approved", "submitted", "2026-01-01T00:00:00Z"), "review alice 5 DISMISSED h1"},
+		{"a newer approval, review 6", review("6", "approved", "submitted", "2026-01-01T00:05:00Z"), "review alice 6 APPROVED h1"},
+		{"review 5's dismissal again", review("5", "dismissed", "dismissed", "2026-01-01T00:00:00Z"), "review alice 6 APPROVED h1"},
+	} {
+		recordWindowPayload(t, ctx, pool, step.payload)
+		if got := windowReviewRows(t, ctx, pool); got != step.want {
+			t.Fatalf("after %s the review rows are %q, want %q", step.name, got, step.want)
+		}
+	}
+}
+
+// The window's tables notify MergeWindowChannel only for a statement that changed a row: every
+// wake makes the evaluator read the window again, and a refused event or an insert that found
+// its row already there changed nothing it reads. Each probe listens on a connection of its own;
+// the write that changes a row is the control that the listener hears.
+func TestTheWindowNotifiesOnlyWhenARowChanges(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	labeled := func(head, at string) map[string]any {
+		return map[string]any{"kind": "pr", "action": "labeled", "number": "7", "head_sha": head, "base_ref": "main", "updated_at": at}
+	}
+	group := map[string]any{"kind": "merge_group", "action": "checks_requested", "head_sha": "group", "head_ref": "queue", "base_sha": "base"}
+	for _, probe := range []struct {
+		name    string
+		payload map[string]any
+		heard   bool
+	}{
+		{"a pull_request event that applies", labeled("h2", "2026-01-01T00:05:00Z"), true},
+		{"an older pull_request event, refused", labeled("h1", "2026-01-01T00:00:00Z"), false},
+		{"a merge group's first checks_requested", group, true},
+		{"the same checks_requested again", group, false},
+	} {
+		conn := listenConn(t, ctx, pool, MergeWindowChannel)
+		recordWindowPayload(t, ctx, pool, probe.payload)
+		wait := 2 * time.Second
+		if !probe.heard {
+			wait = 500 * time.Millisecond
+		}
+		if heard := nextNotification(t, ctx, conn, wait) != nil; heard != probe.heard {
+			t.Fatalf("%s: notified %t, want %t", probe.name, heard, probe.heard)
+		}
+	}
+}
+
+// Two open pull requests can share a head branch: #10, opened before Dispatch knew where its
+// branch lives, and #20, known to be this repository's. #30 is stacked on that branch. ReadWindow
+// chooses one layer for the branch, the known one, and says which (SelectedLayer), so a reader that
+// walks chains of base branches walks onto #20 and not onto the lower-numbered #10; and each pull
+// request's issue link and the time a read of GitHub last decided it come from one read of one
+// head row.
+func TestWindowSelectsOneInRepositoryLayer(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	if _, err := pool.Exec(ctx, `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ('acme/widgets', 'main', 'base', '{}', now())`); err != nil {
+		t.Fatal(err)
+	}
+	checked := map[int]time.Time{10: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC), 20: time.Date(2026, 11, 29, 11, 0, 0, 0, time.UTC), 30: time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)}
+	for _, pr := range []struct {
+		number           int
+		head, base, from string
+	}{
+		{10, "layer-1", "main", ""},
+		{20, "layer-1", "main", "acme/widgets"},
+		{30, "layer-2", "layer-1", "acme/widgets"},
+	} {
+		sha, issue, at := fmt.Sprintf("head-%d", pr.number), seedHeadIssue(t, ctx, pool, pr.number), checked[pr.number]
+		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: pr.number, HeadSHA: sha, HeadRef: pr.head, BaseRef: pr.base,
+			State: "open", IssueKey: &issue, AttributionComplete: true, CheckedAt: &at}); err != nil {
+			t.Fatalf("seed #%d: %v", pr.number, err)
+		}
+		recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": fmt.Sprint(pr.number),
+			"head_sha": sha, "head_ref": pr.head, "base_ref": pr.base, "head_repo": pr.from, "draft": "false"})
+		recordWindowPayload(t, ctx, pool, map[string]any{"kind": "review", "action": "submitted", "number": fmt.Sprint(pr.number), "head_sha": sha,
+			"author": "alice", "review_id": fmt.Sprint(pr.number), "state": "approved", "commit_id": sha, "submitted_at": "2026-01-01T00:00:00Z"})
+	}
+	read, err := ReadWindow(ctx, pool, "acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range read.PullRequests {
+		issue, at := "<nil>", "<nil>"
+		if p.Head.IssueKey != nil {
+			issue = *p.Head.IssueKey
+		}
+		if p.Head.CheckedAt != nil {
+			at = p.Head.CheckedAt.UTC().Format(time.RFC3339)
+		}
+		got = append(got, fmt.Sprintf("#%d %s layer=%t issue=%s checked=%s", p.Head.Number, p.Head.HeadRef, p.SelectedLayer, issue, at))
+	}
+	want := []string{
+		"#10 layer-1 layer=false issue=HEAD-10 checked=2026-11-29T10:00:00Z",
+		"#20 layer-1 layer=true issue=HEAD-20 checked=2026-11-29T11:00:00Z",
+		"#30 layer-2 layer=true issue=HEAD-30 checked=2026-11-29T12:00:00Z",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("ReadWindow answered\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

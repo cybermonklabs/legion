@@ -710,31 +710,45 @@ No project setting adds a repository.
 Roll the listener before Dispatch.
 The listener's pull request payload carries `draft`, `stack_read` and the pull request's stack (`stack_number`, `stack_base_ref`, `stack_position`, `stack_size`), its review payload `author_association`, and it publishes each merge group GitHub asks checks of or destroys on `notifications.github.<owner>.<repo>.merge_group`.
 A payload of an older listener carries no `draft` and no `stack_read`: Dispatch then keeps the pull request's state unread and its stack as it was until the reconcile reads them.
+With the window off, or for a repository outside it, the delivery intake does not decode a review, a checks settlement or a merge group (`intakeKey`), so none of them holds one of its in-flight slots.
 
-Four tables hold the facts, beside `pull_request_heads`, which stays the one record of a pull request's head and branches:
-`pull_request_reviews` (each reviewer's latest opinion, by submission time and then review id, keyed by GraphQL's spelling of the login, so the webhook's `name[bot]` of an App is `name` and one reviewer is one row whichever writer wrote it), `pull_request_window_facts` (draft, queue, whether the head branch is a fork's, failed checks at a head, stack at a head and base, and the facts whose last read failed, `unread`), `merge_window_repositories` (the default branch, its head, the required check names and when the last complete read began) and `merge_window_merge_groups` (the merge groups GitHub opened, each marked once GitHub destroys it).
-Each write to one of them notifies `dispatch_merge_window` (`delivery.MergeWindowChannel`).
-The intake records reviews, checks settlements, queue moves, draft flags, forks, stacks, merge groups and pushes to the default branch as they come (`delivery.RecordWindowEnvelope`).
-A `pull_request` event older than the newest one applied, by GitHub's `updated_at`, writes none of the head, draft, fork and stack facts it carries, and changes nothing else on the row; the queue place is ordered by queue moves alone (`queue_event_at`), since only some events carry it, so a queue move delivered after a newer label still applies.
-A settlement of an older head never replaces the checks of the head the row is at, and only a settlement at that head clears its checks from unread; and a push moves the recorded base only from the commit it extends (its `before`).
-So an event GitHub delivers late or again never moves a fact back.
+Five tables hold the facts, beside `pull_request_heads`, which stays the record of a pull request's current head and branches.
+`pull_request_reviews` holds each reviewer's latest opinion, by submission time then review ID.
+`pull_request_window_facts` holds draft, fork, stack and queue observations.
+`pull_request_window_checks` holds checks by pull request and head, including a settlement received before its push.
+`merge_window_repositories` holds the default branch, its head, its required check names, and the time of the last complete read.
+`merge_window_merge_groups` holds each merge group until it is destroyed and the webhook replay period has passed.
+Statements that change rows notify the evaluator on `dispatch_merge_window`.
+An older pull request event does not replace head, draft, fork or stack observations.
+A queue move requests a new queue read without asserting membership.
+The last observed membership stays unread until a queue read answers it at the current head.
+The listener's CI record and settlements share one ordering rule: the newest run of each check, the generation for equal attempts, and the creation time for statuses.
+A sparse record preserves failed checks it omits.
+A push moves the recorded base only from the commit it extends.
 A stack's chain of base branches steps onto no fork's pull request, since a fork's head branch can share a layer's name.
 
-The merge window reconcile (lease `merge-window-reconcile`, `delivery.WindowReconcile`) reads each repository from GitHub at start and every five minutes, within five minutes a pass, so an event that never arrived is repaired at the next pass:
-the merge queue, the default branch's rules (each `required_status_checks` context and each `code_scanning` tool, at most ten pages), a search of the approved open pull requests with their opinionated reviews, queue places, forks and stacks, and a direct read, twenty to a query, of each pull request Dispatch holds as approved or queued that the search did not return and whose head row is not closed.
+The merge window reconcile reads each repository at start and every five minutes, with a four-minute pass deadline.
+It reads the merge queue, the default branch's rules, a search of the approved open pull requests, and a direct read of the retained pull requests absent from the search.
+A queue notification (`delivery.MergeWindowQueueChannel`) requests only the queue read (`WindowReconcile.RefreshQueues`), at least two seconds after the last one began, under the same lease and pacing as a complete pass.
+The complete passes and the queue reads run on one goroutine and one connection of the lease pool (`merge window reconcile`, `WindowReconcile.Run`), so the two never run at once.
+A queue read answers every queue move recorded before it began, and a move recorded during it leaves another read due; a failed queue read is not repeated before the next complete pass, or before GitHub's own wait after a rate limit.
 The search index can trail an approval, so only a direct read changes such a row, and one that finds the pull request closed removes its reviews, so it is read once.
 An open pull request the read returns that has no open head row gets one, as the delivery reconcile writes it (`Attributor.RefreshPullRequestHead`), since the window starts from the head rows.
-The stack comes from GraphQL's own `stack` and `stackEntry` fields in the same reads, so no pull request is read over REST for it; a stack field GitHub refuses marks the stack unread, never no stack.
-No write of the reconcile replaces a fact an event wrote after its read began, on the database's clock, and a merge group GitHub destroyed stays destroyed.
-Failed checks come from the listener's CI record (`envoy_ci_state`, `cistore.Reader`), read for each open pull request approved at any commit or queued; no query asks GitHub for a check rollup.
-An absent record, one past its 7 days, or a read that failed writes no checks fact and marks checks unread, since an absent record is no proof that nothing failed.
+GraphQL's `stack` field supplies stack membership.
+A refused stack field marks the stack unread.
+A reconcile write does not replace head or review facts an event wrote after the read began.
+The listener's CI record supplies the failed checks of approved heads without a GitHub check rollup.
+An absent, expired or failed CI read does not establish readiness.
 
-A read that fails as a whole marks nothing unread: the facts the events wrote stand, and `merge_window_repositories.read_at` stays where the last complete read put it, from which the window says how long GitHub has not been read.
-A read GitHub answers but cannot be used for one pull request marks that pull request's facts unread and leaves the rest: a stack with no number or trunk marks its stack unread, and a queue entry with no pull request marks the queue place of each pull request held as queued unread until its own read in the same pass says it (`queue_entries_unread` in the pass's log line).
+A queue read failure keeps the last known membership unread and leaves the request pending.
+A partial queue response establishes only the entries it identifies.
+Another read repairs the unread entries.
+Other failed reads leave the time of the last complete pass unchanged.
 A review GitHub answers with no author, commit or time is no opinion and is left out: GitHub names no author for an account deleted since it reviewed, and counts no approval without write access.
+A pull request's opinionated reviews are read at most ten pages deep; one with more has its reviews marked unread.
 One repository's failed read does not stop the next one's; a rate limit, on a GraphQL or a REST read, ends the pass.
 
-Each window query is followed by a wait of twice its duration, so the reconcile takes 20 seconds of GraphQL time a minute (`delivery.WindowGraphQLTimePerMinute`), the CI reconcile 30, and 10 are left for delivery's search and other reads, inside GitHub's 60 seconds a minute for the App ([GitHub's GraphQL limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)).
+Each window query is followed by a wait of twice its duration (`githubapp.GraphQLWait`, the one wait formula of every GraphQL reader), so the reconcile takes 20 seconds of GraphQL time a minute (`delivery.WindowGraphQLTimePerMinute`), the CI reconcile 30, and 10 are left for delivery's search and other reads, inside GitHub's 60 seconds a minute for the App ([GitHub's GraphQL limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)).
 A query without a mutation costs one point of GitHub's secondary limit of 2,000 a minute, and a pass's queries cost one primary point each, of an installation's 5,000 an hour (more as the organization grows, up to 12,500, or 10,000 on Enterprise Cloud).
 Each pass logs its queries, points, GitHub time, waits, what it could not read and its wall time (`dispatch: merge window reconcile pass`).
 A complete pass measured on 2026-11-29 with `TestWindowReconcileLive` (`DISPATCH_WINDOW_LIVE=1`), which runs the production pass and its waits through `gh` and a user token, so each time includes `gh`'s start:
