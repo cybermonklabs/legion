@@ -1,14 +1,15 @@
 import type { Locator, Page, Request, Response, Route } from "@playwright/test";
 
+import type { KeptWrite } from "../web/src/features/writes/write-storage";
+
 declare global {
   interface Window {
     __dispatchUploadAttempts?: UploadAttempt[];
   }
 }
 
-/** One write the page made: the JSON body it sent and the `Idempotency-Key` header it sent it
- *  under, which names the person's one action, so every attempt at that action carries the same
- *  key and two actions carry two. */
+/** One write the page made: its JSON body and its key, read from the `Idempotency-Key` header
+ *  or from the write store for a PUT. The same action uses the same key on every attempt. */
 export interface KeyedWrite<T> {
   readonly input: T;
   readonly key: string | undefined;
@@ -58,10 +59,9 @@ export function watchWrites<T>(
   return writes;
 }
 
-/** The `Idempotency-Key`s `writes` went under, each once, in the order the page first sent it. The
- *  store sends an action again under the action's own key when its request got no answer, so this
- *  lists one key per action however many requests the action took. A write the page sent with no
- *  key is listed as `undefined`. */
+/** The keys of `writes`, each once, in the order the page first sent them. The store sends an
+ *  action again under its own key when its request got no answer. A write whose key was not
+ *  observed is listed as `undefined`. */
 export function distinctKeys(writes: readonly KeyedWrite<unknown>[]): (string | undefined)[] {
   return [...new Set(writes.map((write) => write.key))];
 }
@@ -165,6 +165,55 @@ export function keptWrites(page: Page): Promise<number> {
           return true;
         }
       }).length
+  );
+}
+
+/** Records every matching PUT under the write store's own key. A PUT sends no `Idempotency-Key`
+ *  (`goesUnderKey` in the API client). The store saves the key and request before sending, so
+ *  read that entry while the route still holds the request and before an answer can remove it.
+ *  Install this after other matching routes so it records attempts before they hold or drop them. */
+export async function watchStoredPuts(
+  page: Page,
+  path: string | RegExp
+): Promise<KeyedWrite<unknown>[]> {
+  const writes: KeyedWrite<unknown>[] = [];
+  await page.route(
+    (url) => (typeof path === "string" ? url.pathname === path : path.test(url.pathname)),
+    async (route) => {
+      const request = route.request();
+      if (request.method() !== "PUT") return route.fallback();
+      const key = await page.evaluate(
+        ({ path, body }) => {
+          const keys: string[] = [];
+          for (const [name, json] of Object.entries(sessionStorage)) {
+            if (!name.startsWith("dispatch.write:")) continue;
+            const entry: KeptWrite = JSON.parse(json);
+            if (
+              entry.sent &&
+              (entry.state.status === "sending" || entry.state.status === "late") &&
+              entry.request?.method === "PUT" &&
+              entry.request.path === path &&
+              "body" in entry.request &&
+              JSON.stringify(entry.request.body) === body
+            ) {
+              keys.push(entry.key);
+            }
+          }
+          return keys.length === 1 ? keys[0] : undefined;
+        },
+        { body: request.postData(), path: new URL(request.url()).pathname }
+      );
+      writes.push({ input: request.postDataJSON(), key });
+      return route.fallback();
+    }
+  );
+  return writes;
+}
+
+/** The answer to a matching PUT, which the page sees only on the retry if its first was dropped. */
+export function putAnswer(page: Page, path: string): Promise<Response> {
+  return page.waitForResponse(
+    (response) => response.request().method() === "PUT" && new URL(response.url()).pathname === path
   );
 }
 
