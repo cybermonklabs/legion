@@ -170,7 +170,10 @@ test("a looked-up approved service's login says it starts worker pods as the ser
 });
 
 for (const [state, message] of [
-  ["approved", "Approved. This box sign-in now holds approve."],
+  [
+    "approved",
+    "Approved. This box sign-in was given approve, which it keeps until the sign-in is revoked in Settings.",
+  ],
   ["denied", "Denied. This request granted no approve scope."],
   ["expired", "This request expired before anyone decided it."],
   ["revoked", "This box sign-in was revoked."],

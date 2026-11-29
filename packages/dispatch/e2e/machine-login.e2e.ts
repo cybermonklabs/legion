@@ -113,7 +113,11 @@ async function confirmBoxApprove(page: Page): Promise<void> {
   const deciding = boxApprovalResponse(page);
   await page.getByRole("button", { name: "Approve" }).click();
   expect((await deciding).status()).toBe(200);
-  await expect(page.getByText("Approved. This box sign-in now holds approve.")).toBeVisible();
+  await expect(
+    page.getByText(
+      "Approved. This box sign-in was given approve, which it keeps until the sign-in is revoked in Settings."
+    )
+  ).toBeVisible();
   await expect(page.getByText(/^Credential /)).toHaveCount(0);
 
   expect(await fakeBrokerDecisions()).toContainEqual({

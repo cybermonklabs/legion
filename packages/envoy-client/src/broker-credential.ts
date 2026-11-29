@@ -500,7 +500,7 @@ export function brokerCredential(
       const held = await client.proxyPlaceholder(signal).catch((error: unknown) => {
         if (!(error instanceof BrokerRefusedError)) throw error;
         throw new LoggableError(
-          `${error.message}. No review was sent. A sign-in made with \`agent-secrets login --approve\` and confirmed in Dispatch sends reviews straight to Dispatch.`
+          `${error.message.replace(/\.$/, "")}. No review was sent. A sign-in made with \`agent-secrets login --approve\` and confirmed in Dispatch sends reviews straight to Dispatch.`
         );
       });
 

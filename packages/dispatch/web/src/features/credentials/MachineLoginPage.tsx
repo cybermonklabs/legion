@@ -81,7 +81,8 @@ function BoxApproveDecision({ state }: { state: RecordResponse["state"] }): Reac
   let message: string;
   switch (state) {
     case "approved":
-      message = "Approved. This box sign-in now holds approve.";
+      message =
+        "Approved. This box sign-in was given approve, which it keeps until the sign-in is revoked in Settings.";
       break;
     case "denied":
       message = "Denied. This request granted no approve scope.";

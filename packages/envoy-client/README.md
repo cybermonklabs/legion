@@ -1320,18 +1320,22 @@ person, as the Go client does:
   that is no list fails the call naming the variable. The machine's own trade names no project.
 
 Dispatch gives the token that names a person the `person` scope, so the session writes as that
-person. Dispatch gives `approve` to one broker-issued token only: the approve-only token that the
-secrets broker spends through Cipher's proxy and never releases to the box, which this client
-sends only a review with (`dispatch review`, below). Dispatch gives `p0` to one broker-issued
-token only: a Dispatch sign-in's whose person ticked `p0` (`dispatch login --device --scope`,
-below), never this trade's. So an answer to an approval request, a machine login's decision and a
-personal token's mint need the person's browser, or a personal token (`DISPATCH_TOKEN`) the person
-gave `approve`, and a write that makes work P0 needs the person's browser, a personal token the
-person gave `p0`, or a Dispatch sign-in the person ticked `p0` for: one that makes an issue's own
-priority `0`, and a move, a clear or a new issue with no priority that makes an issue P0 by the
-priority it takes from an issue above it, though the session of a P0 parent's own architect files
-a new issue under it without `p0` (`dispatch issue-update` and `dispatch issue`, below). A read
-trade's token (`DISPATCH_TOKEN_BROKER_READ`, below) holds `person` too, and writes nothing.
+person. Dispatch gives `approve` to two broker-issued tokens: a confirmed box sign-in's
+`person approve` token, which this client sends reviews and approval-ask answers with straight to
+Dispatch, and the approve-only token that the secrets broker spends through Cipher's proxy and
+never releases to the box, which this client sends only a review with (`dispatch review`, below).
+Dispatch gives `p0` to one broker-issued token only: a Dispatch sign-in's whose person ticked `p0`
+(`dispatch login --device --scope`, below), never this trade's. So an answer to an approval
+request needs a token that holds `approve`: a confirmed box sign-in's, the person's browser, or a
+personal token (`DISPATCH_TOKEN`) the person gave `approve`. A machine login's decision and a
+personal token's mint need the person's browser, or a personal token the person gave `approve`:
+Dispatch refuses a confirmed box sign-in's token there. A write that makes work P0 needs the
+person's browser, a personal token the person gave `p0`, or a Dispatch sign-in the person ticked
+`p0` for: one that makes an issue's own priority `0`, and a move, a clear or a new issue with no
+priority that makes an issue P0 by the priority it takes from an issue above it, though the session
+of a P0 parent's own architect files a new issue under it without `p0` (`dispatch issue-update` and
+`dispatch issue`, below). A read trade's token (`DISPATCH_TOKEN_BROKER_READ`, below) holds `person`
+too, and writes nothing.
 
 The client reads the sign-ins as the Go client reads them (`signins.ts`). The directory is
 `AGENT_SECRETS_SIGNIN_DIR`, else `$XDG_STATE_HOME/agent-secrets/signins`, else

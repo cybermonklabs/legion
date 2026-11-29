@@ -168,7 +168,9 @@ test("pressing Approve on a box-approve request shows it approved, with no crede
       await user.click(screen.getByRole("checkbox", { name: "Approve as you" }));
       await user.click(screen.getByRole("button", { name: "Approve" }));
       expect(
-        await screen.findByText("Approved. This box sign-in now holds approve.")
+        await screen.findByText(
+          "Approved. This box sign-in was given approve, which it keeps until the sign-in is revoked in Settings."
+        )
       ).toBeInTheDocument();
       expect(screen.queryByText(/^Credential /)).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();

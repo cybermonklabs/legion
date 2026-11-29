@@ -2516,8 +2516,9 @@ export class DispatchClient {
     // reach the wire; JSON leaves out a reason that is undefined.
     const body = { state: input.state, reason: input.reason };
     try {
-      // A person's sign-in on this machine approves only through Cipher's proxy; the review is
-      // the same keyed write either way, its 2xx read into the same row.
+      // A box sign-in whose token lacks approve approves through Cipher's proxy. A sign-in
+      // whose token holds approve has no approve route, so the review goes straight to Dispatch.
+      // The review is the same keyed write either way, its 2xx read into the same row.
       const route = await this.#credential.approveRoute?.(this.#credentialSignal(this.#signal));
       const via = route === undefined ? undefined : this.#throughProxy(route, this.#url(path));
       return await this.#write("POST", path, WRITE_ROWS.reviewArtifact, body, { via });

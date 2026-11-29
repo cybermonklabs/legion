@@ -529,9 +529,13 @@ test("a process that turns the person trade off writes Dispatch as the machine w
 
 /** A broker that answers or refuses proxy placeholder trades, and answers every other trade
  *  with an access token and the given scope. It keeps each trade and its proof's thumbprint. */
-function placeholderBroker(
-  { scope, refusePlaceholder = false }: { scope?: string; refusePlaceholder?: boolean } = {}
-): { url: string; trades: ProvedTrade[] } {
+function placeholderBroker({
+  scope,
+  refusePlaceholder = false,
+}: {
+  scope?: string;
+  refusePlaceholder?: boolean;
+} = {}): { url: string; trades: ProvedTrade[] } {
   const trades: ProvedTrade[] = [];
   const server = Bun.serve({
     port: 0,
