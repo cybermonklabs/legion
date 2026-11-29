@@ -534,6 +534,10 @@ export const INVENTORY_RENAMES: Readonly<Record<string, string>> = {
   'button "Reopen issue"': 'button "Reopen into Backlog"',
   'button "Upload artifact"': 'button "Upload a file"',
   'searchbox "Filter artifacts"': 'searchbox "Filter files and documents"',
+  'combobox "Version"': 'button "Version Current version"',
+  'option "Version 1"': 'option "Version 1 · <day>"',
+  'option "Version 2"': 'option "Version 2 · <day>"',
+  'option "Version 3"': 'option "Version 3 · <day>"',
   'combobox "Repository of LAY-2"': 'button "acme/issue-layout-<run>, Repository of LAY-2"',
   'link "#11 acme/issue-layout-<run>"': 'link "#11 Merged"',
   'link "#2 Keep every old address, inherited"': 'link "#2 Keep every old address"',
@@ -561,6 +565,10 @@ const FILTER_REASON =
 /** Why a name of the Repository control is the row's text button on the new page. */
 const REPOSITORY_REASON =
   "Details draws the repository as text, whose button opens the box and its clear control in its place (`RepoControl`'s `inRow`); the row's one control is that button, named by the repository and 'Repository of <key>' (R13).";
+
+/** Why today's version select and its options are the version control's picker and its rows. */
+const VERSION_REASON =
+  "Today's version select is the version control's picker, `main`'s one searchable list (part N's R3), whose trigger is named for the list and the version it shows, and whose rows name each version by its number, its name where its writer gave one, and its day, which its box narrows by.";
 
 /** Why a name is part M's, from the Details panel (root version 183). */
 const DETAILS_FACTS_REASON =
@@ -612,6 +620,10 @@ export const INVENTORY_RENAME_REASONS: Readonly<Record<string, string>> = {
     "The upload's file chooser is Documents' own (R2), named by its page word.",
   'searchbox "Filter artifacts"':
     "The Artifacts list's filter is Documents' filter (R2), named by its page word.",
+  'combobox "Version"': VERSION_REASON,
+  'option "Version 1"': VERSION_REASON,
+  'option "Version 2"': VERSION_REASON,
+  'option "Version 3"': VERSION_REASON,
   'combobox "Repository of LAY-2"': REPOSITORY_REASON,
   'link "#11 acme/issue-layout-<run>"':
     "The header's pull request link names its number and how it stands, Open, Merged or Closed (R22), where it named its number and repository.",

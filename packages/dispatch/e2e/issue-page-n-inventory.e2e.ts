@@ -77,6 +77,7 @@ import {
   openVersionControl,
   uploadInDocuments,
   versionControl,
+  versionPicker,
 } from "./issue-page-n-documents";
 import { commentWithBody } from "./margin-helpers";
 import type { InventoryEntry } from "./page-inventory";
@@ -100,6 +101,12 @@ type InventoryState = Exclude<keyof PageInventoryFixture, "commit">;
  *  (`IssuePriorityLine.tsx`, `MultiSelect`): its search box, named as the page names it. */
 function prioritiesPicker(page: Page): Locator {
   return page.getByRole("combobox", { exact: true, name: CONTROL_LABELS.priority_to_advance });
+}
+
+/** The version picker's list, which its trigger opens over the page in a portal
+ *  (`VersionControl.tsx`, `MultiSelect`), named as the list names it. */
+function versionOptions(page: Page): Locator {
+  return page.getByRole("listbox", { exact: true, name: `${CONTROL_LABELS.version} options` });
 }
 
 /** The control in Details that opens the priorities' picker, which a closed issue draws refused. */
@@ -319,7 +326,9 @@ function inventoryViews(
     // references it, and the version control beside the filters reading it, with the old spec
     // toolbar's link to the block the caret is in and its live connection, which belong to an
     // open editor. The version control opens from its own small control (ruling 5), or from the
-    // Outline sheet at 760 px and below, and this view reads the page with it open.
+    // Outline sheet at 760 px and below, and this view reads the page with it open and with its
+    // picker's list open, as a reader opens it, by the picker's trigger: the list draws its rows,
+    // the document as it stands and each version, only while it is open (part N's R3).
     async () => {
       await documentLink(page, documents.spec).click();
       await expect(
@@ -330,12 +339,24 @@ function inventoryViews(
       await expect(
         versionControl(page).getByRole("button", { name: "Copy link to block" })
       ).toHaveCount(1);
+      await versionPicker(page).click();
+      await expect(
+        versionOptions(page),
+        "the version picker's trigger opened no list"
+      ).toBeVisible();
       return true;
     },
-    // Escape shuts the version control again and leaves the document open; the margin's cards
-    // beside the opened spec - its decisions, its comments - are in Details, which a reader opens
-    // to read them beside the document (R14).
+    // The first Escape closes the picker's list alone and puts the focus back on its trigger; the
+    // second shuts the version control again, or the Outline sheet that holds it at 760 px and
+    // below, and leaves the document open. The margin's cards beside the opened spec - its
+    // decisions, its comments - are in Details, which a reader opens to read them beside the
+    // document (R14).
     async () => {
+      await page.keyboard.press("Escape");
+      await expect(
+        versionOptions(page),
+        "Escape in the version picker's list left it open"
+      ).toHaveCount(0);
       await page.keyboard.press("Escape");
       await expect(versionControl(page)).toBeHidden();
       await expect(

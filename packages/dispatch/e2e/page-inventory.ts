@@ -101,8 +101,10 @@ function readBox(value: unknown): Box | undefined {
  * server gave that row, the relative time `Timestamp` draws for it
  * (`web/src/features/refs/Timestamp.tsx`), or the 8-hex suffix `seedIssueWithDocuments` appends
  * to `WHOLE_REPO` so the server's repository cache stays per-run, and none of them is a
- * property of the page. Recording them as placeholders is what makes two runs of one page give
- * the same list.
+ * property of the page. The day a version was made is the run's, as a relative time is: the
+ * version picker's row names it in the page's short form, `Version 2 · 29 Nov`, or `29 Nov 2025`
+ * in another year (`web/src/features/issue-page/node-time.ts`'s `shortDay`). Recording them as
+ * placeholders is what makes two runs of one page give the same list.
  */
 const runSpecific: readonly (readonly [RegExp, string])[] = [
   [/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<id>"],
@@ -111,6 +113,7 @@ const runSpecific: readonly (readonly [RegExp, string])[] = [
     /just now|yesterday|tomorrow|(?:last|next) (?:week|month|year)|(?:in )?\d+ (?:second|minute|hour|day|week|month|year)s?(?: ago)?/g,
     "<time>",
   ],
+  [/ · \d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)(?: \d{4})?$/, " · <day>"],
   // The one control below 1280 px names each view with its signal - `Spec 13`, `Plan 9 steps`,
   // `Verification 6 · 1 failing` - which is the author's number, no property of the control.
   [/^(Spec|Verification|Plan|Decisions) \d+(?: [a-z]+)?(?: · .*)?$/, "$1"],
