@@ -570,8 +570,9 @@ func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string)
 }
 
 // pauseLiveWrite pauses the calling write of artifactID at point when a pause is armed there and
-// no write has taken it yet, until the test releases it.
-func (h *testHooks) pauseLiveWrite(artifactID string, point LiveWritePausePoint) {
+// no write has taken it yet, until the test releases it, and logs the pause and the release to
+// logger, the writing service's (logTo).
+func (h *testHooks) pauseLiveWrite(logger *slog.Logger, artifactID string, point LiveWritePausePoint) {
 	if h == nil {
 		return
 	}
@@ -583,8 +584,8 @@ func (h *testHooks) pauseLiveWrite(artifactID string, point LiveWritePausePoint)
 	}
 	pause.taken = true
 	h.mu.Unlock()
-	slog.Info("dispatch: test hook paused a live document write", "room", artifactID, "point", string(point))
+	logTo(logger).Info("dispatch: test hook paused a live document write", "room", artifactID, "point", string(point))
 	close(pause.paused)
 	<-pause.released
-	slog.Info("dispatch: test hook released a live document write", "room", artifactID, "point", string(point))
+	logTo(logger).Info("dispatch: test hook released a live document write", "room", artifactID, "point", string(point))
 }
