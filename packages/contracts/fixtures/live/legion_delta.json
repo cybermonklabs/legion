@@ -78,6 +78,11 @@
         "cards": []
       },
       {
+        "id": "step",
+        "label": "Deployment step",
+        "cards": []
+      },
+      {
         "id": "accepting",
         "label": "Accepting",
         "cards": []
@@ -188,7 +193,7 @@
       }
     },
     "fields": {
-      "columns": "4b449d9fe37d0ffa",
+      "columns": "8cb7785e458412bd",
       "header": "3465a82e58eabecb"
     }
   }
