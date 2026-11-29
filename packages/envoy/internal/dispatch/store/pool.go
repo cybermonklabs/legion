@@ -753,8 +753,8 @@ var productionPoolSizes = PoolSizes{
 // minimumPoolSizes is the smallest size at which each pool still serves every caller without a
 // deadlock, the floor ScaledPoolSizes keeps it at:
 //
-//   - Shared, 1: no caller asks for a second connection while it holds one (ErrNestedAcquire), so
-//     one connection serves every caller in turn.
+//   - Shared, 1: a caller that holds a connection asks for no second one on the same context
+//     (ErrNestedAcquire), so one connection serves every caller in turn.
 //   - Rooms, 1: a load takes no lock and always finishes (RoomsPoolSize).
 //   - RoomAppends, 1: a batch takes no other connection, and no holder of a document's lock waits
 //     for one of these (roomAppendsPoolSize).

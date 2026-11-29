@@ -586,8 +586,7 @@ const intakeHoldFinalizing = "dispatch delivery: the stop has not confirmed that
 // lapses, as after any loss of the hold, and the hand-back must not reach the durable that holder
 // takes over.
 //
-// A stop whose delivery handed nothing back comes here too when its flush did not answer in time
-// (handBacksReached).
+// A stop whose delivery handed nothing back comes here too when handBacksReached is false.
 func (d *heldDurable) finalizeHandBacks(delivery *intakeDelivery, hold *duty.Hold, lapse bool) {
 	select {
 	case <-delivery.handBacksLanded():
@@ -780,8 +779,9 @@ func (d *heldDurable) releaseHold(hold *duty.Hold, lapse bool) {
 // server after a standby has read the durable's state, and that standby is then delivered the
 // message again. The flush waits for no acknowledgement written on an earlier socket of the
 // connection (bus.Client.ConfirmMarked), nor for one nats.go had not taken when its handler went on
-// without it (callNATS). It also waits for a hand-back of an earlier delivery stopped under the
-// same hold, since it confirms every marked hand-back of every delivery (bus.Client.ConfirmMarked).
+// without it (callNATS). Its answer is false, too, while a hand-back of an earlier delivery stopped
+// under the same hold is unconfirmed, since it confirms every marked hand-back of every delivery
+// (bus.Client.ConfirmMarked).
 func (d *heldDurable) handBacksReached(ctx context.Context, delivery *intakeDelivery, hold *duty.Hold) bool {
 	if delivery == nil || !delivery.handedBack() {
 		return d.flushHandBacks()
