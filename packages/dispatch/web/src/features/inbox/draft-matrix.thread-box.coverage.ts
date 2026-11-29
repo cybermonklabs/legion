@@ -380,6 +380,7 @@ export const coverage: readonly CoverageEntry[] = [
   }),
   ...answers("Inbox | ThreadCardRow | form | <div hidden={readingView}>", { reason: REASONS[13] }),
   ...answers("Inbox | ThreadCardRow | form | <div className>", { reason: REASONS[13] }),
+  ...answers("Inbox | ThreadCardRow | form | <section className>", { reason: REASONS[13] }),
   ...answers("InboxPage | Inbox | form | <section className>", { reason: REASONS[13] }),
   ...answers("InboxPage | - | form | (phone) ? …", { reason: REASONS[13] }),
   ...answers("Inbox | - | form | (phonePage) ? …", { reason: REASONS[13] }),
