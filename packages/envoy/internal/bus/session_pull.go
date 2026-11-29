@@ -75,11 +75,12 @@ const (
 // message and no heartbeat, for twice sessionPullHeartbeat.
 var ErrSessionPullStalled = errors.New("bus: the session consumer's pull heard nothing from the server")
 
-// ErrSessionPullReconnected ends a pull (SessionPull.Next) whose connection reconnected: the
-// server drops a pull request with the connection it was sent on, and the pull would hear nothing
-// on the new one, so it ends as soon as the client reports a connection event
-// (Client.ConnectionChanged) rather than after the twice sessionPullHeartbeat of silence that
-// would otherwise find it.
+// ErrSessionPullReconnected ends a pull (SessionPull.Next) whose request a connection event of the
+// client (Client.ConnectionChanged) lost: a reconnect in place, a close, or a connection dialled
+// to replace a closed one (connWatch.lostRequest). The server drops a pull request with the
+// connection it was sent on, so the pull would hear nothing more for it. A disconnect alone ends
+// no pull: the pull ends at the reconnect that follows, or with ErrSessionPullStalled once it has
+// heard nothing for twice sessionPullHeartbeat.
 var ErrSessionPullReconnected = errors.New("bus: the session consumer's pull request was lost when its connection reconnected")
 
 // SessionPull is a pull of one session consumer's messages, which arrive in stream order, except

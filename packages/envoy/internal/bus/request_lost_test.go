@@ -15,8 +15,7 @@ import (
 )
 
 // lostRequestWait is the deadline the rows below give the request whose connection is cut: the
-// listener's sessionConsumerCallTimeout, the wait a relay restart's calls hold, which is what a
-// request lost with its connection used to cost in full.
+// listener's sessionConsumerCallTimeout, the wait a relay restart's calls hold.
 const lostRequestWait = 5 * time.Second
 
 // lostRequestAfterReconnect bounds how long after the reconnect a request lost with its
@@ -375,8 +374,8 @@ func TestARoleReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testi
 // (store.Registry.RoleClaimFromLeader), and the read of a controller role's claim that decides
 // whether a session's consumer filter keeps the role's notice lane (store's roleClaimFromLeader,
 // under store.Registry.ReadLaneHolders).
-// cistore's two, the reads of a CI record main's #5132 added (Store.casState and
-// Store.ClaimStillHeld), are not waited for through BoundedOn: each passes context.Background, so
+// cistore's two, the reads of a CI record (Store.casState and Store.ClaimStillHeld),
+// are not waited for through BoundedOn: each passes context.Background, so
 // RequestTimeout alone bounds it (GetFromLeader), and one whose request died with its connection
 // waits all of that bound out. A leader read is a stream message get,
 // `$JS.API.STREAM.MSG.GET.KV_<bucket>` (NewestFromLeader), whose answer nats.go waits for on its
@@ -451,9 +450,9 @@ func streamInfoThroughRelay(t *testing.T) (*testnats.UnansweredRelay, *Client) {
 // at the reconnect when its connection is cut under its STREAM.INFO, rather than waiting out its
 // bound: the claim route's handover makes that read under the role's guard and within its 10-minute
 // window (cmd/listener's runTakenRoleDrain), and nats.go fails no request its connection drops, so
-// a read whose answer died with the old socket held the guard for that whole window. The relay
-// drops the STREAM.INFO, and the cut comes once it is out. The reconnect takes at most a quarter
-// of the read's bound, and the read fails before half of it.
+// without the connection watch a read whose answer died with the old socket would hold the guard
+// for that whole window. The relay drops the STREAM.INFO, and the cut comes once it is out. The
+// reconnect takes at most a quarter of the read's bound, and the read fails before half of it.
 // It must not run in parallel: the reconnect must come within 2 s, a quarter of lostReadBound.
 func TestATakeoverRecordsReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
 	relay, client := streamInfoThroughRelay(t)

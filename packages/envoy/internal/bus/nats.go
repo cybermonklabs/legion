@@ -1144,7 +1144,7 @@ func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, def
 // mid-ensure would otherwise hold every hook after it - the KV rewatches among them - for the
 // JetStream context's whole 10 s wait. It waits for no election it did not cause (atReconnect): a
 // stream it finds with no leader is left to elect one, so the hooks after it run, unless the stream
-// must be reconciled, an update that fails at once while the cluster has no quorum, as at main; a
+// must be reconciled, an update that fails at once while the cluster has no quorum; a
 // create or a raise it makes is waited out.
 func (c *Client) ensureStreamOn(ctx context.Context, conn *nats.Conn) error {
 	js, err := JetStreamOn(conn, nats.MaxWait(10*time.Second))
@@ -2299,7 +2299,7 @@ func (c *Client) Drain(timeout time.Duration) error {
 	c.mu.Lock()
 	c.stop()
 	conn := c.Conn
-	// A draining connection is no connection to serve with, as it read before this flag
+	// A draining connection is no connection to serve with
 	// (nats.Conn.Status reads DRAINING_SUBS, never CONNECTED).
 	c.noteConnection(conn, false)
 	c.drainedReconnects = conn.Stats().Reconnects
