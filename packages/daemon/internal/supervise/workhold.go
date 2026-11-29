@@ -207,10 +207,15 @@ func (m *Machine) workHoldRefuses(ctx context.Context, c Claim, by SuspendSource
 // EndHold takes the machine's lock outside Handle, so it first makes the claim write the machine
 // owes, as Handle does at the head of every decision (repairBeforeTheHold). Where that write is
 // still owed, the store does not hold the claim the machine holds, so EndHold answers an error
-// and changes nothing, and the outbox asks again on its backoff.
+// and changes nothing, and the outbox asks again on its backoff. While a read of the claim's row
+// is owed after a refused claim write, it changes nothing either and answers a wait until the
+// read's next try (rereadWait), as every locked section of the machine does.
 func (m *Machine) EndHold(ctx context.Context, task *RequestDeliver) (bool, error) {
 	m.mu.Lock()
 	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return false, err
+	}
 	if err := m.repairBeforeTheHold(ctx); err != nil {
 		return false, err
 	}
@@ -278,12 +283,18 @@ var errClaimWriteOwed = errors.New("a claim write the database has not taken is 
 
 // repairBeforeTheHold makes the claim write the machine owes (repair) before EndHold reads the
 // claim, as Handle does at the head of every decision: EndHold takes the machine's lock outside
-// Handle. A write the database refused for good drops the mark, as the repair's rule does, and
-// the caller goes on. A write still owed (Machine.owedWrite) means the store does not hold the
-// claim the machine holds, and a fact the caller applies would read the claim the store holds. So
-// it answers errClaimWriteOwed, and the caller changes nothing.
+// Handle. A write the store refused for good drops the mark, as the repair's rule does, and ends
+// EndHold there, as a refused repair ends a decision (Handle): the refusal is answered, nothing of
+// the claim is read, written or sent, the claim is built again over its row as the lock goes
+// (unlock, settleRefusal), and the outbox asks again on its backoff. A write still owed
+// (Machine.owedWrite) means the store does not hold the claim the machine holds, and a fact the
+// caller applies would read the claim the store holds. So it answers errClaimWriteOwed, and the
+// caller changes nothing.
 func (m *Machine) repairBeforeTheHold(ctx context.Context) error {
 	m.repair(ctx)
+	if m.refusal != nil {
+		return m.refusal.err
+	}
 	if m.owedWrite == nil {
 		return nil
 	}

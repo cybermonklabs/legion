@@ -464,9 +464,10 @@ var noticeClasses = map[record.NoticeKind]noticeClass{
 	record.WorkspaceKeptNotice: {}, record.WorkspaceTakenNotice: {},
 	"session-lost": {}, "session-forgotten": {}, "session-store-fault": {},
 	// main's merge holds change (the controller's merge-holds document, #4065), a role's run of
-	// provider errors and hook prompts that ended undelivered (#5733) tell no approval.
+	// provider errors, hook prompts that ended undelivered (#5733) and a claim write the store
+	// refused for good (#5879) tell no approval.
 	"merge-holds-changed": {}, record.ProviderErrorsNotice: {}, record.HookPromptUndeliveredNotice: {},
-	"task-stopped": {}, "plan-not-taken": {}, "retro-held": {},
+	record.ClaimWriteRefusedNotice: {}, "task-stopped": {}, "plan-not-taken": {}, "retro-held": {},
 }
 
 // Every notice kind the daemon tells an architect is classified as telling an approval or not, so
