@@ -109,7 +109,7 @@ func TestSOCKS5ProxyCarriesEveryConnectionWithTheHostUnresolved(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
 			fake := testsocks5.Start(t, hostOf(t, uri))
-			client, err := connect([]string{withHost(t, uri, unresolvable)}, bus.WithEnvironment(proxied(fake.Addr)), bus.WithReconnectWait(shortReconnectWait))
+			client, err := connect([]string{withHost(t, uri, unresolvable)}, bus.Answered(t, bus.WithEnvironment(proxied(fake.Addr)), bus.WithReconnectWait(shortReconnectWait))...)
 			if err != nil {
 				t.Fatalf("connect through the proxy: %v", err)
 			}
@@ -206,7 +206,7 @@ func TestSOCKS5ProxyIsHandedANameTheResolverKnows(t *testing.T) {
 		t.Fatalf("read the test server's port from %s: %v", server, err)
 	}
 	fake := testsocks5.Start(t, server)
-	client, err := bus.Connect([]string{withHost(t, uri, net.JoinHostPort("localhost", port))}, bus.WithEnvironment(proxied(fake.Addr)))
+	client, err := bus.Connect([]string{withHost(t, uri, net.JoinHostPort("localhost", port))}, bus.Answered(t, bus.WithEnvironment(proxied(fake.Addr)))...)
 	if err != nil {
 		t.Fatalf("connect through the proxy: %v", err)
 	}
@@ -230,7 +230,7 @@ func TestNoProxyIsDialedWhenTheSettingIsUnset(t *testing.T) {
 	fake := testsocks5.Start(t, server)
 	t.Setenv(bus.SOCKS5ProxyEnvVar, fake.Addr)
 
-	direct, err := bus.Connect([]string{uri}, bus.WithEnvironment(lookupOf(nil)))
+	direct, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithEnvironment(lookupOf(nil)))...)
 	if err != nil {
 		t.Fatalf("connect with no proxy handed: %v", err)
 	}
@@ -244,7 +244,7 @@ func TestNoProxyIsDialedWhenTheSettingIsUnset(t *testing.T) {
 
 	// The same connect on the process environment goes through the proxy it names.
 	t.Setenv(bus.AllowRemoteEnvVar, "1")
-	throughProxy, err := bus.Connect([]string{uri})
+	throughProxy, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect on the process environment: %v", err)
 	}
@@ -342,7 +342,7 @@ func TestAPublishWhoseDeadlineEndsFirstNamesTheProxy(t *testing.T) {
 	clock := clocktest.New(start)
 	dialClock := clocktest.New(start)
 	client, err := bus.CallOnDialClock(t, dialClock, "the connect through the proxy", func() (*bus.Client, error) {
-		return bus.Connect([]string{withHost(t, uri, unresolvable)}, bus.WithEnvironment(proxied(fake.Addr)), bus.WithClock(clock), bus.WithDialClock(dialClock))
+		return bus.Connect([]string{withHost(t, uri, unresolvable)}, bus.Answered(t, bus.WithEnvironment(proxied(fake.Addr)), bus.WithClock(clock), bus.WithDialClock(dialClock))...)
 	})
 	if err != nil {
 		t.Fatalf("connect through the proxy: %v", err)

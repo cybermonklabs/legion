@@ -66,6 +66,15 @@ func CallOnDialClock[T any](t *testing.T, dialClock *clocktest.Fake, what string
 	return callOnDialClock(t, dialClock, what, call)
 }
 
+// Answered is answered, for a test outside the package: the row's options with a request wait
+// (WithRequestWait) of the time left to the test's give-up put first, for a client whose JetStream
+// requests the row needs answered, since the bus's ten seconds are a margin a loaded runner can
+// pass, and none under -timeout 0. An option the row names after it, a WithRequestWait of its own
+// among them, wins.
+func Answered(t *testing.T, options ...ConnectOption) []ConnectOption {
+	return answered(t, options...)
+}
+
 // WithReconnectWaitTick runs tick at each pass of the client's wait for a reconnect
 // (ensureConnWithContext), before the pass blocks, and reads a connection event tick causes before
 // the wait looks at its context, so a test outside the package can tell a publish is inside that

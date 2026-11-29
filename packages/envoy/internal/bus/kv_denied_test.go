@@ -76,7 +76,7 @@ func grantedClient(t *testing.T, fake *clocktest.Fake, allow ...string) (*nats.C
 	t.Helper()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, append([]string{"_INBOX.>"}, allow...)...)
-	client, err := Connect([]string{grant.URL}, WithClock(fake), WithEnvironment(testnats.SeedOnly(seed)))
+	client, err := Connect([]string{grant.URL}, answered(t, WithClock(fake), WithEnvironment(testnats.SeedOnly(seed)))...)
 	if err != nil {
 		t.Fatalf("connect the granted client: %v", err)
 	}
@@ -136,13 +136,13 @@ func TestACreateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 // of the consumer, which nats.go sends first, is granted, so the refusal the create ends on is its
 // own; no stream is needed, since the read answers "stream not found" and nats.go goes on to the
 // create. Each call is given its own wait of RequestTimeout on a clock the row never moves
-// (fakeWait), in place of the client's ten seconds, so it ends, if at all, on the refusal.
+// (fakeWait), in place of the client's own request wait, so it ends, if at all, on the refusal.
 func TestAConsumerCreateAndDeleteTheGrantRefusesEndAtOnceNamingTheRefusal(t *testing.T) {
 	t.Parallel()
 	const stream, consumer = "ENVOY_DENIED_CONSUMERS", "denied"
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", jsAPI("CONSUMER.INFO", stream, consumer))
-	client, err := Connect([]string{grant.URL}, WithEnvironment(testnats.SeedOnly(seed)))
+	client, err := Connect([]string{grant.URL}, answered(t, WithEnvironment(testnats.SeedOnly(seed)))...)
 	if err != nil {
 		t.Fatalf("connect the granted client: %v", err)
 	}
@@ -277,7 +277,7 @@ func TestAKeyReadWriteAndWatchTheGrantRefusesNameTheRefusal(t *testing.T) {
 	grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", accountInfoSubject(), openSubject(bucket), createSubject(bucket))
 	user := WithEnvironment(testnats.SeedOnly(seed))
 	creatorClock := clocktest.New(time.Now())
-	creator, err := Connect([]string{grant.URL}, WithClock(creatorClock), user)
+	creator, err := Connect([]string{grant.URL}, answered(t, WithClock(creatorClock), user)...)
 	if err != nil {
 		t.Fatalf("connect the client that creates the bucket: %v", err)
 	}
@@ -423,7 +423,7 @@ func TestARefusalOfASubjectAReadDoesNotSendAnswersItNothing(t *testing.T) {
 // sending the request until the start's hang guard passes and ending with an error that names the
 // guard and not the grant. The ensure's read limits and its hang guard run on the client's clock,
 // which the row never moves (WithClock), and nats.go's wait of each of its requests runs to the
-// test's give-up (WithRequestWait, untilGiveUp), so the start ends, if at all, on the refusal.
+// test's give-up (answered), so the start ends, if at all, on the refusal.
 func TestAStreamEnsureTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -438,9 +438,7 @@ func TestAStreamEnsureTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 			t.Parallel()
 			seed, public := testnats.User(t)
 			grant := testnats.StartNkeyGranted(t, public, append([]string{"_INBOX.>"}, row.allow...)...)
-			options := []ConnectOption{
-				WithEnvironment(testnats.SeedOnly(seed)), WithClock(clocktest.New(time.Now())), WithRequestWait(untilGiveUp(t)),
-			}
+			options := answered(t, WithEnvironment(testnats.SeedOnly(seed)), WithClock(clocktest.New(time.Now())))
 			started := runCall(func() (*Client, error) { return ConnectOwningStream([]string{grant.URL}, options...) })
 			client, err := started.await(t, "the start whose stream ensure the grant refuses to end on the refusal: no wait of it ends within the row")
 			if err == nil {

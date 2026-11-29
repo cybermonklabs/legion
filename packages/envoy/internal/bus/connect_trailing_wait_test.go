@@ -121,7 +121,7 @@ func TestAClientWhoseClockIsHeldStillRetriesAFailedFirstDial(t *testing.T) {
 	start := time.Now()
 	dialClock := clocktest.New(start)
 	returned := runCall(func() (*Client, error) {
-		return Connect([]string{relayed}, WithName(t.Name()), WithEnvironment(lookupOf(nil)), WithClock(clocktest.Held()), WithDialClock(dialClock))
+		return Connect([]string{relayed}, answered(t, WithName(t.Name()), WithEnvironment(lookupOf(nil)), WithClock(clocktest.Held()), WithDialClock(dialClock))...)
 	})
 	end := start.Add(connectRetryWait)
 	dialClock.AwaitArmedAt(t, "the wait after the failed first dial, on the dial clock (WithDialClock) and not on the client's held clock (WithClock)", end)
@@ -157,7 +157,7 @@ func TestTheRetryAfterAFailedFirstDialWaitsOnTheDialClock(t *testing.T) {
 	start := time.Now()
 	dialClock := clocktest.New(start)
 	returned := runCall(func() (*Client, error) {
-		return Connect([]string{relayed}, WithName(t.Name()), WithEnvironment(lookupOf(nil)), WithDialClock(dialClock))
+		return Connect([]string{relayed}, answered(t, WithName(t.Name()), WithEnvironment(lookupOf(nil)), WithDialClock(dialClock))...)
 	})
 	testwait.Receive(t, "the constructor's first dial", dials)
 	end := start.Add(connectRetryWait)
@@ -285,7 +285,7 @@ func TestAReplacementDialWaitsBetweenItsTriesOnTheDialClock(t *testing.T) {
 	relayed, dials, closeNext := closingDial(t)
 	dialClock := clocktest.New(time.Now())
 	client, err := callOnDialClock(t, dialClock, "the constructor", func() (*Client, error) {
-		return Connect([]string{relayed}, WithName(t.Name()), WithEnvironment(lookupOf(nil)), WithClock(clocktest.Held()), WithDialClock(dialClock))
+		return Connect([]string{relayed}, answered(t, WithName(t.Name()), WithEnvironment(lookupOf(nil)), WithClock(clocktest.Held()), WithDialClock(dialClock))...)
 	})
 	if err != nil {
 		t.Fatalf("connect through a listener that relays every dial: %v", err)

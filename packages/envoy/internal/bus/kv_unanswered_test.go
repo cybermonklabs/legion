@@ -296,10 +296,11 @@ func relayedJetStream(t *testing.T, relay *unansweredRelay, fake *clocktest.Fake
 	return client.Conn, fakeWaitJetStreamOn(t, client.Conn, fake)
 }
 
-// relayedClient is a client connected through relay with options, closed when the row ends.
+// relayedClient is a client connected through relay with options, closed when the row ends, whose
+// JetStream requests wait to the test's give-up (answered) unless options set a wait of their own.
 func relayedClient(t *testing.T, relay *unansweredRelay, options ...ConnectOption) *Client {
 	t.Helper()
-	client, err := Connect([]string{relay.url}, options...)
+	client, err := Connect([]string{relay.url}, answered(t, options...)...)
 	if err != nil {
 		t.Fatalf("connect the client whose connection the start opens the bucket on: %v", err)
 	}

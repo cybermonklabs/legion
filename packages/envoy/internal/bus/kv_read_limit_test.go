@@ -32,7 +32,7 @@ func countedReads(ctx context.Context) context.Context {
 // guard on fake, which the row moves.
 func clockedJetStream(t *testing.T, url string, fake *clocktest.Fake) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
-	client, err := Connect([]string{url}, WithClock(fake), WithEnvironment(testnats.SeedOnly("")))
+	client, err := Connect([]string{url}, answered(t, WithClock(fake), WithEnvironment(testnats.SeedOnly("")))...)
 	if err != nil {
 		t.Fatalf("connect the client the start runs on: %v", err)
 	}

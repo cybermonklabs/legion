@@ -51,7 +51,7 @@ func TestWithClockSetsTheClockOfAClientsTimers(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			client, err := Connect([]string{uri}, append([]ConnectOption{WithName(t.Name())}, row.options...)...)
+			client, err := Connect([]string{uri}, append(answered(t, WithName(t.Name())), row.options...)...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -94,7 +94,7 @@ func TestWithDialClockSetsTheClockOfAConnectsTries(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			options := []ConnectOption{WithName(t.Name())}
+			options := answered(t, WithName(t.Name()))
 			for _, option := range row.options {
 				options = append(options, option)
 			}
@@ -143,7 +143,7 @@ func TestWithReconnectWaitSetsEachConnectionsReconnectWait(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			options := []ConnectOption{WithName(t.Name())}
+			options := answered(t, WithName(t.Name()))
 			for _, option := range row.options {
 				options = append(options, option)
 			}
@@ -240,7 +240,7 @@ func TestWithConnectedVersionSetsAClientsVersionRead(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			client, err := Connect([]string{uri}, append([]ConnectOption{WithName(t.Name())}, row.options...)...)
+			client, err := Connect([]string{uri}, append(answered(t, WithName(t.Name())), row.options...)...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -329,7 +329,7 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 		}},
 		{name: "a keeper pass's step", guard: stepGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
 			logs := captureLogs()
-			client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithName(t.Name()), WithClock(fake), WithKeepClock(clocktest.New(fake.Now())), withKeeperStepGuard(stepGuard), WithLogger(logs.logger))
+			client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithName(t.Name()), WithClock(fake), WithKeepClock(clocktest.New(fake.Now())), withKeeperStepGuard(stepGuard), WithLogger(logs.logger))...)
 			if err != nil {
 				t.Fatalf("connect owning the stream: %v", err)
 			}
@@ -696,15 +696,37 @@ func sharedServerClient(t *testing.T, options ...ConnectOption) *Client {
 }
 
 // serverClient is a client (Connect) of the server at uri, named after the row and closed when it
-// ends, with options.
+// ends, with options, whose JetStream requests wait to the test's give-up (answered) unless options
+// set a wait of their own.
 func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 	t.Helper()
-	client, err := Connect([]string{uri}, append([]ConnectOption{WithName(t.Name())}, options...)...)
+	client, err := Connect([]string{uri}, answered(t, append([]ConnectOption{WithName(t.Name())}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(func() { closeClient(t, client) })
 	return client
+}
+
+// answered is options with a request wait (WithRequestWait) of the time left to the test's give-up
+// (testwait.GiveUpAt) put first, for a client whose JetStream requests the row needs answered. The
+// bus's own wait, RequestTimeout's ten seconds, which a client that sets none takes
+// (jetStreamWait), is a margin a loaded runner can pass: a request answered after it would end as
+// one nobody answered and fail the row on a timeout of no one's making. The time left to the
+// give-up is past every guard of the row, so a request left unanswered ends at the shared give-up,
+// where the row's own wait fails naming what it waited for. The span is read once, here, and
+// nats.go gives it to every request of the client, so a request made later can run past the
+// give-up by that much, where the test binary's -timeout still ends it. Under -timeout 0, whose
+// waits have no end, it puts no wait first and the client keeps the bus's. An option the row names
+// in options wins over it, a WithRequestWait of its own among them, such as the short wait of a
+// client whose requests the row expects to go unanswered: parseConnectOptions applies the options
+// in order, each over what the ones before it set.
+func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return options
+	}
+	return append([]ConnectOption{WithRequestWait(time.Until(end))}, options...)
 }
 
 // cutUntilDisconnected stops server and waits until client's disconnect hook has run, so the
