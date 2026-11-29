@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -16,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // directConversation is a human's direct message to s1 on a fresh handler whose fake listener
@@ -1174,6 +1172,7 @@ func TestRepliesReadByIDTakeEveryFormOfAnIDThatParses(t *testing.T) {
 		{"braced upper case", func(id string) string { return "{" + strings.ToUpper(id) + "}" }},
 	} {
 		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
 			handler, _, reply, _ := directConversation(t)
 			answer := decodeBody[model.Message](t, reply("On it."))
 			marked := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s1/state", map[string]any{
@@ -1373,6 +1372,14 @@ func TestOverlappingRepliesReadByIDInOppositeOrdersBothLand(t *testing.T) {
 	handler, database, root, _, _ := directConversationFrom(t, "alice")
 	const rounds, size = 20, 40
 	var failures []string
+	// write is one read-by-id write of batch, in the order batch names the replies.
+	write := func(batch []string) func() *httptest.ResponseRecorder {
+		return func() *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s1/state", map[string]any{
+				"read_replies": batch,
+			}, "alice")
+		}
+	}
 	for round := range rounds {
 		seeded, err := database.Pool.Query(context.Background(), `
 			insert into messages (issue_key, author, body, target, in_reply_to)
@@ -1389,23 +1396,8 @@ func TestOverlappingRepliesReadByIDInOppositeOrdersBothLand(t *testing.T) {
 		}
 		reversed := slices.Clone(ids)
 		slices.Reverse(reversed)
-		start := make(chan struct{})
-		answered := make(chan *httptest.ResponseRecorder, 2)
-		var writes sync.WaitGroup
-		for _, batch := range [][]string{ids, reversed} {
-			writes.Add(1)
-			go func() {
-				defer writes.Done()
-				<-start
-				answered <- dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s1/state", map[string]any{
-					"read_replies": batch,
-				}, "alice")
-			}()
-		}
-		close(start)
-		testwait.Returns(t, fmt.Sprintf("round %d's two read-by-id writes in opposite orders to answer", round), writes.Wait)
-		close(answered)
-		for response := range answered {
+		forward, backward := race(t, round, write(ids), write(reversed))
+		for _, response := range []*httptest.ResponseRecorder{forward, backward} {
 			if response.Code != http.StatusOK {
 				failures = append(failures, fmt.Sprintf("round %d: %d %s", round, response.Code, response.Body.String()))
 			}

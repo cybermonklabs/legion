@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -452,19 +451,12 @@ func TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended(t *testing.
 
 			deleted := make(chan *httptest.ResponseRecorder, 1)
 			go func() { deleted <- dispatchRequest(t, handler, http.MethodDelete, kind.route+id, nil, "alice") }()
-			// The delete's queue behind the sender's write is waited for until the shared wait gives
-			// up: a delete that answers before it queues is this row's red, named by its answer.
-			testwait.Until(t, "the delete to queue behind the sender's write", func() (string, bool) {
+			awaitWaitersBehind(t, holder, 1, "the delete to queue behind the sender's write", "the sender's write", func() {
 				select {
 				case early := <-deleted:
 					t.Fatalf("the delete answered %d %s before it queued behind the sender's write", early.Code, early.Body.String())
 				default:
 				}
-				waiters, err := storetest.LockWaiters(context.Background(), holder)
-				if err != nil {
-					t.Fatalf("count the backends queued behind the sender's write: %v", err)
-				}
-				return fmt.Sprintf("%d backends queued behind the sender's write", waiters), waiters >= 1
 			})
 			if err := holder.Commit(ctx); err != nil {
 				t.Fatalf("commit the sender's write: %v", err)

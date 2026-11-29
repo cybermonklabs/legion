@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -147,17 +146,6 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 			return breakingWrite{http.MethodPost, "/api/v1/issues/" + parent + "/status-change", map[string]any{"status": "done"}, child}
 		}},
 	}
-	// The cases run at once, and the one caller signs every broker-token case's proof: its signer
-	// answers the request it signed last (ciphertokentest.Caller.Signed), so two proofs signed
-	// together could each answer the other's. Each case signs alone and is then served beside the
-	// rest.
-	var signing sync.Mutex
-	signedOneAtATime := func(t *testing.T, method, path string, body map[string]any) *http.Request {
-		t.Helper()
-		signing.Lock()
-		defer signing.Unlock()
-		return agent.presenting(t, method, path, brokerToken, body)
-	}
 	callers := []struct {
 		name string
 		send func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder
@@ -170,7 +158,7 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 			return rig.serve(brokerRequest(t, method, path, body, "Bearer "+personal, ""))
 		}},
 		{"a broker token", func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
-			return rig.serve(signedOneAtATime(t, method, path, body))
+			return rig.serve(agent.presenting(t, method, path, brokerToken, body))
 		}},
 	}
 	for w, writer := range writers {
@@ -610,6 +598,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 	}
 
 	t.Run("the close's update first", func(t *testing.T) {
+		t.Parallel()
 		rig := newRuleRig(t, true)
 		parent := rig.file(t, "Parent closed before the create", "in_progress", "")
 		awaitNoSettlementOwed(t, rig.database)
@@ -632,6 +621,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 	})
 
 	t.Run("the create's share lock first", func(t *testing.T) {
+		t.Parallel()
 		rig := newRuleRig(t, true)
 		parent := rig.file(t, "Parent closed after the create", "in_progress", "")
 		awaitNoSettlementOwed(t, rig.database)

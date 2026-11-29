@@ -421,7 +421,7 @@ func TestMarkThreadReadRefusesWhatItCannotStore(t *testing.T) {
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Refusals", "A spec")
 	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Root"}, "alice")
-	if response := markThreadRead(t, handler, "alice", root.ID, time.Now().Add(pastTheRun)); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_STATE"`) {
+	if response := markThreadRead(t, handler, "alice", root.ID, time.Now().Add(agentStateCutoffSkew+runLeft(t))); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_STATE"`) {
 		t.Fatalf("future mark: status=%d body=%s", response.Code, response.Body.String())
 	}
 	if response := markThreadRead(t, handler, "alice", "not-a-uuid", time.Now()); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"THREAD_ID_INPUT"`) {
@@ -494,7 +494,7 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 			}
 			reply := decodeBody[model.Comment](t, replied)
 			through, repliedAt := readThrough(t, database, root.ID)
-			if through.Before(mark.Truncate(time.Microsecond)) {
+			if through.Before(mark) {
 				t.Fatalf("round %d: read mark %s lost the mark %s", round, through, mark)
 			}
 			if repliedAt == nil || repliedAt.Before(reply.CreatedAt) {
@@ -528,7 +528,7 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 			}
 			reply := decodeBody[model.Message](t, replied)
 			through, repliedAt := readThrough(t, database, root.ID)
-			if through.Before(mark.Truncate(time.Microsecond)) {
+			if through.Before(mark) {
 				t.Fatalf("round %d: read mark %s lost the mark %s", round, through, mark)
 			}
 			if repliedAt == nil || repliedAt.Before(reply.CreatedAt) {
@@ -578,7 +578,7 @@ func TestMarkThreadReadRacingABlockAskAnswerThatRefreshesAnAnchor(t *testing.T) 
 		}
 		answerAt = decodeBody[model.Ask](t, answered).Answer.At
 		through, _ := readThrough(t, database, askID)
-		if through.Before(mark.Truncate(time.Microsecond)) {
+		if through.Before(mark) {
 			t.Fatalf("round %d: read mark %s lost the mark %s", round, through, mark)
 		}
 	}

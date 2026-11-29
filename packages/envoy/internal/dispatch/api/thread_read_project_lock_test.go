@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -61,7 +60,7 @@ func TestAThreadMarkWaitsForTheProjectLockHoldingNoTransactionID(t *testing.T) {
 	if marked := awaitResponse(t, marks); marked.Code != http.StatusNoContent {
 		t.Fatalf("the thread mark once the lock was released: status=%d body=%s, want 204", marked.Code, marked.Body.String())
 	}
-	if through, unread := threadMark(t, database, "alice", thread.ID); through.Before(mark.Truncate(time.Microsecond)) || unread {
+	if through, unread := threadMark(t, database, "alice", thread.ID); through.Before(mark) || unread {
 		t.Fatalf("Alice's read mark is %s (unread %v), want the mark %s the route was sent", through, unread, mark)
 	}
 }
