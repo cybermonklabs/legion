@@ -273,9 +273,11 @@ func TestAVersionWritesChangedAnchorsInRoundTripsThatDoNotGrowWithTheirCount(t *
 			all = versionAnchorRefreshTrips(t, anchorRefreshMarks)
 		})
 	})
-	// A half that passed counted at least the round trip of its commit (versionAnchorRefreshTrips
-	// fails one that saw none), so a count of 0 is a half a -run filter left out: nothing to compare.
-	if t.Failed() || two == 0 || all == 0 {
+	// A count of 0 leaves nothing to compare: a half that ended in t.Fatalf never assigned its
+	// count, a half a -run filter left out never ran, and a half that returned saw at least the
+	// round trip of its commit (versionAnchorRefreshTrips fails one that saw none). A half that
+	// failed through t.Errorf still returns its count, so the comparison runs then too.
+	if two == 0 || all == 0 {
 		return
 	}
 	t.Logf("a version holding its owner's row lock: %d round trips with 2 changed anchors, %d with %d", two, all, anchorRefreshMarks)
