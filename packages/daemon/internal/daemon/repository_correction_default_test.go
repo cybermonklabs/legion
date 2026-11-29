@@ -212,7 +212,7 @@ const (
 // first wait runs the second issue's ask too only where the second machine recorded its round
 // before that wait's last sweep. Where the second machine records it after that sweep, its ask is
 // queued at a later sweep, after the lane last ran, and only a wait that runs the lane itself sees
-// that ask reach its session (awaitAskedOf, dispatch://INFRA-6646). The second case makes that
+// that ask reach its session (awaitAskedOf). The second case makes that
 // order: it holds the second issue's round on that claim's feed until the first wait is over
 // (heldRoundPost). The first case holds nothing, so either order can come.
 func TestRepositoryCorrectionOpensAnOrdinaryRoundForEachIssueADefaultChangeMoved(t *testing.T) {
@@ -270,8 +270,8 @@ func TestRepositoryCorrectionOpensAnOrdinaryRoundForEachIssueADefaultChangeMoved
 			// Each round asks its own issue's role over Envoy, naming its own round and pod, and no
 			// ask of one issue names the other's pod. The ask's text is written from the reasons its
 			// round records (askRound), which each claim holds as both repositories (above), so no
-			// word of the text is read here (dispatch://INFRA-5720). The lane has run and deleted each
-			// row by now (awaitAskedOf), so they are read from the rig's record of every row it saw.
+			// word of the text is read here. The lane has run and deleted each row by now
+			// (awaitAskedOf), so they are read from the rig's record of every row it saw.
 			rounds := map[string]string{podUpdateIssue: podUpdateRound, defaultChangeSecondIssue: defaultChangeSecondRound}
 			pods := map[string]string{podUpdateIssue: podUpdatePod, defaultChangeSecondIssue: defaultChangeSecondPod}
 			for issue := range rounds {

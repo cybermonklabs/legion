@@ -527,9 +527,9 @@ func (r *podUpdateRig) awaitAsked(role claim.Role, round string) supervise.Claim
 // sweep: the sweep enqueues the ask, and the lane's row publishes it and marks the claim (runLane,
 // supervise's Machine.PublishUpdateAsk), which nothing else does. A sweep can queue the ask after
 // the lane last ran, as it does for a claim whose machine records its round late, so a wait that
-// swept alone would wait for good for a mark only the lane writes (dispatch://INFRA-6646). The
-// token may name a claim of an issue the rig's roles do not name (secondIssue). A role whose
-// topic has no holder is never marked; awaitAskQueued waits for its row instead.
+// swept alone would wait for good for a mark only the lane writes. The token may name a claim
+// of an issue the rig's roles do not name (secondIssue). A role whose topic has no holder is
+// never marked; awaitAskQueued waits for its row instead.
 func (r *podUpdateRig) awaitAskedOf(token claim.Token, round string) supervise.Claim {
 	r.t.Helper()
 	marked := func() bool {
