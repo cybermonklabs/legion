@@ -26,10 +26,10 @@ import (
 // closes the connection, and it reports the close (closed), which letGo waits for before the
 // operation reads the answer. If the report comes first, the operation can read the whole answer
 // from the open socket between the two steps. The call is then answered, and the row fails with
-// "without Client: InvokeModel = <nil>" (envoy-go leg 5, job 141204720944). This test holds the
-// rig at that step: once heldWrite has reported the close, the connection's own Close waits until
-// the call has returned (gatedClose). So a heldWrite that reports before it closes fails this test
-// on every run, and not only when the scheduler lets the read in first.
+// "without Client: InvokeModel = <nil>". This test holds the rig at that step: once heldWrite has
+// reported the close, the connection's own Close waits until the call has returned (gatedClose).
+// So a heldWrite that reports before it closes fails this test on every run, and not only when the
+// scheduler lets the read in first.
 func TestAnAnswerIsNotReadWholeBetweenTheCloseSteps(t *testing.T) {
 	t.Parallel()
 	answer := bytes.Repeat([]byte("a"), 256<<10)

@@ -198,9 +198,6 @@ jobs:
       # type-checks (its //ci:builds line): the test's go list -deps -export reads the export data
       # of their closure, so this build writes that data into the build cache first, for this
       # target and these flags, and the test step after it reads it rather than compiling it.
-      # Run first, the test compiled what the restored cache did not hold: on a change to packages
-      # those clients import, its envoy subtest took 4.78 s against 1.49 s for the whole row at the
-      # merge base (runs 46267377968 and 46267578081, INFRA-6447).
       - name: Build envoy services
         run: go build ./cmd/dispatch ./cmd/listener ./internal/cipher/wake ./internal/dispatch/envoy ./loadtest/listenerclient ./internal/testnats/cmd/refillrig
         working-directory: packages/envoy

@@ -106,8 +106,7 @@ type sessionCredential struct {
 	current func(context.Context) (*cipherclient.Token, error)
 	run     func(context.Context, func(context.Context, *cipherclient.Token) error) error
 	renewal func(*cipherclient.Token) time.Time
-	// now is the clock a connection's proof is signed at: the client's (Client.Now), time.Now
-	// where it is nil.
+	// now is the clock a connection's proof is signed at: the client's (Client.Now).
 	now func() time.Time
 
 	mu        sync.Mutex
@@ -132,11 +131,7 @@ func (c *sessionCredential) sign(nonce []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("natscred: no broker access token for this session: %w", err)
 	}
-	now := c.now
-	if now == nil {
-		now = time.Now
-	}
-	proof, err := cipherclient.ConnectionProofAt(c.key, token.AccessToken, string(nonce), now())
+	proof, err := cipherclient.ConnectionProofAt(c.key, token.AccessToken, string(nonce), c.now())
 	if err != nil {
 		return nil, err
 	}

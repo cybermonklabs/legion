@@ -49,7 +49,7 @@ type loadTiming interface {
 	sleep(d time.Duration)
 }
 
-// wallTiming is production's loadTiming: main's own DialTimeout, SetDeadline and Sleep calls.
+// wallTiming is production's loadTiming.
 type wallTiming struct{}
 
 func (wallTiming) dial(addr string, d time.Duration) (net.Conn, error) {

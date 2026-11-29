@@ -106,12 +106,12 @@ func TestASmithyRequestBodyClosedFirstStillFailsWriteTo(t *testing.T) {
 // the answer: on a loopback connection the server can read the body, answer, and the operation's
 // deserialize step can call letGo, all before this goroutine takes the lock - and letGo, seeing
 // no hold, returned at once and recorded nothing, so the test read "net/http never reported the
-// request written" of a call that was answered (envoy-go leg 5, job 140701813316).
+// request written" of a call that was answered.
 //
 // Its Close closes the connection BEFORE it reports the close (closed). Reported first, the report
 // raced the answer: letGo returned at the report, the operation could read the whole answer from
 // the socket still open before the connection closed, and the row without Client read
-// "InvokeModel = <nil>" of the call it forces to fail (envoy-go leg 5, job 141204720944).
+// "InvokeModel = <nil>" of the call it forces to fail.
 // TestAnAnswerIsNotReadWholeBetweenTheCloseSteps holds the rig between the two steps.
 type heldWrite struct {
 	net.Conn

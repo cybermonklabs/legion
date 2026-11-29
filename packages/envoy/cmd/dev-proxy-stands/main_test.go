@@ -192,7 +192,9 @@ func launchStands(t *testing.T, args ...string) (*exec.Cmd, <-chan error, *strin
 		decodeErr = json.NewDecoder(bufio.NewReader(r)).Decode(&out)
 	})
 	if decodeErr != nil {
-		t.Fatalf("read the command's JSON: %v", decodeErr)
+		_ = cmd.Process.Kill()
+		testwait.Receive(t, "the stands command to be reaped once killed", reaped)
+		t.Fatalf("read the command's JSON: %v\n%s", decodeErr, stderr.String())
 	}
 	return cmd, done, stderr, out
 }
