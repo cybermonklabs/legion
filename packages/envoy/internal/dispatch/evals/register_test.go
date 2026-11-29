@@ -77,7 +77,8 @@ func TestATargetChangeWritesANewVersionAndCopiesEveryOtherFieldForward(t *testin
 // unit (targetRanges), never from the eval's slug. A row for each bound of each unit that states
 // one: deploy-frequency's deploys a day refuse -3 and take 0, deploy-run-success's ratio refuses 7,
 // 90 and a share below 0 and takes 0, 1 and its seeded 0.9, and each count, duration and size
-// refuses a target below 0 and takes 0 and a large one. A unit that states no range, none or a
+// refuses a target below 0 and takes 0 and a large one; a logged eval in a duration's short
+// spelling (ms, s, min, h) refuses -1 and takes 0. A unit that states no range, none or a
 // logged eval's own (`lines`, `Ratio` spelled otherwise), takes any finite number; no unit takes NaN
 // or an infinity; an off target is never refused. Every refusal is EVAL_FIELD_INVALID naming
 // target. Every unit of targetRanges has its rows, and every target the catalogue seeds is within
@@ -110,6 +111,8 @@ func TestATargetLiesInTheRangeItsEvalsUnitHolds(t *testing.T) {
 		{unitHours, -0.25, false}, {unitHours, 0, true}, {unitHours, 72, true},
 		{"seconds", -1, false}, {"seconds", 0, true}, {"seconds", 5, true},
 		{"milliseconds", -1, false}, {"milliseconds", 0, true}, {"milliseconds", 250, true},
+		{"ms", -1, false}, {"ms", 0, true}, {"s", -1, false}, {"s", 0, true},
+		{"min", -1, false}, {"min", 0, true}, {"h", -1, false}, {"h", 0, true},
 		{"bytes", -1, false}, {"bytes", 0, true}, {"bytes", 1 << 40, true},
 		{"", -3, true}, {"", 1e300, true}, {"lines", -5, true}, {"Ratio", 7, true}, {"usd", -1e9, true},
 		{"", math.NaN(), false}, {"", math.Inf(1), false}, {success, math.Inf(-1), false}, {"lines", math.NaN(), false},
