@@ -2,9 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -15,7 +12,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/spf13/cobra"
 
@@ -117,42 +113,29 @@ func reopenedReportReader(configPath string, getenv func(string) string) (*dispa
 }
 
 // reopenedReportBroker is the broker client of the controller's `dispatch_token_broker` route, made
-// as controllerDispatchBroker makes the start's: this machine's identity (getenv names it), the
-// broker AGENT_SECRETS_URL names, a key of this run's own, and a session name of its own, new on
-// every run, so the trade takes nothing from the controller's session. It declines the launcher
-// credential, since the run enrols nothing. Its token transport trades at the first request and
-// signs each request's proof (cipherclient.NewTokenTransport).
+// as controllerDispatchBroker makes the start's (machineBrokerTrade): this machine's identity
+// (getenv names it), the broker AGENT_SECRETS_URL names, a key of this run's own, and a session
+// name of its own, new on every run, so the trade takes nothing from the controller's session. It
+// declines the launcher credential, since the run enrols nothing. Its token transport trades at
+// the first request and signs each request's proof (cipherclient.NewTokenTransport).
 func reopenedReportBroker(getenv func(string) string) (*cipherclient.Client, error) {
-	identity, err := cipherclient.MachineIdentity(getenv)
+	trade, err := machineBrokerTrade(getenv, "legion-reopened-report-"+uuid.NewString(),
+		"the report trades this machine's own identity", "the report's")
 	if err != nil {
 		return nil, err
 	}
-	if identity == nil {
-		return nil, fmt.Errorf("dispatch_token_broker is set, so the report trades this machine's own identity, and %s names none", cipherclient.IdentityVar)
-	}
-	broker := cipheraddr.New(getenv(cipherclient.BrokerURLVar))
-	if broker.Empty() {
-		return nil, fmt.Errorf("%s names the identity this machine proves, so %s must name the secrets broker it proves it to",
-			cipherclient.IdentityVar, cipherclient.BrokerURLVar)
-	}
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return nil, fmt.Errorf("make the key the report's trade is proved with: %w", err)
-	}
-	return cipherclient.New(cipherclient.Config{
-		BrokerURL: broker, Key: key, Subject: identity, Session: "legion-reopened-report-" + uuid.NewString(),
-		NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(),
-	})
+	return trade.client, nil
 }
 
 // writeReopenedReport prints rows, one fact a line, each line its name, then the issue, then its
 // values: `row` and the category; `start`, the accepted todo's seq= and at=; `change`, the
 // generation; `end`, `merged` with pull_request= and at=, `no_pull_request` with at=, or `open`
-// for a pending row; `version`, each version in the interval, with number=, actor=, at= and
-// checks=, each check block it changed as id:change, or none; `withdrawal`, with request=, at=
-// and the quoted reason=; and `unread`, each read that failed, quoted. A value it did not read is
-// UNKNOWN. Then `total` for each category, with its count and its issues, and `assessed`, the
-// count of ended rows that could be read, which the count of instruction_not_followed is over.
+// for a pending row; `version`, each version in the interval, with number=, the quoted actor=,
+// at= and checks=, each check block it changed as its quoted id:change, or none; `withdrawal`,
+// with request=, at= and the quoted reason=; and `unread`, each read that failed, quoted. A value
+// it did not read is UNKNOWN. Then `total` for each category, with its count and its issues, and
+// `assessed`, the count of ended rows that could be read, which the count of
+// instruction_not_followed is over.
 func writeReopenedReport(w io.Writer, rows []reopenreport.Row) {
 	for _, row := range rows {
 		writeReopenedRow(w, row)
@@ -171,8 +154,10 @@ func writeReopenedReport(w io.Writer, rows []reopenreport.Row) {
 	fmt.Fprintf(w, "assessed %d\n", assessed)
 }
 
-// writeReopenedRow prints one row's lines (writeReopenedReport). What it read failing quotes
-// Dispatch's own words, which can name Dispatch's URL, so each passes the URL rule.
+// writeReopenedRow prints one row's lines (writeReopenedReport). The actor, each check block's id
+// and the reason are Dispatch's text, so each is quoted (strconv.Quote), and none of them puts a
+// control character on the operator's terminal. What it read failing quotes Dispatch's own words,
+// which can name Dispatch's URL, so each passes the URL rule.
 func writeReopenedRow(w io.Writer, row reopenreport.Row) {
 	key := row.Issue
 	fmt.Fprintf(w, "row %s %s\n", key, row.Category)
@@ -199,13 +184,13 @@ func writeReopenedRow(w io.Writer, row reopenreport.Row) {
 	for _, version := range row.Versions {
 		checks := make([]string, 0, len(version.Checks))
 		for _, check := range version.Checks {
-			checks = append(checks, check.ID+":"+check.Change)
+			checks = append(checks, strconv.Quote(check.ID)+":"+check.Change)
 		}
 		changed := strings.Join(checks, ",")
 		if changed == "" {
 			changed = "none"
 		}
-		fmt.Fprintf(w, "version %s number=%d actor=%s at=%s checks=%s\n", key, version.Number, version.Actor.Name(), reportTime(version.At), changed)
+		fmt.Fprintf(w, "version %s number=%d actor=%s at=%s checks=%s\n", key, version.Number, strconv.Quote(version.Actor.Name()), reportTime(version.At), changed)
 	}
 	if withdrawal := row.Withdrawal; withdrawal != nil {
 		fmt.Fprintf(w, "withdrawal %s request=%d at=%s reason=%s\n", key, withdrawal.Request, reportTime(withdrawal.At), strconv.Quote(withdrawal.Reason))

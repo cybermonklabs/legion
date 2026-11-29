@@ -82,42 +82,67 @@ func controllerCheckSession() string { return "legion-controller-start-" + uuid.
 // keyed by a thumbprint nothing holds afterwards. The controller's own session trades for
 // itself, and that trade asks for what it needs.
 func controllerDispatchBroker(ctx context.Context, stderr io.Writer) error {
-	identity, err := cipherclient.MachineIdentity(os.Getenv)
-	if err != nil {
-		return err
-	}
-	if identity == nil {
-		return fmt.Errorf("dispatch_token_broker is set, so the controller's Dispatch credential is this machine's own identity, and %s names none",
-			cipherclient.IdentityVar)
-	}
-	// The address may carry a user name, a password, a query or a fragment, and this start names it
-	// in its refusal and on stderr, so it is held as a cipheraddr.Address from the moment it is read:
-	// each of those prints it through the Address, and only the token client reads its raw value, to
-	// build its request.
-	broker := cipheraddr.New(os.Getenv(cipherclient.BrokerURLVar))
-	if broker.Empty() {
-		return fmt.Errorf("%s names the identity this machine proves, so %s must name the secrets broker it proves it to",
-			cipherclient.IdentityVar, cipherclient.BrokerURLVar)
-	}
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return fmt.Errorf("make the key the controller's trade is proved with: %w", err)
-	}
 	// A name of this start's own, new each time: nothing here can name the controller session's.
-	client, err := cipherclient.New(cipherclient.Config{
-		BrokerURL: broker, Key: key, Subject: identity, Session: controllerCheckSession(),
-		NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(),
-	})
+	trade, err := machineBrokerTrade(os.Getenv, controllerCheckSession(),
+		"the controller's Dispatch credential is this machine's own identity", "the controller's")
 	if err != nil {
 		return err
 	}
 	timed, cancel := context.WithTimeout(ctx, programbound.Of(&controllerDispatchTradeWait))
 	defer cancel()
-	token, err := client.Token(timed)
+	token, err := trade.client.Token(timed)
 	if err != nil {
-		return fmt.Errorf("the controller's Dispatch credential cannot be minted at %s: %w", broker, err)
+		return fmt.Errorf("the controller's Dispatch credential cannot be minted at %s: %w", trade.broker, err)
 	}
 	fmt.Fprintf(stderr, "[legion] the controller's Dispatch credential is this machine's own: %s trades %s under a session name of its own for a token bound to the session's key, which the session mints and renews itself under its own session id (this check's own trade expires %s); no token is written down and no bearer is handed to Oh My Pi\n",
-		broker, identity.Describe(), token.Expiry.UTC().Format(time.RFC3339))
+		trade.broker, trade.identity.Describe(), token.Expiry.UTC().Format(time.RFC3339))
 	return nil
+}
+
+// brokerTrade is a token client that trades this machine's own identity at the secrets broker,
+// with the broker's address and the identity it proves, which its caller names in what it prints.
+type brokerTrade struct {
+	client   *cipherclient.Client
+	broker   cipheraddr.Address
+	identity cipherclient.Source
+}
+
+// machineBrokerTrade makes the token client of a `dispatch_token_broker` route of this binary
+// (controllerDispatchBroker, reopenedReportBroker): this machine's identity, which getenv names,
+// the broker AGENT_SECRETS_URL names, a key of the run's own and the session name session, which
+// its caller makes new on every run so that the trade takes nothing from a session's own. It
+// declines the launcher credential (cipherclient.Config.NoLauncherCredential): the run enrols
+// nothing, and its key dies with it. uses and whose are the caller's words in its refusals: a
+// machine that proves no identity is refused as "dispatch_token_broker is set, so <uses>, and
+// AGENT_SECRETS_MACHINE_IDENTITY names none", and a key it cannot make as "make the key <whose>
+// trade is proved with".
+func machineBrokerTrade(getenv func(string) string, session, uses, whose string) (brokerTrade, error) {
+	identity, err := cipherclient.MachineIdentity(getenv)
+	if err != nil {
+		return brokerTrade{}, err
+	}
+	if identity == nil {
+		return brokerTrade{}, fmt.Errorf("dispatch_token_broker is set, so %s, and %s names none", uses, cipherclient.IdentityVar)
+	}
+	// The address may carry a user name, a password, a query or a fragment, and the caller names it
+	// in its refusal and on stderr, so it is held as a cipheraddr.Address from the moment it is read:
+	// each of those prints it through the Address, and only the token client reads its raw value, to
+	// build its request.
+	broker := cipheraddr.New(getenv(cipherclient.BrokerURLVar))
+	if broker.Empty() {
+		return brokerTrade{}, fmt.Errorf("%s names the identity this machine proves, so %s must name the secrets broker it proves it to",
+			cipherclient.IdentityVar, cipherclient.BrokerURLVar)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return brokerTrade{}, fmt.Errorf("make the key %s trade is proved with: %w", whose, err)
+	}
+	client, err := cipherclient.New(cipherclient.Config{
+		BrokerURL: broker, Key: key, Subject: identity, Session: session,
+		NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(),
+	})
+	if err != nil {
+		return brokerTrade{}, err
+	}
+	return brokerTrade{client: client, broker: broker, identity: identity}, nil
 }
