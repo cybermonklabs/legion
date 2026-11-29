@@ -54,8 +54,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -211,17 +213,43 @@ func (s *server) moveNodeRoute(w http.ResponseWriter, r *http.Request) {
 		key: r.PathValue("key"), id: r.PathValue("id"), who: proving.Recorded(), writer: writer, person: person,
 		parent: input.Parent, after: input.After, afterNamed: afterNamed, shape: shape, tags: r.Header.Values("If-Match"),
 	}
-	answer, published, marked, err := s.moveNode(r.Context(), move)
+	ctx := writeKeyContext(r)
+	answer, published, marked, err := s.moveNode(ctx, move)
 	if err != nil {
 		s.writeHandlerError(w, err)
 		return
 	}
 	var drained []model.Event
 	for _, issue := range marked {
-		drained = append(drained, s.deps.Docs.DrainOwedQueries(r.Context(), issue)...)
+		drained = append(drained, s.deps.Docs.DrainOwedQueries(ctx, issue)...)
 	}
-	s.publish(r.Context(), append(appendedEvents(published...), drained...)...)
+	s.publish(ctx, append(appendedEvents(published...), drained...)...)
 	WriteJSON(w, http.StatusOK, answer)
+}
+
+// writeKeyContext is r's context carrying the write key r names in contracts.WriteKeyHeader
+// (store.WithWriteKey), read once for the request, which the move and the delete of a node pass to
+// their transaction, to their drain and to their publish, so every event the request appends
+// carries that key (model.Event.WriteKey). A header that names no key (writeKeyNamed) marks
+// nothing. The key changes nothing the route does or answers: no refusal, no answer and no
+// Idempotency-Key digest reads it (writeRequestFields).
+func writeKeyContext(r *http.Request) context.Context {
+	return store.WithWriteKey(r.Context(), writeKeyNamed(r.Header.Values(contracts.WriteKeyHeader)))
+}
+
+// writeKeyNamed is the write key named, the values of a request's contracts.WriteKeyHeader, as
+// goingRunNamed reads a run: the parsed uuid's own spelling, the lowercase text Postgres writes a
+// uuid as, where the request names exactly one value and it parses as a uuid, and the empty
+// string, no key, otherwise.
+func writeKeyNamed(named []string) string {
+	if len(named) != 1 {
+		return ""
+	}
+	parsed, err := uuid.Parse(named[0])
+	if err != nil {
+		return ""
+	}
+	return parsed.String()
 }
 
 // nodeMoveRequest is one move as the route read its request: the issue and the node's address,

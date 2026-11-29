@@ -105,6 +105,11 @@ interface DispatchEventBase {
    *  each payload keeps the shape its readers know. Absent unless the request sent
    *  `Dispatch-Trees: 1`; present on every `/ws/live` event frame. */
   readonly trees?: Readonly<Record<string, DisplayTree>>;
+  /** The key of the write that appended the event, as that write's request named it in
+   *  `WRITE_KEY_HEADER`: only `PATCH` and `DELETE /api/v1/issues/{key}/nodes/{id}` read the header,
+   *  and every event their request appends, its drain's included, carries it. Absent on an event
+   *  of any other request, and of one that sent no key. */
+  readonly write_key?: string;
 }
 
 export type DispatchEvent =

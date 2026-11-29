@@ -1,0 +1,7 @@
+kind: Added
+body: >-
+  `WRITE_KEY_HEADER` (`Dispatch-Write-Key`, `contracts.WriteKeyHeader` in Go) names the key of a node's move or
+  delete, and a Dispatch event carries that key as `write_key` (`DispatchEvent`) when its request sent one.
+time: 2026-11-29T08:57:27Z
+custom:
+  Issue: pr6211

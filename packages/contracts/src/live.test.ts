@@ -126,6 +126,7 @@ const EVENT_KEYS = allOf<keyof DispatchEvent>()([
   "created_at",
   "payload",
   "trees",
+  "write_key",
 ]);
 /** The frames that are not one subscription's: freshness goes to every subscriber of the socket,
  *  heartbeat to the socket itself. */

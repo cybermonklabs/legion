@@ -254,7 +254,8 @@ func (s *server) deleteNodeRoute(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, nodeDeleted{Count: count})
 		return
 	}
-	count, published, marked, err := s.deleteNode(r.Context(), request)
+	ctx := writeKeyContext(r)
+	count, published, marked, err := s.deleteNode(ctx, request)
 	var moved *deleteCountMovedError
 	if errors.As(err, &moved) {
 		WriteJSON(w, http.StatusConflict, deleteCountMoved{Code: codeDeleteCountMoved, Error: moved.Error(), Count: moved.count})
@@ -266,9 +267,9 @@ func (s *server) deleteNodeRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	var drained []model.Event
 	for _, issue := range marked {
-		drained = append(drained, s.deps.Docs.DrainOwedQueries(r.Context(), issue)...)
+		drained = append(drained, s.deps.Docs.DrainOwedQueries(ctx, issue)...)
 	}
-	s.publish(r.Context(), append(appendedEvents(published...), drained...)...)
+	s.publish(ctx, append(appendedEvents(published...), drained...)...)
 	WriteJSON(w, http.StatusOK, nodeDeleted{Count: count})
 }
 

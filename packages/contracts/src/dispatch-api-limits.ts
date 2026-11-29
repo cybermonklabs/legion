@@ -261,6 +261,19 @@ export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
  *  the first request under the key rather than ran again. */
 export const IDEMPOTENCY_REPLAYED_HEADER = "Idempotency-Replayed";
 
+/**
+ * The request header a change write of Graph names its write by: the write's own key, a UUID,
+ * the same on every attempt of the write. Dispatch reads it only on `PATCH` and
+ * `DELETE /api/v1/issues/{key}/nodes/{id}`, and only to mark events: it writes the key on each
+ * event the request appends, each document version the write writes and each version and
+ * approval move its drain writes, and each read of the event log answers it as the event's
+ * `write_key` (`/ws/live`, `GET /api/v1/issues/{key}/events`, `GET /api/v1/events/log`). A value
+ * that is no UUID marks nothing, and an event of any other request carries no `write_key`. The
+ * header changes no answer of the write, no refusal and no `IDEMPOTENCY_KEY_HEADER` digest.
+ * Generated into Go as `contracts.WriteKeyHeader`.
+ */
+export const WRITE_KEY_HEADER = "Dispatch-Write-Key";
+
 /** The longest `IDEMPOTENCY_KEY_HEADER` value, in characters. */
 export const IDEMPOTENCY_KEY_MAX = 128;
 

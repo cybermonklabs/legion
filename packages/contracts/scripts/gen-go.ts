@@ -57,6 +57,7 @@ import {
   SEARCH_OPERATOR_PHRASE,
   STORE_UNCONFIRMED_CAUSE,
   TEXT_REFUSAL_HEADER,
+  WRITE_KEY_HEADER,
 } from "../src/dispatch-api";
 import {
   DISPATCH_BLOCK_UNITS,
@@ -729,6 +730,13 @@ const LiveSocketMaxSubscriptions = ${LIVE_SOCKET_MAX_SUBSCRIPTIONS}
 // dashboard and the agents' client name them once.
 const IdempotencyKeyHeader = ${JSON.stringify(IDEMPOTENCY_KEY_HEADER)}
 const IdempotencyReplayedHeader = ${JSON.stringify(IDEMPOTENCY_REPLAYED_HEADER)}
+
+// WriteKeyHeader is the request header a change write of Graph names its write by, a uuid: PATCH
+// and DELETE /api/v1/issues/{key}/nodes/{id} alone read it, and only to mark events, writing the
+// key on each event the request appends (model.Event.WriteKey); it changes no answer, no refusal
+// and no Idempotency-Key digest. Generated from WRITE_KEY_HEADER in packages/contracts so the
+// server and the page name it once.
+const WriteKeyHeader = ${JSON.stringify(WRITE_KEY_HEADER)}
 
 // IdempotencyKeyMax is the longest key and IdempotencyKeyPattern a whole one. Generated from
 // IDEMPOTENCY_KEY_MAX and IDEMPOTENCY_KEY_PATTERN in packages/contracts so the server's refusal and

@@ -8,16 +8,15 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-// writeKeyHeader is the request header Graph's node routes carry to mark the events they append.
-const writeKeyHeader = "Dispatch-Write-Key"
 
 // writeKeyTreeBlocks holds three list items and two statements in the issue's tree artifact so
 // moving a statement into a list item writes a version of the tree document in the route's own
@@ -84,7 +83,7 @@ func TestNodeWritesMarkTheirEventsWithTheirKey(t *testing.T) {
 		rawPublished := publishedSince(published)
 		pubMaps := make([]map[string]any, len(rawPublished))
 		for i, event := range rawPublished {
-			pubMaps[i] = eventToJSONMap(t, event)
+			pubMaps[i] = publishedEventMap(event)
 		}
 		issueMaps := readJSONEventList(t, handler, fmt.Sprintf("/api/v1/issues/%s/events?after=%d&limit=200", key, lastIssueSeq))
 		logMaps := readJSONEventList(t, handler, fmt.Sprintf("/api/v1/events/log?after=%d&limit=1000", lastLogID))
@@ -187,7 +186,7 @@ func TestNodeWritesMarkTheirEventsWithTheirKey(t *testing.T) {
 			header.Set("If-Match", tag)
 		}
 		if writeKey != "" {
-			header.Set(writeKeyHeader, writeKey)
+			header.Set(contracts.WriteKeyHeader, writeKey)
 		}
 		return alice(http.MethodPatch, "/api/v1/issues/"+key+"/nodes/"+url.PathEscape(address), body, header)
 	}
@@ -199,7 +198,7 @@ func TestNodeWritesMarkTheirEventsWithTheirKey(t *testing.T) {
 	moveKey := uuid.NewString()
 	moved := patchWithKey(statement1, staleTag, moveKey, map[string]any{"parent": item1})
 	if moved.Code != http.StatusOK {
-		t.Fatalf("move %s into %s with %s: status=%d body=%s", statement1, item1, writeKeyHeader, moved.Code, moved.Body.String())
+		t.Fatalf("move %s into %s with %s: status=%d body=%s", statement1, item1, contracts.WriteKeyHeader, moved.Code, moved.Body.String())
 	}
 	checkWriteEvents("move statement into list item with UUID write key", moveKey, 2, false, "artifact.version", "ask.edited")
 
@@ -210,7 +209,7 @@ func TestNodeWritesMarkTheirEventsWithTheirKey(t *testing.T) {
 	lensMoveKey := uuid.NewString()
 	movedUnderLens := patchWithKey(criterion, criterionTag, lensMoveKey, map[string]any{"parent": lens})
 	if movedUnderLens.Code != http.StatusOK {
-		t.Fatalf("move %s under %s with %s: status=%d body=%s", criterion, lens, writeKeyHeader, movedUnderLens.Code, movedUnderLens.Body.String())
+		t.Fatalf("move %s under %s with %s: status=%d body=%s", criterion, lens, contracts.WriteKeyHeader, movedUnderLens.Code, movedUnderLens.Body.String())
 	}
 	checkWriteEvents("move criterion under lens (route drain) with UUID write key", lensMoveKey, 1, true, "artifact.version", "ask.edited")
 
@@ -220,12 +219,12 @@ func TestNodeWritesMarkTheirEventsWithTheirKey(t *testing.T) {
 	_, deleteTag := placementOf(t, database, "block", statement2)
 	deleteKey := uuid.NewString()
 	deleteHeader := http.Header{
-		"If-Match":     {deleteTag},
-		writeKeyHeader: {deleteKey},
+		"If-Match":               {deleteTag},
+		contracts.WriteKeyHeader: {deleteKey},
 	}
 	deleted := alice(http.MethodDelete, deleteNodePath(key, statement2, false, deleteCount), nil, deleteHeader)
 	if deleted.Code != http.StatusOK {
-		t.Fatalf("delete %s with %s: status=%d body=%s", statement2, writeKeyHeader, deleted.Code, deleted.Body.String())
+		t.Fatalf("delete %s with %s: status=%d body=%s", statement2, contracts.WriteKeyHeader, deleted.Code, deleted.Body.String())
 	}
 	checkWriteEvents("delete with UUID write key", deleteKey, 2, false, "artifact.version", "ask.edited")
 
@@ -245,11 +244,11 @@ func TestNodeWritesMarkTheirEventsWithTheirKey(t *testing.T) {
 	}
 	checkWriteEvents("move with non-UUID write key", "", 2, false, "artifact.version", "ask.edited")
 	// Negative 3: a comment write carrying Dispatch-Write-Key appends comment.created with no write_key.
-	commentHeader := http.Header{writeKeyHeader: {uuid.NewString()}}
+	commentHeader := http.Header{contracts.WriteKeyHeader: {uuid.NewString()}}
 	commented := alice(http.MethodPost, "/api/v1/issues/"+key+"/comments",
 		map[string]any{"body": "A comment write carries no write key."}, commentHeader)
 	if commented.Code != http.StatusCreated {
-		t.Fatalf("create comment with %s: status=%d body=%s", writeKeyHeader, commented.Code, commented.Body.String())
+		t.Fatalf("create comment with %s: status=%d body=%s", contracts.WriteKeyHeader, commented.Code, commented.Body.String())
 	}
 	checkWriteEvents("comment with UUID write key", "", 0, false, "comment.created")
 
@@ -263,26 +262,20 @@ func TestNodeWritesMarkTheirEventsWithTheirKey(t *testing.T) {
 	}
 	if staleWith.Body.String() != staleWithout.Body.String() {
 		t.Errorf("stale If-Match 412 body differs with %s:\nwith:    %s\nwithout: %s",
-			writeKeyHeader, staleWith.Body.String(), staleWithout.Body.String())
+			contracts.WriteKeyHeader, staleWith.Body.String(), staleWithout.Body.String())
 	}
 	if stray := publishedSince(published); len(stray) != 0 {
 		t.Errorf("stale 412 moves published %d events, want none", len(stray))
 	}
 }
 
-// eventToJSONMap encodes a published model.Event to JSON and decodes it back as a map so the test
-// inspects wire fields (including write_key) without referencing struct fields that may not exist yet.
-func eventToJSONMap(t *testing.T, event model.Event) map[string]any {
-	t.Helper()
-	data, err := json.Marshal(event)
-	if err != nil {
-		t.Fatalf("encode published event %d (%s): %v", event.ID, event.Type, err)
-	}
-	var out map[string]any
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	if err := dec.Decode(&out); err != nil {
-		t.Fatalf("decode published event %d (%s): %v", event.ID, event.Type, err)
+// publishedEventMap is a published model.Event as the checks read every event: its id and type,
+// and its write key under write_key, read off model.Event.WriteKey and left out where it is empty,
+// as the event's JSON leaves it out.
+func publishedEventMap(event model.Event) map[string]any {
+	out := map[string]any{"id": json.Number(strconv.FormatInt(event.ID, 10)), "type": event.Type}
+	if event.WriteKey != "" {
+		out["write_key"] = event.WriteKey
 	}
 	return out
 }
