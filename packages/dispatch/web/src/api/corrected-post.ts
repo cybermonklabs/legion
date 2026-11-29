@@ -299,6 +299,8 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "going-waiting-plans":
     "the reader's command-bar runs whose plan waits for them, a withdrawn run left out, which a delete reads again (`eventRefreshTargets`)",
   handoff: "one phase handoff with its body: a handoff is no comment or message",
+  "handoff-body":
+    "one handoff's body, kept for the page's life: a handoff is no comment or message",
   handoffs: "an issue's phase handoffs, without their bodies",
   "issue-ancestors": "the parents of the issues a listing holds: keys and titles",
   "issue-summary": "an issue's title and status for a link's card (census C.15)",

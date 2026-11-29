@@ -752,6 +752,10 @@ MEMORY_STEP = "Memory tests of the Dispatch server"
 MEMORY_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} memory ./cmd/dispatch)
 {gotestsum_prefix('dispatch-memory', verbose=True)} -tags memory -count=1 -timeout 60m -v -run "$pattern" ./cmd/dispatch"""
+CISTORE_MEMORY_STEP = "Memory tests of the CI store"
+CISTORE_MEMORY_SCRIPT = f"""\
+pattern=$(../../{TAGGED_TESTS} memory ./internal/cistore)
+{gotestsum_prefix('dispatch-memory-cistore', verbose=True)} -tags memory -count=1 -timeout 40m -v -run "$pattern" ./internal/cistore"""
 # The memory-group test of INFRA-1588's c20 (ci-job-dispatch-memory.yaml's dispatch-memory-group
 # job, which SHARED_FILE sends there): one untagged test of ./cmd/dispatch, named by an anchored
 # -run, which is outside the simple form, so the step is pinned whole. envoy-go's unit step
@@ -3047,6 +3051,9 @@ def browser_gate(filter, job):
 TAG_RUNS = [
     TagRun("dispatch_memory", "dispatch-memory", MEMORY_STEP, "envoy_go", "envoy-go",
            f"envoy-go's \"{UNIT_TEST_STEP}\" runs ./cmd/dispatch's untagged tests",
+           job_file("dispatch-memory")),
+    TagRun("dispatch_memory", "dispatch-memory", CISTORE_MEMORY_STEP, "envoy_go", "envoy-go",
+           f"envoy-go's \"{UNIT_TEST_STEP}\" runs ./internal/cistore's untagged tests in a unit leg",
            job_file("dispatch-memory")),
     TagRun("dispatch_multiprocess", "dispatch-multiprocess", DISPATCH_MP_STEP, "envoy_go", "envoy-go",
            f"envoy-go's \"{UNIT_TEST_STEP}\" runs ./cmd/dispatch's untagged tests",
