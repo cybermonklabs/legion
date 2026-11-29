@@ -39,7 +39,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/serverwait"
 )
 
 // defaultTimeout is the window every broker call gets, matching envoy.Client's default.
@@ -95,22 +94,22 @@ func New(baseURL, tokenFile string, options ...Option) *Client {
 const TokenFileSetting = "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"
 
 // Error carries the broker's status and its {"code","error"} body so handlers can forward
-// both verbatim to the browser. Only a non-2xx broker response produces one; a call that stopped
-// before reaching the broker is an *AccountTokenError when Dispatch could not read its own token,
-// and a plain wrapped error for a transport failure (connection refused, timeout, context
-// canceled), which the routes answer 503 AGENT_SECRETS_UNAVAILABLE.
+// both verbatim to the browser, and the Retry-After the broker sent with them, which /api/v2
+// passes on beside its own body (relayBrokerRefusalV2). Only a non-2xx broker response produces
+// one; a call that stopped before reaching the broker is an *AccountTokenError when Dispatch could
+// not read its own token, and a plain wrapped error for a transport failure (connection refused,
+// timeout, context canceled), which the routes answer 503 AGENT_SECRETS_UNAVAILABLE.
 type Error struct {
 	Status int
 	Code   string
 	Body   json.RawMessage
-	// RetryAfter is the wait a 503's Retry-After names, as serverwait.Read reads it, and zero
-	// for every other answer and for a 503 that names none. The broker answers 503
-	// ISSUER_UNAVAILABLE, asking for a wait, when it could not check Dispatch's own account token
-	// because the key set of that token's issuer could not be read; the routes forward the wait
-	// with the status and the body (internal/dispatch/api, relayBrokerResponse). It is not capped
-	// here: a route relays it to the page it serves, which must be asked to wait no shorter than
-	// the broker asked, and the page's own client bounds the relayed wait by its own rule.
-	RetryAfter time.Duration
+	// RetryAfter is the answer's Retry-After header as the broker wrote it, "" where it wrote
+	// none: its 429 RATE_LIMITED carries one, and so does its 503 ISSUER_UNAVAILABLE, the answer
+	// when it could not check Dispatch's own account token because the key set of that token's
+	// issuer could not be read. It is kept as it came: a route relays a 503's to the page it serves
+	// (relayBrokerResponse, relayBrokerRefusalV2), which must be asked to wait no shorter than the
+	// broker asked, and the page's own client bounds the relayed wait by its own rule.
+	RetryAfter string
 }
 
 func (e *Error) Error() string {
@@ -154,10 +153,7 @@ func (c *Client) do(ctx context.Context, method, path string, body json.RawMessa
 		return nil, fmt.Errorf("agent-secrets: read %s %s response: %w", method, path, err)
 	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		brokerErr := &Error{Status: response.StatusCode, Body: responseBody}
-		if response.StatusCode == http.StatusServiceUnavailable {
-			brokerErr.RetryAfter, _ = serverwait.Read(response.Header, time.Now())
-		}
+		brokerErr := &Error{Status: response.StatusCode, Body: responseBody, RetryAfter: response.Header.Get("Retry-After")}
 		var decoded struct {
 			Code string `json:"code"`
 		}
