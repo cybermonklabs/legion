@@ -479,7 +479,7 @@ func (b windowedBody) Close() error {
 // wait ends with the last 503, which the caller reads as ErrUnavailable and ErrUnreachable, as
 // every 503 is.
 func (c *Client) do(ctx context.Context, route string, marked bool, build func() (*http.Request, error), transport func(error) error) (*http.Response, error) {
-	began := time.Now()
+	began := c.clock.Now()
 	try := func(shared bool) (*http.Response, error) {
 		request, err := build()
 		if err != nil {
@@ -503,14 +503,10 @@ func (c *Client) do(ctx context.Context, route string, marked bool, build func()
 				return response, err
 			}
 			wait, unchecked := identityUnchecked(response, err)
-			if !unchecked || time.Since(began)+wait >= c.window {
+			if !unchecked || c.clock.Now().Sub(began)+wait >= c.window {
 				return response, err
 			}
-			timer := time.NewTimer(wait)
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
+			if c.clock.Sleep(ctx, wait) != nil {
 				return response, err
 			}
 			closeBody(response)
