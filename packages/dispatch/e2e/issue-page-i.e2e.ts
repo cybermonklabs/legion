@@ -48,7 +48,7 @@ import {
   resolveComment,
 } from "./api";
 import { countDocumentSockets, cursorLabel, holdFirstRequest } from "./editor";
-import { nextFrames } from "./frames";
+import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import {
   seedNoChildren,
   seedReplyNesting,
@@ -4191,10 +4191,10 @@ test("a comment's address followed from a link while the reader is zoomed elsewh
 // failure the line replaces. Here the page opens on the issue's one child's row while the item's
 // read is held, the reader presses a key, and another session then takes the child out of the
 // issue: the page reads the issue again through its live feed, the row goes, and the focus falls
-// to the body, where the line drawn once the read answers leaves it, scrolling nothing. On main
-// the line took any focus on the body for the outline's own loss, wherever the focus had been on
-// the body's box, and moved it to the line's heading. The body is read again two frames later, so
-// a late move fails the row too.
+// to the body, where the line drawn once the read answers leaves it, scrolling nothing. A line
+// that took any focus on the body for the outline's own loss, wherever the focus had been on the
+// body's box, would move it to the line's heading. The body is read again two frames later, so a
+// late move fails the row too.
 // SLOW(>=2s): two issues written, one load of an item's address with the item's read held open
 // across a write made in Dispatch, which the page reads through its live feed, and the read then
 // asked again before the page says the item is missing.
@@ -4239,26 +4239,7 @@ test("a line drawn in the outline's place after a live update took away the row 
         .poll(() => onBody(page), "the child's row went and the focus did not fall to the body")
         .toBe(true);
       await nextFrames(page);
-      // Every box that scrolls - its scroll size past its client size on an axis whose overflow
-      // is not visible - held as it stands now, so its offsets are read again from the same
-      // element.
-      const boxes = await page.evaluateHandle(() =>
-        Array.from(document.querySelectorAll("*")).filter((element) => {
-          const style = getComputedStyle(element);
-          return (
-            (element.scrollHeight > element.clientHeight && style.overflowY !== "visible") ||
-            (element.scrollWidth > element.clientWidth && style.overflowX !== "visible")
-          );
-        })
-      );
-      const offsets = () =>
-        page.evaluate(
-          (scrolling) => ({
-            boxes: scrolling.map((box) => [box.scrollTop, box.scrollLeft]),
-            window: [window.scrollX, window.scrollY],
-          }),
-          boxes
-        );
+      const offsets = await scrollOffsets(page);
       const before = await offsets();
 
       await held.continue();
@@ -4268,17 +4249,7 @@ test("a line drawn in the outline's place after a live update took away the row 
         `the address drew no "${words.heading}" in the outline's place`
       ).toBeVisible();
       await expect(tree(page), "the outline stayed beside the line").toHaveCount(0);
-      await expect
-        .poll(() => onBody(page), "the focus stayed on the page's body as the line was drawn")
-        .toBe(true);
-      await nextFrames(page);
-      expect(
-        await onBody(page),
-        "the focus left the page's body a frame after the line was drawn"
-      ).toBe(true);
-      expect(await offsets(), "the page or a box in it scrolled as the line was drawn").toEqual(
-        before
-      );
+      await expectStillOnBody(page, offsets, before, "the line was drawn");
     }
   );
 });

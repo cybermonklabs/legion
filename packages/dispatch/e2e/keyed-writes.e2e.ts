@@ -17,7 +17,7 @@ import {
   slowWrites,
   userHeaders,
 } from "./api";
-import { nextFrames } from "./frames";
+import { expectStillOnBody, scrollOffsets } from "./frames";
 import {
   cutFirstAnswerBody,
   dropFirstAnswer,
@@ -339,9 +339,9 @@ test("a status change whose answer is lost survives a reload, lands once, and th
 // and nothing scrolls. Dispatch answers the status change `503` until the row admits it, so it
 // goes late and the shell offers Stop trying, which the reader reaches as a keyboard reader does,
 // from a control of the page and with no pointer press: the indicator notes that focus, and where
-// it came from. On main before this change, the indicator moved the focus as the write landed to
-// the control it had come from, the Status select. The body is read again two frames later, so a
-// late move fails the row too.
+// it came from. An indicator that handed the focus on as Stop trying went would move it, as the
+// write landed, to the control it had come from, the Status select. The body is read again two
+// frames later, so a late move fails the row too.
 // SLOW(>=2s): the store waits a second between attempts (`Retry-After: 1`) on the page's clock,
 // which runs at the wall clock's pace around the jump past the deadline, so the first attempt
 // after `admit` reaches Dispatch about a second later.
@@ -373,37 +373,13 @@ test("a late write that lands by itself while its Stop trying holds the focus le
     await status.focus();
     await stop.focus();
     await expect(stop).toBeFocused();
-    // Every box that scrolls - its scroll size past its client size on an axis whose overflow is
-    // not visible - held as it stands now, so its offsets are read again from the same element.
-    const boxes = await page.evaluateHandle(() =>
-      Array.from(document.querySelectorAll("*")).filter((element) => {
-        const style = getComputedStyle(element);
-        return (
-          (element.scrollHeight > element.clientHeight && style.overflowY !== "visible") ||
-          (element.scrollWidth > element.clientWidth && style.overflowX !== "visible")
-        );
-      })
-    );
-    const offsets = () =>
-      page.evaluate(
-        (scrolling) => ({
-          boxes: scrolling.map((box) => [box.scrollTop, box.scrollLeft]),
-          window: [window.scrollX, window.scrollY],
-        }),
-        boxes
-      );
+    const offsets = await scrollOffsets(page);
     const before = await offsets();
 
     busy.admit();
     await expect(pendingWrites(page)).toHaveCount(0);
     expect(await getIssue(issue.key)).toMatchObject({ status: "todo" });
-    const onBody = () => page.evaluate(() => document.activeElement === document.body);
-    await expect.poll(onBody, "the focus stayed on the page's body as Stop trying went").toBe(true);
-    await nextFrames(page);
-    expect(await onBody(), "the focus left the page's body a frame after the write landed").toBe(
-      true
-    );
-    expect(await offsets(), "the page or a box in it scrolled as the write landed").toEqual(before);
+    await expectStillOnBody(page, offsets, before, "the write landed");
   } finally {
     await alice.close();
   }

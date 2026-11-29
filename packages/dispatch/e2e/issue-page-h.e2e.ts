@@ -29,7 +29,7 @@ import {
   patchIssue,
   putProjectDefaultRepository,
 } from "./api";
-import { nextFrames } from "./frames";
+import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import {
   closeDetails,
   filterRow,
@@ -1831,9 +1831,9 @@ test.describe("the shared controls of Details keep the focus while their write l
 // only that a control went, not who took it. Here the reader moves to ONE's parent's link while
 // the save is out, and the parent is then cleared in Dispatch: the page reads ONE again through
 // its live feed, the link goes, and the focus falls to the body, where the save landing leaves
-// it, scrolling nothing. On main the editor took any focus on the body as it closed for the
-// save's own and moved it to the row's Edit. The body is read again two frames later, so a late
-// move fails the row too.
+// it, scrolling nothing. An editor that took any focus on the body as it closed for the save's
+// own would move it to the row's Edit. The body is read again two frames later, so a late move
+// fails the row too.
 // SLOW(>=2s): `seedDetailsIssue`'s issues and documents, one load of ONE, and a save held open
 // across a write made in Dispatch, which the page reads through its live feed.
 test("a blocked-by save that lands after a live update took away the control the reader moved to leaves the focus on the body", async ({
@@ -1869,25 +1869,7 @@ test("a blocked-by save that lands after a live update took away the control the
     await expect
       .poll(() => onBody(page), "the parent's link went and the focus did not fall to the body")
       .toBe(true);
-    // Every box that scrolls - its scroll size past its client size on an axis whose overflow is
-    // not visible - held as it stands now, so its offsets are read again from the same element.
-    const boxes = await page.evaluateHandle(() =>
-      Array.from(document.querySelectorAll("*")).filter((element) => {
-        const style = getComputedStyle(element);
-        return (
-          (element.scrollHeight > element.clientHeight && style.overflowY !== "visible") ||
-          (element.scrollWidth > element.clientWidth && style.overflowX !== "visible")
-        );
-      })
-    );
-    const offsets = () =>
-      page.evaluate(
-        (scrolling) => ({
-          boxes: scrolling.map((box) => [box.scrollTop, box.scrollLeft]),
-          window: [window.scrollX, window.scrollY],
-        }),
-        boxes
-      );
+    const offsets = await scrollOffsets(page);
     const before = await offsets();
 
     issue.releaseWrite();
@@ -1895,14 +1877,7 @@ test("a blocked-by save that lands after a live update took away the control the
     // The save's answer is drawn as it lands: the editor closes, and ONE waits on TWO too.
     await expect(box, "the save landed and its editor is still open").toHaveCount(0);
     await expect(row.getByRole("link", { exact: true, name: two })).toBeVisible();
-    await expect
-      .poll(() => onBody(page), "the focus stayed on the page's body as the save landed")
-      .toBe(true);
-    await nextFrames(page);
-    expect(await onBody(page), "the focus left the page's body a frame after the save landed").toBe(
-      true
-    );
-    expect(await offsets(), "the page or a box in it scrolled as the save landed").toEqual(before);
+    await expectStillOnBody(page, offsets, before, "the save landed");
   });
 });
 

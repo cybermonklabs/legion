@@ -29,12 +29,17 @@ const AGENT_FOLD_SELECTOR = `[${AGENT_FOLD_ATTRIBUTE}]`;
 /** The windowed list itself, which holds every drawn row and every fold toggle. */
 const AGENT_LIST_SELECTOR = "[data-agents-list]";
 
-/** The text box of the Issue list `toggle` opened, or `null` while it is shut. The list is
- *  portalled out of the row, so it is found through the panel the toggle names in
- *  `aria-controls`. */
+/** The panel of the Issue list `toggle` opens: the element the toggle names in `aria-controls`,
+ *  or `null` where the page holds none. The list is portalled out of the row, so it is found
+ *  through the toggle rather than inside the row. */
+export function issuePanelOf(toggle: Element): HTMLElement | null {
+  return document.getElementById(toggle.getAttribute("aria-controls") ?? "");
+}
+
+/** The text box of the Issue list `toggle` opened, or `null` while it is shut, found in the
+ *  list's panel (`issuePanelOf`). */
 export function issueSearchOf(toggle: Element): HTMLElement | null {
-  const panel = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
-  return panel?.querySelector<HTMLElement>(`[${ISSUE_SEARCH_ATTRIBUTE}]`) ?? null;
+  return issuePanelOf(toggle)?.querySelector<HTMLElement>(`[${ISSUE_SEARCH_ATTRIBUTE}]`) ?? null;
 }
 
 /**

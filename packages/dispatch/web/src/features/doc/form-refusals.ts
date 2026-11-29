@@ -102,7 +102,7 @@ interface PressWatch {
   readonly at: number;
   readonly inSurface: (node: Node) => boolean;
   moved: boolean;
-  end: () => void;
+  readonly end: () => void;
 }
 /** The one press watched: a press ends the watch of the press before it. */
 let watched: PressWatch | null = null;
@@ -133,7 +133,8 @@ export function useRefusalSurface(): number {
  * reader's focus from here on (`watchFocusLeaving`): a focus that comes to a node outside the
  * surface, or a pointer press on one, is the reader moving on, and a focus on the body is then no
  * longer the press's to take (`focusIsFreeFor`). The watch ends when the press's refusal is let go
- * or a surface answers the focus it owes (`takeFormRefusalFocus`), or at the next press.
+ * or a surface answers the focus it owes (`takeFormRefusalFocus`), when its write settles with no
+ * refusal kept (`settlePress`), or at the next press.
  */
 export function pressOn(
   surface: number,
@@ -142,12 +143,23 @@ export function pressOn(
 ): FormRefusalPress {
   endPressWatch();
   const at = ++moments;
-  const watch: PressWatch = { at, end: () => undefined, inSurface, moved: false };
-  watch.end = watchFocusLeaving(inSurface, () => {
-    watch.moved = true;
-  });
+  const watch: PressWatch = {
+    at,
+    end: watchFocusLeaving(inSurface, () => {
+      watch.moved = true;
+    }),
+    inSurface,
+    moved: false,
+  };
   watched = watch;
   return { at, surface, versions };
+}
+
+/** Ends the watch of `press` once its write has settled with no refusal kept: only a refusal of
+ *  that press reads the watch (`focusIsFreeFor`), so its listeners would otherwise run on until
+ *  the next press for nothing. A watch a later press started is that press's, and stays. */
+export function settlePress(press: FormRefusalPress | undefined): void {
+  if (press !== undefined && watched?.at === press.at) endPressWatch();
 }
 
 /** Keeps `error` as the refusal of `key` that answers `press`, or lets the refusal of `key` go. */

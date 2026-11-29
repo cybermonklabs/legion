@@ -35,6 +35,10 @@ export type AttachmentView = "unassigned" | "none" | "retired";
 
 const secondaryButton = secondaryButtonCompact;
 
+/** What each row's `data-testid` holds before its issue's key: a row's write watch finds the row
+ *  by it, as the tests do. */
+const ROW_TEST_ID_PREFIX = "attachment-";
+
 /** The write's server-side refusal, under the row it belongs to. */
 function RowError({ error }: { error: string | null }): ReactNode {
   return error === null ? null : (
@@ -172,7 +176,7 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
         watchFocusLeaving(
           (node) =>
             listRef.current
-              ?.querySelector(`[data-testid="attachment-${CSS.escape(row.key)}"]`)
+              ?.querySelector(`[data-testid="${ROW_TEST_ID_PREFIX}${CSS.escape(row.key)}"]`)
               ?.contains(node) === true,
           () => watches.current.delete(row.key)
         )
@@ -228,7 +232,7 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
           {visible.map((row) => (
             <li
               className={`rounded-lg border px-3 py-2 ${borderDefault}`}
-              data-testid={`attachment-${row.key}`}
+              data-testid={`${ROW_TEST_ID_PREFIX}${row.key}`}
               key={row.key}
             >
               {children(row, registry)}

@@ -23,6 +23,7 @@ import {
   AGENT_ROW_SELECTOR,
   ISSUE_LIST_MARKS,
   ISSUE_PICKER_SELECTOR,
+  issuePanelOf,
   issueSearchOf,
 } from "./keyboard";
 
@@ -244,15 +245,15 @@ export function AgentMessageComposer({
   const openWatch = useRef<(() => void) | null>(null);
   /** Starts the watch of an open of the list: the first move of the reader's out of the row this
    *  composer belongs to - which holds the toggle - and out of the list's own panel, which is
-   *  portalled out of the row and found through the toggle as `issueSearchOf` finds it, means
-   *  the open owes no focus. */
+   *  portalled out of the row and found through the toggle (`issuePanelOf`), means the open owes
+   *  no focus. */
   const watchOpen = () => {
     openWatch.current?.();
     openWatch.current = watchFocusLeaving(
       (node) => {
         const own = box.current?.closest(AGENT_ROW_SELECTOR) ?? box.current;
-        const toggle = box.current?.querySelector(ISSUE_PICKER_SELECTOR);
-        const panel = document.getElementById(toggle?.getAttribute("aria-controls") ?? "");
+        const toggle = box.current?.querySelector(ISSUE_PICKER_SELECTOR) ?? null;
+        const panel = toggle === null ? null : issuePanelOf(toggle);
         return own?.contains(node) === true || panel?.contains(node) === true;
       },
       () => {

@@ -43,6 +43,7 @@ import {
   requestRefusalKey,
   requestVersions,
   setFormRefusal,
+  settlePress,
   takeFormRefusalFocus,
   takeFormRefusalReason,
   useFormRefusal,
@@ -414,6 +415,10 @@ export function useAskAnswerForm({
     // no open row there to take out.
     removesRow: (press) => !changesAnswer(press),
     onError: (error, press) => {
+      // The two refusals below, which the same answer meets again however often it is sent, keep
+      // no form refusal, so each ends the watch of the press (`settlePress`), which nothing reads
+      // after it. A failure a retry may pass keeps the watch, since the retry sends this press
+      // again.
       if (error instanceof ApiError && error.code === "ASK_EDITED") {
         if (drawnFor(press)) {
           setAskChanged(true);
@@ -421,6 +426,7 @@ export function useAskAnswerForm({
           setOtherSelected(false);
         }
         void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
+        settlePress(press.at);
       }
       if (
         error instanceof ApiError &&
@@ -431,6 +437,7 @@ export function useAskAnswerForm({
         // Each refusal meets the same change again, so the form it was sent from closes and the
         // card shows the thread's current answer, not one this card recorded earlier.
         void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
+        settlePress(press.at);
         if (drawnFor(press)) {
           replacing.current = undefined;
           setJustAnswered(null);
@@ -453,6 +460,7 @@ export function useAskAnswerForm({
     },
     onSuccess: (updatedAsk, press) => {
       setFormRefusal(requestRefusalKey(press.ask.id), undefined);
+      settlePress(press.at);
       const changed = changesAnswer(press);
       if (drawnFor(press)) {
         replacing.current = undefined;

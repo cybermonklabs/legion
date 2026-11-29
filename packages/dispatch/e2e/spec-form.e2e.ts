@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { presetPath } from "../web/src/features/issue-page/issue-address";
-import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
   createIssue,
   createIssueArtifact,
@@ -19,13 +18,12 @@ import {
 import { itemOf, waitingOf } from "./dashboard-support";
 import { type CliRun, cliSession, runDispatch } from "./dispatch-cli";
 import { holdFirstRequest } from "./editor";
-import { nextFrames } from "./frames";
+import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { askControls, inboxRow } from "./inbox-pane";
 import { gotoIssue, issuePage, openDetails } from "./issue-page";
-import { detailsRow } from "./issue-page-h";
+import { liveUpdateTakesTheParentLink } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
-import { onBody } from "./keyboard-issue";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { expect, type Page, test } from "./test";
 
@@ -652,8 +650,8 @@ test("the person's refused Approve in the issue page's header shows in the Needs
 // as the refusal comes says only that a control went, not who took it. Here the person moves to the
 // parent's link in Details while the answer is out, and the parent is then cleared in Dispatch: the
 // page reads the issue again through its live feed, the link goes, and the focus falls to the
-// body, where the refusal leaves it, scrolling nothing. On main the ask body took any focus on the
-// body as the refusal came for the press's own (`form-refusals.ts`), and moved it to Answer.
+// body, where the refusal leaves it, scrolling nothing. An ask body that took any focus on the
+// body as the refusal came for the press's own (`form-refusals.ts`) would move it to Answer.
 // Dispatch judges the answer as it comes, with the issue under the root, and the route holds its
 // refusal from the page until the parent is cleared: an issue outside the root is not judged. The
 // body is read again two frames later, so a late move fails the row too.
@@ -685,37 +683,9 @@ test("the person's refused Approve on Dashboard that comes after a live update t
     expect(await refused.json()).toMatchObject({ code: "SPEC_FORM" });
 
     // While the answer is out the person moves to the parent's link, and the parent is cleared.
-    const parentLink = detailsRow(page, PROPERTY_LABELS.parent).getByRole("link", {
-      exact: true,
-      name: ROOT,
-    });
-    await parentLink.evaluate((link) => (link as HTMLElement).focus({ preventScroll: true }));
-    await expect(parentLink, "the parent's link in Details took no focus").toBeFocused();
-    await patchIssue(tree.card.key, { parent: null });
-    await expect(parentLink, "a cleared parent still draws the parent's link").toHaveCount(0);
-    await expect
-      .poll(() => onBody(page), "the parent's link went and the focus did not fall to the body")
-      .toBe(true);
+    await liveUpdateTakesTheParentLink(page, tree.card.key, ROOT);
     await nextFrames(page);
-    // Every box that scrolls - its scroll size past its client size on an axis whose overflow is
-    // not visible - held as it stands now, so its offsets are read again from the same element.
-    const boxes = await page.evaluateHandle(() =>
-      Array.from(document.querySelectorAll("*")).filter((element) => {
-        const style = getComputedStyle(element);
-        return (
-          (element.scrollHeight > element.clientHeight && style.overflowY !== "visible") ||
-          (element.scrollWidth > element.clientWidth && style.overflowX !== "visible")
-        );
-      })
-    );
-    const offsets = () =>
-      page.evaluate(
-        (scrolling) => ({
-          boxes: scrolling.map((box) => [box.scrollTop, box.scrollLeft]),
-          window: [window.scrollX, window.scrollY],
-        }),
-        boxes
-      );
+    const offsets = await scrollOffsets(page);
     const before = await offsets();
 
     await route.fulfill({ response: refused });
@@ -723,14 +693,7 @@ test("the person's refused Approve on Dashboard that comes after a live update t
       "Dispatch refused this approval, because 1 text breaks the form of The Spec."
     );
     await expect(card.getByRole("radio", { name: /^Request changes/ })).toBeChecked();
-    await expect
-      .poll(() => onBody(page), "the focus stayed on the page's body as the refusal came")
-      .toBe(true);
-    await nextFrames(page);
-    expect(await onBody(page), "the focus left the page's body a frame after the refusal").toBe(
-      true
-    );
-    expect(await offsets(), "the page or a box in it scrolled as the refusal came").toEqual(before);
+    await expectStillOnBody(page, offsets, before, "the refusal came");
   });
 });
 

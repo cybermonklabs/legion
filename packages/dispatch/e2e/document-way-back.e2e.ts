@@ -10,7 +10,7 @@ import {
   releaseClaim,
 } from "./api";
 import { documentEditor, holdFirstRequest } from "./editor";
-import { nextFrames } from "./frames";
+import { expectStillOnBody, scrollOffsets } from "./frames";
 import { onBody } from "./keyboard-issue";
 import { resetDatabase } from "./seed";
 import { navigateInApp } from "./sends";
@@ -137,9 +137,9 @@ const claimant = { id: "e2e-way-back-claimant", kind: "session" as const };
 // went, not who took it. Here the reader moves to Release, beside the claim on the issue's
 // header, while the correction is out, and the agent holding the claim then gives it up in
 // Dispatch: the page reads the release through its live feed, Release goes with the claim, and
-// the focus falls to the body, where the correction landing leaves it, scrolling nothing. On main
-// the form took any focus on the body as it closed for the correction's own and moved it to
-// Correct title. The body is read again two frames later, so a late move fails the row too.
+// the focus falls to the body, where the correction landing leaves it, scrolling nothing. A form
+// that took any focus on the body as it closed for the correction's own would move it to Correct
+// title. The body is read again two frames later, so a late move fails the row too.
 // SLOW(>=2s): the document's editor mounted on the live document, then a correction held open
 // across a claim released in Dispatch, which the page reads through its live feed.
 test("a correction that lands after a live update took away the control the reader moved to leaves the focus on the body", async ({
@@ -190,39 +190,11 @@ test("a correction that lands after a live update took away the control the read
   await expect
     .poll(() => onBody(page), "Release went and the focus did not fall to the page's body")
     .toBe(true);
-  // Every box that scrolls - its scroll size past its client size on an axis whose overflow is
-  // not visible - held as it stands now, so its offsets are read again from the same element.
-  const boxes = await page.evaluateHandle(() =>
-    Array.from(document.querySelectorAll("*")).filter((element) => {
-      const style = getComputedStyle(element);
-      return (
-        (element.scrollHeight > element.clientHeight && style.overflowY !== "visible") ||
-        (element.scrollWidth > element.clientWidth && style.overflowX !== "visible")
-      );
-    })
-  );
-  const offsets = () =>
-    page.evaluate(
-      (scrolling) => ({
-        boxes: scrolling.map((box) => [box.scrollTop, box.scrollLeft]),
-        window: [window.scrollX, window.scrollY],
-      }),
-      boxes
-    );
+  const offsets = await scrollOffsets(page);
   const before = await offsets();
 
   await held.continue();
   await expect(header.getByRole("heading", { name: "Launch notes" })).toBeVisible();
   await expect(form, "the correction landed and its form is still open").toHaveCount(0);
-  await expect
-    .poll(() => onBody(page), "the focus stayed on the page's body as the correction landed")
-    .toBe(true);
-  await nextFrames(page);
-  expect(
-    await onBody(page),
-    "the focus left the page's body a frame after the correction landed"
-  ).toBe(true);
-  expect(await offsets(), "the page or a box in it scrolled as the correction landed").toEqual(
-    before
-  );
+  await expectStillOnBody(page, offsets, before, "the correction landed");
 });

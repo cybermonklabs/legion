@@ -10103,14 +10103,14 @@ test("an item's failure drawn in place of the outline after the reader moved to 
   }
 });
 
-// The mark that let a line take the focus after the reader acted stayed set where the focus fell
-// to the page's body with no focusout leaving the body's box: here the reader moves to a row of
-// the outline while the item's read is out, and a read takes that row away while the outline
-// stays - another session deleted the comments - so the focus falls to the page's body, a loss
-// no act of the reader's caused. The line that names no comment, drawn once the item's read
-// answered, took the focus off the body. The read here drops every comment, not the reader's
-// alone, so no row is left for the focus to move to: a focused row a render drops gives the focus
-// to the nearest row still drawn where the reader's own act dropped it (`IssueTree`).
+// The reader moves to a row of the outline while the item's read is out, and a read takes that
+// row away while the outline stays - another session deleted the comments - so the focus falls to
+// the page's body, a loss no act of the reader's caused. A line that took any focus on the body
+// after the reader acted, wherever the focus had been on the body's box, would take it off the
+// body once the item's read answered and the line that names no comment was drawn. The read here
+// drops every comment, not the reader's alone, so no row is left for the focus to move to: a
+// focused row a render drops gives the focus to the nearest row still drawn where the reader's
+// own act dropped it (`IssueTree`).
 test("a line drawn after a read took away the outline's row the reader moved to leaves the focus on the body", async () => {
   setViewport(1440);
   const user = userEvent.setup();

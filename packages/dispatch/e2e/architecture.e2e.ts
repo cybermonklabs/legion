@@ -10,7 +10,7 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { nextFrames } from "./frames";
+import { expectStillOnBody, scrollOffsets } from "./frames";
 import { openIssueDetails } from "./issue-details";
 import { onBody } from "./keyboard-issue";
 import { expect, type Locator, type Page, test } from "./test";
@@ -284,9 +284,9 @@ test("the Architecture page keeps its titles inside their links and its Unassign
 // that a control went, not who took it. Here the write's answer is held while the reader moves on
 // to the next row's Attach, and a write made straight to Dispatch attaches that row: the page
 // reads the tree again through its live feed, the row leaves the list and Attach goes with it, so
-// the focus falls to the body, where the write settling leaves it, scrolling nothing. On main the
-// list took any focus on the body as the write settled for the write's own loss and moved it to
-// the link of the row left at the saved row's index. The body is read again two frames later, so
+// the focus falls to the body, where the write settling leaves it, scrolling nothing. A list that
+// took any focus on the body as the write settled for the write's own loss would move it to the
+// link of the row left at the saved row's index. The body is read again two frames later, so
 // a late move fails the row too.
 // SLOW(>=2s): the Architecture model imported and three issues left unassigned, then a write whose
 // answer is held across a second write that the page reads through its live feed.
@@ -340,25 +340,7 @@ test("a components write that settles after a live update took away the control 
     await expect
       .poll(() => onBody(page), "Attach went and the focus did not fall to the page's body")
       .toBe(true);
-    // Every box that scrolls - its scroll size past its client size on an axis whose overflow is
-    // not visible - held as it stands now, so its offsets are read again from the same element.
-    const boxes = await page.evaluateHandle(() =>
-      Array.from(document.querySelectorAll("*")).filter((element) => {
-        const style = getComputedStyle(element);
-        return (
-          (element.scrollHeight > element.clientHeight && style.overflowY !== "visible") ||
-          (element.scrollWidth > element.clientWidth && style.overflowX !== "visible")
-        );
-      })
-    );
-    const offsets = () =>
-      page.evaluate(
-        (scrolling) => ({
-          boxes: scrolling.map((box) => [box.scrollTop, box.scrollLeft]),
-          window: [window.scrollX, window.scrollY],
-        }),
-        boxes
-      );
+    const offsets = await scrollOffsets(page);
     const before = await offsets();
 
     await releaseAnswer();
@@ -366,17 +348,7 @@ test("a components write that settles after a live update took away the control 
     // The row now at the saved row's index, where the write's own loss would have landed.
     await expect(rows).toHaveCount(1);
     await expect(unassigned.getByTestId(`attachment-${left}`)).toBeVisible();
-    await expect
-      .poll(() => onBody(page), "the focus stayed on the page's body as the write settled")
-      .toBe(true);
-    await nextFrames(page);
-    expect(
-      await onBody(page),
-      "the focus left the page's body a frame after the write settled"
-    ).toBe(true);
-    expect(await offsets(), "the page or a box in it scrolled as the write settled").toEqual(
-      before
-    );
+    await expectStillOnBody(page, offsets, before, "the write settled");
   } finally {
     await context.close();
   }

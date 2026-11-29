@@ -56,6 +56,7 @@ import {
   pressOn,
   requestVersions,
   setFormRefusal,
+  settlePress,
   takeFormRefusalFocus,
   useFormRefusal,
   useRefusalSurface,
@@ -488,8 +489,10 @@ export function ApprovalChip({
         });
       }
     },
-    onSuccess: (_result, { artifact: reviewed }) => {
+    onSuccess: (_result, { artifact: reviewed, at }) => {
       setFormRefusal(approvalRefusalKey(reviewed.approval, reviewed.id), undefined);
+      // An Approve that landed owes no focus, so its press's watch has nothing to tell.
+      settlePress(at);
       // Outside `NoTooltips` the dialog closes as the write lands and the reads the write makes
       // stale go on after it, as on `main`. Inside, `onSuccess` returns those reads, which
       // TanStack Query awaits before the write stops pending: Approve, Request changes and the

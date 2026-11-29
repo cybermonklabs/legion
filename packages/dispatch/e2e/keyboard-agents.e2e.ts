@@ -14,7 +14,7 @@ import {
   shownAgentRows,
 } from "./agents";
 import { createMessage } from "./api";
-import { nextFrames } from "./frames";
+import { expectStillOnBody, scrollOffsets } from "./frames";
 import { onBody } from "./keyboard-issue";
 import { refPicker } from "./ref-picker";
 import { holdPosts, pasteFile, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
@@ -227,8 +227,8 @@ test.describe("agents page", () => {
   // open, so a focus on the page's body then says only that a control went, not who took it. Here
   // the reader moves to the Reviewer's mark while the list is loading, and the Reviewer's session
   // then ends with no act of theirs: its row goes and the focus falls to the body, where the list
-  // answering leaves it. On main the list took any focus on the body for one the open left there
-  // and pulled the reader into its text box.
+  // answering leaves it, scrolling nothing. A list that took any focus on the body for one the
+  // open left there would pull the reader into its text box.
   // SLOW(>=2s): an Issue list read held open across a session's end, which the page sees only at
   // its next read of the agent list (`ROW_POLL_MS`), after the seed and the page's first load.
   test("an issue list that answers after a live update took away the control the reader moved to leaves the focus on the body", async ({
@@ -267,16 +267,13 @@ test.describe("agents page", () => {
       await expect
         .poll(() => onBody(page), "the Reviewer's row went and the focus did not fall to the body")
         .toBe(true);
+      const offsets = await scrollOffsets(page);
+      const before = await offsets();
 
       release();
       // The issues have landed, which is when the list decides whether to take the focus.
       await expect(issueOption(planner, "CORE-1")).toBeVisible();
-      // The frames a move of the focus into the list's text box would take to come.
-      await nextFrames(page);
-      expect(
-        await onBody(page),
-        "the Issue list took the focus off the page's body a live update had left it on"
-      ).toBe(true);
+      await expectStillOnBody(page, offsets, before, "the Issue list answered");
       await expect(issueSearchIn(planner)).toHaveCount(1);
       await expect(issueSearchIn(planner)).not.toBeFocused();
     } finally {
@@ -908,9 +905,9 @@ test.describe("agents page", () => {
   // The send keeps the focus in the field it went from, so a focus on the page's body as it lands
   // says only that a control went, not who took it. Here the reader moves to the Reviewer's mark
   // while the send is out, and the Reviewer's session then ends with no act of theirs: its row
-  // goes and the focus falls to the body, where the send landing leaves it. On main the landing
-  // took any focus on the body for the send's own loss and put it back in the composer, pulling
-  // the reader into the box they had sent from.
+  // goes and the focus falls to the body, where the send landing leaves it, scrolling nothing. A
+  // landing that took any focus on the body for the send's own loss would put it back in the
+  // composer, pulling the reader into the box they had sent from.
   // SLOW(>=2s): a send held open across a session's end, which the page sees only at its next
   // read of the agent list (`ROW_POLL_MS`), after the seed and the page's first load.
   test("a send that lands after a live update took away the control the reader moved to leaves the focus on the body", async ({
@@ -947,16 +944,13 @@ test.describe("agents page", () => {
       await expect
         .poll(() => onBody(page), "the Reviewer's row went and the focus did not fall to the body")
         .toBe(true);
+      const offsets = await scrollOffsets(page);
+      const before = await offsets();
 
       send.release();
       // The composer clears only once the server has taken the message.
       await expect(composer).toHaveValue("");
-      // The frames a move of the focus back into the composer would take to come.
-      await nextFrames(page);
-      expect(
-        await onBody(page),
-        "the send landing took the focus off the page's body a live update had left it on"
-      ).toBe(true);
+      await expectStillOnBody(page, offsets, before, "the send landed");
       await expect(composer).not.toBeFocused();
     } finally {
       await context.close();

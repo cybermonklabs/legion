@@ -1,5 +1,4 @@
 import {
-  baseUrl,
   createAsk,
   createIssue,
   createProject,
@@ -10,10 +9,10 @@ import {
   patchIssue,
   resolveAsk,
   snoozeAsk,
-  userHeaders,
+  unsnoozeAsk,
 } from "./api";
 import { documentEditor, holdFirstRequest } from "./editor";
-import { nextFrames } from "./frames";
+import { expectStillOnBody, scrollOffsets } from "./frames";
 import { handTo } from "./hand-on";
 import {
   headControls,
@@ -703,8 +702,8 @@ test("on a phone the reading view answers a decision block, steps and approves a
 // moves to Un-snooze in the view's head, and the reader's other session ends the snooze in
 // Dispatch: the page reads the Inbox again through its live feed and Un-snooze goes, so the focus
 // falls to the body, where the block drawing leaves it, with no option pressed and nothing
-// scrolled. On main the view took any focus on the body as the block drew for the pick's own
-// loss, and pressed the option. The body and the option are read again two frames later, so a
+// scrolled. A view that took any focus on the body as the block drew for the pick's own loss
+// would press the option. The body and the option are read again two frames later, so a
 // late press fails the row too.
 // SLOW(>=2s): six questions seeded, then a decision block's document held open across a snooze
 // ended in another session, which the page reads through its live feed.
@@ -748,49 +747,20 @@ test("an option key's pick whose decision block draws after a live update took a
     const unsnooze = view.getByRole("button", { name: /^Un-snooze / });
     await unsnooze.focus();
     await expect(unsnooze).toBeFocused();
-    const ended = await fetch(new URL(`/api/v1/me/asks/${seed.decisionAskId}/snooze`, baseUrl), {
-      headers: await userHeaders("alice"),
-      method: "DELETE",
-    });
-    expect(ended.ok, "the other session's end of the snooze").toBe(true);
+    await unsnoozeAsk(seed.decisionAskId);
     await expect(unsnooze).toHaveCount(0);
     await expect
       .poll(() => onBody(page), "Un-snooze went and the focus did not fall to the page's body")
       .toBe(true);
-    // Every box that scrolls - its scroll size past its client size on an axis whose overflow is
-    // not visible - held as it stands now, so its offsets are read again from the same element.
-    const boxes = await page.evaluateHandle(() =>
-      Array.from(document.querySelectorAll("*")).filter((element) => {
-        const style = getComputedStyle(element);
-        return (
-          (element.scrollHeight > element.clientHeight && style.overflowY !== "visible") ||
-          (element.scrollWidth > element.clientWidth && style.overflowX !== "visible")
-        );
-      })
-    );
-    const offsets = () =>
-      page.evaluate(
-        (scrolling) => ({
-          boxes: scrolling.map((box) => [box.scrollTop, box.scrollLeft]),
-          window: [window.scrollX, window.scrollY],
-        }),
-        boxes
-      );
+    const offsets = await scrollOffsets(page);
     const before = await offsets();
 
     await held.continue();
     await expect(block).toContainText(DECISION_QUESTION);
     const option = block.getByRole("radio", { exact: true, name: "Ledger first" });
     await expect(option).toBeAttached();
-    await expect
-      .poll(() => onBody(page), "the focus stayed on the page's body as the block drew")
-      .toBe(true);
-    await nextFrames(page);
-    expect(await onBody(page), "the focus left the page's body a frame after the block drew").toBe(
-      true
-    );
+    await expectStillOnBody(page, offsets, before, "the block drew");
     await expect(option, "the pick pressed the option once the block drew").not.toBeChecked();
-    expect(await offsets(), "the page or a box in it scrolled as the block drew").toEqual(before);
   } finally {
     await alice.close();
   }
