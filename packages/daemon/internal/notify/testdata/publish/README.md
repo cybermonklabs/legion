@@ -112,8 +112,10 @@ It runs listeners and up to five NATS servers, and compiles the listener, so it 
 it in a build Job, never in an issue pod. The Job that made these fixtures:
 
 - Job `infra-4382-p2-capture-fkm66`, namespace `builds`, cluster `theorem-us-central1` (project
-  `theorem-agent-infra`), on 2026-11-29, in the image `golang:1.27.3-alpine`
-  (`mirror.gcr.io/library/golang@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb`).
+  `theorem-agent-infra`), on 2026-11-29, outside CI, in the image `golang:1.27.3-alpine` at
+  `sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb`: the digest of the row
+  `golang-1.27.3-alpine-d200d2dd` of `.github/ci-images.yaml`, whose copy in this repository's CI
+  package holds the same bytes.
   It cloned this repository over https with no token, checked out
   `0744e763f40678ea1fa443833bc749711daae77b`, put `capture.sh` and `capture/main.go` beside it
   from `gs://theorem-build-io/in/infra/infra-4382-p2-capture/r5/inputs.tgz`, and ran
