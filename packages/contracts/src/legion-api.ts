@@ -3061,13 +3061,26 @@ export const LegionWaveReleaseRequest = z.strictObject({
   issues: z.array(nonEmptyString),
 });
 
+/** The commit a caller of `sign_off` or `request_backward_move` read, as GitHub spells a head: 40
+ * lower-case hexadecimal characters (the daemon API entry 20261129201812 (review-commit)). The
+ * daemon refuses a commit of any other shape `400 INVALID_COMMIT`, recording nothing. */
+export const legionReviewedCommit = z
+  .string()
+  .regex(/^[0-9a-f]{40}$/, { message: "commit is 40 lower-case hexadecimal characters, a head" });
+
 /** `api.PhaseBackwardRequest`, a request to return an issue to an earlier phase: a phase worker's
  * on its own issue, or an architect's on an issue it owns, from `accepting`. An architect may own
  * more issues than its own, so its request names `issue` (required for that grant); a phase
  * worker's grant names its own issue, so `issue` may be left out and, when given, must be the
  * grant's (`ISSUE_NOT_GRANTS`). Since entry 20261125161152 (gate-basis), the daemon refuses it on an issue in
  * `awaiting_children` (`WAITING_ON_CHILDREN`, naming its open Dispatch children and the start it
- * holds), which stands in no phase a move back acts on (dispatch://INFRA-3320, R11). */
+ * holds), which stands in no phase a move back acts on (dispatch://INFRA-3320, R11). Since entry
+ * 20261129201812 (review-commit) it takes `commit`, the commit the caller read (`legionReviewedCommit`):
+ * the owner names it on a move of a review step of its own that waited for a merge forward that
+ * landed, and the daemon records it as that step's reviewed commit, refuses the head the merge
+ * replaced (`HANDOFF_HEAD_MERGED_FORWARD`) and, from a caller on that entry, a move there that names
+ * none (`OWNER_COMMIT_REQUIRED`). While a merge forward asked of the owner is open, the owner's move
+ * of a step of its own told before the ask is refused `OWNER_STEP_WAITS_FOR_MERGE_FORWARD`. */
 export const LegionPhaseBackwardRequest = z.strictObject({
   grantId: nonEmptyString,
   to: z.enum(LEGION_PHASE_BACKWARD_TARGETS),
@@ -3077,6 +3090,7 @@ export const LegionPhaseBackwardRequest = z.strictObject({
    * deployment roles' contract entry): the daemon judges it as it judges a failed step's
    * `returnTo`, and `to` must be the phase that step runs as. */
   returnTo: z.number().int().positive().optional(),
+  commit: legionReviewedCommit.optional(),
 });
 
 /** `api.PhaseRetryRequest`, the retry-or-escalate decision of the architect that owns a held issue.
@@ -3117,10 +3131,13 @@ export const LegionEscalateRequest = z.strictObject({
  * Dispatch child of the issue is open (`SIGNOFF_CHILD_OPEN`, naming each with its Dispatch
  * status): the daemon answers the first of the three that holds (dispatch://INFRA-3320, R8). On an
  * issue in `awaiting_children` it is refused `WAITING_ON_CHILDREN`, naming its open Dispatch
- * children and the start it holds, before any of those (R11). */
+ * children and the start it holds, before any of those (R11). Since entry 20261129201812
+ * (review-commit) it takes `commit`, the commit the caller read (`legionReviewedCommit`), as
+ * `LegionPhaseBackwardRequest` does. */
 export const LegionSignOffRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
+  commit: legionReviewedCommit.optional(),
 });
 
 /** `api.CompleteStepRequest`, the owner's report of a step of its own (the daemon API entry

@@ -749,7 +749,7 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
     // Every field the operation does not take is named, as a phase op's refusal names them.
     [
       { op: "sign_off", issue: "LEGION-208", reason: "approved", note: "x" },
-      'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue',
+      'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue, commit',
     ],
     [
       { op: "release_children", issues: ["LEGION-209"], reason: "wave 2" },
@@ -928,6 +928,50 @@ test("a workflow refusal tells the agent both its code and message", async () =>
     isError: true,
     details: {},
   });
+});
+
+// The daemon API entry 20261129201812 (review-commit): sign_off names the head the owner read in
+// `commit`, which the real client posts to `/legion/v1/signoff` as the agent gave it; a sign-off
+// that names none posts no such field, and one of another shape is refused before any request.
+test("sign_off posts the commit it names to the sign-off route, and none where it names none", async () => {
+  const head = "c0ffee".padEnd(40, "0");
+  const { posted, daemon } = goldenDaemon({
+    "/legion/v1/grants": ["grant.json", "grant.json"],
+    "/legion/v1/signoff": ["signoff.json", "signoff.json"],
+  });
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => claimSession("architect"),
+  });
+  const signOff = (parameters: Record<string, unknown>) =>
+    tool.execute(
+      "",
+      { op: "sign_off", issue: "LEGION-208", ...parameters },
+      undefined,
+      undefined,
+      context()
+    );
+  await expect(signOff({ commit: head })).resolves.toMatchObject({ details: {} });
+  await expect(signOff({})).resolves.toMatchObject({ details: {} });
+  await expect(signOff({ commit: head.toUpperCase() })).resolves.toMatchObject({
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: "sign_off's commit is the head you read, 40 lower-case hexadecimal characters. Nothing was sent",
+      },
+    ],
+  });
+  expect(posted.filter(([route]) => route === "/legion/v1/signoff")).toEqual([
+    ["/legion/v1/signoff", { grantId: "grant-for-one-command", issue: "LEGION-208", commit: head }],
+    ["/legion/v1/signoff", { grantId: "grant-for-one-command", issue: "LEGION-208" }],
+  ]);
 });
 
 /** The root LEGION-208's spec (version 4) and Verification document (version 2), and its

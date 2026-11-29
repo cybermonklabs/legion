@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+    The `legion` tool's `sign_off` and `request_backward_move` take an optional `commit`, the head
+    the agent read, and send it only where the agent gives one. The owner names it where a merge
+    forward landed while its step waited: the landed head, which the daemon names when it tells the
+    step again. `sign_off` refuses a commit that is not 40 lower-case hexadecimal characters before
+    it sends anything.
+time: 2026-11-29T21:03:05Z
+custom:
+    Issue: INFRA-4382

@@ -16,6 +16,7 @@ import {
   LegionPlanRegisterRequest,
   type LegionState,
   legionPlanRatingLoneField,
+  legionReviewedCommit,
 } from "@legion/contracts/legion-api";
 import {
   OPEN_BLOCK_ASK_THE_HUMAN,
@@ -156,7 +157,7 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   stop_task: ["issue", "task"],
   release_children: ["issues"],
   retry_or_escalate: ["issue", "decision", "reason"],
-  sign_off: ["issue"],
+  sign_off: ["issue", "commit"],
   complete_step: [
     "issue",
     "step",
@@ -730,7 +731,7 @@ function toolSchema(pi: PiApi): unknown {
     commit: z
       .string()
       .describe(
-        "complete_step's commit of a review step of yours (your reviewer step, your acceptance): the commit you reviewed, which it requires. The daemon records it as the commit that step's next run reads from. A report of any other step takes its commit from the workspace and its handoff record, as handoff_complete does"
+        "complete_step's commit of a review step of yours (your reviewer step, your acceptance): the commit you reviewed, which it requires. The daemon records it as the commit that step's next run reads from. A report of any other step takes its commit from the workspace and its handoff record, as handoff_complete does. sign_off's and request_backward_move's commit, which each sends only where you give one: the head you read, 40 lower-case hexadecimal characters. Name it where a merge forward landed while your step waited, the landed head the daemon told that step again: the daemon records it as the step's reviewed commit, and refuses there the head the merge replaced (HANDOFF_HEAD_MERGED_FORWARD) and a call that names none (OWNER_COMMIT_REQUIRED)"
       )
       .optional(),
     to: phaseOp.to,
@@ -1133,6 +1134,10 @@ export function createLegionTool(deps: {
         "where no tester step comes before acceptance, with a reason that tells the implementer to run those checks on the head " +
         "merged with the base tip, in a checkout of its own, push that merge nowhere and record each result at the head with that " +
         "base commit) with request_backward_move. " +
+        "At your own acceptance, sign_off names in commit the head you read where a merge forward landed while the acceptance waited, " +
+        "the landed head the daemon told it again: the daemon records it, refuses the head the merge replaced (HANDOFF_HEAD_MERGED_FORWARD) " +
+        "and a sign-off there that names none (OWNER_COMMIT_REQUIRED), and refuses every end of a step of yours while a merge forward " +
+        "asked of you is open (OWNER_STEP_WAITS_FOR_MERGE_FORWARD): merge, and end the step once the daemon tells it to you again. " +
         "Run each one to done; unless its pull request has merged, the next admission pass moves the parent to awaiting_children " +
         "and it comes back by itself to the first step after the implementer's that its task runs, and otherwise you sign off again. " +
         "The daemon takes the owning architect's done, backlog, icebox or triage on a child as it takes a person's move. " +
@@ -1650,9 +1655,20 @@ export function createLegionTool(deps: {
             // A repeat after a sign-off that landed finds the issue out of accepting, at its task's next
             // step or in retro, and changes nothing.
             const issue = requiredString(parameters, operation, "issue");
+            // The head the owner read (the daemon API entry 20261129201812 (review-commit)), sent
+            // only where the agent gives one, and refused here, before any request, in another
+            // shape than a head's, as the daemon refuses it (INVALID_COMMIT).
+            const { commit } = parameters;
+            if (commit !== undefined && !legionReviewedCommit.safeParse(commit).success) {
+              throw new Error(
+                "sign_off's commit is the head you read, 40 lower-case hexadecimal characters. Nothing was sent"
+              );
+            }
+            const named = typeof commit === "string" ? { commit } : {};
             await retryWhileDaemonRestarts(
               "sign_off",
-              async () => client.signOff({ grantId: await mintClaimGrant(client, active), issue }),
+              async () =>
+                client.signOff({ grantId: await mintClaimGrant(client, active), issue, ...named }),
               restart
             );
             return jsonSuccess({});

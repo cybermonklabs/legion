@@ -163,6 +163,11 @@ function returnTo(op: "handoff_complete" | "request_backward_move") {
   return z.number({ error }).int({ error }).min(1, { error });
 }
 
+/** `request_backward_move`'s refusal of a `commit` of another shape than a head's, which the daemon
+ * refuses `INVALID_COMMIT` (`legionReviewedCommit` of `@legion/contracts`). */
+const REVIEWED_COMMIT_SHAPE =
+  "request_backward_move's commit is the head you read, 40 lower-case hexadecimal characters";
+
 /** The refusal of the fields `refused` that `op` does not take: each named, then once the fields
  * `op` takes (`takes`), so the agent's next call can be right. The one wording every `legion`
  * tool refuses an unknown field in, a phase op's and pi-legion's own operations' alike. */
@@ -263,6 +268,13 @@ export const PhaseOpArguments = z.discriminatedUnion(
       // The step the move returns to, by its place in the task: the daemon takes the place and
       // refuses a `to` that is not the phase that step runs as.
       return_to: returnTo("request_backward_move").optional(),
+      // The head the owner read at a review step of its own (the daemon API entry 20261129201812
+      // (review-commit)), sent only where the agent gives one: the daemon records it where the
+      // step waited for a merge forward that landed, and refuses one of another shape.
+      commit: z
+        .string({ error: REVIEWED_COMMIT_SHAPE })
+        .regex(/^[0-9a-f]{40}$/, { error: REVIEWED_COMMIT_SHAPE })
+        .optional(),
     }),
     // The signal carries one field of the agent's: the round its update message named, which the
     // daemon takes the answer for and no other. The claim says who answers, and the plugin
@@ -349,7 +361,11 @@ export const PHASE_OP_SENTENCES = {
     "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task. " +
     "A move back counts no review round: only a review's request for changes or the fail of a step of the type review counts one. " +
     "A move to `step` goes to the one earlier step that runs as `step`. Where two do, `return_to` names the one, by its place in the task. " +
-    "A move to another phase that two earlier steps run as goes to the later of them, unless `return_to` names the earlier one. ",
+    "A move to another phase that two earlier steps run as goes to the later of them, unless `return_to` names the earlier one. " +
+    "The owner moving back a review step of its own names in `commit` the head it read where a merge forward landed while the step waited, " +
+    "the landed head the daemon told the step again: the daemon records it as the step's reviewed commit, refuses the head the merge replaced " +
+    "(HANDOFF_HEAD_MERGED_FORWARD) and a move there with no commit (OWNER_COMMIT_REQUIRED), and refuses every end of a step of the owner's " +
+    "while a merge forward asked of the owner is open (OWNER_STEP_WAITS_FOR_MERGE_FORWARD). ",
   readBuild:
     "read_build reports the build this process runs: the plugin package and version the process loaded, and the contract that build speaks. " +
     "It also reports the contract the daemon states on its answer to the health route. " +
@@ -726,6 +742,7 @@ export async function executePhaseOp(
         reason: args.reason,
         ...(issue === undefined ? {} : { issue }),
         ...(args.return_to === undefined ? {} : { returnTo: args.return_to }),
+        ...(args.commit === undefined ? {} : { commit: args.commit }),
       });
       return {};
     }

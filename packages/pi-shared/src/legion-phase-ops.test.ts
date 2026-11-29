@@ -800,6 +800,37 @@ test("request_backward_move sends return_to as returnTo", async () => {
   );
 });
 
+// The daemon API entry 20261129201812 (review-commit): the owner's move back of a review step of
+// its own names the head it read, `commit`, which `PhaseOpArguments` takes and `executePhaseOp`
+// puts on the body it posts to `/legion/v1/phase/backward`; a move that names none sends none, and
+// a commit of another shape is refused before any request.
+test("request_backward_move sends the commit it names, and none where it names none", async () => {
+  const head = "c0ffee".padEnd(40, "0");
+  const { ops, routes, posted } = runtime({ ...implementer, role: "architect" });
+  const move = {
+    op: "request_backward_move",
+    issue: "LEGION-208",
+    to: "implementing",
+    reason: "The merge broke the cache.",
+  } as const;
+  await expect(executePhaseOp(ops, { ...move, commit: head })).resolves.toEqual({});
+  expect(routes).toEqual(["/legion/v1/grants", "/legion/v1/phase/backward"]);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    to: "implementing",
+    reason: "The merge broke the cache.",
+    issue: "LEGION-208",
+    commit: head,
+  });
+  await executePhaseOp(ops, move);
+  expect(posted.at(-1)).not.toHaveProperty("commit");
+  const sent = posted.length;
+  await expect(executePhaseOp(ops, { ...move, commit: head.toUpperCase() })).rejects.toThrow(
+    "request_backward_move's commit is the head you read, 40 lower-case hexadecimal characters"
+  );
+  expect(posted.length).toBe(sent);
+});
+
 // A daemon from before the roles of a deployment refuses a move to `step` and a move that names
 // `returnTo` with a 400, and moves nothing. The bodies below are what such a daemon answered,
 // measured at main `c83e17bb1512`, a daemon from before the deployment roles' contract entry, by
