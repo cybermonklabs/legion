@@ -597,9 +597,9 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 // A stop that handed nothing back releases the hold only once a flush answers or its connection
 // has closed (heldDurable.handBacksReached), and the release closes the hold's Lost as a loss
 // does. An earlier delivery under the same hold, sealed with a hand-back, keeps its loss watcher
-// until a flush confirms that hand-back or Lost closes (heldDurable.watchLoss). A release marked
-// settled only for the latest delivery leaves that watcher reading the release as a loss, which
-// can sever the connection (lostWith).
+// until bus.Client.ConfirmMarked answers true or Lost closes (heldDurable.watchLoss). A release
+// marked settled only for the latest delivery leaves that watcher reading the release as a loss,
+// which can sever the connection (lostWith).
 //
 // The row's holder takes the hold and the durable by hand, through a relay it can freeze
 // (testnats.StallRelay.Freeze). Its first delivery hands its one message back, with a delay that

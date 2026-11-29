@@ -46,10 +46,10 @@ const standbyLogEvery = 30 * time.Second
 // reports itself lost intakeHoldMargin before it lapses, so the holder stops delivering before any
 // standby can take it. A holder that dies is to be replaced within intakeHoldTTL plus one
 // durableBindInterval of its death. No code holds that bound:
-// TestADeadHolderIsReplacedWithinTheStatedBoundAtTheWorstPhase asserts it at the worst phase, a
-// death the instant after a renewal, whose hold lapses the whole of intakeHoldTTL after the death.
-// The bound holds only while Postgres answers the take-over's statements. The holder checks that
-// the durable still delivers to it on the same interval it renews (heldDurable.check).
+// TestADeadHolderIsReplacedWithinTheStatedBoundAtTheWorstPhase asserts it at the worst phase
+// (worstPhasePoll). The bound holds only while Postgres answers the take-over's statements. The
+// holder checks that the durable still delivers to it on the same interval it renews
+// (heldDurable.check).
 const (
 	intakeHoldTTL    = 15 * time.Second
 	intakeHoldRenew  = 5 * time.Second
@@ -776,12 +776,12 @@ func (d *heldDurable) releaseHold(hold *duty.Hold, lapse bool) {
 //
 // A delivery that handed nothing back is flushed too, for its handlers' acknowledgements: one still
 // in nats.go's buffer or the socket's kernel send queue when the hold is released can reach the
-// server after a standby has read the durable's state, and that standby is then delivered the
-// message again. The flush waits for no acknowledgement written on an earlier socket of the
-// connection (bus.Client.ConfirmMarked), nor for one nats.go had not taken when its handler went on
-// without it (callNATS). Its answer is false, too, while a hand-back of an earlier delivery stopped
-// under the same hold is unconfirmed, since it confirms every marked hand-back of every delivery
-// (bus.Client.ConfirmMarked).
+// server after a standby has read the durable's state, and a standby that then creates the durable
+// again is delivered the message again. The flush waits for no acknowledgement written on an
+// earlier socket of the connection (bus.Client.ConfirmMarked), nor for one nats.go had not taken
+// when its handler went on without it (callNATS). Its answer is false, too, while a hand-back of an
+// earlier delivery stopped under the same hold is unconfirmed, since it confirms every marked
+// hand-back of every delivery (bus.Client.ConfirmMarked).
 func (d *heldDurable) handBacksReached(ctx context.Context, delivery *intakeDelivery, hold *duty.Hold) bool {
 	if delivery == nil || !delivery.handedBack() {
 		return d.flushHandBacks()

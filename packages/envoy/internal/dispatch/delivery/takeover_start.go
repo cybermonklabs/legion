@@ -77,8 +77,9 @@ func takeOverConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig,
 // takeOverConfig's, with the deployed durable's own DeliverPolicy, OptStartSeq and OptStartTime,
 // which nats-server refuses to change in an update (checkNewConsumerConfig, server/consumer.go
 // v2.15.1). ok is false unless deployed is a push durable and the config agrees with it on every
-// other natsgo.ConsumerConfig field an update cannot change, and on those that select what the
-// durable delivers. A durable for which it is false is created again at its floor (takeOver).
+// other natsgo.ConsumerConfig field an update cannot change, on its DeliverGroup, and on those that
+// select what the durable delivers. A durable for which it is false is created again at its floor
+// (takeOver).
 func keptConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig) (natsgo.ConsumerConfig, bool) {
 	was := deployed.Config
 	config := takeOverConfig(deployed, wanted, 0)
