@@ -223,11 +223,14 @@ func lapseRequestKeyLease(t *testing.T, rig *keyedRig, key string) {
 	setRequestKeyLeaseAge(t, rig, key, contracts.IdempotencyLease+time.Second)
 }
 
-// setRequestKeyLeaseAge sets leased_at age before the database clock, which judges expiry.
-// No age is negative: a lease staged ahead would keep its window open whatever the product
-// checks, so each repeat reads a lease the window can end.
+// setRequestKeyLeaseAge sets leased_at to age before the database's now(), which judges expiry.
+// It refuses a negative age: a lease staged ahead would keep its window open whatever the
+// product checks, so each repeat reads a lease the window can end.
 func setRequestKeyLeaseAge(t *testing.T, rig *keyedRig, key string, age time.Duration) {
 	t.Helper()
+	if age < 0 {
+		t.Fatalf("set the age of the lease for %s: %v would stage it ahead of the database's now()", key, age)
+	}
 	tag, err := rig.database.Pool.Exec(testwait.Context(t), `
 		update request_keys set leased_at = now() - make_interval(secs => $2)
 		where login = 'alice' and idempotency_key = $1 and leased_at is not null`, key, age.Seconds())
@@ -464,7 +467,7 @@ func (b *countingBody) Read(p []byte) (int, error) {
 // only to be told to wait. Its body is read to its end, discarded and written only to the digest it
 // is judged by once it has arrived (TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived); here
 // the first still runs, so it is 409 KEY_IN_FLIGHT. With the temporary directory gone, a spool
-// would answer 500. Stage the first lease so the repeat reads it as live under load.
+// would answer 500.
 func TestAnInFlightRepeatIsJudgedWithoutSpoolingItsBody(t *testing.T) {
 	// Not parallel: it sets the environment variable TMPDIR of the whole process (t.Setenv in
 	// unspooled).
