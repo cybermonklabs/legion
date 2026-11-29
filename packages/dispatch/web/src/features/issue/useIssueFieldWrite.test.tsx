@@ -9,6 +9,7 @@ import { NetworkError } from "../../api/client";
 import type { Issue, IssueDetails } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { writesOf } from "../writes/write-store";
 import { useIssueAssignee } from "./useIssueAssignee";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -249,6 +250,49 @@ test("a pick waiting behind a save is still saved when a pick on another issue w
       ["CORE-1", { assignee: "bob" }],
     ]);
     expect(sent.filter(([key]) => key === "CORE-2")).toEqual([["CORE-2", { assignee: "carol" }]]);
+  } finally {
+    hook.unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+// A picker reused for another issue cannot report a refusal of the old issue under the new one.
+// The write store keeps that refusal instead, including after a shell Retry fails.
+test("a refusal after the picker moves to another issue stays in Pending changes", async () => {
+  const first = Promise.withResolvers<Issue>();
+  const retry = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches()
+    .mockImplementationOnce(() => first.promise)
+    .mockImplementationOnce(() => retry.promise);
+  let issueKey = "CORE-1";
+  const { client, hook } = renderOnQueue(() => useIssueAssignee(issueKey, hosts[issueKey] ?? null));
+  const writes = writesOf(client);
+  const reason = new Error("Dispatch refused the assignee");
+
+  try {
+    await act(async () => hook.result.current.submit("alice"));
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    issueKey = "CORE-2";
+    hook.rerender();
+    await act(async () => first.reject(reason));
+
+    expect(writes.rows()).toEqual([
+      expect.objectContaining({ refusal: reason, status: "refused", target: "issue:CORE-1" }),
+    ]);
+    expect(hook.result.current).toMatchObject({ failed: false, retry: undefined, shown: "dave" });
+
+    const [refused] = writes.rows();
+    if (refused === undefined) throw new Error("The refusal is not in Pending changes.");
+    issueKey = "CORE-1";
+    hook.rerender();
+    await act(async () => writes.retry(refused.id));
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(2));
+    await act(async () => retry.reject(reason));
+
+    expect(writes.rows()).toEqual([
+      expect.objectContaining({ refusal: reason, status: "refused", target: "issue:CORE-1" }),
+    ]);
+    expect(hook.result.current.failed).toBe(false);
   } finally {
     hook.unmount();
     patchIssue.mockRestore();

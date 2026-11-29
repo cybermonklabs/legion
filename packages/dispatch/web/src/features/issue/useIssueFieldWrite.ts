@@ -1,5 +1,5 @@
 import { notifyManager, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { WriteMethod } from "../../api/client";
 import { newSendKey } from "../../lib/send-key";
@@ -120,18 +120,19 @@ function stoppedPickNote(refused: Refused<unknown>, stopped: SendStoppedError): 
  * field, or else the value Dispatch last answered for it and reads the issue again
  * (`issue-field-writes.ts`).
  *
- * The picker shows its own refusal (`inline`), so the shell's indicator shows the write only
- * while it is out. A refused pick with no newer live write of its field - a pick, a board move to
- * another lane, out or still waiting its turn on its board (`newerWriteOf`) - shows the server's
- * reason with Retry; one with a newer live write shows the reason with no Retry, since the screen
- * shows that newer write and a Retry would join behind it and be stored last. That report ends
- * once a newer write of the field lands or the reader picks the field again, in this picker or
- * any other, and offers Retry once every newer write of the field has ended without landing -
- * refused or discarded - since the refused pick then has no newer live write of its field. A pick
- * the reader stopped is reported in the words of a write that may have landed (`stoppedPickNote`),
- * never the stop's own, which are a composer's. A pick of the value the reader stopped, on the
- * issue it was of, is that press made again under its key, so Dispatch answers it with what it
- * did.
+ * If the picker is still mounted for the pick's issue and field when the refusal arrives, it
+ * shows the refusal itself (`inline`). Otherwise the shell's indicator keeps the refusal and
+ * handles any Retry, including refusals of that Retry. An inline refusal with no newer live
+ * write of its field - a pick, a board move to another lane, out or still waiting its turn on
+ * its board (`newerWriteOf`) - reports the server's reason with Retry. One with a newer live
+ * write reports the reason with no Retry, since the screen shows that newer write and a Retry
+ * would join behind it and be stored last. That report ends once a newer write of the field
+ * lands or the reader picks the field again, in this picker or any other. It offers Retry once
+ * every newer write of the field has ended without landing - refused or discarded - since the
+ * refused pick then has no newer live write of its field. An inline pick the reader stopped is
+ * reported in the words of a write that may have landed (`stoppedPickNote`), never the stop's
+ * own, which are a composer's. A pick of the value the reader stopped, on the issue it was of,
+ * is that press made again under its key, so Dispatch answers it with what it did.
  *
  * Every byte a pick sends rides in it: its issue, its field and its value (`IssueFieldPick`),
  * which its request, its line and its label are made from, and Retry makes the refused pick
@@ -178,15 +179,29 @@ export function useIssueFieldWrite<F extends IssueField>(
   const stopped = useRef<{ readonly key: string; readonly pick: IssueFieldPick } | undefined>(
     undefined
   );
+  // A layout effect tracks the committed picker, including a removal before passive effects run.
+  const picker = useRef<Pick<IssueFieldPick, "field" | "issueKey"> | undefined>(undefined);
+  useLayoutEffect(() => {
+    picker.current = { field, issueKey };
+    return () => {
+      picker.current = undefined;
+    };
+  }, [field, issueKey]);
   /** Joins `pick` to its line under `key`, takes out the picks of its field it replaces, and
    *  reports what becomes of it, and of `hold`, which draws it. */
   const join = (pick: IssueFieldPick, key: string, hold: Held<Value>): void => {
     /** Ends `hold`, unless a newer pick here holds the picker. */
     const release = () => setHeld((current) => (current === hold ? undefined : current));
     const request = pickRequest(pick);
+    let inline = true;
     const press = writes.run({
       detail: pick,
-      inline: true,
+      inline: () => {
+        const current = picker.current;
+        // A Retry from the indicator has no caller to report its refusal here.
+        inline = inline && current !== undefined && sameField(current, pick);
+        return inline;
+      },
       key,
       kind: issueFieldWrite,
       label: pickLabel(pick),
@@ -211,9 +226,8 @@ export function useIssueFieldWrite<F extends IssueField>(
       (error: unknown) => {
         setOut((count) => count - 1);
         release();
-        // Taken out - by a newer pick here, or by the reader's Discard in the Pending changes
-        // list: no refusal of Dispatch's.
-        if (error instanceof WriteDiscardedError) return;
+        // A discarded pick has no refusal, and a refusal kept by the indicator is shown there.
+        if (error instanceof WriteDiscardedError || !inline) return;
         const refusal = error instanceof Error ? error : new Error(String(error));
         if (retriesUnderItsKey(refusal)) stopped.current = { key, pick };
         // Where a newer live write of the field is left in the line, the screen shows it, and the
