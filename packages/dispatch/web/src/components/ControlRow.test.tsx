@@ -999,9 +999,11 @@ test("on a phone the row draws the page's bar in its first line's place, and its
     expect(panel.parentElement).toBe(document.body);
     expect(row().contains(panel)).toBe(false);
     expect(lines()).toEqual([bar, expect.any(HTMLElement)]);
-    // What the page puts first, then the row's own line, which carries the row's name.
-    const line = panel.querySelector<HTMLElement>('[data-control="control-row"]');
+    // What the page puts first, then the row's own line, which is no second control row: the
+    // page holds one element that carries the row's mark, the row itself.
+    const line = panel.lastElementChild;
     expect(line).not.toBeNull();
+    expect(document.querySelectorAll('[data-control="control-row"]')).toHaveLength(1);
     expect(
       within(panel)
         .getAllByRole("link")

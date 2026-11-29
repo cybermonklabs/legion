@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { CONTROL } from "../web/src/components/control-names";
-import { control, controlRow, openFilterPanel } from "./filters";
+import { control, openFilterPanel, rowControls } from "./filters";
 import { isPhone } from "./reading-pane";
 import { expandedState, settledState } from "./settled";
 
@@ -130,7 +130,7 @@ export async function closeAssigneeFilter(page: Page): Promise<void> {
   await page.keyboard.press("Escape");
   await expect(assigneeOptions(page)).toHaveCount(0);
   const panel = page.getByRole("dialog", { name: "Filter" });
-  const panelTrigger = control(controlRow(page), CONTROL.panelTrigger);
+  const panelTrigger = control(rowControls(page), CONTROL.panelTrigger);
   if ((await expandedState("the row's filter trigger", panelTrigger)) === "open") {
     await page.keyboard.press("Escape");
     await expect(panel).toHaveCount(0);

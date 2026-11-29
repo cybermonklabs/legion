@@ -15,7 +15,7 @@
 import { expect, type Locator } from "@playwright/test";
 
 import { CONTROL, type ControlName, type ControlSize } from "../web/src/components/control-names";
-import { control, controlRow } from "./filters";
+import { control, controlRow, rowControls } from "./filters";
 import { stubbed } from "./stub/stub-test";
 import {
   drawnControlNames,
@@ -183,7 +183,7 @@ test("no narrowing, panel, display menu or selection moves the first row of a li
         if (run === surface.panel) {
           await page.keyboard.press("Escape");
           await expect(
-            control(controlRow(surface.root), CONTROL.panelTrigger),
+            control(rowControls(surface.root), CONTROL.panelTrigger),
             `${where}: Escape left the filter panel open`
           ).toHaveAttribute("aria-expanded", "false");
         }

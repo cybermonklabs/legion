@@ -309,8 +309,8 @@ export interface ControlRowProps {
    *  line - the trigger, the page's own controls and the display menu - in that panel
    *  (`AnchoredPanel`), anchored under that control, over the page. The chips line stays under
    *  the bar. So the row is one component whose parts stand in three places: the bar and the
-   *  chips line in the page, which is the row's own box, and its first line in the panel, which
-   *  carries the row's `data-control` too while it is drawn, since it is the row's own line.
+   *  chips line in the page, which is the row's own box and the one element that carries the
+   *  row's `data-control`, and its first line in the panel, which is the row's line and no row.
    *  Opening the panel moves no row, and the panel is dismissed as every panel is: Escape, or
    *  Tab past its ends, closes it and hands the focus back to the bar's control, and a press
    *  outside it closes it and leaves the focus where the press put it. A panel opened from it -
@@ -692,12 +692,9 @@ export function ControlRow({
         >
           {phone.lead}
           {/* The row's first line, one control under another: the row's own line, which stands
-              here while the panel is open, so it carries the row's name. */}
-          <div
-            className="flex flex-col items-start gap-2"
-            data-control={CONTROL.controlRow}
-            ref={lineRef}
-          >
+              here while the panel is open, and no second control row, so it carries no row's
+              mark; the row counts a focus in it as one in its slots (`lineRef`). */}
+          <div className="flex flex-col items-start gap-2" ref={lineRef}>
             {firstLine}
           </div>
         </AnchoredPanel>

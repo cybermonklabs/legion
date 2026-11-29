@@ -12,7 +12,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { CONTROL, type ControlName } from "../web/src/components/control-names";
 import { shownAgentRows } from "./agents";
 import { createAsk, createIssue, createIssueArtifact, createProject, patchIssue } from "./api";
-import { control, controlRow, openFilterPanel } from "./filters";
+import { control, controlRow, openFilterPanel, rowControls } from "./filters";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
 import { isPhone } from "./reading-pane";
@@ -294,10 +294,11 @@ export async function gapBoxes(root: Locator, top: number, bottom: number): Prom
 }
 
 /** The surface's own display menu, opened unless it is open already: the trigger is found by
- *  its `data-control` inside this surface's row, so a drawer over a page that draws one of its
- *  own opens the drawer's. */
+ *  its `data-control` inside this surface's row (`rowControls`, which on a phone's Inbox takes in
+ *  the panel Inbox options opens), so a drawer over a page that draws one of its own opens the
+ *  drawer's. */
 export async function openDisplay(page: Page, within: Locator | Page): Promise<Locator> {
-  const trigger = control(controlRow(within), CONTROL.displayMenu);
+  const trigger = control(rowControls(within), CONTROL.displayMenu);
   if ((await expandedState("the surface's View menu", trigger)) === "shut") await trigger.click();
   const menu = page.getByRole("dialog", { name: "View" });
   await expect(menu).toHaveCount(1);
@@ -312,7 +313,7 @@ export async function openDisplay(page: Page, within: Locator | Page): Promise<L
  * itself, which then closes.
  */
 export async function closeControlPanel(within: Locator | Page): Promise<void> {
-  const trigger = control(controlRow(within), CONTROL.panelTrigger).first();
+  const trigger = control(rowControls(within), CONTROL.panelTrigger).first();
   if ((await expandedState("the row's filter trigger", trigger)) === "open") await trigger.click();
   await expect(trigger).toHaveAttribute("aria-expanded", "false");
 }
@@ -358,9 +359,11 @@ export async function resetScroll(page: Page, firstRow: Locator): Promise<void> 
 
 /** The Inbox, at `/`, with its first row drawn. On a phone (`isPhone`) its row's first line - the
  *  Filter trigger, Mark all read, Blocked on you and View - stands in the panel Inbox options
- *  opens over the page (`ControlRow`'s `phone`): the surface is read through the body, which holds
- *  the page and that panel, its row is the one in the page, and each act that reaches the first
- *  line opens that panel first (`showPhoneOptions`), which does nothing on a wider page. */
+ *  opens over the page (`ControlRow`'s `phone`), which is no second control row: the surface is
+ *  read through the body, which holds the page and that panel, its row is every element there
+ *  that carries the row's mark, and each act that reaches the first line opens that panel first
+ *  (`showPhoneOptions`), which does nothing on a wider page, and finds its controls there
+ *  (`rowControls`). */
 async function openInbox(page: Page): Promise<Surface> {
   const main = page.getByTestId("main-content");
   const phone = isPhone(page);
@@ -371,7 +374,7 @@ async function openInbox(page: Page): Promise<Surface> {
   return {
     name: "Inbox",
     root,
-    row: controlRow(main),
+    row: controlRow(root),
     firstRow,
     head: main.getByRole("heading", { level: 1, name: "Inbox" }),
     narrow: async () => {

@@ -971,8 +971,9 @@ test("the Inbox's chips that the line has no room for are listed behind one +N m
 /** Where the keyboard focus is, as the chips line reads it: on a chip, by its name, of the line or
  *  of the panel its `+N more` opens; on the row's filter trigger; on Clear filters; or anywhere
  *  else - the body included - with how much of the focused element the reader can see. On a phone
- *  the filter trigger stands in the panel Inbox options opens (`ControlRow`'s `phone`), and with
- *  that panel shut its place is Inbox options, in the bar at the head of the row. */
+ *  the filter trigger stands in the panel Inbox options opens (`ControlRow`'s `phone`), which is
+ *  no control row, and with that panel shut its place is Inbox options, in the bar at the head of
+ *  the row. */
 async function focusInRow(
   row: Locator
 ): Promise<{ where: "chip" | "trigger" | "clear" | "elsewhere"; label: string; whole: boolean }> {
@@ -981,9 +982,9 @@ async function focusInRow(
       const shown = new Function(`return (${measure})`)() as typeof shownOf;
       const focused = document.activeElement;
       // The panel `+N more` opens is drawn on the page's body, outside the row, and is named as
-      // `+N more` is.
+      // `+N more` is; so is the panel a phone's Inbox options opens, which holds the trigger.
       const panel = focused?.closest('[role="dialog"]')?.getAttribute("aria-label") ?? "";
-      const inPanel = new RegExp(more).test(panel);
+      const inPanel = new RegExp(more).test(panel) || panel === "Inbox options";
       if (!(focused instanceof HTMLElement) || !(root.contains(focused) || inPanel)) {
         return { where: "elsewhere", label: focused?.tagName ?? "nothing", whole: false } as const;
       }
@@ -4815,9 +4816,11 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
     await seedCommentThread(thread.key, "Is the nightly job still at 02:00?", "It moved to 03:00.");
     await page.goto("/");
     // On a phone Mark all read and Blocked on you stand in the panel Inbox options opens
-    // (`ControlRow`'s `phone`), the row's own line, which is opened first.
+    // (`ControlRow`'s `phone`), which is opened first.
     await showPhoneOptions(page);
-    const pageControls = isPhone(page) ? controlRow(page) : row;
+    const pageControls = isPhone(page)
+      ? page.getByRole("dialog", { exact: true, name: "Inbox options" })
+      : row;
     const markAll = pageControls.getByRole("button", { exact: true, name: "Mark all read" });
     const blocked = pageControls.getByRole("button", { name: /^Blocked on you/ });
     await expect(markAll, `${where}: Mark all read is not drawn`).toBeVisible();
