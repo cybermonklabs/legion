@@ -341,8 +341,8 @@ function useDocumentAtBlock({
     return () => {
       placement.current?.hold.release();
       placement.current = undefined;
-      // "Skip to the answer" leaves a re-run that reads the reader on the window and lives up
-      // to three seconds. Dropped here, it cannot write the next item's column.
+      // "Skip to the answer" leaves a re-run that watches the column's drawn document until the
+      // landing watch's limit (`LIMIT_MS`). Dropped here, it cannot write the next item's column.
       cancelBlockScroll();
     };
   }, [item]);
@@ -351,8 +351,11 @@ function useDocumentAtBlock({
     const column = scroller.current;
     if (column !== null) {
       // The reader's own placement: the column is theirs from here, so the section's is over.
+      // The drawn document is what the skip's re-run watches, so a card, a picture or a font
+      // drawing above the block puts the block back at the top rather than pushing it down the
+      // column (`scrollBlockToTop`).
       placement.current?.hold.release();
-      scrollBlockToTop(blockId, column);
+      scrollBlockToTop(blockId, column, content.current ?? undefined);
     }
   }, [blockId]);
 
