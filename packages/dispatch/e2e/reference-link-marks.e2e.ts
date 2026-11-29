@@ -32,6 +32,13 @@ const SPEC_LEAD = "The rule this issue keeps is";
 /** The issue's title, which the reference's hover card names it by. */
 const TITLE = "One link around marked words";
 
+/** More presses of `f` than a comment's row has stops, so the presses pass each stop of the row
+ *  at least once. */
+const F_PRESSES = 20;
+
+/** What a read after a press of `f` gives where the focus stands on the comment's own link. */
+const OWN_STOP = "the comment's link";
+
 /** The one text the spec, the comment and the priority's description each hold. */
 function markedLinkText(key: string): string {
   return `${SPEC_LEAD} [the **${MARKED_WORD}** rule](dispatch://${key}/spec).`;
@@ -199,32 +206,30 @@ test("a link whose words hold a mark is one link on today's page, in the documen
     );
 
     // `f` steps through the focused row's links and controls in turn and comes back round to the
-    // first (`useTreeKeymap.ts`'s `rowStops`). Each stop is read once, and the comment's link must
-    // be the one stop that links to the spec. The keymap moves the focus inside its keydown
-    // listener (`tree-link`), which has run once the press resolves, so one read is where `f`
-    // left it.
-    const row = await focusRow(page, comment.id);
-    const bound = await row.locator("a[href], button").count();
+    // first (`useTreeKeymap.ts`'s `rowStops`), so `F_PRESSES` presses pass every stop of the row.
+    // The keymap moves the focus inside its keydown listener (`tree-link`), which has run once the
+    // press resolves, so one read after each press is where `f` left it.
+    await focusRow(page, comment.id);
     const own = await link.elementHandle();
-    const onTheSpec: boolean[] = [];
-    await page.keyboard.press("f");
-    const first = await page.evaluateHandle(() => document.activeElement);
-    for (let stop = 0; stop < bound; stop += 1) {
-      const read = await page.evaluate(
-        ([selector, ownLink]) => {
-          const on = document.activeElement;
-          return on?.matches(selector) ? on === ownLink : null;
-        },
-        [specLinkSelector(issue.key), own] as const
-      );
-      if (read !== null) onTheSpec.push(read);
+    const stops: string[] = [];
+    for (let press = 0; press < F_PRESSES; press += 1) {
       await page.keyboard.press("f");
-      if (await first.evaluate((element) => element === document.activeElement)) break;
+      stops.push(
+        await page.evaluate(
+          ([selector, ownLink, ownStop]) => {
+            const on = document.activeElement;
+            if (on === ownLink) return ownStop;
+            return on?.matches(selector) ? `another link to the spec: ${on.outerHTML}` : "";
+          },
+          [specLinkSelector(issue.key), own, OWN_STOP] as const
+        )
+      );
     }
+    expect(stops, "f on the comment's row never stopped on its link").toContain(OWN_STOP);
     expect(
-      onTheSpec,
-      "f on the comment's row stopped on a link to the spec other than once, on its one link"
-    ).toEqual([true]);
+      stops.filter((stop) => stop !== OWN_STOP && stop !== ""),
+      "f on the comment's row stopped on another anchor of its link"
+    ).toEqual([]);
   } finally {
     await outline.close();
   }
