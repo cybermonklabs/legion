@@ -70,20 +70,20 @@ func errorRecords(t *testing.T, logs *bytes.Buffer) []string {
 	return paths
 }
 
-// requireAsset fails the test unless the store answers key with want.
+// requireAsset fails the test unless the store answers key, asked alone, with want.
 func requireAsset(t *testing.T, assets *Store, key string, want []byte) {
 	t.Helper()
-	got, err := assets.GetAsset(context.Background(), key)
-	if err != nil || !bytes.Equal(got, want) {
-		t.Fatalf("GetAsset(%q) = %d bytes, %v; want the %d bytes published", key, len(got), err, len(want))
+	answered, got, err := assets.GetAsset(context.Background(), []string{key})
+	if err != nil || answered != key || !bytes.Equal(got, want) {
+		t.Fatalf("GetAsset(%q) = %q, %d bytes, %v; want the %d bytes published", key, answered, len(got), err, len(want))
 	}
 }
 
 // requireNoAsset fails the test unless the store holds nothing under key.
 func requireNoAsset(t *testing.T, assets *Store, key string) {
 	t.Helper()
-	if got, err := assets.GetAsset(context.Background(), key); !errors.Is(err, routes.ErrAssetNotFound) {
-		t.Fatalf("GetAsset(%q) = %d bytes, %v; want ErrAssetNotFound", key, len(got), err)
+	if answered, got, err := assets.GetAsset(context.Background(), []string{key}); !errors.Is(err, routes.ErrAssetNotFound) {
+		t.Fatalf("GetAsset(%q) = %q, %d bytes, %v; want ErrAssetNotFound", key, answered, len(got), err)
 	}
 }
 
@@ -155,6 +155,47 @@ func TestGetAssetOfAKeyNoTextCanHoldIsNotFound(t *testing.T) {
 	assets := NewStore(storetest.Open(t).Pool)
 	requireNoAsset(t, assets, "assets/\xff.js")
 	requireNoAsset(t, assets, "assets/foo\x00.js")
+}
+
+// A browser that takes brotli asks for an asset's brotli sibling first and for the asset itself
+// after it, in one read: the store answers the first key of the list that a build published, in
+// whichever order the list names them, and leaves out a key no text value can hold, which Postgres
+// would refuse for the whole read.
+func TestGetAssetAnswersTheFirstKeyItHolds(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	files := map[string][]byte{
+		"index.html":            page("/assets/index-b1.js", "b"),
+		"assets/index-b1.js":    []byte("console.log('b1')"),
+		"assets/index-b1.js.br": []byte("console.log('b1') in brotli"),
+	}
+	if _, err := Publish(context.Background(), pool, writeDist(t, files), ""); err != nil {
+		t.Fatal(err)
+	}
+	assets := NewStore(pool)
+	for _, test := range []struct {
+		keys []string
+		want string
+	}{
+		{keys: []string{"assets/index-b1.js.br", "assets/index-b1.js"}, want: "assets/index-b1.js.br"},
+		{keys: []string{"assets/index-b1.js", "assets/index-b1.js.br"}, want: "assets/index-b1.js"},
+		{keys: []string{"assets/index-b1.js.br", "assets/index-b1.js.gz", "assets/index-b1.js"}, want: "assets/index-b1.js.br"},
+		{keys: []string{"assets/index-b1.js.gz", "assets/index-b1.js"}, want: "assets/index-b1.js"},
+		{keys: []string{"assets/\xff.js", "assets/index-b1.js"}, want: "assets/index-b1.js"},
+	} {
+		answered, content, err := assets.GetAsset(context.Background(), test.keys)
+		if err != nil || answered != test.want || !bytes.Equal(content, files[test.want]) {
+			t.Errorf("GetAsset(%q) = %q, %q, %v; want %q, %q", test.keys, answered, content, err, test.want, files[test.want])
+		}
+	}
+	for _, keys := range [][]string{
+		{"assets/index-b1.js.gz", "assets/never-built.js"},
+		{"assets/\xff.js", "assets/foo\x00.js"},
+		{},
+	} {
+		if answered, content, err := assets.GetAsset(context.Background(), keys); !errors.Is(err, routes.ErrAssetNotFound) {
+			t.Errorf("GetAsset(%q) = %q, %d bytes, %v; want ErrAssetNotFound", keys, answered, len(content), err)
+		}
+	}
 }
 
 // A process restarted on a build already stored writes no asset: it neither reads nor sends a file
@@ -432,9 +473,9 @@ func TestPublishAndPruneTogetherLeaveThePublishedBuildReadable(t *testing.T) {
 			t.Fatalf("round %d: publish %v, prune %v", round, publishErr, pruneErr)
 		}
 		for name, content := range files {
-			got, err := assets.GetAsset(ctx, name)
-			if err != nil || !bytes.Equal(got, content) {
-				t.Fatalf("round %d: GetAsset(%q) = %q, %v; want %q", round, name, got, err, content)
+			answered, got, err := assets.GetAsset(ctx, []string{name})
+			if err != nil || answered != name || !bytes.Equal(got, content) {
+				t.Fatalf("round %d: GetAsset(%q) = %q, %q, %v; want %q", round, name, answered, got, err, content)
 			}
 		}
 	}
