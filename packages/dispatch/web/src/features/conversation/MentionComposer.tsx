@@ -30,6 +30,7 @@ import {
 } from "../../api/client";
 import type { Agent, AskUrgency } from "../../api/types";
 import { Chip } from "../../components/Chip";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -614,8 +615,9 @@ function sendOnEnter(
 /** The line above the box's line on the issue page that names its target - the entry a reply
  *  answers, the statement a comment is on, the comment an edit changes (`OutlineLook.target`) -
  *  cut to the line's width, and the control that ends the target, which `clearLabel` names and
- *  `mark` draws. */
-function OutlineTargetLine({
+ *  `mark` draws. The issue page's edit line draws it on its own too, over why the read after a
+ *  landed save has not settled (`IssueComposer.tsx`'s `EditLine`). */
+export function OutlineTargetLine({
   children,
   clearLabel,
   mark,
@@ -717,6 +719,21 @@ interface MentionComposerProps {
    *  nothing of its own to show renders neither. */
   readonly frame?: string;
   readonly edit?: { readonly body: string; readonly id: string };
+  /**
+   * For an edit, the host's hold through the read that draws the saved comment
+   * (`useListReadBound`'s `holdThrough`), handed the comment the save edited and the press Save
+   * was pressed under (`pressOfWrite`): it reads the comments again as the save's write lands,
+   * and answers once that read settles or its bound (`REQUEST_DEADLINE_MS`) ends, whichever is
+   * first. The wait lives here, outside the send, and not in `saveEdit`: the save answers as its
+   * write lands, so the held-send store lets the send go then, while a wait on the read inside
+   * the save would run on past the send's own deadline (`SEND_DEADLINE_MS`, counted from the
+   * press, where the read's bound is counted from the landing), and a save whose write landed
+   * would read as late, with Stop trying. Until the hold answers, the composer stays as it was
+   * while the save was out - the saved words in the field, Save busy, every control of the draft
+   * held - and then clears the draft and calls `onSent`. With none, a landed save does that at
+   * once.
+   */
+  readonly holdAfterSave?: (id: string, press: WritePress) => Promise<void>;
   /** Where the host hands this composer a draft the reader carried from another one with that
    *  composer's own control: the phone thread composer's Cancel reply, whose draft goes to the
    *  docked composer at the issue's own address (`usePhoneThread`'s `cancelReply`). */
@@ -841,6 +858,7 @@ export function MentionComposer({
   finishing = false,
   frame,
   edit,
+  holdAfterSave,
   seedMentions = [],
   inline = false,
   intake,
@@ -1095,16 +1113,62 @@ export function MentionComposer({
     takeFocus();
   }, [holdsSend, outlined, replaceDraft, replyTo, standing]);
 
+  /** The press Send was pressed under (`pressOfWrite`), read as the send starts, in the press's
+   *  own task, for the hold after an edit's save (`holdAfterSave`). */
+  const sendPress = useRef<WritePress>(null);
+  /** Whether the host holds this composer after its edit's save landed (`holdAfterSave`): it is
+   *  drawn as while the save was out, and holds the reader's presses from the landing's own task
+   *  on (`settlingNow`), as a send out does (`outgoing.sendingNow`). */
+  const [settling, setSettling] = useState(false);
+  const settlingNow = useRef(false);
+  /** Whether this composer is still on the page: a hold that answers once it has gone clears
+   *  nothing and calls nothing, as a send that lands once its composer has gone does not
+   *  (`useComposerSend`). */
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   /** A send the server took, while this composer is mounted: the store has refreshed what it
    *  wrote. The draft is the composer's own, so it clears to what the channel it addresses now
    *  seeds. The issue page's line stays where it is, and its host moves the focus to what was
    *  sent, so it is not closed. */
-  const landed = ({ edit: sentEdit }: SentRequest) => {
+  const finishLanding = (sentEdit: SentRequest["edit"]) => {
     clearDraft();
     onSent();
     if (!inline && sentEdit === undefined && !outlined) onClose();
   };
-  const { refusal, sending } = outgoing;
+  const finishLandingNow = useRef(finishLanding);
+  finishLandingNow.current = finishLanding;
+  /** An edit whose host holds it through the read that draws the saved comment (`holdAfterSave`)
+   *  finishes its landing once that hold answers, the read settled or its bound ended. The draft
+   *  then goes with nothing kept for the comment (`keepNothing`): the last commit drew the saved
+   *  words in the field with no held send holding them, and a host that takes the composer away
+   *  in that same task draws no commit with the empty field. */
+  const landed = ({ edit: sentEdit }: SentRequest) => {
+    const press = sendPress.current;
+    sendPress.current = null;
+    if (sentEdit === undefined || holdAfterSave === undefined) {
+      finishLanding(sentEdit);
+      return;
+    }
+    settlingNow.current = true;
+    setSettling(true);
+    const answered = () => {
+      settlingNow.current = false;
+      if (!mounted.current) return;
+      setSettling(false);
+      keepNothing();
+      finishLandingNow.current(sentEdit);
+    };
+    void holdAfterSave(sentEdit.id, press).then(answered, answered);
+  };
+  const { refusal } = outgoing;
+  // A send out, past its deadline included, and an edit's hold after its save landed are drawn
+  // alike: Save busy, and every control of the draft held.
+  const sending = outgoing.sending || settling;
   // The kind a closed issue refuses: a suggestion or an ask. Its composer only finishes a send of
   // its own.
   const refusedKind = closed && kind !== "comment";
@@ -1480,9 +1544,11 @@ export function MentionComposer({
       setConfirmingDiscard(false);
       field.current?.closePicker();
       forgetUnsent();
+      sendPress.current = pressOfWrite();
       return sentRequest(refused);
     });
-  /** The hold on the draft from Send's own task on, before React draws the fieldset held: the
+  /** The hold on the draft from Send's own task on, before React draws the fieldset held, and on
+   *  through a host's hold after an edit's save landed (`settlingNow`): the
    *  fieldset's capture stops every click, input, change, paste and drop bound for a control in
    *  it - so no file goes into a draft that is out, and no press acts - and every key but the
    *  ones that only move the focus or the caret (`stopHeldComposerKey`), so Escape raises no
@@ -1490,12 +1556,14 @@ export function MentionComposer({
    *  composer's. The browser's own action for that key is cancelled only for a key the composer
    *  acts on or one that would type (`heldFromBrowser`). */
   const stopHeldComposerInput = (event: SyntheticEvent) => {
-    if (!outgoing.sendingNow()) return;
+    if (!outgoing.sendingNow() && !settlingNow.current) return;
     event.preventDefault();
     event.stopPropagation();
   };
   const stopHeldComposerKey = (event: KeyboardEvent) => {
-    if (MOVING_KEYS[event.key] === true || !outgoing.sendingNow()) return;
+    if (MOVING_KEYS[event.key] === true || (!outgoing.sendingNow() && !settlingNow.current)) {
+      return;
+    }
     event.stopPropagation();
     if (heldFromBrowser(event)) event.preventDefault();
   };

@@ -5,7 +5,8 @@ import { Link } from "react-router-dom";
 
 import { api, issueStateRequest, type WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import { replaceQueryData } from "../../api/query-client";
+import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
+import { useListReadBound } from "../../api/read-bound";
 import type {
   Agent,
   Artifact,
@@ -15,7 +16,9 @@ import type {
   MessageWithTrees,
   UserState,
 } from "../../api/types";
+import type { WritePress } from "../../components/focus-place";
 import { PinButton } from "../../components/PinButton";
+import { QueryError } from "../../components/QueryError";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -109,6 +112,10 @@ import { capabilitiesForTarget, TargetedMessageCard } from "./TargetedMessageCar
 import { useFollowLatest } from "./use-follow-latest";
 import { useAgents } from "./useAgents";
 import { threadRepliesSendKey, threadReplySendKey, usePhoneThread } from "./usePhoneThread";
+
+/** What the Conversation says when its read failed, and when the read of the comments after a
+ *  comment's edit has not settled, before why it has not (`useListReadBound`). */
+const CONVERSATION_NOT_LOADED = "Could not load the conversation.";
 
 interface ConversationTabProps {
   /** Every artifact on the issue by id - uploads and images as well as documents, which is
@@ -756,20 +763,48 @@ function CommentTurn({
   const queryClient = useQueryClient();
   const agentText = useAgentText();
   const [savingCommentEditId, setSavingCommentEditId] = useState<string>();
-  /** One attempt of a comment edit's save, under the composer's key (`sendRequest`). */
+  // The comment whose save landed while the card's editor is held through the read of the
+  // comments that draws it (`holdAfterEdit`): Edit stays hidden on the card until then, as while
+  // the save was out.
+  const [heldEditId, setHeldEditId] = useState<string>();
+  // Every turn's edit reads the issue's comments again, so every turn takes that read's one hold,
+  // and says why it has not settled on the turn whose save made it alone (`useListReadBound`),
+  // each turn by its own id.
+  const [commentsUnsettledOf, holdThroughComments, readCommentsAgain, readingComments] =
+    useListReadBound(["comments", issueKey]);
+  /** One attempt of a comment edit's save, under the composer's key (`sendRequest`): the write
+   *  alone, which answers as it lands, so the send's deadline counts nothing past it. Edit is
+   *  hidden on the card while it is out. */
   const editComment = useCallback(
     async (id: string, body: string, carried: CarriedBlockIds | undefined, bounds: WriteBounds) => {
       setSavingCommentEditId(id);
       try {
-        const comment = await api.editComment(id, { body, ...carried }, bounds);
-        await queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
-        return comment;
+        return await api.editComment(id, { body, ...carried }, bounds);
       } finally {
         setSavingCommentEditId(undefined);
       }
     },
-    [issueKey, queryClient]
+    []
   );
+  /** The hold after a save landed (`ThreadCard`'s `holdAfterEdit`): the comments are read again,
+   *  waiting on a fetch the network has paused, and the editor stays as it was while the save was
+   *  out, with Edit hidden, until that read settles or the request deadline
+   *  (`REQUEST_DEADLINE_MS`) has passed since the write landed. Past it the turn says why the
+   *  read has not settled (`commentsUnsettled`), with a Retry that reads the comments again and
+   *  never saves again. The hold is the press's Save was pressed under (`pressOfWrite`). */
+  const holdAfterEdit = useCallback(
+    async (id: string, press: WritePress) => {
+      setHeldEditId(id);
+      await holdThroughComments(
+        item.id,
+        invalidateWaitingForPaused(queryClient, ["comments", issueKey]),
+        press
+      );
+      setHeldEditId(undefined);
+    },
+    [holdThroughComments, issueKey, item.id, queryClient]
+  );
+  const commentsUnsettled = commentsUnsettledOf(item.id);
   const replySendKey = useMemo(
     () => threadReplySendKey(sendKey, item.root.id),
     [item.root.id, sendKey]
@@ -840,9 +875,10 @@ function CommentTurn({
         hideReplyComposer={hideReplyComposer}
         isClosed={isClosed}
         editingCommentId={editingCommentId}
-        savingCommentEditId={savingCommentEditId}
+        savingCommentEditId={savingCommentEditId ?? heldEditId}
         onAction={onAction}
         onEdit={editComment}
+        holdAfterEdit={holdAfterEdit}
         onEditingChange={onEditingChange}
         onRetryAction={onRetryAction}
         onToggle={toggleThread}
@@ -866,6 +902,18 @@ function CommentTurn({
         thread={thread}
         viewerLogin={viewerLogin}
       />
+      {commentsUnsettled === undefined ? null : (
+        <div className="mt-2">
+          {/* An edit's save landed, and the read of the comments that draws it has not settled:
+              Retry reads the comments again (`readCommentsAgain`), held while that read is out,
+              and never saves again. */}
+          <QueryError
+            message={`${CONVERSATION_NOT_LOADED} ${commentsUnsettled}.`}
+            onRetry={readCommentsAgain}
+            retrying={readingComments}
+          />
+        </div>
+      )}
       {item.root.anchor === null || anchorArtifact === undefined ? null : (
         <Link
           className={`ml-3 text-sm ${linkText}`}
@@ -1393,7 +1441,7 @@ export function ConversationTab({
     return <p className={textMutedOnCanvas}>Loading conversation…</p>;
   }
   if (failed) {
-    return <p className={dangerText}>Could not load the conversation.</p>;
+    return <p className={dangerText}>{CONVERSATION_NOT_LOADED}</p>;
   }
 
   // The reader's card keeps its viewport position across live updates - a reply arriving while

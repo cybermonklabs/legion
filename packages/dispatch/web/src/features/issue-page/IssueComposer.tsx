@@ -1,6 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { invalidateWaitingForPaused } from "../../api/query-client";
+import { useListReadBound } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
 import { pageComposer } from "../../theme/classes";
 import {
@@ -15,12 +17,14 @@ import {
   type OutlineKind,
   type OutlineLook,
   type OutlineNames,
+  OutlineTargetLine,
 } from "../conversation/MentionComposer";
-import { type StatementAnchor, sameStatement, saveCommentEdit } from "../conversation/send-request";
+import { type StatementAnchor, sameStatement } from "../conversation/send-request";
 import { AgentName, type AgentStateWords } from "../refs/AgentName";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { useMediaQuery } from "../shell/useDialog";
+import { DetailsErrorLine } from "./details-error";
 import {
   FOOT_BOX_ATTRIBUTE,
   FOOT_BOX_TEST_ID,
@@ -46,6 +50,7 @@ import {
   CONTROL_LABELS,
   NODE_TYPE_NAMES,
   type NodeType,
+  STATE_LINES,
 } from "./page-words";
 import { TAB_STOP_ROW } from "./tree-focus";
 import { nodesInOrder } from "./tree-keys";
@@ -564,8 +569,10 @@ function drawnTargets(root: TreeNode): {
 }
 
 /** The reader's own comment, edited in the line: its words in the box, Save writes them back,
- *  and the outline draws the comment again from the read that answers after and takes the
- *  reader back to its row. */
+ *  and Save stays held until the outline draws the comment again from the read that answers
+ *  after, and then takes the reader back to its row. Where that read's bound ends first, the line
+ *  lets Save go and says in its place why the read has not settled, with a Retry that reads it
+ *  again, until it settles. */
 function EditLine({
   editing,
   issueKey,
@@ -578,6 +585,24 @@ function EditLine({
   writer: OutlineWriter;
 }): ReactNode {
   const queryClient = useQueryClient();
+  // The save reads the comments again, which the outline and the focused row's facts draw the
+  // comment from, under the one hold of that read the facts take for each of their rows
+  // (`FocusedNodeFacts`, `useListReadBound`), as this comment's row: past its bound, the line and
+  // the facts of the comment's row both say why that read has not settled, each with that hold's
+  // Retry. The line says it where the reader saved, since the facts are in Details, which a
+  // reader on a phone closes to write in the line: there Details is a sheet over the page that
+  // holds the focus (`Margin.tsx`'s `DetailsDrawer`).
+  const [unsettledOf, holdThroughComments, readCommentsAgain, readingComments] = useListReadBound(
+    issueCommentsQuery(issueKey).queryKey
+  );
+  const unsettled = unsettledOf(editing.id);
+  // Whether the bound ended the hold after the save (`holdAfterSave`) before the read after it
+  // settled: the line then says why in its place, and the edit ends once that read settles - by
+  // the line's Retry, or the network back. A read that settled within the bound ends the edit in
+  // the task the hold answers in (`readSettled`), as the save's landing did before it was held,
+  // so the composer never leaves the page with the focus in it before the reader is put back.
+  const [saved, setSaved] = useState(false);
+  const readSettled = useRef(false);
   // The comment's author, which the target line names it by, from the read the outline is drawn
   // from.
   const comments = useQuery(issueCommentsQuery(issueKey));
@@ -587,10 +612,15 @@ function EditLine({
     () => [...writer.sendKey, "edit", editing.id],
     [editing.id, writer.sendKey]
   );
-  // Escape, the target line's control, and a save that landed: the edit ends, and the reader is
-  // back on the comment's row.
+  // Escape, the target line's control, and a save whose read settled: the edit ends, and the
+  // reader is back on the comment's row.
   const back = () =>
     finish(writer, place, { to: "self", under: { id: editing.id, kind: "comment" } });
+  const backNow = useRef(back);
+  backNow.current = back;
+  useEffect(() => {
+    if (saved && unsettled === undefined) backNow.current();
+  }, [saved, unsettled]);
   const look: OutlineLook = {
     answers: ANSWERS,
     cancelReply: CONTROL_LABELS.write_on_issue,
@@ -608,20 +638,48 @@ function EditLine({
     uploadedUnanswered: ANSWER_LINES.uploaded_unanswered,
     uploading: ANSWER_LINES.uploading,
   };
+  if (saved) {
+    return unsettled === undefined ? null : (
+      <div className={pageComposer.box}>
+        <div className="flex min-w-0 flex-col gap-[3px]">
+          <OutlineTargetLine clearLabel={look.cancelReply} mark={look.endMark} onClear={back}>
+            {look.target}
+          </OutlineTargetLine>
+          <DetailsErrorLine
+            message={`${STATE_LINES.comments_unreadable} ${unsettled}.`}
+            onRetry={readCommentsAgain}
+            retrying={readingComments}
+          />
+        </div>
+      </div>
+    );
+  }
   return (
     <MentionComposer
       box="issue-page-composer"
       edit={editing}
+      // The save is the write alone, so the send's deadline counts nothing past its landing, and
+      // the line holds Save from there through the read of the comments, waiting on a fetch the
+      // network has paused, until it settles or the request deadline (`REQUEST_DEADLINE_MS`) has
+      // passed since the landing (`saved`).
+      holdAfterSave={(id, press) => {
+        readSettled.current = false;
+        const read = invalidateWaitingForPaused(queryClient, issueCommentsQuery(issueKey).queryKey);
+        // Heard before the hold hears it, so it is known by the time the hold answers.
+        const settled = () => {
+          readSettled.current = true;
+        };
+        read.then(settled, settled);
+        return holdThroughComments(id, read, press);
+      }}
       mutationKey={mutationKey}
       onClose={back}
-      onSent={back}
+      onSent={() => {
+        if (readSettled.current) back();
+        else setSaved(true);
+      }}
       outline={look}
       owner={owner}
-      saveEdit={async (id, body, carried, bounds) => {
-        const saved = await saveCommentEdit(id, body, carried, bounds);
-        await queryClient.invalidateQueries({ queryKey: issueCommentsQuery(issueKey).queryKey });
-        return saved;
-      }}
     />
   );
 }
