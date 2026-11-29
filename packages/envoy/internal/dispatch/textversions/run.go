@@ -83,8 +83,10 @@ type Config struct {
 	// clock is what the fill's timers run on and its times are read from: the standby's ticker of
 	// standbyRetry, the bounds of its take and release of the hold, the hold's renewals and its loss
 	// deadline (duty.HoldOptions.Clock), the passes' waits (await), the check of the hold's loss
-	// deadline (lost), the caught-up line's pace, and the filler's re-reads of the horizon and its
-	// rest after a batch. Nil, as every serving process leaves it, is the wall clock (clock.Real); a
+	// deadline (lost), the caught-up line's pace, the filler's re-reads of the horizon and its rest
+	// after a batch, and the pause before each batch: the times it asks whether the answers reads
+	// are slow at and its waits between asks (newPauser), so any read Latency records must be timed
+	// on this clock too. Nil, as every serving process leaves it, is the wall clock (clock.Real); a
 	// test of this package sets a clocktest.Fake, so the waits it asserts come at the moments it
 	// moves the fake to.
 	clock clock.Clock
@@ -159,7 +161,7 @@ func newRunner(cfg Config) (*runner, error) {
 	fill := newFiller(cfg.Leases, cfg.Horizon, c, 0)
 	fill.logger = logger
 	fill.holder = uuid.New()
-	fill.pause = newPauser(cfg.Latency, logger).waitUntilFast
+	fill.pause = newPauser(cfg.Latency, logger, c).waitUntilFast
 	return &runner{cfg: cfg, fill: fill}, nil
 }
 
