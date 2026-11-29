@@ -24,16 +24,32 @@ import (
 
 // c-node-delete's own helpers.
 
+// heldVersions is what holdDeleteVersions read at the start of the first query drain after a
+// delete, by document name: each document's version count and newest markdown, and the greatest
+// events.id and graph_tuples.seq the store held then. The delete has committed and the drain has
+// written nothing yet, so these are the versions, the events and the tuples the delete wrote, apart
+// from the drain's.
+type heldVersions struct {
+	counts               map[string]int
+	texts                map[string]string
+	lastEvent, lastTuple int64
+}
+
 // holdDeleteVersions reads, at the start of the first query drain of any of issues
-// (docs.Service.HoldDrains), each of documents' version count and newest markdown: the versions the
-// delete wrote, apart from the drain's. Its function takes the hold off and answers them.
-func holdDeleteVersions(t *testing.T, service *docs.Service, database *store.Store, documents map[string]string, issues ...string) func() (map[string]int, map[string]string) {
+// (docs.Service.HoldDrains), heldVersions of documents. Its function takes the hold off and answers
+// them, read then where no drain ran.
+func holdDeleteVersions(t *testing.T, service *docs.Service, database *store.Store, documents map[string]string, issues ...string) func() heldVersions {
 	t.Helper()
 	var once sync.Once
-	versions, texts := map[string]int{}, map[string]string{}
+	held := heldVersions{counts: map[string]int{}, texts: map[string]string{}}
 	read := func() {
 		for name, id := range documents {
-			versions[name], texts[name] = versionCount(t, database, id), newestQueryVersion(t, database, id).markdown
+			held.counts[name], held.texts[name] = versionCount(t, database, id), newestQueryVersion(t, database, id).markdown
+		}
+		if err := database.Pool.QueryRow(context.Background(), `
+			select coalesce((select max(id) from events), 0), coalesce((select max(seq) from graph_tuples), 0)`).Scan(
+			&held.lastEvent, &held.lastTuple); err != nil {
+			t.Errorf("read the newest event and tuple at the start of the query drain: %v", err)
 		}
 	}
 	service.HoldDrains(func(issueKey string) {
@@ -42,24 +58,70 @@ func holdDeleteVersions(t *testing.T, service *docs.Service, database *store.Sto
 		}
 	})
 	t.Cleanup(func() { service.HoldDrains(nil) })
-	return func() (map[string]int, map[string]string) {
+	return func() heldVersions {
 		service.HoldDrains(nil)
 		once.Do(read)
-		return versions, texts
+		return held
 	}
 }
 
-// emptyCallouts is the id of each callout markdown holds with no content.
+// deleteVersionEvents is the id of each artifact.version event the store holds for version number
+// of the document artifactID, up to the event lastEvent: the delete's own, where lastEvent is the
+// newest event at the start of the query drain after it (heldVersions), which a version the drain
+// writes and its event follow.
+func deleteVersionEvents(t *testing.T, database *store.Store, artifactID string, number int, lastEvent int64) []int64 {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select id from events where type = 'artifact.version' and payload->>'artifact_id' = $1
+		  and (payload->'version'->>'number')::int = $2 and id <= $3 order by id`, artifactID, number, lastEvent)
+	if err == nil {
+		var events []int64
+		if events, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err == nil {
+			return events
+		}
+	}
+	t.Fatalf("read the artifact.version events of version %d of %s: %v", number, artifactID, err)
+	return nil
+}
+
+// emptyCallouts is the id of each callout markdown holds with no content. A callout's content is
+// block+ (pmdoc/schema/blocks.json), and a version writes a callout that holds no block, and one
+// that holds one empty paragraph alone, as its opening fence, a blank line and its closing fence:
+// each callout whose closing fence is the first line after its opening one that is not blank, and
+// else each callout a parse of markdown reads holding no block but empty paragraphs.
 func emptyCallouts(t *testing.T, markdown string) []string {
 	t.Helper()
+	var fenced []string
+	lines := strings.Split(markdown, "\n")
+	for index, line := range lines {
+		line = strings.TrimLeft(line, " \t")
+		fence := len(line) - len(strings.TrimLeft(line, ":"))
+		rest, opens := strings.CutPrefix(line[fence:], "callout{#")
+		if fence < 3 || !opens {
+			continue
+		}
+		next := index + 1
+		for next < len(lines) && strings.TrimSpace(lines[next]) == "" {
+			next++
+		}
+		if next < len(lines) && strings.TrimSpace(lines[next]) == strings.Repeat(":", fence) {
+			id, _, _ := strings.Cut(rest, " ")
+			fenced = append(fenced, strings.TrimSuffix(id, "}"))
+		}
+	}
+	if len(fenced) > 0 {
+		return fenced
+	}
 	parsed, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
 		t.Fatalf("parse a version's markdown: %v\n%s", err, markdown)
 	}
 	var empty []string
 	pmdoc.Walk(parsed, func(node *pmdoc.Node) bool {
-		if node.Type == "callout" && len(node.Children) == 0 {
-			empty = append(empty, fmt.Sprint(node.Attrs["id"]))
+		if node.Type == "callout" && !slices.ContainsFunc(node.Children, func(child *pmdoc.Node) bool {
+			return child.Type != "paragraph" || len(child.Children) > 0
+		}) {
+			empty = append(empty, fmt.Sprint(node.Attrs[pmdoc.BlockIDAttr]))
 		}
 		return true
 	})
@@ -91,6 +153,67 @@ func requireNoEventTuples(t *testing.T, database *store.Store, what, kind, id st
 	if written == 0 || evented != 0 {
 		t.Errorf("%s wrote %d tuples out of %s %s, %d of them under an event, want them written at graphstore.NoEvent", what, written, kind, id, evented)
 	}
+}
+
+// requireDeleteTuplesAtNoEvent fails unless each tuple the delete wrote out of the node kind and id
+// - past the sequence after, up to through, the newest the store held at the start of the query
+// drain after it (heldVersions) - stands at graphstore.NoEvent, as the node routes write their
+// tuples, or under one of versions, the artifact.version events of the versions the delete wrote,
+// which cause what each version's index pass states of a block it removed; and unless one of them,
+// a tuple of the delete's own write, stands at graphstore.NoEvent.
+func requireDeleteTuplesAtNoEvent(t *testing.T, database *store.Store, what, name, kind, id string, after, through int64, versions []int64) {
+	t.Helper()
+	type written struct {
+		kind, toKind, toID string
+		asserted           bool
+		event              int64
+	}
+	rows, err := database.Pool.Query(context.Background(), `
+		select kind, to_kind, to_id, asserted, source_event from graph_tuples
+		where from_kind = $1 and from_id = $2 and seq > $3 and seq <= $4 order by seq`, kind, id, after, through)
+	if err != nil {
+		t.Fatalf("read the tuples %s wrote out of %s %s: %v", what, name, id, err)
+	}
+	tuples, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (written, error) {
+		var tuple written
+		err := row.Scan(&tuple.kind, &tuple.toKind, &tuple.toID, &tuple.asserted, &tuple.event)
+		return tuple, err
+	})
+	if err != nil {
+		t.Fatalf("read the tuples %s wrote out of %s %s: %v", what, name, id, err)
+	}
+	sentinel := 0
+	var evented []string
+	for _, tuple := range tuples {
+		switch {
+		case tuple.event == graphstore.NoEvent:
+			sentinel++
+		case !slices.Contains(versions, tuple.event):
+			evented = append(evented, fmt.Sprintf("%s to %s %s (asserted %t) at the event %d", tuple.kind, tuple.toKind, tuple.toID, tuple.asserted, tuple.event))
+		}
+	}
+	if sentinel == 0 || len(evented) > 0 {
+		t.Errorf("%s wrote %d tuples out of %s %s, %d of them at graphstore.NoEvent, and these under an event that is no artifact.version %v of a version it wrote: %v; want the node tuples written at graphstore.NoEvent",
+			what, len(tuples), name, id, sentinel, versions, evented)
+	}
+}
+
+// topLevelBlocks is each block markdown holds at its top level, in its order, as its type and,
+// where it holds one, its block id.
+func topLevelBlocks(t *testing.T, markdown string) []string {
+	t.Helper()
+	parsed, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		t.Fatalf("parse a version's markdown: %v\n%s", err, markdown)
+	}
+	blocks := make([]string, len(parsed.Children))
+	for index, block := range parsed.Children {
+		blocks[index] = block.Type
+		if id, _ := block.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+			blocks[index] += "#" + id
+		}
+	}
+	return blocks
 }
 
 // requireCoverageChecks fails unless the coverage read of issueKey counts len(checks) checks under
@@ -186,9 +309,12 @@ func waitingIn(t *testing.T, database *store.Store) []string {
 }
 
 // requireDryRunTakesNoWriteLock fails unless dry, a delete's dry run under issues, answers while the
-// test holds each issue's owner lock, and again each room's lock (holdWriteLocks).
+// test holds each issue's owner lock, and again each room's lock (holdWriteLocks). It first waits
+// until no settlement or query drain is owed (awaitNoSettlementOwed), so no writer of the store but
+// the test's hold contends for those locks.
 func requireDryRunTakesNoWriteLock(t *testing.T, database *store.Store, what string, dry func() *httptest.ResponseRecorder, issues ...string) *httptest.ResponseRecorder {
 	t.Helper()
+	awaitNoSettlementOwed(t, database)
 	var response *httptest.ResponseRecorder
 	for _, room := range []bool{false, true} {
 		tx := holdWriteLocks(t, database, room, issues)
@@ -206,14 +332,39 @@ func requireDryRunTakesNoWriteLock(t *testing.T, database *store.Store, what str
 	return response
 }
 
-// requireDeleteWaitsOnOwnerLock fails unless write, a delete under issues, waits in the exclusive
-// owner lock while the test holds the issues' owner locks; it then lets them go and answers.
-func requireDeleteWaitsOnOwnerLock(t *testing.T, database *store.Store, what string, write func() *httptest.ResponseRecorder, issues ...string) *httptest.ResponseRecorder {
+// roomLockWaitedOn reports whether a backend of the database waits for the advisory lock of the
+// room of one of issues (issue_trees), the lock lockDocumentRoom takes on hashtext of the room's id:
+// Postgres shows that bigint key's high half as the lock's classid and its low half as its objid,
+// objsubid 1.
+func roomLockWaitedOn(t *testing.T, database *store.Store, issues []string) bool {
 	t.Helper()
+	var waited bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select exists (
+			select 1 from pg_locks l join issue_trees t on t.issue_key = any($1)
+			where l.locktype = 'advisory' and not l.granted and l.objsubid = 1
+			  and l.database = (select oid from pg_database where datname = current_database())
+			  and l.classid = ((hashtext(t.artifact_id::text)::bigint >> 32) & 4294967295)::oid
+			  and l.objid = (hashtext(t.artifact_id::text)::bigint & 4294967295)::oid)`, issues).Scan(&waited); err != nil {
+		t.Fatalf("read the backends that wait on the room locks of %v: %v", issues, err)
+	}
+	return waited
+}
+
+// requireDeleteWaitsOnWriteLocks fails unless write, a delete under issues, waits in the exclusive
+// owner lock while the test holds the issues' owner locks, holding no lock of their rooms there;
+// and then, once the test lets the owner locks go and holds each of those rooms' locks
+// (issue_trees), waits in a room's lock before it answers, while unwritten still reports its write
+// uncommitted: it writes each document's text under the room locks, after the owner locks, as the
+// PATCH writes its text. It then lets them go and answers.
+func requireDeleteWaitsOnWriteLocks(t *testing.T, database *store.Store, what string, write func() *httptest.ResponseRecorder, unwritten func() bool, issues ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	ctx := context.Background()
 	tx := holdWriteLocks(t, database, false, issues)
-	defer tx.Rollback(context.Background())
+	defer tx.Rollback(ctx)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- write() }()
+	waitedOnOwner := false
 	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		select {
 		case response := <-answered:
@@ -222,11 +373,45 @@ func requireDeleteWaitsOnOwnerLock(t *testing.T, database *store.Store, what str
 		default:
 		}
 		if slices.ContainsFunc(waitingIn(t, database), func(query string) bool { return strings.Contains(query, "owner_lock('exclusive'") }) {
-			tx.Rollback(context.Background())
+			waitedOnOwner = true
+			break
+		}
+	}
+	if !waitedOnOwner {
+		t.Errorf("%s did not wait in an owner lock within 20s while the test held the owner locks of %v", what, issues)
+		tx.Rollback(ctx)
+		return <-answered
+	}
+	rooms, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the hold of the room locks of %v: %v", issues, err)
+	}
+	defer rooms.Rollback(ctx)
+	var taken bool
+	if err := rooms.QueryRow(ctx, `select coalesce(bool_and(pg_try_advisory_xact_lock(hashtext(t.artifact_id::text))), false) from issue_trees t where t.issue_key = any($1)`,
+		issues).Scan(&taken); err != nil {
+		t.Fatalf("take the room locks of %v: %v", issues, err)
+	}
+	if !taken {
+		t.Errorf("%s held the lock of a room of %v while it waited in the owner lock, want it taking each room's lock after the owner locks", what, issues)
+	}
+	tx.Rollback(ctx)
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		select {
+		case response := <-answered:
+			t.Errorf("%s answered %d while a transaction of the test held the locks of the rooms of %v, want it waiting in a room's lock: it writes each document's text under the room locks, as the PATCH writes its text", what, response.Code, issues)
+			return response
+		default:
+		}
+		if roomLockWaitedOn(t, database, issues) {
+			if !unwritten() {
+				t.Errorf("%s committed its write before it waited in the lock of a room of %v, which a transaction of the test held: it writes each document's text under the room locks, as the PATCH writes its text", what, issues)
+			}
+			rooms.Rollback(ctx)
 			return <-answered
 		}
 	}
-	t.Errorf("%s did not wait in an owner lock within 20s while the test held the owner locks of %v", what, issues)
-	tx.Rollback(context.Background())
+	t.Errorf("%s did not wait in a room's lock within 20s while the test held the locks of the rooms of %v: it writes each document's text under the room locks, as the PATCH writes its text", what, issues)
+	rooms.Rollback(ctx)
 	return <-answered
 }
