@@ -1610,7 +1610,8 @@ export function holdOnScreen(row: HTMLElement): AbortController {
 /**
  * Lands the reader on `row`, a row the page takes them to of its own accord: brings it on screen
  * by the page's one rule (`bringOnScreen`) at once, which its caller does in the layout effect of
- * the commit that draws the row, so that commit is painted with the row in place (R3); then, in
+ * the commit that draws the row, and again once that task's commits are done where one made
+ * after it moved the row, so the page is painted with the row in place (R3); then, in
  * the next frame, focuses it without scrolling, brings it on screen again where what arrived in
  * the meantime moved it, and holds it there while the rest of the page arrives
  * (`holdOnScreen`), in place of the row `held` held. The focus waits for the frame because a
@@ -1620,6 +1621,15 @@ export function holdOnScreen(row: HTMLElement): AbortController {
  * makes for that frame anyway. Where `drawnUpTo` is given, the frame is asked for only once it
  * calls back: the outline's address waits so for every row up to its row to be drawn
  * (`RowSlices.whenDrawnUpTo`), which answers how to stop waiting.
+ *
+ * The second look is for a commit made after the row's own in the same task, before the browser
+ * paints: a held chip's line (`held-chip-lines.tsx`), which its projection draws in its own layout
+ * effect, and so in a commit after the one whose layout effect lands. At 390 px the chips of a
+ * check above the row an address named took two more lines there, the page was painted with the
+ * row 48 px lower than the landing had put it, and the frame that focused it scrolled it back.
+ * The look comes as a microtask, which runs once React's synchronous commits of the task are
+ * done and before any frame, and it moves the page only where the row's top changed since the
+ * landing placed it.
  *
  * Until the frame the landing is what `held` holds, so a later landing, the hold of another row
  * or the tree leaving the page ends it, and so does the reader's own act (`READER_ACTS`): the
@@ -1636,9 +1646,16 @@ export function landOnRow(
   drawnUpTo?: (then: () => void) => () => void
 ): AbortController {
   bringOnScreen(row);
+  // Where the landing left the row, for the look once the task's commits are done: the scroll
+  // changed no layout, so this read lays nothing out again.
+  const placed = row.getBoundingClientRect().top;
   held.current?.abort();
   const landing = abortOnReaderAct();
   held.current = landing;
+  queueMicrotask(() => {
+    if (landing.signal.aborted || !row.isConnected) return;
+    if (row.getBoundingClientRect().top !== placed) bringOnScreen(row);
+  });
   // The focus as the landing finds it. Moved before the frame to a control that does not hold
   // the row - a script's focus, which is no act of the reader's - it stays there, as it would
   // have had it moved just after the landing.

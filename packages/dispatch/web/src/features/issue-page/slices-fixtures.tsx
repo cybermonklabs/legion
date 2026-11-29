@@ -10,6 +10,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { KEY, node, READER } from "./decisions-filter/decisions-fixtures";
 import { FocusedNodeProvider } from "./focused-node";
+import { HeldChipLinesProvider } from "./held-chip-lines";
 import { IssueTree } from "./IssueTree";
 import { IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
@@ -307,14 +308,39 @@ function OutlineAt({
   );
 }
 
+/** `children` under the lines the page's tree owner holds for the chips of `root`
+ *  (`HeldChipLinesProvider`, `issue-tree-owner.tsx`) where `held`, as the page draws its outline;
+ *  else bare, as a slot drawn with no owner above it is. */
+function HeldLines({
+  children,
+  held,
+  root,
+}: {
+  readonly children: ReactNode;
+  readonly held: boolean;
+  readonly root: TreeNode;
+}): ReactNode {
+  if (!held) return children;
+  return (
+    <HeldChipLinesProvider namesFailed={false} root={root}>
+      {children}
+    </HeldChipLinesProvider>
+  );
+}
+
 /** The outline drawn over `first`, under the page's keymap, the Contents list's asks and the
  *  names store, with the reader signed in: `ask` asks the Contents list for node `id`, and
  *  `redraw` draws the outline again with what changed, as a read answering or a link followed
  *  does. `stage` draws it in the stage, as Graph's slot draws it (`slots/view-graph.tsx`), whose
- *  stage gives the focus to its tab-stop row (`ViewStage`). */
+ *  stage gives the focus to its tab-stop row (`ViewStage`). `heldChips` holds each block chip's
+ *  line from the tree as the page's tree owner does (`held-chip-lines.tsx`), so a chip the names
+ *  read has not named draws that line, invisible, in its place. */
 export function drawOutline(
   first: OutlineDrawn,
-  { stage = false }: { readonly stage?: boolean } = {}
+  {
+    heldChips = false,
+    stage = false,
+  }: { readonly heldChips?: boolean; readonly stage?: boolean } = {}
 ): {
   readonly ask: (id: string) => Promise<void>;
   readonly redraw: (next: Partial<OutlineDrawn>) => void;
@@ -334,13 +360,15 @@ export function drawOutline(
             <FocusedNodeProvider>
               <OutlineRequestProvider>
                 <IssueScope />
-                {stage ? (
-                  <ViewStage>
+                <HeldLines held={heldChips} root={drawn.root}>
+                  {stage ? (
+                    <ViewStage>
+                      <OutlineAt drawn={drawn} held={held} />
+                    </ViewStage>
+                  ) : (
                     <OutlineAt drawn={drawn} held={held} />
-                  </ViewStage>
-                ) : (
-                  <OutlineAt drawn={drawn} held={held} />
-                )}
+                  )}
+                </HeldLines>
               </OutlineRequestProvider>
             </FocusedNodeProvider>
           </MarginProvider>

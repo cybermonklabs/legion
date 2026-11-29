@@ -2,9 +2,11 @@ import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test"
 import { act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { displayTree } from "../../__tests__/display-trees";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KEY, node } from "./decisions-filter/decisions-fixtures";
-import type { TreeNode } from "./issue-tree";
+import { KEY, node, specRef, statement } from "./decisions-filter/decisions-fixtures";
+import { CLEARANCE } from "./identity-block";
+import type { NodeChip, TreeNode } from "./issue-tree";
 import { framesByHand } from "./outline-fixtures";
 import {
   BAND_PX,
@@ -14,6 +16,7 @@ import {
   layoutByHand,
   outlineRow,
   outlineRows,
+  ROW_PX,
   SCREEN_PX,
   type TasksByHand,
   tasksByHand,
@@ -201,6 +204,94 @@ test("row 3: the first commit of rows draws the addressed node's screen, and the
           upToIt.filter((id) => outlineRow(container, id) === null),
           "the addressed node took the focus with these rows above it not drawn"
         ).toEqual([]);
+        expect(layout.scrolls.slice(scrolled), "the focus scrolled the page").toEqual([]);
+        break;
+      }
+    } while (await tasks.runNext());
+    expect(focusedRow(), "the addressed node never took the focus").toBe("c30");
+    expect(
+      focuses.given.filter((focus) => focus.id === "c30"),
+      "the addressed node was focused with the browser's scroll, or more than once"
+    ).toEqual([{ id: "c30", options: { preventScroll: true } }]);
+    expect(
+      layout.topOf(outlineRow(container, "c30")),
+      "the rows drawn above the addressed node, or its focus, moved it"
+    ).toBe(top);
+  } finally {
+    outline.view.unmount();
+  }
+});
+
+/** How much taller `c29` is laid out once its held chip draws its line: the two lines of 24 px a
+ *  check's chips took at 390 px, which moved the row an address named 48 px. */
+const CHIP_LINES_PX = 48;
+
+/** `issueOf(false)` with `c29` tying a statement the tree holds the words of, whose chip the names
+ *  read has not named, and that statement under the issue after the 40 comments. */
+function issueWithAChipAbove(): TreeNode {
+  const root = issueOf(false);
+  const chip: NodeChip = { answered: false, gone: false, ref: specRef("r1") };
+  const words = "The page draws its rows where they stay, whatever the size of the issue.";
+  return {
+    ...root,
+    children: [
+      ...root.children.map((child) => (child.id === "c29" ? { ...child, chips: [chip] } : child)),
+      statement("r1", { text: words, tree: displayTree(words) }),
+    ],
+  };
+}
+
+/** Whether `row` is `c29` with its chip's line drawn. */
+function chipLineDrawn(row: Element): boolean {
+  return (
+    row.getAttribute("data-node-id") === "c29" &&
+    (row.querySelector("[data-chip-name]")?.textContent ?? "") !== ""
+  );
+}
+
+// Row 3, a row above the addressed node grown in the task that draws it. A chip the names read has
+// not named holds its place with the line the tree holds for its block (`held-chip-lines.tsx`),
+// which its projection draws in its own layout effect, so in a commit made after the one that
+// draws the rows and in the same task, before any frame: after the layout effect in which the
+// landing brought the node on screen. At 390 px a check's chips took two more lines there, the
+// row an address named stood 48 px lower than the landing put it when the page was painted, and
+// the frame that focused it, once every row above it was drawn, scrolled it back. The node stands
+// where the landing's rule puts it (`bringOnScreen`) once the task's commits are done, before any
+// frame, and nothing moves it after. The control leaves the landing to the commit that draws the
+// row alone (`landOnRow`'s second look, once the task's commits are done, taken out): the node
+// stands 48 px lower before the first frame, and the case fails.
+test("row 3, a row above the addressed node grown in the task that draws it: the node stands where the landing puts it before any frame, and nothing moves it after", async () => {
+  layout.restore();
+  layout = layoutByHand({
+    band: true,
+    height: (row) => ROW_PX + (chipLineDrawn(row) ? CHIP_LINES_PX : 0),
+  });
+  restores.push(layout.restore);
+  const root = issueWithAChipAbove();
+  const named = root.children[30];
+  if (named === undefined) throw new Error("the tree holds no 31st comment");
+  const outline = drawOutline(
+    { placesSettled: false, reveal: [root, named], root },
+    { heldChips: true }
+  );
+  const { container } = outline.view;
+  try {
+    const focuses = watchFocuses();
+    await act(async () => outline.redraw({ placesSettled: true }));
+    const above = outlineRow(container, "c29");
+    expect(
+      above !== null && chipLineDrawn(above),
+      "the chip above the addressed node drew no line in the task that drew the rows"
+    ).toBe(true);
+    const top = layout.topOf(outlineRow(container, "c30"));
+    expect(
+      top,
+      "before any frame, the addressed node does not stand whole on screen, its foot 8 px above the window's"
+    ).toBe(SCREEN_PX - CLEARANCE - ROW_PX);
+    do {
+      const scrolled = layout.scrolls.length;
+      await runFrames();
+      if (focusedRow() === "c30") {
         expect(layout.scrolls.slice(scrolled), "the focus scrolled the page").toEqual([]);
         break;
       }
