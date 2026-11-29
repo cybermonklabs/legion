@@ -2734,10 +2734,10 @@ func (c *Client) Publish(item contracts.Envelope) error {
 // PublishWithin publishes as Publish does, bounded by the earlier of ctx's own deadline and
 // publishBound rather than by publishBound alone, on the JetStream path (PublishStoredAck) and the
 // core NATS path (PublishCoreContext) alike: the wait for a reconnect, the flush and the JetStream
-// acknowledgement each end with that bound. The send itself, a core publish and its flush or a
-// JetStream publish, takes nats.go's connection lock before it waits on ctx, so a send made while
-// a reconnect's handshake holds that lock waits for that attempt, up to the client's connect
-// timeout (connectTimeout, 5 s), past that bound; readWithin lists such calls. The listener's wake
+// acknowledgement each end with that bound. A core publish and its flush take nats.go's connection
+// lock before they wait on ctx, so a send made while a reconnect's handshake holds that lock waits
+// for that attempt, up to the client's connect timeout (connectTimeout, 5 s),
+// past that bound; readWithin lists such calls. The listener's wake
 // report publishes this way (publishWithinBudget in cmd/listener), so an attempt that cannot reach
 // the bus ends inside the bound the report gave it, but for that wait. The listener's HTTP
 // handlers bound their publishes by their own ctx the same way, through PublishEachWithin (the

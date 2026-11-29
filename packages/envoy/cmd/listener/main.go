@@ -1021,14 +1021,14 @@ var (
 	jetStreamWaitBuild   string
 )
 
-// listenerDialOptions is options with bus.WithPromptReconnect added where promptReconnectBuild is
+// listenerDialOptions returns bus.WithPromptReconnect where promptReconnectBuild is
 // 1. A build that set it to anything else is a broken build, and stops.
-func listenerDialOptions(options ...bus.ConnectOption) []bus.ConnectOption {
+func listenerDialOptions() []bus.ConnectOption {
 	switch promptReconnectBuild {
 	case "":
-		return options
+		return nil
 	case "1":
-		return append(options, bus.WithPromptReconnect())
+		return []bus.ConnectOption{bus.WithPromptReconnect()}
 	default:
 		panic("main.promptReconnectBuild is " + strconv.Quote(promptReconnectBuild) + ", want 1")
 	}

@@ -252,19 +252,7 @@ func TestSendAnswersServiceUnavailableWhileTheBusIsUnreachable(t *testing.T) {
 	fake.AwaitArmedAt(t, "the send request budget", started.Add(sendRequestBudget))
 	finishUnansweredPublish(t, fake, started)
 	recorder := testwait.Receive(t, "the send to refuse the cut bus at the request budget", answered)
-	if recorder.Code != http.StatusServiceUnavailable {
-		t.Fatalf("send with the bus unreachable: status %d, body %s; want 503", recorder.Code, recorder.Body.String())
-	}
-	var refusal listenerwire.APIError
-	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
-		t.Fatalf("decode the refusal %s: %v", recorder.Body.String(), err)
-	}
-	if !strings.HasPrefix(refusal.Error, busUnansweredPrefix) {
-		t.Fatalf("the refusal reads %q, want it to begin %q", refusal.Error, busUnansweredPrefix)
-	}
-	if got := recorder.Header().Get("Retry-After"); got != "1" {
-		t.Fatalf("Retry-After = %q, want 1: the sender is being asked to try the same route again", got)
-	}
+	wantWriteBusUnanswered(t, "send", recorder)
 }
 
 // A bus that goes silent without closing the connection - a partition, or a hub host that stops
@@ -338,19 +326,7 @@ func TestASendAndAPublishAnswerABusThatStoppedAnsweringInsideTheBudget(t *testin
 			testwait.Receive(t, "the relay to swallow the "+route.name+"'s bus traffic", relay.swallowed)
 			finishUnansweredPublish(t, fake, started)
 			recorder := testwait.Receive(t, "the "+route.name+" to refuse the silent bus at the request budget", answered)
-			if recorder.Code != http.StatusServiceUnavailable {
-				t.Fatalf("%s with the bus silent: status %d, body %s; want 503", route.name, recorder.Code, recorder.Body.String())
-			}
-			var refusal listenerwire.APIError
-			if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
-				t.Fatalf("decode the refusal %s: %v", recorder.Body.String(), err)
-			}
-			if !strings.HasPrefix(refusal.Error, busUnansweredPrefix) {
-				t.Fatalf("the refusal reads %q, want it to begin %q", refusal.Error, busUnansweredPrefix)
-			}
-			if got := recorder.Header().Get("Retry-After"); got != "1" {
-				t.Fatalf("Retry-After = %q, want 1", got)
-			}
+			wantWriteBusUnanswered(t, route.name, recorder)
 		})
 	}
 }
