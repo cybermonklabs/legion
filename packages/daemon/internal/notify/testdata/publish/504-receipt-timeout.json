@@ -1,0 +1,37 @@
+{
+  "answer": "504-receipt-timeout",
+  "listener": "d05a4bb416e691aafc56df0016894fd367116e2a",
+  "base": "0744e763f40678ea1fa443833bc749711daae77b",
+  "command": "capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout",
+  "run": "job/infra-4382-p2-capture-fkm66 in namespace builds of cluster theorem-us-central1",
+  "request": {
+    "method": "POST",
+    "path": "/v1/messages/publish",
+    "headers": {
+      "Authorization": "Bearer <redacted>",
+      "Content-Type": "application/json",
+      "Host": "127.0.0.1:19050"
+    },
+    "body": {
+      "message": "owner-step on INFRA-9011",
+      "payload": "{\"kind\":\"owner-step\",\"role\":\"architect\",\"phase\":\"accepting\",\"reason\":\"Accept INFRA-9011: read the pull request's checks against the issue's verification, then sign off or ask for changes.\",\"ownerStep\":{\"task\":\"default\",\"kind\":\"step\",\"place\":5,\"starts\":1}}",
+      "dedupe_key": "legion-outbox:121",
+      "handoff": false,
+      "topic": "notifications.role.legion-infra-infra-9011-architect",
+      "keep": false
+    },
+    "body_sha256": "c411839291cba6fc9f2911ad5434b090f70eb04c5c60f44ade556ffdbba87cfe"
+  },
+  "response": {
+    "status": 504,
+    "headers": {
+      "Content-Length": "321",
+      "Content-Type": "application/json"
+    },
+    "body": "{\"error\":\"role legion-infra-infra-9011-architect: event 5119438e93193534613171075e63ded3 was not confirmed by its holder ses_capture_receipt within 4s (receipt_timeout)\",\"reason\":\"receipt_timeout\",\"event_id\":\"5119438e93193534613171075e63ded3\",\"dedupe_key\":\"legion-outbox:121\",\"holder\":\"ses_capture_receipt\",\"attempts\":2}\n"
+  },
+  "published": {
+    "holder": "",
+    "error": "publish notice to notifications.role.legion-infra-infra-9011-architect: listener returned 504 Gateway Timeout: {\"error\":\"role legion-infra-infra-9011-architect: event 5119438e93193534613171075e63ded3 was not confirmed by its holder ses_capture_receipt within 4s (receipt_timeout)\",\"reason\":\"receipt_timeout\",\"event_id\":\"5119438e93193534613171075e63ded3\",\"dedupe_key\":\"legion-outbox:121\",\"holder\":\"ses_capture_receipt\",\"attempts\":2}: the role's holder \"ses_capture_receipt\" did not confirm event 5119438e93193534613171075e63ded3 (receipt_timeout)"
+  }
+}

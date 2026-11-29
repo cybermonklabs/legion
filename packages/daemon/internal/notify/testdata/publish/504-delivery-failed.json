@@ -1,0 +1,37 @@
+{
+  "answer": "504-delivery-failed",
+  "listener": "1917c68c619e8ead89046ff83011df4e392d5810",
+  "base": "0744e763f40678ea1fa443833bc749711daae77b",
+  "command": "capture.sh 1917c68c619e8ead89046ff83011df4e392d5810",
+  "run": "job/infra-4382-p2-capture-fkm66 in namespace builds of cluster theorem-us-central1",
+  "request": {
+    "method": "POST",
+    "path": "/v1/messages/publish",
+    "headers": {
+      "Authorization": "Bearer <redacted>",
+      "Content-Type": "application/json",
+      "Host": "127.0.0.1:19040"
+    },
+    "body": {
+      "message": "owner-step on INFRA-9009",
+      "payload": "{\"kind\":\"owner-step\",\"role\":\"architect\",\"phase\":\"accepting\",\"reason\":\"Accept INFRA-9009: read the pull request's checks against the issue's verification, then sign off or ask for changes.\",\"ownerStep\":{\"task\":\"default\",\"kind\":\"step\",\"place\":5,\"starts\":1}}",
+      "dedupe_key": "legion-outbox:120",
+      "handoff": false,
+      "topic": "notifications.role.legion-infra-infra-9009-architect",
+      "keep": false
+    },
+    "body_sha256": "26635eab6924e6b5ec0e3d2b15c4500d0c5619e9710528f7eb294180831c07af"
+  },
+  "response": {
+    "status": 504,
+    "headers": {
+      "Content-Length": "318",
+      "Content-Type": "application/json"
+    },
+    "body": "{\"error\":\"role legion-infra-infra-9009-architect: event accbc4c53dda00fecf5aa97cbe05bbb7 was not stored for its holder ses_capture_full_a within 4s (delivery_failed)\",\"reason\":\"delivery_failed\",\"event_id\":\"accbc4c53dda00fecf5aa97cbe05bbb7\",\"dedupe_key\":\"legion-outbox:120\",\"holder\":\"ses_capture_full_a\",\"attempts\":40}\n"
+  },
+  "published": {
+    "holder": "",
+    "error": "publish notice to notifications.role.legion-infra-infra-9009-architect: listener returned 504 Gateway Timeout: {\"error\":\"role legion-infra-infra-9009-architect: event accbc4c53dda00fecf5aa97cbe05bbb7 was not stored for its holder ses_capture_full_a within 4s (delivery_failed)\",\"reason\":\"delivery_failed\",\"event_id\":\"accbc4c53dda00fecf5aa97cbe05bbb7\",\"dedupe_key\":\"legion-outbox:120\",\"holder\":\"ses_capture_full_a\",\"attempts\":40}: the role's holder \"ses_capture_full_a\" did not confirm event accbc4c53dda00fecf5aa97cbe05bbb7 (delivery_failed)"
+  }
+}
