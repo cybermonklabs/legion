@@ -1293,7 +1293,9 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 		{"the person's close of the request with no review", []string{"Bicycle dock counter", "Greenway cycling network"}, "user:smoke", func(run pendingRun) {
 			r.resolveAsk(run.ask, asPerson)
 		}},
-		{"P set done", []string{"Snowplow route planner", "Winter roads programme"}, "", func(run pendingRun) {
+		// Dispatch closes the open request when the person sets P done, and the end names who
+		// closed it (judgeBasisRead's close).
+		{"P set done", []string{"Snowplow route planner", "Winter roads programme"}, "user:smoke", func(run pendingRun) {
 			r.setStatus(run.parent.Key, "done")
 		}},
 		{"a new version of R's own document", []string{"Streetlight dimmer schedule", "Municipal lighting retrofit"}, "user:smoke", func(run pendingRun) {

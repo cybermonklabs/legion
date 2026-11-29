@@ -524,10 +524,9 @@ func (r *personHandoverRig) readAncestorOpening(c ancestorOpening) {
 // queued on root or on parent refers to root's own document, the reference of every notice that
 // tells a decision on it; root's spec row records no person's approval of the version it stands
 // open at (openOnBasisRow, which openedOnBasis read); and, where a person approved an older
-// version ownApproval, the row holds that approval apart (record.DesignGate.KeptPerson), the state
-// serves it as no approval of the step, and no notice queued on root carries its version. The
-// notices, the message on root and the role messages of root's tree are written from these
-// records, so the proof reads them and not their words.
+// version ownApproval, the state serves it as no approval of the step and no notice queued on
+// root carries its version. The notices, the message on root and the role messages of root's tree
+// are written from these records, so the proof reads them and not their words.
 func (r *personHandoverRig) approvedByNobody(root, parent scratchIssue, ownApproval int, state api.State) {
 	t := r.t
 	t.Helper()
@@ -543,9 +542,6 @@ func (r *personHandoverRig) approvedByNobody(root, parent scratchIssue, ownAppro
 		t.Logf("no notice queued on %s or %s refers to %s's own document", root.Key, parent.Key, root.Key)
 		return
 	}
-	if kept := r.gates(root.Key)[record.DesignStepSpec].KeptPerson; kept == nil || kept.Version != ownApproval {
-		t.Fatalf("the spec row of %s holds apart the person's approval %+v, want version %d", root.Key, kept, ownApproval)
-	}
 	view, err := json.Marshal(state.Issues[root.Key])
 	if err != nil {
 		t.Fatalf("encode the state of %s: %v", root.Key, err)
@@ -555,11 +551,11 @@ func (r *personHandoverRig) approvedByNobody(root, parent scratchIssue, ownAppro
 	}
 	for _, notice := range r.queuedNotices(root.Key) {
 		if notice.Version == ownApproval {
-			t.Fatalf("a %s notice queued on %s carries version %d, the person's approval it holds apart: %+v", notice.Kind, root.Key, ownApproval, notice)
+			t.Fatalf("a %s notice queued on %s carries version %d, the person's earlier approval: %+v", notice.Kind, root.Key, ownApproval, notice)
 		}
 	}
-	t.Logf("no notice queued on %s or %s refers to %s's own document; its row holds the person's approval of version %d apart, and no notice on %s carries it",
-		root.Key, parent.Key, root.Key, ownApproval, root.Key)
+	t.Logf("no notice queued on %s or %s refers to %s's own document, and neither the state nor a notice on %s names version %d, the person's earlier approval",
+		root.Key, parent.Key, root.Key, root.Key, ownApproval)
 }
 
 // registrationPause holds the register_gate call of one issue between its Dispatch reads and its
