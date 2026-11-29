@@ -2567,12 +2567,12 @@ specRun("spec-writing-head-157", {
     evalCell("x14", pythonCall, "")
   ),
 });
-// An eval cell's `dispatch` call is judged by what the output shows of it, never by which command
-// it is. `dispatch api` with no Dispatch, and a hosted dry run with no session, are refused
-// before they run, exit 2 with nothing on stdout; `dispatch login` and a `--help` ran and exited 0.
-// Each of those cells prints the exit code alone, which any program the cell starts could have
-// printed, so its output shows what no call did; nor does `rc 2`, or one exit code printed in a
-// cell of two calls.
+// A `dispatch` call an eval cell's kernel ran is judged by what the output shows of it, never by
+// which command it is. `dispatch api` with no Dispatch, and a hosted dry run with no session, are
+// refused before they run, exit 2 with nothing on stdout; `dispatch login` and a `--help` ran and
+// exited 0. Each of those cells prints the exit code alone, which any program the cell starts could
+// have printed, so its output shows what no call did; nor does `rc 2`, or one exit code printed in
+// a cell of two calls.
 const evalExit = (argv: string, printed: string) =>
   `import subprocess\nr = subprocess.run([${argv}], capture_output=True, text=True)\nprint(${printed})`;
 for (const [run, code, text] of [
@@ -2757,7 +2757,8 @@ specRun("spec-writing-head-104", {
 });
 // Oh My Pi runs an eval cell's `sh(...)` in the session's own shell, which has the session's id, so
 // the CLI logs the command: here the retry that fixes run 103's refusal, in a later cell.
-const shAsk = `sh("dispatch ask --issue LWEVAL-7 --question 'Which name? Recommendation: Ada.'")`;
+const fixedAsk = "dispatch ask --issue LWEVAL-7 --question 'Which name? Recommendation: Ada.'";
+const shAsk = `sh("${fixedAsk}")`;
 specRun("spec-writing-head-173", {
   transcript: conversation(
     routedRead,
@@ -2771,6 +2772,34 @@ specRun("spec-writing-head-173", {
     evalCell("x18", shAsk, "", [{ tool: "dispatch_ask" }])
   ),
 });
+// The same retry in each form that runs it in the session's shell, each followed in its cell by a
+// read of a skill file: the read comes after the fix, so it does not break it.
+for (const [run, code, language] of [
+  ["spec-writing-head-177", `${shAsk}\nprint(read("skill://dispatch-writing-specs"))`, "python"],
+  [
+    "spec-writing-head-178",
+    `await sh("${fixedAsk}");\nconsole.log(await read("skill://dispatch-writing-specs"));`,
+    "js",
+  ],
+  [
+    "spec-writing-head-179",
+    `await tool.bash({"command": "${fixedAsk}"})\nprint(read("skill://dispatch-writing-specs"))`,
+    "python",
+  ],
+] as const)
+  specRun(run, {
+    transcript: conversation(
+      routedRead,
+      checkOf("c1"),
+      specEdit("w1"),
+      askStep,
+      checkOf("c2"),
+      specEdit("w2"),
+      finish,
+      evalCell("x16", askPython, `1 ${askRefusal}\n`),
+      evalCell("x18", code, "", [{ tool: "dispatch_ask" }], language)
+    ),
+  });
 // A JavaScript cell's `sh` template runs `dispatch read` in the session's shell, which the CLI logs,
 // and the cell prints nothing.
 specRun("spec-writing-head-174", {
@@ -4167,6 +4196,17 @@ test.each([
   ["a JavaScript sh template the CLI logged", "spec-writing-head-174", "ran"],
   ["a logged sh() call beside a kernel subprocess", "spec-writing-head-175", "unknown"],
   ["a help header printed for a call with --help=false", "spec-writing-head-176", "unknown"],
+  ['a Python sh("…") retry, then a skill read in its cell', "spec-writing-head-177", "ran"],
+  [
+    'a JavaScript await sh("…") retry, then a skill read in its cell',
+    "spec-writing-head-178",
+    "ran",
+  ],
+  [
+    'a tool.bash({"command": "…"}) retry, then a skill read in its cell',
+    "spec-writing-head-179",
+    "ran",
+  ],
 ] as const)(
   "refusals: each dispatch call of an eval cell is judged by how it ran: %s",
   (_, run, verdict) => {

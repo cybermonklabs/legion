@@ -1373,13 +1373,23 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
   const source = step.tool === "eval" ? withPythonDispatch(raw) : raw;
   const { code, bodies } = withoutBodies(source);
   const host = step.tool === "eval" ? hostShellText(code) : [];
-  const spans = [...code.matchAll(DISPATCH_COMMAND)].map((hit) => ({
-    at: hit.index ?? 0,
-    end: (hit.index ?? 0) + hit[0].length,
-    command: hit[2] ?? "",
-    text: (hit[1] ?? "").trim(),
-    word: (hit.index ?? 0) + hit[0].length - (hit[1] ?? "").length,
-  }));
+  // A command at the start of a literal HOST_SHELL runs (`sh("dispatch read …")`) is at no command's
+  // place in the code around it, so DISPATCH_COMMAND also reads each such literal alone, at its
+  // place in the code. A command both readings find is one command.
+  const found = [
+    { text: code, offset: 0 },
+    ...host.map(({ start, end }) => ({ text: code.slice(start, end), offset: start })),
+  ].flatMap(({ text, offset }) =>
+    [...text.matchAll(DISPATCH_COMMAND)].map((hit) => {
+      const at = offset + (hit.index ?? 0);
+      const end = at + hit[0].length;
+      const rest = hit[1] ?? "";
+      return { at, end, command: hit[2] ?? "", text: rest.trim(), word: end - rest.length };
+    })
+  );
+  const spans = found
+    .filter((span, index) => found.findIndex((other) => other.word === span.word) === index)
+    .sort((a, b) => a.at - b.at);
   const inside = (at: number) => spans.some((span) => at >= span.at && at < span.end);
   const commands: ShellCommand[] = spans.map((span) => {
     const sep = separator(code, span.at);
@@ -1579,7 +1589,7 @@ const toolOf = (call: DispatchCall) => `dispatch_${call.command.replace(/-/g, "_
  *   the session's shell (HOST_SHELL): the CLI logs nothing the cell's kernel runs (below). Within
  *   that call it belongs to the next `dispatch` command of its tool, in the call's order, that the
  *   CLI logs, which is never one the kernel ran. A line that no command takes (a command in a loop,
- *   one Python ran, one `sh()` ran from a string operationsOf does not read) belongs to the call
+ *   one Python ran, one `sh()` ran from a variable rather than a literal) belongs to the call
  *   alone, and one outside every call's time to no call.
  * - A refusal is fixed by the first ledger line with no `error` whose tool call the agent made after
  *   the refused call's result came back (after the line's time, for a line of no call): a call
@@ -1675,14 +1685,15 @@ function refusalBlocks(
     readonly op: number | undefined;
     readonly at: number;
   };
-  // An `eval` cell runs `dispatch` in one of two ways. A command it runs in the session's shell
-  // (HOST_SHELL) is logged and judged by the ledger, as a bash call's is. Its kernel runs every other
-  // command with an environment of allowlisted names alone, with no session id in it, so the CLI
-  // knows no session and logs nothing of it. Each `dispatch` command of the cell the ledger does not
-  // judge (one per command its code holds, as operationsOf counts them, so a command in a loop is
-  // one) is judged by its output, by one rule: only a CLI line that names the command, in a cell
-  // with one call of that command, read with its left margin, is that call's evidence. Every other
-  // call is unknown, a bare exit code included.
+  // An `eval` cell runs `dispatch` in one of two ways. Its kernel runs a command with an environment
+  // of allowlisted names alone, with no session id in it, so the CLI knows no session and logs
+  // nothing of it. A command it runs in the session's shell (HOST_SHELL) is logged, unless it is a
+  // `--help` that printed help or a dry run the CLI did not refuse. A command a ledger line belongs
+  // to is judged by the ledger, as a bash call's is. Every other `dispatch` command of the cell (one
+  // per command its code holds, as operationsOf counts them, so a command in a loop is one) is
+  // judged by its output, by one rule: only a CLI line that names the command, in a cell with one
+  // call of that command, read with its left margin, is that call's evidence. Every other call is
+  // unknown, a bare exit code included.
   // - A CLI line that names a command is `dispatch <command> was not called: …`, which refuses it,
   //   or `Usage: dispatch <command>` or the command's ANSWER, which say it ran. The scorer credits a
   //   `Usage:` line only to a call with `--help`: the CLI prints a spec command's help for `--help`
