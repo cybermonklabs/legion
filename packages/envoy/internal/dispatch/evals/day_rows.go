@@ -18,18 +18,18 @@ import (
 
 // The computed day rows' write (dispatch://INFRA-2916, R12), shared by every family of computed
 // evals: projects' rows of UTC days and the items they counted (ProjectDay), written in one
-// transaction (writeProjectDays), as a walk writes one day of the delivery and CI evals of every
-// project and owner key (delivery_days.go) or of one project's Legion evals (legion_days.go) with
-// the walk's records (writeDays, refresh.walkWrite), and a page the days it names, of every
-// project, and the statements that write the rows themselves (upsertDays, deleteStaleDays), which
-// the unowned-p0 write (WriteUnownedP0Day) writes its row through too.
+// transaction (writeProjectDays), whether one day of the delivery and CI evals of every project
+// and owner key (delivery_days.go), one day of one project's Legion evals (legion_days.go) or
+// several days of several projects, and the statements that write the rows themselves
+// (upsertDays, deleteStaleDays), which the unowned-p0 write (WriteUnownedP0Day) writes its row
+// through too. No code of this build but its tests calls the days' write yet.
 
 // Member is one item a project's day counted, as eval_day_members records it beside the day: its
 // family (KindDelivery, KindCI or KindLegion), the deploy repository it was counted under ("" for
 // an item no deploy repository moves; deploy_repos.go), its row key (PullRequestMember, RunMember,
 // an issue's key), its repository and, for a pull request a deploy shipped, the deploy run's row
-// key (ShippedBy), which is how the refresher finds the day of the run that shipped it once
-// containment moves it to another run.
+// key (ShippedBy), which is how a write of days finds the day of the run that shipped it once
+// containment moves it to another run (leftDays).
 type Member struct {
 	Family     string
 	DeployRepo string
@@ -50,7 +50,7 @@ type ProjectDay struct {
 }
 
 // WithZeros is p with each of zeros (the explicit zero rows of ZeroDeliveryDay) that p holds no row
-// of the same eval, deploy repository, series and repository of: the refresher's zero row of a
+// of the same eval, deploy repository, series and repository of: the explicit zero row of a
 // series on a day the series has no input, which never stands in for a row the day built.
 func (p ProjectDay) WithZeros(zeros []DayRow) ProjectDay {
 	held := map[[4]string]bool{}
@@ -76,12 +76,10 @@ func (p ProjectDay) WithZeros(zeros []DayRow) ProjectDay {
 // pull requests no deploy has shipped yet, a Legion cut (the roots or the children) that none of
 // the repository's issues of the day is in, and a filing class the repository's filings of the day
 // hold none of are such parts. An empty part adds nothing to a fold, so the repositories' rows
-// that stand still partition the all-repositories row. Every writer of a day takes its rows from
-// those builders, a walk, a page, a span, a settings rewrite and a rebuild alike, and deletes each
-// stored row of the day it does not hold, so a rewrite that leaves a repository's part empty
-// deletes its row, and the delete logs its change and moves the stored figures of its cut as any
-// other. unowned-p0's rows, whose 0 is a count, are WriteUnownedP0Day's, and never pass through
-// here.
+// that stand still partition the all-repositories row. A write of a day (writeProjectDays) deletes
+// each stored row of the day it does not hold, so a rewrite that leaves a repository's part empty
+// deletes its row, and the delete logs its change as any other. unowned-p0's rows, whose 0 is a
+// count, are WriteUnownedP0Day's, and never pass through here.
 func repositoryRows(rows []DayRow) []DayRow {
 	return slices.DeleteFunc(rows, func(row DayRow) bool { return emptyPart(row.DayPart) })
 }
@@ -153,7 +151,7 @@ func (s *Store) writeProjectDay(ctx context.Context, family dayFamily, day Proje
 // the change log's outbox (migration 20261117100014), so the transaction takes no change log lock,
 // and they are moved into the log once it has committed, in one drain (drainChanges): every
 // statement of a transaction widens the one change it logs of an eval, so the days one write
-// writes log one change of each eval they moved, and a view of the rows is sent one delta of them.
+// writes log one change of each eval they moved.
 // It writes the rows, then the members. figures has no effect in this build.
 func (s *Store) writeProjectDays(ctx context.Context, family dayFamily, days []ProjectDay, builtBy string, figures bool) error {
 	return s.writeDays(ctx, family, days, builtBy, figures, nil)
@@ -285,8 +283,8 @@ func evalIDsBytes(project string, slugs []string) int {
 // writtenReserve is the most bytes the days written of projects (writtenDays), with the ids of
 // slugs' evals of their projects, take of the parameters of one statement of a run (memberRuns,
 // staleRuns): all of them, where they take at most half of statementBytes; and otherwise half,
-// which each cut of them then takes at most (writtenCuts). The days a page writes grow with its
-// changes and their projects, and every owner key's days with them.
+// which each cut of them then takes at most (writtenCuts). The days one write takes have no bound
+// of their own, and the delivery family's hold every owner key's days beside the projects'.
 func writtenReserve(projects, slugs []string) int {
 	return min(writtenBytes(projects, slugs), statementBytes/2)
 }
@@ -436,8 +434,8 @@ func (run memberRun) written(projects []string, dates []time.Time, limit int) []
 	return writtenCuts(projects, dates, first, last, nil, limit)
 }
 
-// countedTwice reports whether one project's two days of days count one item: a page's reads of
-// two days of a project made either side of a write that moved the item from one to the other.
+// countedTwice reports whether one project's two days of days count one item: reads of two days
+// of a project made either side of a write that moved the item from one to the other.
 // Every member a statement upserts is one row of eval_day_members, which holds an item on one day.
 func countedTwice(days []ProjectDay) bool {
 	seen := map[memberKey]bool{}
@@ -473,9 +471,8 @@ type projectDay struct {
 }
 
 // leftDays reads each day an item of days would leave were they written (leftDaysStatement), as
-// the stored members stand: the days a page writes with them (refresh.nameLeft), every project's
-// in one statement a run of their members (memberRuns) and a cut of the days written of its range
-// (memberRun.written).
+// the stored members stand, every project's in one statement a run of their members (memberRuns)
+// and a cut of the days written of its range (memberRun.written).
 func (s *Store) leftDays(ctx context.Context, days []ProjectDay, families []string) ([]projectDay, error) {
 	if len(days) == 0 {
 		return nil, nil
@@ -536,9 +533,9 @@ func writeDayMembersIn(ctx context.Context, tx pgx.Tx, days []ProjectDay, famili
 	// is written again: one it moves here from the day it was counted on, and, for a pull request
 	// it moves to another deploy run or stops counting, the day of the run that shipped it, which
 	// that run's repository's rows count it on. Each such day is recorded owed (eval_days_owed,
-	// migration 20261117100006) in this transaction, before the members that name it move, so a
-	// pass that fails before it rewrites that day still finds it (owedDays) where no stored member
-	// names it any more.
+	// migration 20261117100006) in this transaction, before the members that name it move, so the
+	// day stays recorded where no stored member names it any more, until a write of that day
+	// clears it.
 	for _, run := range runs {
 		for _, cut := range run.written(projects, dates, limit) {
 			if _, err := tx.Exec(ctx, leftDaysOwedStatement, leftDaysArgs(cut.projects, cut.dates, run, families)...); err != nil {
@@ -601,7 +598,7 @@ func writeDayMembersIn(ctx context.Context, tx pgx.Tx, days []ProjectDay, famili
 // family, deploy repository, row key, day, repository, shipping run), taken in the byte order of
 // their keys whatever the database's collation: a member is inserted, or its stored row moved where
 // its day, repository or shipping run differs, and one whose three stand is not written again.
-// writeDayMembersIn and writeMovedMembers send it.
+// writeDayMembersIn sends it.
 const upsertMembersStatement = `
 	insert into eval_day_members (project_key, family, deploy_repo, row_key, day, repo, shipped_by)
 	select member.* from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::date[], $6::text[], $7::text[])
@@ -625,7 +622,7 @@ const upsertMembersStatement = `
 // caches can settle on after its fifth run estimates the list at 10 rows, and can run it again for
 // each stored row as a nested-loop anti-join. TestEachFilterOfWhatADayNoLongerHoldsReadsItsListOnce
 // holds each to its plan. Each takes the days written as two lists, their projects and days
-// pairwise (writtenDays), the days a page writes in one transaction (writeProjectDays), and one
+// pairwise (writtenDays), the days one transaction writes (writeProjectDays), and one
 // day for a write of one. Each reads the table by its keys from those lists as a lateral read of
 // an index fenced from the planner's joins (`offset 0`, or `limit 1` for a read of one primary key):
 // the project and the day are no constant of the statement any more, and joined as tables the
@@ -707,8 +704,7 @@ const leftDaysOwedStatement = leftDays + `
 `
 
 // leftDaysStatement reads each day an item of a write of the days would leave (leftDays), each
-// project's by its key, as the stored members stand: the days a page writes with them
-// (refresh.nameLeft).
+// project's by its key, as the stored members stand (Store.leftDays).
 const leftDaysStatement = leftDays + `
 	select distinct project_key, day from left_days where day <> written_day
 `
@@ -750,8 +746,7 @@ const goneMembersDeleteStatement = `
 // values and the moment it did (updated_at). A row whose values stand is left as it is, its build
 // and its moment with it, whichever build's process writes it: so a write that moves no value
 // writes no row, a release among them, the eval_days trigger (migration 20261117100014) logs
-// nothing, and the evals list's freshness, the oldest updated_at of the rows it folds
-// (api/evals.go), stays the one a live evals view answers.
+// nothing, and the row's updated_at stays the moment its values last moved.
 func upsertDays(ctx context.Context, tx pgx.Tx, rows []DayRow, builtBy string) error {
 	return writeDayRows(ctx, tx, rows, builtBy, true, `
 		on conflict (project_key, eval_id, writer, deploy_repo, series, repo, day) do update
@@ -771,12 +766,12 @@ func upsertDays(ctx context.Context, tx pgx.Tx, rows []DayRow, builtBy string) e
 // the evals slugs names, of every deploy repository, that the day does not hold: the rows the day
 // no longer builds. A day holds exactly the rows its builders build from its input, beside the
 // zero row of each all-repositories series it has no input of from that series' first input day on
-// (refresh.buildDelivery), and no repository's row whose part is empty (repositoryRows), so a row
-// whose input left (a repository whose last pull request moved away, or whose pull requests of the
-// day no deploy ships any more, a card the settings no longer make, a job no run reports any more)
-// goes, as a whole walk over the same inputs and settings holds no such row; the all-repositories
-// zero rows the day keeps are among its rows (ProjectDay.WithZeros). The eval_days trigger logs the
-// delete (migration 20261117100014), so a view of the row's numbers wakes to it. The readings
+// (ZeroDeliveryDay, zeroLegionParts), and no repository's row whose part is empty (repositoryRows),
+// so a row whose input left (a repository whose last pull request moved away, or whose pull
+// requests of the day no deploy ships any more, a card the settings no longer make, a job no run
+// reports any more) goes, as a build of the day from its inputs and settings alone holds no such
+// row; the all-repositories zero rows the day keeps are among its rows (ProjectDay.WithZeros). The
+// eval_days trigger logs the delete (migration 20261117100014) as any other change. The readings
 // write's rows of those evals (an eval a register write made logged for a while) are its own, and
 // stay as they are. The rows held grow with the days, so they go in statements of at most
 // statementBytes of parameters (staleRuns), all in tx, each reading the stored rows of its own
@@ -918,7 +913,7 @@ func dayRowKeys(rows []*DayRow) (projects, evals, deployRepos, series, repos []s
 // (project, eval, deploy repository, series, repository, day), the order `collate "C"` gives them
 // and every statement that inserts or locks day rows takes them in (compareDayKeys), whatever the
 // database's collation: dayRowStatements sends them in that order (compareDayRows, whose order
-// TestEachWritesGoKeyOrderIsPostgresCollateCOrder holds to `collate "C"`'s), and the statement
+// is `collate "C"`'s: each string by its bytes, each day by its instant), and the statement
 // takes them in the order it is sent them (`with ordinality`), which Postgres knows its unnest
 // answers and so sorts nothing for. It sends them in one statement where their parameters fit in
 // statementBytes, and otherwise in a statement for each run of them in that order that fits
@@ -973,8 +968,8 @@ func dayRowStatements(rows []DayRow, builtBy string, updates bool) (iter.Seq[[]a
 	return dayRowRuns(rows, builtBy, updates, paramBytes(dayRowArrays, builtBy, writerComputation))
 }
 
-// dayRowRuns is dayRowStatements with base the most bytes the statement's own parameters take, a
-// statement that sends other scalars beside the arrays (stageRowsStatement) bounding its own.
+// dayRowRuns is dayRowStatements with base the most bytes the statement's own parameters take, so
+// a statement that sends other scalars beside the arrays can bound its own.
 func dayRowRuns(rows []DayRow, builtBy string, updates bool, base int) (iter.Seq[[]any], error) {
 	count := len(rows)
 	// Their indexes are sorted rather than the rows, so the caller's rows keep their order.

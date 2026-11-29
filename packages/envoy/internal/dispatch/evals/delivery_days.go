@@ -19,17 +19,15 @@ import (
 )
 
 // The delivery and CI evals' day rows (dispatch://INFRA-2916, R12, R15, R16 and D1). One UTC day's
-// delivery population is read once (readDeliveryDays, every day a page names at once), by the
+// delivery population is read once (readDeliveryDays, several days at once), by the
 // rules the delivery routes read their window by: delivery.ReadDeploys and ReadMergedRows' two
 // reads (ListPullRequestsInWindow and ReadApplyRows), whose answer the routes' one read of a
 // window, delivery.ReadWindowRows, gives too (TestAWindowsReadAnswersWhatItsTwoReadsAnswer holds
 // it), and ReadCIRows, which the routes read with; each row of it is attributed to the projects it
 // counts for; each project's rows are built into day parts by the measures package's day builders,
 // the builders the delivery routes build their window's parts with (DeliveryDay.Rows); and the
-// refresher writes the parts as that project's rows of the day (a walk's day through
-// refresh.writeDelivery and walkWrite, writeProjectDay, or staged by a rebuild; a page's days
-// through writeNamed, writeProjectDays), which the eval routes and the delivery routes fold
-// through the same folds.
+// parts are written as that project's rows of the day (writeProjectDay, writeProjectDays), which
+// the eval reads (SeriesValuesOf) and the delivery routes fold through the same folds.
 //
 // A day holds the population pull requests merged that day (merge-to-production,
 // first-commit-to-production, open-to-production, pr-open-to-merge and rework-share), the deploy
@@ -44,7 +42,7 @@ import (
 // deploy's own, which counts it as a deploy with pull requests (with_prs), as the delivery routes
 // count it, and names the projects it counts for. Two kinds of row are not settled when their
 // day is first built (measures.go names them): a pull request with no deploy yet and a deploy run
-// still running; the day is built again when the run that settles them lands. change-fail-rate and
+// still running; a build of the day once the run lands holds them settled. change-fail-rate and
 // failed-deploy-recovery get no rows: no failure source exists, so they read "no data".
 //
 // Attribution, decided in one place (attribution), by R15: a pull request counts for its issue's
@@ -53,7 +51,7 @@ import (
 // whose issue resolves to its repository, where an issue resolves to the repository its own chain
 // names (an ancestor's of its project included) or, where its chain names none, to its project's
 // default repository. So what a pull request counts for can hang on the default repositories, and
-// its rows read those the evals refresher publishes (eval_days_defaults), at read time. Its
+// its rows read those eval_days_defaults publishes, at read time. Its
 // candidates make its attribution list (attributionListOf): its conditions, the projects of the
 // candidates ranked above its terminal whose issues own no repository, each held exactly when its
 // published default is the pull request's repository; and its terminal, the project of the first
@@ -78,14 +76,12 @@ import (
 //
 // The candidates are read from the database alone (delivery.Attributor.ResolvedCandidates): the
 // pull request's stored inputs, the issues' external links, and the issues with their chains. A
-// move of a project's default repository moves no list, so it rewrites no day row: the page that
-// publishes it moves the readers (publishDefaults). Any other input that moves a list is a change
-// the refresher reads where it moves the issue delivery_pull_requests.issue_key names, which the
-// reconcile's sweep writes again a batch at a time (delivery.Attributor.AttributePullRequests).
-// One change moves a list and not that issue: a link, a reparent or a change of an issue's own
-// repository that changes a candidate not held under the live defaults (a condition gained or
-// lost, or a terminal ranked below the held issue). Its day is rebuilt when the sweep or another
-// change next names that pull request, as a day a change of issue_key moves is.
+// move of a project's default repository moves no list, so it rewrites no day row: publishing it
+// (eval_days_defaults) moves the readers. Any other input that moves a list moves the issue
+// delivery_pull_requests.issue_key names, which the reconcile's sweep writes again a batch at a
+// time (delivery.Attributor.AttributePullRequests), save one: a link, a reparent or a change of an
+// issue's own repository that changes a candidate not held under the live defaults (a condition
+// gained or lost, or a terminal ranked below the held issue).
 //
 // A day row's via_repository is how many of the rows its n counts reached their owner through
 // their repository rather than through an issue (its builder's n over those rows alone): every row
@@ -109,7 +105,7 @@ import (
 // its all-repositories row, an empty part adding nothing: their n, sum, num, den, counts and
 // via_repository add up to its own, and their samples are its samples. A family a project holds no
 // row of that day writes no row: the explicit zero rows of a series from its first input day on
-// are the refresher's, in the all-repositories row alone (ZeroDeliveryDay, ProjectDay.WithZeros).
+// are ZeroDeliveryDay's, in the all-repositories row alone (ProjectDay.WithZeros).
 //
 // The evals that read the deploy repository are kept once for every repository that holds a
 // delivery run, each as if that repository were the deploy repository (deploy_repos.go). So a day
@@ -228,7 +224,7 @@ type dayDeploy struct {
 // dayItem is an item of another day that a day's row is built from: the deploy run that ships a
 // pull request merged on the day, or a pull request a deploy run started on the day ships, by its
 // row key in eval_day_members and the UTC midnight of its own day (the run's start, the pull
-// request's merge). The refresher rewrites that day too when the item's own row changes
+// request's merge). A change of the item's own row moves that day's rows too
 // (DeliveryDay.linked).
 type dayItem struct {
 	member string
@@ -308,8 +304,7 @@ func refusedEvals(window delivery.RefusedWindow) []string {
 // deliveryRead is one UTC day's delivery and CI rows (readDeliveryDays): the day's pull requests
 // alone, with no deploy repository (days[0]), and the day as read with each of repos as the deploy
 // repository (days[1:], in repos' order). Its rows are theirs together: those of the evals no
-// deploy repository moves once, and those of the evals that read it once for each repository. The
-// settings rewrite's day holds the reads of the repositories it rewrites alone (rewriteSettings).
+// deploy repository moves once, and those of the evals that read it once for each repository.
 type deliveryRead struct {
 	// Day is the day's UTC midnight.
 	Day   time.Time
@@ -362,15 +357,15 @@ type repoReads struct {
 // delivery.ReadMergedRows' two reads); the day's CI runs (delivery.ReadCIRows); and what
 // attributes them (readAttribution): the attribution list of each of those pull requests and of
 // the pull requests the day's PR-checks runs are of. Each read is made once for every day
-// (delivery.ListPullRequestsOnDays, ReadDaysDeploys and ReadCIDays), so a page naming many days
-// makes as many statements of each as a page naming one, every job of each day's PR-checks runs
+// (delivery.ListPullRequestsOnDays, ReadDaysDeploys and ReadCIDays), so a read of many days
+// makes as many statements of each as a read of one, every job of each day's PR-checks runs
 // aside, which is read a day at a time, a few days side by side; the pull requests are read once,
 // and every other read once for each repository. Each deploy's shipped pull requests are
 // delivery.Deploys.ShippedBy's, the rule the routes count with_prs by; the pull requests merged
 // before a day are read for them alone. A repository's deploy runs created from a day's start on
-// are taken from applyRows where it holds them (delivery.ApplyRows.Since): rows a walk read once
-// from the first of its days, every run created from then to now, which every later day of the
-// walk takes its part of. The reads of the rows depend on none of each other, and are read side by
+// are taken from applyRows where it holds them (delivery.ApplyRows.Since): rows its caller read
+// once from the first of the days, every run created from then to now, which every later day
+// takes its part of. The reads of the rows depend on none of each other, and are read side by
 // side, and then the reads of what attributes them, side by side too. A window of a day's read that
 // the bound of a window's read refuses (delivery.RefusedWindow: the day's own, that of the rows
 // before the day a repository's deploys of the day can ship, or that of a repository's PR-checks
@@ -645,9 +640,7 @@ func attributionListOf(candidates []delivery.ResolvedCandidate) attributionList 
 // attribution is what a day's rows are attributed to their projects by, and the one place the rule
 // is decided (the Attribution paragraph above): the attribution list of each pull request a day's
 // rows count, by its row key (PullRequestMember), for each pull request a row holds
-// (readAttribution). readDeliveryDays attributes the rows of each day it reads by it, a span the
-// rows of each day it builds (deliverySpanInput), and the refresher's rewrite of a settings change
-// the rows of each day it builds (rewriteSettings).
+// (readAttribution). readDeliveryDays attributes the rows of each day it reads by it.
 type attribution struct {
 	lists map[string]attributionList
 }
@@ -773,8 +766,7 @@ func (a attribution) pushRuns(runs []delivery.DeliveryRun, deploys []dayDeploy) 
 // run's pull request, whose row it has not read, the project of the issue its row names where its
 // row holds no inputs. The three reads depend on none of each other, and are read side by side;
 // none is made where it has nothing to read. Each sends its list in statements of at most
-// statementBytes (statementChunks): a span's and a settings rewrite's pull requests are every one
-// the history holds, which grow with it.
+// statementBytes (statementChunks): the pull requests of a read of many days grow with them.
 func readAttribution(ctx context.Context, s *Store, prs []delivery.DeliveryPullRequest, checks []delivery.DeliveryRun) (attribution, error) {
 	pool := s.database.Pool
 	var resolve []delivery.PullRequestKey
@@ -927,7 +919,7 @@ func (d DeliveryDay) countedFor(member string) []string {
 // rows count it among the pull requests that run ships and count the run for its projects; for a
 // deploy run started on the day, every pull request it ships, whose merge day's rows hold the
 // run's completion as their deploy time. A change of the item's own row moves those days' rows
-// too, which is why the refresher rewrites them (refresher_work.go).
+// too.
 func (d DeliveryDay) linked(member string) []dayItem {
 	var items []dayItem
 	for _, pr := range d.prs {
@@ -1041,7 +1033,7 @@ func (d DeliveryDay) Rows(project string) ProjectDay {
 // ZeroDeliveryDay is project's all-repositories row of every delivery and CI series on day as the
 // day builders build a day with no row (n 0, a zero sum, numerator and denominator, no sample, and
 // zero counts), under settings, whose deploy cards decide which CI evals have one: the explicit
-// zero rows the refresher writes for a series from its first input day on, on a day with no input
+// zero rows of a series from its first input day on, on a day with no input
 // (ProjectDay.WithZeros). Those of the evals no deploy repository moves are one row each, and
 // those of the evals that read it one row for each of repos, keyed by it (deploy_repos.go).
 // pr-ci's job series have none: a job with no result that day has no part. These are project

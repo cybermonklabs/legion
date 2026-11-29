@@ -547,8 +547,8 @@ func rowsRefusal(refused []RowError) *Error {
 // package starts, so the keys a row is held to are the keys it is decoded by; serverSetKeys are
 // the keys of a reading the server sets, which a row is refused for carrying (R4). A row takes
 // every key of a stored reading (Reading) but those, and a link every key of a stored link (Link)
-// but its recorded_at, which TestARowTakesTheKeysOfAStoredReadingButThoseTheServerSets holds: the
-// readings route documents a row and a link as the stored reading and link less the same keys.
+// but its recorded_at, which TestARowTakesTheKeysOfAStoredReadingButThoseTheServerSets holds: a
+// row and a link are the stored reading and link less the same keys.
 var (
 	readingKeys   = jsonKeysOf(reflect.TypeFor[readingBody]())
 	linkKeys      = jsonKeysOf(reflect.TypeFor[readingLink]())

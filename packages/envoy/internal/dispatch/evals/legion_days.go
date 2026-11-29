@@ -19,10 +19,9 @@ import (
 // (legionfacts.ReadClosedIn, through issue_facts_closed), every one an issue with Legion phase
 // work since only such an issue has a row, and the filings its Legion sessions made that day
 // (legionfacts.ReadFilingsIn, through issue_filings_day). The legion/metrics day builders turn
-// them into parts (LegionDay.Rows), and the refresher writes the parts as the project's rows of
-// the day (a walk's day through refresh.writeLegion and walkWrite, writeProjectDay, or staged by a
-// rebuild; a page's days through writeNamed, writeProjectDays), which the eval routes fold through
-// the six legion/metrics folds the evals' source names.
+// them into parts (LegionDay.Rows), which are written as the project's rows of the day
+// (writeProjectDay, writeProjectDays), and which the eval reads fold through the six
+// legion/metrics folds the evals' source names.
 //
 // A project's Legion rows of a day are, for each eval with input that day, every series its
 // builder builds in each of its cuts (metrics.CutSeries; every series of the catalogue but the
@@ -48,14 +47,14 @@ import (
 // first slot observation (LegionSince): R6 has each read "no data" for a window that starts before
 // that observation, and a row of an earlier day would hold hours read with no claim observed,
 // every one of them idle, or with no slot observed. A day with no input of an eval writes no row
-// of it: the explicit zero rows of a series from its first input day on are the refresher's, in
-// the all-repositories row alone (ZeroLegionDay, ProjectDay.WithZeros).
+// of it: the explicit zero rows of a series from its first input day on are ZeroLegionDay's, in
+// the all-repositories row alone (ProjectDay.WithZeros).
 //
 // Each issue counted is an item of the family `legion` in eval_day_members, keyed by its issue
 // key, on its close day with its repository. The day an issue leaves when it closes again on
 // another day is named by the change of its facts itself (t_old, migration 20261117100002); the
-// members say where each issue below an issue whose repository or parent moved was counted
-// (subtreeCloseDays), and a write that moves a member off a day records that day owed a rewrite
+// members say where each issue below an issue whose repository or parent moved was counted, and a
+// write that moves a member off a day records that day owed a rewrite
 // (eval_days_owed). A filing's day is the time of its `issue.created` event, which never moves,
 // so a filing is no item.
 
@@ -111,8 +110,8 @@ type LegionSince struct {
 	Slots  *time.Time
 }
 
-// ReadLegionSince reads project's LegionSince from legion_observations. The refresher reads it
-// once a pass and hands it to every day of the project it builds.
+// ReadLegionSince reads project's LegionSince from legion_observations, which a caller reads once
+// and hands to every day of the project it builds (LegionDay.Rows).
 func (s *Store) ReadLegionSince(ctx context.Context, project string) (LegionSince, error) {
 	var claims, slots *time.Time
 	if err := s.database.Pool.QueryRow(ctx, `
@@ -269,8 +268,8 @@ func legionRows(project, repo, slug string, parts []measures.DayPart) []DayRow {
 }
 
 // ZeroLegionDay is project's all-repositories row of every series of each eval slugs names on day,
-// the zero parts of each (zeroLegionParts): the explicit zero rows the refresher writes for a
-// series from its first input day on, on a day with no input (ProjectDay.WithZeros). A slug of no
+// the zero parts of each (zeroLegionParts): the explicit zero rows of a series from its first
+// input day on, on a day with no input (ProjectDay.WithZeros). A slug of no
 // Legion eval has none, and neither has the children cut of legion-splitting's root figures, which
 // no day holds.
 func ZeroLegionDay(project string, day time.Time, slugs ...string) ProjectDay {

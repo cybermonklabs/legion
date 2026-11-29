@@ -168,7 +168,7 @@ func (s *Store) committed(ctx context.Context, w *writeTx) {
 // drainChanges moves one batch of the change rows committed writes recorded in the change log's
 // outbox into the log (delivery.DrainAfterCommit), the lowest ids first, in a short transaction of
 // its own. One batch and no more: every eval write drains here, a readings or register write
-// before its route answers, so a backlog another writer left (a whole-project facts pass leaves
+// before it answers its caller, so a backlog another writer left (a whole-project facts pass leaves
 // thousands of rows) would otherwise be moved whole by the next write that answers a person. A
 // write that finds more than a batch ahead of its own rows leaves them pending, as it does when
 // its drain fails, which is logged and fails nothing: the write committed, its pending rows with
@@ -195,8 +195,8 @@ func (s *Store) inTx(ctx context.Context, what string, write func(tx pgx.Tx) err
 }
 
 // lockEval serialises, for the rest of tx, every write of one eval's versions and series and of
-// its readings' day rows: the register write, every readings write, and the zero fill of a logged
-// eval's days (lockEvals). Each reads the newest version after taking it, in a statement of its
+// its readings' day rows: the register write and every readings write with its zero rows
+// (writeLoggedZeros). Each reads the newest version after taking it, in a statement of its
 // own, so it reads the version the writer before it committed, and the next version number it
 // writes is free. A row lock on the newest version would not do that: a statement that waited for
 // it still answers the row its snapshot read, the version before the one that writer added. A
@@ -214,8 +214,7 @@ func lockEval(ctx context.Context, tx pgx.Tx, evalID string) error {
 // take several evals' locks through it take any two keys in one order, so they wait on each other
 // in turn and never in a cycle. The order by is the outer statement's, so Postgres sorts the keys
 // before it takes the lock of each: a volatile function of the select list runs after the sort.
-// The zero fill takes them so, before it reads the evals' listings or writes a day row
-// (fillLoggedZeros), and the seed before it reads what the project holds (ensure).
+// The seed takes them so, before it reads what the project holds (ensure).
 func lockEvals(ctx context.Context, tx pgx.Tx, evalIDs []string) error {
 	if _, err := tx.Exec(ctx, `
 		select pg_advisory_xact_lock(key)
@@ -285,7 +284,7 @@ func scanSeries(row pgx.Row) (Series, error) {
 }
 
 // ReadingColumns is the column list scanReading reads from eval_readings: what every read of a
-// reading selects, the items read's among them, which evalbench's checks explain as it is sent.
+// reading selects, the items read's among them (ItemsIn).
 const ReadingColumns = `id::text, eval_id, series, row_key, row_kind, col, value, value_absent_reason, unit, n, n_unit,
 	ci_low, ci_high, ci_level, attributes, links, measured_at, recorded_at, recorded_by, source, note,
 	coalesce(replaces::text, ''), superseded_at`
@@ -567,8 +566,8 @@ const seriesFigureBytes = (2 + maxKeyBytes + 1 + 1 + 66) + (2 + maxKeyBytes + bi
 // series of an eval (MaxEvalSeries) takes besides its series' entries: the statement's own,
 // paramBytes(8, project, build), 4 bytes of length before each of its 10 parameters, an array
 // header for each of its 8 arrays, a project key (maxProjectKeyBytes) and a build of at most
-// maxKeyBytes (a 40-character commit, or a shorter name the process draws: cmd/dispatch's
-// processBuild); the row's, 4 bytes of length in each of the 8 arrays, 4 numbers, dates and times
+// maxKeyBytes (a 40-character commit, or a shorter name that a caller gives instead of one);
+// the row's, 4 bytes of length in each of the 8 arrays, 4 numbers, dates and times
 // of at most 8 bytes, an eval id (maxEvalIDBytes), and a repository and a deploy repository of at
 // most maxKeyBytes each; and the row's two counts, of the series and of their via-repository
 // entries, 2 bytes each at this many series. 722 + 1,611 + 4 = 2,337.

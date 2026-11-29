@@ -19,7 +19,8 @@ import (
 // eval as version 1, written_via seed, with its series, and one section of the project's
 // `evals-md` per eval, whose method block the version's doc_block names. It runs where its caller
 // runs it: in a transaction of its own (Ensure), or in the caller's transaction, such as one that
-// creates the project (EnsureTx); UnseededProjects names every project no seed has reached.
+// creates the project (EnsureTx); UnseededProjects names every project no seed has reached. No
+// boot step and no project create of this build runs the seed yet.
 //
 // A seed that finds an eval of the catalogue already written writes a new version of it only
 // where the release changed what the catalogue states of it, its Computation or its series'
@@ -147,18 +148,18 @@ type seedWrite struct {
 }
 
 // ensure is the seed of w's project in w's transaction. It takes the lock of every eval of the
-// catalogue, in one statement and in the order of their lock keys (lockEvals), the order the zero
-// fill takes several evals' locks in, before it reads what the project holds, so a second seed of
-// the project, a register write, a readings write and the fill of one of those evals each wait for
-// it and then read what it wrote, and none of them waits for it in a cycle. It then takes the
-// owner lock of the project's `evals-md` (lockDocument), as every other registry write of the
-// document takes it after its eval locks, and reads the newest version of each eval, the version
-// the seed last wrote, the current series and the series as the seed last wrote them, the first
-// version of an eval it takes over, and the blocks of `evals-md`. All of that, and the document
-// work of the missing sections and the methods it takes over, one write of the document, runs in
-// the transaction's read phase, holding no transaction id; the document's writes and then the
-// versions are queued on the write's ledger, whose Commit sends them as one batch: a project's
-// first seed writes 20 versions and 95 of series, which one round trip each would make 115.
+// catalogue, in one statement and in the order of their lock keys (lockEvals), before it reads
+// what the project holds, so a second seed of the project, a register write and a readings write
+// of one of those evals each wait for it and then read what it wrote, and none of them waits for
+// it in a cycle. It then takes the owner lock of the project's `evals-md` (lockDocument), as every
+// other registry write of the document takes it after its eval locks, and reads the newest version
+// of each eval, the version the seed last wrote, the current series and the series as the seed
+// last wrote them, the first version of an eval it takes over, and the blocks of `evals-md`. All of
+// that, and the document work of the missing sections and the methods it takes over, one write of
+// the document, runs in the transaction's read phase, holding no transaction id; the document's
+// writes and then the versions are queued on the write's ledger, whose Commit sends them as one
+// batch: a project's first seed writes 20 versions and 95 of series, which one round trip each
+// would make 115.
 func (s *Store) ensure(ctx context.Context, w *writeTx) (Seeded, error) {
 	ids := make([]string, len(catalogue))
 	for i, entry := range catalogue {

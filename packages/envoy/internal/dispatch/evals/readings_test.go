@@ -216,7 +216,7 @@ func TestAReadingsNIsHeldWholeToTheLargestInt64(t *testing.T) {
 
 // TestAReadingMeasuredOutsideItsRangeIsRefusedNamingItsRow: a reading's measured_at lies from
 // 2025-01-01T00:00:00Z (MeasuredAtFloor) to 24 hours after the server's time (R18). A row measured
-// at 0001-01-01, as the reading was that made one refresher pass write 739,934 zero rows, or a
+// at 0001-01-01, whose write would insert a zero row of each of some 740,000 days, or a
 // second before the floor, or an hour past the ceiling, or in the year 10000, is refused
 // MEASURED_AT_OUT_OF_RANGE naming its row, and its batch stores nothing. A row at the floor itself
 // and one an hour inside the ceiling are stored.

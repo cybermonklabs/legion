@@ -9,23 +9,25 @@ import (
 )
 
 // The seeded catalogue (dispatch://INFRA-2916/artifact/plan-md, "The seeded catalogue", the
-// contract the evals' later editors read): every computed eval, which Ensure writes into each
+// contract the evals' later editors read): every computed eval, which Ensure writes into a
 // project's registry as version 1 (written_via seed), with its series and its section of the
 // project's `evals-md`.
 //
 // An entry's definition is its code (R5): its source is `computed:` and the one exported function
-// that computes its value, the fold the eval routes and the delivery routes all call
-// (or, for unowned-p0, the function that counts it), and its number_rule is empty, since the
-// function is the rule. The prose about the number is its section's method block, written from
-// the code the source names: the question and the decision it changes, how it is measured, what
-// it does not count and its failure modes, each with its guard (catalogueEntry.method).
+// that computes its value, the fold the eval reads call (computedSources), as the delivery routes
+// call a delivery eval's (or, for unowned-p0, the function that counts it), and its number_rule is
+// empty, since the function is the rule. The prose about the number is its section's method block,
+// written from the code the source names: the question and the decision it changes, how it is
+// measured, what it does not count and its failure modes, each with its guard
+// (catalogueEntry.method).
 //
 // The series are those the day builders write (delivery_days.go, legion_days.go), every cut of a
 // Legion series included, so every stored day row names a series of its eval; and the splitting
 // eval's root figures in their children cut, which no day row holds (metrics.RootFigures count
-// roots alone), so every Legion series has its three cuts and the list read answers that one with
-// no value. A listed series is one the list read folds; pr-ci's job series are not, and are read
-// by the items route alone. A series is a headline one where a card of the eval states it, every
+// roots alone), so every Legion series has its three cuts and an eval read answers that one with
+// no value (SeriesValuesOf). A listed series is one an eval read folds (DayWindowIn reads listed
+// rows alone); pr-ci's job series are not, and are read by a read of the eval's day rows alone
+// (EvalDaysIn). A series is a headline one where a card of the eval states it, every
 // cut of a Legion series included (R6: a chart draws the cut it needs, and no toggle picks one),
 // and a control one where it qualifies another (change-fail-rate's upper bound, pr-ci's job
 // series). An eval's primary series is the one its target judges, or the one its card leads with;

@@ -16,12 +16,10 @@ import (
 // deploy_repos.go is how the delivery and CI evals that read the deploy repository are kept
 // (dispatch://INFRA-2916, R14): once for every repository that holds a delivery run, each
 // repository's rows computed as if it were the deploy repository and keyed by it
-// (eval_days.deploy_repo, migration 20261117100006), with their stored figures and their members.
-// A read folds the rows of the repository recorded with them as the deploy repository
-// (DeployRepoIn), so a move of the deploy repository is a selection at read time: it rewrites no
-// row and begins no walk, the refresher's page records it in the commit that says the rows stand
-// at the settings, and a move back reads the old repository's rows as they stand, which every
-// write of a day keeps beside the others.
+// (eval_days.deploy_repo, migration 20261117100006), with their members. A read folds the rows of
+// the repository recorded with them as the deploy repository (DeployRepoIn), so a move of the
+// deploy repository is a selection at read time: it rewrites no row, and a move back reads the old
+// repository's rows as they stand, which every write of a day keeps beside the others.
 //
 // What reads the deploy repository is what a day reads of it (readDeliveryDays): its deploy runs
 // (delivery.ReadDeploys), its apply runs, under which containment ships its pull requests alone
@@ -37,13 +35,7 @@ import (
 // runs of the deploy repository alone, so a repository's runs are those stored while it was the
 // deploy repository; one that never was holds none, and so no row: a move to it reads "no data"
 // for every eval that reads the deploy repository (a repository that never deployed has nothing to
-// count), and the rest as before. The set of them, each with its start (keptRepo.since), is
-// recorded beside the settings the rows stand built under (eval_days_settings), and a page that
-// reads another set, a repository whose first runs arrived, one whose runs went or one whose start
-// moved, builds the days of each that differs in its own commit (syncKept, span.go): every day of
-// a new repository from its start on, its rows and its members of every pull request it counts,
-// as a whole walk over the same runs builds them, where the change that brought the runs names
-// only the days of the runs.
+// count), and the rest as before.
 //
 // The first day of each of a repository's series, which a read names (data_since, each series its
 // own) and before which a range reads "no data", is that repository's own, and never earlier than
@@ -77,10 +69,10 @@ func KeyedByDeployRepo(definition Definition) bool {
 	return definition.Computed() && readsDeployRepo(definition.Slug)
 }
 
-// DeployRepoOf is the deploy repository whose day rows, stored figures and members a read of
-// definition's eval reads, where the rows are recorded under deployRepo (DeployRepoIn, "" where
-// none is set): deployRepo for an eval keyed by it (KeyedByDeployRepo), and "" for every other,
-// whose rows no deploy repository moves.
+// DeployRepoOf is the deploy repository whose day rows and members a read of definition's eval
+// reads, where the rows are recorded under deployRepo (DeployRepoIn, "" where none is set):
+// deployRepo for an eval keyed by it (KeyedByDeployRepo), and "" for every other, whose rows no
+// deploy repository moves.
 func DeployRepoOf(definition Definition, deployRepo string) string {
 	if KeyedByDeployRepo(definition) {
 		return deployRepo
@@ -89,15 +81,10 @@ func DeployRepoOf(definition Definition, deployRepo string) string {
 }
 
 // DeployRepoIn is, read in q, the deploy repository whose rows a read of the evals that read it
-// answers: the one recorded with the stored rows (eval_days_settings.deploy_repo,
-// recordBuiltUnder), or, where no pass has recorded the rows' settings, the one the delivery
-// settings name; "" where neither names one. The delivery settings name the new repository from
-// their save on, while the rows of the evals whose rule the same save moved stand under the old
-// rule until the refresher's rewrite commits, so a read by the saved one would answer a state
-// between the two; the record moves in the commit that brings the rows to the settings
-// (rewriteSettings, or the page's commit where no row moved), so a read in one snapshot answers
-// the old settings whole or the new ones whole (BuiltSettingsIn says the same of every field).
-// One statement, two primary-key reads.
+// answers: the one recorded with the stored rows (eval_days_settings.deploy_repo), or, where
+// eval_days_settings records none, the one the delivery settings name; "" where neither names one.
+// No code of this build writes eval_days_settings yet, so a read answers the repository the
+// delivery settings name. One statement, two primary-key reads.
 func DeployRepoIn(ctx context.Context, q delivery.Querier) (string, error) {
 	var repo string
 	if err := q.QueryRow(ctx, `
@@ -124,8 +111,8 @@ func keyedEvals(entries []Entry) []string {
 	return keyed
 }
 
-// deployRepoCase is the condition that keeps, of the day rows or the stored figures of the evals
-// it is applied to, those of the deploy repository each eval's read reads (DeployRepoOf): of the
+// deployRepoCase is the condition that keeps, of the day rows of the evals it is applied to, those
+// of the deploy repository each eval's read reads (DeployRepoOf): of the
 // evals the array parameter keyed names (keyedEvals) the rows of the repository the text parameter
 // deployRepo names, and of every other eval the rows of none.
 func deployRepoCase(column, keyed, deployRepo string) string {
@@ -140,10 +127,10 @@ func deployRepoCase(column, keyed, deployRepo string) string {
 // the deploy repository's runs from delivery.BackfillWindow before the first pass after the
 // settings naming it were saved, and the intake keeps its runs alone, so its first stored run is
 // the first moment its history holds; nothing else records that moment per repository, since a
-// settings change starts the reconcile's progress anew. It is deliveryInputStart's bound of the
-// runs, per repository. The pull requests reach further back, the whole population's history, so
-// a first deploy that ships a pull request merged before the repository's history began would
-// otherwise time a lead time from before it: such a day holds no row of the repository.
+// settings change starts the reconcile's progress anew. The pull requests reach further back, the
+// whole population's history, so a first deploy that ships a pull request merged before the
+// repository's history began would otherwise time a lead time from before it: such a day holds no
+// row of the repository.
 type keptRepo struct {
 	name    string
 	deploys bool
@@ -197,8 +184,8 @@ func deployRepoNames(repos []keptRepo) []string {
 }
 
 // evalKey is one eval's rows of one deploy repository ("" for an eval no deploy repository moves):
-// what the refresher keeps each series' first input day by, since each repository's rows of an
-// eval that reads it begin on that repository's own first day.
+// what each series' first input day is kept by (dropUnshipped, inputKeys), since each repository's
+// rows of an eval that reads it begin on that repository's own first day.
 type evalKey struct {
 	eval, deployRepo string
 }
@@ -219,7 +206,7 @@ var leadTimeSlugs = []string{SlugMergeToProduction, SlugFirstCommitToProduction,
 
 // dropUnshipped is rows, a project's rows of day as a day's reads build them, without each lead
 // time to production of a deploy repository whose all-repositories row counts no pull request
-// (n 0), where the eval holds no row on or before day (first, firstOf's): a day before the first
+// (n 0), where the eval holds no row on or before day (first): a day before the first
 // pull request the repository ships counts nothing toward its lead times, as a day before a
 // series' first input day is no day of it. From the first day that counts one on, a day that
 // counts none holds its all-repositories row as it is built, a zero one; the day's reads build no

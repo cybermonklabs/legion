@@ -11,11 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 )
 
-// TestADaysPartOfAWalksDeployRunsIsTheDaysOwnRead: the deploy runs a walk's batch reads once from
-// its first day on (delivery.ReadApplyRows), cut to each later day of the batch
-// (delivery.ApplyRows.Since), are the rows that day's own read reads (delivery.ReadApplyRows from
-// that day): the same runs in the same order and the same jobs, over every day of deliverytest's
-// history.
+// TestADaysPartOfAWalksDeployRunsIsTheDaysOwnRead: the deploy runs one read reads from a first
+// day on (delivery.ReadApplyRows), cut to each later day (delivery.ApplyRows.Since), are the rows
+// that day's own read reads (delivery.ReadApplyRows from that day): the same runs in the same order
+// and the same jobs, over every day of deliverytest's history.
 func TestADaysPartOfAWalksDeployRunsIsTheDaysOwnRead(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -55,9 +54,9 @@ func TestADaysPartOfAWalksDeployRunsIsTheDaysOwnRead(t *testing.T) {
 // once, and every other day read at once, each day's part of the reads of several days
 // (delivery.ListPullRequestsOnDays, ReadDaysDeploys and ReadCIDays) is what that day's own reads
 // answer (ListPullRequestsInWindow, ReadDeploys and ReadCIRows), and each day's delivery rows as a
-// page reads them (readDeliveryDays, the deploy runs of the days' windows alone, bounded as the
-// routes bound a window's) are the rows the day builds of every deploy run created from its start
-// on (delivery.ReadApplyRows, which the walk reads once a batch).
+// read of several days reads them (readDeliveryDays, the deploy runs of the days' windows alone,
+// bounded as the routes bound a window's) are the rows the day builds of every deploy run created
+// from its start on (delivery.ReadApplyRows, which a caller reads once and hands it as applyRows).
 func TestAReadOfSeveralDaysAnswersEachDaysOwnReads(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

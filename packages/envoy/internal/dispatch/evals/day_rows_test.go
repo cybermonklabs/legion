@@ -624,7 +624,7 @@ func TestAChangedShippingMemberOwesTheOldRunUnderAnotherOwner(t *testing.T) {
 	if want := []projectDay{{project: runOwner, day: runDay}}; !slices.Equal(left, want) {
 		t.Errorf("days left = %v, want %v", left, want)
 	}
-	// Commit just the PR's write, as a pass that fails before it can write the run's day.
+	// Commit just the PR's write, and leave the run's day unwritten after it.
 	if err := r.registry.writeProjectDays(ctx, deliveryFamily, days, testBuild, false); err != nil {
 		t.Fatal(err)
 	}

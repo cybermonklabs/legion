@@ -21,15 +21,11 @@ import (
 // a pull request or ships none, with each job of it a deploy card follows, have their day rows,
 // members and owed days written once, whatever the defaults are, under an owner key of their
 // repository (OwnerKey) in eval_days, eval_day_members and eval_days_owed, where a project's rows
-// stand under its key (migration 20261117100006): the refresher's delivery family treats an owner
-// key as one more project, its walks, pages, spans, settings rewrites and rebuilds alike, and every
-// read of a project folds its own rows with those of the owner keys it reads under the published
-// defaults (eval_project_owners, which eval_owner_readers decides for a key that carries lists), so
-// a move of a default repository moves what each project reads and rewrites no day row: the commit
-// that publishes it marks stale every cut of the stored figures it moves rows into or out of, the
-// project's own cut ('') as much as a repository's, and folds only each marked cut's first paint
-// (foldMarkedFirstPaints); the refresher folds the rest of each marked cut again (publishDefaults,
-// refoldStaleCuts, figures.go).
+// stand under its key (migration 20261117100006): the delivery family's write of a day treats an
+// owner key as one more project (writeProjectDays), and every read of a project folds its own rows
+// with those of the owner keys it reads under the published defaults (eval_project_owners, which
+// eval_owner_readers decides for a key that carries lists), so a move of a default repository
+// moves what each project reads and rewrites no day row.
 //
 // An owner key carries what decides its readers. Its sharers: a deploy run that ships pull
 // requests that count for projects whatever the defaults are (a constant list's terminal) counts
@@ -96,8 +92,7 @@ func parseOwner(key string) (string, []string, []string, bool) {
 	return repo, sharers, lists, true
 }
 
-// readOwners reads every owner key eval_days has held a row of (eval_day_owners), in key order:
-// the owners the delivery walk writes the days of beside the projects.
+// readOwners reads every owner key eval_days has held a row of (eval_day_owners), in key order.
 func readOwners(ctx context.Context, q delivery.Querier) ([]string, error) {
 	rows, err := q.Query(ctx, `select owner from eval_day_owners order by owner collate "C"`)
 	if err != nil {
@@ -112,11 +107,9 @@ func readOwners(ctx context.Context, q delivery.Querier) ([]string, error) {
 
 // recordOwners records in eval_day_owners, in tx, each owner key of keys it does not hold yet, with
 // its repository, its sharers and its lists, as the eval_days change trigger records a key the
-// first time a statement writes a row of it (migration 20261117100014): a rebuild stages its rows
-// aside first (stageRows), and its fold of the stored figures reads the staged rows through
-// eval_project_owners before the flip writes them, so a key whose first rows it stages is read by
-// the projects its readers are. A key whose staged rows the rebuild abandons stands with no row,
-// as one whose rows all went.
+// first time a statement writes a row of it (migration 20261117100014), so a key it records is read
+// by the projects its readers are before any row of it is written. No code of this build calls it
+// yet.
 func recordOwners(ctx context.Context, tx pgx.Tx, keys []string) error {
 	type owner struct{ key, repo, sharers, lists string }
 	var owners []owner
@@ -125,8 +118,8 @@ func recordOwners(ctx context.Context, tx pgx.Tx, keys []string) error {
 			owners = append(owners, owner{key: key, repo: repo, sharers: strings.Join(shared, ","), lists: strings.Join(carried, ";")})
 		}
 	}
-	// The keys grow with the history a rebuild stages, so they go in statements of at most
-	// statementBytes, in key order, the order each inserts them in.
+	// The keys grow with the history, so they go in statements of at most statementBytes, in key
+	// order, the order each inserts them in.
 	size := func(one *owner) int { return 4*4 + len(one.key) + len(one.repo) + len(one.sharers) + len(one.lists) }
 	for chunk := range statementChunks(owners, paramBytes(4), size) {
 		owned, repos, sharers, lists := make([]string, len(chunk)), make([]string, len(chunk)), make([]string, len(chunk)), make([]string, len(chunk))
@@ -174,8 +167,8 @@ func readersOf(ctx context.Context, q delivery.Querier, owners []string) (map[st
 
 // PublishedDefaultIn is the repository project publishes as its default, read in q
 // (eval_project_repos, the one seam a read takes its repositories from), "" where it publishes
-// none yet. A Legion row stored under legionfacts.DefaultRepo is a row of that repository, which
-// an items read shows and filters by.
+// none yet. A Legion row stored under legionfacts.DefaultRepo is a row of that repository, which a
+// read of an eval's day rows answers and filters by (EvalDaysIn).
 func PublishedDefaultIn(ctx context.Context, q delivery.Querier, project string) (string, error) {
 	var repo string
 	if err := q.QueryRow(ctx, `select coalesce(max(repo), '') from eval_project_repos where project_key = $1`, project).Scan(&repo); err != nil {
@@ -213,13 +206,13 @@ func viaAsRead(via string) string {
 // eval_project_owners o on alias.project_key = o.owner, and the planner joins the view by a hash,
 // which carries that equality into no index condition of the table: without this condition a read
 // of a repository's rows takes every project's rows of that repository and of the days through its
-// index on (project_key, repo, day), and the items read of one eval merges every project's rows of
-// it. The array is one InitPlan, so each index range of the read is bounded by the keys. Measured at
-// INFRA's size on the build farm, the eval list's 84-day read of one repository with a compare
-// range took 93 to 132 ms (median 125, 8 fresh connections) of execution without it and 92 to
-// 131 ms (median 99) with it and its values in the plan (DayWindowIn); on the pod, at a tenth of
-// that size, it reads 8,985 + 9,272 heap rows for the 8,985 + 9,272 it keeps where it read
-// 13,417 + 9,372, and the items read of one eval takes 3.4 ms where it took 455 ms.
+// index on (project_key, repo, day), and a read of one eval's day rows (EvalDaysIn) merges every
+// project's rows of it. The array is one InitPlan, so each index range of the read is bounded by
+// the keys. Measured at INFRA's size on the build farm, an 84-day window read of one repository
+// with a compare range took 93 to 132 ms (median 125, 8 fresh connections) of execution without it
+// and 92 to 131 ms (median 99) with it and its values in the plan (DayWindowIn); on the pod, at a
+// tenth of that size, it reads 8,985 + 9,272 heap rows for the 8,985 + 9,272 it keeps where it read
+// 13,417 + 9,372, and a read of one eval's day rows takes 3.4 ms where it took 455 ms.
 func ownedKeys(alias, projects string) string {
 	return alias + `.project_key = any(array(select owner from eval_project_owners where project_key ` + projects + `))`
 }
@@ -229,17 +222,16 @@ func ownedKeys(alias, projects string) string {
 // own stored under legionfacts.DefaultRepo (a Legion row of an issue whose own chain names no
 // repository) where project (an expression of its key) publishes one of them as its default
 // (eval_project_repos), since such a row is one of that repository: a move of the default moves the
-// cut and rewrites no row (dispatch://INFRA-2916, plan D1 (vi)), and marks the stored figures of
-// the two defaults' cuts stale until they are folded again (publishDefaults). The stored figures
-// keep the fold of each cut a read of one repository reads by cutOf, the same rule read the other
-// way. A read that names no repository adds none of it.
+// cut and rewrites no row (dispatch://INFRA-2916, plan D1 (vi)). A read that answers each row's cut
+// names it by cutOf, the same rule read the other way. A read that names no repository adds none of
+// it.
 func repoCut(alias, repos, project string) string {
 	return `(` + alias + `.repo = any(` + repos + `) or (` + alias + `.repo = '` + legionfacts.DefaultRepo + `' and ` + alias + `.project_key = o.project_key and exists (
 		select 1 from eval_project_repos p where p.project_key = ` + project + ` and p.repo = any(` + repos + `))))`
 }
 
 // ownedDayColumns selects the day as the project reads it, with repo its cut and samples the list
-// the items read needs, or SQL null when it needs none.
+// a read of an eval's day rows sends (EvalDaysIn), or SQL null when it needs none.
 func ownedDayColumns(repo, samples string) string {
 	return `o.project_key, ` + evalIDAs("o.project_key", "d.eval_id", "o.owner") + `, d.deploy_repo, d.series, ` + repo + ` as cut_repo,
 	d.day, d.listed, d.n, d.sum, d.num, d.den, d.max, ` + samples + `, d.last_value, d.last_at, d.last_recorded_at,

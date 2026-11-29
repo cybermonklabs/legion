@@ -16,13 +16,13 @@ import (
 // shows and a target judges, a judge naming one as `<series>.<stat>`. They are folded from the
 // stored day rows of the range (DayWindowIn), never from the population again (R12):
 //
-//   - a computed eval through the one fold its source names (computedSources), which is the fold
-//     the delivery and Legion routes answer through too (R7), so one rule has one statement;
+//   - a computed eval through the one fold its source names (computedSources), a fold of the
+//     measures or metrics package, which the delivery routes answer through too (R7), so one rule
+//     has one statement;
 //   - a logged eval through each series' own fold, its agg (aggStatistics), since no function
 //     computes it.
 //
 // computedSources is keyed by computed source and holds the fold and headline.
-// The items route has its own source table for the rows it lists (api.evalComputedItems).
 // Every seeded eval names a source with both, which init checks when the
 // package starts, so a computed eval whose fold or headline is missing fails every binary and
 // every test that links this package rather than reading "no data" on a page.
@@ -54,7 +54,7 @@ var computedSources = map[string]computedSource{
 	SourceFoldChangeFailureRate: {changeFailureRateStatistics, stated("rate")},
 	SourceFoldTimeToRestore:     {oneSeries(measures.SeriesMinutes, timeToRestoreStatistics), stated("median")},
 	SourceFoldTiming:            {oneSeries(measures.SeriesMinutes, timingStatistics), stated("median")},
-	// unowned-p0's day rows are the counts at the day's last refresh, the project's and each
+	// unowned-p0's day rows are the counts at the day's last write, the project's and each
 	// repository's (WriteUnownedP0Day); a window reads its newest day's, the sum of that day's rows.
 	SourceListUnownedP0: {oneSeries(SeriesUnownedP0, unownedP0Statistics), stated("value")},
 	SourceFoldWorkTime:  {byCut(metrics.FoldWorkTime, workTimeStatistics), stated("median")},
@@ -182,10 +182,8 @@ func listedAndHeadline(entry Entry) (listed, headline []Series) {
 // of (cutZeros, withZeros): in the window, in the compare range and in the day's own fold.
 //
 // It folds the rows in the one order every fold of them takes (sortWindowRows), which it sorts rows
-// into in place, as the stored figures are folded (figures.go, newFigureGroup), so a fold whose
-// sums depend on the order of its parts answers the stored figures' bits whatever order the read's
-// plan answered its rows in, and a read of the stored figures (StoredFigures.SeriesValues) answers
-// what this does, bit for bit.
+// into in place, so a fold whose sums depend on the order of its parts answers the same bits
+// whatever order the read's plan answered its rows in.
 func SeriesValuesOf(entry Entry, rows []WindowRow, firsts map[string]time.Time, window Range, compare *Range) []SeriesValues {
 	listed, headline := listedAndHeadline(entry)
 	sortWindowRows(rows)
@@ -220,9 +218,8 @@ func SeriesValuesOf(entry Entry, rows []WindowRow, firsts map[string]time.Time, 
 	return valuesOf(listed, windowed, via, compared, daily, firsts, window, compare)
 }
 
-// sortWindowRows sorts rows in place into the one order a read of the day rows (SeriesValuesOf),
-// the stored figures (newFigureGroup) and a rebuild's overlay of staged rows (readOverlayGroups)
-// all fold them in: by day, and within a day by the key each row is stored under (WindowRow.owner),
+// sortWindowRows sorts rows in place into the one order a read of the day rows folds them in
+// (SeriesValuesOf): by day, and within a day by the key each row is stored under (WindowRow.owner),
 // then by its repository (WindowRow.repo) and then by its series. A day of one series can hold
 // several rows: a project's own row and an owner key's (owners.go), and in the cut of the project's
 // default repository its own row of the repository and its own row stored under
@@ -242,8 +239,7 @@ func sortWindowRows(rows []WindowRow) {
 // foldDay is the fold of parts, one day's parts of definition's eval (a repository cut's zero parts
 // among them, withZeros), of each of headline, its headline series, that holds a part that day,
 // over that day alone: a day of a headline series' per-day array, which a read of the day rows
-// (SeriesValuesOf) and the stored figures (figureGroup.dayFigure) both answer through it. With no
-// headline series it is empty.
+// answers through it (SeriesValuesOf). With no headline series it is empty.
 func foldDay(definition Definition, headline []Series, parts []measures.DayPart, day time.Time) map[string]Statistics {
 	kept := map[string]Statistics{}
 	if len(headline) == 0 {
@@ -352,8 +348,7 @@ func dayEnd(parts []measures.DayPart, from int) int {
 // folds of the window's rows and the compare range's (nil with no compare range), via, the
 // via-repository counts of the window's rows, and daily, the window's days that hold a row of the
 // eval, in day order; read against firsts, each series' first day, as SeriesValuesOf says. It is
-// the statement both reads make of their folds, SeriesValuesOf's of the day rows and
-// StoredFigures.SeriesValues' of the stored figures.
+// the statement SeriesValuesOf makes of its folds.
 func valuesOf(listed []Series, windowed map[string]Statistics, via map[string]int, compared map[string]Statistics, daily []dayFold,
 	firsts map[string]time.Time, window Range, compare *Range) []SeriesValues {
 	values := make([]SeriesValues, len(listed))
@@ -406,16 +401,13 @@ func changeOf(window, compare Statistics) Statistics {
 }
 
 // Withhold is values, the listed series of definition's eval with their values over window and
-// compare (nil for none) as SeriesValuesOf or StoredFigures.SeriesValues states them, under b's
-// rule (Built), changed in place: a range that holds a day before b's today that the stored rows
-// of the eval's family are not whole through answers no value, every statistic null as a range
-// that starts before its series' first day answers, and the change from the compare range with it;
-// each day's own value (the per-day array), data_since and the via-repository count stand. Today is
-// none of those days: at each UTC midnight the pass the midnight starts writes the new day's rows,
-// and a read in the moments before it answers the days before it. An eval no walk builds the rows
-// of (builtWalk) is answered as it is. Every read that states an eval's values over a range states
-// them through it, whether from the day rows or from the stored figures: the list read, the one
-// eval's read, the read across projects and the evals live view (api's evalValues.items).
+// compare (nil for none) as SeriesValuesOf states them, under b's rule (Built), changed in place: a
+// range that holds a day before b's today that the stored rows of the eval's family are not whole
+// through answers no value, every statistic null as a range that starts before its series' first
+// day answers, and the change from the compare range with it; each day's own value (the per-day
+// array), data_since and the via-repository count stand. Today is none of those days (unbuilt). An
+// eval no family's record covers (builtWalk) is answered as it is. A read that states an eval's
+// values over a range from its day rows states them through it.
 func (b Built) Withhold(definition Definition, values []SeriesValues, window Range, compare *Range) []SeriesValues {
 	key, walked := builtWalk(definition)
 	if !walked {
@@ -575,7 +567,7 @@ func leadTimeStatistics(parts []measures.DayPart, _ Range) Statistics {
 
 // LeadTimeStatistics is a lead time eval's `minutes` statistics of a folded lead time (n, median,
 // p90, max): what merge-to-production and pr-open-to-merge state of the cell the Pipeline's two
-// lead-time cards fold, which those cards are judged by (VerdictOf).
+// lead-time cards fold, which a verdict of those cards judges (VerdictOf).
 func LeadTimeStatistics(cell measures.LeadTimeCell) Statistics {
 	return Statistics{"n": new(float64(cell.N)), "median": cell.MedianMinutes, "p90": cell.P90Minutes, "max": cell.MaxMinutes}
 }

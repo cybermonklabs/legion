@@ -537,10 +537,10 @@ func versionTooLargeReason(version string, size int, field string) string {
 }
 
 // rankedByMinN reports whether a read ranks the series series of definition's eval by its min_n:
-// the job series of the catalogue's pr-ci, whose jobs the items route sorted by median and the
-// Pipeline rank among the slowest (SlowestJobsMinN, PipelineMinN). No read of any other
-// series, a logged eval's included, reads a min_n, so a register write of one elsewhere would be
-// stored and then ignored (R5) and is refused instead.
+// the job series of the catalogue's pr-ci, by whose min_n pr-ci's jobs are ranked among the
+// slowest (SlowestJobsMinN, PipelineMinN). No rule of any other series, a logged eval's included,
+// reads a min_n, so a register write of one elsewhere would be stored and then ignored (R5) and is
+// refused instead.
 func rankedByMinN(definition Definition, series string) bool {
 	return definition.Computed() && definition.Slug == SlugPRCI && series == SeriesJobs
 }
@@ -553,7 +553,7 @@ func rankedByMinN(definition Definition, series string) bool {
 // row it relisted, "" for the project's own, each once.
 //
 // It runs under the eval's lock (Register), which every other writer of these rows takes before
-// it reads the listing it writes (WriteReadings, fillLoggedZeros), so no row is written with the
+// it reads the listing it writes (WriteReadings), so no row is written with the
 // listing this write replaces once it has committed. It locks the rows before it updates them, in
 // the byte order of their keys (repository, day), the order every statement that inserts or locks
 // one eval's day rows takes them in (writeDays), where the update alone would take them in the
@@ -786,7 +786,7 @@ func validateRegistration(change Registration) error {
 			}
 			if taken, delivered := deliveryJudges[change.Slug]; delivered && !slices.Contains(taken, judge) {
 				return fieldRefusal(CodeFieldInvalid, fmt.Sprintf("target_judges[%d]", index),
-					"target judge %q names no figure the delivery measures and the Pipeline state of %s, which they judge by its target, so they could not judge it: %s takes %s",
+					"target judge %q names no figure the delivery measures and the Pipeline state of %s, so no verdict over their figures could judge it: %s takes %s",
 					judge, change.Slug, change.Slug, strings.Join(taken, ", "))
 			}
 		}
@@ -885,8 +885,7 @@ var targetRanges = map[string]targetRange{
 // holds to it as deploy-run-success does; a caller whose target names no judge passes the unit and
 // the target alone. nil where the target is off (nil), within every range, or any finite number of
 // a unit that states no range. It is the one statement of the rule: every write of a target calls
-// it on the version it will store, the register write (Store.Register) and any route that sets an
-// eval's target.
+// it on the version it will store, the register write (Store.Register).
 func CheckTarget(unit string, target *float64, judges ...string) error {
 	if target == nil {
 		return nil
@@ -1021,7 +1020,7 @@ func validateLinks(links []Link, where string) error {
 
 // linkProblem is the code and reason that refuse a link with relation rel and address href, or
 // "" for a link the registry stores: one with a relation and an absolute URL whose scheme is http
-// or https (R9), since a page draws the link for a person to click. The address is only parsed:
+// or https, since R9 has a page draw the link for a person to click. The address is only parsed:
 // nothing reads its far side.
 func linkProblem(rel, href string) (string, string) {
 	if strings.TrimSpace(rel) == "" {

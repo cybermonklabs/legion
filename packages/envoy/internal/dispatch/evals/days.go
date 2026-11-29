@@ -409,26 +409,23 @@ func writeDays(ctx context.Context, w *writeTx, definition Definition, series ma
 }
 
 // writeLoggedZeros writes, in the readings write's transaction, the zero rows the day rows it
-// touched leave owed, exactly the rows the refresher's fill (fillLoggedZeros) would write after
-// them: of each series keys touch (writeDays' keys, in their byte order), the zero row of every
-// day after each of its stored all-repositories rows from the first day the write touched of it
-// on, up to the series' next stored row, or through today after its newest (loggedZeros), and it
-// adds each run of days it wrote to spans apart (daySpans), so a fold of their figures reads no day
-// between two of them. So a first reading of a series leaves it a row on every day from the
-// reading's through today, and a reading before a series' first day one on every day up to that
-// day, in the transaction that stores the reading: a view of the eval is sent the one change of
-// the write's day rows (each statement widens the transaction's one eval_days change, migration
-// 20261117100014), and never the days after a reading without their rows, which no whole fill
-// leaves. A gap before the first day the write touched of a series was owed before the write, and
-// is left to the fill.
+// touched leave owed: of each series keys touch (writeDays' keys, in their byte order), the zero
+// row of every day after each of its stored all-repositories rows from the first day the write
+// touched of it on, up to the series' next stored row, or through today after its newest
+// (loggedZeros), and it adds each run of days it wrote to spans apart (daySpans). So a first
+// reading of a series leaves it a row on every day from the reading's through today, and a reading
+// before a series' first day one on every day up to that day, in the transaction that stores the
+// reading, so no read sees the days after a reading without their rows, and the transaction logs
+// one change of the write's day rows (each statement widens the transaction's one eval_days
+// change, migration 20261117100014). A gap before the first day the write touched of a series was
+// owed before the write, and is left as the write found it.
 //
 // today is the UTC date of the database's clock when the write fills, read after the write took
 // the eval's lock and, where it registers the eval, the lock of the project's `evals-md`
-// (lockDocument): fillLoggedZeros says why that leaves every day of the eval its one row at a
-// midnight. The series go in statements of at most statementBytes of parameters (statementChunks),
-// in the keys' order, each inserting its rows in the byte order of their keys, after every row
-// writeDays inserted and locked: every writer of the eval's rows holds its lock, so none takes them
-// beside this one.
+// (lockDocument). The series go in statements of at most statementBytes of parameters
+// (statementChunks), in the keys' order, each inserting its rows in the byte order of their keys,
+// after every row writeDays inserted and locked: every writer of the eval's rows holds its lock,
+// so none takes them beside this one.
 func writeLoggedZeros(ctx context.Context, w *writeTx, definition Definition, keys []dayKey, builtBy string, spans daySpans) error {
 	// firsts is each touched series' first all-repositories key, the earliest day the write touched
 	// of it: keys are in their byte order, and every reading counts in its project's row
@@ -479,8 +476,7 @@ func writeLoggedZeros(ctx context.Context, w *writeTx, definition Definition, ke
 // Only a readings correction empties a row: the zero fills write rows of the project's own alone,
 // and a register write moves a listing, not a value. The rows go in statements of at most
 // statementBytes of parameters (statementChunks), each deleting rows only this write may write,
-// under the eval's lock; each day it deleted is added to spans apart (daySpans), whose figures the
-// write folds again.
+// under the eval's lock; each day it deleted is added to spans apart (daySpans).
 func dropEmptiedRows(ctx context.Context, w *writeTx, definition Definition, keys []dayKey, refold map[dayKey]bool, spans daySpans) error {
 	// names is each series a project's row of which the write refolded, as keys are in the byte
 	// order of their keys: a series' project rows come before its repositories'. repoKeys is
@@ -553,21 +549,20 @@ func dropEmptiedRows(ctx context.Context, w *writeTx, definition Definition, key
 }
 
 // loggedZeros is the statement that writes a logged eval's zero rows, which the readings write
-// (writeLoggedZeros) and the refresher's fill (fillLoggedZeros) both send, so the two write one row
-// of a day alike: after each stored row stored answers, the zero row of every day up to its series'
-// next stored row, or through today ($2) after its newest, of the project $1, the writer $3 and
-// the build $4. The zero row is the row the readings write leaves where every value is taken away:
-// n 0, a zero sum, numerator and denominator, no sample, no maximum and no last value, so a later
-// reading of that day adds to it as to any row; and it takes the listing of the series' newest row.
-// A day that holds a row keeps it. stored answers, of each all-repositories row of writer $3 it
-// reads, its project, eval, series and day, the next day the series holds a row of (next_day) and
-// the listing of the series' newest row (listed). The rows go in the byte order of their keys
-// (eval, series, day), the order every statement that inserts or locks one eval's day rows takes
-// them in (compareDayKeys); left to the database's collation, a series `latency` and a series
-// `Queue` would be taken in the other order. It answers, of each eval it wrote rows of, each run of
-// consecutive days it wrote rows on, by its first and its last day, and how many rows it wrote on
-// them, so a fold of their figures reads no day between two runs (daySpans), and the most rows one
-// write owes, a run of days every series of the eval shares, come back as three numbers.
+// sends (writeLoggedZeros): after each stored row stored answers, the zero row of every day up to
+// its series' next stored row, or through today ($2) after its newest, of the project $1, the
+// writer $3 and the build $4. The zero row is the row the readings write leaves where every value
+// is taken away: n 0, a zero sum, numerator and denominator, no sample, no maximum and no last
+// value, so a later reading of that day adds to it as to any row; and it takes the listing of the
+// series' newest row. A day that holds a row keeps it. stored answers, of each all-repositories
+// row of writer $3 it reads, its project, eval, series and day, the next day the series holds a
+// row of (next_day) and the listing of the series' newest row (listed). The rows go in the byte
+// order of their keys (eval, series, day), the order every statement that inserts or locks one
+// eval's day rows takes them in (compareDayKeys); left to the database's collation, a series
+// `latency` and a series `Queue` would be taken in the other order. It answers, of each eval it
+// wrote rows of, each run of consecutive days it wrote rows on, by its first and its last day, and
+// how many rows it wrote on them (daySpans), so the most rows one write owes, a run of days every
+// series of the eval shares, come back as three numbers.
 func loggedZeros(stored string) string {
 	return `
 		with written as (

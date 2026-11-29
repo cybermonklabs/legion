@@ -3,20 +3,21 @@
 // (eval_days) and their members (eval_day_members), and of each project's `evals-md` document,
 // which holds one section per eval with the eval's method in it.
 //
-// An eval is one number a project's pages show. Its definition is append-only: each change
+// An eval is one number a project tracks. Its definition is append-only: each change
 // writes the next version (Register), and a reader reads the newest (Current). Its readings are
 // append-only too: a correction is a new reading naming the one it replaces (WriteReadings). A
 // logged eval's day rows are kept by the readings write in its own transaction (days.go), so no
-// window read reads a reading (DayWindowIn); a computed eval's day rows are the refresher's, which
-// builds the delivery and CI evals' from one day's delivery population (delivery_days.go) and the
-// Legion evals' from one day's stored Legion facts and filings (legion_days.go), and a reading
-// logged under a computed eval's slug is stored and answered by its items alone. Each row records
+// window read reads a reading (DayWindowIn); a computed eval's day rows are the computation's,
+// built by the day builders, the delivery and CI evals' from one day's delivery population
+// (delivery_days.go) and the Legion evals' from one day's stored Legion facts and filings
+// (legion_days.go) and written by the day rows' write (day_rows.go); and a reading logged under a
+// computed eval's slug is stored and answered by its items alone (ItemsIn). Each row records
 // which of the two wrote it, and an eval's reads read its own writer's rows alone.
 //
-// The package serves no request (the routes are api's) and makes none: a link is stored as its
-// caller wrote it and its far side is never fetched, so the package's own files import no HTTP
-// client (imports_test.go reads their import lists; packages they import, such as delivery for
-// its GitHub reads, do import one).
+// The package serves no request and makes none: no route, boot step or background loop of this
+// build calls it yet, and a link is stored as its caller wrote it and its far side is never
+// fetched, so the package's own files import no HTTP client (imports_test.go reads their import
+// lists; packages they import, such as delivery for its GitHub reads, do import one).
 package evals
 
 import (
@@ -69,8 +70,8 @@ const (
 )
 
 // The sources of the seeded catalogue's computed evals: SourceComputedPrefix and the one function
-// each folds through. The catalogue names them, computedSources is keyed by them, and api's items
-// route answers each one's rows, so a source is spelled once.
+// each folds through. The catalogue names them and computedSources is keyed by them, so a source
+// is spelled once.
 const (
 	SourceFoldDeployFrequency   = SourceComputedPrefix + "delivery/measures.FoldDeployFrequency"
 	SourceFoldDeployRunSuccess  = SourceComputedPrefix + "delivery/measures.FoldDeployRunSuccess"
@@ -141,7 +142,7 @@ type Definition struct {
 	// every version after it, whoever writes it. The seed fills the catalogue's target, a
 	// series' min_n and a method only on an eval whose record holds none of them
 	// (takeCatalogueFields), so a person who sets a target to none while it is already none is
-	// not overridden by the next boot (R5). No route answers it: it is the registry's own record
+	// not overridden by the next seed (R5). No answer holds it: it is the registry's own record
 	// of whose choice a field is, which no reader of the number reads.
 	SetByPerson []string `json:"-"`
 }
@@ -172,17 +173,16 @@ func (c Computation) same(other Computation) bool {
 }
 
 // Computed reports whether the eval's value is computed by a function rather than logged: its
-// day rows are then the refresher's, and a reading logged under it is never folded into them.
+// day rows are then the computation's, and a reading logged under it is never folded into them.
 func (d Definition) Computed() bool {
 	return strings.HasPrefix(d.Source, SourceComputedPrefix)
 }
 
-// The writers of a day row (eval_days.writer, R3): the computation, the refresher and the day
-// builders, which write a computed eval's rows; and the readings write, which keeps a logged
-// eval's rows and writes the zero rows its readings leave owed (writeLoggedZeros), beside the zero
-// rows the refresher fills of that eval's days no write reached, each new day (fillLoggedZeros). Each
-// read of an eval's rows reads its definition's writer's alone (Definition.writer), so an eval
-// whose source changes never folds the rows the other writer made.
+// The writers of a day row (eval_days.writer, R3): the computation, whose rows of a computed eval
+// the day builders build (writeProjectDays, WriteUnownedP0Day); and the readings write, which
+// keeps a logged eval's rows and writes the zero rows its readings leave owed (writeLoggedZeros).
+// Each read of an eval's rows reads its definition's writer's alone (Definition.writer), so an
+// eval whose source changes never folds the rows the other writer made.
 const (
 	writerComputation = "computation"
 	writerReadings    = "readings"
@@ -291,10 +291,9 @@ type WindowRow struct {
 	UpdatedAt time.Time
 	// owner is the key the row is stored under (owners.go): the reading project's own, or an owner
 	// key of the repository it publishes, whose row of one series and day can stand beside the
-	// project's; a rebuild's overlay of staged rows replaces each owner's row alone. repo is the
-	// repository it is stored under: a read that names repositories answers it, and every row of
-	// one that names none is stored under "". The folds take a day's rows in the order of the two
-	// and the series (sortWindowRows), and the overlay replaces a row of each repository alone.
+	// project's. repo is the repository it is stored under: a read that names repositories answers
+	// it, and every row of one that names none is stored under "". The folds take a day's rows in
+	// the order of the two and the series (sortWindowRows).
 	owner string
 	repo  string
 }
@@ -327,9 +326,9 @@ func (f Field[T]) applyTo(current *T) {
 }
 
 // MeasuredAtFloor is the earliest measured_at a reading may hold (R18). A logged eval's days are
-// explicit zero rows from its first reading on, which the readings write writes (writeLoggedZeros)
-// and the refresher fills at each new day (fillLoggedZeros), so one reading measured at 0001-01-01
-// made one refresher pass write 739,934 zero rows, 240 MB, in about 70 s. The floor leaves margin
+// explicit zero rows from its first reading on, which the readings write writes through its today
+// (writeLoggedZeros), so one reading measured at 0001-01-01 would have its write insert a zero row
+// of each of some 740,000 days, about 240 MB. The floor leaves margin
 // before any reading this deployment's producers are known to hold; a producer that needs earlier
 // history asks for the floor to move, and it moves here alone.
 var MeasuredAtFloor = time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC)
@@ -420,8 +419,8 @@ const (
 	// scheme or no host.
 	CodeLinkHrefNotAbsolute = "LINK_HREF_NOT_ABSOLUTE"
 	// CodeLinkHrefNotHTTP: a link's href is an absolute URL whose scheme is neither http nor
-	// https (javascript:, data:, mailto: and urn: among them): a page draws the link for a person
-	// to click (R9).
+	// https (javascript:, data:, mailto: and urn: among them): R9 has a page draw the link for a
+	// person to click.
 	CodeLinkHrefNotHTTP = "LINK_HREF_NOT_HTTP"
 	// CodeLinkRelMissing: a link carries no relation.
 	CodeLinkRelMissing = "LINK_REL_MISSING"
@@ -503,14 +502,14 @@ const (
 	codeBytes      = 32
 )
 
-// MaxAnswerBytes is the most bytes the answer of an eval write takes as its route encodes it (api's
+// MaxAnswerBytes is the most bytes the answer of an eval write takes as a route encodes it (api's
 // WriteJSON, the newline it ends with among them). The idempotency store keeps a write's answer in
 // one statement (api's settleRequestKey: update request_keys), and it is the most whose
 // statement's parameters take at most statementBytes beside answerStatementReserve, the
 // statement's other parameters: 262,144 - 4,096 = 258,048 bytes, the Bind message that carries
 // them being a little larger. Each answer that grows with its body stays within it by listing the
 // first of its rows and counting the rest: a refusal of a readings write its row errors
-// (MaxRefusedRows, RowsOmitted), and api's 201 of a readings write its readings, and the answer of
+// (MaxRefusedRows, RowsOmitted), and a readings write's 201 its readings, and the answer of
 // a register write its eval's series. So a repeat under the write's key is answered the first
 // answer whatever the body, where an answer past the most the store keeps would be kept as its
 // status alone.
@@ -524,7 +523,7 @@ const MaxAnswerBytes = statementBytes - answerStatementReserve
 const answerStatementReserve = 4096
 
 // MaxRefusedRows is the most row errors a refusal of a readings write lists (Error.Rows), the
-// first by index; RowsOmitted counts the rest. The route answers the refusal whole, so the most
+// first by index; RowsOmitted counts the rest. Its answer holds the refusal whole, so the most
 // whose answer, every text at its bound, takes at most MaxAnswerBytes:
 //   - refusalBodyReserve, the body's members besides its row errors: `{"code":"` 9, the code,
 //     `","error":"` 11, the error, `","rows":[` 10, `],"rows_omitted":` 17, a count of at most 20

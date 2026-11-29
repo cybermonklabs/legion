@@ -593,7 +593,7 @@ func TestARegisterWriteOfAComputedEvalNamingItsComputationIsRefused(t *testing.T
 }
 
 // TestALinkWhoseHrefIsNoHTTPURLIsRefused: a link's href is an absolute http or https URL (R9),
-// since a page draws the link for a person to click. Any other scheme, javascript:, data:,
+// since R9 has a page draw the link for a person to click. Any other scheme, javascript:, data:,
 // mailto:, urn:, and javascript: and ftp: with a host, is refused LINK_HREF_NOT_HTTP, and an href
 // with no scheme or no host LINK_HREF_NOT_ABSOLUTE, on every link a write takes: a reading's,
 // naming its row and its link, and an eval's and a series', naming the field. A refused write
@@ -998,7 +998,7 @@ func TestARegisterWriteNamingASeriesTwiceIsRefused(t *testing.T) {
 // and stores nothing: on a project with no evals-md yet, on a logged eval, and on a seeded
 // computed eval. Setting doc_block to a block evals-md holds is stored, and the next seed keeps
 // it rather than writing a new section (R5). Before, a missing doc_block was accepted and the
-// next boot's seed replaced it.
+// next seed replaced it.
 func TestADocBlockThatNamesNoBlockIsRefused(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

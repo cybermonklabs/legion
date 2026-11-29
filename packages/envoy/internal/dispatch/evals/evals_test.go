@@ -117,7 +117,7 @@ func (r rig) write(t *testing.T, slug string, caller model.Actor, rows ...json.R
 	return written
 }
 
-// entries answers the current entry of each of evalIDs, as the list read holds it (EvalIn, in one
+// entries answers the current entry of each of evalIDs, as one eval's read holds it (EvalIn, in one
 // snapshot), failing the test when no version holds one.
 func (r rig) entries(t *testing.T, evalIDs ...string) []Entry {
 	t.Helper()
@@ -138,7 +138,7 @@ func (r rig) entries(t *testing.T, evalIDs ...string) []Entry {
 }
 
 // current answers one page of up to 200 of the current entries of projects, by project and slug,
-// as the list read holds them (CurrentIn, in a snapshot of its own), failing the test when the
+// as a read of the evals holds them (CurrentIn, in a snapshot of its own), failing the test when the
 // read fails.
 func (r rig) current(t *testing.T, projects ...string) Page[Entry] {
 	t.Helper()

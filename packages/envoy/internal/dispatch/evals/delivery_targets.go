@@ -13,19 +13,18 @@ import (
 
 // The deployment-wide delivery answers (GET /api/v1/delivery/measures, the timeline's measures and
 // GET /api/v1/delivery/pipeline) show figures the delivery evals state, computed from the
-// deployment's population rather than read from one project's day rows. They judge them by those
-// evals' targets and rank the Pipeline's slowest jobs by pr-ci's min_n as a person sets them (R5):
-// the evals of the project whose default repository is the deploy repository (DeployRepoEvals),
-// each figure judged by the one rule an eval read judges by (VerdictOf), so a delivery answer's
-// verdict of a figure is its eval's verdict of the same figure. Each answer states every target
-// with its eval's direction and the statistics that verdict judges (JudgesOf), so its reader names
-// the figure a verdict is of rather than a statistic of its own choosing.
+// deployment's population rather than read from one project's day rows. This file holds what
+// judges those figures by those evals' targets and ranks the Pipeline's slowest jobs by pr-ci's
+// min_n as a person sets them (R5): the evals of the project whose default repository is the
+// deploy repository (DeployRepoEvals), each figure judged by the one rule an eval's figures are
+// judged by (VerdictOf), and the statistics each verdict judges (JudgesOf), so a reader names the
+// figure a verdict is of rather than a statistic of its own choosing. No delivery answer reads
+// them yet: each still judges by measures.DefaultTargets and ranks by measures.SlowestMinResults.
 
-// DeliveryTargetSlugs are the evals whose targets the measures answer judges its KPIs by and
-// states, and PipelineSlugs the evals the Pipeline answer reads: the same six, whose targets it
-// states and two of which judge its lead-time cards, and pr-ci, whose job series' min_n ranks its
-// slowest jobs (PipelineMinN).
-// Targets of cards outside these six are judged on the Evals tab, which shows every card.
+// DeliveryTargetSlugs are the evals whose targets judge the measures answer's KPIs
+// (ResultStatistics), and PipelineSlugs the evals that judge and rank the Pipeline answer's: the
+// same six, two of which judge its lead-time cards (LeadTimeStatistics), and pr-ci, whose job
+// series' min_n ranks its slowest jobs (PipelineMinN).
 var (
 	DeliveryTargetSlugs = []string{SlugDeployFrequency, SlugChangeFailRate, SlugMergeToProduction, SlugPROpenToMerge, SlugDeployRunSuccess, SlugUnownedP0}
 	PipelineSlugs       = append(slices.Clone(DeliveryTargetSlugs), SlugPRCI)
@@ -53,9 +52,9 @@ type Verdict struct {
 
 // JudgesOf is the statistics entry's target judges, each `<series>.<stat>`, in the order
 // VerdictOf judges them: its target_judges or, where those are empty, the primary series' headline
-// statistic (HeadlineStatistic), and none where it names none and holds no primary series. The
-// delivery answers state them beside each target (measures.Target), so a reader names the figure
-// the verdict is of rather than the one a card shows by default.
+// statistic (HeadlineStatistic), and none where it names none and holds no primary series. A
+// verdict states them (Verdict.Judges), so a reader names the figure the verdict is of rather than
+// the one a card shows by default.
 func JudgesOf(entry Entry) []string {
 	if judges := entry.Definition.TargetJudges; len(judges) > 0 {
 		return judges
@@ -71,10 +70,10 @@ func JudgesOf(entry Entry) []string {
 // series name, null where the target is off. It judges each of JudgesOf(entry); a judge naming a
 // series entry does not list, or a statistic window does not state, has no value. A higher_better
 // eval meets its target at or above it where it is inclusive and above it where it is strict, a
-// lower_better eval at or below it and below it; an eval with no direction judges nothing. Every
-// reader that judges a figure by its eval's target judges it here: the eval reads, over their
-// folded day rows, and the delivery answers, over their own figures (ResultStatistics,
-// LeadTimeStatistics).
+// lower_better eval at or below it and below it; an eval with no direction judges nothing. It is
+// the one rule a figure is judged by its eval's target, over an eval's folded day rows
+// (SeriesValuesOf) and over a delivery answer's own figures (ResultStatistics, LeadTimeStatistics)
+// alike.
 func VerdictOf(entry Entry, window map[string]Statistics) *Verdict {
 	definition := entry.Definition
 	if definition.Target == nil {
@@ -125,10 +124,10 @@ func VerdictOf(entry Entry, window map[string]Statistics) *Verdict {
 // by slug and then by series: each figure under the name the eval's own fold gives it, read off
 // the folded value the fold reads it off (deployFrequencyOf, deployRunSuccessOf,
 // changeFailureRateOf, a lead time's spread and count), so a judge of the measures answer reads
-// the figure the eval's read of the same parts states. It states every statistic the eval route
-// states of those evals but one, unowned-p0's `n`, its count of the window's stored days, which a
-// count of the issues open now has no figure of; a register write refuses that one as a judge
-// (deliveryJudges).
+// the figure the eval's read of the same parts states. It states every statistic an eval read
+// (SeriesValuesOf) states of those evals but one, unowned-p0's `n`, its count of the window's stored
+// days, which a count of the issues open now has no figure of; a register write refuses that one as
+// a judge (deliveryJudges).
 func ResultStatistics(result measures.Result, unownedP0 int) map[string]map[string]Statistics {
 	spread := func(spread measures.Spread) Statistics {
 		return Statistics{"n": new(float64(spread.N)), "median": spread.MedianMinutes, "p90": spread.P90Minutes, "max": spread.MaxMinutes}
@@ -150,9 +149,9 @@ func ResultStatistics(result measures.Result, unownedP0 int) map[string]map[stri
 // deliveryJudges is the judges each eval of DeliveryTargetSlugs takes, by slug, in name order:
 // every `<series>.<stat>` the measures answer states a figure of (ResultStatistics), which the
 // Pipeline's two lead times state as well (LeadTimeStatistics). A register write refuses any other
-// judge of those evals (validateRegistration): the delivery answers judge their figures by these
-// evals' targets, and a judge they state no figure of would be a target written and then ignored
-// there (R5).
+// judge of those evals (validateRegistration): a judge the delivery answers state no figure of
+// could never be judged over their figures, and would be a target written and then ignored there
+// (R5).
 var deliveryJudges = func() map[string][]string {
 	judges := map[string][]string{}
 	for slug, series := range ResultStatistics(measures.Result{}, 0) {
@@ -203,10 +202,9 @@ func rangedJudges(definition Definition) []string {
 // DeployRepoEvals reads the current definition and series of each of slugs in the project of
 // deployRepo, by slug, in one snapshot. The deployment-wide answers count every project's rows, so
 // no row names their project; the one a repository names is the project whose published default
-// repository it is (eval_project_repos, the record the refresher's page commit moves in the
-// commit that makes the figures folded under it visible; owners.go), compared without case, so
-// the delivery routes and the Evals tab judge by one state and
-// a person's write of a default repository moves neither until that commit. Where no project
+// repository it is (eval_project_repos, which reads eval_days_defaults; owners.go), compared
+// without case, so a person's write of a default repository moves nothing this reads until that
+// default is published. Where no project
 // publishes deployRepo, or more than one does, no project is named, and where the project holds no
 // version of a slug yet, the slug's catalogue entry stands in: the definition and series the seed
 // writes, whose target is main's (measures.DefaultTargets). A slug neither holds is absent.
@@ -284,9 +282,8 @@ func projectEntries(ctx context.Context, tx pgx.Tx, project string, slugs []stri
 
 // PipelineMinN is the fewest timed results a PR-checks job needs to be ranked among the Pipeline's
 // slowest, from prCI, the pr-ci eval of the deploy repository's project
-// (DeployRepoEvals): SlowestJobsMinN of its job series' min_n, so the Pipeline and that project's
-// items sorted by median rank by one min_n, and measures.SlowestMinResults, the min_n the
-// catalogue seeds, where it holds no job series.
+// (DeployRepoEvals): SlowestJobsMinN of its job series' min_n, and measures.SlowestMinResults, the
+// min_n the catalogue seeds, where it holds no job series.
 func PipelineMinN(prCI Entry) int {
 	index := slices.IndexFunc(prCI.Series, func(series Series) bool { return series.Series == SeriesJobs })
 	if index < 0 {

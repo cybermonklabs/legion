@@ -40,9 +40,8 @@ func (s *Store) Projects(ctx context.Context) ([]string, error) {
 	return ProjectsIn(ctx, s.database.Pool)
 }
 
-// ProjectsIn is every project's key, in key order, read in q: the projects the refresher walks and
-// seeds on its first pass, and the ones a cross-project read reads where its caller names none, in
-// that read's one snapshot.
+// ProjectsIn is every project's key, in key order, read in q: the projects a cross-project read
+// reads where its caller names none, in that read's one snapshot.
 func ProjectsIn(ctx context.Context, q delivery.Querier) ([]string, error) {
 	rows, err := q.Query(ctx, `select key from projects order by key`)
 	if err != nil {
@@ -105,7 +104,7 @@ func CurrentIn(ctx context.Context, tx pgx.Tx, projects []string, kind string, l
 
 // entriesOf is definitions, each as an entry with the newest version of each of its series, the
 // primary series first and then by name, read in q (eval_series_current): the part of a read of
-// evals that Current and readEntries share. what names the evals in an error.
+// evals that reads their series (CurrentIn). what names the evals in an error.
 // The series read sends eval IDs in chunks at the statement byte bound.
 func entriesOf(ctx context.Context, q delivery.Querier, definitions []Definition, what string) ([]Entry, error) {
 	entries := make([]Entry, len(definitions))
@@ -170,9 +169,9 @@ func EvalVersionsIn(ctx context.Context, tx pgx.Tx, evalID string, limit, offset
 
 // BeginSnapshot begins a read-only repeatable-read transaction, whose statements read one
 // snapshot: the one database moment of an answer whose every read runs in it (ProjectsIn,
-// CurrentIn, EvalVersionsIn, EvalIn, FirstDaysIn, ReadStoredFiguresIn, DayWindowIn, EvalDaysIn,
-// CountedIn, ItemsIn, RefresherAgeIn, DeployRepoIn, BuiltSettingsIn, and the delivery and Legion
-// reads an items answer makes in it). Its caller commits it once those reads are done.
+// CurrentIn, EvalVersionsIn, EvalIn, FirstDaysIn, BuiltIn, DayWindowIn, EvalDaysIn, CountedIn,
+// ItemsIn, DeployRepoIn, and the delivery and Legion reads beside them). Its caller commits it once
+// those reads are done.
 func (s *Store) BeginSnapshot(ctx context.Context) (pgx.Tx, error) {
 	return s.database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 }
@@ -206,8 +205,8 @@ func EvalIn(ctx context.Context, tx pgx.Tx, evalID string) (Entry, bool, error) 
 
 // FirstDaysIn reads in q, for each series of entries' evals that holds a day row of all its
 // project's repositories (repo the empty string), the first day it holds one, by eval id and then
-// by series: the day its input begins. From that day on a series has a row of every day the
-// refresher has written, an explicit zero row on a day with no input, so a range that starts
+// by series: the day its input begins. From that day on a series has a row of every day its writer
+// has written, an explicit zero row on a day with no input, so a range that starts
 // before it reads "no data" and names it (R12). A project's rows are its own and those of the
 // owner keys it reads under the published defaults (eval_project_owners, owners.go), whose
 // first day is the first of any of them: each owner writes its zero rows from its own first day,
@@ -288,27 +287,23 @@ type walkKey struct {
 // Built is how far the stored rows of each family of computed evals are whole through, as one
 // answer reads them (BuiltIn), and that answer's UTC day, today: the rule each read of a computed
 // eval's window and compare range states its values by (Withhold), until a day row is built its
-// windows reading "no data" (R12). A walk builds its family's days in day order, each day of every
-// key a project reads in one commit that moves the family's serving record (eval_days_serving)
-// past it (refresh.walkWrite), and a rebuild's flip moves the record in the commit that makes its
-// rows visible, never back, so a family a rebuild rebuilds keeps serving. A day on or after the
-// record is one the stored rows are not whole through: a family's first walk has not reached it,
-// or a walk a stopped server left behind has not caught up to it, and a window that holds it would
-// fold the days the walk has built as if they were all of the window's. A family no walk has
-// built a day of and no rebuild has flipped is whole through no day.
+// windows reading "no data" (R12). A family's serving record (eval_days_serving) is the first day
+// its stored rows are not whole through. A day on or after the record is one the stored rows are
+// not whole through, and a window that holds it would fold the days built so far as if they were
+// all of the window's. A family with no record is whole through no day, and no code of this build
+// writes a record yet.
 type Built struct {
 	today time.Time
 	next  map[walkKey]time.Time
 }
 
-// builtWalk is the walk whose serving record says how far definition's day rows are whole through:
-// the delivery walk's for a computed delivery or CI eval (deliveryDaySlugs), its project's Legion
-// walk's for a computed Legion eval (legionDaySlugs), and false for every other eval. No walk
-// builds the rows of those: a logged eval's readings write writes its rows, and the zero rows they
-// leave owed through today, in its own transaction (writeLoggedZeros), and the daily fill writes
-// each new day's zero row in the pass the UTC midnight starts; unowned-p0's rows are written for
-// that day alone (WriteUnownedP0Day); change-fail-rate and failed-deploy-recovery get
-// no rows at all. So no day of theirs waits for a later write to build it from input it holds.
+// builtWalk is the family whose serving record says how far definition's day rows are whole
+// through: the delivery family's for a computed delivery or CI eval (deliveryDaySlugs), its
+// project's Legion family's for a computed Legion eval (legionDaySlugs), and false for every other
+// eval, whose rows no record covers: a logged eval's readings write writes its rows, and the zero
+// rows they leave owed through today, in its own transaction (writeLoggedZeros); unowned-p0's rows
+// are written for that day alone (WriteUnownedP0Day); change-fail-rate and failed-deploy-recovery
+// get no rows at all. So no day of theirs waits for a later write to build it from input it holds.
 func builtWalk(definition Definition) (walkKey, bool) {
 	switch {
 	case !definition.Computed():
@@ -323,9 +318,9 @@ func builtWalk(definition Definition) (walkKey, bool) {
 
 // BuiltIn reads in q the serving records (eval_days_serving) of the families whose rows entries'
 // computed evals fold (builtWalk), as of now's UTC day: the delivery rows' record and each Legion
-// project's, in one statement by the table's key, which holds a row for each family a walk or a
-// rebuild has built; and none where no entry is such an eval. It runs in the snapshot the
-// answer's rows are read in (BeginSnapshot), so the records and the rows are one moment.
+// project's, in one statement by the table's key; and none where no entry is such an eval. It runs
+// in the snapshot the answer's rows are read in (BeginSnapshot), so the records and the rows are
+// one moment.
 func BuiltIn(ctx context.Context, q delivery.Querier, entries []Entry, now time.Time) (Built, error) {
 	built := Built{today: measures.Midnight(now), next: map[walkKey]time.Time{}}
 	walked := false
@@ -375,7 +370,7 @@ func (b Built) unbuilt(key walkKey, of Range) bool {
 // StoredRepos resolves each requested repository, without case, to the distinct spellings in
 // listed day rows of the projects' owners or among the projects' published defaults. A name with
 // no match stays as given. It returns a sorted list, without duplicates. Call it once in the read's
-// snapshot before selecting the cut: the figure, day and item reads can then compare keys exactly.
+// snapshot before selecting the cut: the window, day and item reads can then compare keys exactly.
 // With no repository filter there is nothing to resolve.
 func StoredRepos(ctx context.Context, q delivery.Querier, projects, repos []string) ([]string, error) {
 	if len(repos) == 0 {
@@ -460,7 +455,7 @@ func cutOf(alias, project string) string {
 // the published defaults (eval_project_owners, owners.go), each read under the project's key and
 // its eval id of the row's slug. Rows of one series, day and cut are added into one (addOwnedRows),
 // including a Legion row read through the published default. Only the computed pr-ci job rows
-// send samples, which the items route folds into job timings; day items do not display samples.
+// send samples, which a fold of job timings reads (measures.FoldSlowestJobs); no other row's are.
 // Each owner's read is a range of eval_days' primary key, bounded by the owner keys (ownedKeys).
 func EvalDaysIn(ctx context.Context, q delivery.Querier, definition Definition, deployRepo, series string, repos []string, window Range) ([]DayRow, error) {
 	cut := `d.repo = any($5)`
@@ -508,8 +503,7 @@ type Counted struct {
 // those of repos where repos names any, by day and then by row key, through eval_day_members_day:
 // the pull requests and deploy runs the delivery evals' rows of those days count, or the runs the
 // CI evals' rows do, the project's own and those of the owner keys it reads under the published
-// defaults (eval_project_owners, owners.go). An items read answers them, so it lists
-// the items the window's numbers fold.
+// defaults (eval_project_owners, owners.go): the items the window's numbers fold.
 func CountedIn(ctx context.Context, q delivery.Querier, project, family, deployRepo string, repos []string, window Range) ([]Counted, error) {
 	filter := ownedKeys("m", "= $1") + ` and m.family = $2 and m.deploy_repo = $3 and m.day >= $4::date and m.day < $5::date`
 	args := []any{project, family, deployRepo, window.From.UTC(), window.To.UTC()}
@@ -579,27 +573,25 @@ func CountedIn(ctx context.Context, q delivery.Querier, project, family, deployR
 // A row answers what the folds and the answer read and nothing more (WindowRow), since what the
 // read costs is the bytes it sends: no project, listing or build, but the owner it is stored under
 // and, in a read that names repositories, the repository it is stored under, which the folds order
-// a day's rows by (sortWindowRows) and a rebuild's overlay of staged rows reads
-// (readOverlayGroups); a read that names none reads the rows stored under "" alone, and sends no
-// repository. And a sample list only for a series whose fold reads one (readsSamples), so a
-// logged series folded by anything but a quantile, whose rows keep every value of their day, sends
-// none. The write that stored a row's last value (last_recorded_at, last_reading), which the
-// `last` fold breaks a tie of two rows' last_at by (aggStatistics), comes only with a row of a
-// `last` series in a read that names more than one repository: only that read folds two rows of
-// one series and day, which can tie, and the order the folds take its rows in (sortWindowRows)
-// says nothing of which was written later. Every other row answers no write: null and the empty
-// string.
+// a day's rows by (sortWindowRows); a read that names none reads the rows stored under "" alone,
+// and sends no repository. And a sample list only for a series whose fold reads one
+// (readsSamples), so a logged series folded by anything but a quantile, whose rows keep every
+// value of their day, sends none. The write that stored a row's last value (last_recorded_at,
+// last_reading), which the `last` fold breaks a tie of two rows' last_at by (aggStatistics), comes
+// only with a row of a `last` series in a read that names more than one repository: only that
+// read folds two rows of one series and day, which can tie, and the order the folds take its rows
+// in (sortWindowRows) says nothing of which was written later. Every other row answers no write:
+// null and the empty string.
 //
-// q is the pool; a transaction that writes the rows it reads, as the stored figures' writes fold
-// them (figures.go), so a fold of the rows a write left reads them as a paint does; or the snapshot
-// one answer of the eval list reads in (BeginSnapshot). The read names each eval and, for each
+// q is the pool; a transaction that writes the rows it reads, so a fold of the rows a write left
+// reads them; or a snapshot of BeginSnapshot. The read names each eval and, for each
 // series whose samples or last write it reads, the pair (eval, series), which at MaxEvalSeries
 // series of the largest names is about 244 KB of one eval: so entries go in runs whose parameters
 // aim for statementBytes (statementChunks, paramBytes and windowEntryBytes). An eval's rows all
 // come from one run: when that eval alone plus the shared parameters exceeds the budget, it is
 // sent whole in its own statement. For example, a maximal eval and 100 maximal repository names
 // can take about 296 KB together. A read that fits sends one statement. Each
-// statement reads q's snapshot: in the list read's snapshot, as in any transaction at repeatable
+// statement reads q's snapshot: in a snapshot of BeginSnapshot, as in any transaction at repeatable
 // read, every run reads the one moment the answer's other reads read, as one statement would; on
 // the pool, or in a transaction at read committed, each reads the rows that stand when it runs.
 func DayWindowIn(ctx context.Context, q delivery.Querier, projects []string, entries []Entry, deployRepo string, repos []string, window Range, compare *Range) ([]WindowRow, error) {

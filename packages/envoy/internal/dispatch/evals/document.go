@@ -127,8 +127,7 @@ func findDocument(ctx context.Context, w *writeTx) (evalsDocument, bool, error) 
 // The text this writes otherwise - a heading, a paragraph, and a heading and a callout per eval,
 // each block given its id by the parse - leaves a settlement nothing to write but the delete of
 // the row that said one was owed, so such a create records nothing owed and no settlement loads
-// the document's room for it, on a project create (api's createProject, through EnsureTx) and on
-// a first registration alike.
+// the document's room for it, on a seed (Ensure, EnsureTx) and on a first registration alike.
 func (s *Store) createDocument(ctx context.Context, w *writeTx, sections string, actor model.Actor) error {
 	artifact, written, err := docs.CreateDocument(ctx, s.documents, docs.NewArtifact{
 		Project: &w.project, RefPrefix: w.project, Slug: DocumentSlug, Name: DocumentName, CreatedBy: actor,

@@ -478,7 +478,7 @@ func TestAWriteOfRepoProjectsLogsNoChange(t *testing.T) {
 // TestAnUpsertOfDayRowsLogsOneChangeSpanningItsDays: an upsert of four new days of one eval's day
 // rows logs one eval_days change spanning those four days. An upsert that rewrites two stored days
 // and adds two more, which Postgres runs as an update half and an insert half each with its own
-// statement trigger, still logs one change, spanning all four. A rebuild by another build that
+// statement trigger, still logs one change, spanning all four. A rewrite by another build that
 // leaves every value as it was logs none, and a write that moves one day's last_value and last_at
 // alone, as the `last` fold's newest value moves, logs one change naming that day.
 func TestAnUpsertOfDayRowsLogsOneChangeSpanningItsDays(t *testing.T) {
@@ -625,10 +625,10 @@ func TestTheTablesARewriteUpdatesHoldTheOptionsThatKeepTheirSize(t *testing.T) {
 // TestEveryColumnOfADayRowButItsBookkeepingIsComparedByItsUpdateTrigger: eval_days_updated logs a
 // change of every row whose content an update moved by comparing the old row with the new one
 // column by column (migration 20261117100014), so a column eval_days gains and the comparison
-// leaves out would move with no change logged, and an evals view would never wake to it. Every
-// column the catalog lists for eval_days but updated_at and built_by, which a pass rewrites
-// whatever it finds, is compared, the old row's against the new row's at the same place, and
-// neither of those two is.
+// leaves out would move with no change logged, and a reader of the change log would never learn of
+// it. Every column the catalog lists for eval_days but updated_at and built_by, which the readings
+// write sets on every row it touches whatever the row held, is compared, the old row's against the
+// new row's at the same place, and neither of those two is.
 func TestEveryColumnOfADayRowButItsBookkeepingIsComparedByItsUpdateTrigger(t *testing.T) {
 	ctx := context.Background()
 	store := migratedEmptyStore(t)
