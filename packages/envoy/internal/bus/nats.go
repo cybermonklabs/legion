@@ -287,13 +287,13 @@ func WithConnectInBackground() DialOption {
 	return func(o *connectOpts) { o.background = true }
 }
 
-// WithSilentCutDetection has every connection the client makes declare itself lost. With its
-// default pings (detectSilentCuts), this happens two to three seconds after the server stops
-// answering it, where nats.go's defaults take four to six minutes. A server that goes away
-// cleanly closes the socket, which the client sees at once; one whose packets are dropped (a
-// partition, a node that vanished) closes nothing, and only
-// the client's own pings notice. envoy-dispatch's server takes it for each of its clients, so its
-// /healthz reports a cut bus within seconds of the cut.
+// WithSilentCutDetection makes each connection the client opens declare itself lost when the
+// server stops answering its pings. With its default pings (detectSilentCuts), this takes two to
+// three seconds, where nats.go's defaults take four to six minutes. A server that goes away
+// cleanly closes the socket, which the client sees at once. A server whose packets are dropped
+// (a partition, a node that vanished) closes nothing, and only the client's own pings notice.
+// envoy-dispatch's server takes it for each of its clients, so its /healthz reports a cut bus
+// within seconds of the cut.
 func WithSilentCutDetection() DialOption {
 	return func(o *connectOpts) { o.silentCutDetection = true }
 }

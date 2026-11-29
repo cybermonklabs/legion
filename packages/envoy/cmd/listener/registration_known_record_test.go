@@ -48,12 +48,9 @@ func TestARegistrationWhoseBudgetTheStepsBeforeItsRecordSpentStillWritesTheRecor
 			advanced.Store(true)
 		})
 	}
-	t.Cleanup(func() {
-		testwait.Returns(t, "the session's consumer delete to finish", rig.deps.consumers.deletes.Wait)
-		rig.deps.consumers.beforeRepairPlan = nil
-	})
 	recorder := httptest.NewRecorder()
 	rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-"+sessionID)))
+	// Clear the hook before rig.stop starts the delete goroutine, which can also repair.
 	rig.deps.consumers.beforeRepairPlan = nil
 
 	if !advanced.Load() {

@@ -61,12 +61,13 @@ func newReconnectErrThrottle(now func() time.Time) *reconnectErrThrottle {
 	return &reconnectErrThrottle{now: now}
 }
 
-// silentCutPingInterval and silentCutMaxPingsOut are the defaults of WithSilentCutDetection. nats.go
-// counts a ping out at each interval and declares the connection stale on the interval that would
-// put a third one out, and any PONG clears the count, so a server that stops answering is found two
-// to three seconds later: inside the five seconds envoy-dispatch's /healthz has to report it in,
-// while a PONG may still take two seconds before a loaded server is taken for a cut one. A
-// connection that is cut reconnects as one whose server closed it does.
+// WithSilentCutDetection uses silentCutPingInterval by default and always uses
+// silentCutMaxPingsOut. nats.go counts a ping out at each interval and declares the connection
+// stale on the interval that would put a third one out, and any PONG clears the count, so a
+// server that stops answering is found two to three seconds later: inside the five seconds
+// envoy-dispatch's /healthz has to report it in, while a PONG may still take two seconds before
+// a loaded server is taken for a cut one. A connection that is cut reconnects as one whose server
+// closed it does.
 const (
 	silentCutPingInterval = time.Second
 	silentCutMaxPingsOut  = 2
