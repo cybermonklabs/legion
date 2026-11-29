@@ -2,8 +2,8 @@
 # The live proof that a pull request which conflicts with its base once every step of its task has
 # run is the merger's to resolve (cybermonklabs/legion#4979), on the default steps, whose last step
 # is the acceptance. An issue in accepting whose head GitHub answers CONFLICTING
-# has the conflict recorded after the daemon's two reads a minute apart, and nothing is sent to any
-# role, the architect's checks-red notice included. The architect's sign-off moves it to retro,
+# has the conflict recorded after two reads a minute apart. The architect receives one
+# informational message, not a merge request. The architect's sign-off moves it to retro,
 # which asks nothing either; retro's completion moves it to merging, where the merger is started
 # and asked on its own Envoy role topic to merge the base forward and resolve the conflict itself,
 # the implementer's topic takes no merge-forward message, and the architect is told once in a

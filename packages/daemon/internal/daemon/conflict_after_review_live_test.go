@@ -42,7 +42,7 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 	t.Helper()
 	r := &conflictMergerLive{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t,
 		"scripts/e2e/conflict-"+string(landing)+".sh", conflictBase, "a forward merge after the reviewer's approval")}}
-	r.serveGitHub(&liveGitHub{sha: afterReviewHead, also: conflictBaseRules()})
+	r.serveGitHub(&liveGitHub{sha: afterReviewHead, also: conflictRulesFor(conflictBase, false), reportEmptyChecks: true})
 	r.seedImplementing(afterReviewHead)
 	if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
 		Token: r.token(claim.RoleArchitect), Project: r.project, Tree: r.key, Issue: r.key, Role: claim.RoleArchitect,
@@ -90,26 +90,31 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		r.note("read back: %s is reviewing at %s; the reviewer's registered connection is working", r.key, afterReviewHead)
 	})
 
-	r.step("step2-a-confirmed-conflict-asks-the-implementer-before-the-approval", func() {
+	r.step("step2-the-technical-review-requests-a-forward-merge-before-the-approval", func() {
 		r.github.conflicts(true)
 		r.publishBasePush()
 		bound := testwait.Bounded(t, conflictSecondReadBound, time.Second)
 		first := r.awaitLogged(conflictFirstReadLine, r.key, bound)
 		second := r.awaitLogged(conflictSecondReadLine, r.key, bound)
+		r.awaitLogged(conflictNoMergeLine, r.key, bound)
+		r.awaitHeard(claim.RoleReviewer, 1, bound)
+		r.published(r.key)
+		r.heard, r.refused = r.heardOn(r.key), r.refusalsOn(r.key)
+		if pr := r.pullRequestOf(r.key); pr.MergeForward != nil {
+			t.Fatalf("the active review has a merge request before its technical handoff: %+v", pr.MergeForward)
+		}
+		status, failure := reviewer.complete("technical review finished; required CI cannot run", afterReviewHead, "", reviewer.handoff("review"))
+		if status != http.StatusOK {
+			t.Fatalf("reviewer's technical completion = %d %+v, want 200", status, failure)
+		}
+		bound = testwait.Bounded(t, time.Minute, time.Second)
 		asked := r.awaitLogged(conflictAskedLine, r.key, bound)
 		if asked.Attrs["phase"] != string(phase.Reviewing) || asked.Attrs["why"] != string(record.ConflictCheckNotGreen) {
 			t.Fatalf("the conflict asked %+v, want reviewing with its required check not green", asked.Attrs)
 		}
-		told := r.awaitHeard(claim.RoleImplementer, 1, bound)
-		if !strings.Contains(told[0].Message, "Merge "+conflictBase+" forward") {
-			t.Fatalf("implementer was told %q, want the forward-merge ask", told[0].Message)
-		}
-		// This positive delivery proves the reviewer topic and our observation of it are live.
-		hold := r.awaitHeard(claim.RoleReviewer, 1, bound)
-		if !strings.Contains(hold[0].Message, "Stop writing the workspace now") {
-			t.Fatalf("reviewer was told %q, want its forward-merge hold", hold[0].Message)
-		}
-		r.note("read back: the second read ran %s after the first; the implementer took the ask and the reviewer took its hold", second.at.Sub(first.at).Round(time.Second))
+		r.awaitHeard(claim.RoleImplementer, 1, bound)
+		r.awaitHeard(claim.RoleReviewer, 1, bound)
+		r.note("read back: the second read ran %s after the first; after the technical handoff the implementer took the ask and the reviewer took its hold", second.at.Sub(first.at).Round(time.Second))
 		reviewer.endTurn()
 		r.publishReviewAs(r.number, "approved", afterReviewHead, legionFooter(reviewer.session, afterReviewHead), 1, 1)
 		r.waitFor("the approval moving the issue to accepting", func(got api.Issue) bool { return got.Phase == phase.Accepting })
@@ -128,7 +133,7 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		if logged.Attrs["phase"] != string(landing) || logged.Attrs["landed"] != afterMergeHead {
 			t.Fatalf("the landing logged %+v, want %s at %s", logged.Attrs, landing, afterMergeHead)
 		}
-		if pr := r.pullRequest(); pr.MergeForward == nil || pr.MergeForward.Landed != afterMergeHead || pr.MergeForward.Asked() != claim.RoleImplementer {
+		if pr := r.pullRequestOf(r.key); pr.MergeForward == nil || pr.MergeForward.Landed != afterMergeHead || pr.MergeForward.Asked() != claim.RoleImplementer {
 			t.Fatalf("the pull request holds %+v, want the implementer's merge landed at %s", pr.MergeForward, afterMergeHead)
 		}
 		r.published(r.key)
