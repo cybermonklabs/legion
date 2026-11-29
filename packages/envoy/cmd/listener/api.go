@@ -2450,12 +2450,24 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		body.Role, roleWarning = d.registry.ClaimedRole(body.Role)
 		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
 		defer cancel()
-		// The claimant's registration is read through liveSessionEntry, so one another listener
-		// wrote a moment ago, in the bucket and not yet in this listener's cache, is found. The
-		// bucket read is the leader's (RefreshFromLeader): it decides the claim's write, and on a
-		// replicated bucket a copy that has not applied the registration would refuse the claim as
-		// unregistered, or hand the predecessor rule below an instance id the session has replaced.
-		entry, _, err := liveSessionEntry(ctx, d.sessions, body.SessionID, roleHolderReadTimeout, notGone, d.sessions.RefreshFromLeader)
+		// The claimant's registration is the record this listener's cache holds (Get), in any
+		// state, until the bucket's maximum age would drop it: a claimant whose last registration
+		// is past the gone horizon, or that carries no UpdatedAt, is granted as one that registered
+		// a moment ago, since deployed clients, claude-envoy's Legion pane among them, answer a 404
+		// here by stopping. On a cache miss the record is read from the session bucket stream's
+		// leader (RefreshFromLeader) within roleHolderReadTimeout, so one another listener wrote a
+		// moment ago, in the bucket and not yet in this listener's cache, is found. The read is the
+		// leader's because it decides the claim's write: on a replicated bucket a copy that has not
+		// applied the registration would refuse the claim as unregistered, or hand the predecessor
+		// rule below an instance id the session has replaced. RefreshFromLeader applies what it
+		// read to the cache and answers as Get does, so nats.ErrKeyNotFound is the answer for a
+		// claimant the bucket holds no record of and for one whose record is past that age.
+		entry, err := d.sessions.Get(body.SessionID)
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			readCtx, cancelRead := context.WithTimeout(ctx, roleHolderReadTimeout)
+			entry, err = d.sessions.RefreshFromLeader(readCtx, body.SessionID)
+			cancelRead()
+		}
 		switch {
 		case errors.Is(err, bus.ErrRefused):
 			// The read reports a refused key as a missing one too, so this test comes first:
@@ -2521,9 +2533,10 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// The claimant's registered client instance id, which the predecessor rule falls back to, is
 		// the one PutClearingGap's leader read found, as the record stood before the refresh, where
 		// that record is the session's own registration naming its key; any other record keeps the
-		// id of entry, liveSessionEntry's read: this listener's cached entry, or else the leader's record
-		// (RefreshFromLeader), either of which a RePublish can have written, since neither judges the
-		// headers that tell one from a registration. PutClearingGap says what each record answers.
+		// id of entry, the claimant read above: this listener's cached entry (Get), or else the
+		// leader's record (RefreshFromLeader), either of which a RePublish can have written, since
+		// neither judges the headers that tell one from a registration. PutClearingGap says what
+		// each record answers.
 		registeredInstanceID := entry.ClientInstanceID
 		if own {
 			registeredInstanceID = prior.ClientInstanceID

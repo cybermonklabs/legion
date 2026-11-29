@@ -29,10 +29,7 @@ body: |-
     takeover pass has finished.
     `/v1/roles/set` reads the claimant's record from the session bucket's leader, once, before it
     answers that a session its pod's cache has not seen is unknown, as `/v1/messages/send` reads
-    the bucket. It now answers `404` "session is not registered" for a claimant whose newest record
-    is older than the gone horizon (`session.GoneHorizon`, 1 h by default) or carries no
-    `updated_at`: before, it read the claimant from its cache alone, which keeps a record up to the
-    bucket's maximum age.
+    the bucket.
 time: 2026-10-28T10:25:07.958720478Z
 custom:
     Issue: pr2404

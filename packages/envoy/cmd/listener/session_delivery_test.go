@@ -900,9 +900,9 @@ func TestSessionConsumerRoleClaimKeepsConsumerDelivery(t *testing.T) {
 // A role claim's refresh over a session whose record the bucket no longer holds writes the
 // machine, the self-subscription, the claim token's projects and a stamped UpdatedAt and nothing
 // else (session.SessionRegistry.PutClearingGap), no delivery set. The claim route reads the claimant
-// through the cache (liveSessionEntry), so it reaches that write when the bucket lost the record
-// with no delete marker, as its maximum age removes one, while the cache still holds it. A message
-// sent to the session meanwhile is held on its consumer, neither delivered elsewhere nor
+// through the cache (session.SessionRegistry.Get), so it reaches that write when the bucket lost
+// the record with no delete marker, as its maximum age removes one, while the cache still holds it.
+// A message sent to the session meanwhile is held on its consumer, neither delivered elsewhere nor
 // acknowledged away: the relay stops for a record that is not on consumer delivery
 // (sessionRelays.wanted), and the session's next heartbeat writes its full record and the relay
 // delivers the message then, once.

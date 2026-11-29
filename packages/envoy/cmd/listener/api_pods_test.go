@@ -57,6 +57,87 @@ func TestSendAndRoleSetThroughAPodWhoseCacheHasNotSeenTheRegistrationAnswer200(t
 	})
 }
 
+// A claimant whose last registration is past the gone horizon, while the session bucket still
+// holds its record, is granted its role: the claim route takes the claimant's record in any state
+// until the bucket's maximum age would drop it (session.SessionRegistry.Get, and RefreshFromLeader
+// on a cache miss). Deployed clients were built against a route that grants this claimant, and
+// they answer a 404 by stopping: claude-envoy's Legion pane claim stops its pane on it
+// (packages/claude-envoy/src/legion-claim.ts, packages/pi-shared/src/legion-claim-core.ts), and
+// those clients cannot change. The record is stored with updated_at two hours back in a new KV
+// entry, so it reads gone (session.StateOf) and stands inside the bucket's maximum age. It is
+// claimed through a pod whose cache holds it and through one whose cache has not seen it. A
+// claimant the bucket holds no record of is still answered 404 "session is not registered".
+func TestARoleSetForAClaimantLastSeenPastTheGoneHorizonIsGrantedAsAtTheBase(t *testing.T) {
+	t.Parallel()
+	claim := func(d *listenerDeps, sessionID, role string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		roleSetHandler(d, "test-machine", logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/roles/set",
+			strings.NewReader(fmt.Sprintf(`{"session_id":%q,"role":%q}`, sessionID, role))))
+		return recorder
+	}
+	// lastSeenPastTheHorizon stores sessionID's registration through claimant's bucket as a writer
+	// stores it, last registered two gone horizons ago, and waits for claimant's cache, which
+	// follows the bucket, to read it gone.
+	lastSeenPastTheHorizon := func(t *testing.T, claimant *listenerDeps, sessionID string) {
+		t.Helper()
+		kv, err := claimant.client.JS().KeyValue(bus.SessionBucket)
+		if err != nil {
+			t.Fatalf("open %s: %v", bus.SessionBucket, err)
+		}
+		lastSeen := time.Now().Add(-2 * session.GoneHorizon).UnixMilli()
+		record := fmt.Sprintf(`{"session_id":%q,"port":0,"machine_id":"test-machine","self_subscribed":true,"updated_at":%d,"projects":null}`, sessionID, lastSeen)
+		if _, err := kv.Put(sessionID, []byte(record)); err != nil {
+			t.Fatalf("store %s's registration: %v", sessionID, err)
+		}
+		waitFor(t, "the claimant pod's cache to read "+sessionID+" gone", func() bool {
+			entry, state := claimant.sessions.Lookup(sessionID)
+			return entry.SessionID == sessionID && state == session.Gone
+		})
+		if _, err := claimant.sessions.Get(sessionID); err != nil {
+			t.Fatalf("UNKNOWN: %s's record is past the cache's expiry (%v), so the row tests nothing", sessionID, err)
+		}
+	}
+
+	t.Run("granted through a pod whose cache holds the record", func(t *testing.T) {
+		claimant, _ := trailingListeners(t)
+		const sessionID, role = "ses_past_horizon_cached", "past-horizon-cached"
+		lastSeenPastTheHorizon(t, claimant, sessionID)
+		if recorder := claim(claimant, sessionID, role); recorder.Code != http.StatusOK {
+			t.Fatalf("role set for a claimant last seen past the gone horizon: status %d %s, want 200", recorder.Code, recorder.Body.String())
+		}
+		if holder, err := claimant.registry.RoleHolder(role); err != nil || holder != sessionID {
+			t.Fatalf("%s's holder after the role set = %q, %v; want %s", role, holder, err, sessionID)
+		}
+	})
+
+	t.Run("granted through a pod whose cache has not seen the record", func(t *testing.T) {
+		claimant, observer := trailingListeners(t)
+		const sessionID, role = "ses_past_horizon_unseen", "past-horizon-unseen"
+		lastSeenPastTheHorizon(t, claimant, sessionID)
+		if _, err := observer.sessions.Get(sessionID); err == nil {
+			t.Fatalf("UNKNOWN: the observer pod's cache already holds %s, so the claim never reads the bucket", sessionID)
+		}
+		if recorder := claim(observer, sessionID, role); recorder.Code != http.StatusOK {
+			t.Fatalf("role set through a pod whose cache has not seen a claimant last seen past the gone horizon: status %d %s, want 200", recorder.Code, recorder.Body.String())
+		}
+		if holder, err := claimant.registry.RoleHolder(role); err != nil || holder != sessionID {
+			t.Fatalf("%s's holder after the role set = %q, %v; want %s", role, holder, err, sessionID)
+		}
+	})
+
+	t.Run("404 for a claimant the bucket holds no record of", func(t *testing.T) {
+		claimant, _ := trailingListeners(t)
+		const sessionID, role = "ses_never_registered", "never-registered"
+		recorder := claim(claimant, sessionID, role)
+		if recorder.Code != http.StatusNotFound || !strings.Contains(recorder.Body.String(), "session is not registered") {
+			t.Fatalf("role set for a claimant the bucket holds no record of: status %d %s, want 404 session is not registered", recorder.Code, recorder.Body.String())
+		}
+		if holder, err := claimant.registry.RoleHolder(role); err != nil || holder != "" {
+			t.Fatalf("%s's holder after the refused role set = %q, %v; want none", role, holder, err)
+		}
+	})
+}
+
 // A role set rewrites the claimant's registration as self-subscribed through this listener. On a pod
 // whose cache holds an older copy, that rewrite lands on what the bucket holds, so the newer host
 // another pod recorded is kept rather than replaced by the stale copy's.
@@ -436,10 +517,10 @@ func TestAHeartbeatAndARoleSetKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 	}
 	sessionKV, interestKV, roleKV := bucket(bus.SessionBucket), bucket(bus.InterestBucket), bucket(bus.RoleClaimBucket)
 	// The registration carries the moment it was written, as every build's does: a record with no
-	// updated_at is one no reader can date, which reads gone (session.StateOf), and a role set
-	// refuses a claimant this listener holds no standing record for. The interest row names its
-	// key, a machine and that moment too, as every row the registry writes does: one naming no
-	// update time is no row of its key (store's boundInterest), and a heartbeat replaces it.
+	// updated_at is one no reader can date, which reads gone (session.StateOf). The interest row
+	// names its key, a machine and that moment too, as every row the registry writes does: one
+	// naming no update time is no row of its key (store's boundInterest), and a heartbeat replaces
+	// it.
 	registered := time.Now().UnixMilli()
 	for _, seed := range []struct {
 		kv         nats.KeyValue
