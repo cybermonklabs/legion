@@ -62,18 +62,13 @@ func TestBackfillAnchorBlocksPinsResolvableLegacyRowsOnce(t *testing.T) {
 // reads each open row's anchor and writes it back, so a write of the whole column erases whatever
 // another writer put in that anchor after the refresh read it - here the block id the one-time
 // BackfillAnchorBlocks repair pins. The advisory lock holds the settlement in its update of the
-// asks, after it read the rows and before it updates the comments, which is the window a loaded
-// CI runner hit on its own.
+// asks, after it read the rows and before it updates the comments.
 //
-// The shape of the test changed with INFRA-636's ruling that the backfill takes the owner lock of
-// each row it writes. Before it, the backfill wrote on the pool, so it could pin the comment
-// inside that window and the test ran it there, under the name it had then
-// ("...KeepsABlockIDPinnedAfterItReadTheRow"); now both writers take the row's owner lock - the
-// settlement through its version write (lockArtifactOwner), the backfill through
-// refs.LockItemOwner - so the interleaving cannot happen at all and the backfill parks on that
-// lock until the settlement commits. What the test proves is that they serialise on the owner and
-// that both writes stand: the refresh clears the orphan flag, the backfill pins the block, and
-// the row carries both at the end.
+// Both writers take the row's owner lock - the settlement through its version write
+// (lockArtifactOwner), the backfill through refs.LockItemOwner - so the interleaving cannot happen
+// and the backfill parks on that lock until the settlement commits. What the test proves is that
+// they serialise on the owner and that both writes stand: the refresh clears the orphan flag, the
+// backfill pins the block, and the row carries both at the end.
 func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 	t.Parallel()
 	const holdKey = int64(4815162342)
@@ -157,10 +152,10 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 	}()
 	waitForHeldAnchorRefresh(t, service, holdKey)
 
-	// The backfill runs beside the held settlement, in a goroutine, because it no longer runs
-	// past it: it takes the comment's owner lock, which the settlement's version write holds
-	// (lockArtifactOwner, refs.LockItemOwner), so it parks there until the settlement commits.
-	// Its own wait is the proof, read off pg_locks rather than off a clock.
+	// The backfill runs beside the held settlement, in a goroutine: it takes the comment's owner
+	// lock, which the settlement's version write holds (lockArtifactOwner, refs.LockItemOwner), so
+	// it parks there until the settlement commits. Its own wait is the proof, read off pg_locks
+	// rather than off a clock.
 	type backfillResult struct {
 		report AnchorBlockBackfill
 		err    error
@@ -204,8 +199,7 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 
 // waitForHeldAnchorRefresh returns once the settlement is inside its anchor refresh, waiting on
 // the advisory lock the test holds. The lock's own wait queue is the settlement's observable
-// position; nothing here assumes how long a step takes, and the shared wait's failure names the
-// lock it waited for and the count of its waiters it last read.
+// position; nothing here assumes how long a step takes.
 func waitForHeldAnchorRefresh(t *testing.T, service *Service, key int64) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the settlement to reach its anchor refresh: a transaction waiting on the test's advisory lock %d", key), func() (int, bool) {
@@ -225,8 +219,7 @@ func waitForHeldAnchorRefresh(t *testing.T, service *Service, key int64) {
 // waitForHeldOwnerLock returns once a transaction is waiting on owner's lock, which is where a
 // writer that takes it parks while another transaction holds it (store.LockOwner). The lock's own
 // wait queue is that writer's observable position, read as waitForHeldAnchorRefresh reads the
-// test's own key, so nothing here waits a fixed length for a step to happen; the shared wait's
-// failure names the lock it waited for and the count of its waiters it last read.
+// test's own key, so nothing here waits a fixed length for a step to happen.
 func waitForHeldOwnerLock(t *testing.T, service *Service, owner store.Owner) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("a transaction to wait on %s %s's owner lock", owner.Kind, owner.Key), func() (int, bool) {

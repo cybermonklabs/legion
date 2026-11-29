@@ -26,8 +26,7 @@ import (
 // clock and bound unless a test hands it one: the rows of this file read one seam each, the way
 // the package's later rows lean on it.
 
-// newSeamService is a document service on database built from deps, shut down when the test ends
-// through the shared wait (docstest.Shutdown), so a shutdown that never returns fails by name.
+// newSeamService is a document service on database built from deps, shut down when the test ends.
 func newSeamService(t *testing.T, deps Deps) *Service {
 	t.Helper()
 	service := New(deps)
@@ -63,7 +62,7 @@ func requireDueAt(t *testing.T, fake *clocktest.Fake, what string, due time.Time
 // zero is DefaultSettle. A clock a test hands is the one the service's timers run on, and the
 // reconciliation's moment is its reading; two moments stay the wall clock's whatever the clock
 // (the drain deadline and the excerpt retry's due time, the last two rows of this file), and so do
-// the timers duty runs until it takes a clock (INFRA-6392).
+// the timers duty runs until it takes a clock.
 func TestDepsClockIsTheRealClockUnlessATestHandsOne(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -53,11 +53,14 @@ func newSettleRetryService(t *testing.T, fake *clocktest.Fake) (*Service, string
 
 // settleInBackground runs SettleIssueDocuments for the issue DOC-1 on a goroutine of its own, so
 // the test moves the service's clock while the call waits on it, and returns the channel the
-// call's result is sent on, which holds that result until the test receives it.
-func settleInBackground(service *Service) <-chan error {
+// call's result is sent on. The call runs on testwait.Context(t), so a test that ends early
+// cancels the call's pause and its wait for the room's appends, both on a fake nothing moves,
+// rather than leaving the call blocked for good.
+func settleInBackground(t *testing.T, service *Service) <-chan error {
 	settled := make(chan error, 1)
+	ctx := store.WithTransactionTracking(testwait.Context(t))
 	go func() {
-		settled <- service.SettleIssueDocuments(store.WithTransactionTracking(context.Background()), "DOC-1")
+		settled <- service.SettleIssueDocuments(ctx, "DOC-1")
 	}()
 	return settled
 }
@@ -66,12 +69,17 @@ func settleInBackground(service *Service) <-chan error {
 // issueSettleRetryPause from fake's present, and nothing else is: the whole pause, which the
 // budget would cut short once nearly spent, with neither the wait an attempt arms for the room's
 // appends (bounded by the budget's end) nor the settle timer the call takes in its place still
-// pending. It then moves fake past the pause, which starts the next attempt. Its failure prints
-// what was armed.
-func passRetryPause(t *testing.T, fake *clocktest.Fake, attempt int) {
+// pending. It then moves fake past the pause, which starts the next attempt. A result on settled,
+// the call's, fails the wait at once: a call that returned takes no pause.
+func passRetryPause(t *testing.T, fake *clocktest.Fake, attempt int, settled <-chan error) {
 	t.Helper()
 	due := fake.Now().Add(issueSettleRetryPause)
 	testwait.Until(t, fmt.Sprintf("the pause after attempt %d, and nothing else, to be armed on the service's clock at %v", attempt, due), func() ([]time.Time, bool) {
+		select {
+		case err := <-settled:
+			t.Fatalf("SettleIssueDocuments returned (%v) before its pause after attempt %d was armed", err, attempt)
+		default:
+		}
 		armed := fake.Armed()
 		return armed, len(armed) == 1 && armed[0].Equal(due)
 	})
@@ -101,8 +109,8 @@ func TestSettlingAnIssuesDocumentsRetriesASettlementThatStoppedShort(t *testing.
 		}
 	}
 	stopSettlementShort(service, artifactID, func() bool { return attempts.Load() == 1 })
-	settled := settleInBackground(service)
-	passRetryPause(t, fake, 1)
+	settled := settleInBackground(t, service)
+	passRetryPause(t, fake, 1, settled)
 	err := testwait.Receive(t, "settling the issue's documents to return after its second attempt", settled)
 	service.afterSettleVersionWrite, service.afterSettleWarm = nil, nil
 	if err != nil {
@@ -124,9 +132,11 @@ func TestSettlingAnIssuesDocumentsRetriesASettlementThatStoppedShort(t *testing.
 //
 // The budget and the pause between attempts run on the service's clock (newSettleRetryService):
 // the test moves it past each pause, once that pause alone is armed, and never to the budget's
-// end. A call that waited out its budget instead of giving up would never return on a fake the
-// test does not move to the budget, so testwait.Receive fails naming it; and once the call has
-// returned nothing is armed on the clock, so it left no wait behind.
+// end. A call that waits out the rest of its budget in a pause between two attempts fails
+// passRetryPause's wait, which then finds the budget's end armed where it expects the pause alone;
+// a call that waits after its last attempt never returns on a fake the test does not move to the
+// budget, and testwait.Receive fails naming it. Once the call has returned nothing is armed on
+// the clock, so it left no wait behind.
 func TestSettlingAnIssuesDocumentsGivesUpOnASettlementThatNeverLands(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
@@ -141,9 +151,9 @@ func TestSettlingAnIssuesDocumentsGivesUpOnASettlementThatNeverLands(t *testing.
 		}
 	}
 	stopSettlementShort(service, artifactID, func() bool { return true })
-	settled := settleInBackground(service)
+	settled := settleInBackground(t, service)
 	for attempt := 1; attempt < issueSettleAttempts; attempt++ {
-		passRetryPause(t, fake, attempt)
+		passRetryPause(t, fake, attempt, settled)
 	}
 	err := testwait.Receive(t, "settling the issue's documents to give up after its last attempt", settled)
 	service.afterSettleVersionWrite, service.afterSettleWarm = nil, nil
