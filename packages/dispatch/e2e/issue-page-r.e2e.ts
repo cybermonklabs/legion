@@ -2769,9 +2769,8 @@ test("Graph sends no request of its editing until the reader acts", async ({ bro
 });
 
 // ---------------------------------------------------------------------------------------------
-// The tester's red rows: each pins one defect, found on the real stack or in the preview of the
-// copies of two real issues, that no row above reads. No check of the Verification document names
-// them yet; each fails on the message its own assertion names while its defect stands.
+// Rows that each pin one defect no row above reads; each fails on the message its own assertion
+// names while that defect stands.
 // ---------------------------------------------------------------------------------------------
 
 /** Whether `node` is a block of the issue's own fragment in issue `key`'s read: a block the read
