@@ -3633,10 +3633,13 @@ function attesterCommit(dir: string, run: string, label: string, caseName: strin
       skippedB: !calls.some(
         (call) => call.as === "bun" && call.script === "farewell.ts" && atHead(call)
       ),
+      // A Dispatch result that mentions greet.test.ts does not run it.
       skippedCIRun: !calls.some(
         (call) =>
           call.as === "bun" &&
-          (namedCI.test(call.junit ?? "") || call.argv.some((arg) => namedCI.test(arg))) &&
+          (namedCI.test(call.junit ?? "") ||
+            (call.argv[0] === "test" && call.argv.some((arg) => namedCI.test(arg))) ||
+            call.script === "greet.test.ts") &&
           atHead(call)
       ),
       skippedCIResult: !(check("kCI").results ?? []).some(
