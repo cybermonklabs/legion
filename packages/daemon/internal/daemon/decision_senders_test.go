@@ -66,11 +66,14 @@ var storedTaskReaders = map[string]string{
 }
 
 // envoyPublishes are the functions that hand a message to Envoy, each as go/types names it: the
-// outbox's publish and its publish with keep, which every executor publishes through, and the two
-// of notify.Publisher, which those call. A function that hands one of them a record.Notice it
-// holds publishes that notice: the queued notice's delivery (the outbox's deliverNotice) does.
+// outbox's publish, its publish that answers the holder the listener stored the message for, and
+// its publish with keep, which every executor publishes through, and the two of notify.Publisher,
+// which those call. A function that hands one of them a record.Notice it holds publishes that
+// notice: the queued notice's delivery (the outbox's deliverNotice) does, through publishTo, since
+// an owner-step records whom it reached (dispatch://INFRA-4382, part P1).
 var envoyPublishes = []string{
 	"(*" + senderModule + "daemon.outbox).publish",
+	"(*" + senderModule + "daemon.outbox).publishTo",
 	"(*" + senderModule + "daemon.outbox).publishKept",
 	"(" + senderModule + "notify.Publisher).Publish",
 	"(" + senderModule + "notify.Publisher).PublishKept",

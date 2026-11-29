@@ -255,7 +255,7 @@ func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 	minted = nil
 	s.tellSilentPhaseWorkers(context.Background(), claims)
 	owner := claims[0]
-	want := sweptFact{ID: ownerSilentEventID(owner.Token, owner.Generation, owner.Step.At, runs["LEGION-1"]),
+	want := sweptFact{ID: ownerSilentEventID(owner.Token, owner.Generation, workflow.OwnerSilentSince(owner.Step.At, runs["LEGION-1"]), runs["LEGION-1"]),
 		Fact: intake.WorkerSilent{Issue: "LEGION-1", Role: claim.RoleArchitect, Generation: owner.ServingRun(), LastStep: owner.Step.At, Bound: ownerBound}}
 	if owners := ownerFacts(); len(owners) != 1 || owners[0] != want {
 		t.Fatalf("the sweep past the bound minted the owners' silences %+v, want LEGION-1's alone, %+v", owners, want)

@@ -157,9 +157,9 @@ func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []super
 
 // ownersSilent is the fact of each architect of owners, every one idle past bound since its last
 // step with no report of its own explaining that quiet, whose issue holds a run that started and
-// has not ended, and started before bound too, and whose last owner-step, told or not, ended
-// before bound: the owner of that run had the bound to answer the run's notice. A failed read
-// mints none and is logged, and the next sweep reads again.
+// has not ended, and whose silence over that run is past bound too (workflow.OwnerSilentSince,
+// workflow.OwnerSilentPast): the owner of that run had the bound to answer the run's notice. A
+// failed read mints none and is logged, and the next sweep reads again.
 func (s *supervision) ownersSilent(ctx context.Context, owners []supervise.Claim, bound time.Duration, now time.Time) []sweptFact {
 	if len(owners) == 0 || s.openRuns == nil {
 		return nil
@@ -182,16 +182,12 @@ func (s *supervision) ownersSilent(ctx context.Context, owners []supervise.Claim
 			continue
 		}
 		last := c.Step.LastStep()
-		from := workflow.OwnerSilenceFrom(last, run)
-		since := from
-		if run.StartedAt.After(since) {
-			since = run.StartedAt
-		}
-		if !workflow.PastBound(since, bound, now) {
+		since := workflow.OwnerSilentSince(last, run)
+		if !workflow.OwnerSilentPast(since, bound, now) {
 			continue
 		}
 		facts = append(facts, sweptFact{
-			ID: ownerSilentEventID(c.Token, c.Generation, from, run),
+			ID: ownerSilentEventID(c.Token, c.Generation, since, run),
 			Fact: intake.WorkerSilent{Issue: c.Issue, Role: c.Role, Generation: c.ServingRun(),
 				LastStep: last, Bound: bound},
 		})
@@ -200,12 +196,12 @@ func (s *supervision) ownersSilent(ctx context.Context, owners []supervise.Claim
 }
 
 // ownerSilentEventID is the identity of one silence of an owner over one run: the claim token, the
-// claim's launch, from, the moment the silence runs from (workflow.OwnerSilenceFrom: the owner's
-// last step, as workerSilentEventID names it, or the end of the run's last owner-step where that is
-// later), and the run, its place and its count of starts, so a run that starts, or a notice that
-// ends, while the owner stays silent is a silence of its own.
-func ownerSilentEventID(token claim.Token, generation uint64, from time.Time, run record.IssueStepRun) string {
-	return fmt.Sprintf("owner-silent:%s:%d:%s:%s/%s/%d/%d", token, generation, from.UTC().Format(time.RFC3339Nano),
+// claim's launch, since, the moment the owner has been silent since (workflow.OwnerSilentSince:
+// its last step, the run's start or the end of the run's last owner-step, whichever is latest),
+// and the run, its place and its count of starts, so a run that starts, or a notice that ends,
+// while the owner stays silent is a silence of its own.
+func ownerSilentEventID(token claim.Token, generation uint64, since time.Time, run record.IssueStepRun) string {
+	return fmt.Sprintf("owner-silent:%s:%d:%s:%s/%s/%d/%d", token, generation, since.UTC().Format(time.RFC3339Nano),
 		run.Place.Task, run.Place.Kind, run.Place.Place, run.Starts)
 }
 

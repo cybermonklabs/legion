@@ -334,12 +334,13 @@ func putOwnArchitect(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimStat
 // a member in accepting, whose role is an architect, and one held from testing, whose hold starts
 // no worker, get it from the promotion's own start (workflow.Engine.StartStepRecord).
 //
-// The member in accepting is the work of the architect that owns it: its own, which held its role
-// when the run began and which the tree's close then suspended. The promotion queues a start of it
-// in the transaction that starts the new run, and once that start runs the member's own architect
-// owns it again, so each write of its record names that architect. The control is the operator's
-// suspension, which no start wakes before the operator's resume: the new run names the tree's
-// architect, which owns the member until then.
+// The member in accepting is the work of its own architect, the owner of its acceptance
+// (record.OwnerClaim), which held its role when the run began and which the tree's close then
+// suspended. The promotion queues a start of it in the transaction that starts the new run, so
+// each write of its record names that architect. An operator's suspension, which no start wakes
+// before the operator's resume, changes nothing of that: the new run names the member's own
+// architect too, never the tree's (dispatch://INFRA-4382, part P1; before it, such a run named the
+// tree's architect).
 func TestATreeAdmittedAgainStartsEachMemberAgain(t *testing.T) {
 	tree, own := architectToken(t, finishedRoot), architectToken(t, inAccepting)
 	for _, tc := range []struct {
@@ -349,7 +350,7 @@ func TestATreeAdmittedAgainStartsEachMemberAgain(t *testing.T) {
 		again claim.Token
 	}{
 		{name: "the tree's close suspended the member's own architect", by: supervise.SuspendedByDaemon, again: own},
-		{name: "control: the operator suspended the member's own architect", by: supervise.SuspendedByOperator, again: tree},
+		{name: "the operator suspended the member's own architect", by: supervise.SuspendedByOperator, again: own},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, admission, engine := seedFinishingTree(t)

@@ -255,6 +255,16 @@ export default function legionExtension(pi: PiApi): void {
       return false;
     }
   };
+  // remindedSession is a session whose phase reminder runs: a phase worker's, and an architect's
+  // while its own issue stands in accepting (`ownerAccepting`). Each input of the reminder (a turn
+  // start, an inbound message, a tool call, an answered update) and its report read this one
+  // rule, so an architect's reminder sees the turns that follow its `WAITING` answer, as a
+  // worker's does, and stops waiting when one of them works.
+  const remindedSession = (context: SessionContext): boolean => {
+    if (phaseWorkerSession(context)) return true;
+    const claim = claimSession.capability(context.sessionManager.getSessionId());
+    return ownerAccepting && claim?.role === "architect";
+  };
   // Every Legion role falls back down Oh My Pi's model chain when a provider's content filter
   // refuses its turn (INFRA-956 R1), the architect and the controller included, so the model
   // fallback gates on the session holding a Legion claim of any kind rather than on
@@ -463,9 +473,7 @@ export default function legionExtension(pi: PiApi): void {
     // elsewhere it waits on no reminder of its own; what it reports is its background work.
     const report = sessionActivity(
       asyncJobKinds(context.getAsyncJobSnapshot?.() ?? null),
-      phaseWorkerSession(context) || (ownerAccepting && claim.role === "architect")
-        ? phaseReminder.phaseWake()
-        : { nextReminderAt: null }
+      remindedSession(context) ? phaseReminder.phaseWake() : { nextReminderAt: null }
     );
     if (
       !options.turnEnd &&
@@ -1006,7 +1014,7 @@ export default function legionExtension(pi: PiApi): void {
   // change during its `sendUserInput`), which then puts no count back at zero. Every message,
   // classified or not, says a turn is running and leaves every armed reminder timer stale.
   pi.on("message_start", async (event, context) => {
-    if (!phaseWorkerSession(context)) return;
+    if (!remindedSession(context)) return;
     phaseReminder.turnStarted();
     const injected =
       matchInjectedUserTurn(context.sessionManager.getSessionId(), event.message) !== undefined;
@@ -1031,7 +1039,7 @@ export default function legionExtension(pi: PiApi): void {
   // at all, and a green run after the first deletion is no licence for the second.
   pi.on("message_end", async (event, context) => {
     if (!subagentEvent(context)) stallWatch?.assistantMessage(event.message);
-    if (!phaseWorkerSession(context)) return;
+    if (!remindedSession(context)) return;
     if (assistantRanTool(event.message)) phaseReminder.apply({ kind: "tool-call" });
   });
 
@@ -1086,7 +1094,7 @@ export default function legionExtension(pi: PiApi): void {
   // in — the work that continuation did would go with the pod, and the daemon would see no turn
   // end.
   const onUpdateAnswered = (context: SessionContext): void => {
-    if (phaseWorkerSession(context)) phaseReminder.apply({ kind: "update-answered" });
+    if (remindedSession(context)) phaseReminder.apply({ kind: "update-answered" });
   };
 
   const activateLegionTool = async (): Promise<void> => {
