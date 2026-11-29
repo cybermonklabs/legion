@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,8 +54,12 @@ const (
 type Peer struct {
 	// Doc is the peer's copy of the document. The peer's reader applies the room's updates to it.
 	Doc *crdt.Doc
-	// Answers carries the content of each sync step 2 the room sends, once Doc holds it. One that
-	// arrives while sixteen are waiting to be read is dropped.
+	// Answers carries the whole of each answer the room makes to a sync step 1, once Doc holds
+	// it: the room answers with Update frames of up to 64 KiB each and then one sync step 2
+	// carrying only what no Update could (cybermonklabs/ygo: stateFrameBytes,
+	// provider/websocket/peer.go; EncodeSyncStep2Split, sync/sync.go), and what arrives here is
+	// those frames merged, which is byte for byte what the one sync step 2 of before carried.
+	// An answer that arrives while sixteen are waiting to be read is dropped.
 	Answers <-chan []byte
 	// Awareness carries the entries of each awareness update the room sends, in order, once
 	// AwarenessStates holds them. One that arrives while sixty-four are waiting to be read is
@@ -72,6 +77,18 @@ type Peer struct {
 	writes sync.Mutex
 	// auth carries the room's answers to Authenticate and AwaitAuthentication.
 	auth chan authReply
+	// asked is how many sync step 1 messages the peer has sent whose answer has not yet ended:
+	// Write counts each, the dial's own ask and AskForDocument's among them, and the reader takes
+	// one off at each sync step 2, never going below zero. Write runs on the test's goroutine and
+	// on the reader's, so it is atomic.
+	asked atomic.Int64
+	// answering is the reader's own: the Update frames of the answer it is reading, merged into
+	// the sync step 2 that ends that answer (applySync). The reader keeps an Update here only
+	// while asked is above zero; one that arrives with no sync step 1 outstanding, such as an edit
+	// the room relays from another peer, is applied to Doc and not kept, so a peer that lives long,
+	// such as a load driver's typist (loadtest/browsertype), does not keep every relayed edit.
+	// Nothing else touches it.
+	answering [][]byte
 	// mu guards the fields below it.
 	mu sync.Mutex
 	// awareness is every client the room has sent a state of, a client that left included, as
@@ -226,8 +243,12 @@ func DialContext(ctx context.Context, url string, header http.Header, artifactID
 }
 
 // Write sends syncMessage to the room as Hocuspocus carries it: the document's name, then the sync
-// kind.
+// kind. A sync step 1 is counted before it goes (asked), so the reader keeps the Update frames of
+// the answer however soon the room sends them.
 func (p *Peer) Write(syncMessage []byte) error {
+	if kind, _, err := ygsync.ReadSyncMessage(syncMessage); err == nil && kind == ygsync.MsgSyncStep1 {
+		p.asked.Add(1)
+	}
 	return p.writeFrame(messageSync, func(encoder *encoding.Encoder) { encoder.WriteRaw(syncMessage) })
 }
 
@@ -571,10 +592,11 @@ func ReadEndedOnTransport(err error) bool {
 }
 
 // read applies every sync frame the room sends and answers its sync step 1, keeps every awareness
-// update and hands on every auth answer, until the connection closes, handing answers the content
-// of each sync step 2 once it is applied and awareness each awareness update once it is kept. A
-// frame it cannot decode or apply stops it with the connection still open; readErr then says
-// which, so a test that sees Ended can tell a reader that gave up from a connection that ended.
+// update and hands on every auth answer, until the connection closes, handing answers the whole of
+// each answer to a sync step 1 once it is applied (applySync) and awareness each awareness update
+// once it is kept. A frame it cannot decode or apply stops it with the connection still open;
+// readErr then says which, so a test that sees Ended can tell a reader that gave up from a
+// connection that ended.
 func (p *Peer) read(answers chan<- []byte, awareness chan<- []AwarenessEntry) {
 	for {
 		_, message, err := p.connection.ReadMessage()
@@ -629,7 +651,15 @@ func (p *Peer) read(answers chan<- []byte, awareness chan<- []AwarenessEntry) {
 }
 
 // applySync applies one sync message the room sent and answers its sync step 1, handing answers
-// the content of a sync step 2 once Doc holds it.
+// the whole of each answer to a sync step 1 once Doc holds it.
+//
+// The room's answer is a series (cybermonklabs/ygo: stateFrameBytes, provider/websocket/peer.go;
+// EncodeSyncStep2Split, sync/sync.go): Update frames of up to 64 KiB each and then one sync step 2
+// carrying only what no Update could. While a sync step 1 the peer sent is outstanding (asked),
+// each Update is kept in answering and merged into the sync step 2 that ends the answer, so what
+// reaches answers is byte for byte what the one sync step 2 of before carried; a reader that took
+// the last message alone would read the remainder rather than the state. Only the reader touches
+// answering.
 func (p *Peer) applySync(payload []byte, answers chan<- []byte) error {
 	kind, content, err := ygsync.ReadSyncMessage(payload)
 	if err != nil {
@@ -639,14 +669,34 @@ func (p *Peer) applySync(payload []byte, answers chan<- []byte) error {
 	if err != nil {
 		return err
 	}
-	if kind == ygsync.MsgSyncStep1 && reply != nil {
-		if err := p.Write(reply); err != nil {
-			return err
+	switch kind {
+	case ygsync.MsgSyncStep1:
+		if reply != nil {
+			if err := p.Write(reply); err != nil {
+				return err
+			}
 		}
-	}
-	if kind == ygsync.MsgSyncStep2 {
+	case ygsync.MsgUpdate:
+		if p.asked.Load() > 0 {
+			p.answering = append(p.answering, append([]byte(nil), content...))
+		}
+	case ygsync.MsgSyncStep2:
+		// Only the reader takes one off, and Write only adds, so asked cannot reach zero between
+		// the load and the take.
+		if p.asked.Load() > 0 {
+			p.asked.Add(-1)
+		}
+		answer := content
+		if len(p.answering) > 0 {
+			merged, err := crdt.MergeUpdatesV1(append(p.answering, content)...)
+			if err != nil {
+				return err
+			}
+			answer = merged
+		}
+		p.answering = nil
 		select {
-		case answers <- content:
+		case answers <- answer:
 		default:
 		}
 	}
