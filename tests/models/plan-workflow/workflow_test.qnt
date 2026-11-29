@@ -11,15 +11,34 @@ module workflow_test {
   import plan_form.firstImpl from "./plan_form"
   import plan_form.lastImpl from "./plan_form"
   import plan_form.shape from "./plan_form"
+  import plan_form.stepIds from "./plan_form"
+  import plan_form.taskSteps from "./plan_form"
+  import plan_form.implSteps from "./plan_form"
+  import plan_form.positions from "./plan_form"
+  import plan_form.partsOf from "./plan_form"
+  import plan_form.subtree from "./plan_form"
+  import plan_form.lineage from "./plan_form"
+  import plan_form.needsOf from "./plan_form"
+  import plan_form.taskAttests from "./plan_form"
+  import plan_form.implTask from "./plan_form"
+  import plan_form.holdsWork from "./plan_form"
+  import plan_form.attestingStep from "./plan_form"
   import plan_form.Review from "./plan_form"
   import plan_form.Other from "./plan_form"
   import examples.* from "./examples"
-  import workflow(PLANS = examplePlans, TEXT = "approved", DROP = "", K = 1,
+  import workflow(PLANS = examplePlans, TEXT = "approved", DROP = "", REDUCE = false, K = 1,
     CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1) as w from "./workflow"
-  import workflow(PLANS = examplePlans, TEXT = "variant", DROP = "", K = 1,
+  import workflow(PLANS = examplePlans, TEXT = "variant", DROP = "", REDUCE = false, K = 1,
     CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1) as v from "./workflow"
+  // The same texts under the reduction: Legion's own actions run to quiescence first.
+  import workflow(PLANS = examplePlans, TEXT = "approved", DROP = "", REDUCE = true, K = 1,
+    CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
+    DEFECTS = 1) as wr from "./workflow"
+  import workflow(PLANS = examplePlans, TEXT = "variant", DROP = "", REDUCE = true, K = 1,
+    CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
+    DEFECTS = 1) as vr from "./workflow"
 
   pure def accepts(p) = refusals(p, "approved") == Set()
   pure val cycleTest = assert(refusals(plainCycle, "approved") == Set("cycle") and accepts(shared))
@@ -59,6 +78,41 @@ module workflow_test {
     firstImpl(stale, 0) == 1, lastImpl(stale, 0) == 1, firstImpl(stopped, 0) == -1,
     lastImpl(defaultPlan, 0) == 1, lastImpl(nested, 0) == -1
   })
+  // The facts that workflow.qnt computes once at init equal plan_form.qnt's definitions.
+  pure def factsAgree(p) = {
+    val i = w::facts(p)
+    val ts = taskIds(p)
+    val ss = stepIds(p)
+    and {
+      i.tasks == ts, i.steps == ss,
+      ss.forall(s => and {
+        i.taskOf.get(s) == p.steps.get(s).task, i.roleOf.get(s) == p.steps.get(s).role,
+        i.assignedOf.get(s) == p.steps.get(s).agent, i.posOf.get(s) == p.steps.get(s).pos,
+        i.targetsOf.get(s) == targets(p, s), i.attesting.contains(s) == attestingStep(p, s)
+      }),
+      ts.forall(t => and {
+        i.stepsOf.get(t) == taskSteps(p, t), i.implOf.get(t) == implSteps(p, t),
+        i.positionsOf.get(t) == positions(p, t), i.ngroups.get(t) == groups(p, t),
+        to(-1, groups(p, t)).forall(g => i.groupAt.get((t, g)) == group(p, t, g)),
+        i.attesters.get(t) == attestersOf(p, t),
+        ts.forall(j => i.attestedBy.get(t).contains(j) == taskAttests(p, t, j)),
+        i.needs.get(t) == needsOf(p, t).intersect(ts), i.parent.get(t) == p.tasks.get(t).parent,
+        i.parts.get(t) == partsOf(p, t), i.subtree.get(t) == subtree(p, t),
+        i.upstream.get(t) == upstream(p, t),
+        ts.forall(j => i.downstream.get(j).contains(t) == (t != j and upstream(p, t).contains(j))),
+        i.tracked.get(t) == upstream(p, t).filter(j => holdsWork(p, j) and attestersOf(p, j) != Set()),
+        i.sub.contains(t) == p.tasks.get(t).sub, i.added.contains(t) == p.tasks.get(t).added,
+        i.initial.contains(t) == not(lineage(p, t).exists(j => p.tasks.get(j).added)),
+        i.mergesBy.contains(t) == mergesBy(p, t), i.implTasks.contains(t) == implTask(p, t),
+        i.firstImpl.get(t) == firstImpl(p, t), i.lastImpl.get(t) == lastImpl(p, t)
+      })
+    }
+  }
+  pure val factsTest = assert(and {
+    examplePlans.foldl(true, (ok, p) => ok and factsAgree(p)),
+    w::facts(defaultPlan).defaultShape == Set(0), w::facts(independent).defaultShape == Set(),
+    w::facts(nestedRepair).addBranch.get(3) == Set(3), w::facts(nestedRepair).initial == Set(0, 1, 2)
+  })
   pure def shapeIs(p, tasks, parts, depth, steps, sharedKeys, merges, chain) = shape(p) == {
     tasks: tasks, parts: parts, depth: depth, steps: steps, sharedKeys: sharedKeys,
     separateMerges: merges, longestChain: chain
@@ -93,6 +147,8 @@ module workflow_test {
     shapeIs(stepsAndOwner, 1, 0, 1, 1, 0, 1, 1),
     shapeIs(ownerAndImplementation, 1, 0, 1, 2, 0, 1, 1),
     shapeIs(earlyChain, 4, 0, 1, 4, 0, 2, 3),
+    shapeIs(reviewByImplementer, 1, 0, 1, 3, 0, 1, 1),
+    shapeIs(sharedImplementer, 2, 0, 1, 4, 1, 2, 1),
     shapeIs(shared, 2, 0, 1, 2, 1, 2, 1)
   })
 
@@ -157,38 +213,83 @@ module workflow_test {
     .then(w::reportFailure(3, Set(0), -1)).then(w::settle(0))
     .expect(w::didJoinedReturn and w::state.pos.get(0) == 1 and w::viol == Set())
 
+  // Each finding below runs on the unreduced and on the reduced instance by the same
+  // actions: every enabled Legion action fires before an agent's, the environment's or
+  // the owner's act, which the reduction requires and the unreduced model allows.
+
   // Approved R24 returns to the last implementer even when it is a later group.
   run forwardReturnFindingTest = w::initPlan(stale).then(w::startTask(0)).then(w::acquire(0))
     .then(w::reportFailure(0, Set(0), -1)).then(w::settle(0))
     .expect(not(w::onlyAllowedStarts) and w::viol == Set("onlyAllowedStarts"))
+  run forwardReturnReducedFindingTest = wr::initPlan(stale).then(wr::startTask(0)).then(wr::acquire(0))
+    .then(wr::reportFailure(0, Set(0), -1)).then(wr::settle(0))
+    .expect(not(wr::onlyAllowedStarts) and wr::viol == Set("onlyAllowedStarts"))
 
   // R7 protects a Done task from return, but approved R24 still removes the verdict.
-  run doneTargetFailedAgainTest = w::initPlan(lateReturn).then(w::startTask(0))
-    .then(passedGroup(0, 0, true)).then(w::startTask(1)).then(passedGroup(1, 1, false))
-    .then(completeReports(0)).then(w::merge(0)).then(w::acquire(2))
+  run doneTargetFailedAgainTest = w::initPlan(lateReturn).then(w::startTask(0)).then(w::acquire(0))
+    .then(w::pass(0, true)).then(w::settle(0)).then(w::startTask(1)).then(w::acquire(1)).then(w::pass(1, false))
+    .then(w::settle(1)).then(w::acquire(2)).then(w::ciReport(0, "pass")).then(w::lastDone(0)).then(w::merge(0))
     .then(w::reportFailure(2, Set(), 0)).then(w::settle(1)).then(w::acquire(1))
     .then(w::reportFailure(1, Set(0), -1)).then(w::settle(1))
     .expect(w::didStopNoReturn and w::state.passes == Set() and w::state.defects == 0 and
       w::doneStays and w::viol == Set())
+  run doneTargetFailedAgainReducedTest = wr::initPlan(lateReturn).then(wr::startTask(0)).then(wr::acquire(0))
+    .then(wr::pass(0, true)).then(wr::settle(0)).then(wr::startTask(1)).then(wr::acquire(1)).then(wr::pass(1, false))
+    .then(wr::settle(1)).then(wr::acquire(2)).then(wr::ciReport(0, "pass")).then(wr::lastDone(0)).then(wr::merge(0))
+    .then(wr::reportFailure(2, Set(), 0)).then(wr::settle(1)).then(wr::acquire(1))
+    .then(wr::reportFailure(1, Set(0), -1)).then(wr::settle(1))
+    .expect(wr::didStopNoReturn and wr::state.passes == Set() and wr::state.defects == 0 and
+      wr::doneStays and wr::viol == Set())
 
-  // Consume the optional owner actions before checking unconditional dead ends.
-  action spentOwnerActions(p) = w::initPlan(p).then(w::stop(0)).then(w::restart(0))
-  run mergeWaitCycleFindingTest = spentOwnerActions(mergeCycle).then(w::startTask(0))
-    .then(passedGroup(0, 0, true)).then(w::ciReport(0, "pass"))
-    .then(w::startTask(1)).then(passedGroup(1, 1, true)).then(w::ciReport(1, "pass"))
-    .expect(not(w::completion) and w::noSilentStuck and w::viol == Set("completion"))
-  run staleAttestationFindingTest = spentOwnerActions(stale).then(w::startTask(0))
-    .then(passedGroup(0, 0, false)).then(passedGroup(0, 1, true)).then(w::ciReport(0, "pass"))
-    .expect(w::didStalePass and not(w::completion) and w::viol == Set("completion"))
-  run keyedAttesterFindingTest = spentOwnerActions(ineligible).then(w::startTask(0))
-    .then(passedGroup(0, 0, true)).then(w::acquire(1)).then(w::reportFailure(1, Set(0), -1))
-    .then(report(2, false)).then(w::settle(0)).then(passedGroup(0, 0, true))
-    .then(w::acquire(1)).then(report(2, false)).then(w::ciReport(0, "pass"))
-    .expect(not(w::completion) and w::viol == Set("completion"))
+  // Each dead end below first spends the owner's one stop and one later version, which
+  // could otherwise end it; the owner acts only while Legion is quiet.
+  run mergeWaitCycleFindingTest = w::initPlan(mergeCycle).then(w::startTask(0)).then(w::startTask(1))
+    .then(w::acquire(0)).then(w::acquire(1)).then(w::stop(0)).then(w::restart(0)).then(w::startTask(0))
+    .then(w::acquire(0)).then(w::pass(0, true)).then(w::settle(0)).then(w::pass(1, true)).then(w::settle(1))
+    .then(w::ciReport(0, "pass")).then(w::ciReport(1, "pass"))
+    .expect(not(w::completion) and w::noSilentStuck and w::viol == Set())
+  run mergeWaitCycleReducedFindingTest = wr::initPlan(mergeCycle).then(wr::startTask(0)).then(wr::startTask(1))
+    .then(wr::acquire(0)).then(wr::acquire(1)).then(wr::stop(0)).then(wr::restart(0)).then(wr::startTask(0))
+    .then(wr::acquire(0)).then(wr::pass(0, true)).then(wr::settle(0)).then(wr::pass(1, true)).then(wr::settle(1))
+    .then(wr::ciReport(0, "pass")).then(wr::ciReport(1, "pass"))
+    .expect(not(wr::completion) and wr::noSilentStuck and wr::viol == Set())
 
-  run secondRetroFindingTest = independentMerger.then(w::refuseMerge(0))
-    .then(passedGroup(0, 0, true)).then(passedGroup(0, 1, false)).then(completeReports(0))
-    .then(w::merge(0)).expect(w::state.retros.get(0) == 2 and w::viol == Set("oneRetroPerMerge"))
+  run staleAttestationFindingTest = w::initPlan(stale).then(w::startTask(0)).then(w::acquire(0)).then(w::stop(0))
+    .then(w::restart(0)).then(w::startTask(0)).then(w::acquire(0)).then(w::pass(0, false)).then(w::settle(0))
+    .then(w::acquire(1)).then(w::pass(1, true)).then(w::settle(0)).then(w::ciReport(0, "pass"))
+    .expect(w::didStalePass and not(w::completion) and w::viol == Set())
+  run staleAttestationReducedFindingTest = wr::initPlan(stale).then(wr::startTask(0)).then(wr::acquire(0)).then(wr::stop(0))
+    .then(wr::restart(0)).then(wr::startTask(0)).then(wr::acquire(0)).then(wr::pass(0, false)).then(wr::settle(0))
+    .then(wr::acquire(1)).then(wr::pass(1, true)).then(wr::settle(0)).then(wr::ciReport(0, "pass"))
+    .expect(wr::didStalePass and not(wr::completion) and wr::viol == Set())
+
+  run keyedAttesterFindingTest = w::initPlan(ineligible).then(w::startTask(0)).then(w::acquire(0)).then(w::stop(0))
+    .then(w::restart(0)).then(w::startTask(0)).then(w::acquire(0)).then(w::pass(0, true)).then(w::settle(0))
+    .then(w::acquire(1)).then(w::acquire(2)).then(w::reportFailure(1, Set(0), -1)).then(w::pass(2, false))
+    .then(w::settle(0)).then(w::acquire(0)).then(w::pass(0, true)).then(w::settle(0)).then(w::acquire(1))
+    .then(w::acquire(2)).then(w::pass(2, false)).then(w::ciReport(0, "pass"))
+    .expect(not(w::completion) and w::viol == Set())
+  run keyedAttesterReducedFindingTest = wr::initPlan(ineligible).then(wr::startTask(0)).then(wr::acquire(0)).then(wr::stop(0))
+    .then(wr::restart(0)).then(wr::startTask(0)).then(wr::acquire(0)).then(wr::pass(0, true)).then(wr::settle(0))
+    .then(wr::acquire(1)).then(wr::acquire(2)).then(wr::reportFailure(1, Set(0), -1)).then(wr::pass(2, false))
+    .then(wr::settle(0)).then(wr::acquire(0)).then(wr::pass(0, true)).then(wr::settle(0)).then(wr::acquire(1))
+    .then(wr::acquire(2)).then(wr::pass(2, false)).then(wr::ciReport(0, "pass"))
+    .expect(not(wr::completion) and wr::viol == Set())
+
+  // R13: the last step starts the retro with the merger, so a refused merge and a second
+  // pass of the last step start a second retro for one merge.
+  run secondRetroFindingTest = w::initPlan(independent).then(w::startTask(0)).then(w::acquire(0))
+    .then(w::pass(0, true)).then(w::settle(0)).then(w::acquire(1)).then(w::pass(1, false)).then(w::settle(0))
+    .then(w::ciReport(0, "pass")).then(w::lastDone(0)).then(w::refuseMerge(0)).then(w::acquire(0))
+    .then(w::pass(0, true)).then(w::settle(0)).then(w::acquire(1)).then(w::pass(1, false)).then(w::settle(0))
+    .then(w::ciReport(0, "pass")).then(w::lastDone(0)).then(w::merge(0))
+    .expect(w::state.retros.get(0) == 2 and w::viol == Set("oneRetroPerMerge"))
+  run secondRetroReducedFindingTest = wr::initPlan(independent).then(wr::startTask(0)).then(wr::acquire(0))
+    .then(wr::pass(0, true)).then(wr::settle(0)).then(wr::acquire(1)).then(wr::pass(1, false)).then(wr::settle(0))
+    .then(wr::ciReport(0, "pass")).then(wr::lastDone(0)).then(wr::refuseMerge(0)).then(wr::acquire(0))
+    .then(wr::pass(0, true)).then(wr::settle(0)).then(wr::acquire(1)).then(wr::pass(1, false)).then(wr::settle(0))
+    .then(wr::ciReport(0, "pass")).then(wr::lastDone(0)).then(wr::merge(0))
+    .expect(wr::state.retros.get(0) == 2 and wr::viol == Set("oneRetroPerMerge"))
 
   action variantGroup(t, s, pushes) = v::acquire(s).then(v::pass(s, pushes)).then(v::settle(t))
   run didSubstituteTest = v::initPlan(oldinput).then(v::startTask(0))
@@ -210,31 +311,52 @@ module workflow_test {
     .expect(v::didLateDefect and v::state.passes.size() == 1 and v::state.defects == 1 and
       not(v::didStopNoReturn) and v::viol == Set())
 
-  run variantSecondRetroFindingTest = v::initPlan(independent).then(v::startTask(0))
-    .then(variantGroup(0, 0, true)).then(variantGroup(0, 1, false))
-    .then(v::ciReport(0, "pass")).then(v::lastDone(0)).then(v::refuseMerge(0))
-    .then(variantGroup(0, 0, true)).then(variantGroup(0, 1, false))
-    .then(v::ciReport(0, "pass")).then(v::lastDone(0)).then(v::merge(0))
+  run variantSecondRetroFindingTest = v::initPlan(independent).then(v::startTask(0)).then(v::acquire(0))
+    .then(v::pass(0, true)).then(v::settle(0)).then(v::acquire(1)).then(v::pass(1, false)).then(v::settle(0))
+    .then(v::tellAttested(0)).then(v::ciReport(0, "pass")).then(v::lastDone(0)).then(v::refuseMerge(0))
+    .then(v::acquire(0)).then(v::pass(0, true)).then(v::settle(0)).then(v::acquire(1)).then(v::pass(1, false))
+    .then(v::settle(0)).then(v::tellAttested(0)).then(v::ciReport(0, "pass")).then(v::lastDone(0)).then(v::merge(0))
     .expect(v::state.retros.get(0) == 2 and v::viol == Set("oneRetroPerMerge"))
+  run variantSecondRetroReducedFindingTest = vr::initPlan(independent).then(vr::startTask(0)).then(vr::acquire(0))
+    .then(vr::pass(0, true)).then(vr::settle(0)).then(vr::acquire(1)).then(vr::pass(1, false)).then(vr::settle(0))
+    .then(vr::tellAttested(0)).then(vr::ciReport(0, "pass")).then(vr::lastDone(0)).then(vr::refuseMerge(0))
+    .then(vr::acquire(0)).then(vr::pass(0, true)).then(vr::settle(0)).then(vr::acquire(1)).then(vr::pass(1, false))
+    .then(vr::settle(0)).then(vr::tellAttested(0)).then(vr::ciReport(0, "pass")).then(vr::lastDone(0)).then(vr::merge(0))
+    .expect(vr::state.retros.get(0) == 2 and vr::viol == Set("oneRetroPerMerge"))
 
-  run variantCiWithoutFixFindingTest = v::initPlan(stopped).then(v::stop(0)).then(v::restart(0))
-    .then(v::startTask(0)).then(variantGroup(0, 0, false)).then(v::ciReport(0, "fail")).then(v::ciNotice(0))
-    .expect(not(v::completion) and v::noSilentStuck and v::viol == Set("completion"))
+  // A failed CI check on a task with no implementer: no fix can start; the owner is told.
+  run variantCiWithoutFixFindingTest = v::initPlan(stopped).then(v::startTask(0)).then(v::acquire(0))
+    .then(v::stop(0)).then(v::restart(0)).then(v::startTask(0)).then(v::acquire(0)).then(v::pass(0, false))
+    .then(v::settle(0)).then(v::ciReport(0, "fail")).then(v::ciNotice(0))
+    .expect(not(v::completion) and v::noSilentStuck and v::viol == Set())
+  run variantCiWithoutFixReducedFindingTest = vr::initPlan(stopped).then(vr::startTask(0)).then(vr::acquire(0))
+    .then(vr::stop(0)).then(vr::restart(0)).then(vr::startTask(0)).then(vr::acquire(0)).then(vr::pass(0, false))
+    .then(vr::settle(0)).then(vr::ciReport(0, "fail")).then(vr::ciNotice(0))
+    .expect(not(vr::completion) and vr::noSilentStuck and vr::viol == Set())
 
   run variantForwardReturnFindingTest = v::initPlan(stale).then(v::startTask(0)).then(v::acquire(0))
-    .then(v::reportFailure(0, Set(0), -1)).then(v::settle(0))
-    .expect(v::viol == Set("onlyAllowedStarts"))
-    .then(variantGroup(0, 1, true)).then(v::confirm(0, 0)).then(variantGroup(0, 0, false))
-    .then(v::ciReport(0, "pass")).then(v::lastDone(0)).then(v::merge(0))
-    .expect(v::didMerge and v::viol == Set("onlyAllowedStarts"))
+    .then(v::reportFailure(0, Set(0), -1)).then(v::settle(0)).expect(v::viol == Set("onlyAllowedStarts"))
+    .then(v::acquire(1)).then(v::pass(1, true)).then(v::settle(0)).then(v::confirm(0, 0)).then(v::acquire(0))
+    .then(v::pass(0, false)).then(v::settle(0)).then(v::tellAttested(0)).then(v::ciReport(0, "pass"))
+    .then(v::lastDone(0)).then(v::merge(0)).expect(v::didMerge and v::viol == Set("onlyAllowedStarts"))
+  run variantForwardReturnReducedFindingTest = vr::initPlan(stale).then(vr::startTask(0)).then(vr::acquire(0))
+    .then(vr::reportFailure(0, Set(0), -1)).then(vr::settle(0)).expect(vr::viol == Set("onlyAllowedStarts"))
+    .then(vr::acquire(1)).then(vr::pass(1, true)).then(vr::settle(0)).then(vr::confirm(0, 0)).then(vr::acquire(0))
+    .then(vr::pass(0, false)).then(vr::settle(0)).then(vr::tellAttested(0)).then(vr::ciReport(0, "pass"))
+    .then(vr::lastDone(0)).then(vr::merge(0)).expect(vr::didMerge and vr::viol == Set("onlyAllowedStarts"))
 
-  // A certified input includes both external verdict heads. This can import
-  // a sibling's cleanup into a branch that does not need that sibling.
-  run variantSiblingCleanupFindingTest = v::initPlan(twowatch).then(v::startTask(0))
-    .then(variantGroup(0, 0, true)).then(v::startTask(1)).then(variantGroup(1, 1, true))
-    .then(v::startTask(2)).then(variantGroup(2, 2, false))
-    .then(v::ciReport(0, "pass")).then(v::lastDone(0)).then(v::tellAttested(0)).then(v::takeHead(2))
-    .then(v::confirm(2, 0)).then(v::acquire(2)).expect(not(v::canPass(v::state, 2, true)))
-    .then(v::pass(2, false)).then(v::settle(2)).then(v::ciReport(2, "pass")).then(v::lastDone(2))
-    .then(v::merge(2)).expect(v::state.mainSet.contains(11) and v::viol == Set("mergeOrder"))
+  // The attested head Legion offers is A's own head, so T's cleanup stays on T's branch:
+  // R needs only A, and its merge holds no commit of T (the earlier mergeOrder finding).
+  run variantSiblingCleanupTest = v::initPlan(twowatch).then(v::startTask(0)).then(v::acquire(0))
+    .then(v::pass(0, true)).then(v::settle(0)).then(v::startTask(1)).then(v::startTask(2)).then(v::acquire(1))
+    .then(v::acquire(2)).then(v::pass(1, true)).then(v::settle(1)).then(v::pass(2, false)).then(v::settle(2))
+    .then(v::tellAttested(0)).then(v::takeHead(2)).then(v::ciReport(0, "pass")).then(v::lastDone(0))
+    .then(v::ciReport(2, "pass")).then(v::lastDone(2)).then(v::merge(2))
+    .expect(v::state.head.get(1).contains(11) and not(v::state.mainSet.contains(11)) and v::viol == Set())
+  run variantSiblingCleanupReducedTest = vr::initPlan(twowatch).then(vr::startTask(0)).then(vr::acquire(0))
+    .then(vr::pass(0, true)).then(vr::settle(0)).then(vr::startTask(1)).then(vr::startTask(2)).then(vr::acquire(1))
+    .then(vr::acquire(2)).then(vr::pass(1, true)).then(vr::settle(1)).then(vr::pass(2, false)).then(vr::settle(2))
+    .then(vr::tellAttested(0)).then(vr::takeHead(2)).then(vr::ciReport(0, "pass")).then(vr::lastDone(0))
+    .then(vr::ciReport(2, "pass")).then(vr::lastDone(2)).then(vr::merge(2))
+    .expect(vr::state.head.get(1).contains(11) and not(vr::state.mainSet.contains(11)) and vr::viol == Set())
 }

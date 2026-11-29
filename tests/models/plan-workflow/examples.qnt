@@ -97,9 +97,18 @@ module examples {
   // A is attested by T; Z needs A's work only transitively through U.
   pure val earlyChain = example("early-chain", earlyPlan.tasks.put(3, td(Set(2))),
     earlyPlan.steps.put(3, sd(3, 0, Other, 4)))
+  // The implementer also reviews, after an independent test: its review waits while
+  // its own fix runs, so a step can be ready when the fix ends (fault fix-step-order).
+  pure val reviewByImplementer = example("review-by-implementer", Map(0 -> td(Set())),
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Test, 2), 2 -> sd(0, 2, Review, 1)))
+  // One implementer for two tasks: one task's fix waits while the other is implemented
+  // (fault no-open-fix).
+  pure val sharedImplementer = example("shared-implementer", Map(0 -> td(Set()), 1 -> td(Set())),
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Review, 2), 2 -> sd(1, 0, Impl, 1), 3 -> sd(1, 1, Review, 3)))
 
   pure val examplePlans = List(fiveTasks, fiveTasksSeparate, attestation, defaultPlan, nested, nestedRepair,
     afterAttester, bothAuthor, earlyMergeCycle, earlyPlan, independent, ineligible, joinedWrite, lateReturn,
     mergeCycle, multitarget, noAttester, oldinput, plainCycle, refusedMerge, serialClean, serial, stale, stopped,
-    twowatch, needsPart, stepsAndOwner, ownerAndImplementation, shared, earlyChain)
+    twowatch, needsPart, stepsAndOwner, ownerAndImplementation, shared, earlyChain, reviewByImplementer,
+    sharedImplementer)
 }
