@@ -530,15 +530,12 @@ func sweepOnce(ctx context.Context, cfg listenerDeliveryHandlerConfig) {
 	sweepPassEnded(ctx, cfg, newKeptRoleSweep())
 }
 
-// sweepAgain makes one more pass of sweep, one sweep loop's state (newKeptRoleSweep), over cfg
-// within two minutes, as that loop makes each of its passes, walking from where the last pass of
-// that loop that completed left off, and returns once every handover the pass started has ended
-// (sweepPassEnded).
+// sweepAgain makes one more pass of sweep, one sweep loop's state (newKeptRoleSweep), over cfg, as
+// that loop makes each of its passes, walking from where the last pass of that loop that completed
+// left off, and returns once every handover the pass started has ended (sweepPassEnded).
 func sweepAgain(t *testing.T, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	sweepPassEnded(ctx, cfg, sweep)
+	sweepPassEnded(testwait.Context(t), cfg, sweep)
 }
 
 // sweepPassEnded makes one pass of sweep over cfg and returns once every handover the pass started
