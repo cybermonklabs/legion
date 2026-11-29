@@ -110,13 +110,53 @@ func (m *Machine) oweWrite(method string, err error) {
 
 // owes marks the claim write owed when the rule owes err, and returns err as it was: the decision
 // still fails, and its event is still dropped; what the mark adds is that the write itself is not
-// lost with it. A failure the rule does not owe marks nothing: the server answered and refused
-// the statement, and would refuse it again.
+// lost with it. A failure the rule does not owe marks no owed write: the server answered and
+// refused the statement, and the daemon does not make it again on its own. Memory still holds the
+// decision, and the row does not, so the claim is marked refusedWrite: the next request a person or
+// the controller asks of the claim makes the write once (remakeRefused), and any claim write that
+// lands before that clears the mark (settleOwedWrite).
 func (m *Machine) owes(method string, err error) error {
-	if writeOwed(err) {
+	switch {
+	case err == nil:
+	case writeOwed(err):
 		m.oweWrite(method, err)
+	default:
+		m.refusedWrite = true
 	}
 	return err
+}
+
+// refusedWriteRemadeLine is the line of a claim write the server once refused that a request
+// asked again has made (remakeRefused), at Info: the row holds what memory holds again.
+const refusedWriteRemadeLine = "supervise: a claim write the server refused was made for a request asked again"
+
+// remakeRefused makes, once, the claim write a decision left refused by the server (owes,
+// refusedWrite), when ev is a request — a person's or the controller's — and no write is owed. It
+// runs at the head of the decision, before the repair (Handle), so a repair the server refuses
+// again in this decision is made at the next request rather than a second time in this one.
+//
+// It exists for the ends: a stop or a suspension whose write the server refused leaves memory
+// retired or suspended and the row as it was, and the end's own row answers the same request asked
+// again from memory (`already retired`, `already suspended`) and writes nothing. Nothing else ever
+// writes a retired claim, so the row kept the claim idle for good: the role-holder publication it
+// queues never ran, Dispatch kept listing the ended session, and a restart read the stopped claim
+// back from that row (v-holders-published of dispatch://INFRA-3994, run with real role sessions).
+// A request asked again is someone asking for the decision a second time, so making its write once
+// for that request is not the daemon repeating a judged statement on its own, which writeOwed's
+// rule forbids. A write that is refused again keeps the mark for the next request.
+func (m *Machine) remakeRefused(ctx context.Context, ev Event) {
+	if !m.refusedWrite || m.owedWrite != nil {
+		return
+	}
+	name, asked := requestName(ev)
+	if !asked {
+		return
+	}
+	if err := m.owes("PutClaim", m.putClaim(ctx)); err != nil {
+		m.log.Warn("supervise: a claim write the server refused, made for a request asked again, was not taken", "request", name, "error", err)
+		return
+	}
+	m.log.Info(refusedWriteRemadeLine, "request", name, "state", m.claim.State)
 }
 
 // oweDurableState keeps the report a decision owed when its own write was left owed, made once
@@ -204,6 +244,8 @@ func (m *Machine) repair(ctx context.Context) {
 	m.log.Warn(owedWriteLine, "store", method, "error", err, "owed", false,
 		"droppedReports", len(m.owedWrite.reports), "droppedStops", len(m.owedWrite.stops))
 	m.owedWrite = nil
+	// Memory still holds what the row refused: the next request asked of the claim makes it once.
+	m.refusedWrite = true
 }
 
 // settleOwedWrite settles the write the machine owes, now that a claim write has landed, and
@@ -230,6 +272,8 @@ func (m *Machine) repair(ctx context.Context) {
 // method is the store call that landed, for the line that closes the story (repairedWriteLine):
 // an operator counts the pair of lines, and the one that ends it names the write that made good.
 func (m *Machine) settleOwedWrite(method string) {
+	// A claim write landed: the row holds what memory holds, so no refused write is left either.
+	m.refusedWrite = false
 	if m.owedWrite == nil {
 		return
 	}
