@@ -186,7 +186,7 @@ func TestAPodWhoseOnlyPhaseWorkerWaitsIsReleasedAfterTheIdlePeriod(t *testing.T)
 	}
 }
 
-// newHeldMergerIdleRig is the idle rig (newIdleRigOf) with its issue in merging and its one live
+// newHeldMergerIdleRig is the idle rig (newIdleRigAs) with its issue in merging and its one live
 // claim the merger's, idle with the merge's task pending, under a deployment that gates the spec,
 // whose row holds version 2 with version 1 approved unless open, which approves version 2: the
 // closed gate holds the merger. The runner reads that gate (gatedSteps), as the daemon's outbox
@@ -197,11 +197,11 @@ func newHeldMergerIdleRig(t *testing.T, open bool) *idleRig {
 	if open {
 		approved = 2
 	}
-	rig := newIdleRigOf(t, phase.Merging, claim.RoleMerger, "merge it",
+	rig := newIdleRigAs(t, claim.RoleMerger, "merge it",
 		func(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) error {
 			return records.PutGate(ctx, tx, record.DesignGate{Issue: issue.Key, Step: record.DesignStepSpec,
 				ArtifactID: "artifact-208", LatestVersion: 2, ApprovedVersion: &approved, EverOpened: true})
-		})
+		}, idleIssueIn(phase.Merging, "merge it"))
 	rig.runner.gatedSteps, rig.runner.backstop = config.DesignGateRootIssues.Steps(), testReleaseBackstop
 	return rig
 }

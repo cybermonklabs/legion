@@ -1394,7 +1394,15 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				if shaped, _ := shapeAnswer(AnswerRegisterController, registration, entryNumber(replacesContract), entryNumber(replacesContract)); !reflect.DeepEqual(shaped, any(registration)) {
 					t.Errorf("a controller's registration was shaped to %+v at the replaces entry's number, want the body it was given", shaped)
 				}
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
+			case AnswerAgentAction:
+				action := AgentActionResponse{State: "failed", PhaseNotRestarted: "LEGION-209's start waits for its slot"}
+				below := entryNumber(claimStartContract) - 1
+				if shaped, _ := shapeAnswer(AnswerAgentAction, action, below, below); shaped != any(AgentActionResponse{State: action.State}) {
+					t.Errorf("an agent action's answer was shaped to %+v below the claim start entry, want it without `phaseNotRestarted`, which claimStartContract added", shaped)
+				}
+				if shaped, _ := shapeAnswer(AnswerAgentAction, action, entryNumber(claimStartContract), entryNumber(claimStartContract)); shaped != any(action) {
+					t.Errorf("an agent action's answer was shaped to %+v at the claim start entry's number, want the body it was given", shaped)
+				}
 			case AnswerOwed:
 				owed := owedWaitingAndHeld(record.DesignStepSpec)
 				below := entryNumber(waitContract) - 1
@@ -1408,17 +1416,6 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				}
 				if at, _ := shapeAnswer(AnswerOwed, owed, entryNumber(waitContract), entryNumber(waitContract)); at != any(owed) {
 					t.Errorf("the owed answer was shaped to %+v at the wait entry's number, want the body it was given", at)
-||||||| 67bcd7c78
-=======
-			case AnswerAgentAction:
-				action := AgentActionResponse{State: "failed", PhaseNotRestarted: "LEGION-209's start waits for its slot"}
-				below := entryNumber(claimStartContract) - 1
-				if shaped, _ := shapeAnswer(AnswerAgentAction, action, below, below); shaped != any(AgentActionResponse{State: action.State}) {
-					t.Errorf("an agent action's answer was shaped to %+v below the claim start entry, want it without `phaseNotRestarted`, which claimStartContract added", shaped)
-				}
-				if shaped, _ := shapeAnswer(AnswerAgentAction, action, entryNumber(claimStartContract), entryNumber(claimStartContract)); shaped != any(action) {
-					t.Errorf("an agent action's answer was shaped to %+v at the claim start entry's number, want the body it was given", shaped)
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
 				}
 			default:
 				body := map[string]string{"shape": "unmoved"}
@@ -1430,17 +1427,11 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 	}
 }
 
-// The seven rows that shape a body of their own panic on a body of another type, as a row that
+// The eight rows that shape a body of their own panic on a body of another type, as a row that
 // does not exist panics: a route that wrote a State under AnswerIssueRecord would otherwise
 // have it served unshaped and in silence.
 func TestShapeAnswerPanicsOnABodyItsRowCannotShape(t *testing.T) {
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
-	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerReleaseRecords, AnswerRefusal, AnswerRegister, AnswerRegisterController, AnswerOwed} {
-||||||| 67bcd7c78
-	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerReleaseRecords, AnswerRefusal, AnswerRegister, AnswerRegisterController} {
-=======
-	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerReleaseRecords, AnswerRefusal, AnswerRegister, AnswerRegisterController, AnswerAgentAction} {
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
+	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerReleaseRecords, AnswerRefusal, AnswerRegister, AnswerRegisterController, AnswerAgentAction, AnswerOwed} {
 		t.Run(string(id), func(t *testing.T) {
 			defer func() {
 				if recover() == nil {

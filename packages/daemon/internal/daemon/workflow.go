@@ -1569,7 +1569,6 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, key string, queuedFor 
 	return record.PhaseHolds(issue, queuedFor, generation), nil
 }
 
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
 // waitHolds answers supervise's Deps.WaitHolds from the record, through the workflow's one rule
 // (workflow.Engine.WaitHoldsSend): the standing wait of c's worker, "" for none, and whether it
 // holds d — a task the claim had already taken when it declared, one a death in its turn took back
@@ -1651,8 +1650,8 @@ func readMergerGateNote(ctx context.Context, pool *store.Pool, records record.St
 		return supervise.GateNote{}, fmt.Errorf("read the design gate of the tree of %s for its %s: %w", key, role, err)
 	}
 	return note, nil
-||||||| 67bcd7c78
-=======
+}
+
 // retroWakeHolds answers supervise's Deps.RetroWakeHolds from the record: whether the tree root
 // key, whose architect's claim holds the task of a retro's wake, still takes that wake
 // (workflow.RetroWakeStands, the rule the outbox's start of the wake is fenced on too), at this
@@ -1697,7 +1696,6 @@ func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, 
 		return false, fmt.Errorf("read whether the retro after the close of run %d of %s is open: %w", run, key, err)
 	}
 	return open, nil
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
 }
 
 // phaseRole answers supervise's Deps.PhaseRole from the issue record: the worker of key's open

@@ -85,25 +85,13 @@ type OwedResponse struct {
 // each refused turn arms asks this route before it goes. A run of refusals that can clear fails
 // no claim, so its reminders keep their pace.
 //
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
 // A daemon that reads no issue record, does not know which role works a phase, or holds no rule
 // for a wait or a hold (Options.Pool, Options.RoleFor, Options.WaitStands, Options.Holds), answers
-// 500 rather than "nothing owed": the reminder that reads a failure still nudges and says it
-// could not read the record, where an empty answer would silence it on a guess.
-||||||| 67bcd7c78
-// A daemon that reads no issue record, or does not know which role works a phase
-// (Options.Pool, Options.RoleFor), answers 500 rather than "nothing owed": the reminder that
-// reads a failure still nudges and says it could not read the record, where an empty answer
-// would silence it on a guess.
-=======
-// A daemon that reads no issue record, or does not know which role works a phase
-// (Options.Pool, Options.RoleFor), answers 500 rather than "nothing owed": the answer says only
-// what the record says, and an empty answer would give a guess as the record's word. The reminder
-// reads the 500 as a read that failed, which reminds no one and arms no reminder
-// (dispatch://INFRA-2746 R7). A phase worker that owes its phase and goes quiet is sent its task
-// again by the daemon's silence sweep (tellSilentPhaseWorkers in internal/daemon/silence.go), not
-// by a reminder.
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
+// 500 rather than "nothing owed": the answer says only what the record says, and an empty answer
+// would give a guess as the record's word. The reminder reads the 500 as a read that failed, which
+// reminds no one and arms no reminder (dispatch://INFRA-2746 R7). A phase worker that owes its
+// phase and goes quiet is sent its task again by the daemon's silence sweep
+// (tellSilentPhaseWorkers in internal/daemon/silence.go), not by a reminder.
 func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	var req OwedRequest
 	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
@@ -220,27 +208,9 @@ func (s *server) owedStandingOf(ctx context.Context, c supervise.Claim, issue re
 }
 
 // owedBy is what claim c owes with its issue's record standing at position, roleFor naming the
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
 // role that works each phase (phase.RoleFor), and standing what c stands under beside it
 // (owedStandingOf): the architect that owns c, its wait and its hold, which every answer about a
-// recorded issue carries, owed or not. Three sources can each seem to say: the claim's pending
-// delivery and what it was left serving
-// (supervise.Claim.Pending, ServingCheck), the issue's phase with the role's own row of it
-// (record.PhaseRow.Entry and Completed) against the entry the claim was given
-// (supervise.Claim.GivenEntry), and the issue's production check. They disagree, and the rule is
-// this.
-||||||| 67bcd7c78
-// role that works each phase (phase.RoleFor), and owner the architect that owns c
-// (owningArchitect), which every answer about a recorded issue names, owed or not. Three sources
-// can each seem to say: the claim's pending delivery and what it was left serving
-// (supervise.Claim.Pending, ServingCheck), the issue's phase with the role's own row of it
-// (record.PhaseRow.Entry and Completed) against the entry the claim was given
-// (supervise.Claim.GivenEntry), and the issue's production check. They disagree, and the rule is
-// this.
-=======
-// role that works each phase (phase.RoleFor), and owner the architect that owns c
-// (owningArchitect), which every answer about a recorded issue names, owed or not.
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
+// recorded issue carries, owed or not.
 //
 // The answer reads the record one way (dispatch://INFRA-2746 R1). Every claim it tells it owes a
 // completion would have that completion taken by the completion route (answerCompletion), the
@@ -328,26 +298,14 @@ func (s *server) owedStandingOf(ctx context.Context, c supervise.Claim, issue re
 //
 // A prompt of the task Oh My Pi acknowledged and has not answered (supervise's
 // Machine.outstanding) makes a late turn the task's, so the confirmation it gives is what
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
-// ServingCheck reads here. The relaunch's delivery (supervise.HoldsTask) carries no run, no entry
-// and no look, only the sentence of what the last let-go ended, so a claim holding it, confirmed
-// or not, is answered as one holding nothing is: by the record, and by what it was left serving.
+// ServingCheck, ServingRetro, ServingRun and ServingEntry, and the completion route with them,
+// read here.
 //
 // The wait and the hold say nothing of what is owed. A held merger whose pull request is not
 // merged still owes the merge, which the hold tells it not to make yet, and a waiting worker still
 // owes its phase, which it waits to go on with: each key tells the reader why the owed work does
 // not move, and the answer carries it as standing read it.
 func owedBy(c supervise.Claim, position completionPosition, standing owedStanding, roleFor func(phase.Phase) claim.Role) OwedResponse {
-||||||| 67bcd7c78
-// ServingCheck reads here. The relaunch's delivery (supervise.HoldsTask) carries no run, no entry
-// and no look, only the sentence of what the last let-go ended, so a claim holding it, confirmed
-// or not, is answered as one holding nothing is: by the record, and by what it was left serving.
-func owedBy(c supervise.Claim, position completionPosition, owner claim.Token, roleFor func(phase.Phase) claim.Role) OwedResponse {
-=======
-// ServingCheck, ServingRetro, ServingRun and ServingEntry, and the completion route with them,
-// read here.
-func owedBy(c supervise.Claim, position completionPosition, owner claim.Token, roleFor func(phase.Phase) claim.Role) OwedResponse {
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
 	issue := position.issue
 	if issue == nil {
 		return OwedResponse{}
@@ -360,35 +318,20 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token, r
 			return answer
 		}
 	}
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
-	if position.lingers || roleFor(issue.Phase) != c.Role || position.merged() {
-		return answer
-||||||| 67bcd7c78
-	if position.lingers || roleFor(issue.Phase) != c.Role || position.merged() {
-		return nothing
-=======
 	if run := servedRetroRun(c, c.Token, position.retro); run > 0 {
 		if retro := position.retro; retro != nil && retro.Open() && retro.Generation == run && retro.Agent == c.Token {
-			return OwedResponse{Owes: true, Work: "the retro after the close of " + issue.Key, Architect: owner}
+			answer.Owes, answer.Work = true, "the retro after the close of "+issue.Key
+			return answer
 		}
 	}
 	if position.lingers || roleFor(issue.Phase) != c.Role {
-		return nothing
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
-	}
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
-	if behind := c.GivenEntry < position.entry; !behind && position.completed {
 		return answer
-||||||| 67bcd7c78
-	if behind := c.GivenEntry < position.entry; !behind && position.completed {
-		return nothing
-=======
+	}
 	serving, entry, _ := claimServes(c, *issue)
 	if !record.PhaseOwed(serving, issue.Generation, entry, position.entry, position.completed,
 		record.MergeForwardHolds(position.pullRequest, issue.Phase, c.Role),
 		record.MergedInMerging(position.pullRequest, issue.Phase)) {
-		return nothing
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
+		return answer
 	}
 	answer.Owes, answer.Work = true, fmt.Sprintf("the %s phase of %s", issue.Phase, issue.Key)
 	return answer

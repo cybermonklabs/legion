@@ -206,7 +206,7 @@ type idleRig struct {
 
 func newIdleRig(t *testing.T) *idleRig {
 	t.Helper()
-	return newIdleRigOf(t, phase.Implementing, claim.RoleImplementer, "implement it", nil)
+	return newIdleRigIn(t, phase.Implementing)
 }
 
 // newIdleRigIn is newIdleRig with the issue standing in at: implementing, as every other test of
@@ -217,27 +217,13 @@ func newIdleRig(t *testing.T) *idleRig {
 // daemon's plugin contract and the configured image.
 func newIdleRigIn(t *testing.T, at phase.Phase) *idleRig {
 	t.Helper()
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
-	return newIdleRigOf(t, at, claim.RoleImplementer, "implement it", nil)
+	return newIdleRigOf(t, idleIssueIn(at, "implement it"))
 }
 
-// newIdleRigOf is the idle rig (idleRig) with its issue in at and its one live claim role's, in
-// session ses-<role>, idle with task pending in at, or holding no task in awaiting_children
-// (newIdleRigIn). seed, when set, writes more of the issue's record in a transaction of its own
-// before the claim is seeded.
-func newIdleRigOf(t *testing.T, at phase.Phase, role claim.Role, task string,
-	seed func(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) error,
-) *idleRig {
-	t.Helper()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-||||||| 67bcd7c78
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-=======
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
+// idleIssueIn is the rig's root, LEGION-208, standing in at on run 1 with the status the workflow
+// records for at. In awaiting_children it records the wait on its children that stopped the
+// implementer's phase, whose task was task.
+func idleIssueIn(at phase.Phase, task string) record.Issue {
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: at, Generation: 1,
 		Status: workflow.PhaseStatus(at), Rank: "U", LastDispatchSeq: 1}
@@ -247,7 +233,7 @@ func newIdleRigOf(t *testing.T, at phase.Phase, role claim.Role, task string,
 			Reason: endedTheImplementersPhase.Reason, Since: waited}
 		issue.ChildrenWaitedAt = &waited
 	}
-	return newIdleRigOf(t, issue)
+	return issue
 }
 
 // newIdleRigOf is the rig over issue, its implementer at the issue's generation and holding the
@@ -256,6 +242,18 @@ func newIdleRigOf(t *testing.T, at phase.Phase, role claim.Role, task string,
 // issue's tree as admission admits one (outboxTreeStore).
 func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idleRig {
 	t.Helper()
+	return newIdleRigAs(t, claim.RoleImplementer, "implement it", nil, issue, above...)
+}
+
+// newIdleRigAs is newIdleRigOf with its one live claim role's, in session ses-<role>, idle with
+// task pending in the issue's phase, or holding no task where the issue waits on its children.
+// seed, when set, writes more of the issue's record in a transaction of its own before the claim
+// is seeded.
+func newIdleRigAs(t *testing.T, role claim.Role, task string,
+	seed func(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) error,
+	issue record.Issue, above ...record.Issue,
+) *idleRig {
+	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -263,18 +261,12 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 		putOutboxIssue(t, pool, records, other)
 	}
 	putOutboxIssue(t, pool, records, issue)
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
 	if seed != nil {
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error { return seed(ctx, tx, records, issue) }); err != nil {
 			t.Fatalf("seed the record of %s: %v", issue.Key, err)
 		}
 	}
-	st := outboxTreeStore(t, pool, issue.Key)
-||||||| 67bcd7c78
-	st := outboxTreeStore(t, pool, issue.Key)
-=======
 	st := outboxTreeStore(t, pool, issue.Tree)
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
 	// The store of a daemon with a workflow, which an idle release needs: its claim writes queue
 	// the role-holder publication (store.PublishRoleHolders), so the seeded idle claim leaves one
 	// queued row of that kind before any release is decided, and a test reads what a pass queued
@@ -298,34 +290,14 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	// issue (sandbox.SandboxName, which the runtime's own IssueSandbox answers): the roles of an
 	// issue share one Sandbox, so the claim's token names the pod's.
 	rt.sandboxName = sandbox.SandboxName(token)
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
-	pending := supervise.Delivery{ID: "outbox:7", Task: task, Phase: at,
-		Generation: 1, QueuedAt: time.Now().UTC().Add(-time.Hour)}
-||||||| 67bcd7c78
-	pending := supervise.Delivery{ID: "outbox:7", Task: "implement it", Phase: phase.Implementing,
-		Generation: 1, QueuedAt: time.Now().UTC().Add(-time.Hour)}
-=======
-	pending := supervise.Delivery{ID: "outbox:7", Task: "implement it", Phase: phase.Implementing,
+	pending := supervise.Delivery{ID: "outbox:7", Task: task, Phase: issue.Phase,
 		Generation: issue.Generation, QueuedAt: time.Now().UTC().Add(-time.Hour)}
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
 	stored := supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
-		Role: role, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
+		Role: role, TreeEpoch: 1, Generation: issue.Generation, ServingGeneration: issue.Generation,
 		State: supervise.StateIdle, Locator: &locator, Session: "ses-" + string(role),
 		SessionFile: "/tmp/" + string(role) + ".jsonl", PluginContract: api.DaemonAPIVersion(), Pending: &pending}
-	if at == phase.AwaitingChildren {
-||||||| 67bcd7c78
-		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
-		State: supervise.StateIdle, Locator: &locator, Session: "ses-implementer",
-		SessionFile: "/tmp/implementer.jsonl", PluginContract: api.DaemonAPIVersion(), Pending: &pending}
-	if at == phase.AwaitingChildren {
-=======
-		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: issue.Generation, ServingGeneration: issue.Generation,
-		State: supervise.StateIdle, Locator: &locator, Session: "ses-implementer",
-		SessionFile: "/tmp/implementer.jsonl", PluginContract: api.DaemonAPIVersion(), Pending: &pending}
 	waits := issue.Phase == phase.AwaitingChildren
 	if waits {
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
 		stored.Pending = nil
 		if err := st.PutClaim(ctx, stored); err != nil {
 			t.Fatalf("seed the idle %s: %v", role, err)

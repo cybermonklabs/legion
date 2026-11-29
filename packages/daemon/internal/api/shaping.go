@@ -359,18 +359,6 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 			registration.WatchedWorkflows = nil
 		}
 		return registration, took
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
-	case AnswerOwed:
-		owed, isOwed := body.(OwedResponse)
-		if !isOwed {
-			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
-		}
-		if strip < entryNumber(waitContract) {
-			owed = withoutOwedWaitAndHold(owed)
-		}
-		return owed, took
-||||||| 67bcd7c78
-=======
 	case AnswerAgentAction:
 		action, isAction := body.(AgentActionResponse)
 		if !isAction {
@@ -380,7 +368,15 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 			action.PhaseNotRestarted = ""
 		}
 		return action, took
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
+	case AnswerOwed:
+		owed, isOwed := body.(OwedResponse)
+		if !isOwed {
+			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
+		}
+		if strip < entryNumber(waitContract) {
+			owed = withoutOwedWaitAndHold(owed)
+		}
+		return owed, took
 	case answerUnparsed:
 		// The identity too, and for a reason of its own: no plugin parses these bodies, so no
 		// contract describes a shape for them (writeUnparsedAnswer).
@@ -2428,19 +2424,9 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 // answers' shapes moved at pauseContract, at OwnerPlanContract, at the replaces entry, at the
 // claim start entry and at the watched-workflows entry, and their writers answer from no
 // snapshot of their own, so writeAnswer reads the claims for them (placingClaims). A registration
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
-// that replaces no session is the same body at every contract, so it reads none. Every other
+// that carries no such key is the same body at every contract, so it reads none. Every other
 // answer writeAnswer writes but one is the identity at every contract, and so is a plain refusal
 // (a claim.Refusal or a Failure), so a read of the claims for one of them would decide nothing. A
-||||||| 67bcd7c78
-// that replaces no session is the same body at every contract, so it reads none. Every other
-// answer writeAnswer writes is the identity at every contract, and so is a plain refusal (a
-// claim.Refusal or a Failure), so a read of the claims for one of them would decide nothing. A
-=======
-// that carries no such key is the same body at every contract, so it reads none. Every other
-// answer writeAnswer writes is the identity at every contract, and so is a plain refusal (a
-// claim.Refusal or a Failure), so a read of the claims for one of them would decide nothing. A
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
 // serving-down added to one of them reaches the caller of a pod only once this answers true for
 // it. The one is the owed answer, whose shape moved at the wait entry (withoutOwedWaitAndHold):
 // it arrived at the repository correction's entry, above shapedAnswersContract, and the pod's

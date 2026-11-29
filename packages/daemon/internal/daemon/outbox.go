@@ -1118,14 +1118,10 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.checkLook(ctx, row, value)
 	case record.CheckBound:
 		return r.checkBound(ctx, row)
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
 	case record.WaitDue:
 		return r.waitDue(ctx, row, value)
-||||||| 67bcd7c78
-=======
 	case record.RetroBound:
 		return r.retroBound(ctx, row, value)
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
 	case record.PhaseEnded:
 		return r.phaseEnded(ctx, row, value)
 	case record.HookPrompt:
@@ -3474,28 +3470,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if err != nil {
 				return err
 			}
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
-			task = &supervise.RequestDeliver{Claim: token, Task: news.task, Phase: payload.Phase, Generation: payload.Generation,
-				Entry: payload.Entry, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed, GateMessage: payload.GateMessage,
-				CheckLook: supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt},
-				ID:        fmt.Sprintf("%s%d", outboxDeliveryPrefix, row.ID), Row: row.ID, Kept: kept, Resume: resume,
-				News: news.news, NewsOnly: payload.News}
-||||||| 67bcd7c78
-			task = &supervise.RequestDeliver{Claim: token, Task: news.task, Phase: payload.Phase, Generation: payload.Generation,
-				Entry: payload.Entry, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
-				CheckLook: supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt},
-				ID:        fmt.Sprintf("%s%d", outboxDeliveryPrefix, row.ID), Row: row.ID, Kept: kept, Resume: resume,
-				News: news.news, NewsOnly: payload.News}
-=======
 			generation, id := payload.Generation, fmt.Sprintf("%s%d", outboxDeliveryPrefix, row.ID)
 			if payload.RetroWake {
 				generation, id = 0, supervise.RetroWakeTaskID(id)
 			}
 			task = &supervise.RequestDeliver{Claim: token, Task: news.task, Phase: payload.Phase, Generation: generation,
-				Entry: payload.Entry, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
+				Entry: payload.Entry, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed, GateMessage: payload.GateMessage,
 				CheckLook: supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}, RetroRun: supervise.RetroRun(payload.RetroRun),
 				ID: id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News}
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
 		}
 		// The claim remembers the newest start run against it, so a stop written before this one
 		// is finished rather than acted on however late it arrives (see "suspend" below). A claim
@@ -3614,11 +3596,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// operator stopped, as the operator's retry of its phase relaunches it — since the retry sends
 		// the kept task itself. A confirmed task on a claim not working is over: the decision above
 		// retired it here, or retires it first when a launch whose outcome was uncertain is released
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
-		// and spawned again, after this start, so the row's task goes in its place. A check start names
-		// no phase, so it is never one of these: each look's task is delivered, its row id its
-		// delivery's, and a delivery with no phase is held by nothing (supervise's phaseHolds), so
-		// the task reaches the role the check records whatever the issue's phase.
+		// and spawned again, after this start, so the row's task goes in its place. A check start
+		// and a retro's start name no phase, so neither is ever one of these: each look's task, and
+		// the retro's, is delivered, its row id its delivery's, and a delivery with no phase is held
+		// by nothing (supervise's phaseHolds), so the task reaches the role the record names
+		// whatever the issue's phase.
 		//
 		// A start whose task hands the claim no new work delivers nothing either while the claim's
 		// wait stands (startWaits): the phase's resume task, or a task of an entry the claim had
@@ -3627,18 +3609,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// can hand no new work (workflow.HandsNoNewWork), so no other start reads the wait: a wake's,
 		// the design gate's own, a wait's time, which waitTimeReplaced read the wait for above, and
 		// an architect's.
-||||||| 67bcd7c78
-		// and spawned again, after this start, so the row's task goes in its place. A check start names
-		// no phase, so it is never one of these: each look's task is delivered, its row id its
-		// delivery's, and a delivery with no phase is held by nothing (supervise's phaseHolds), so
-		// the task reaches the role the check records whatever the issue's phase.
-=======
-		// and spawned again, after this start, so the row's task goes in its place. A check start
-		// and a retro's start name no phase, so neither is ever one of these: each look's task, and
-		// the retro's, is delivered, its row id its delivery's, and a delivery with no phase is held
-		// by nothing (supervise's phaseHolds), so the task reaches the role the record names
-		// whatever the issue's phase.
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
 		held, gave := machine.Claim(), false
 		keeps := (payload.ResumeTask || supervise.FailedOrRetired(state)) && keepsStartTask(held, payload)
 		waits := false
@@ -4787,34 +4757,16 @@ func (r *outbox) pausedCancel() store.ReleaseCancelPause {
 // tells a role its pod went and came back.
 //
 // A cancel that dropped a wake of the role, taken after the release recorded it, hands this the
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
 // kind, the detail, the task and the task marks of that wake (store.DroppedWake). A CI settlement,
 // the backstop, a wait's time and the design gate's own move reach the role only through that
 // task, so the resume carries it (workflow.CancelledWakeTask), with the wait's WaitID or the
 // gate's GateMessage mark where the task is kept. A task in the release's words is told again in
 // the words of a release that did not finish. A task in a pause's words goes as it is, since the
-// cancel kept the pod those words name. Every other wake leaves the resume no task. A reviewer's
-// wake task ends with the daemon's two sentences of its review round, as every task the workflow
-// queues for the reviewer does (workflow's queuedRow), so a reviewer's resume that carries one
-// says so (RoundNamed), and its send adds no second pair.
-||||||| 67bcd7c78
-// kind, the detail and the task of that wake (store.DroppedWake). A CI settlement and the backstop
-// reach the role only through that task, so the resume carries it (workflow.CancelledWakeTask). A
-// task in the release's words is told again in the words of a release that did not finish. A task
-// in a pause's words goes as it is, since the cancel kept the pod those words name. Every other
-// wake leaves the resume no task. A reviewer's wake task ends with the daemon's two sentences of
-// its review round, as every task the workflow queues for the reviewer does (workflow's
-// queuedRow), so a reviewer's resume that carries one says so (RoundNamed), and its send adds no
-// second pair.
-=======
-// kind, the detail and the task of that wake (store.DroppedWake). A CI settlement and the backstop
-// reach the role only through that task, so the resume carries it (workflow.CancelledWakeTask). A
-// task in the release's words is told again in the words of a release that did not finish. A task
-// in a pause's words goes as it is, since the cancel kept the pod those words name. Every other
-// wake leaves the resume no task, but for the retro's wake of a root architect (below). A
-// reviewer's wake task ends with the daemon's two sentences of its review round, as every task the
-// workflow queues for the reviewer does (workflow's queuedRow), so a reviewer's resume that carries
-// one says so (RoundNamed), and its send adds no second pair.
+// cancel kept the pod those words name. Every other wake leaves the resume no task, but for the
+// retro's wake of a root architect (below). A reviewer's wake task ends with the daemon's two
+// sentences of its review round, as every task the workflow queues for the reviewer does
+// (workflow's queuedRow), so a reviewer's resume that carries one says so (RoundNamed), and its
+// send adds no second pair.
 //
 // The cancel hands this the marks of a retro Legion runs after a close (store.DroppedWake.RetroRun
 // and RetroWake) where that retro alone holds the pod: the retro's run, on the resume of its agent,
@@ -4829,31 +4781,21 @@ func (r *outbox) pausedCancel() store.ReleaseCancelPause {
 // claim holds until the turn that takes it ends, so the end of another retro of the tree leaves
 // the architect to the turn it reads the finding in (workflow's retroWakeOwed) rather than suspend
 // it.
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
 func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
 	return func(role claim.Role, generation uint64, wake store.DroppedWake) (store.IdleReleaseRow, error) {
 		task := workflow.CancelledWakeTask(wake.Kind, wake.Detail, wake.Task)
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
-		req := record.SuperviseRequest{Op: "start", Tree: tree, Role: role, Generation: generation,
-			Task: task, RoundNamed: task != "" && role == claim.RoleReviewer}
-		if task != "" {
-			req.WaitID, req.GateMessage = wake.WaitID, wake.GateMessage
-		}
-		row, err := record.NewOutboxRow(issue, req, r.now())
-||||||| 67bcd7c78
-		row, err := record.NewOutboxRow(issue, record.SuperviseRequest{Op: "start", Tree: tree,
-			Role: role, Generation: generation, Task: task, RoundNamed: task != "" && role == claim.RoleReviewer}, r.now())
-=======
 		if wake.RetroWake {
 			task = workflow.TakenOverWakeTask(wake.Kind, wake.Detail, wake.Task)
 		}
 		start := record.SuperviseRequest{Op: "start", Tree: tree, Role: role, Generation: generation, Task: task,
 			RoundNamed: task != "" && role == claim.RoleReviewer, RetroRun: wake.RetroRun}
+		if task != "" {
+			start.WaitID, start.GateMessage = wake.WaitID, wake.GateMessage
+		}
 		if wake.RetroWake {
 			start.RetroWake, start.WakeKind, start.WakeDetail = true, wake.Kind, wake.Detail
 		}
 		row, err := record.NewOutboxRow(issue, start, r.now())
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
 		if err != nil {
 			return store.IdleReleaseRow{}, fmt.Errorf("encode the resume of %s's %s: %w", issue, role, err)
 		}

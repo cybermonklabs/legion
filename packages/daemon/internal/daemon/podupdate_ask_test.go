@@ -39,19 +39,9 @@ const (
 
 // askRunner is an outbox runner as hook_prompt_test.go's unit case builds one — a project, a
 // publisher and a log — with the claim supervisor the executor reads the round from. Each role in
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
 // rounds gets a claim on LEGION-208 in the round given, opened at askedOpenedAt, or "" for no
 // round; a role not in rounds has no claim this daemon supervises.
-func askRunner(t *testing.T, publisher notify.Publisher, rounds map[claim.Role]string) (*outbox, *syncBuffer) {
-||||||| 67bcd7c78
-// rounds gets a claim on LEGION-208 in the round given, "" for no round; a role not in rounds has
-// no claim this daemon supervises.
-func askRunner(t *testing.T, publisher notify.Publisher, rounds map[claim.Role]string) (*outbox, *syncBuffer) {
-=======
-// rounds gets a claim on LEGION-208 in the round given, "" for no round; a role not in rounds has
-// no claim this daemon supervises.
 func askRunner(t *testing.T, publisher outboxNotices, rounds map[claim.Role]string) (*outbox, *syncBuffer) {
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
 	t.Helper()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	for role, round := range rounds {

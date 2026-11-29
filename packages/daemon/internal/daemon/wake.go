@@ -121,7 +121,6 @@ func (w *workflowRuntime) tickWakes(ctx context.Context) {
 // pod once. The start row the fact's wake queues wakes its lane once the fact commits, through the
 // project's records (projectRecords.wakeOnCommit), so the pass wakes no lane of its own.
 //
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
 // A merger the design gate holds is not woken by its backstop while the gate is closed
 // (dispatch://INFRA-2040 R1, D13 of its plan): the backstop stays due, and the first pass that
 // reads the gate open takes it. So the pass first reads, in one read-only transaction outside the
@@ -134,31 +133,29 @@ func (w *workflowRuntime) tickWakes(ctx context.Context) {
 // per boot (heldBackstops), and `wake: a held merger's backstop is taken` at the pass that takes
 // a backstop it logged so. A read of the hold that fails fires nothing and is logged: every row is
 // still due at the next pass, which reads again.
-||||||| 67bcd7c78
-=======
+//
 // A row of an issue the daemon records as waiting on another issue is passed over while it was
 // armed less than workflow.WaitSilenceBound ago, so such a pod is woken a day after its release
 // rather than backstop_minutes after it, and costs no fact transaction a tick meanwhile. The mark
 // is read once a pass, for the distinct issues of the due rows, and not at all for a pass with no
 // due row (store.Store.IssuesReleasedForWait). The backstop's handler reads the mark again inside
 // its own transaction and is the rule (workflow's podBackstopDue), so a failed read here is
-// logged and every due row is applied.
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
+// logged and every due row is applied. The handler leaves such a row unfired inside the bound and
+// answers Unspent, as it does for a held merger. The pass applies no row of such an issue inside
+// the bound, so an unspent answer to a merger's backstop, the one role the gate holds, is the hold,
+// unless the pass's read of the mark failed: then it can be the mark, and is logged as the hold.
 func (w *workflowRuntime) fireDueBackstops(ctx context.Context, now time.Time) {
 	due, err := w.idleStore.DuePodBackstops(ctx, w.projectID, now)
 	if err != nil {
 		w.log.Warn("wake: could not read the backstops that came due", "error", err)
 		return
 	}
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
 	held, err := w.heldMergerBackstops(ctx, due)
 	if err != nil {
 		w.log.Warn("wake: could not read which due backstops are a merger's the design gate holds; this pass fires none", "error", err)
 		return
 	}
 	w.forgetBackstopsNotDue(due)
-||||||| 67bcd7c78
-=======
 	if len(due) == 0 {
 		return
 	}
@@ -171,18 +168,15 @@ func (w *workflowRuntime) fireDueBackstops(ctx context.Context, now time.Time) {
 	if err != nil {
 		w.log.Warn("wake: could not read the issues waiting on another issue; every due backstop is applied", "error", err)
 	}
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
 	for _, backstop := range due {
 		if ctx.Err() != nil {
 			return
 		}
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
 		if gate, holds := held[backstop.ID]; holds {
 			w.backstopWaits(backstop, gate)
-||||||| 67bcd7c78
-=======
+			continue
+		}
 		if waiting[backstop.Issue] && !workflow.PastBound(backstop.ArmedAt, workflow.WaitSilenceBound, now) {
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
 			continue
 		}
 		fact := intake.PodBackstopDue{ID: backstop.ID, Issue: backstop.Issue, Role: backstop.Role}
@@ -193,7 +187,9 @@ func (w *workflowRuntime) fireDueBackstops(ctx context.Context, now time.Time) {
 			continue
 		}
 		if result.Unspent {
-			w.backstopWaits(backstop, record.DesignGate{})
+			if backstop.Role == claim.RoleMerger {
+				w.backstopWaits(backstop, record.DesignGate{})
+			}
 			continue
 		}
 		if _, logged := w.heldBackstops[backstop.ID]; logged {
@@ -736,19 +732,6 @@ func (r *outbox) logRefusedByOpenResume(issue string, role claim.Role, detail st
 // from: the backstop of an issue the daemon records as waiting on another issue is measured from
 // it (workflow.WaitSilenceBound, fireDueBackstops).
 //
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
-// It also cancels the backstops the release before this one armed: that pod is gone, and its
-// backstop has nothing left to bring back. The cancel comes first whatever is armed after it, so
-// a claim that a start brought back since that release, still holding its backstop, holds none
-// once this release takes its pod again. A backstop of an issue that waits for its admission
-// slot is armed all the same and wakes no one when it fires (the workflow's podBackstopDue): the
-// issue can give its slot back after the release, so the fire is where that is read.
-||||||| 67bcd7c78
-// It also cancels the backstops the release before this one armed: that pod is gone, and its
-// backstop has nothing left to bring back. A backstop of an issue that waits for its admission
-// slot is armed all the same and wakes no one when it fires (the workflow's podBackstopDue): the
-// issue can give its slot back after the release, so the fire is where that is read.
-=======
 // A worker that owes its phase nothing gets none either (dispatch://INFRA-2746 R1), but for the
 // two kinds of claim getsBackstop keeps, which it states. Such a worker is one whose completion of
 // the entry is recorded while the issue stays in the phase, as OSSV-732's reviewer's approval
@@ -768,11 +751,11 @@ func (r *outbox) logRefusedByOpenResume(issue string, role claim.Role, detail st
 // reads the whole claim. The release logs the facts it read in place of the row.
 //
 // It also cancels the backstops the release before this one armed, owed or not: that pod is gone,
-// and its backstop has nothing left to bring back. A backstop of an issue that waits for its
-// admission slot is armed all the same and wakes no one when it fires (the workflow's
-// podBackstopDue): the issue can give its slot back after the release, so the fire is where that
-// is read.
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
+// and its backstop has nothing left to bring back. The cancel comes first whatever is armed after
+// it, so a claim that a start brought back since that release, still holding its backstop, holds
+// none once this release takes its pod again. A backstop of an issue that waits for its admission
+// slot is armed all the same and wakes no one when it fires (the workflow's podBackstopDue): the
+// issue can give its slot back after the release, so the fire is where that is read.
 //
 // A role with an open resume gets none either: a wake of it was taken while this release still
 // ran, after the release recorded its claim (store's releaseOvertaken), and that wake's start is
@@ -836,7 +819,6 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 			}
 			return err
 		}
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
 		wait, stands, err := r.standingWait(ctx, c.Token)
 		if err != nil {
 			return err
@@ -846,13 +828,8 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 				"issue", issue.Key, "role", role, "claim", c.Token, "wait", wait.ID, "wake_at", wait.WakeAt.UTC().Format(time.RFC3339))
 			return nil
 		}
-		due := r.now().UTC().Add(r.backstop)
-||||||| 67bcd7c78
-		due := r.now().UTC().Add(r.backstop)
-=======
 		armed := r.now().UTC()
 		due := armed.Add(r.backstop)
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
 		r.log.Info("wake: the release of an issue's pod arms its open phase's backstop",
 			"issue", issue.Key, "role", role, "due", due.Format(time.RFC3339))
 		return r.trees.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: r.project, Issue: issue.Key,

@@ -595,12 +595,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// holds, no wait holds one back, no task carries a design gate's note, and every tree
 		// closes.
 		plan.phaseHolds, plan.rootHears, plan.treeClosable = workflow.phaseHolds, workflow.rootHears, workflow.treeClosable
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
 		plan.waitHolds, plan.endWait, plan.gateNote = workflow.waitHolds, workflow.endWait, workflow.gateNote
-||||||| 67bcd7c78
-=======
 		plan.retroWakeHolds, plan.retroAfterCloseHolds = workflow.retroWakeHolds, workflow.retroAfterCloseHolds
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
 		plan.phaseRole = workflow.phaseRole
 		plan.cacheRepositories = workflow.cacheRepositories
 		plan.rootTask, plan.designNews, plan.taskText, plan.workingCopy = workflow.rootTask, workflow.designNews, workflow.taskText, workflow.workingCopy
@@ -1318,35 +1314,15 @@ type plan struct {
 	// repository state's own (repositories.renames, which is cfg.RepositoryRenames). Never nil,
 	// as installed is not.
 	left *appauth.LeftOut
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
-	// phaseHolds, waitHolds, endWait, gateNote, rootHears, rootTask, designNews, workingCopy and
-	// treeClosable are the workflow's answers to the supervisor's predicates; nil without a
-	// workflow, where every delivery is sent as it was queued, no wait holds one back or is ended
-	// at a send, no task carries a design gate's note, and every tree closes.
-	phaseHolds   func(ctx context.Context, issue string, p phase.Phase, generation uint64) (bool, error)
-	waitHolds    func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, bool, error)
-	endWait      func(ctx context.Context, c supervise.Claim, d supervise.Delivery, wait string) error
-	gateNote     func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (supervise.GateNote, error)
-	rootHears    func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
-	rootTask     func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
-	designNews   func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
-	workingCopy  func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
-	treeClosable func(ctx context.Context, c supervise.Claim) (bool, error)
-||||||| 67bcd7c78
-	// phaseHolds, rootHears, rootTask, designNews, workingCopy and treeClosable are the workflow's
-	// answers to the supervisor's predicates; nil without a workflow, where every delivery is sent
-	// as it was queued and every tree closes.
-	phaseHolds   func(ctx context.Context, issue string, p phase.Phase, generation uint64) (bool, error)
-	rootHears    func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
-	rootTask     func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
-	designNews   func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
-	workingCopy  func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
-	treeClosable func(ctx context.Context, c supervise.Claim) (bool, error)
-=======
-	// phaseHolds, retroWakeHolds, retroAfterCloseHolds, rootHears, rootTask, designNews, taskText,
-	// workingCopy and treeClosable are the workflow's answers to the supervisor's predicates; nil
-	// without a workflow, where every delivery is sent as it was queued and every tree closes.
+	// phaseHolds, waitHolds, endWait, gateNote, retroWakeHolds, retroAfterCloseHolds, rootHears,
+	// rootTask, designNews, taskText, workingCopy and treeClosable are the workflow's answers to the
+	// supervisor's predicates; nil without a workflow, where every delivery is sent as it was
+	// queued, no wait holds one back or is ended at a send, no task carries a design gate's note,
+	// and every tree closes.
 	phaseHolds           func(ctx context.Context, issue string, p phase.Phase, generation uint64) (bool, error)
+	waitHolds            func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, bool, error)
+	endWait              func(ctx context.Context, c supervise.Claim, d supervise.Delivery, wait string) error
+	gateNote             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (supervise.GateNote, error)
 	retroWakeHolds       func(ctx context.Context, issue string) (bool, error)
 	retroAfterCloseHolds func(ctx context.Context, issue string, run supervise.RetroRun) (bool, error)
 	rootHears            func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
@@ -1355,7 +1331,6 @@ type plan struct {
 	taskText             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	workingCopy          func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	treeClosable         func(ctx context.Context, c supervise.Claim) (bool, error)
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
 	// phaseRole is the workflow's answer to which role works an issue's current phase, which the
 	// pod start gate puts first among the starts no request raised (supervise.Deps.PhaseRole); nil
 	// without a workflow, where no role is the phase worker.
@@ -2339,15 +2314,11 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Secrets:                 p.secretsEnroller,
 		Registrar:               p.secretsRegistrar,
 		PhaseHolds:              p.phaseHolds,
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
 		WaitHolds:               p.waitHolds,
 		EndWait:                 p.endWait,
 		GateNote:                p.gateNote,
-||||||| 67bcd7c78
-=======
 		RetroWakeHolds:          p.retroWakeHolds,
 		RetroAfterCloseHolds:    p.retroAfterCloseHolds,
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
 		PhaseRole:               p.phaseRole,
 		RootHears:               p.rootHears,
 		RootTask:                p.rootTask,

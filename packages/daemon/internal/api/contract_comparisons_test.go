@@ -82,19 +82,16 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "The registrations' replaced session", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(replacesContract)"),
 	}},
-<<<<<<< cffbe2d4737e85e4d2b08531b086de9a51b9812f
-	// The wait entry's row of shapeAnswer (contract_20261127164432_wait.go), which takes `wait` and
-	// `hold` off the owed answer; the Design's table predates the entry.
-	{row: "The owed answer's wait and hold", compares: []comparisonSite{
-		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(waitContract)"),
-||||||| 67bcd7c78
-=======
 	// The watched-workflows entry's row of shapeAnswer (contract_20261127193422_watched-workflows.go),
 	// which takes `watchedWorkflows` off the controller's registration; the Design's table predates
 	// the entry.
 	{row: "The controller registration's watched workflows", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(watchedWorkflowsContract)"),
->>>>>>> 4495a98e0a960bdd76539592e69cfa2f4e962761
+	}},
+	// The wait entry's row of shapeAnswer (contract_20261127164432_wait.go), which takes `wait` and
+	// `hold` off the owed answer; the Design's table predates the entry.
+	{row: "The owed answer's wait and hold", compares: []comparisonSite{
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(waitContract)"),
 	}},
 	{row: "A caller's recorded contract", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "recordedContractAtOrBelow", "n >= DaemonAPIVersion()"),

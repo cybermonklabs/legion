@@ -51,10 +51,10 @@ import (
 // request gate's table (pluginRequests). This entry's fixture holds what it changes: the key
 // paths of `wait` and `hold` under every claim view of the state and of the record and on the
 // owed answer, the two new answers, the two new requests and the three rows of `hold.step`.
-// The change carries three store migrations beside it: `20261127165000_claim_waits`, the table
+// The change carries three store migrations beside it: `20261129050000_claim_waits`, the table
 // that keeps each wait apart from the claim's per-launch columns so a relaunch keeps it,
-// `20261127165100_outbox_kinds_with_the_wait_due`, the outbox kind of a wait's time, and
-// `20261127165200_pending_delivery_gate_message`, the mark that a merger's pending task is the
+// `20261129050100_outbox_kinds_with_the_wait_due`, the outbox kind of a wait's time, and
+// `20261129050200_pending_delivery_gate_message`, the mark that a merger's pending task is the
 // design gate's own message. None is part of this entry: a migration moves the daemon's own
 // record, and the shapes a caller reads are the two routes and the two keys above.
 //
