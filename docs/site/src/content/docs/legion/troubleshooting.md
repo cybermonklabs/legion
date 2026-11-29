@@ -1426,6 +1426,7 @@ A wait writes `the adoption waits for jj's working-copy lock` to the shim's log,
 Then the shim reads whether the working copy is stale, without snapshotting it.
 It compares the operation and the tree that the working copy recorded (`jj debug working-copy`) with the repository's head operation and the tree of `@`, as jj's own check does.
 The working copy is fresh where the recorded operation is the head, or where the recorded tree is the tree of `@`, however far the head has moved past the recorded operation; it is stale where the two trees differ.
+A working copy whose recorded operation a `jj op abandon` removed, so that the operation is a sibling of the head, also reads fresh by its tree: the adoption answers success, and the role's next jj command fails with jj's own error that the working copy "seems to be a sibling" of the head and to run `jj op integrate`, which the role runs, as jj says.
 Only on a working copy that this check reads as stale does the shim run `jj workspace update-stale`, which snapshots the working copy.
 Where the check cannot be read, because one of its jj commands failed or printed what the shim does not parse, the shim runs no update and refuses the adoption, and the daemon sends the task again at its next sweep.
 The refusal names the check, before or after the adoption's change, and the jj command, and the shim's log says the same in one line that starts `warning: the freshness check`.
