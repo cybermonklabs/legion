@@ -31,14 +31,28 @@ import (
 // outside that nested namespace.
 const roleUID = 1000
 
-// roleNamespaceAttr clones a generation into the role's own user, mount, PID and IPC namespaces,
-// with the launcher's own user mapped to root inside them, so role-init can mount there while
-// nothing it does reaches the container or another role. gVisor supports exactly these flags
-// (pkg/sentry/kernel/task_clone.go, SupportedCloneFlags).
-func roleNamespaceAttr() (*syscall.SysProcAttr, error) {
+// roleNamespaceAttr clones a generation into the role's own namespaces, with the launcher's own
+// user mapped to root inside them, so role-init can mount there while nothing it does reaches the
+// container or another role. In a gVisor pod they are a user, mount, PID and IPC namespace, which
+// gVisor supports exactly (pkg/sentry/kernel/task_clone.go, SupportedCloneFlags).
+//
+// A microVM pod's (microVM) are a user, mount and IPC namespace with no PID namespace: the guest
+// kernel refuses role-init a new /proc while the container's has masked paths (EPERM, measured on
+// GKE Sandbox on 2026-11-27), and the role keeps the container's. Its user namespace still
+// stands between it and every other role's processes and the launcher's, all of one uid outside:
+// Linux opens a process's /proc/<pid>/root, cwd, fd, environ and mem, and lets a process attach to
+// it with ptrace, only from inside its user namespace or with CAP_SYS_PTRACE there
+// (cap_ptrace_access_check, security/commoncap.c), so a role reads none of those of a process
+// outside its own namespaces. The mapping is one uid, so role-init can tell it was started this way
+// rather than by hand (launcherUIDMap).
+func roleNamespaceAttr(microVM bool) (*syscall.SysProcAttr, error) {
+	flags := uintptr(syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS | syscall.CLONE_NEWIPC)
+	if !microVM {
+		flags |= syscall.CLONE_NEWPID
+	}
 	return &syscall.SysProcAttr{
 		Setpgid:                    true,
-		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS | syscall.CLONE_NEWPID | syscall.CLONE_NEWIPC,
+		Cloneflags:                 flags,
 		UidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
 		GidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
 		GidMappingsEnableSetgroups: false,
@@ -46,23 +60,41 @@ func roleNamespaceAttr() (*syscall.SysProcAttr, error) {
 }
 
 // roleInit is `legion launcher role-init`'s body: the namespaces' setup, then the shim as this
-// process's child until it ends.
+// process's child until it ends. Run anywhere but where the launcher clones it, it refuses before
+// it mounts anything or starts any process: a gVisor pod's role-init unless it is the init of a PID
+// namespace of its own, a microVM pod's unless its user namespace maps the one uid the launcher's
+// clone maps (requireLauncherNamespace), since it is no init there.
 func roleInit(stop context.Context, cfg RoleInitConfig) error {
-	if os.Getpid() != 1 {
+	if cfg.MicroVM {
+		if err := requireLauncherNamespace("role-init"); err != nil {
+			return err
+		}
+		// With no PID namespace of the role's own, an orphan of the role would go to the
+		// container's PID 1, the launcher, and out of role-init's subtree. As the child subreaper
+		// role-init is handed every orphan of the role instead, before it starts the shim, so every
+		// process the role starts stays its descendant: one that leaves its process group or its
+		// session with setpgid or setsid included, and none can leave the subtree, since a clone
+		// with CLONE_PARENT from inside the role reaches no parent above role-init.
+		if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
+			return fmt.Errorf("role-init: make this process the child subreaper of the role's processes: %w", err)
+		}
+	} else if os.Getpid() != 1 {
 		return errors.New("role-init: not the init of a PID namespace of its own")
 	}
-	// The kernel delivers a signal to a PID namespace's init only while it handles it. `legion`'s
-	// main registers for the launcher's stop (SIGTERM, and SIGINT) before it runs any subcommand,
-	// and ends stop on it, so a stop that arrives while the namespace is still being set up
-	// reaches the shim the moment it starts, rather than waiting out the launcher's grace for a
-	// kill. A stop before main runs misses it, in one of two ways. Before the Go runtime installs
-	// its own handlers, in its first instructions, the kernel drops it: role-init goes on to start
-	// the shim as though no stop came, and the launcher's SIGKILL at the end of its grace ends the
-	// role. From then until main registers, during package initialization, the runtime's handler
-	// finds no one registered and ends role-init (runtime/signal_unix.go, dieFromSignal: its
-	// raise is ignored by an init, so it exits 128+15), which the launcher reports as that exit
-	// rather than as a setup failure. Child exits arrive on a channel of their own; a dropped
-	// SIGCHLD costs nothing, since one reap pass takes every exited orphan.
+	// In a gVisor pod role-init is its PID namespace's init, and the kernel delivers a signal to an
+	// init only while it handles it. `legion`'s main registers for the launcher's stop (SIGTERM,
+	// and SIGINT) before it runs any subcommand, and ends stop on it, so a stop that arrives while
+	// the namespace is still being set up reaches the shim the moment it starts, rather than
+	// waiting out the launcher's grace for a kill. A stop before main runs misses it, in one of two
+	// ways. Before the Go runtime installs its own handlers, in its first instructions, the kernel
+	// drops it: role-init goes on to start the shim as though no stop came, and the launcher's
+	// SIGKILL at the end of its grace ends the role. From then until main registers, during
+	// package initialization, the runtime's handler finds no one registered and ends role-init
+	// (runtime/signal_unix.go, dieFromSignal: its raise is ignored by an init, so it exits 128+15),
+	// which the launcher reports as that exit rather than as a setup failure. A microVM pod's
+	// role-init is no init, so a stop before main registers ends it by the signal itself at either
+	// moment, which the launcher reports as that signal. Child exits arrive on a channel of their
+	// own; a dropped SIGCHLD costs nothing, since one reap pass takes every exited orphan.
 	exits := make(chan os.Signal, 1)
 	signal.Notify(exits, syscall.SIGCHLD)
 	defer signal.Stop(exits)
@@ -78,8 +110,9 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 // not: the role's own layers under the roles directory, and then what the role is given at every
 // path its namespace replaces, in the order the one list both this and the deletions' namespace
 // are built from names them (RoleCover.replaced, roleinit.go). That order matters: every mount
-// whose source is under the roles directory is made before the cover goes over it, and the
-// role's own /proc last, so the role sees its own processes alone from the moment it starts.
+// whose source is under the roles directory is made before the cover goes over it, and, in a
+// gVisor pod, the role's own /proc last, so the role sees its own processes alone from the moment
+// it starts. A microVM pod's role keeps the container's /proc there.
 func prepareRoleNamespace(cfg RoleInitConfig) error {
 	role := filepath.Join(cfg.RolesDir, cfg.Role)
 	homes := filepath.Join(cfg.RolesDir, RoleHomesDir, cfg.Role)
@@ -99,8 +132,13 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 	// The role's own directory of every path the list binds from role-init's own directory under
 	// the role-homes directory (roleReplacement.inHomes, RoleCover.replaced), its temporary
 	// directories among them, so a path added to that list is given its directory here with no
-	// edit of this one.
+	// edit of this one. A gVisor role's home layer is on the volume, its upper directory and the
+	// generation's work directory; a microVM role's is a memory filesystem of its own, mounted on
+	// the volume's homeLayerDir (privateHome), and the volume holds neither directory of it.
 	dirs := []string{filepath.Join(homes, "upper"), work, stage}
+	if cfg.MicroVM {
+		dirs = []string{filepath.Join(homes, homeLayerDir), stage}
+	}
 	for _, replaced := range cfg.replaced() {
 		if replaced.inHomes {
 			dirs = append(dirs, replaced.from(role, homes))
@@ -115,17 +153,20 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 	// previous generation's namespace letting go of one, which the kernel may finish after that
 	// generation's init is reaped. The upper layer is the role's across generations, as a role
 	// container's own filesystem was. What earlier generations' overlays left is cleared; a
-	// leftover only costs disk, so one that cannot be cleared is logged and the role starts.
-	entries, err := os.ReadDir(works)
-	if err != nil {
-		return fmt.Errorf("read the role's overlay work directories: %w", err)
-	}
-	for _, entry := range entries {
-		if entry.Name() == filepath.Base(work) {
-			continue
+	// leftover only costs disk, so one that cannot be cleared is logged and the role starts. A
+	// microVM role's work directory went with its earlier generation's memory filesystem.
+	if !cfg.MicroVM {
+		entries, err := os.ReadDir(works)
+		if err != nil {
+			return fmt.Errorf("read the role's overlay work directories: %w", err)
 		}
-		if err := rolefile.RemoveTree(filepath.Join(works, entry.Name())); err != nil {
-			roleLogf(cfg, "role-init: clear an earlier generation's overlay work directory: %v", err)
+		for _, entry := range entries {
+			if entry.Name() == filepath.Base(work) {
+				continue
+			}
+			if err := rolefile.RemoveTree(filepath.Join(works, entry.Name())); err != nil {
+				roleLogf(cfg, "role-init: clear an earlier generation's overlay work directory: %v", err)
+			}
 		}
 	}
 	// The log of the pod's test database, at the fixed path every role is told (testPGEnv): the
@@ -171,7 +212,7 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 	// learns a path of its own and its launcher token is bound nowhere; its own layer over the
 	// home; its own temporary directories, on the pod's disk as a container filesystem is; its
 	// own small memory filesystems where the image has one for the whole container; its own
-	// pseudo-terminals and message queues; the covers; and its own /proc.
+	// pseudo-terminals and message queues; the covers; and, in a gVisor pod, its own /proc.
 	return eachReplaced(cfg.RoleCover, func(replaced roleReplacement, path string) error {
 		place := func(mount func() error) error {
 			if !replaced.carried {
@@ -210,6 +251,13 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 				return fmt.Errorf("cover %s: %w", path, err)
 			}
 		case roleProc:
+			// A microVM role keeps the container's /proc, as it shares the container's PID
+			// namespace: the guest kernel refuses a new procfs while the container's has masked
+			// paths. What it opens there of another role's processes or the launcher's is what its
+			// user namespace lets it open (roleNamespaceAttr).
+			if cfg.MicroVM {
+				return nil
+			}
 			if err := mountProc(path); err != nil {
 				return fmt.Errorf("mount the role's own %s: %w", path, err)
 			}
@@ -217,6 +265,25 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 		return nil
 	})
 }
+
+// homeLayerDir is the directory under a microVM role's own directory of the role-homes volume that
+// the memory filesystem of its home layer is mounted on (privateHome), behind the cover over the
+// roles directory as everything else of the role's there is.
+const homeLayerDir = "home-layer"
+
+// homeLayerOptions is that memory filesystem, beside the 64 MiB of each memory filesystem a role
+// is given where the image has one (prepareRoleNamespace): 256 MiB, mode 0755. A microVM pod's
+// role-homes volume is a virtiofs share, on which the overlay's upper and work directories fail
+// EACCES (measured on GKE Sandbox on 2026-11-27), so a microVM role's home layer is in memory and
+// lasts one generation of the role: what it writes under its home, outside its own config home,
+// goes with its mount namespace, and counts against the pod's memory while it lasts. The size is a
+// constant and no setting. A fresh role wrote 5.43 MiB under its home in its first minutes
+// (measured in an issue pod's role on 2026-11-29): the plugins its setup installs again at every
+// start, Oh My Pi's database WAL files and the session's spilled tool outputs; a write to Oh My
+// Pi's 8.5 MiB model database copies that file up whole. 256 MiB holds that with room for a long
+// session, a write past it fails ENOSPC rather than taking more of the pod's memory, and six roles
+// bound the worst case at 1.5 GiB of an 8 GiB pod.
+const homeLayerOptions = "size=256m,mode=0755"
 
 // privateTerminals gives the role its own pseudo-terminals where the image's /dev has them, at
 // the pts directory the one list names (RoleCover.replaced). A new devpts instance there: the
@@ -276,6 +343,11 @@ func mountProc(path string) error {
 // without following a link the role left there (makeLike). The pod's shared config home is the
 // one volume not bound back: the role's own config home goes at its path instead (ownConfigHome),
 // and a mount under the shared one is bound back on top of the role's.
+//
+// A gVisor role's layer is on the role-homes volume and lasts across its generations: the upper
+// directory under homes, and work, the generation's own work directory. A microVM role's is a
+// memory filesystem of the role's own mounted on homes' homeLayerDir (homeLayerOptions), which
+// holds both the upper and the work directory and goes with the role's mount namespace.
 func privateHome(cfg RoleInitConfig, home, homes, work string) error {
 	if _, carried, err := mountsUnder(home); err != nil {
 		return err
@@ -283,7 +355,20 @@ func privateHome(cfg RoleInitConfig, home, homes, work string) error {
 		return fmt.Errorf("the home %s carries mounts (%s): the container mounts what belongs under the home under %s instead",
 			home, strings.Join(carried, ", "), cfg.HomeMounts)
 	}
-	options := homeOverlayOptions(home, filepath.Join(homes, "upper"), work)
+	upper := filepath.Join(homes, "upper")
+	if cfg.MicroVM {
+		layer := filepath.Join(homes, homeLayerDir)
+		if err := mountTmpfs(layer, homeLayerOptions); err != nil {
+			return fmt.Errorf("give the role a memory filesystem of its own for its home layer at %s: %w", layer, err)
+		}
+		upper, work = filepath.Join(layer, "upper"), filepath.Join(layer, "work")
+		for _, dir := range []string{upper, work} {
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				return fmt.Errorf("make the %s directory of the role's home layer: %w", filepath.Base(dir), err)
+			}
+		}
+	}
+	options := homeOverlayOptions(home, upper, work)
 	if err := unix.Mount("overlay", home, "overlay", 0, options); err != nil {
 		return fmt.Errorf("give the role its own layer over %s with %s: %w", home, options, err)
 	}
@@ -512,10 +597,14 @@ func carryOver(cfg RoleInitConfig, dir, stage string, place func() error) error 
 }
 
 // runRoleShim runs the generation's shim as this init's own child, in a nested user namespace as
-// the image's unprivileged user with no capability outside it. role-init stays the role's PID 1:
-// it reaps the orphans the role leaves behind, reports the shim's own wait status, and ends the
-// namespace with its own exit. A generation ends down one of two paths, and on either of them
-// every process of the role is asked to leave before anything is killed.
+// the image's unprivileged user with no capability outside it. In a gVisor pod role-init stays the
+// role's PID 1: it reaps the orphans the role leaves behind, reports the shim's own wait status,
+// and ends the namespace with its own exit. A microVM pod's role-init runs in the container's PID
+// namespace, where no namespace of the role's ends with it; it is the child subreaper of the
+// role's processes instead (roleInit), so the orphans the role leaves come to it all the same, and
+// it reports the shim's own wait status. What follows of the stop describes a gVisor pod's
+// role-init, the init of its PID namespace. A generation ends down one of two paths, and on either
+// of them every process of the role is asked to leave before anything is killed.
 //
 // On the launcher's stop (stop's end, held since role-init began) role-init forwards it to every
 // process of the role as SIGTERM, once, and the shim has the launcher's stop grace to end; the
@@ -930,10 +1019,10 @@ func privateMounts() error {
 // it, since the deletions are made there.
 //
 // It is built from the one list a role's namespace is built from (RoleCover.replaced, which says
-// what is in it and what is not) under the same clone flags the role generations run under
-// (roleNamespaceAttr), made for a process that only deletes. The removal it makes follows no link
-// (removeEntryAt, volumedir_linux.go); this is the bound behind that one: a link a removal did
-// follow would reach, at every path of that list, an empty filesystem of this process's own
+// what is in it and what is not) under the same clone flags a gVisor pod's role generations run
+// under (roleNamespaceAttr), made for a process that only deletes. The removal it makes follows no
+// link (removeEntryAt, volumedir_linux.go); this is the bound behind that one: a link a removal
+// did follow would reach, at every path of that list, an empty filesystem of this process's own
 // (volumedelete.go, which says what that bounds and what it does not).
 //
 // Where a role is given something of its own — its temporary directories, its memory

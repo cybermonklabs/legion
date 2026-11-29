@@ -807,7 +807,7 @@ func TestThePodsProcessesAreVisibleThroughEveryProcEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	attr, err := roleNamespaceAttr()
+	attr, err := roleNamespaceAttr(false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -178,27 +178,32 @@ func startRemover(guard *pidGuard) func(RoleCover, []*sweepDir) (entryRemover, e
 }
 
 // trimDeleteLaunch is the command line and the extra environment that run one sweep's deleter:
-// this binary's own hidden subcommand, as roleInitLaunch runs role-init. A test replaces it with
-// its re-entrant helper, since a test binary is not `legion`.
+// this binary's own hidden subcommand, as roleInitLaunch runs role-init, with MicroVMFlag where
+// microVM says the pod runs in a GKE Sandbox microVM. A test replaces it with its re-entrant
+// helper, since a test binary is not `legion`.
 //
 // The cover goes on the command line as role-init's own does and from the one table that writes
 // both (RoleCover.flags), so the deleter is told the whole of what the trimmer was given rather
 // than a part of it, and a directory added to the cover reaches this command line with it.
-var trimDeleteLaunch = func(cover RoleCover) (argv, env []string, err error) {
+var trimDeleteLaunch = func(cover RoleCover, microVM bool) (argv, env []string, err error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, nil, fmt.Errorf("find this binary: %w", err)
 	}
-	return append([]string{self, "launcher", VolumeTrimDeleteSubcommand}, cover.flags()...), nil, nil
+	argv = append([]string{self, "launcher", VolumeTrimDeleteSubcommand}, cover.flags()...)
+	if microVM {
+		argv = append(argv, "--"+MicroVMFlag)
+	}
+	return argv, nil, nil
 }
 
 // VolumeTrimDeleteArgv is the command line trimDeleteLaunch runs one sweep's deleter with for
-// cover, which the test of `legion launcher volume-trim-delete` runs through that command
-// (cmd/legion): a flag written here that the command does not register would end every sweep's
-// deleter with its usage, and no case of this package can see that, since a test binary is not
-// `legion` and its cases re-enter their own helper instead.
-func VolumeTrimDeleteArgv(cover RoleCover) ([]string, error) {
-	argv, _, err := trimDeleteLaunch(cover)
+// cover and microVM, which the test of `legion launcher volume-trim-delete` runs through that
+// command (cmd/legion): a flag written here that the command does not register would end every
+// sweep's deleter with its usage, and no case of this package can see that, since a test binary is
+// not `legion` and its cases re-enter their own helper instead.
+func VolumeTrimDeleteArgv(cover RoleCover, microVM bool) ([]string, error) {
+	argv, _, err := trimDeleteLaunch(cover, microVM)
 	return argv, err
 }
 
@@ -220,16 +225,19 @@ type containedRemover struct {
 }
 
 // startContainedRemover starts the deleter for one sweep: the child in its own user, mount, PID
-// and IPC namespaces (roleNamespaceAttr, the same clone a role generation is started with),
-// handed the descriptor of every directory the listing opened and no other descriptor of the
-// volume, though /legion stays mounted in its namespace as the container mounted it
-// (containDeletions). It starts through guard, as the test database's script does (runTestPG).
+// and IPC namespaces (roleNamespaceAttr, the same clone a gVisor pod's role generation is started
+// with), handed the descriptor of every directory the listing opened and no other descriptor of
+// the volume, though /legion stays mounted in its namespace as the container mounted it
+// (containDeletions). It starts through guard, as the test database's script does (runTestPG). It
+// starts the deleter with a PID namespace of its own whose init it is, and with no MicroVMFlag,
+// in either sandbox.
 func startContainedRemover(guard *pidGuard, cover RoleCover, dirs []*sweepDir) (*containedRemover, error) {
-	attr, err := roleNamespaceAttr()
+	const microVM = false
+	attr, err := roleNamespaceAttr(microVM)
 	if err != nil {
 		return nil, err
 	}
-	argv, extra, err := trimDeleteLaunch(cover)
+	argv, extra, err := trimDeleteLaunch(cover, microVM)
 	if err != nil {
 		return nil, err
 	}
@@ -380,18 +388,24 @@ func (r *containedRemover) close() {
 // names one by its number among them and an entry by its own name in it: it resolves no path of
 // the volume at all. The paths it does resolve are the ones its namespace replaces and its own
 // /proc/self/fd, where a descriptor it was handed is opened as the directory a removal is made
-// from (removeOneRequest). It refuses to run anywhere but as the init of a PID namespace of its
-// own, which is what the trimmer starts it as: run by hand it holds no descriptor of the volume,
-// and the refusal says so rather than leaving a process that has covered nothing reading
-// requests.
+// from (removeOneRequest). It refuses to run anywhere but where the trimmer starts it, before it
+// covers anything: run by hand it holds no descriptor of the volume, and the refusal says so
+// rather than leaving a process that has covered nothing reading requests. Told it runs in a
+// microVM pod (microVM, MicroVMFlag), it refuses unless it runs in the one-uid user namespace the
+// launcher's clone makes (requireLauncherNamespace); otherwise unless it is the init of a PID
+// namespace of its own.
 //
 // The cover it is given is the one role-init is given, whole (RoleCover): the trimmer passes it
 // as the launcher built it, so that a role cannot have the deletions reach what no role reaches.
-func VolumeTrimDelete(cover RoleCover, requests io.Reader, replies io.Writer) error {
+func VolumeTrimDelete(cover RoleCover, microVM bool, requests io.Reader, replies io.Writer) error {
 	if err := cover.validate("volume-trim-delete"); err != nil {
 		return err
 	}
-	if os.Getpid() != 1 {
+	if microVM {
+		if err := requireLauncherNamespace("volume-trim-delete"); err != nil {
+			return err
+		}
+	} else if os.Getpid() != 1 {
 		return errors.New("volume-trim-delete: not the init of a PID namespace of its own")
 	}
 	if err := containDeletions(cover); err != nil {

@@ -81,7 +81,7 @@ func TestMemoryGuardOnRealRoleNamespaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer statusRead.Close()
-	attr, err := roleNamespaceAttr()
+	attr, err := roleNamespaceAttr(false)
 	if err != nil {
 		t.Fatal(err)
 	}

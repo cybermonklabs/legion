@@ -51,7 +51,7 @@ func requireRoleNamespaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	attr, err := roleNamespaceAttr()
+	attr, err := roleNamespaceAttr(false)
 	var output []byte
 	if err == nil {
 		probe := exec.Command(self, reentry(t, "TestRoleNamespaceProbeHelper")...)

@@ -807,7 +807,7 @@ func TestASweepsOwnDeleterIsNoHoldOnTheRootsItDeletesFrom(t *testing.T) {
 	}
 	for _, sweep := range []string{ownHoldContained, ownHoldInProcess, ownHoldSeparate} {
 		t.Run(sweep, func(t *testing.T) {
-			attr, err := roleNamespaceAttr()
+			attr, err := roleNamespaceAttr(false)
 			if err != nil {
 				t.Fatal(err)
 			}

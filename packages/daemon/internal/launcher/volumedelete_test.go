@@ -64,11 +64,13 @@ func (inProcessRemover) process() int { return os.Getpid() }
 func (inProcessRemover) close() {}
 
 // trimDeleteHelperPlan is what the deleter of a case is built over: the cover the trimmer passes
-// it, and the root the image's own paths are taken from, which the child must be told since it
-// is a process of its own. Follows has it remove with followingRemoval in place of the shipped
-// removal, which only the containment cases ask for (useFollowingContainedDeleter).
+// it, whether the trimmer told it the pod runs in a microVM (MicroVMFlag), and the root the
+// image's own paths are taken from, which the child must be told since it is a process of its
+// own. Follows has it remove with followingRemoval in place of the shipped removal, which only the
+// containment cases ask for (useFollowingContainedDeleter).
 type trimDeleteHelperPlan struct {
 	Cover      RoleCover `json:"cover"`
+	MicroVM    bool      `json:"microVM,omitempty"`
 	SystemRoot string    `json:"systemRoot"`
 	Follows    bool      `json:"follows,omitempty"`
 }
@@ -98,8 +100,8 @@ func launchTestDeleter(t *testing.T, follows bool) {
 		t.Fatal(err)
 	}
 	previous := trimDeleteLaunch
-	trimDeleteLaunch = func(cover RoleCover) ([]string, []string, error) {
-		body, err := json.Marshal(trimDeleteHelperPlan{Cover: cover, SystemRoot: roleSystemRoot, Follows: follows})
+	trimDeleteLaunch = func(cover RoleCover, microVM bool) ([]string, []string, error) {
+		body, err := json.Marshal(trimDeleteHelperPlan{Cover: cover, MicroVM: microVM, SystemRoot: roleSystemRoot, Follows: follows})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -165,7 +167,7 @@ func TestVolumeTrimDeleteHelper(t *testing.T) {
 	if plan.Follows {
 		removeListedEntry = followingRemoval
 	}
-	if err := VolumeTrimDelete(plan.Cover, os.Stdin, os.Stdout); err != nil {
+	if err := VolumeTrimDelete(plan.Cover, plan.MicroVM, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "volume-trim-delete:", err)
 		os.Exit(2)
 	}

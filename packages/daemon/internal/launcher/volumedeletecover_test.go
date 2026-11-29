@@ -149,7 +149,7 @@ func baitPaths(bait []replacedBait) []string {
 func TestTheDeletersCommandLineNamesEveryDirectoryItCovers(t *testing.T) {
 	t.Parallel()
 	cover := podCover()
-	argv, _, err := trimDeleteLaunch(cover)
+	argv, _, err := trimDeleteLaunch(cover, false)
 	if err != nil {
 		t.Fatal(err)
 	}

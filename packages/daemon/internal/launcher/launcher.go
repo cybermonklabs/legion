@@ -60,9 +60,10 @@ type Config struct {
 	// MicroVM says the pod runs in a GKE Sandbox microVM rather than under gVisor (--microvm), in
 	// either form: the daemon renders it on a microVM issue pod's container and on the project
 	// controller's pod where the project's sandbox is a microVM. It decides the pod's memory watch
-	// (runsGuest). It comes from the pod as built, never from the daemon's acknowledgement, whose
-	// settings are the configuration of the moment: a pod kept since its issue, or its project,
-	// moved to the other sandbox still runs where it was built.
+	// (runsGuest) and the namespaces of an issue pod's role-init (manager.command,
+	// RoleInitConfig.MicroVM). It comes from the pod as built, never from the daemon's
+	// acknowledgement, whose settings are the configuration of the moment: a pod kept since its
+	// issue, or its project, moved to the other sandbox still runs where it was built.
 	MicroVM bool
 	// Metadata has this launcher serve the pod-local metadata endpoint (metadata.go), which only a
 	// microVM pod's container does (MicroVM set), in either form: a microVM issue pod's roles
@@ -1009,8 +1010,9 @@ func (m *manager) remember(id string, body []byte, result shimwire.Frame) {
 	m.requests[id] = request{body: body, result: result}
 }
 
-// command is one generation's process: in an issue pod's container, role-init as the init of
-// this role's new user, mount, PID and IPC namespaces, with the pipe it reports the shim's own
+// command is one generation's process: in an issue pod's container, role-init as the first
+// process of this role's new user, mount, PID and IPC namespaces, or in a microVM pod's
+// (cfg.MicroVM) of its user, mount and IPC namespaces, with the pipe it reports the shim's own
 // wait status on and prefixed writers of the generation's own; in the controller's pod, the shim
 // itself in the container's own namespaces, writing to the container's stdout and stderr
 // themselves (cfg.Stdout and cfg.Stderr, never the launcher's own writer, which is no file), so
@@ -1022,6 +1024,7 @@ func (m *manager) command(start shimwire.LauncherStart, env []string) (*roleProc
 		stdout, stderr := m.log.writers(m.role)
 		process, err := newRoleProcess(RoleInitConfig{
 			RoleCover: roleCoverFor(m.cfg.RolesDir), Role: m.role, Generation: start.Generation, Argv: start.Argv,
+			MicroVM: m.cfg.MicroVM,
 		}, env, stdout, stderr)
 		if err != nil {
 			return nil, err

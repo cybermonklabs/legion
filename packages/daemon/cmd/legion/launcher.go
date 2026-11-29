@@ -18,11 +18,12 @@ import (
 // or of the controller pod's one container, which serves its one role. It has no workflow policy:
 // it only authenticates to the daemon, once per role, and starts or stops that role's
 // worker-shim on daemon commands. It has two hidden subcommands of its own, which `legion
-// launcher --help` does not offer and which this binary starts itself: `role-init`, the init of a
-// role's namespaces, and `volume-trim-delete`, the deleter one sweep of the pod's cache trimmer
-// makes its removals through. Run by hand, each refuses unless it is the init of a PID namespace
-// of its own (newRoleInitCommand, newVolumeTrimDeleteCommand). It takes no word of its own: a
-// word is a command under it or a usage error naming the word, a flag after it included
+// launcher --help` does not offer and which this binary starts itself: `role-init`, the first
+// process of a role's namespaces, and `volume-trim-delete`, the deleter one sweep of the pod's
+// cache trimmer makes its removals through. Run by hand, each refuses unless it is the init of a
+// PID namespace of its own, or, given --microvm, unless it runs in the one-uid user namespace the
+// launcher's clone makes (newRoleInitCommand, newVolumeTrimDeleteCommand). It takes no word of its
+// own: a word is a command under it or a usage error naming the word, a flag after it included
 // (wordFirst).
 func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
@@ -104,18 +105,28 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-const roleInitUsage = "usage: legion launcher role-init --roles-dir <dir> --role <role> --generation <n> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] --status-fd <n> -- <shim argv…>"
+const roleInitUsage = "usage: legion launcher role-init --roles-dir <dir> --role <role> --generation <n> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--microvm] --status-fd <n> -- <shim argv…>"
 
 // newRoleInitCommand is `legion launcher role-init`, the launcher's own hidden subcommand: the
-// init of one role generation's user, mount, PID and IPC namespaces, which the launcher clones
-// into them with the generation's environment. It is never run by hand, and `legion launcher
-// --help` does not offer it: run outside those namespaces it refuses, since it would otherwise
-// mount a role's private view over the container's own. ctx ends at the launcher's stop (main's
-// SIGTERM), which it forwards to the role. A failure before the shim started exits
+// first process of one role generation's own namespaces, which the launcher clones into them with
+// the generation's environment: a user, mount, PID and IPC namespace in a gVisor pod, whose init it
+// is, and with --microvm a user, mount and IPC namespace, in which it runs in the container's PID
+// namespace (launcher.RoleInit). It is never run by hand, and `legion launcher --help` does not
+// offer it: run outside those namespaces it refuses, since it would otherwise mount a role's
+// private view over the container's own. ctx ends at the launcher's stop (main's SIGTERM), which
+// it forwards to the role. A failure before the shim started exits
 // launcher.RoleInitSetupFailedExit, the one status the launcher reports as a setup failure. Its
 // own lines pass the URL rule (redact.Writer); stderr itself goes to the role's shim as that
 // child's own stream (launcher.RoleInitConfig.Stderr).
 func newRoleInitCommand(stdout, stderr io.Writer) *cobra.Command {
+	return newRoleInitCommandRunning(stdout, stderr, launcher.RoleInit)
+}
+
+// newRoleInitCommandRunning is newRoleInitCommand handing the configuration its command line
+// gives to roleInit: launcher.RoleInit, but in the test that reads that configuration back from
+// the launcher's own command line (TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads), where
+// nothing may set a role's namespaces up.
+func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.Context, launcher.RoleInitConfig) error) *cobra.Command {
 	own := redact.Writer(stderr)
 	cmd := &cobra.Command{
 		Use:    strings.TrimPrefix(roleInitUsage, "usage: legion launcher "),
@@ -125,8 +136,10 @@ func newRoleInitCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags := cmd.Flags()
 	// The cover this role's namespace is built over, registered from the one table the deleter's
 	// own flags are registered from too (launcher.RoleCoverFlags), so neither command can be
-	// given a directory the other is not.
+	// given a directory the other is not, and beside it the pod's sandbox, which both are told by
+	// one name (launcher.MicroVMFlag).
 	cover := launcher.RoleCoverFlags(flags)
+	microVM := flags.Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
 	role := flags.String("role", "", "the role whose namespaces this process is the init of")
 	generation := flags.Uint64("generation", 0, "the generation this role-init runs, which names its own overlay work directory")
 	statusFD := flags.Int("status-fd", 0, "the descriptor to report the shim's own wait status on")
@@ -145,9 +158,9 @@ func newRoleInitCommand(stdout, stderr io.Writer) *cobra.Command {
 			fmt.Fprintln(own, roleInitUsage)
 			return launcher.RoleInitSetupFailedExit
 		}
-		if err := launcher.RoleInit(ctx, launcher.RoleInitConfig{
+		if err := roleInit(ctx, launcher.RoleInitConfig{
 			RoleCover: cover(), Role: *role, Generation: *generation, StatusFD: *statusFD,
-			Argv: argv, Stdout: stdout, Stderr: stderr,
+			Argv: argv, MicroVM: *microVM, Stdout: stdout, Stderr: stderr,
 		}); err != nil {
 			fmt.Fprintln(own, err)
 			return launcher.RoleInitSetupFailedExit
@@ -157,7 +170,7 @@ func newRoleInitCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-const volumeTrimDeleteUsage = "usage: legion launcher volume-trim-delete --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] (the cache trimmer's own deleter, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own)"
+const volumeTrimDeleteUsage = "usage: legion launcher volume-trim-delete --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--microvm] (the cache trimmer's own deleter, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
 
 // newVolumeTrimDeleteCommand is `legion launcher volume-trim-delete`, the launcher's second hidden
 // subcommand: the process one sweep of the pod's cache trimmer makes every one of its removals
@@ -167,15 +180,18 @@ const volumeTrimDeleteUsage = "usage: legion launcher volume-trim-delete --roles
 // /legion, where the deletions are made, is left as the container mounted it. The trimmer starts
 // it and hands it the descriptor of every directory the sweep listed; it reads one request per
 // line on its standard input and answers one line on its standard output, and
-// `legion launcher --help` does not offer it.
+// `legion launcher --help` does not offer it. --microvm tells it the pod runs in a GKE Sandbox
+// microVM, which changes the check below.
 //
-// Run by hand in the container it refuses: it is not the init of a PID namespace of its own,
-// and it stops before it reads a request rather than sitting there reading requests with nothing
+// Run by hand in the container it refuses: it is not the init of a PID namespace of its own, or,
+// with --microvm, its user namespace is not the one-uid namespace the launcher's clone makes, and
+// it stops before it reads a request rather than sitting there reading requests with nothing
 // covered (launcher.VolumeTrimDelete). That check is the whole of the refusal, so a person who
-// makes it PID 1 — under `unshare --user --map-root-user --pid --fork --mount`, say — gets a
-// deleter that runs. It gains nothing by that: it holds only the descriptors that person handed
-// it, and its namespaces give it no privilege outside them, so what it can remove is what the
-// uid that started it could remove anyway. It reads no context: the sweep ends it by closing the
+// makes it PID 1 — under `unshare --user --map-root-user --pid --fork --mount`, say — or, with
+// --microvm, runs it under `unshare --user --map-root-user --mount`, gets a deleter that runs. It
+// gains nothing by that: it holds only the descriptors that person handed it, and its namespaces
+// give it no privilege outside them, so what it can remove is what the uid that started it could
+// remove anyway. It reads no context: the sweep ends it by closing the
 // requests, and kills it if it outlives the grace. It takes no word, so a word is a usage error.
 // Its own lines pass the URL rule; stdout carries its answers to the sweep as written.
 func newVolumeTrimDeleteCommand(stdout, stderr io.Writer) *cobra.Command {
@@ -186,10 +202,12 @@ func newVolumeTrimDeleteCommand(stdout, stderr io.Writer) *cobra.Command {
 		Hidden: true,
 		Args:   noArguments,
 	}
-	// The same registration role-init makes, so the deleter is told the cover whole.
+	// The same registration role-init makes, so the deleter is told the cover whole, and the
+	// pod's sandbox by the one name role-init is told it by.
 	cover := launcher.RoleCoverFlags(cmd.Flags())
+	microVM := cmd.Flags().Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
 	cmd.RunE = runs(func(context.Context, []string) int {
-		if err := launcher.VolumeTrimDelete(cover(), os.Stdin, stdout); err != nil {
+		if err := launcher.VolumeTrimDelete(cover(), *microVM, os.Stdin, stdout); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
