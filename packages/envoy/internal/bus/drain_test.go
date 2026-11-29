@@ -308,7 +308,15 @@ func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
 		_, err := client.Subscribe("", func(msg *natsgo.Msg) { _ = msg.Ack() }, natsgo.Bind(bus.Stream, consumer), natsgo.ManualAck())
 		bound <- err
 	}()
-	testwait.Receive(t, "the bind's consumer lookup to reach the link", proxy.swallowed)
+	waitFor(t, "the bind's consumer lookup to reach the link", func() bool {
+		failIfReturned(t, "the bind", "its consumer lookup reached the link", bound)
+		select {
+		case <-proxy.swallowed:
+			return true
+		default:
+			return false
+		}
+	})
 	proxy.drop()
 	waitFor(t, "the connection to reconnect in place", func() bool {
 		return client.Connected() && client.Conn.Stats().Reconnects > 0
@@ -391,7 +399,10 @@ func TestDrainKeepsAConnectionThatReconnectedBeforeIt(t *testing.T) {
 	})
 	drained := make(chan error, 1)
 	go func() { drained <- client.Drain(5 * time.Second) }()
-	waitFor(t, "Drain to drain the connection", conn.IsDraining)
+	waitFor(t, "Drain to drain the connection", func() bool {
+		failIfReturned(t, "Drain", "it drained the connection", drained)
+		return conn.IsDraining()
+	})
 
 	// nats.go's close() sends the CLOSED event synchronously, so a callback that closed the
 	// connection has sent it by the time the callback returns.
@@ -450,7 +461,10 @@ func TestDrainEndsWhenTheConnectionClosesWhileNATSDrainsIt(t *testing.T) {
 		drained := make(chan error, 1)
 		go func() { drained <- client.Drain(5 * time.Second) }()
 		// The delivery in its handler holds nats.go's drain of the connection's subscriptions.
-		waitFor(t, "Drain to drain the connection", conn.IsDraining)
+		waitFor(t, "Drain to drain the connection", func() bool {
+			failIfReturned(t, "Drain", "it drained the connection", drained)
+			return conn.IsDraining()
+		})
 		conn.Close()
 		releaseHandler()
 		// The bound under test, not a wait: a close while nats.go drains ends the drain at once

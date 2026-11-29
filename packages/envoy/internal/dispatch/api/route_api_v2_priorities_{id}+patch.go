@@ -18,10 +18,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"the one it lands below; a rank naming neither, a neighbour that is this priority, one no live "+
 			"priority carries, and a before and an after where after does not stand above before in the order are "+
 			"each 400 RANK_INPUT. A title with nothing in it or over %[1]d characters and a body "+
-			"naming nothing to write are 400 PRIORITY_INPUT. expected is the value the "+
-			"writer's edit of each started from, for the title and the description this same write writes; owner "+
-			"and rank take none. An expected naming an attribute the write does not write is 400 PRIORITY_INPUT. One "+
-			"that differs from the value the priority stores now (the title compared with the stored title exactly, "+
+			"naming nothing to write are 400 PRIORITY_INPUT. expected is, for the title and the description this "+
+			"same write writes, each the value the writer's edit of it started from, or a list of the values the "+
+			"write may go over (the one the edit started from and the writer's own earlier writes of it that may have "+
+			"landed unseen); owner and rank take none. An expected naming an attribute the write does not write, a "+
+			"list naming no value, and a value that is neither a string nor a list of strings are 400 PRIORITY_INPUT. "+
+			"One none of whose values is the value the priority stores now (the title compared with the stored title exactly, "+
 			"which is stored trimmed, so a writer sends the title it read; the description exactly) is 409 "+
 			"PRIORITY_CHANGED, whose message names each attribute that differs and its value now, quoted and cut "+
 			"past %[2]d characters with a trailing …; that write writes nothing and appends no priority.updated. The "+
