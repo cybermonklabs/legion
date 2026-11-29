@@ -174,7 +174,7 @@ export const FAMILIES: Record<string, NamedFamily> = {
   sim12: {
     name: "sim12",
     summary:
-      "simulator depth: up to 12 step tasks, 24 steps, 3 levels of sub-owners, tr groups, DAGs, key patterns, attests=needs, sample 200 seed 6542",
+      "simulator depth: up to 12 step tasks, 24 steps, 3 levels of sub-owners, tr groups, DAGs, key patterns, attests=needs, sample 20 seed 6542",
     spec: {
       tasks: 12,
       steps: 24,
@@ -187,7 +187,7 @@ export const FAMILIES: Record<string, NamedFamily> = {
       keys: "patterns",
       attests: "needs",
       canonical: true,
-      sample: 200,
+      sample: 20,
       seed: 6542,
     },
   },

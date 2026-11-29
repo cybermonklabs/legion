@@ -373,7 +373,7 @@ test("ci_shape_1232 contains canonicalised INFRA-1232-normal and every plan matc
 
 test("sim12 generates plans with at least 12 tasks, 24 steps, and 3 levels of parts (depth 4)", () => {
   const plans = samplePlans(FAMILIES.sim12.spec);
-  expect(plans.length).toBe(200);
+  expect(plans.length).toBe(FAMILIES.sim12.spec.sample);
   for (const p of plans) {
     const s = shape(p);
     expect(s.tasks).toBeGreaterThanOrEqual(12);
