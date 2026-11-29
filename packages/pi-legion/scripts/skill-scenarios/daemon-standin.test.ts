@@ -1895,7 +1895,9 @@ let unstated: string | undefined;
  * `GET /legion/v1/issues/{key}/record`, its health route answers its status alone, written as
  * that daemon wrote it (daemon-pane.ts's `HEALTH_UNSTATED`, kept in a comment beside a call that
  * compiles, since the copy's module is compiled), and its completion request ends at the rating of
- * the plan, `ready` read ahead of it (`REQUEST_WITHOUT_READY`). Made once for the file. */
+ * the plan, `ready` read ahead of it (`REQUEST_WITHOUT_READY`), aligned as before #5894. #5894's
+ * `lookId` goes with the rating, ahead of it, since the copy's handoff.go reads it. Made once for
+ * the file. */
 function unstatedCheckout(): string {
   if (unstated !== undefined) return unstated;
   const { checkout, daemon } = daemonCheckout("unstated-checkout");
@@ -1914,8 +1916,8 @@ function unstatedCheckout(): string {
   );
   edit(
     "handoff.go",
-    /(\tPlanRating {5}\*int {7}`json:"planRating,omitempty"`\n\tPlanReason {5}\*string {4}`json:"planReason,omitempty"`\n)([\s\S]*?\tReady \*bool `json:"ready,omitempty"`\n)\}/,
-    "$2$1}"
+    /\tLookID {5}string {2}`json:"lookId,omitempty"`\n\tPlanRating \*int {4}`json:"planRating,omitempty"`\n\tPlanReason \*string `json:"planReason,omitempty"`\n([\s\S]*?\tReady \*bool `json:"ready,omitempty"`\n)\}/,
+    '$1\tLookID         string     `json:"lookId,omitempty"`\n\tPlanRating     *int       `json:"planRating,omitempty"`\n\tPlanReason     *string    `json:"planReason,omitempty"`\n}'
   );
   expect(statesContract(checkout)).toBeUndefined();
   unstated = checkout;

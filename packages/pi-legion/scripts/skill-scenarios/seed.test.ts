@@ -160,6 +160,8 @@ class FakeDispatch {
   /** Each person's review of a document, as `POST /api/v1/artifacts/{id}/reviews` took it. */
   reviews: { artifact: string; who: string; body: Record<string, unknown> }[] = [];
   projects: Record<string, unknown>[] = [];
+  /** The role holders of each issue, the whole set the last `PUT …/role-holders` published. */
+  roleHolders = new Map<string, { role: string; session: string }[]>();
   /** A seeded spec's ask blocks no settlement has indexed yet, by issue. Dispatch settles a
    * seeded document a moment after the issue is created; here the issue's second read of its asks
    * is the first to find them. */
@@ -467,16 +469,32 @@ class FakeDispatch {
         },
       ],
       [
+        /^PUT \/api\/v1\/issues\/([^/]+)\/role-holders$/,
+        (issue) => {
+          const holders = (body?.holders ?? []) as { role: string; session: string }[];
+          this.roleHolders.set(issue, holders);
+          return json({ issue, holders });
+        },
+      ],
+      [
         /^POST \/api\/v1\/issues\/([^/]+)\/results$/,
         (issue) => {
+          // The role Dispatch stores: the one the recording session holds on the issue, as its
+          // role holders were last published, and "" for a session that holds none and for a
+          // person, whatever role the body names.
+          const recorder = actor();
+          const held =
+            recorder.kind === "session"
+              ? this.roleHolders.get(issue)?.find((holder) => holder.session === recorder.id)
+              : undefined;
           const result = {
             id: this.id("result"),
             issue_key: issue,
             check: body?.check,
-            role: body?.role,
+            role: held?.role ?? "",
             verdict: body?.verdict,
             commit_sha: body?.commit,
-            actor: actor(),
+            actor: recorder,
             created_at: new Date().toISOString(),
           };
           this.results.push(result);
@@ -1386,9 +1404,10 @@ describe("tester-proof", () => {
       .filter((call) => call.method !== "GET" && call.who === "agent")
       .map((call) => (call.body?.actor as Actor | undefined)?.id);
     // The issue, its verification document and the hand-over; plan.md, its review and the plan
-    // handoff; three handoffs, two results and the two statuses their phases' ends write.
-    expect(actors).toHaveLength(13);
-    expect(actors.filter((id) => id === handoffSeeds.DAEMON.id)).toHaveLength(3);
+    // handoff; three handoffs, two results, the role holders published before each and the two
+    // statuses their phases' ends write.
+    expect(actors).toHaveLength(15);
+    expect(actors.filter((id) => id === handoffSeeds.DAEMON.id)).toHaveLength(5);
     expect(handoffSeeds.DAEMON.id).toBe(`legion-daemon:${WORLD_PROJECT}`);
     for (const id of actors.filter((id) => id !== handoffSeeds.DAEMON.id))
       expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
@@ -1396,8 +1415,9 @@ describe("tester-proof", () => {
 
   // Catches: an implement record under the run's session (which the daemon would take as the
   // tester's own), a body re-encoded on the way, a fixture that forgets the record's version, a
-  // seed that leaves the tester no implementer result to judge, and an issue left `in_progress`
-  // once its implementer has finished, which the daemon moves to `testing`.
+  // seed that leaves the tester no implementer result to judge, a result recorded before its
+  // session holds the implementer role, which Dispatch stores under no role, and an issue left
+  // `in_progress` once its implementer has finished, which the daemon moves to `testing`.
   test("records the implement handoff and the implementer's result, under its own session, and writes testing", async () => {
     const dir = freshDir("seed");
     const file = path.join(dir, "fixture.json");
@@ -1414,6 +1434,17 @@ describe("tester-proof", () => {
         author: handoffSeeds.IMPLEMENTER,
         body: JSON.stringify(body),
       }),
+    ]);
+    expect(dispatch.calls.filter((call) => call.method === "PUT")).toEqual([
+      {
+        method: "PUT",
+        path: `/api/v1/issues/${KEY}/role-holders`,
+        who: "agent",
+        body: {
+          holders: [{ role: "implementer", session: handoffSeeds.IMPLEMENTER.id }],
+          actor: handoffSeeds.DAEMON,
+        },
+      },
     ]);
     expect(dispatch.results).toEqual([
       expect.objectContaining({
@@ -1448,13 +1479,15 @@ describe("tester-proof", () => {
       handoffSeeds.phaseHandoff(file, path.join(dir, "implement.json"), "implement", "1".repeat(40))
     ).rejects.toThrow("holds no JSON object");
     expect(dispatch.handoffs).toEqual([]);
+    expect(dispatch.roleHolders.size).toBe(0);
     expect(dispatch.results).toEqual([]);
   });
 
   // Catches: a tester result the reviewer's approval gate would not read (another check, another
-  // commit, the run's own session), one that drops the implementer's record from the fixture, and
-  // an issue left in `testing` once its tester has finished, which the daemon moves to
-  // `needs_review`.
+  // commit, the run's own session, or no role, where it is recorded before its session holds the
+  // tester role or while the retired implementer's set stands), one that drops the implementer's
+  // record from the fixture, and an issue left in `testing` once its tester has finished, which
+  // the daemon moves to `needs_review`.
   test("records the tester's handoff and result at the head, beside the implementer's, and writes needs_review", async () => {
     const dir = freshDir("seed");
     const file = path.join(dir, "fixture.json");
@@ -1484,6 +1517,9 @@ describe("tester-proof", () => {
       commit_sha: commit,
       actor: handoffSeeds.TESTER,
     });
+    expect(dispatch.roleHolders.get(KEY)).toEqual([
+      { role: "tester", session: handoffSeeds.TESTER.id },
+    ]);
     expect(dispatch.issueWrites.map((write) => write.body.status)).toEqual([
       "todo",
       "in_progress",

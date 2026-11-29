@@ -111,10 +111,10 @@
       "reason": "main's engine since #4611 refuses it only for a task its stop ended (record.HoldTaskStopped), which an owner's stop_task or a failed step no earlier step takes the work back from (workflow/plan_stop.go's stopUnreturned) writes; no scenario boots an owner (rig.sh's worker_boots), and every failed step of the default steps has the implementer's before it"
     },
     {
-      "name": "MISSING_FIELD and CHECK_WAKE_UNEXPECTED",
+      "name": "MISSING_FIELD, CHECK_WAKE_UNEXPECTED and CHECK_LOOK_ID_UNEXPECTED",
       "check": "stand-ins: a behaviour a stand-in declares not modelled",
-      "at": "daemon-standin\\.ts:\\d+ .*\\(MISSING_FIELD\\) and on a `wakeAt` \\(CHECK_WAKE_UNEXPECTED\\) are not modelled\\. Unreachable: ",
-      "reason": "the legion tool sends a commit with every implementer completion (pi-shared's findHandoffReport), no scenario boots a merger (rig.sh's worker_boots), and the tool refuses a phase completion's wake_at before it sends it (legion-phase-ops.ts's completeHandoff)"
+      "at": "daemon-standin\\.ts:\\d+ .*\\(MISSING_FIELD\\), on a `wakeAt` \\(CHECK_WAKE_UNEXPECTED\\) and, main's since #5894, on a `lookId` \\(CHECK_LOOK_ID_UNEXPECTED\\) are not modelled\\. Unreachable: ",
+      "reason": "the legion tool sends a commit with every implementer completion (pi-shared's findHandoffReport), no scenario boots a merger (rig.sh's worker_boots), and the tool refuses a phase completion's wake_at, and its look_id where it takes one (main's since #5894), before it sends it (legion-phase-ops.ts's completeHandoff); the plugin's daemon client parses each completion with the contract's LegionHandoffCompleteRequest, which refuses a lookId with no checkOpenedAt"
     },
     {
       "name": "the completion route's entry fence",

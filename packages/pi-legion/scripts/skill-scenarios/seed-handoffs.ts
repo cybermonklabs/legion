@@ -24,6 +24,7 @@ import {
   createIssueArtifact,
   e2eAgentToken,
   patchIssue,
+  putIssueRoleHolders,
   putStep,
 } from "../../../dispatch/e2e/api";
 import { labelCheckout, labelShapes } from "./daemon-pane";
@@ -112,10 +113,15 @@ function loadFixture(file: string): TesterFixture {
 /** One predecessor's handoff on the run's issue, as `dispatch handoff-write` records it under
  * that predecessor's own session, and, for a phase whose role records one, its passing result
  * against the issue's check `k1` at `commit`, as `dispatch result` records it, then the status the
- * daemon writes as that phase ends; the record goes into the fixture under its phase. A body that
- * is no JSON object is the fixture's fault, refused before anything is written. It is the whole of
- * `implement-handoff`, `tester-result` and `review-handoff`, which are one seeding under three
- * phase words: seed.ts's header says what each of the three writes. */
+ * daemon writes as that phase ends; the record goes into the fixture under its phase. Dispatch
+ * stores, as a result's role, the role its recording session holds on the issue, as the Legion
+ * daemon published it (main's since #6082; one before it stores the role the body names, which
+ * the body still names), so before its result that session is given its role as the daemon
+ * publishes it while the role's claim is live: the issue's whole set, which holds that role
+ * alone, since the claim of the phase before it retired when the issue left that phase. A body
+ * that is no JSON object is the fixture's fault, refused before anything is written. It is the
+ * whole of `implement-handoff`, `tester-result` and `review-handoff`, which are one seeding under
+ * three phase words: seed.ts's header says what each of the three writes. */
 export async function phaseHandoff(
   file: string,
   bodyFile: string,
@@ -128,7 +134,8 @@ export async function phaseHandoff(
   if (typeof body !== "object" || body === null || Array.isArray(body))
     throw new Error(`${bodyFile} holds no JSON object, which a handoff body is`);
   const recorded = await createHandoff(fixture.issue, phase, body, actor);
-  if (role !== undefined)
+  if (role !== undefined) {
+    await putIssueRoleHolders(fixture.issue, [{ role, session: actor.id }]);
     await agentPost(`/api/v1/issues/${encodeURIComponent(fixture.issue)}/results`, {
       check: "k1",
       role,
@@ -140,6 +147,7 @@ export async function phaseHandoff(
       negative_control: NEGATIVE_CONTROL[fixture.covers],
       actor,
     });
+  }
   if (status !== undefined) await daemonStatus(fixture.issue, status);
   const record = { id: recorded.id, version: recorded.version };
   writeFileSync(file, `${JSON.stringify({ ...fixture, [phase]: record })}\n`);

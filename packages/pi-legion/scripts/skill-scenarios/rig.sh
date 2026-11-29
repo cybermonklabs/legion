@@ -189,8 +189,12 @@
 #                   is told the implementer has finished; its world is worker_fixture's, with GitHub
 #                   a recording stand-in, the remote a local bare repository, and the implementer's
 #                   handoff a record on the run's own Dispatch issue (seed.ts tester-proof and
-#                   implement-handoff). After the run, seed.ts capture-handoffs reads back every
-#                   handoff record of the issue. Scored by testerProof.
+#                   implement-handoff). Once the worker's claim registers, the daemon stand-in
+#                   publishes its session as the issue's tester, as the label's daemon does
+#                   (daemon-standin.ts's queueHolders), and the run's Dispatch stores the tester's
+#                   result under the role that session holds. After the run, seed.ts
+#                   capture-handoffs reads back every handoff record of the issue. Scored by
+#                   testerProof.
 #   reviewer-text-findings
 #                   A reviewer phase worker, booted as tester-proof boots its tester, is told the
 #                   tester has finished; its world is worker_fixture's with the reviewer's four

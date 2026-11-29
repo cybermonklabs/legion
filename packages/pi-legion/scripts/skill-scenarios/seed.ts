@@ -39,13 +39,15 @@
 //   seed.ts implement-handoff <file> <body file> <commit>
 //                                          records <body file>, one JSON object, as the implement
 //                                          handoff of the issue <file> names, under the session
-//                                          IMPLEMENTER (never the run's), records its passing
-//                                          result on check k1 at <commit>, writes `testing` as the
-//                                          daemon, and writes {issue, implement: {id, version}} to
-//                                          <file>
+//                                          IMPLEMENTER (never the run's), gives that session the
+//                                          issue's implementer role as the Legion daemon publishes
+//                                          it, records its passing result on check k1 at
+//                                          <commit>, writes `testing` as the daemon, and writes
+//                                          {issue, implement: {id, version}} to <file>
 //   seed.ts tester-result <file> <body file> <commit>
 //                                          the same for the tester: <body file> as the issue's
-//                                          test handoff under the session TESTER, the tester's own
+//                                          test handoff under the session TESTER, that session
+//                                          given the issue's tester role, the tester's own
 //                                          passing result on check k1 at <commit>, which a
 //                                          reviewer's approval gate reads, since a reviewer
 //                                          refuses an approval while a `before_merge` check of the

@@ -1527,15 +1527,11 @@ export const PLAN_RATING_UNEXPECTED = {
  * unspent, of every completion that does not end the retro; and its description and message in
  * the words `PLAN_RATING_UNEXPECTED` restates. The request's members end at the rating in main's
  * daemon from #4488 until #3659, and #3659 reads `ready` after them (`RETIRES_READY`), so the
- * marker names the two members and not the end of the request. The fact ends at the rating from
- * #4488 until #4611, and #4611 (5dfd9cdbb0a) hands it the step a fail returns to after it
- * (`ReturnTo: returnTo`, handoff.go:428-429 at main 7e75126f), so that marker names the rating and
- * not the end of the fact. */
+ * marker names the two members and not the end of the request (`RATING_MEMBERS`). The fact ends at
+ * the rating from #4488 until #4611, and #4611 (5dfd9cdbb0a) hands it the step a fail returns to
+ * after it (`ReturnTo: returnTo`, handoff.go:428-429 at main 7e75126f), so that marker names the
+ * rating and not the end of the fact. */
 const REFUSES_RATING: readonly Marker[] = [
-  {
-    file: "daemon/internal/api/handoff.go",
-    text: 'PlanRating     *int       `json:"planRating,omitempty"`\n\tPlanReason     *string    `json:"planReason,omitempty"`',
-  },
   {
     file: "daemon/internal/api/handoff.go",
     text: "PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract",
@@ -1557,6 +1553,22 @@ const REFUSES_RATING: readonly Marker[] = [
     text: `func PlanRatingUnexpected(what string) *Refusal {\n\treturn &Refusal{Status: 400, Code: "${PLAN_RATING_UNEXPECTED.code}", Message: fmt.Sprintf(\n\t\t"${PLAN_RATING_UNEXPECTED.message}", what)}`,
   },
 ];
+/** The request's two members of the rating, as gofmt aligns them: among the members whose longest
+ * name is `HandoffVersion`, main's from #4488 until #5894; and, since #5894 (1cc89829), after
+ * `lookId`, the look a production check report is of, which no phase completion gives and which
+ * that daemon refuses on one (CHECK_LOOK_ID_UNEXPECTED): the field's doc comment ends gofmt's
+ * alignment of the members before it, so the members from `lookId` on align among themselves.
+ * The same two members in either alignment. */
+const RATING_MEMBERS: Readonly<Record<"since4488" | "since5894", Marker>> = {
+  since4488: {
+    file: "daemon/internal/api/handoff.go",
+    text: 'PlanRating     *int       `json:"planRating,omitempty"`\n\tPlanReason     *string    `json:"planReason,omitempty"`',
+  },
+  since5894: {
+    file: "daemon/internal/api/handoff.go",
+    text: 'LookID     string  `json:"lookId,omitempty"`\n\tPlanRating *int    `json:"planRating,omitempty"`\n\tPlanReason *string `json:"planReason,omitempty"`',
+  },
+};
 /** The completion request as main `ff2a10ef`'s route decodes it, ending at `wakeAt` with no rating
  * of the plan: what that older daemon has in the place of the refusal. */
 const REQUEST_WITHOUT_RATING: Marker = {
@@ -1983,7 +1995,9 @@ export function repositoriesLive(checkout: string): boolean {
  * `OUTBOX_WITHOUT_HOLDERS`, `ROW_AS_QUEUED`, `BY_ROW_SESSION`, `BY_COMMIT_ID`,
  * `REQUEST_WITHOUT_RATING`, `PULL_REQUEST_COUNTED`, `HEALTH_UNSTATED`). The refusal of `ready` has
  * a third, main's from #4488 until #3659, whose request ends at the rating
- * (`REQUEST_WITHOUT_READY`), and so has the record of each run of a step, main's from #4488 until
+ * (`REQUEST_WITHOUT_READY`), and so has the refusal of a rating, main's since #5894, whose request
+ * names `lookId` before the rating and so aligns the rating's members anew (`RATING_MEMBERS`), and
+ * the record of each run of a step, main's from #4488 until
  * #4611, which read the step of a phase off `DefaultSteps` (`STEPS_OF_PHASE`) where main's since
  * reads it off the walk of the run (`STEPS_ON_WALK`). The refusal of a body holding U+0000 has
  * four: main's words since #4463 written through the answer writer since #3659 and as a body of
@@ -2162,7 +2176,16 @@ export function labelShapes(checkout: string): LabelShapes {
       },
     ]),
     refusesRating: sourceShape(checkout, "the refusal of a rating the completion does not take", [
-      { name: "main's daemon since #4488", markers: REFUSES_RATING, value: true },
+      {
+        name: "main's daemon since #5894, whose request names lookId before the rating",
+        markers: [RATING_MEMBERS.since5894, ...REFUSES_RATING],
+        value: true,
+      },
+      {
+        name: "main's daemon from #4488 until #5894",
+        markers: [RATING_MEMBERS.since4488, ...REFUSES_RATING],
+        value: true,
+      },
       {
         name: "main ff2a10ef's daemon, whose completion request ends at wakeAt",
         markers: [REQUEST_WITHOUT_RATING],

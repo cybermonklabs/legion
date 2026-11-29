@@ -2204,8 +2204,12 @@ describe("the shapes of a label's daemon source", () => {
   const TESTER_VERDICT_BEFORE = TESTER_VERDICT.replace("s.writeFailure(w, r, ", "writeFailure(w, ");
   const OTHER_VERDICT_BEFORE = OTHER_VERDICT.replace("s.writeFailure(w, r, ", "writeFailure(w, ");
   // The refusal of a rating the completion does not take, main's since #4488 (daemon-pane.ts's
-  // `REFUSES_RATING`), whose fact goes on past the rating since #4611.
+  // `REFUSES_RATING`), whose fact goes on past the rating since #4611; the request's members of
+  // the rating as this checkout aligns them after `lookId`, since #5894, and as main's daemon
+  // aligned them from #4488 until #5894 (`RATING_MEMBERS`).
   const RATING_FIELDS =
+    'LookID     string  `json:"lookId,omitempty"`\n\tPlanRating *int    `json:"planRating,omitempty"`\n\tPlanReason *string `json:"planReason,omitempty"`';
+  const RATING_FIELDS_BEFORE =
     'PlanRating     *int       `json:"planRating,omitempty"`\n\tPlanReason     *string    `json:"planReason,omitempty"`';
   const RATING_ON_FACT = "PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract";
   const RATING_UNSPENT =
@@ -2433,6 +2437,32 @@ describe("the shapes of a label's daemon source", () => {
     ).toThrow(`${JSON.stringify(FORTY)} in packages/${FACTS}, and this source does not`);
   });
 
+  // Catches: a reader that knows the request's members of the rating in one alignment alone. Main's
+  // #5894 (1cc89829) put `lookId` before them, and gofmt aligned them anew, which refused the base
+  // label at main 3201a578 as no shape; every label from #4488 until #5894, main 4ef3773b's among
+  // them, aligns them among `HandoffVersion`'s members. Each refuses a rating the completion does
+  // not take (`refusesRating`), and a source holding both alignments, or the older one with a
+  // member renamed, is of no shape.
+  test("a daemon source whose request names lookId before the rating, main's since #5894, and one that aligns the rating as main's did before it, each refuse an unasked rating", () => {
+    const handoff = "daemon/internal/api/handoff.go";
+    expect(labelShapes(copyOf(CHECKOUT)).refusesRating).toBe(true);
+    const before = copyOf(CHECKOUT, handoff, RATING_FIELDS, RATING_FIELDS_BEFORE);
+    expect(labelShapes(before)).toEqual(MAIN);
+    const both = copyOf(
+      CHECKOUT,
+      handoff,
+      RATING_FIELDS,
+      `${RATING_FIELDS}\n\t// ${RATING_FIELDS_BEFORE}`
+    );
+    expect(() => labelShapes(both)).toThrow(
+      "the refusal of a rating the completion does not take this rig reads: it holds the markers of two shapes at once, main's daemon since #5894, whose request names lookId before the rating, and main's daemon from #4488 until #5894"
+    );
+    const renamed = RATING_FIELDS_BEFORE.replace("*int ", "int  ");
+    expect(() => labelShapes(copyOf(before, handoff, RATING_FIELDS_BEFORE, renamed))).toThrow(
+      `${JSON.stringify(RATING_FIELDS_BEFORE)} in packages/${handoff}, and this source does not`
+    );
+  });
+
   // Catches: a source in #4488's words, the base label's at main 724196ef, read as main's since
   // #4463 or as no shape, so its stand-in answered a body holding U+0000 in words that daemon never
   // gave or refused its batch; a source whose words are either's with one word edited read as that
@@ -2480,15 +2510,16 @@ describe("the shapes of a label's daemon source", () => {
 
   /** A source of main's shape from #4488 until #3659, the base label's at main 5570d0ac: this
    * checkout's with what #3659 changed of the answers the stand-in models put back as it stood —
-   * the health route answering its status alone, the completion request ending at the rating,
-   * each refusal written as a body of its own, and the pull request ending at the round's
-   * decision — and its state's repositories block the project's mapping, as #4493 found it. */
+   * the health route answering its status alone, the completion request ending at the rating, as
+   * it was aligned before #5894 put `lookId` before it, each refusal written as a body of its own,
+   * and the pull request ending at the round's decision — and its state's repositories block the
+   * project's mapping, as #4493 found it. */
   function beforeAnswers(): string {
     const handoff = "daemon/internal/api/handoff.go";
     const state = "daemon/internal/api/state.go";
     const read = (file: string) => readFileSync(path.join(CHECKOUT, "packages", file), "utf8");
     const readyBlock =
-      /\tPlanReason {5}\*string {4}`json:"planReason,omitempty"`\n[\s\S]*?\tReady \*bool `json:"ready,omitempty"`\n\}/.exec(
+      /\t\/\/ LookID is [\s\S]*?\tReady \*bool `json:"ready,omitempty"`\n\}/.exec(
         read(handoff)
       )?.[0] ?? "";
     const shownTail =
@@ -2498,7 +2529,7 @@ describe("the shapes of a label's daemon source", () => {
     expect([readyBlock === "", shownTail === ""]).toEqual([false, false]);
     return copyWith(CHECKOUT, [
       [SERVER, HEALTH_PROJECT, HEALTH_BEFORE],
-      [handoff, readyBlock, '\tPlanReason     *string    `json:"planReason,omitempty"`\n}'],
+      [handoff, readyBlock, `\t${RATING_FIELDS_BEFORE}\n}`],
       [handoff, TESTER_VERDICT, TESTER_VERDICT_BEFORE],
       [handoff, OTHER_VERDICT, OTHER_VERDICT_BEFORE],
       ["daemon/internal/api/claims.go", BAD_BODY, BAD_BODY_BEFORE],

@@ -120,13 +120,16 @@
  * verdict is every daemon's the rig runs too (`VERDICT_REFUSALS`, held to the label's source the
  * same way): a tester's verdict other than `pass` or `fail` is refused 400
  * TESTER_VERDICT_REQUIRED, and any other role's verdict 400 VERDICT_ROLE_FORBIDDEN, before the
- * fact. Its rules on an implementer's or a merger's commit (MISSING_FIELD) and on a `wakeAt`
- * (CHECK_WAKE_UNEXPECTED) are not modelled. Unreachable: the `legion` tool sends the commit the
- * workspace stands on, or the one its record names, with every implementer's completion
- * (pi-shared's `findHandoffReport`), no scenario boots a merger (rig.sh's worker_boots), and the
- * tool refuses a phase completion's `wake_at` before it sends one (legion-phase-ops.ts's
- * `completeHandoff`), a check report being the only completion that carries one, and the record
- * this serves holding no production check to report on.
+ * fact. Its rules on an implementer's or a merger's commit (MISSING_FIELD), on a `wakeAt`
+ * (CHECK_WAKE_UNEXPECTED) and, main's since #5894, on a `lookId` (CHECK_LOOK_ID_UNEXPECTED) are
+ * not modelled. Unreachable: the `legion` tool sends the commit the workspace stands on, or the
+ * one its record names, with every implementer's completion (pi-shared's `findHandoffReport`), no
+ * scenario boots a merger (rig.sh's worker_boots), and the tool refuses a phase completion's
+ * `wake_at` before it sends one (legion-phase-ops.ts's `completeHandoff`), and its `look_id` too
+ * where it takes one (#5894's), a check report being the only completion that carries either, and
+ * the record this serves holding no production check to report on. A completion that gives
+ * neither, as every phase completion does, is answered alike under every label, whichever
+ * alignment of the rating's members its request holds (daemon-pane.ts's `RATING_MEMBERS`).
  * The phase a completion is of (`phase.Of`) is the served phase when the role works it and
  * otherwise the role's own, its first (below): the implementer's would be retro once the issue
  * stands in merging, where no run of this rig stands. The route's entry fence (`entryFence`:

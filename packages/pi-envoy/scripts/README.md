@@ -1975,7 +1975,13 @@ is refused 400 before any route reads it, naming the first such string's place a
 character stands in it in code points, in the daemon's words: main's since #4463 (`which the daemon
 API refuses rather than store it as U+FFFD`) or #4488's before them (`which the daemon cannot
 store`). Both refusals are main's since #4488, read off the label's source (`labelShapes`'
-`refusesRating` and `nulRefusal`, which reads each wording by its own marker). #4463's store
+`refusesRating` and `nulRefusal`, which reads each wording by its own marker). The request's two
+members of the rating are read in either of the alignments gofmt gave them: among
+`HandoffVersion`'s members, main's from #4488 until #5894, or after `lookId`, main's since #5894
+(1cc89829), which gave a production check's report the id of its look. A phase completion carries
+no `lookId`, so a worker's is taken by every label as before; that daemon's refusal of one that
+carries it (`CHECK_LOOK_ID_UNEXPECTED`) is not modelled, since the `legion` tool sends a look id
+with a check report alone. #4463's store
 keeps U+FFFD in the place of a U+0000 that reaches it, and no text of such a body reaches it, so
 its answer differs from #4488's in the words alone; a byte that is not UTF-8 is read as U+FFFD by
 every daemon and by the stand-in, and taken. Where the source holds no refusal of such a body,
@@ -2016,6 +2022,16 @@ role holder, so `dispatch read` shows none in production either: `GET
 live claims on a world built against a real Dispatch. A label whose daemon publishes no role
 holder, or whose Dispatch serves no such route (main before #4228), is published nothing; both
 labels are built from main `0b2769e5` or after, whose daemon and Dispatch publish and serve it.
+A label's Dispatch since main's #6082 (9cdade1a) stores, as a result's role, the role its
+recording session holds on the issue in that set, and no role for a session that holds none,
+whatever role the result names; one before it stores the role the result names. So the
+booted agent's results are stored under the role the stand-in publishes for it at its
+registration, and each seed that records a predecessor's passing result (`seed.ts
+implement-handoff` and `tester-result`, `seed-handoffs.ts`'s `phaseHandoff`) first publishes
+that session as the issue's one role holder, as the daemon does while that role's claim is live,
+and names the role in the result too, for a Dispatch before #6082. No other writer publishes a
+role holder: a second writer would send its one role as the issue's whole set over the
+stand-in's.
 
 The run's Dispatch holds the record of each run of a step of the issue, as the label's daemon
 writes it (main's since #4400, 53980e0e32): one write at the run's start, one at its end, and the
