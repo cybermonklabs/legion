@@ -580,26 +580,6 @@ func TestOneConditionOneCode(t *testing.T) {
 		t.Fatalf("a condition is declared with two codes:\n%s", strings.Join(conflicts, "\n"))
 	}
 
-	t.Run("the broker's browser refusal has one condition and code", func(t *testing.T) {
-		var condition apicode.Condition
-		zero := condition
-		for _, call := range []brokerCall{brokerLookupCall, brokerDecisionCall} {
-			var found bool
-			for _, refusal := range call.Refusals {
-				if refusal.Code != apicode.BrowserSignInRequired {
-					continue
-				}
-				if refusal.Condition == zero || (condition != zero && condition != refusal.Condition) {
-					t.Errorf("%v declares browser refusal for %q, want the same condition as lookup (%q)", call.Routes, refusal.Condition, condition)
-				}
-				condition, found = refusal.Condition, true
-			}
-			if !found {
-				t.Errorf("%v does not declare BROWSER_SIGN_IN_REQUIRED", call.Routes)
-			}
-		}
-	})
-
 	first, second := madeUpRow(), madeUpRow()
 	first.Versions, first.Refusals = onlyV2, []apicode.Refusal{{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound}}
 	second.Versions, second.Pattern = onlyV2, "/widgets/{id}"

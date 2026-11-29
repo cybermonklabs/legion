@@ -67,7 +67,7 @@ func (s *Service) DecideSignInApprove(ctx context.Context, id string, approve bo
 		return "", ErrNotFound
 	case errors.Is(err, store.ErrSignInApproveCodeMismatch):
 		return "", ErrCodeMismatch
-	case errors.Is(err, store.ErrSignInApproveAlreadyDecided), store.IsCheckViolation(err):
+	case errors.Is(err, store.ErrSignInApproveAlreadyDecided):
 		return "", ErrAlreadyDecided
 	case errors.Is(err, store.ErrSignInApproveExpired):
 		return "", ErrLoginExpired

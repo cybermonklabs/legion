@@ -303,7 +303,7 @@ func TestLoginTradesUnderThePersonsOwnSessionName(t *testing.T) {
 			forceMetadataMachine(t)
 
 			stderr := &approvingWriter{t: t, issuer: issuer}
-			if err := login(context.Background(), io.Discard, stderr); err != nil {
+			if err := login(context.Background(), io.Discard, stderr, false); err != nil {
 				t.Fatalf("login: %v", err)
 			}
 
@@ -342,7 +342,7 @@ func TestASignInWhoseLeaseLapsedRegistersItselfAgain(t *testing.T) {
 	forceMetadataMachine(t)
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", filepath.Join(t.TempDir(), "absent.sock"))
 
-	if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}); err != nil {
+	if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}, false); err != nil {
 		t.Fatalf("login: %v", err)
 	}
 	store := cipherclient.SignIns(os.Getenv)
@@ -392,7 +392,7 @@ func TestASignInRegisteredAgainOnTheWaySaysItCannotBeKeptRenewed(t *testing.T) {
 	t.Setenv(cipherclient.SessionVar, "")
 	forceMetadataMachine(t)
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", filepath.Join(t.TempDir(), "absent.sock"))
-	if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}); err != nil {
+	if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}, false); err != nil {
 		t.Fatalf("login: %v", err)
 	}
 	store := cipherclient.SignIns(os.Getenv)
@@ -429,7 +429,7 @@ func TestARenewersTradeIsTheRegistrationsTrade(t *testing.T) {
 	t.Setenv(cipherclient.BrokerURLVar, broker.server.URL)
 	t.Setenv(cipherclient.SessionVar, "")
 	forceMetadataMachine(t)
-	if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}); err != nil {
+	if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}, false); err != nil {
 		t.Fatalf("login: %v", err)
 	}
 	record, err := cipherclient.SignIns(os.Getenv).Choose("")
@@ -474,7 +474,7 @@ func TestARenewerTradesWithTheFilesItsCommandNamedRelatively(t *testing.T) {
 	t.Setenv(cipherclient.BrokerURLVar, broker.server.URL)
 	t.Setenv(cipherclient.SessionVar, "")
 	forceMetadataMachine(t)
-	if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}); err != nil {
+	if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}, false); err != nil {
 		t.Fatalf("login: %v", err)
 	}
 	record, err := cipherclient.SignIns(os.Getenv).Choose("")
@@ -585,7 +585,7 @@ func TestASignInsFailedTradeNamesOnlyTheCureOfItsClass(t *testing.T) {
 			t.Setenv(cipherclient.SessionVar, "")
 			forceMetadataMachine(t)
 			t.Setenv("AGENT_SECRETS_HELPER_SOCK", filepath.Join(t.TempDir(), "absent.sock"))
-			if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}); err != nil {
+			if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}, false); err != nil {
 				t.Fatalf("login: %v", err)
 			}
 			broker.lapse()

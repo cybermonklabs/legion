@@ -2901,7 +2901,6 @@ const NoAccountSignInActor = "broker:sign-in-recording-no-account"
 // found by the box key's thumbprint and by the subject that names this person's sign-in on this
 // machine with this key (exchange.PersonSubject), which is the credential the sign-in's own trades
 // minted and no other credential that came to hold the key. Every refusal is store's, unchanged.
-// It returns the store's sign-in state.
 func RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in store.SignInTrade) (store.SignInState, error) {
 	state, err := store.RecordPersonSignIn(ctx, tx, in)
 	if err != nil || !state.Ended {

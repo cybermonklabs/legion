@@ -59,7 +59,7 @@ func cmdLogin(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, signInTimeout)
 	defer cancel()
-	err := signIn(ctx, stdout, stderr, *approve)
+	err := login(ctx, stdout, stderr, *approve)
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets login: %v\n", err)
 		var decision *signInApproveError
@@ -74,13 +74,9 @@ func cmdLogin(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// login runs the whole ceremony and keeps what it leaves.
-func login(ctx context.Context, stdout, stderr io.Writer) error {
-	return signIn(ctx, stdout, stderr, false)
-}
-
-// signIn keeps the sign-in before waiting for any approve request its opening trade starts.
-func signIn(ctx context.Context, stdout, stderr io.Writer, approve bool) error {
+// login runs the whole sign-in ceremony and keeps the sign-in before waiting for any approve
+// request its opening trade starts.
+func login(ctx context.Context, stdout, stderr io.Writer, approve bool) error {
 	base := brokerBaseURL()
 	if base.Empty() {
 		return fmt.Errorf("%s is required: it names the secrets broker this sign-in is recorded at", brokerURLVar)

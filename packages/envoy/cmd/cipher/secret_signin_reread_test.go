@@ -41,7 +41,7 @@ func TestATypedWriteOnALapsedSignInRegistersItAgainAndIsChecked(t *testing.T) {
 				t.Setenv(cipherclient.BrokerURLVar, broker.server.URL)
 				t.Setenv(cipherclient.SessionVar, "")
 				forceMetadataMachine(t)
-				if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}); err != nil {
+				if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}, false); err != nil {
 					t.Fatalf("login: %v", err)
 				}
 				store := cipherclient.SignIns(os.Getenv)
