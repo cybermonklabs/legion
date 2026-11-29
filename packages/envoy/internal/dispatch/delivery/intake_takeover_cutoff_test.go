@@ -39,10 +39,9 @@ import (
 // against no window.
 //
 // The negative controls are applied by go test -overlay to takeOverStart's start in
-// takeover_start.go, withinStream(floor+1, ends), and each fails the row in every run:
-// withinStream(floor, ends) creates the durable at its floor, so pull request 3 reaches the
-// standby again; withinStream(floor+2, ends) creates it past pull request 4, which then never
-// reaches the standby.
+// takeover_start.go, withinStream(floor+1, ends): withinStream(floor, ends) creates the durable at
+// its floor, so pull request 3 reaches the standby again; withinStream(floor+2, ends) creates it
+// past pull request 4, which then never reaches the standby.
 func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)

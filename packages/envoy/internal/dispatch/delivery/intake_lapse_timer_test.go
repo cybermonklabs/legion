@@ -33,9 +33,7 @@ import (
 // of two intervals that the timer fires before the poll after that one.
 const armedLeft = 3500 * time.Millisecond
 
-// lapseSlack is how far the rows of this file hold each moment they force from the ones beside it:
-// the reads that fail end that long before the lapse timer is due, and a read the row counts as a
-// poll's, or as the timer's, is that close to the moment it is due at most.
+// lapseSlack is the margin of time a row of this file allows around a moment it forces or checks.
 const lapseSlack = 250 * time.Millisecond
 
 // A holder whose renewal lands between a standby's read of its hold and the moment the lapse timer
@@ -59,9 +57,9 @@ const lapseSlack = 250 * time.Millisecond
 // first read after the failed one is the next poll's and not the timer's.
 //
 // What keeps the holder is the attempt's own read of the hold, and behind it the take's condition
-// in Postgres (duty.TryHold, which takes a row only once it has lapsed): a standby whose timer
-// path ignores what its read found still takes nothing, its take affecting no row, and one that
-// also takes without that condition takes the hold from the holder here, which this row fails.
+// in Postgres (duty.TryHold): a standby whose timer path ignores what its read found still takes
+// nothing, its take affecting no row, and one that also takes without that condition takes the
+// hold from the holder here, which this row fails.
 func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -85,8 +83,8 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 		delivering = subscribedDelivery(holder.intake)
 		return delivering != nil
 	}, func() string { return "the holder bound the durable with no delivery of its own" })
-	// The take-over records the holder's subject as the hold's token as its last step, a moment
-	// after the durable is bound (heldDurable.finishTakeOver).
+	// The take-over records the holder's subject as the hold's token after it has bound the
+	// durable (heldDurable.recordBound).
 	owner := holdOwner{holder: holder.intake.holder.String(), token: held.Config.DeliverSubject}
 	waitFor(t, 10*time.Second, func() bool { return readHoldOwner(t, ctx, pool) == owner }, func() string {
 		return fmt.Sprintf("the hold's row names %+v, want the holder's %+v", readHoldOwner(t, ctx, pool), owner)
@@ -320,8 +318,7 @@ func TestAStandbyWhosePollTakesTheHoldLeavesNoLapseTimerToFire(t *testing.T) {
 
 // heldRenewals is a holder's lease pool whose statements through Exec wait, from hold until
 // release, for the row to let them go, each until its own context ends at the latest, as a
-// statement Postgres has not answered waits. Once the holder has taken its durable over, those
-// statements are its hold's renewals alone (duty.Hold.renew). It notes each statement (leaseExec).
+// statement Postgres has not answered waits. It notes each statement (leaseExec).
 type heldRenewals struct {
 	DurableLeases
 
@@ -357,7 +354,8 @@ func (r *heldRenewals) note(exec leaseExec) {
 	r.execs = append(r.execs, exec)
 }
 
-// hold makes every statement sent from here on wait until release.
+// hold makes every statement sent from here on wait until releaseWaiting or release lets it go,
+// or its context ends.
 func (r *heldRenewals) hold() {
 	r.mu.Lock()
 	defer r.mu.Unlock()

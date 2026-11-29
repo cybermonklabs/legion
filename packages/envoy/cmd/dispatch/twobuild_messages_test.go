@@ -392,37 +392,32 @@ func (r *messagesRow) logOnFailure(t *testing.T) {
 //
 // The two times are when the stop began (stopBegan), read just before the stopping process is
 // signalled, and when the stopping process had exited (exited), read after that exit. The
-// stopping process releases its hold before it exits: its intake stops at the signal, and the
-// process then drains HTTP, shuts the document service down, and waits for its background work
-// and its intakes, the outbox and the pool (shutdown.go's shutdown). The taking build can take
-// the durable over and handle messages in that gap. It can hold nothing before the stopping
-// process is signalled, so stopBegan is no later than the release, and every handling of the
-// taking build's after the hand-over comes after stopBegan; every handling of the stopping
-// build's comes before exited.
+// stopping process releases its hold before it exits (shutdown). The taking build can take the
+// durable over and handle messages in that gap. It can hold nothing before the stopping process
+// is signalled, so stopBegan is no later than the release, and every handling of the taking
+// build's after the hand-over comes after stopBegan; every handling of the stopping build's comes
+// before exited.
 //
 // A message is delivered a second time only where the durable was made to deliver it again:
 //
-//   - A take-over of this tree's keeps the durable where it can (delivery.takeOverStart,
-//     keptConfig, keepDurable), updated to the take-over's config on a fresh deliver subject with
-//     its acknowledgement state as it was, and otherwise creates it again at the start
-//     takeOverStart reads, here the ack floor plus one (takeOverConfig). Kept, the durable
-//     delivers again only what it had not had acknowledged. Created again, it delivers again
-//     every message above the floor: the floor is contiguous, so those are the ones the stopping
-//     process had in its handlers and every one whose acknowledgement landed while an earlier
-//     message's had not. The previous build's take-over may still create the durable again at its
-//     floor, however far past it the durable delivered. The stopping process can still be
-//     finishing its handlers while the take-over runs: a build before holds unsubscribes first and
-//     acknowledges after (its own StopDelivering says so), which is what leaves its last handlings
-//     on both sides of the hand-over.
+//   - A take-over of this tree's keeps the durable or creates it again at the start takeOverStart
+//     reads, here the ack floor plus one; delivery.heldDurable.takeOver, takeOverStart and
+//     keptConfig decide which. Kept, the durable delivers again only what it had not had
+//     acknowledged. Created again, it delivers again every message above the floor. The previous
+//     build's take-over may still create the durable again at its floor, however far past it the
+//     durable delivered. The stopping process can still be finishing its handlers while the
+//     take-over runs: a build before holds unsubscribes first and acknowledges after (its own
+//     StopDelivering says so), which is what leaves its last handlings on both sides of the
+//     hand-over.
 //   - A hand-back is the other way. The row reports the messages the stopping process logged
 //     handing back (handBackMessages); the stop's hand-back of a message no handler had begun logs
 //     no line when NATS takes it.
 //
-// The ack floor only rises, so a message at or below the floor read just before the stop was
-// acknowledged before the stop began, and no take-over of either build has a reason to deliver it
-// again: a repeat of one that the hand-over delivered fails the row. A failed read before the stop
-// fails the row as well (publishAcrossStop), and leaves the hand-over no floor to check its repeats
-// against, while every other check of them still runs.
+// A message at or below the floor read just before the stop was acknowledged before the stop
+// began, and no take-over of either build has a reason to deliver it again: a repeat of one that
+// the hand-over delivered fails the row. A failed read before the stop fails the row as well
+// (publishAcrossStop), and leaves the hand-over no floor to check its repeats against, while every
+// other check of them still runs.
 //
 // start is read where the durable delivered, never off its config: a kept durable keeps the
 // OptStartSeq it was created with, which says nothing of where it delivers from after the
@@ -500,14 +495,15 @@ func deliveredAgainBy(overs []handOver, handlings []handling) (int, bool) {
 // holder did comes before it.
 //
 // Nothing reads a durable from holder's stop until standby has bound it. A take-over that creates
-// the durable again deletes it first (delivery.finishTakeOver), so between those two calls the
-// durable does not exist, and standby can be in that gap as holder's process exits: holder lets
-// go of its hold before it exits, and standby's next poll takes the hold and the durable. A
-// take-over of this tree's creates the durable again wherever it does not keep it (keepDurable),
-// and one of the previous build's, from legion-envoy-v30.21.0 on, may create it again at its
-// floor, so the gap can come in both hand-overs. The window, and the consumer info that gives the
-// hand-over its ack floor and the failure's log its read (readEventsDurable), are therefore read
-// while holder still delivers, and the consumer info again once standby has bound the durable.
+// the durable again deletes it first (delivery.heldDurable.finishTakeOver), so between those two
+// calls the durable does not exist, and standby can be in that gap as holder's process exits:
+// holder lets go of its hold before it exits, and standby's next poll takes the hold and the
+// durable. A take-over of this tree's creates the durable again wherever it does not keep it
+// (delivery.heldDurable.takeOver), and one of the previous build's, from legion-envoy-v30.21.0
+// on, may create it again at its floor, so the gap can come in both hand-overs. The window, and
+// the consumer info that gives the hand-over its ack floor and the failure's log its read
+// (readEventsDurable), are therefore read while holder still delivers, and the consumer info
+// again once standby has bound the durable.
 // A failed read just before the stop fails the row, naming its error, and leaves the hand-over no
 // ack floor; the row goes on, so its failure still reports every other finding.
 func (r *messagesRow) publishAcrossStop(t *testing.T, numbers []int, holder, standby *dispatchProcess) handOver {
@@ -637,9 +633,9 @@ func pullRequestNumbers(first, count int) []int {
 // A hand-over is where a repeat can come from, and the durable's in-flight window is what bounds
 // it. Four handlers run at once (the durable's MaxAckPending), each finishing in its own time, so
 // when a holder's process exits it may not have had every message it was delivered acknowledged,
-// and a take-over delivers some of them again. One of this tree's creates the durable again at its
-// ack floor plus one, which delivers again every message above that floor, or keeps it where it
-// can (delivery.takeOverStart, keptConfig), and the kept durable then delivers again only what it
+// and a take-over delivers some of them again. One of this tree's keeps the durable or creates it
+// again at its ack floor plus one, as delivery.heldDurable.takeOver, takeOverStart and keptConfig
+// decide: created again, it delivers again every message above that floor, and kept, only what it
 // had not had acknowledged (takeOverStart's doc states the bound this keeps). The previous build's
 // take-over may still create the durable again at its floor. Each message delivered again may be
 // handled a second time, by the build that took the durable over, as soon as the stopping process

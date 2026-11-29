@@ -18,23 +18,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// lostReplyPoll is how often these rows read the durable (awaitTakenOver), the first row the
-// standby's connection, and the worst-phase row the hold: fine enough that what they measure is
-// the take-over and not their own polling.
+// lostReplyPoll is how often a row polls what it waits for: fine enough that what it measures is
+// not its own polling.
 const lostReplyPoll = 5 * time.Millisecond
 
 // A holder that dies is replaced within the bound held_durable.go states, intakeHoldTTL plus one
 // durableBindInterval, when the standby's take-over loses a JetStream reply with its connection.
 // The standby's link runs through a relay that drops the take-over's read of the durable under the
-// consumer lease, and the row then cuts that link: nats.go fails no request its connection drops,
-// so without the connection watch the read waited out the JetStream context's 10 s, the attempt
-// ended on it, and the next poll took the durable over 20 s or more after the holder died.
+// consumer lease, and the row then cuts that link (onConnection, readHeld).
 //
 // The holder dies halfway through a renewal period, as a kill lands anywhere in one, so its hold
 // lapses 10.5 to 12.5 s after the death and the standby tries again at the lapse
-// (heldDurable.run). The row's own cut, which keeps the standby off NATS for nats.go's reconnect
-// wait (about 1 s), counts against the bound like every other moment from the death to the
-// durable bound. The worst phase, a death the instant after a renewal, whose hold lasts the whole
+// (heldDurable.run). The row's own cut, which keeps the standby off NATS for the reconnect wait
+// bus.options sets, counts against the bound like every other moment from the death to the durable
+// bound. The worst phase, a death the instant after a renewal, whose hold lasts the whole
 // intakeHoldTTL from the death, is TestADeadHolderIsReplacedWithinTheStatedBoundAtTheWorstPhase's.
 func TestATakeOverThatLosesAReplyWithItsConnectionReplacesADeadHolderWithinTheStatedBound(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
@@ -144,18 +141,9 @@ const worstPhaseLead = 10 * time.Millisecond
 const worstPhaseEarly = 100 * time.Millisecond
 
 // worstPhasePoll is how often the worst-phase row's standby polls (heldDurable.bindEvery): three
-// durableBindIntervals. In production the standby polls every durableBindInterval, so without the
-// lapse timer its next try would start about 16.99 s after the death, 10 ms inside the 17 s bound,
-// and the take-over's own work then carried it past the bound by milliseconds and not in every run:
-// the timer is what gives the bound its margin, and this poll is there so that a missing timer
-// shows. While the lapse timer works it changes nothing the row measures: the poll before the lapse
-// still finds the hold live, the timer's attempt at the lapse takes the durable over, and every
-// later poll finds the standby delivering and does nothing. With no lapse timer the standby's next
-// try is its next poll, worstPhasePoll after the tick of the one before the lapse, which comes
-// worstPhaseEarly ahead of the moment the row lets that one go: 15 s - 10 ms - 100 ms + 6 s =
-// 20.89 s after the death, 3.89 s past the 17 s bound before the take-over has sent anything. The
-// row's start then falls 1.89 s after the renewal it reads (20 s - 110 ms less three polls), before
-// the renewal the holder dies after.
+// durableBindIntervals, so that a standby with no lapse timer tries again only past the bound,
+// which the row fails. While the lapse timer works, this poll changes nothing the row measures:
+// the timer's attempt at the lapse takes the durable over (heldDurable.run).
 const worstPhasePoll = 3 * durableBindInterval
 
 // A holder that dies is replaced within the bound held_durable.go states at the worst phase there
@@ -448,8 +436,8 @@ func (r *holdReads) noted() ([]holdRead, []leaseExec) {
 	return slices.Clone(r.reads), slices.Clone(r.execs)
 }
 
-// awaitRead waits up to within for the first read that went out at or after from to be answered,
-// and answers it. what names that read in the failure.
+// awaitRead waits up to within for the first read the standby sent at or after from to be
+// answered, and answers it. what names that read in the failure.
 func (r *holdReads) awaitRead(t *testing.T, from time.Time, within time.Duration, what string) holdRead {
 	t.Helper()
 	deadline := time.Now().Add(within)
