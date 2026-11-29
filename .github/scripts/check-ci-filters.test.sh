@@ -11,7 +11,7 @@
 # directories, and on a -run or -skip list each test one side names and the other lacks, a step
 # an exact entry pins under an env, shell, container or job that could move it is refused naming
 # what does, but for GOFLAGS set to the CPU record's -exec alone in the workflow's or a job's env
-# around the steps of a job whose gate reads that wrapper, which moves nothing, and a change to
+# around the steps of a job whose job gate reads that wrapper, which moves nothing, and a change to
 # only the record's wrapper, runner or actions selects the envoy-go jobs that run them, a why that
 # cites a step must name a workflow file that still holds it,
 # CI_OK_SELECTED_BY must map every job changes gates, it and CI_OK_PULL_REQUEST_ONLY must say what
@@ -4881,11 +4881,12 @@ done
 
 # One GOFLAGS value is taken as if its name were in ENV_ALLOWED (ci_filter_coverage.py's
 # GO_CPU_GOFLAGS): -exec of the wrapper that records the CPU of each test binary, as GOFLAGS' whole
-# value, in the workflow's or a job's env, around the steps of a ci.yaml job whose gate reads that
-# wrapper. go compiles the same files with it, and the wrapper runs the same tests, so the app job's
-# simple go test stays reduced and its pinned step unrefused. Any other value, this one in a step's
-# env, and this one around the steps of a job whose gate does not read the wrapper move what the
-# job runs as any other GOFLAGS does: each case below is one way a wider exception would let them.
+# value, in the workflow's or a job's env, around the steps of a ci.yaml job whose job gate reads
+# that wrapper. go compiles the same files with it, and the wrapper runs the same tests, so the app
+# job's simple go test stays reduced and its pinned step unrefused. Any other value, this one in a
+# step's env, and this one around the steps of a job whose job gate does not read the wrapper move
+# what the job runs as any other GOFLAGS does: each case below is one way a wider exception would
+# let them.
 go_cpu_goflags='-exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py'
 
 # go_cpu_reader <root>: the fixture holds the wrapper, and the app gate reads it.
@@ -5001,6 +5002,29 @@ check "naming the app job's pinned step and the workflow's GOFLAGS" \
 check "and is that one problem" "$(contains "$out" '^::error::1 CI filter problem(s)$')"
 check "while the suite job's go command under the same value in suite.yaml, whose gate reads the wrapper, stays reduced" \
   "$(contains "$out" '^report: suite: [0-9][0-9]* files (filter suite)$')"
+
+# Nor is it a step gate's. Through a step gate's read, a change to the wrapper selects that one
+# step, while the value in an env reaches every go step of the job; the test job's step gate
+# go_cpu_test reads the wrapper so. When only the app_wrapper gate, on another step of the app job,
+# reads the wrapper, the value in ci.yaml's env is refused around the job's go step, since the app
+# gate does not read it.
+echo "case: the wrapper's GOFLAGS in ci.yaml's env, where only a step gate of the job reads the wrapper, refuses a step pinned whole"
+root=$(fixture go-cpu-goflags-step-gate)
+exact_step_table "$root"
+printf '#!/usr/bin/env python3\n' > "$root/.github/scripts/go-cpu-exec.py"
+cat > "$root/.github/ci-gates/app.app_wrapper.py" <<'PY'
+GATE = gate("app_wrapper", "app", step="Test the wrapper",
+            reads=[Read(".github/scripts/go-cpu-exec.py", "the wrapper the step tests")])
+PY
+replace "$root/.github/workflows/ci.yaml" "$(every_job_output image)" "$(every_job_output image)"$'\n'"$(every_job_output app_wrapper)"
+replace "$root/.github/workflows/ci.yaml" "      - name: Test the app" \
+  $'      - name: Test the wrapper\n        if: needs.changes.outputs.app_wrapper == \'true\'\n        run: echo wrapper\n      - name: Test the app'
+goflags_at "$root/.github/workflows/ci.yaml" workflow "$go_cpu_goflags"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the app job's pinned step and the workflow's GOFLAGS" \
+  "$(contains "$out" '::error file=.github/workflows/ci.yaml::job app step "Test the app" is pinned whole by gate app.s exact entry, but the workflow.s env sets GOFLAGS, and that can change ')"
+check "and is that one problem" "$(contains "$out" '^::error::1 CI filter problem(s)$')"
 
 # A write of $GITHUB_ENV or $GITHUB_PATH reaches only the steps after the one that makes it, so a
 # write after the pinned step moves nothing it runs, while the same write before it does (the
@@ -6220,6 +6244,8 @@ check "no filter gates a job that compiles or reads files it does not select" \
 # The CPU record's wrapper runs every go test of envoy-go's jobs (their file's GOFLAGS), and its two
 # actions and the runner they run are steps of envoy-go's jobs and of envoy-go-checks, so a change to
 # one of them alone must select those jobs: read off the same computed filters as the case above.
+# The events check, which the record's files under cpu/ made a step of its own, is a step of
+# envoy-go's jobs alone, so a change to it selects envoy-go and not envoy-go-checks.
 echo "case: a change to only the CPU record's wrapper, runner or actions selects the envoy-go jobs that run them"
 selected=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$real_filters" <<'PY'
 import sys, yaml, workflow_paths as wp
@@ -6233,7 +6259,8 @@ def flat(entry):
 
 
 for path in (".github/scripts/go-cpu-exec.py", ".github/scripts/go-cpu-runner.py",
-             ".github/actions/go-cpu-start/action.yml", ".github/actions/go-cpu-report/action.yml"):
+             ".github/actions/go-cpu-start/action.yml", ".github/actions/go-cpu-report/action.yml",
+             ".github/actions/go-test-events-check/action.yml"):
     names = [name for name in ("envoy_go", "envoy_go_checks")
              if name in filters and wp.Filter(flat(filters[name])).covers(path)]
     print(f"{path}: {' '.join(names)}")
@@ -6247,6 +6274,8 @@ check "and so does one to only .github/actions/go-cpu-report/" \
   "$(contains "$selected" '^.github/actions/go-cpu-report/action.yml: envoy_go envoy_go_checks$')"
 check "and one to only .github/scripts/go-cpu-runner.py" \
   "$(contains "$selected" '^.github/scripts/go-cpu-runner.py: envoy_go envoy_go_checks$')"
+check "and one to only .github/actions/go-test-events-check/ selects envoy_go alone" \
+  "$(contains "$selected" '^.github/actions/go-test-events-check/action.yml: envoy_go$')"
 
 # Rule 13 reads the root manifest as check-bun-workspace-manifests.sh reads it, at every shape:
 # a list it cannot read is named rather than taken for an empty one, which would hold WORKSPACES

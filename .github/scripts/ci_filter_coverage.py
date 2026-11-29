@@ -2078,22 +2078,24 @@ ENV_ALLOWED = frozenset({
 # and the wrapper hands the test binary its arguments unchanged, so the same tests run - the rule
 # ENV_ALLOWED's comment states - and .github/scripts/go-cpu.test.sh holds the wrapper to that. It
 # is taken only as GOFLAGS' whole value, only in a workflow's or a job's env:, never a step's,
-# and only for the steps of a ci.yaml job whose gate reads the wrapper (exec_wrapped_jobs), so a
-# change to the wrapper selects the job it runs in. The grant is the job's, not the file's:
-# ci.yaml holds the envoy-go job beside every other job, and a file two jobs call runs its steps
-# for each of them, so in one file the value is taken for the steps of a job whose gate reads the
-# wrapper and refused for the steps of any other job. Any other GOFLAGS value - another -exec,
-# this one beside another entry, this one in a step's env: - is a name outside ENV_ALLOWED, as
-# before.
+# and only for the steps of a ci.yaml job whose job gate reads the wrapper (exec_wrapped_jobs), so
+# a change to the wrapper selects the job it runs in. A step gate's read of the wrapper grants
+# nothing: that read makes a change to the wrapper select only its one step, while the value in an
+# env: would reach every go step of the job. The grant is the job's, not the file's: ci.yaml holds
+# the envoy-go job beside every other job, and a file two jobs call runs its steps for each of
+# them, so in one file the value is taken for the steps of a job whose job gate reads the wrapper
+# and refused for the steps of any other job. Any other GOFLAGS value - another -exec, this one
+# beside another entry, this one in a step's env: - is a name outside ENV_ALLOWED, as before.
 GO_CPU_WRAPPER = ".github/scripts/go-cpu-exec.py"
 GO_CPU_GOFLAGS = "-exec=${{ github.workspace }}/" + GO_CPU_WRAPPER
 
 
 def exec_wrapped_jobs(gates) -> set:
     """The ci.yaml jobs whose steps may run under a workflow or job env: that sets GOFLAGS to
-    GO_CPU_GOFLAGS: each that some gate on it reads GO_CPU_WRAPPER through, a read whose glob
-    matches the wrapper's path and none of whose `but` globs does."""
-    return {g.job for g in gates for r in g.reads
+    GO_CPU_GOFLAGS: each whose job gate reads GO_CPU_WRAPPER, through a read whose glob matches the
+    wrapper's path and none of whose `but` globs does. A step gate's read counts for nothing here
+    (GO_CPU_WRAPPER's comment says why)."""
+    return {g.job for g in gates if not g.step for r in g.reads
             if glob_regex(r.glob).fullmatch(GO_CPU_WRAPPER)
             and not any(glob_regex(b).fullmatch(GO_CPU_WRAPPER) for b in r.but)}
 
@@ -2103,7 +2105,7 @@ def env_reason(document: dict, job: dict, steps: list, exec_wrapped: bool = Fals
     command compiles (an expression, or a name outside ENV_ALLOWED), or ''. `exec_wrapped` says
     the steps are run by a ci.yaml job of exec_wrapped_jobs, so the workflow's and the job's env:
     may set GOFLAGS to GO_CPU_GOFLAGS; a caller that does not say refuses every GOFLAGS, as it is
-    refused for the steps of any job whose gate does not read the wrapper."""
+    refused for the steps of any job whose job gate does not read the wrapper."""
     blocks = [("the workflow's", document.get("env"), exec_wrapped), ("the job's", job.get("env"), exec_wrapped)]
     blocks += [(f'step "{step_label(s)}"\'s', s.get("env"), False) for s in steps]
     for where, env, takes_exec in blocks:
