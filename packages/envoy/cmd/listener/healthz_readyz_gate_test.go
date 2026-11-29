@@ -48,17 +48,15 @@ func TestHealthzReadyzAnswers503UntilTheV1GateOpens(t *testing.T) {
 }
 
 // Once /v1 is open, /readyz's bus check is one core PING on the listener's connection
-// (busAnswers), bounded by healthzBudget armed on the listener's clock (listenerDeps.clk), as
-// /healthz's is. A server that stops answering while the connection stays CONNECTED, as a frozen
-// one leaves it, must get /readyz's 503 "unavailable" with "nats unavailable" at that budget, so a
-// load balancer takes the replica out of its backends. The negative control is /readyz on the same
-// rig before the freeze: 200 serving.
+// (busAnswers). A server that stops answering while the connection stays CONNECTED, as a frozen
+// one leaves it, must get /readyz's 503 "unavailable" with "nats unavailable" at healthzBudget, so
+// a load balancer takes the replica out of its backends.
 //
-// The budget is armed on the listener's clock, a fake here: the request starts, the budget is
-// armed, and /readyz has not answered; the fake then moves to the request's arrival plus
-// healthzBudget, and the 503 must come there. A budget armed on the machine's own clock arms
-// nothing on the fake, which fails the row waiting for it; one armed past that moment is still
-// pending after the move, which fails the row naming the 503 that did not come.
+// /readyz's budget is armed on the listener's clock (listenerDeps.clock), a fake here, as the one
+// deadline, due exactly at the request's arrival plus healthzBudget, and the 503 comes once the
+// fake reaches it. A budget armed on the machine's own clock arms nothing on the fake, and a
+// shorter or a longer one is a deadline at another moment; either fails the row. The negative
+// control is /readyz on the same rig before the freeze: 200 serving.
 func TestHealthzReadyzAnswersAFrozenBus503AtItsBudget(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
@@ -82,20 +80,13 @@ func TestHealthzReadyzAnswersAFrozenBus503AtItsBudget(t *testing.T) {
 
 	// Cleanups run last-in first-out, so the thaw precedes the client's Close.
 	t.Cleanup(server.Freeze(t))
-	arrived := fake.Now()
+	budgetEnd := fake.Now().Add(healthzBudget)
 	answered := serve()
 	armed := fake.AwaitArmed(t, "the /readyz budget", 1)
-	select {
-	case early := <-answered:
-		t.Fatalf("/readyz with the bus frozen answered %+v with its budget armed at %v and the fake not moved, want no answer before the budget ends", readReadyz(t, early.Result()), armed)
-	default:
+	if len(armed) != 1 || !armed[0].Equal(budgetEnd) {
+		t.Fatalf("/readyz with the bus frozen armed %v on the listener's clock, want its budget alone, due at its arrival plus %s: %v", armed, healthzBudget, budgetEnd)
 	}
-	budgetEnd := arrived.Add(healthzBudget)
 	fake.Set(budgetEnd)
-	if pending := fake.Armed(); len(pending) > 0 {
-		t.Fatalf("/readyz with the bus frozen gave no 503 at its budget, %s past its arrival (%s): its deadline is still armed at %v - a bus that stopped answering must be reported inside the budget",
-			healthzBudget, budgetEnd, pending)
-	}
 	want := readyzAnswer{code: http.StatusServiceUnavailable, status: "unavailable", err: "nats unavailable"}
 	if got := readReadyz(t, testwait.Receive(t, "/readyz with the bus frozen to answer at its budget", answered).Result()); got != want {
 		t.Fatalf("/readyz with the bus frozen = %+v, want 503 unavailable with the error %q", got, want.err)
