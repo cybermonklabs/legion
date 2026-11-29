@@ -195,12 +195,11 @@ func TestEnqueueStartTakesTheOlderOfTwoOwedRows(t *testing.T) {
 // A start written in place of an owed start keeps where the owed start's working copy starts
 // (SuperviseRequest.StartAt) when it names no place of its own and serves the same generation. The
 // owed row is a next change's first start, waiting in the outbox behind the issue's branch row,
-// and the start written over it before it runs — the operator's retry of the phase's worker, which
-// names no place (workflow's restart) — is the one that reaches the worker. Written with its own
-// payload alone, that start left the worker on whatever working copy it held, and no other start
-// of the generation moves it to the branch. A start that names its own place keeps it, an owed row
-// of another generation gives nothing, and an owed row that names no place gives none; each case
-// leaves the issue one start.
+// and the start written over it before it runs, which names no place of its own, is the one that
+// reaches the worker. Written with its own payload alone, that start left the worker on whatever
+// working copy it held, and no other start of the generation moves it to the branch. A start
+// that names its own place keeps it, an owed row of another generation gives nothing, and an
+// owed row that names no place gives none; each case leaves the issue one start.
 func TestAStartThatReplacesAnOwedStartKeepsItsStartAtTheBranch(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
