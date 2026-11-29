@@ -51,6 +51,14 @@ const legionIssueDeltaDue = 5 * time.Second
 // listenerConnected is the note a hub makes once its listener holds its LISTEN.
 func listenerConnected(note deliveryHubNote) bool { return note.what == "connected" }
 
+// notified matches the note a hub makes once it has routed the notification on channel with
+// payload, every mark it makes for it made (onNotify).
+func notified(channel, payload string) func(deliveryHubNote) bool {
+	return func(note deliveryHubNote) bool {
+		return note.what == "notified" && note.channel == channel && note.payload == payload
+	}
+}
+
 // legionIssuePage is one page's view of an issue at one hub: the hub it subscribed at (named A or
 // B in failures), the socket it reads, the key the hub holds its view under, which the hub's notes
 // name (deliveryHubNote.view), the body it holds, and the lane its deltas' send times are read in
@@ -112,7 +120,7 @@ func (p *legionIssuePage) next(t *testing.T, stored time.Time, set ...string) wi
 	took := sent.Sub(stored)
 	t.Logf("hub %s sent %s's delta %v after its store", p.hub, p.key, took.Round(time.Millisecond))
 	if late := took - legionIssueDeltaDue; p.lane == benchtime.OnTheClock && late > 0 {
-		t.Fatalf("hub %s sent %s's delta %v past the 5 s after its store that the live view promises", p.hub, p.key, late.Round(time.Millisecond))
+		t.Fatalf("hub %s sent %s's delta %v past the %v after its store that the live view promises", p.hub, p.key, late.Round(time.Millisecond), legionIssueDeltaDue)
 	}
 	raw, err := json.Marshal(delta)
 	if err != nil {
@@ -177,9 +185,7 @@ func (p *legionIssuePage) mark(t *testing.T) int {
 // and its notes can.
 func (p *legionIssuePage) unread(t *testing.T, start int, row, channel, payload string) {
 	t.Helper()
-	p.rig.waitFor(t, start, fmt.Sprintf("%s: hub %s to route the notification on %s of %q", row, p.hub, channel, payload), func(note deliveryHubNote) bool {
-		return note.what == "notified" && note.channel == channel && note.payload == payload
-	})
+	p.rig.waitFor(t, start, fmt.Sprintf("%s: hub %s to route the notification on %s of %q", row, p.hub, channel, payload), notified(channel, payload))
 	if owed := p.rig.owesView(p.view); owed != "" {
 		t.Fatalf("%s: once hub %s routed the notification on %s of %q, it owes %s's view (%s) %s, want nothing", row, p.hub, channel, payload, p.key, p.view, owed)
 	}
@@ -226,7 +232,7 @@ func announce(t *testing.T, rig *hubRig, project string) time.Time {
 
 // TestAnIssuesLegionLiveView is the plan's live rows (legionLiveViewRows) in the lane every run
 // makes: each delta's send time after its store is logged and held to no figure, and each hub's
-// quiet window is spared once it has routed the store's notification (hurry).
+// quiet window is passed once it has routed the store's notification (passQuietWindow).
 func TestAnIssuesLegionLiveView(t *testing.T) {
 	t.Parallel()
 	legionLiveViewRows(t, benchtime.EveryRun)
@@ -266,26 +272,26 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 	// own, which hears what hub A's process writes only through Postgres.
 	handlerB, databaseB, depsB := newTestServer(t, testServerOptions{store: storetest.SecondProcess(t, rig.database)})
 	rigB := hubOn(t, handlerB, databaseB, depsB, newNoonHubClock(), nil)
-	// notesAt answers how many notes each hub, A then B, has made, which hurry reads the notes after.
+	// notesAt answers how many notes each hub, A then B, has made, which passQuietWindow reads the
+	// notes after.
 	notesAt := func() [2]int { return [2]int{rig.mark(), rigB.mark()} }
-	// hurry spares a row the hub's quiet window (viewQuiet) in the lane every run makes. Once a hub
-	// has routed the store's notification, on channel with payload, since from (its "notified"
-	// note), the marks that notification makes are made (onNotify), and an advance of the hub's
-	// clock by viewQuiet makes their recompute due at once: it fires the timer the hub armed for
-	// it, or the arm that follows finds its moment reached (fakeHubClock). A notification heard
-	// late, or one more after it, costs the row only the quiet window it would have waited anyway.
+	// passQuietWindow spares a row the hub's quiet window (viewQuiet) in the lane every run makes.
+	// Once a hub has routed the store's notification, on channel with payload, since from (its
+	// "notified" note), the marks that notification makes are made (onNotify), and an advance of
+	// the hub's clock by viewQuiet makes their recompute due at once: it fires the timer the hub
+	// armed for it, or the arm that follows finds its moment reached (fakeHubClock). A notification
+	// heard late, or one more after it, costs the row only the quiet window it would have waited
+	// anyway.
 	// These rows prove nothing by the quiet window, which TestABurstCoalescesIntoOneRecompute
 	// holds. On the clock the hub's clock runs with the wall clock alone, so the twin reads each
 	// delta's send time on the path production takes, quiet window and all.
-	hurry := func(from [2]int, channel, payload string) {
+	passQuietWindow := func(from [2]int, channel, payload string) {
 		t.Helper()
 		if lane == benchtime.OnTheClock {
 			return
 		}
 		for i, hub := range []*hubRig{rig, rigB} {
-			hub.waitFor(t, from[i], fmt.Sprintf("hub %c to route the notification on %s of %q", 'A'+i, channel, payload), func(note deliveryHubNote) bool {
-				return note.what == "notified" && note.channel == channel && note.payload == payload
-			})
+			hub.waitFor(t, from[i], fmt.Sprintf("hub %c to route the notification on %s of %q", 'A'+i, channel, payload), notified(channel, payload))
 			hub.clock.Advance(viewQuiet)
 		}
 	}
@@ -361,7 +367,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 	seedLegionRead(t, rig.database, "LIVE", body.read.At, "")
 	from := notesAt()
 	stored := announce(t, rig, "LIVE")
-	hurry(from, legion.StateChannel, "LIVE")
+	passQuietWindow(from, legion.StateChannel, "LIVE")
 	for _, page := range pages {
 		page.step(t, stored, body, "read", "state")
 	}
@@ -371,7 +377,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 	observe("LIVE", "LIVE-1", claim+"tester", `"working"`, tick())
 	from = notesAt()
 	stored = announce(t, rig, "LIVE")
-	hurry(from, legion.StateChannel, "LIVE")
+	passQuietWindow(from, legion.StateChannel, "LIVE")
 	for _, page := range pages {
 		page.step(t, stored, body, "state")
 	}
@@ -381,7 +387,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 	observe("LIVE", "LIVE-1", legion.FieldSlot, `1`, tick())
 	from = notesAt()
 	stored = announce(t, rig, "LIVE")
-	hurry(from, legion.StateChannel, "LIVE")
+	passQuietWindow(from, legion.StateChannel, "LIVE")
 	for _, page := range pages {
 		page.step(t, stored, body, "state")
 	}
@@ -392,7 +398,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 		`{"cap": 2, "active": [], "waiting": ["LIVE-3", "LIVE-1", "LIVE-4"], "blocked": []}`, tick())
 	from = notesAt()
 	stored = announce(t, rig, "LIVE")
-	hurry(from, legion.StateChannel, "LIVE")
+	passQuietWindow(from, legion.StateChannel, "LIVE")
 	for _, page := range pages {
 		page.step(t, stored, body, "state")
 	}
@@ -403,7 +409,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 	seedLegionRead(t, rig.database, "LIVE", body.read.At, failure)
 	from = notesAt()
 	stored = announce(t, rig, "LIVE")
-	hurry(from, legion.StateChannel, "LIVE")
+	passQuietWindow(from, legion.StateChannel, "LIVE")
 	for _, page := range pages {
 		page.step(t, stored, body, "read")
 	}
@@ -413,7 +419,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 	seedLegionRead(t, rig.database, "LIVE", body.read.At, "")
 	from = notesAt()
 	stored = announce(t, rig, "LIVE")
-	hurry(from, legion.StateChannel, "LIVE")
+	passQuietWindow(from, legion.StateChannel, "LIVE")
 	for _, page := range pages {
 		page.step(t, stored, body, "read")
 	}
@@ -422,7 +428,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 	from = notesAt()
 	putStepOK(t, rig.handler, "LIVE-1", uuid.NewString(), implementerStart(daemonSessionOf("LIVE")))
 	stored = time.Now()
-	hurry(from, workflowstore.RunsChannel, "LIVE-1")
+	passQuietWindow(from, workflowstore.RunsChannel, "LIVE-1")
 	for _, page := range pages {
 		page.runsRise(t, stored, body, "L-8, a step write that makes a run")
 	}
@@ -432,7 +438,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 	putRatingOK(t, rig.handler, "LIVE-1", uuid.NewString(), withFields(retroIdentity(daemonSessionOf("LIVE"), 1),
 		map[string]any{"rating": 4, "rating_reason": "The plan fit the work."}))
 	stored = time.Now()
-	hurry(from, workflowstore.RunsChannel, "LIVE-1")
+	passQuietWindow(from, workflowstore.RunsChannel, "LIVE-1")
 	for _, page := range pages {
 		page.runsRise(t, stored, body, "L-9, a rating write that makes a retro's record")
 	}
@@ -484,7 +490,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 	from = notesAt()
 	putStepOK(t, rig.handler, "LIVE-1", uuid.NewString(), implementerStart(daemonSessionOf("LIVE")))
 	stored = time.Now()
-	hurry(from, workflowstore.RunsChannel, "LIVE-1")
+	passQuietWindow(from, workflowstore.RunsChannel, "LIVE-1")
 	for _, page := range pages {
 		page.runsRise(t, stored, body, "L-12, run B's write, committed while run A's is open")
 	}
@@ -493,7 +499,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 		t.Fatalf("L-12: commit run A's write: %v", err)
 	}
 	stored = time.Now()
-	hurry(from, workflowstore.RunsChannel, "LIVE-1")
+	passQuietWindow(from, workflowstore.RunsChannel, "LIVE-1")
 	for _, page := range pages {
 		page.runsRise(t, stored, body, "L-12, run A's write, which began first and committed last")
 	}
@@ -514,7 +520,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 	from = notesAt()
 	putStepOK(t, rig.handler, "BARE-1", uuid.NewString(), implementerStart(daemonSessionOf("BARE")))
 	stored = time.Now()
-	hurry(from, workflowstore.RunsChannel, "BARE-1")
+	passQuietWindow(from, workflowstore.RunsChannel, "BARE-1")
 	for _, page := range barePages {
 		page.runsRise(t, stored, bare, "L-16, a run of an issue of a project that names no daemon")
 	}
@@ -524,7 +530,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 	from = notesAt()
 	nameLegionDaemon(t, rig.handler, "BARE", "http://legion-bare.internal:13370")
 	stored = time.Now()
-	hurry(from, legion.StateChannel, "BARE")
+	passQuietWindow(from, legion.StateChannel, "BARE")
 	named := legionIssueBody{configured: true, state: &legionIssueWant{
 		phase: "implementing", since: started, roles: []wireLegionRole{{"implementer", "working"}}, blockedBy: []string{},
 	}, read: &wireLegionRead{At: firstRead, OK: true}}
@@ -543,7 +549,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 		t.Fatalf("L-18: remove BARE's daemon: status=%d body=%s, want 204", removed.Code, removed.Body.String())
 	}
 	stored = time.Now()
-	hurry(from, legion.StateChannel, "BARE")
+	passQuietWindow(from, legion.StateChannel, "BARE")
 	for _, page := range barePages {
 		if after := page.step(t, stored, bare, "configured", "read", "state").RunsRevision; after != revisions[page] {
 			t.Fatalf("L-18: %s's runs revision went from %d to %d as its daemon was removed, want it kept", page.what(), revisions[page], after)
@@ -554,7 +560,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 	from = notesAt()
 	putStepOK(t, rig.handler, "BARE-1", uuid.NewString(), implementerStart(daemonSessionOf("BARE")))
 	stored = time.Now()
-	hurry(from, workflowstore.RunsChannel, "BARE-1")
+	passQuietWindow(from, workflowstore.RunsChannel, "BARE-1")
 	for _, page := range barePages {
 		page.runsRise(t, stored, bare, "L-19, a run once the daemon was removed again")
 	}

@@ -133,7 +133,7 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
 	// (ensureSearchTermStats), appends none. So once no pending row is left, every event of the
 	// setup committed before the relay's start reads the log (firstRelayCursor) and LISTENs: none
 	// stands above its first cursor, and none of their notifications reaches it.
-	awaitDocumentsSettled(t, database)
+	awaitNoSettlementPending(t, database)
 	relay, fake, horizon, reads := newCadenceRelay(t, deps, database, coalesce)
 	subscription, _, _ := subscribeRelay(t, relay)
 	// The listener's first LISTEN wakes one catch-up read, a coalescing window later; once it has
@@ -191,13 +191,13 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
 	}
 }
 
-// awaitDocumentsSettled waits until no document of the test's own database owes a settlement:
+// awaitNoSettlementPending waits until no document of the test's own database owes a settlement:
 // doc_settlements_pending holds no row. A write that seeds or edits a document commits the row
 // with the update, and the settlement covering that update deletes it in the transaction that
 // commits the settlement's own writes, its events among them (docs' clearSettlementPending), so
 // once no row is left every settlement armed before the wait began has committed. Its one bound
 // is the test binary's deadline (testwait.Until).
-func awaitDocumentsSettled(t *testing.T, database *store.Store) {
+func awaitNoSettlementPending(t *testing.T, database *store.Store) {
 	t.Helper()
 	testwait.Until(t, "every document of the setup to be settled (the documents doc_settlements_pending still names)", func() (string, bool) {
 		var pending []string
@@ -309,9 +309,10 @@ func settleCadenceRelay(t *testing.T, relay *eventStreamRelay, fake *clocktest.F
 
 // requireCadenceRelayAtRest fails the test when the relay has a read due after last, the read it
 // reported last: an immediate re-read (last left a gap unproven), a notification pending, or a
-// timer armed on fake short of its hour's fallback; or when it reported a read after last. Its
-// generation reads only when one of the first three comes due (eventStreamRelay.run), so a relay
-// with none observes nothing until a notification, however long it is left.
+// timer armed on fake short of its fallback (relay.gapFallback, an hour); or when it reported a
+// read after last. Its generation reads only when one of the first three comes due
+// (eventStreamRelay.run), so a relay with none observes nothing until a notification, however
+// long it is left.
 func requireCadenceRelayAtRest(t *testing.T, relay *eventStreamRelay, fake *clocktest.Fake, reads <-chan relayRead, last relayRead, what string) {
 	t.Helper()
 	if last.gap == events.GapUnproven {
@@ -321,8 +322,8 @@ func requireCadenceRelayAtRest(t *testing.T, relay *eventStreamRelay, fake *cloc
 		t.Fatalf("%s has a notification pending", what)
 	}
 	for _, at := range fake.Armed() {
-		if at.Sub(fake.Now()) < time.Hour {
-			t.Fatalf("%s has a timer armed for %s, %s from now, want none before its hour's fallback", what, at.Format(time.RFC3339Nano), at.Sub(fake.Now()))
+		if at.Sub(fake.Now()) < relay.gapFallback {
+			t.Fatalf("%s has a timer armed for %s, %s from now, want none before its %s fallback", what, at.Format(time.RFC3339Nano), at.Sub(fake.Now()), relay.gapFallback)
 		}
 	}
 	if untaken := len(reads); untaken != 0 {

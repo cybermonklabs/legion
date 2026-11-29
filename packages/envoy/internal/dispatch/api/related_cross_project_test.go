@@ -148,22 +148,21 @@ func seedAnsweredQuestion(
 	return id
 }
 
-// crossProjectCheck runs one check whose write is a question, as an ask create runs it.
+// crossProjectInput is the input of one check whose write is a question, as an ask create runs it.
+func crossProjectInput(project string) relatedInput {
+	return relatedInput{project: project, text: crossProjectQuestion, title: crossProjectQuestion, question: true}
+}
+
+// crossProjectCheck runs one check whose write is a question (crossProjectInput).
 func crossProjectCheck(srv *server, project string) *model.Suggestions {
-	return srv.relatedCheck(context.Background(), relatedInput{
-		project: project, text: crossProjectQuestion, title: crossProjectQuestion, question: true,
-	})
+	return srv.relatedCheck(context.Background(), crossProjectInput(project))
 }
 
 // crossProjectCheckOnTheSide runs crossProjectCheck's check on ctx, on a goroutine of its own, so
 // the case can move the check's clock while it waits, and answers the channel its answer comes on.
 func crossProjectCheckOnTheSide(ctx context.Context, srv *server, project string) <-chan *model.Suggestions {
 	answered := make(chan *model.Suggestions, 1)
-	go func() {
-		answered <- srv.relatedCheck(ctx, relatedInput{
-			project: project, text: crossProjectQuestion, title: crossProjectQuestion, question: true,
-		})
-	}()
+	go func() { answered <- srv.relatedCheck(ctx, crossProjectInput(project)) }()
 	return answered
 }
 
@@ -716,8 +715,6 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 	if len(suggestions.OtherProjects) != 0 {
 		t.Fatalf("offered %+v, want none: with no vector there is nothing to search another project by", suggestions.OtherProjects)
 	}
-	t.Logf("with the embedder held, the check answered once its clock reached the %s meaning deadline, with the keyword item %s, the note %q and no cross-project item",
-		relatedMeaningAllowance, keyword, suggestions.SearchNote)
 }
 
 // The cross-project query alone overrunning costs the check nothing but its own items: the
@@ -805,9 +802,6 @@ func TestCrossProjectRelatedQueryOverrunningKeepsTheOneProjectAnswer(t *testing.
 			err, context.Canceled, meaningDeadline)
 	}
 	held.release()
-	t.Logf("with the leg held, the write answered once its clock reached the %s grace, short of the %s meaning deadline, "+
-		"with the same-project items whole, no cross-project item and the leg's read ended",
-		crossProjectGrace, relatedMeaningAllowance)
 }
 
 // A cross-project query that fails leaves the same answer, and records no reason: the leg is
@@ -844,8 +838,6 @@ func TestCrossProjectRelatedQueryFailingKeepsTheOneProjectAnswer(t *testing.T) {
 	if len(rows) != 1 || rows[0].Outcome == relatedNotMade || rows[0].Reason != nil {
 		t.Fatalf("related_checks = %+v, want one row made, with no reason recorded", rows)
 	}
-	t.Logf("with the cross-project read failing, the write answered found by meaning and keywords, " +
-		"with no cross-project item and no reason recorded")
 }
 
 // heldReadKey marks the context of the one check whose cross-project read heldCrossProjectRead
@@ -972,9 +964,6 @@ func TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft(t *testing.T) {
 			err, context.DeadlineExceeded)
 	}
 	held.release()
-	t.Logf("with the leg held and less than the %s grace left, the check answered once its clock reached the meaning deadline "+
-		"(%s from its start), by meaning and keywords, with the same-project items whole and no cross-project item",
-		crossProjectGrace, relatedMeaningAllowance)
 }
 
 // The statement filters the asks it must not offer rather than paging past them: two asks that
