@@ -34,8 +34,8 @@ func patchIssue(t *testing.T, handler http.Handler, key string, body map[string]
 	}
 }
 
-// githubIssueLink is the external_links value of one link to a GitHub issue.
-func githubIssueLink(url string) []map[string]string {
+// githubIssueLinks is the external_links value of one link to a GitHub issue.
+func githubIssueLinks(url string) []map[string]string {
 	return []map[string]string{{"url": url, "kind": "github_issue"}}
 }
 
@@ -66,7 +66,7 @@ func TestATieMadeAfterAMergeIsFollowedAtTheResultsRead(t *testing.T) {
 				return issueInRepository(t, handler, "RMTA", "acme/widgets", "Cited").Key, "", "A change", "Fixes #81."
 			},
 			tie: func(t *testing.T, handler http.Handler, check, _ string) {
-				patchIssue(t, handler, check, map[string]any{"external_links": githubIssueLink("https://github.com/acme/widgets/issues/81")})
+				patchIssue(t, handler, check, map[string]any{"external_links": githubIssueLinks("https://github.com/acme/widgets/issues/81")})
 			},
 		},
 		{
@@ -103,12 +103,12 @@ func TestATieMadeAfterAMergeIsFollowedAtTheResultsRead(t *testing.T) {
 				first := issueInRepository(t, handler, "RMTD", "acme/widgets", "First")
 				second := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 					map[string]any{"project": "RMTD", "title": "Second", "spec": "A spec\n"}, "alice"))
-				patchIssue(t, handler, first.Key, map[string]any{"external_links": githubIssueLink("https://github.com/acme/widgets/issues/82")})
+				patchIssue(t, handler, first.Key, map[string]any{"external_links": githubIssueLinks("https://github.com/acme/widgets/issues/82")})
 				return second.Key, first.Key, "A change", "Fixes #82."
 			},
 			tie: func(t *testing.T, handler http.Handler, check, stored string) {
 				patchIssue(t, handler, stored, map[string]any{"external_links": []map[string]string{}})
-				patchIssue(t, handler, check, map[string]any{"external_links": githubIssueLink("https://github.com/acme/widgets/issues/82")})
+				patchIssue(t, handler, check, map[string]any{"external_links": githubIssueLinks("https://github.com/acme/widgets/issues/82")})
 			},
 		},
 	} {
@@ -190,7 +190,7 @@ func TestAMergedHeadBesideAnOpenRowOfTheSameCommitComparesAtTheFirstRead(t *test
 					t.Fatalf("store the open row of #91: %v", err)
 				}
 			}
-			patchIssue(t, handler, check, map[string]any{"external_links": githubIssueLink("https://github.com/acme/widgets/issues/81")})
+			patchIssue(t, handler, check, map[string]any{"external_links": githubIssueLinks("https://github.com/acme/widgets/issues/81")})
 			fake.answers(func(repo, sha string) string {
 				pulls := mergedPullBody(repo, 81, sha, "A change", "Fixes #81.")
 				if withOpen {

@@ -18,7 +18,7 @@ func (s *server) getDeliveryAttribution(w http.ResponseWriter, r *http.Request) 
 	}
 	counts, err := s.deps.Attributor.ReadAttributionCounts(r.Context(), s.deps.Store.Pool)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, counts)
