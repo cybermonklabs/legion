@@ -42,6 +42,13 @@ func socketURL(serverURL, id string) string {
 		"?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
 }
 
+// readGiveUp is the moment the shared wait gives up (testwait.GiveUpAt) as a socket's read
+// deadline: the zero time, so no deadline, under -timeout 0, where the shared wait has no end.
+func readGiveUp(t testing.TB) time.Time {
+	deadline, _ := testwait.GiveUpAt(t)
+	return deadline
+}
+
 // admitSocket opens id's document socket as alice's browser does and returns it once the room has
 // sent the first frame of its sync, so the socket's admission, and a cold room's load, are done.
 // The read of that frame gives up where the test's waits do (testwait.GiveUpAt), so a cold room
@@ -57,9 +64,7 @@ func admitSocket(t *testing.T, serverURL, id, what string) *gws.Conn {
 		t.Fatalf("%s: the socket was refused (%s: %v), want it admitted", what, status, err)
 	}
 	testcleanup.Add(t, func() { _ = connection.Close() })
-	if deadline, bounded := testwait.GiveUpAt(t); bounded {
-		_ = connection.SetReadDeadline(deadline)
-	}
+	_ = connection.SetReadDeadline(readGiveUp(t))
 	if _, message, err := connection.ReadMessage(); err != nil {
 		t.Fatalf("%s: the socket's first frame = %q (%v), want the room's sync", what, message, err)
 	}
@@ -239,9 +244,7 @@ func TestAWarmSocketOpenRendersNothingAndAColdOpenRendersOnce(t *testing.T) {
 		t.Fatalf("open the room an update took outside the schema: response=%v err=%v, want an upgrade the server closes", response, err)
 	}
 	testcleanup.Add(t, func() { _ = connection.Close() })
-	if deadline, bounded := testwait.GiveUpAt(t); bounded {
-		_ = connection.SetReadDeadline(deadline)
-	}
+	_ = connection.SetReadDeadline(readGiveUp(t))
 	_, message, err := connection.ReadMessage()
 	var closed *gws.CloseError
 	if !errors.As(err, &closed) || closed.Code != documentSchemaCloseCode {
@@ -293,9 +296,7 @@ func TestAPreloadOvertakenByTheRoomsLoadIsReleasedWhileItsSocketStaysOpen(t *tes
 	}
 	testcleanup.Add(t, func() { _ = overtakenSocket.connection.Close() })
 	// Both reads below give up where the test's waits do (testwait.GiveUpAt).
-	if deadline, bounded := testwait.GiveUpAt(t); bounded {
-		_ = overtakenSocket.connection.SetReadDeadline(deadline)
-	}
+	_ = overtakenSocket.connection.SetReadDeadline(readGiveUp(t))
 	if _, message, err := overtakenSocket.connection.ReadMessage(); err != nil {
 		t.Fatalf("the overtaken socket's first frame = %q (%v), want the room's sync", message, err)
 	}
@@ -382,6 +383,18 @@ func warmRooms(t *testing.T, service *Service, ids []string) {
 	})
 }
 
+// shutDownAtTheEnd shuts service down in t's cleanup, through the shared wait (docstest.Shutdown
+// on testwait.Context), and fails t with the error Shutdown answers. It runs where t's cleanups,
+// last in first out, put it: a cleanup registered after it runs before it.
+func shutDownAtTheEnd(t *testing.T, service *Service) {
+	t.Helper()
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
+}
+
 // cappedService is a document service on a database of its own, served to the test's browsers,
 // with the room cap and the connection cap given (Deps.MaxLiveRooms, Deps.MaxDocConnections), as
 // DISPATCH_MAX_LIVE_ROOMS and DISPATCH_MAX_DOC_CONNECTIONS set them. Its rooms leave only through a
@@ -402,11 +415,7 @@ func cappedService(t *testing.T, rooms, connections int) (*Service, *httptest.Se
 		MaxDocConnections: connections,
 		RoomIdleTimeout:   heldRoomIdleTimeout,
 	})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	shutDownAtTheEnd(t, service)
 	return service, newTestServer(t, service)
 }
 
@@ -649,9 +658,7 @@ func TestAPreloadOfferedAfterAnEarlierRoomsLateUnloadIsNotKeptWhileTheRoomIsLoad
 		t.Fatalf("the held cold socket was refused (%v), want it admitted to the resident room", socket.err)
 	}
 	testcleanup.Add(t, func() { _ = socket.connection.Close() })
-	if deadline, bounded := testwait.GiveUpAt(t); bounded {
-		_ = socket.connection.SetReadDeadline(deadline)
-	}
+	_ = socket.connection.SetReadDeadline(readGiveUp(t))
 	if _, message, err := socket.connection.ReadMessage(); err != nil {
 		t.Fatalf("the held socket's first frame = %q (%v), want the room's sync", message, err)
 	}
@@ -671,8 +678,6 @@ func TestAPreloadOfferedWhileTheRoomLoadsIsReleasedAtThatLoad(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocuments(t, database, 1)[0]
 	reading, release := make(chan struct{}), make(chan struct{})
-	var releaseOnce sync.Once
-	letLoad := func() { releaseOnce.Do(func() { close(release) }) }
 	// The load holds inside its own read of the store, once that read has returned and before
 	// Load hands it back, which is where LoadDoc makes it: after takePreload has found nothing.
 	store := &insideFirstLoadStore{VersionedStore: NewPgVersioned(database), room: artifactID, during: func() {
@@ -688,18 +693,13 @@ func TestAPreloadOfferedWhileTheRoomLoadsIsReleasedAtThatLoad(t *testing.T) {
 		Origins:     testOrigins,
 		Settle:      time.Hour,
 	})
-	testcleanup.Add(t, func() {
-		letLoad()
-		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	shutDownAtTheEnd(t, service)
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, server.Close)
 	// Registered after the server, so it runs before the server's Close, which waits for the cold
 	// socket's handler: a row that fails while the room's load is held lets the load go rather than
 	// leave that handler waiting on it until the socket's dial gives up.
-	testcleanup.Add(t, letLoad)
+	letLoad := letGoOnCleanup(t, release)
 	offered := make(chan struct{})
 	var offeredOnce sync.Once
 	service.afterSocketPreload = func(room string, _ *persistence.LoadResult) {
@@ -726,9 +726,7 @@ func TestAPreloadOfferedWhileTheRoomLoadsIsReleasedAtThatLoad(t *testing.T) {
 		t.Fatalf("the cold socket was refused (%v), want it admitted to the resident room", socket.err)
 	}
 	testcleanup.Add(t, func() { _ = socket.connection.Close() })
-	if deadline, bounded := testwait.GiveUpAt(t); bounded {
-		_ = socket.connection.SetReadDeadline(deadline)
-	}
+	_ = socket.connection.SetReadDeadline(readGiveUp(t))
 	if _, message, err := socket.connection.ReadMessage(); err != nil {
 		t.Fatalf("the cold socket's first frame = %q (%v), want the room's sync", message, err)
 	}
@@ -772,9 +770,7 @@ func TestTheUpgradeThroughTheProcessHeaderWriterNamesTheProcess(t *testing.T) {
 	if err := connection.WriteMessage(gws.BinaryMessage, []byte("frame")); err != nil {
 		t.Fatalf("write a frame: %v", err)
 	}
-	if deadline, bounded := testwait.GiveUpAt(t); bounded {
-		_ = connection.SetReadDeadline(deadline)
-	}
+	_ = connection.SetReadDeadline(readGiveUp(t))
 	if _, message, err := connection.ReadMessage(); err != nil || string(message) != "frame" {
 		t.Fatalf("the echoed frame = %q (%v), want %q", message, err, "frame")
 	}

@@ -20,7 +20,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -683,12 +682,8 @@ func TestAnUploadOnOneProcessClearsTheAuthorItReadFromTheStore(t *testing.T) {
 func TestARoomsHeldUpdatesStayBoundedAcrossManyAppendsAndAnUpload(t *testing.T) {
 	t.Parallel()
 	// appends/2 is the run folded before the uncredited append and appends-appends/2-1 the run held
-	// after it; the check below keeps each longer than the bound the comment above names.
+	// after it: compactMinRows+1 each, longer than the bound the comment above names.
 	const appends = 2*compactMinRows + 3
-	if folded, held := appends/2, appends-appends/2-1; min(folded, held) <= compactMinRows {
-		t.Fatalf("%d appends fold a run of %d and hold %d one by one, want each longer than the compaction's row count (compactMinRows, %d)",
-			appends, folded, held, compactMinRows)
-	}
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	taskA, _ := newTestServiceInstance(t, database)
@@ -704,9 +699,8 @@ func TestARoomsHeldUpdatesStayBoundedAcrossManyAppendsAndAnUpload(t *testing.T) 
 	}
 	hold := &instance.hold
 	// The appends below reach the store directly, which touches no room, so the room is kept
-	// resident past ygo's idle timeout (a minute) by reading it, every fiftieth of the run and at
-	// least at every append, and must stay the instance the hold is of.
-	const keepResidentEvery = max(1, appends/50)
+	// resident past ygo's idle timeout (a minute) by reading it after every append, and must stay
+	// the instance the hold is of.
 	keepResident := func() {
 		t.Helper()
 		if err := taskA.warmLiveDocument(context.Background(), artifactID); err != nil {
@@ -728,11 +722,8 @@ func TestARoomsHeldUpdatesStayBoundedAcrossManyAppendsAndAnUpload(t *testing.T) 
 			credited = creditOf(&alice, alice)
 		}
 		appendCreditedTo(t, taskA, artifactID, credited, instance)
-		if index%keepResidentEvery == 0 {
-			keepResident()
-		}
+		keepResident()
 	}
-	keepResident()
 	before := heldEntries(hold)
 	t.Logf("before the upload: %d held entries past the loaded head", before)
 	if want := appends - appends/2 - 1; before != want {
@@ -1234,11 +1225,7 @@ func TestTwoVersionsBeforeAnAppendAsksForTheLockListItsAuthorOnce(t *testing.T) 
 		Origins:     testOrigins,
 		Settle:      time.Hour,
 	})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	shutDownAtTheEnd(t, service)
 	// Registered after the shutdown, so it runs first: a row that fails while bob's append is held
 	// lets it go rather than leave the shutdown waiting on it.
 	testcleanup.Add(t, func() {

@@ -33,7 +33,7 @@ const graphstoreDirectory = "internal/dispatch/graphstore"
 
 // storeWriteFunctions are the calls a write of graph_nodes and graph_tuples from outside this
 // package goes through (graphstoretest.WriteFunctions), the same ones docs' register of the
-// tree's passes scans for (storeWriterCall), and the session writers beside them, held in
+// tree's passes scans for (storeWriterCalls), and the session writers beside them, held in
 // graphstoretest so api's scan of the projections' writers reads the same list. A write that
 // holds a statement of its own instead is found by rawStoreWrite, and none outside this package
 // may hold one.

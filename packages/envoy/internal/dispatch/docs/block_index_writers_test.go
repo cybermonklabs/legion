@@ -714,9 +714,10 @@ var projectedWrite = regexp.MustCompile(`(?is)\b(` + strings.Join(tableWrites, "
 var storeWriters = graphstoretest.WriteFunctions()
 
 // projectionRead matches one read of either side of a projection: a projected table or the
-// store. A `delete from` is a write and no read, so the match takes the delete with it, and the
-// first group says it is one.
-var projectionRead = regexp.MustCompile(`(?is)(\bdelete\s+)?\b(?:from|join)\s+(document_blocks|block_refs|comments|graph_nodes|graph_tuples|graph_tuples_current)\b`)
+// store, projectedTables and graph_tuples_current. A `delete from` is a write and no read, so the
+// match takes the delete with it, and the first group says it is one.
+var projectionRead = regexp.MustCompile(`(?is)(\bdelete\s+)?\b(?:from|join)\s+(` +
+	strings.Join(projectedTables, "|") + `|graph_tuples_current)\b`)
 
 // goLineComment matches a whole line of Go comment, which the tree writes its reasoning in: one
 // of them spells out an update of a projected table in prose, and reading the prose as a

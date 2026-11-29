@@ -41,11 +41,12 @@ const deepDeleteDatabaseEnv = "DOCS_DEEP_DELETE_DATABASE_URL"
 // The child is a new process (stacktest.Under), so a storetest.Open of its own would migrate a
 // template of its own before it cloned it, which takes longer than the rest of the child's run.
 // The parent instead clones the test's database from the template its own process migrates once,
-// and hands that database to the child through the environment (deepDeleteDatabaseEnv); the child
-// connects to it and migrates nothing. A child run by hand, with no such database named, clones
-// one of its own.
+// and hands that database to the child through the child's environment (deepDeleteDatabaseEnv,
+// which Under adds to it); the child connects to it and migrates nothing. A child run by hand,
+// with no such database named, clones one of its own. The chain is built in the child process,
+// so the parent, which holds little, runs beside the other tests.
 func TestDeletingADeeplyNestedLiveTreeNeedsNoStackPerLevel(t *testing.T) {
-	// Not parallel: it hands the child its database through t.Setenv.
+	t.Parallel()
 	const (
 		// stackCap is the child's goroutine stack cap, in bytes.
 		stackCap = 2 << 20
@@ -56,11 +57,12 @@ func TestDeletingADeeplyNestedLiveTreeNeedsNoStackPerLevel(t *testing.T) {
 		levels      = 5*stackCap/(2*recursiveFrame) + 1
 		levelsPerUp = 5_000
 	)
-	if os.Getenv(deepDeleteDatabaseEnv) == "" {
-		t.Setenv(deepDeleteDatabaseEnv, storetest.Open(t).Pool.Config().ConnString())
+	databaseURL := os.Getenv(deepDeleteDatabaseEnv)
+	if databaseURL == "" {
+		databaseURL = storetest.Open(t).Pool.Config().ConnString()
 	}
 	stacktest.Under(t, stackCap, func(t *testing.T) {
-		database, err := store.Open(context.Background(), os.Getenv(deepDeleteDatabaseEnv))
+		database, err := store.Open(context.Background(), databaseURL)
 		if err != nil {
 			t.Fatalf("open the database the parent cloned, %s: %v", deepDeleteDatabaseEnv, err)
 		}
@@ -153,5 +155,5 @@ func TestDeletingADeeplyNestedLiveTreeNeedsNoStackPerLevel(t *testing.T) {
 		if state.failed != nil {
 			t.Fatalf("the delete failed the live room: %v", state.failed)
 		}
-	})
+	}, deepDeleteDatabaseEnv+"="+databaseURL)
 }

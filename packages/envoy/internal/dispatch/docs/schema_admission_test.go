@@ -32,13 +32,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// liveProcessAge is the heartbeat age of a live process's row (fleetProcess): an hour ahead of
+// the database's now(), so the process counts as live (processes.Live) at every read the test
+// makes, however long the machine takes before it, and no verdict leans on
+// processes.LiveWindow not having passed.
+const liveProcessAge = -time.Hour
+
 // fleetProcess writes the server_processes row of another server process straight into the
 // registry: one that reads schema version, creates up to creatable and registers owner lock
 // protocol ownerLockProtocol, whose last heartbeat is age before the database's now(); a negative
-// age puts it that far ahead. A live process's row takes -time.Hour, so the process counts as live
-// (processes.Live) at every read the test makes, however long the machine takes before it, and no
-// verdict leans on processes.LiveWindow not having passed. A version of 0 is the row of a build
-// that predates the fleet columns.
+// age puts it that far ahead. A live process's row takes liveProcessAge. A version of 0 is the row
+// of a build that predates the fleet columns.
 //
 // The owner lock protocol is the row's build's, as it registers it: store.OwnerLockProtocol for
 // this build and every build after it (processes.admit), and 0, the column's default, for a build
@@ -87,7 +91,7 @@ func TestTheNextBuildsFleetProcessWaitsForNoOwnerLock(t *testing.T) {
 		t.Fatal("the owner lock's transaction holds no owner lock gate, so this cannot tell a row that waits for it from one that does not")
 	}
 	version := pmdoc.SchemaVersion()
-	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, -time.Hour)
+	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, liveProcessAge)
 }
 
 // page is the query a page presents on its document socket: schema_version, and schema_creatable
@@ -157,9 +161,7 @@ func sendToken(t *testing.T, connection *gws.Conn, artifactID, token string) {
 // (testwait.GiveUpAt), and the deadline is cleared once it returns.
 func readUntil(t *testing.T, connection *gws.Conn, kind uint64) *encoding.Decoder {
 	t.Helper()
-	if deadline, bounded := testwait.GiveUpAt(t); bounded {
-		_ = connection.SetReadDeadline(deadline)
-	}
+	_ = connection.SetReadDeadline(readGiveUp(t))
 	defer func() { _ = connection.SetReadDeadline(time.Time{}) }()
 	for {
 		_, message, err := connection.ReadMessage()
@@ -249,11 +251,7 @@ func newAdmissionService(t *testing.T, database *store.Store) *Service {
 	deps.PeerWriteDeadline, deps.CloseFrameDeadline = giveUp, giveUp
 	service := New(deps)
 	service.SetFormGate(formKept)
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	shutDownAtTheEnd(t, service)
 	return service
 }
 
@@ -341,10 +339,10 @@ func TestSchemaAdmissionFollowsTheLiveFleet(t *testing.T) {
 	// build, and one that predates the fleet columns, came before that protocol and register none
 	// (fleetProcess). A live process's row is dated ahead and a lapsed one's an hour back, so
 	// processes.LiveWindow decides neither.
-	nextBuild := process{version: newer, creatable: current, ownerLockProtocol: store.OwnerLockProtocol, age: -time.Hour}
+	nextBuild := process{version: newer, creatable: current, ownerLockProtocol: store.OwnerLockProtocol, age: liveProcessAge}
 	lapsedNextBuild := process{version: newer, creatable: current, ownerLockProtocol: store.OwnerLockProtocol, age: time.Hour}
-	firstVersion := process{version: 1, creatable: 1, age: -time.Hour}
-	predatesFleetColumns := process{age: -time.Hour}
+	firstVersion := process{version: 1, creatable: 1, age: liveProcessAge}
+	predatesFleetColumns := process{age: liveProcessAge}
 	for _, c := range []struct {
 		name     string
 		future   bool
@@ -450,7 +448,7 @@ func TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits(t *testing.T) {
 		t.Fatal("a current page was authenticated read-only")
 	}
 
-	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, -time.Hour)
+	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, liveProcessAge)
 	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
 		t.Fatalf("re-check the sockets' admission: %v", err)
 	}
@@ -477,7 +475,7 @@ func TestAdmissionRecheckClosesANewerPageOnceNoLiveProcessCreatesWhatItCreates(t
 	// (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 	service, artifactID, server := newAdmissionServer(t, false)
 	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
-	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, -time.Hour)
+	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, liveProcessAge)
 	newerPage := page(version+1, version)
 	newer := mustDialPage(t, server.URL, artifactID, newerPage)
 	if !tokenWritable(t, newer, artifactID, newerPage.Get("schema_version")) {
@@ -515,9 +513,7 @@ func TestAdmissionRecheckClosesANewerPageOnceNoLiveProcessCreatesWhatItCreates(t
 // nothing.
 func requireRevokedClose(t *testing.T, connection *gws.Conn, what string) {
 	t.Helper()
-	if deadline, bounded := testwait.GiveUpAt(t); bounded {
-		_ = connection.SetReadDeadline(deadline)
-	}
+	_ = connection.SetReadDeadline(readGiveUp(t))
 	for {
 		_, _, err := connection.ReadMessage()
 		if err == nil {
@@ -693,7 +689,7 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 
 	// A process of the build after this one, which creates up to version, what this page cannot
 	// represent, joins, and the re-check revokes it.
-	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, -time.Hour)
+	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, liveProcessAge)
 	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
 		t.Fatalf("re-check the sockets' admission: %v", err)
 	}
@@ -702,9 +698,7 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 	// The page reads until the revoke's close, however long a loaded runner takes to deliver the
 	// messages queued before it: until the shared wait gives up (testwait.GiveUpAt), the one hang
 	// guard.
-	if deadline, bounded := testwait.GiveUpAt(t); bounded {
-		_ = reader.SetReadDeadline(deadline)
-	}
+	_ = reader.SetReadDeadline(readGiveUp(t))
 	for {
 		_, message, err := reader.ReadMessage()
 		if err != nil {
@@ -825,7 +819,7 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 	waitForTheDocumentOnTheWire(t, serverConn)
 	// A process of the build after this one joins: it creates up to version, which the slow page
 	// cannot represent, and reads one version above it.
-	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, -time.Hour)
+	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, liveProcessAge)
 	fleet, err := readSchemaFleet(context.Background(), service.store.Pool)
 	if err != nil {
 		t.Fatalf("read the live fleet: %v", err)

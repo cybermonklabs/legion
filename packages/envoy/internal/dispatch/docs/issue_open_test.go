@@ -353,11 +353,11 @@ func TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenACompactionFoldedTheHist
 // lock wait watches (storetest.WaitForQueuedBehind). pgx reports a trip as it starts, before the
 // server answers, so the connection is named while the call still waits on its lock. The caller
 // resets the recorder first, so the trip found is the call's own. The wait is the shared one
-// (testwait.Until), and its failure names the trips the recorder held.
+// (testwait.Until), and its failure names the trips the recorder held (tripLabels).
 func connOfLockTrip(t *testing.T, recorder *roundTripRecorder, artifactID, statement string, batch bool) *pgx.Conn {
 	t.Helper()
 	var conn *pgx.Conn
-	testwait.Until(t, fmt.Sprintf("a round trip naming %s that runs %q (the trips recorded)", artifactID, statement), func() ([]string, bool) {
+	testwait.Until(t, fmt.Sprintf("a round trip naming %s that runs %q (the trips recorded)", artifactID, statement), func() (tripLabels, bool) {
 		trips := recorder.recorded()
 		for _, trip := range trips {
 			if trip.batch == batch && !trip.prepare && trip.names(artifactID) && strings.Contains(trip.sql[0], statement) {
@@ -365,10 +365,17 @@ func connOfLockTrip(t *testing.T, recorder *roundTripRecorder, artifactID, state
 				return nil, true
 			}
 		}
-		return roundTripLabels(trips), false
+		return trips, false
 	})
 	return conn
 }
+
+// tripLabels are round trips a wait read, printed as their labels (roundTripLabels) when the
+// wait gives up: the reading of a wait that holds is never printed, so the labels are built only
+// for the failure.
+type tripLabels []roundTrip
+
+func (l tripLabels) String() string { return fmt.Sprint(roundTripLabels(l)) }
 
 // foldHistoryPastRoom writes artifactID as another process would, in holder, which holds the
 // document's lock, past head, the cursor of the room a test holds, and then folds the history as
@@ -461,11 +468,7 @@ func newHeldAppendsService(t *testing.T, database *store.Store) (*Service, *http
 		Settle:    time.Hour,
 		TestHooks: true,
 	})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	shutDownAtTheEnd(t, service)
 	return service, newTestServer(t, service)
 }
 
@@ -2343,11 +2346,11 @@ func letGoOnCleanup(t *testing.T, release chan struct{}) (letGo func()) {
 }
 
 // awaitStoredPast waits for artifactID's stored head to pass head, the head read before the
-// change what names, and answers the head it read then. The wait is the shared one
-// (testwait.Until), and its failure names the head it last read.
-func awaitStoredPast(t *testing.T, database *store.Store, artifactID string, head int64, what string) int64 {
+// change what names. The wait is the shared one (testwait.Until), and its failure names the head
+// it last read.
+func awaitStoredPast(t *testing.T, database *store.Store, artifactID string, head int64, what string) {
 	t.Helper()
-	return testwait.Until(t, fmt.Sprintf("%s to be stored (the stored head, past %d)", what, head), func() (int64, bool) {
+	testwait.Until(t, fmt.Sprintf("%s to be stored (the stored head, past %d)", what, head), func() (int64, bool) {
 		moved := storedHead(t, database, artifactID)
 		return moved, moved > head
 	})

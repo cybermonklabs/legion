@@ -161,10 +161,7 @@ func newLoadAgent(t *testing.T) (*loadAgent, time.Time) {
 	t.Helper()
 	start := time.Now()
 	service, artifactID := newTestService(t)
-	// Only to keep ygo's idle sweep away from the room while the agent loads it: the sweep reads
-	// the wall clock inside ygo (provider/websocket/idle_sweep.go), so no clock of the test's
-	// reaches it.
-	service.srv.RoomIdleTimeout = time.Hour
+	holdRoomsResident(t, service)
 	r := rand.New(rand.NewPCG(715, 1))
 	spec, quotes, paragraphs := docstest.LoadSpec(r, "LOAD-1", 25_000)
 	seedServiceText(t, service, artifactID, spec)
