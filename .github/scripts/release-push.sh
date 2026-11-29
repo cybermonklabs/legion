@@ -305,7 +305,9 @@
 #            names every such directory; a listing git fails to make (no
 #            repository, as in a `git archive` copy) is an ::error:: naming
 #            the package. Either exits 1, so a fragment no read reached never
-#            passes as one that renders.
+#            passes as one that renders. A render that could not run (a read
+#            at HEAD or the directory to render in failing) is an ::error::
+#            naming what failed, never a fragment changie refused.
 #            This is the pull request's check that every fragment renders:
 #            nothing renders a fragment between the merge and the release that
 #            first ships it, and a fragment changie refuses - one of a kind
@@ -330,7 +332,8 @@
 #            and stood in for.
 set -euo pipefail
 # A function run in a command substitution keeps -e, so a command failing in it
-# fails the assignment, as it would outside one.
+# fails the assignment, as it would outside one. bash still ignores -e in a
+# function called as a condition (if, &&, ||), so a read there is checked by hand.
 shopt -s inherit_errexit
 
 command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh legion-targets | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
@@ -904,8 +907,10 @@ unlisted_message() {
 # render_notes <package-dir> <out> <fragment>...: run `changie batch 0.0.0` over
 # those fragments, as HEAD holds them, in a directory of their own beside a copy
 # of <package-dir>/.changie.yaml, and copy the notes it renders to <out> (none
-# when <out> is empty). On a failure, changie_output says why and the status is
-# 1: what changie said, or which read failed before changie could run.
+# when <out> is empty). On a failure changie_output says why, and the status
+# says whose: 1 when changie refused the fragments, 2 when a step around it
+# failed (the directory to render in, a read at HEAD, the copy of the notes),
+# so changie's verdict was never had and no fragment may be named refused.
 render_notes() {
   local package_dir=$1 out=$2 fragment render status=0
   shift 2
@@ -913,17 +918,20 @@ render_notes() {
   # checkout's own fragments.
   render=$(mktemp -d) || {
     changie_output='making a directory to render in failed, so changie did not run'
-    return 1
+    return 2
   }
-  mkdir -p "$render/.changes/unreleased" || status=1
-  git show "HEAD:$package_dir/.changie.yaml" > "$render/.changie.yaml" || status=1
+  mkdir -p "$render/.changes/unreleased" || status=2
+  git show "HEAD:$package_dir/.changie.yaml" > "$render/.changie.yaml" || status=2
   for fragment in "$@"; do
-    git show "HEAD:$fragment" > "$render/.changes/unreleased/${fragment##*/}" || status=1
+    git show "HEAD:$fragment" > "$render/.changes/unreleased/${fragment##*/}" || status=2
   done
   if [ "$status" != 0 ]; then
-    changie_output="reading $package_dir/.changie.yaml or a fragment at HEAD failed, so changie did not run"
+    changie_output="putting $package_dir's .changie.yaml and fragments, as HEAD holds them, where changie renders them failed, so changie did not run"
   elif changie_output=$(cd "$render" && changie batch 0.0.0 2>&1 </dev/null); then
-    if [ -n "$out" ]; then cp "$render/.changes/0.0.0.md" "$out" || status=1; fi
+    if [ -n "$out" ] && ! cp "$render/.changes/0.0.0.md" "$out"; then
+      changie_output="copying the notes changie rendered to $out failed"
+      status=2
+    fi
   else
     status=1
   fi
@@ -1412,13 +1420,19 @@ case "$command" in
       printf 'notes=false\n'
       exit 0
     fi
-    if ! render_notes "$dir" "$notes_file" "${group[@]}"; then
+    rendered=0
+    render_notes "$dir" "$notes_file" "${group[@]}" || rendered=$?
+    [ "$rendered" != 2 ] || fail_error "$changie_output"
+    if [ "$rendered" != 0 ]; then
       # changie does not name the fragment of every refusal (an unknown kind):
       # each fragment is rendered alone to find the ones it refuses.
       output=$changie_output
       refused=()
       for fragment in "${group[@]}"; do
-        render_notes "$dir" '' "$fragment" || refused+=("$fragment")
+        rendered=0
+        render_notes "$dir" '' "$fragment" || rendered=$?
+        [ "$rendered" != 2 ] || fail_error "$changie_output"
+        [ "$rendered" = 0 ] || refused+=("$fragment")
       done
       if [ ${#refused[@]} -gt 0 ]; then
         output="refused alone: $(quote_all "${refused[@]}"); changie said: $output"
@@ -1449,14 +1463,22 @@ case "$command" in
         continue
       fi
       [ ${#fragments[@]} -gt 0 ] || continue
-      if ! render_notes "$dir" '' "${fragments[@]}"; then
+      # A render that could not run (status 2) is refused as what failed:
+      # changie never judged the fragments, so none is named refused.
+      rendered=0
+      render_notes "$dir" '' "${fragments[@]}" || rendered=$?
+      [ "$rendered" != 2 ] || fail_error "$changie_output"
+      if [ "$rendered" != 0 ]; then
         # changie does not name the fragment of every refusal (an unknown
         # kind): each is rendered alone to find which ones it refuses and what
         # it says about each.
         batch=${changie_output//$'\n'/ }
         named=false
         for fragment in "${fragments[@]}"; do
-          if ! render_notes "$dir" '' "$fragment"; then
+          rendered=0
+          render_notes "$dir" '' "$fragment" || rendered=$?
+          [ "$rendered" != 2 ] || fail_error "$changie_output"
+          if [ "$rendered" != 0 ]; then
             refused+=("$(quote_all "$fragment"), where changie said: ${changie_output//$'\n'/ }")
             named=true
           fi

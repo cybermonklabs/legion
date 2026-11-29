@@ -113,9 +113,11 @@
 # no .changie.yaml is refused by fold-check and fold-notes, alone and as a
 # wrong line of a list, while a package with a .changie.yaml and no fragment
 # passes; a copy of the tree with no repository, read with a fragment planted
-# and without, is refused by fold-check, fold-orphans and fold-notes; and a
-# stub git first on PATH fails each read fold-notes and `version` make, one at
-# a time, each refused by name, then fails none, where both run as without it.
+# and without, is refused by fold-check, fold-orphans and fold-notes; and stub
+# git, sort and mktemp first on PATH fail each read fold-check, fold-orphans,
+# fold-notes and `version` make, one at a time, each refused by name and never
+# taken for an empty answer or a changie refusal, then fail none, where each
+# command runs as without them.
 #
 # Run from anywhere: .github/scripts/release-push.test.sh
 # CI runs it in ci.yaml's test job.
@@ -2310,8 +2312,11 @@ ln -s INFRA-1-fine.yaml "$rt/packages/link/$u/link.yaml"
 printf 'kind: Added\nbody: yml\n' > "$rt/packages/two/$u/INFRA-1-a.yml"
 printf 'not a fragment\n' > "$rt/packages/two/$u/README.md"
 # packages/quiet holds a .changie.yaml and no fragment: a package with nothing to render.
-mkdir -p "$rt/packages/quiet"
+# packages/plain holds a .changie.yaml and one fragment, which only a render reads.
+mkdir -p "$rt/packages/quiet" "$rt/packages/plain/$u"
 changie_config "$rt/packages/quiet"
+changie_config "$rt/packages/plain"
+printf 'kind: Added\nbody: plain\n' > "$rt/packages/plain/$u/INFRA-1-plain.yaml"
 git -C "$rt" add -A
 git -C "$rt" commit -q -m "feat: odd entries"
 refuse_notes="$work/fold-refuse.md"
@@ -2413,53 +2418,95 @@ check "fold-check: with no changie on PATH it refuses once, naming the tool and 
   "$(is "$rc|$(grep -c '^::error::' <<<"$out")|$(contains "$out" '^::error::release-push\.sh fold-check: changie is not on PATH,.*install-changie')" "1|1|true")"
 check "fold-check: that refusal names no fragment" "$(is "$(contains "$out" 'INFRA-1-fine')" false)"
 
-# A stub git, first on PATH, runs the real one, except that the subcommand $GIT_FAIL names (the
-# first word that is no option) fails as git does in a repository it cannot read. Each read
-# fold-notes makes of the template's clone, and the tag read `version` makes, fails in turn and
-# is refused by name; the same stub failing nothing changes nothing.
-mkdir -p "$work/git-fail-bin"
+# A stub git, first on PATH, runs the real one, except that a command line matching the glob
+# $GIT_FAIL fails as git does in a repository it cannot read; stub sort and mktemp fail when
+# $TOOL_FAIL names them. Each read fold-check, fold-orphans, fold-notes and `version` make
+# fails in turn and is refused by name, never read as an empty answer or a changie refusal;
+# the same stubs failing nothing change nothing.
+mkdir -p "$work/git-fail-bin" "$work/tool-fail-bin"
 cat > "$work/git-fail-bin/git" <<'GIT'
 #!/usr/bin/env bash
-for arg in "$@"; do
-  case $arg in -*) continue ;; esac
-  if [ "$arg" = "${GIT_FAIL:-}" ]; then
-    echo "fatal: the stub git failed this $arg" >&2
-    exit 128
-  fi
-  break
-done
+if [ -n "${GIT_FAIL:-}" ] && [[ $* == $GIT_FAIL ]]; then
+  echo "fatal: the stub git failed: git $*" >&2
+  exit 128
+fi
 exec "$REAL_GIT" "$@"
 GIT
 chmod +x "$work/git-fail-bin/git"
 REAL_GIT=$(command -v git)
 export REAL_GIT
+for tool in sort mktemp; do
+  printf '#!/usr/bin/env bash\nif [ "${TOOL_FAIL:-}" = %s ]; then echo "%s: the stub failed" >&2; exit 1; fi\nexec %q "$@"\n' \
+    "$tool" "$tool" "$(command -v "$tool")" > "$work/tool-fail-bin/$tool"
+  chmod +x "$work/tool-fail-bin/$tool"
+done
+# fail_run <dir> <git glob> <tool> <command> <arg>...: runs that command of the script under
+# test in <dir>, with the stub git failing <git glob>, the stub <tool> failing (neither when
+# empty) and the stub changie first on PATH; leaves rc, out and err.
+fail_run() {
+  local dir=$1 git_fail=$2 tool_fail=$3
+  shift 3
+  set +e
+  out=$(cd "$dir" && GIT_FAIL=$git_fail TOOL_FAIL=$tool_fail \
+    PATH="$work/git-fail-bin:$work/tool-fail-bin:$work/stub-bin:$PATH" "$release_push" "$@" 2>"$work/fail-run.err")
+  rc=$?
+  set -e
+  err=$(<"$work/fail-run.err")
+}
+ran_changie() { contains "$err" 'the stub changie was run'; }
+fail_run "$rt" 'show *' '' fold-check packages/plain
+check "fold-check, git show failing in the render: refused as what failed, naming no fragment refused, changie not run" \
+  "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-check: putting packages/plain.s \.changie\.yaml and fragments, as HEAD holds them, where changie renders them failed, so changie did not run$')|$(contains "$err" 'refuses')|$(ran_changie)" "1|true|false|false")"
+fail_run "$rt" '' mktemp fold-check packages/plain
+check "fold-check, mktemp failing in the render: refused as what failed, changie not run" \
+  "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-check: making a directory to render in failed, so changie did not run$')|$(ran_changie)" "1|true|false")"
+fail_run "$rt" '' '' fold-check packages/plain
+check "fold-check through the stubs failing nothing: the render runs, and the stub changie's refusal names the fragment" \
+  "$(is "$rc|$(ran_changie)|$(contains "$err" 'packages/plain/\.changes/unreleased/INFRA-1-plain\.yaml, where changie said: the stub changie was run')" "1|true|true")"
+fail_run "$rt" '' sort fold-check packages/two
+check "fold-check, sort failing over refused entries: refused naming the sort" \
+  "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-check: sorting the entries of packages/two/\.changes/unreleased/ failed$')" "1|true")"
+fail_run "$rt" '' sort fold-orphans packages/quiet
+check "fold-orphans, sort failing over the unlisted files: refused naming the sort, never an exit 0" \
+  "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-orphans: sorting the files under packages/ failed$')" "1|true")"
+fail_run "$rt" '' '' fold-orphans packages/quiet
+check "fold-orphans through the stubs failing nothing: the unlisted files are refused, sorted, as without them" \
+  "$(is "$rc|$(contains "$err" "^::error::release-push\.sh fold-orphans: packages/link/$u/INFRA-1-fine\.yaml .* at HEAD: each is under the \.changes/ of a package this command was not given")" "1|true")"
 git_fail_notes="$work/git-fail.md"
-# git_fail_run <commit> <subcommand> <command> <arg>...: runs that command of the script under
-# test in the template's clone at <commit>, detached, with the stub git first on PATH failing
-# <subcommand> (none when it is empty); leaves rc, out and err.
+# git_fail_run <commit> <git glob> <command> <arg>...: runs that command of the script under
+# test in the template's clone at <commit>, detached, with the stub git failing <git glob>
+# (nothing when empty) and no stub changie, so a render that runs uses the real one; leaves rc,
+# out and err, and removes the notes file first.
 git_fail_run() {
-  local commit=$1 fail=$2
+  local commit=$1 git_fail=$2
   shift 2
   rm -f "$git_fail_notes"
   git -C "$ft/a" checkout -q --detach "$commit"
   set +e
-  out=$(cd "$ft/a" && GIT_FAIL=$fail PATH="$work/git-fail-bin:$PATH" "$release_push" "$@" 2>"$work/git-fail.err")
+  out=$(cd "$ft/a" && GIT_FAIL=$git_fail PATH="$work/git-fail-bin:$PATH" "$release_push" "$@" 2>"$work/git-fail.err")
   rc=$?
   set -e
   err=$(<"$work/git-fail.err")
 }
-for failing in 'ls-tree|listing the fragments of packages/rel at HEAD failed' \
-  'tag|listing the rel-v\* tags failed' \
-  'rev-list|listing the commits HEAD holds that no lower rel-v tag holds failed' \
-  'log|reading the commit that added packages/rel/\.changes/unreleased/INFRA-1-another\.yaml failed' \
-  'diff-tree|reading what commit [0-9a-f]* changed failed'; do
-  git_fail_run "$c3" "${failing%%|*}" fold-notes 1.11.0 "$git_fail_notes" packages/rel rel-v
-  check "fold-notes, git ${failing%%|*} failing: refused by name, writing no file" \
-    "$(is "$rc|$out|$([ -e "$git_fail_notes" ] && echo true || echo false)|$(contains "$err" "^::error::release-push\.sh fold-notes: ${failing#*|}")" "1||false|true")"
+for failing in 'ls-tree|ls-tree *|listing the fragments of packages/rel at HEAD failed' \
+  'tag|tag *|listing the rel-v\* tags failed' \
+  'rev-list|rev-list *|listing the commits HEAD holds that no lower rel-v tag holds failed' \
+  'log|--literal-pathspecs log *|reading the commit that added packages/rel/\.changes/unreleased/INFRA-1-another\.yaml failed' \
+  'diff-tree|diff-tree *|reading what commit [0-9a-f]* changed failed' \
+  'show|show *|putting packages/rel.s \.changie\.yaml and fragments, as HEAD holds them, where changie renders them failed'; do
+  label=${failing%%|*} rest=${failing#*|}
+  git_fail_run "$c3" "${rest%%|*}" fold-notes 1.11.0 "$git_fail_notes" packages/rel rel-v
+  check "fold-notes, git $label failing: refused by name, writing no file" \
+    "$(is "$rc|$out|$([ -e "$git_fail_notes" ] && echo true || echo false)|$(contains "$err" "^::error::release-push\.sh fold-notes: ${rest#*|}")" "1||false|true")"
 done
-git_fail_run "$c2" tag version rel-v -- packages/rel/
-check "version, git tag failing: exits 1 printing nothing, never taken for a checkout no attempt tagged" \
-  "$(is "$rc|$out|$(contains "$err" '^::error::release-push\.sh version: listing the rel-v\* tags on HEAD failed$')" "1||true")"
+for failing in 'tag|tag *|listing the rel-v\* tags on HEAD failed' \
+  'rev-parse of HEAD|rev-parse HEAD|reading HEAD failed' \
+  'rev-parse of a tag|rev-parse *^{commit}|reading the commit of tag rel-v.* failed'; do
+  label=${failing%%|*} rest=${failing#*|}
+  git_fail_run "$c2" "${rest%%|*}" version rel-v -- packages/rel/
+  check "version, git $label failing: exits 1 printing nothing, never taken for a checkout no attempt tagged" \
+    "$(is "$rc|$out|$(contains "$err" "^::error::release-push\.sh version: ${rest#*|}\$")" "1||true")"
+done
 git_fail_run "$c2" '' version rel-v -- packages/rel/
 check "version through the stub git failing nothing: releases the tag an earlier attempt pushed, as without it" \
   "$(is "$rc|$out" "0|$(printf 'version=1.10.0\ntag=rel-v1.10.0\nskip=false')")"
