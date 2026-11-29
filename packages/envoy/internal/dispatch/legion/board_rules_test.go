@@ -7,28 +7,32 @@ import (
 )
 
 // TestSlotUseAnswersOneUsePerSlotState: the five uses a slot an issue holds of its own is put to,
-// one case each, and the empty answer for an issue that holds no slot. The rule's one reader,
-// the board's cards, passes plain values, so a case here is the whole input.
+// one case each, and the empty answer for an issue that holds no slot. A case names the phase of a
+// child of the tree ("" for none), and childWorks is that phase's answer in ChildWork, as the
+// rule's one reader, the board's cards, answers it over the tree's children, so a case here is the
+// whole input. A child at a step of a role the deployment defines (PhaseStep) is a role at work, as
+// a child in review is.
 func TestSlotUseAnswersOneUsePerSlotState(t *testing.T) {
 	slot := 3
 	for _, want := range []struct {
-		name       string
-		phase      string
-		roles      []string
-		slot       *int
-		childWorks bool
-		use        string
+		name  string
+		phase string
+		roles []string
+		slot  *int
+		child string
+		use   string
 	}{
-		{"a worker is in a turn", PhaseImplementing, []string{"implementer"}, &slot, false, SlotUseWorking},
-		{"an architect is in a turn", PhaseAccepting, []string{"architect"}, &slot, true, SlotUseWorking},
-		{"nobody is in a turn", PhaseImplementing, nil, &slot, false, SlotUseBetweenTurns},
-		{"a person has not answered", PhaseAwaitingPerson, nil, &slot, false, SlotUseHeldPerson},
-		{"a child of the tree works", PhaseAccepting, nil, &slot, true, SlotUseHeldChildren},
-		{"no child of the tree works", PhaseAccepting, nil, &slot, false, SlotUseHeldIdle},
-		{"the issue holds no slot of its own", PhaseImplementing, []string{"implementer"}, nil, false, ""},
+		{"a worker is in a turn", PhaseImplementing, []string{"implementer"}, &slot, "", SlotUseWorking},
+		{"an architect is in a turn", PhaseAccepting, []string{"architect"}, &slot, PhaseImplementing, SlotUseWorking},
+		{"nobody is in a turn", PhaseImplementing, nil, &slot, "", SlotUseBetweenTurns},
+		{"a person has not answered", PhaseAwaitingPerson, nil, &slot, "", SlotUseHeldPerson},
+		{"a child of the tree works", PhaseAccepting, nil, &slot, PhaseReviewing, SlotUseHeldChildren},
+		{"a child of the tree is at a step of a role the deployment defines", PhaseAccepting, nil, &slot, PhaseStep, SlotUseHeldChildren},
+		{"no child of the tree works", PhaseAccepting, nil, &slot, PhaseAdmitted, SlotUseHeldIdle},
+		{"the issue holds no slot of its own", PhaseImplementing, []string{"implementer"}, nil, "", ""},
 	} {
-		if use := SlotUse(want.phase, want.roles, want.slot, want.childWorks); use != want.use {
-			t.Errorf("%s: SlotUse(%s) = %q, want %q", want.name, want.phase, use, want.use)
+		if use := SlotUse(want.phase, want.roles, want.slot, ChildWork[want.child]); use != want.use {
+			t.Errorf("%s: SlotUse(%s) with a child in %q = %q, want %q", want.name, want.phase, want.child, use, want.use)
 		}
 	}
 }

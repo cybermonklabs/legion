@@ -211,12 +211,14 @@ var heldForChildren = map[string]bool{
 	PhaseAwaitingPerson: true,
 }
 
-// ChildWork are the phases of a child that keep its root's held slot busy. A reader of SlotUse
-// answers its childWorks from this set over the children of the tree it holds.
+// ChildWork are the phases of a child that keep its root's held slot busy: a role at work on it,
+// a role the deployment defines at its step (PhaseStep) among them. A reader of SlotUse answers its
+// childWorks from this set over the children of the tree it holds.
 var ChildWork = map[string]bool{
 	PhaseImplementing: true,
 	PhaseTesting:      true,
 	PhaseReviewing:    true,
+	PhaseStep:         true,
 }
 
 // SlotUse is what the slot an issue holds of its own is used for, and "" for an issue that holds
