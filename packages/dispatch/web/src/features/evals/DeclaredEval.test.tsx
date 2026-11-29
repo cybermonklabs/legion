@@ -499,10 +499,10 @@ function liveViews(socket: FakeLiveSocket, series: string): LiveSubscribe[] {
   return itemsViews(socket, series).filter((frame) => !dropped.has(frame.sub));
 }
 
-/** The eval drawn with the detail `charts`: its evals view and its detail answered, its items
- *  views not yet. */
-async function declare(charts: DeclaredSpec[]): Promise<FakeLiveSocket> {
-  const socket = await renderLogged();
+/** The eval drawn with the detail `charts` under `scope`: its evals view and its detail answered,
+ *  its items views not yet. */
+async function declare(charts: DeclaredSpec[], scope: EvalsScope = SCOPE): Promise<FakeLiveSocket> {
+  const socket = await renderLogged(scope);
   const view = await waitFor(() => socket.subscribed("evals"));
   act(() => socket.receive(snapshotFrame(view.sub, evalsAnswer([convergence(1, "")]))));
   await waitFor(() => expect(reads).toHaveLength(1));
@@ -666,6 +666,33 @@ test("the buckets are the plot's width", async () => {
   } finally {
     sizes.restore();
   }
+});
+
+test("a custom window's step line runs over the instants its items view names", async () => {
+  // A window from 15:00 on 1 Nov to 15:00 on 3 Nov, whose evals answer names the whole days of 1
+  // to 3 Nov (`WINDOW`), and whose reading before it is of 09:00 on 1 Nov.
+  const window = { from: "2026-11-01T15:00:00Z", to: "2026-11-03T15:00:00Z" };
+  const socket = await declare([CAP], { ...SCOPE, window });
+  const frame = await serveItems(
+    socket,
+    "cap",
+    boundedOf([
+      capRow("cap-0", "2026-11-01T09:00:00Z", 2, { before_window: true }),
+      capRow("cap-1", "2026-11-02T00:00:00Z", 3, { kept: ["first", "last", "min", "max"] }),
+    ])
+  );
+  expect(frame.view).toMatchObject({ kind: "items", window });
+  const line = await waitFor(() => {
+    const drawn = capChart().querySelector('[data-step-line="window"]');
+    if (drawn === null) throw new Error("no step line of the window is drawn");
+    return drawn;
+  });
+  // The line's start, its one step and its end, in the plot's pixels: it holds 2 from 15:00 on 1
+  // Nov and steps to 3 at midnight, 9 of the 48 hours the view read on, not 24 of the answer's 72.
+  const [start = 0, step = 0, end = 0] = [
+    ...(line.getAttribute("d") ?? "").matchAll(/[MH](-?[\d.]+)/g),
+  ].map((match) => Number(match[1]));
+  expect((step - start) / (end - start)).toBeCloseTo(9 / 48, 3);
 });
 
 // The section state table's rows of a declared step chart (plan, "The state table of a section").

@@ -1122,7 +1122,9 @@ func TestTheItemsReadAnswersTheReadingBeforeTheWindowOfEachGroup(t *testing.T) {
 // bounded read (buckets) answer as each range's reading before it the same reading, the newest of
 // each group measured before the instant the read names as the range's start (`from`,
 // `compare_from`), from which the bounded read cuts its spans. So a reading after the range's first
-// midnight and before its start is the one its step line starts at, in both reads.
+// midnight and before its start is the one its step line starts at, in both reads, and in neither
+// read a reading of the range: each read answers as a range's readings those measured in the
+// instants it names, [from, to), the one inside it alone, and so no reading twice.
 func TestThePagedAndTheBoundedReadsAnswerOneReadingBeforeARange(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -1146,27 +1148,38 @@ func TestThePagedAndTheBoundedReadsAnswerOneReadingBeforeARange(t *testing.T) {
 		measuredAt("compare-morning", 5, compare.From.Add(-6*time.Hour)),
 		measuredAt("compare-inside", 6, compare.From.Add(time.Hour)))
 	want := []string{"window queue/value/window-morning 2", "compare queue/value/compare-morning 5"}
+	wantInside := []string{"window window-inside", "compare compare-inside"}
 	for name, extra := range map[string]url.Values{
 		"paged":   {"limit": {"200"}},
 		"bounded": {"buckets": {"160"}, "series": {"queue"}},
 	} {
 		query := rangesQuery(window, compare)
 		maps.Copy(query, extra)
-		before, _, _ := stepItems(t, evalGet[evalItemsResponse](t, handler, evalItemsPath("EVL", "steps")+"?"+query.Encode()))
+		before, rest, _ := stepItems(t, evalGet[evalItemsResponse](t, handler, evalItemsPath("EVL", "steps")+"?"+query.Encode()))
 		if !slices.Equal(before, want) {
 			t.Errorf("the %s read answers the readings before its ranges %q, want %q", name, before, want)
 		}
+		inside := []string{}
+		for _, row := range rest {
+			if row.RowKind != evalRowDay {
+				inside = append(inside, row.Range+" "+row.RowKey)
+			}
+		}
+		if !slices.Equal(inside, wantInside) {
+			t.Errorf("the %s read answers as its ranges' readings %q, want %q: those measured in the instants it names", name, inside, wantInside)
+		}
 	}
-	t.Logf("window %s to %s, compare %s to %s: both reads start them at %q", window.From, window.To, compare.From, compare.To, want)
+	t.Logf("window %s to %s, compare %s to %s: both reads start them at %q and answer %q in them", window.From, window.To, compare.From, compare.To, want, wantInside)
 }
 
-// TestTheBoundedReadsEntryProbeReadsTheStepReadsIndex (dispatch://INFRA-2918): a live preset view of
-// a bounded read (buckets) expires just past the first reading of its series measured at or after
-// its window's end (bucketedItems), which readingsEntryQuery finds through eval_readings_series,
-// the index the step reads read (evals.StepLastIn): the cols of each series by one descent of it a
-// col, and each col's first reading from the end on by one more, and eval_readings through no
-// other index. Of readings in two cols on either side of the end, it answers the earliest one at or
-// after the end, whichever col holds it.
+// TestTheBoundedReadsEntryProbeReadsTheStepReadsIndex (dispatch://INFRA-2918): a live preset items
+// view that reads readings expires just past the first reading of its series measured at or after
+// its window's end, and just past the moment the first measured at or after its start leaves it
+// (readingsMoves), each of which readingsEntryQuery finds through eval_readings_series, the index
+// the step reads read (evals.StepLastIn): the cols of each series by one descent of it a col, and
+// each col's first reading from the moment on by one more, and eval_readings through no other
+// index. Of readings in two cols on either side of the end, it answers the earliest one at or after
+// the end, whichever col holds it.
 func TestTheBoundedReadsEntryProbeReadsTheStepReadsIndex(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

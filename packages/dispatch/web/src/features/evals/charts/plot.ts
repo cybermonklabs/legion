@@ -326,10 +326,13 @@ interface Reader {
   /** Milliseconds the compare range's readings move to stand on the window's axis. */
   readonly shift: number;
   /** Whether each group draws by the step rule: `curve: "step"` over measured time, with no
-   *  mock-up drawn. Its readings before the window then stand at `start`, the window's start in
-   *  epoch milliseconds; on any other chart they are left out. */
+   *  mock-up drawn. Its readings before the window then stand at `start`, in epoch milliseconds,
+   *  the instant the window's items view read from, and those before the compare range at
+   *  `compareStart`, the instant its items view read that range from, shifted onto the window's
+   *  axis; on any other chart they are left out. */
   readonly stepped: boolean;
   readonly start: number;
+  readonly compareStart: number;
 }
 
 function groupOf(reader: Reader, reading: DeclaredReading): string {
@@ -357,7 +360,7 @@ function cellName(reader: Reader, reading: DeclaredReading): string {
 
 /** One range's cells of the view that draws `ys` (and, against an x series, `xs`), and how many of
  *  its readings the chart does not plot and why. A reading before its range is a cell only of a
- *  step chart, which holds each group's newest one at the window's start. */
+ *  step chart, which holds each group's newest one at the range's start. */
 function cellsOf(
   reader: Reader,
   range: "window" | "compare",
@@ -384,10 +387,17 @@ function cellsOf(
       const before = ys.filter(
         (reading) => reading.range === range && reading.beforeWindow === true
       );
+      // The instant the range's items view read from, and never after its first reading: the page
+      // names a preset's start as its days before the page's present, which may stand after the
+      // present Dispatch read the view at, and every reading the view holds is of the range it read.
+      const start = own.reduce(
+        (first, reading) => Math.min(first, reading.measuredMs + shift),
+        range === "compare" ? reader.compareStart : reader.start
+      );
       for (const [group, reading] of newestByCell(before, (one) => groupOf(reader, one))) {
         const at = reading.measuredMs + shift;
         addCell(cells, group, {
-          at: reader.start,
+          at: start,
           before: true,
           key: new Date(at).toISOString(),
           label: timeLabel(at),
@@ -443,11 +453,11 @@ function cellsOf(
 }
 
 /**
- * One range's step line of one group, from its cells (plan D21): from the window's start at the
- * value of its reading before the range, each value held until the group's next reading, the line
- * ended at a reading with no value, and the newest value held to `end`, the range's end or the
- * present, whichever comes first, on the window's axis. With no reading before the range, the line
- * starts at its first reading in it.
+ * One range's step line of one group, from its cells (plan D21): from the range's start, the
+ * instant its items view read from, at the value of its reading before the range, each value held
+ * until the group's next reading, the line ended at a reading with no value, and the newest value
+ * held to `end`, the range's end or the present, whichever comes first, on the window's axis. With
+ * no reading before the range, the line starts at its first reading in it.
  */
 function stepRuns(cells: Iterable<Cell>, end: number): StepHold[][] {
   const ordered = [...cells].sort(
@@ -1107,14 +1117,20 @@ export function plotModel(kind: PlotKind, spec: DeclaredSpec, input: DeclaredInp
   const steps = shaped ? shapeSteps : xSteps;
   const strip = kind === "xy" && form === "category" && !shaped && pointsField === "only";
 
+  // The instants each range's items view read over, which its step line starts and ends at: the
+  // window's and compare range's whole days where the input names none.
+  const readWindow = input.itemsRanges?.window ?? input.window;
+  const readCompare = input.itemsRanges?.compare ?? input.compare;
+  const shift =
+    input.compare === null ? 0 : Date.parse(input.window.from) - Date.parse(input.compare.from);
   const reader: Reader = {
+    compareStart: readCompare === null ? 0 : Date.parse(readCompare.from) + shift,
     form,
     group: strip || form === "category" ? null : group,
     medianRows,
     overall: specText(medians.overall),
-    shift:
-      input.compare === null ? 0 : Date.parse(input.window.from) - Date.parse(input.compare.from),
-    start: Date.parse(input.window.from),
+    shift,
+    start: Date.parse(readWindow.from),
     stepped: stepChart && !mocked,
     steps,
     strip,
@@ -1240,12 +1256,12 @@ export function plotModel(kind: PlotKind, spec: DeclaredSpec, input: DeclaredInp
     value === true ? !overallOnly || row === reader.overall : specList(value).includes(row);
   const fromStart = (viewSpec: ViewSpec) =>
     viewSpec.reference?.type === "from-start" ? viewSpec.reference.by : null;
-  // Where each range's step line holds its newest value to on the window's axis: the range's end
-  // or the present, whichever comes first.
+  // Where each range's step line holds its newest value to on the window's axis: the end its items
+  // view read to or the present, whichever comes first.
   const now = input.now ?? Number.POSITIVE_INFINITY;
-  const windowEnd = Math.min(Date.parse(input.window.to), now);
+  const windowEnd = Math.min(Date.parse(readWindow.to), now);
   const compareEnd =
-    input.compare === null ? 0 : Math.min(Date.parse(input.compare.to), now) + reader.shift;
+    readCompare === null ? 0 : Math.min(Date.parse(readCompare.to), now) + reader.shift;
 
   const series: PlotSeries[] = [];
   viewSpecs.forEach((view, index) => {

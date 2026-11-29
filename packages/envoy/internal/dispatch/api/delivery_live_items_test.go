@@ -622,12 +622,32 @@ func TestAFailureCompletedPastAPresetFailuresViewsReadJoinsItAsTheClockPassesIt(
 // hub's clock, and a producer's clock may run a day ahead of the server's (evals.MeasuredAtLead),
 // so a reading measured five seconds past the read's now, logged before the read and so marking
 // nothing after its position, is no row of it. The read finds that reading at or after its window's
-// end (bucketedItems; TestTheBoundedReadsEntryProbeReadsTheStepReadsIndex holds how), and the view
+// end (readingsMoves; TestTheBoundedReadsEntryProbeReadsTheStepReadsIndex holds how), and the view
 // expires just past it; when the clock passes it, with no further change, the view is read again,
 // and its delta holds the reading and lands on the route's body of the window then. Red where a
 // bounded view sets no expiry.
 func TestAReadingMeasuredPastAPresetBoundedViewsReadJoinsItAsTheClockPassesIt(t *testing.T) {
 	t.Parallel()
+	requireALateReadingJoinsThePresetView(t, url.Values{"buckets": {"160"}, "series": {"queue"}})
+}
+
+// TestAReadingMeasuredPastAPresetPagedViewsReadJoinsItAsTheClockPassesIt (dispatch://INFRA-2918):
+// a page of a preset items view's readings holds those measured in [now-7d, now) on the hub's
+// clock, as the bounded view does, so the reading measured five seconds past the read's now is no
+// row of it either; the read finds it the same way (readingsMoves), and the view expires just past
+// it and holds it once the clock passes it. Red where a page of readings is read over the window's
+// whole days, which hold that reading already, or sets no expiry.
+func TestAReadingMeasuredPastAPresetPagedViewsReadJoinsItAsTheClockPassesIt(t *testing.T) {
+	t.Parallel()
+	requireALateReadingJoinsThePresetView(t, url.Values{"series": {"queue"}, "source": {evalSourceReadings}})
+}
+
+// requireALateReadingJoinsThePresetView fails unless a 7-day preset items view of query, over the
+// step series queue of the eval steps, leaves out a reading measured five seconds past its read's
+// now and logged before that read, expires just past the reading, and, once the clock passes it,
+// sends the one delta that holds the reading and lands on the route's body of the window then.
+func requireALateReadingJoinsThePresetView(t *testing.T, query url.Values) {
+	t.Helper()
 	clock := newStillHubClock()
 	rig := newClockedHubRig(t, clock)
 	createTestProject(t, rig.handler, "EVL")
@@ -636,12 +656,11 @@ func TestAReadingMeasuredPastAPresetBoundedViewsReadJoinsItAsTheClockPassesIt(t 
 	late := stepReading("queue", "value", "late", new(3.0), measured)
 	late["measured_at"] = measured.Format(time.RFC3339Nano)
 	logReadings(t, rig.handler, "EVL", "steps", "late-reading", late)
-	const query = "buckets=160&series=queue"
 
-	view := itemsLiveView("EVL", "steps", DeliveryLiveWindow{Preset: new(7)}, query)
+	view := itemsLiveView("EVL", "steps", DeliveryLiveWindow{Preset: new(7)}, query.Encode())
 	spec, refusal := parseDeliveryLiveView(view)
 	if refusal != nil {
-		t.Fatalf("read the bounded view: %+v", refusal)
+		t.Fatalf("read the view of %s: %+v", query.Encode(), refusal)
 	}
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("b", view))
@@ -655,22 +674,127 @@ func TestAReadingMeasuredPastAPresetBoundedViewsReadJoinsItAsTheClockPassesIt(t 
 		}
 	})
 	if expiry, want := itemsViewExpiry(rig, spec.key), measured.Add(time.Nanosecond); !expiry.Equal(want) {
-		t.Fatalf("the bounded view expires at %s, want %s, just past the reading it read past its window's end", expiry.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano))
+		t.Fatalf("the view expires at %s, want %s, just past the reading it read past its window's end", expiry.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano))
 	}
 
 	clock.Advance(measured.Sub(clock.Now()) + time.Second)
 	delta := conn.delta(t, "b")
 	applied := applyLiveDelta(t, evalItemsView, held, delta)
 	if got := itemsRowKeys(t, applied); !slices.Contains(got, "late") {
-		t.Fatalf("once the clock passed the reading's measure the bounded view holds the rows %v, want the reading", got)
+		t.Fatalf("once the clock passed the reading's measure the view holds the rows %v, want the reading", got)
 	}
 	now := clock.Now()
-	route := url.Values{"from": {now.Add(-7 * 24 * time.Hour).Format(time.RFC3339Nano)}, "to": {now.Format(time.RFC3339Nano)}, "buckets": {"160"}, "series": {"queue"}}
+	route := url.Values{"from": {now.Add(-7 * 24 * time.Hour).Format(time.RFC3339Nano)}, "to": {now.Format(time.RFC3339Nano)}}
+	maps.Copy(route, query)
 	want := getBody(t, rig.handler, evalItemsPath("EVL", "steps")+"?"+route.Encode())
 	if got, wantBody := liveComparable(t, mustEncodeLive(t, evalItemsView, applied)), liveComparable(t, mustEncodeLive(t, evalItemsView, want)); !reflect.DeepEqual(got, wantBody) {
 		t.Fatalf("the delta does not land on the route's body of the window then:\napplied: %v\nroute:   %v", got, wantBody)
 	}
 	rig.requireNothingSent(t, conn, "the reading's one delta")
+}
+
+// TestAReadingLeavingAPresetBoundedViewsWindowLeavesItAsTheClockPassesIt (dispatch://INFRA-2918,
+// the class of build ledger item 8): a bounded items view (buckets) of a preset reads the readings
+// measured in [now-7d, now) on the hub's clock, and the present moves the window's start past its
+// oldest reading with no write to mark the view. The view expires just past the moment that
+// reading leaves the window, its measured_at plus the window's 7 days, the sooner of that and the
+// moment a reading measured past the read's now joins it; when the clock passes it, with no further
+// change, the view is read again, its delta leaves the reading in no range, the step line's reading
+// before the window in its place, and lands on the route's body of the window then; and the view
+// then expires as the later reading joins. Red where a preset view expires only as a reading joins.
+func TestAReadingLeavingAPresetBoundedViewsWindowLeavesItAsTheClockPassesIt(t *testing.T) {
+	t.Parallel()
+	requireAnOldReadingLeavesThePresetView(t, url.Values{"buckets": {"160"}, "series": {"queue"}})
+}
+
+// TestAReadingLeavingAPresetPagedViewsWindowLeavesItAsTheClockPassesIt (dispatch://INFRA-2918): a
+// page of a preset items view's readings holds those measured in [now-7d, now), as the bounded view
+// does, so its oldest reading leaves it as the present moves the same way, and the view expires and
+// is read again at the same moment. Red where a preset view expires only as a reading joins.
+func TestAReadingLeavingAPresetPagedViewsWindowLeavesItAsTheClockPassesIt(t *testing.T) {
+	t.Parallel()
+	requireAnOldReadingLeavesThePresetView(t, url.Values{"series": {"queue"}, "source": {evalSourceReadings}})
+}
+
+// requireAnOldReadingLeavesThePresetView fails unless a 7-day preset items view of query, over the
+// step series queue of the eval steps, holding one reading measured five seconds after its window's
+// start and with one logged ten seconds past its read's now, expires just past the moment the first
+// leaves the window, then sends the one delta in which that reading is the reading before the
+// window and no reading of it, which lands on the route's body of the window then, and expires
+// next just past the later reading.
+func requireAnOldReadingLeavesThePresetView(t *testing.T, query url.Values) {
+	t.Helper()
+	clock := newStillHubClock()
+	rig := newClockedHubRig(t, clock)
+	createTestProject(t, rig.handler, "EVL")
+	registerLastSeries(t, rig.handler, "EVL", "steps", []string{"queue"}, chartList(stepChart("queue", "queue", "")))
+	const week = 7 * 24 * time.Hour
+	old, late := clock.Now().Add(-week+5*time.Second), clock.Now().Add(10*time.Second)
+	measuredAt := func(rowKey string, value float64, at time.Time) map[string]any {
+		reading := stepReading("queue", "value", rowKey, new(value), at)
+		reading["measured_at"] = at.Format(time.RFC3339Nano)
+		return reading
+	}
+	logReadings(t, rig.handler, "EVL", "steps", "moving-readings", measuredAt("old", 1, old), measuredAt("late", 3, late))
+
+	view := itemsLiveView("EVL", "steps", DeliveryLiveWindow{Preset: new(7)}, query.Encode())
+	spec, refusal := parseDeliveryLiveView(view)
+	if refusal != nil {
+		t.Fatalf("read the view of %s: %+v", query.Encode(), refusal)
+	}
+	conn := newFakeLiveConn()
+	rig.hub.Subscribe(conn, subscribeFrame("b", view))
+	held := conn.snapshot(t, "b").Body
+	if inside, before := itemsRowsByPlace(t, held); !slices.Equal(inside, []string{"old"}) || len(before) != 0 {
+		t.Fatalf("the snapshot holds the readings %v in its window and %v before it, want old in it and none before it", inside, before)
+	}
+	held = settleItemsView(t, rig, conn, "b", held, func(applied json.RawMessage) {
+		if inside, _ := itemsRowsByPlace(t, applied); !slices.Equal(inside, []string{"old"}) {
+			t.Fatalf("a recompute before the reading leaves the window holds the readings %v in it, want old alone", inside)
+		}
+	})
+	leaves := old.Add(week + time.Nanosecond)
+	if expiry := itemsViewExpiry(rig, spec.key); !expiry.Equal(leaves) {
+		t.Fatalf("the view expires at %s, want %s, just past the moment its oldest reading leaves its window, before the later reading joins it just past %s",
+			expiry.Format(time.RFC3339Nano), leaves.Format(time.RFC3339Nano), late.Format(time.RFC3339Nano))
+	}
+
+	clock.Advance(leaves.Sub(clock.Now()) + time.Second)
+	applied := applyLiveDelta(t, evalItemsView, held, conn.delta(t, "b"))
+	if inside, before := itemsRowsByPlace(t, applied); len(inside) != 0 || !slices.Equal(before, []string{"old"}) {
+		t.Fatalf("once the clock moved the window's start past the reading the view holds the readings %v in it and %v before it, want none in it and old before it", inside, before)
+	}
+	now := clock.Now()
+	route := url.Values{"from": {now.Add(-week).Format(time.RFC3339Nano)}, "to": {now.Format(time.RFC3339Nano)}}
+	maps.Copy(route, query)
+	want := getBody(t, rig.handler, evalItemsPath("EVL", "steps")+"?"+route.Encode())
+	if got, wantBody := liveComparable(t, mustEncodeLive(t, evalItemsView, applied)), liveComparable(t, mustEncodeLive(t, evalItemsView, want)); !reflect.DeepEqual(got, wantBody) {
+		t.Fatalf("the delta does not land on the route's body of the window then:\napplied: %v\nroute:   %v", got, wantBody)
+	}
+	if expiry, joins := itemsViewExpiry(rig, spec.key), late.Add(time.Nanosecond); !expiry.Equal(joins) {
+		t.Fatalf("the view read again expires at %s, want %s, just past the reading that joins it next", expiry.Format(time.RFC3339Nano), joins.Format(time.RFC3339Nano))
+	}
+	rig.requireNothingSent(t, conn, "the reading's one delta")
+}
+
+// itemsRowsByPlace is the row keys of an items body's window readings, and of its readings before
+// the window, each in the body's order.
+func itemsRowsByPlace(t *testing.T, body json.RawMessage) (inside, before []string) {
+	t.Helper()
+	var answer evalItemsResponse
+	if err := json.Unmarshal(body, &answer); err != nil {
+		t.Fatalf("decode an items body: %v", err)
+	}
+	for _, row := range answer.Items {
+		switch {
+		case row.Range != evals.RangeWindow:
+		case row.BeforeWindow:
+			before = append(before, row.RowKey)
+		default:
+			inside = append(inside, row.RowKey)
+		}
+	}
+	return inside, before
 }
 
 // settleItemsView waits until the hub owes conn nothing for sub, whose snapshot it holds: on a clock

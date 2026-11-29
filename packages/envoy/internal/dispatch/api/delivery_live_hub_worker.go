@@ -603,9 +603,12 @@ func (h *deliveryHub) readEvalsView(ctx context.Context, spec deliveryLiveSpec, 
 // (failingJobsNextExpiry) over the runs the window's list was read from, of every deploy
 // repository it reads. A preset's read is entering (evalItemsRequest), so it also expires when the
 // first row it left out past its window's end joins the window (evalItemsAnswer.enters): a run of
-// the failures list completed past the end, or a reading of a bounded read (buckets) measured at
-// or after it, each stored before the read and so marking the view no more. Its expiry reads it
-// again (runDue). Every other items view sets no expiry.
+// the failures list completed past the end, or a reading measured at or after it, of a bounded
+// read (buckets) or a page of readings, each stored before the read and so marking the view no
+// more; and when the oldest reading such a read holds leaves the window's start
+// (evalItemsAnswer.leaves), which no write marks either, as a failures view drops a job whose
+// failures leave the 24 hours. The soonest of these is its expiry, which reads it again (runDue).
+// Every other items view sets no expiry.
 func (h *deliveryHub) readEvalItemsView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
 	answer, err := h.server.readProjectEvalItems(ctx, spec.evalsQuery(now), spec.project, spec.slug, spec.preset > 0)
 	if err != nil {
@@ -614,8 +617,10 @@ func (h *deliveryHub) readEvalItemsView(ctx context.Context, spec deliveryLiveSp
 	if spec.preset > 0 && spec.query.Get("sort") == evalSortFailures {
 		read.expiry = failingJobsNextExpiry(answer.failing, now)
 	}
-	if enters := answer.enters; enters.After(now) && (read.expiry.IsZero() || enters.Before(read.expiry)) {
-		read.expiry = enters
+	for _, moves := range []time.Time{answer.enters, answer.leaves} {
+		if moves.After(now) && (read.expiry.IsZero() || moves.Before(read.expiry)) {
+			read.expiry = moves
+		}
 	}
 	return answer.body, nil
 }

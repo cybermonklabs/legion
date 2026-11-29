@@ -17,9 +17,15 @@ import {
 
 import { EVALS_VIEW_LIMIT } from "../../api/live-views";
 import { evalDetailQuery, itemsViewQuery } from "../../api/queries";
-import type { EvalItemsResponse, EvalListItem, EvalListResponse } from "../../api/types";
+import type {
+  DeliveryLiveWindow,
+  EvalItemsResponse,
+  EvalListItem,
+  EvalListResponse,
+} from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnSurface, textPrimaryOnSurface } from "../../theme/classes";
+import { DAY_MS } from "../delivery/lib/window";
 import { type ChartModel, type ChartRenderer, evalName } from "./chart-model";
 import {
   type ChartRead,
@@ -27,6 +33,7 @@ import {
   type DeclaredInput,
   type DeclaredSpec,
   declaredCharts,
+  type Instants,
   specText,
 } from "./charts/kind";
 import { isNumberModel, type NumberSectionPart, numberParts } from "./charts/number-model";
@@ -62,6 +69,17 @@ export function bucketsOf(width: number): number {
     BUCKETS_MAX,
     Math.max(BUCKETS_MIN, Math.ceil(width / BUCKETS_STEP) * BUCKETS_STEP)
   );
+}
+
+/** The instants an items view of `window` reads at `now`, in epoch milliseconds: a custom range's
+ *  own ends, or a preset's days ending at `now`, as Dispatch reads a preset at its present. */
+function readWindowOf(window: DeliveryLiveWindow, now: number): Instants {
+  return "preset" in window
+    ? {
+        from: new Date(now - window.preset * DAY_MS).toISOString(),
+        to: new Date(now).toISOString(),
+      }
+    : { from: window.from, to: window.to };
 }
 
 /** One items view an eval's charts read: a kind's read, and for a series a step chart draws, the
@@ -444,21 +462,24 @@ export function DeclaredEval({
   }, [measured, specs]);
   const readings = useReadings(scope, slug, reads, buckets);
   const answerText = detail.data?.items?.[0]?.definition.answer ?? item.definition.answer;
-  const inputs = useMemo(
-    () =>
-      specs.map((spec): DeclaredInput | null => {
-        const states = readsOf(spec).map((read) => readings.states.get(readKey(read)));
-        if (states.some((state) => state === undefined || !state.landed)) return null;
-        return {
-          compare: answer.compare,
-          now: Date.now(),
-          readings: states.flatMap((state) => state?.rows ?? []).sort(compareReadings),
-          slug,
-          window: answer.window,
-        };
-      }),
-    [answer.compare, answer.window, readings.states, slug, specs]
-  );
+  const inputs = useMemo(() => {
+    const now = Date.now();
+    // The instants the items views read, where the answer's window and compare range are the
+    // whole UTC days those touch: a step line starts and ends each range at these (plan D21).
+    const itemsRanges = { compare: scope.compare, window: readWindowOf(scope.window, now) };
+    return specs.map((spec): DeclaredInput | null => {
+      const states = readsOf(spec).map((read) => readings.states.get(readKey(read)));
+      if (states.some((state) => state === undefined || !state.landed)) return null;
+      return {
+        compare: answer.compare,
+        itemsRanges,
+        now,
+        readings: states.flatMap((state) => state?.rows ?? []).sort(compareReadings),
+        slug,
+        window: answer.window,
+      };
+    });
+  }, [answer.compare, answer.window, readings.states, scope.compare, scope.window, slug, specs]);
   const blocks = useMemo(
     () =>
       blocksOf(

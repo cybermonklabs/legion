@@ -32,6 +32,20 @@ export interface DeclaredInput {
   readonly compare: EvalRange | null;
   readonly readings: readonly DeclaredReading[];
   readonly now?: number;
+  /** The instants the items views read each range over, [from, to): the window and the compare
+   *  range answer the whole UTC days those instants touch, while the items read takes a custom
+   *  range's own ends, and a preset's days ending at the present. A step line starts and ends each
+   *  range at these (plan D21); absent, or with no compare range, at the whole days. */
+  readonly itemsRanges?: {
+    readonly window: Instants;
+    readonly compare: Instants | null;
+  };
+}
+
+/** A span of time named by its first instant and the instant after its last, as ISO strings. */
+export interface Instants {
+  readonly from: string;
+  readonly to: string;
 }
 
 /** One items view a chart reads: the readings of one series, or of one row kind. */

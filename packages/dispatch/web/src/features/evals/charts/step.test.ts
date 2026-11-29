@@ -123,6 +123,9 @@ interface StepCase {
   readonly compare?: boolean;
   /** The present, where it falls inside the window. */
   readonly now?: string;
+  /** The instants the items views read, each `[from, to]` as `11-01T15:00`, where they are not
+   *  the window's and the compare range's whole days. */
+  readonly read?: { readonly window: [string, string]; readonly compare?: [string, string] };
   /** Each series' runs of holds in each range, `[from, to, value]`; none where `every` says
    *  what the line equals instead. */
   readonly holds?: Readonly<
@@ -136,8 +139,16 @@ interface StepCase {
 }
 
 function modelOf(kind: StepKind, one: StepCase, rows = one.rows): PlotModel {
+  const instants = (span: [string, string]) => ({ from: at(span[0]), to: at(span[1]) });
   const drawn = MODELS[kind].model(stepSpec(kind, one.group ?? "col"), {
     compare: one.compare === true ? COMPARE : null,
+    itemsRanges:
+      one.read === undefined
+        ? undefined
+        : {
+            compare: one.read.compare === undefined ? null : instants(one.read.compare),
+            window: instants(one.read.window),
+          },
     now: one.now === undefined ? undefined : Date.parse(at(one.now)),
     readings: readingsOf(rows.map((row) => itemRow(row, kind))),
     slug: "admission",
@@ -541,6 +552,76 @@ const CASES: readonly [string, (kind: StepKind) => StepCase][] = [
   ],
 ];
 
+/** The rule's cases over the instants the items views read where they are not the whole days
+ *  the answer names, a custom window's own ends or a preset's days ending at the page's present,
+ *  each run against the `xy` and the `band` model as "The step rule's cases" are. */
+const READ_RANGE_CASES: readonly [string, (kind: StepKind) => StepCase][] = [
+  [
+    "a window and a compare range read from inside a day",
+    () => ({
+      compare: true,
+      holds: {
+        limit: {
+          // Each range's line from the instant its items view read from, past the range's first
+          // midnight, to the instant it read to, not over the whole days the answer names; the
+          // compare range's shifted the three days onto the window's axis.
+          compare: [
+            [
+              ["11-01T15:00", "11-02T06:00", 1],
+              ["11-02T06:00", "11-03T15:00", 4],
+            ],
+          ],
+          window: [
+            [
+              ["11-01T15:00", "11-02T00:00", 2],
+              ["11-02T00:00", "11-03T15:00", 3],
+            ],
+          ],
+        },
+      },
+      read: { compare: ["10-29T15:00", "10-31T15:00"], window: ["11-01T15:00", "11-03T15:00"] },
+      rows: [
+        { at: "11-01T09:00", before: true, id: "before", value: 2 },
+        { at: "11-02T00:00", id: "w1", value: 3 },
+        { at: "10-29T06:00", before: true, id: "compare-before", range: "compare", value: 1 },
+        { at: "10-30T06:00", id: "c1", range: "compare", value: 4 },
+      ],
+      table: [
+        [placeLabel("11-01T06:00", ["before the compare range"]), "no data", "1"],
+        [placeLabel("11-01T09:00", ["before the window"]), "2", "no data"],
+        [placeLabel("11-02T00:00"), "3", "no data"],
+        [placeLabel("11-02T06:00"), "no data", "4"],
+      ],
+    }),
+  ],
+  [
+    "a reading of the window before the start the page names",
+    () => ({
+      // A preset's start, named at the page's present, after the present its view was read at:
+      // the line starts at the window's first reading, which that read measured in its window.
+      holds: {
+        limit: {
+          window: [
+            [
+              ["11-01T12:00", "11-01T12:00", 2],
+              ["11-01T12:00", "11-03T15:00", 3],
+            ],
+          ],
+        },
+      },
+      read: { window: ["11-01T15:00", "11-03T15:00"] },
+      rows: [
+        { at: "11-01T09:00", before: true, id: "before", value: 2 },
+        { at: "11-01T12:00", id: "w1", value: 3 },
+      ],
+      table: [
+        [placeLabel("11-01T09:00", ["before the window"]), "2"],
+        [placeLabel("11-01T12:00"), "3"],
+      ],
+    }),
+  ],
+];
+
 afterEach(() => {
   cleanup();
   localStorage.clear();
@@ -556,7 +637,7 @@ function drawnValues(root: Element): string[] {
 }
 
 test.each(
-  CASES.flatMap(([name, build]) =>
+  [...CASES, ...READ_RANGE_CASES].flatMap(([name, build]) =>
     (Object.keys(MODELS) as StepKind[]).map((kind) => [kind, name, build] as const)
   )
 )("%s: %s", async (kind, _name, build) => {
