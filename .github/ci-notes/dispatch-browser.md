@@ -29,8 +29,10 @@ Two lanes, one input. `pull-request` runs the projects a pull request is held to
 `iphone` and the two stubbed ones - over the rows tagged `@pr` and no others, with the
 fake-embedder job, which holds a check of the pull request it is on; `full` runs every
 parallel project, the three `-alone` ones, the two-process job, the visual review and that
-same embedder job, over every row. So a pull request pays for the rows that answer it, and the
-merge queue, a labelled pull request, a workflow_dispatch and the nightly run pay for the rest,
+same embedder job, over every row. If a pull-request run selects `full`, the router does not
+also select `pull-request`: its rows and embedder already run in `full` on that same head.
+A pull request without that full selection still runs its ordinary `pull-request` lane.
+The merge queue, a labelled pull request, a workflow_dispatch and the nightly run pay for the rest,
 each of which has the wall time for them. A third lane, `references`, is a preview of the
 reference rows on a pull request that gates nothing
 ([its section](#the-third-lane-references)).

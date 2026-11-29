@@ -30,7 +30,9 @@ def selection($job; $map; $out; $pr; $event):
   | ($pr | any(. == $job)) as $pr_only
   | (($out.filter_verdicts | try (fromjson | objects) catch empty) // {}) as $verdicts
   | if $value != "true" then
-      if $event == "pull_request" and $verdicts[$output] == "true" then
+      if $event == "pull_request" and $job == "dispatch-browser-pr" and $out.dispatch_browser == "true" then
+        {selected: false, why: "the full dispatch-browser lane covers its rows on this head"}
+      elif $event == "pull_request" and $verdicts[$output] == "true" then
         {selected: false, gated: true,
          why: "selected by paths, held back on a pull request: \(queue_runs)"}
       else {selected: false, why: "needs.changes.outputs.\($output) is \($value)"}

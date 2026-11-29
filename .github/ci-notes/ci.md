@@ -1933,8 +1933,14 @@ ci-images job then refuses.
 Two outputs over one set of reads (browser_gate in .github/scripts/ci_job_reads.py, which
 both gates are), one for each of the two callers of
 .github/workflows/dispatch-browser.yaml that ci-ok needs. dispatch_browser_pr selects the dispatch-browser-pr job,
-which runs the `pull-request` lane, the two projects and the `@pr` rows a change to the dashboard
-is held to: no hold term, so it comes back on every push of a pull request its paths select.
+which runs the `pull-request` lane's four projects and their `@pr` rows on each selected push.
+When the same pull-request run selects the full lane, its output is false: the full lane runs
+every one of those rows and the same embedder check, so a second invocation adds no coverage.
+The condition checks the full lane's paths as well as `full-ci` or `lane:dispatch_browser`.
+With no full-lane selection, the pull-request lane still runs. ci-ok requires the selected full
+lane to succeed and explains the subset's skip as coverage on this head, not work deferred to
+the merge queue. A filter-generation failure still runs both jobs through their existing
+failure terms. Neither a failed full lane nor missing results permit a pass.
 dispatch_browser selects the dispatch-browser job, which runs the full lane, a slow suite held
 back as the others are, with its own label `lane:dispatch_browser`. A job runs whole or not at
 all, so the two lanes are two jobs, and their checks carry the caller's id:
@@ -1943,6 +1949,12 @@ queue. .github/ci-notes/ci.md#what-the-lane-input-reads says what each lane runs
 caller, dispatch-references, runs the `references` lane behind an output and a narrower filter
 of its own, and gates nothing
 (.github/ci-notes/ci.md#the-reference-rows-preview-job).
+
+The measured 2026-11-22 through 2026-11-28 census contained 1,886 runs with both lanes allocated.
+Their redundant pull-request jobs used 42,235.77 runner-minutes, or 44.74 per 944 merged changes.
+That is a replay saving at the measured workload, not a post-merge observation.
+The independent nightly and every full-lane row remain unchanged.
+
 
 ## Which lane a job runs in: the pull request or the merge queue
 

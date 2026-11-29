@@ -446,11 +446,18 @@ def steps_of(workflow, document, job_id, outputs, context, result):
     return out
 
 
-def label_readers(outputs):
-    """The outputs of the changes job whose expression reads the pull request's labels, found in
-    the text rather than by evaluating it, so a broken term cannot drop an output from the list.
-    --label-readers prints them, and lane-verdicts.py reads them."""
-    return [name for name, expression in outputs.items() if "github.event.pull_request.labels" in str(expression)]
+def label_readers(document):
+    """The slow suites whose outputs read labels, apart from pull-request-only jobs.
+
+    Read the expressions, not their verdicts, so a broken label term stays in the list.
+    The pull-request browser subset also reads labels, to avoid repeating the full lane.
+    It is not a slow suite deferred to the queue. Both readers use the workflow's own classes.
+    """
+    outputs = document["jobs"]["changes"]["outputs"]
+    selected_by = json.loads(document["env"]["CI_OK_SELECTED_BY"])
+    pr_only = {selected_by[job] for job in json.loads(document["env"]["CI_OK_PULL_REQUEST_ONLY"])}
+    return [name for name, expression in outputs.items()
+            if name not in pr_only and "github.event.pull_request.labels" in str(expression)]
 
 
 def main():
@@ -478,7 +485,7 @@ def main():
     document = yaml.safe_load(Path(args.workflow).read_text())
     outputs = document["jobs"]["changes"]["outputs"]
     if args.label_readers:
-        for name in label_readers(outputs):
+        for name in label_readers(document):
             print(name)
         return 0
     if not args.event or not args.filters:

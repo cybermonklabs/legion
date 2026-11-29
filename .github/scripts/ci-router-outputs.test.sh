@@ -140,8 +140,10 @@ echo "case: a lane label turns on its own output and no other"
 for name in "${held[@]}"; do
   got=$(outputs --event pull_request --label "lane:$name")
   check "lane:$name turns $name on" "$(is "$(value "$got" "$name")" true)"
-  check "lane:$name leaves every other output as an unlabelled pull request has it" \
-    "$(others_equal "$got" "$baseline" "$name")"
+  allowed=("$name")
+  [ "$name" != dispatch_browser ] || allowed+=(dispatch_browser_pr)
+  check "lane:$name leaves every unrelated output as an unlabelled pull request has it" \
+    "$(others_equal "$got" "$baseline" "${allowed[@]}")"
 done
 
 echo "case: two lane labels turn on their two outputs"
@@ -161,6 +163,25 @@ for label in lane:no_such_output lane:typecheck lane:envoy-go "lane:${held[0]}x"
   got=$(outputs --event pull_request --label "$label")
   check "$label leaves every output as an unlabelled pull request has it" "$(is "$got" "$baseline")"
 done
+
+echo "case: the full browser lane replaces its pull-request subset on the same head"
+for label in full-ci lane:dispatch_browser LANE:DISPATCH_BROWSER; do
+  got=$(outputs --event pull_request --label "$label")
+  check "$label selects the full lane" "$(is "$(value "$got" dispatch_browser)" true)"
+  check "$label does not run the pull-request subset twice" "$(is "$(value "$got" dispatch_browser_pr)" false)"
+  got=$(outputs --event pull_request --label "$label" --verdict dispatch_browser=false)
+  check "$label keeps the subset when the full lane's filter did not match" \
+    "$(is "$(value "$got" dispatch_browser_pr)" true)"
+done
+for label in lane:dispatch_ui lane:dispatch_browser_pr lane:dispatch_browser_extra; do
+  got=$(outputs --event pull_request --label "$label")
+  check "$label keeps the ordinary pull-request lane" "$(is "$(value "$got" dispatch_browser_pr)" true)"
+done
+got=$(outputs --event pull_request --label lane:dispatch_browser --verdict dispatch_browser_pr=false)
+check "the full lane does not need the subset's filter" "$(is "$(value "$got" dispatch_browser)" true)"
+got=$(outputs --event pull_request --label full-ci --verdict dispatch_browser=false --verdict dispatch_browser_pr=false)
+check "neither lane runs when neither filter matches" "$(is "$(value "$got" dispatch_browser)" false)"
+check "nor does the subset" "$(is "$(value "$got" dispatch_browser_pr)" false)"
 
 echo "case: a verdict for a filter the computed filters do not hold is refused, naming their file"
 set +e

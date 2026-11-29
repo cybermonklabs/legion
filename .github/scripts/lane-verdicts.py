@@ -160,7 +160,7 @@ def main():
                   "filter": {"outputs": filter_outputs}},
     }
     decided = {}
-    for name in label_readers(outputs):
+    for name in label_readers(document):
         try:
             decided[name] = text_of(Evaluator(context).evaluate(expression_of(outputs[name]))) == "true"
         except Refused as refusal:

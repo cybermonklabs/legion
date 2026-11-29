@@ -20,6 +20,7 @@
  *  gated exactly as it was. What such a row loses is feedback on the pull request itself.
  */
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 
 import {
   pullRequestLaneProjects,
@@ -44,6 +45,35 @@ const lane = retained(
   ])
 );
 const defaultSelection = retained(listing(import.meta.url, "e2e/playwright.config.ts", {}));
+
+// Read the full lane's actual projects, not a second list that can miss a workflow change.
+const laneScript = readFileSync(
+  new URL("../../../../.github/scripts/dispatch-browser-shard-suite.sh", import.meta.url),
+  "utf8"
+);
+const fullArm = laneScript.match(/ {2}full\)([\s\S]*?) {4};;/)?.[1] ?? "";
+const fullProjects = [
+  ...(fullArm.match(/projects="([^"]+)"/)?.[1] ?? "").matchAll(/--project=([^\s]+)/g),
+].map((match) => match[1]);
+const fullSelection = retained(
+  listing(import.meta.url, "e2e/playwright.config.ts", {}, projectArguments(fullProjects))
+);
+
+test(
+  "the full lane includes every row of the pull-request lane it replaces",
+  async () => {
+    expect(fullProjects.length).toBeGreaterThan(0);
+    expect(fullArm).toContain('lane_grep=""');
+    expect(fullArm).toContain('lane_files=""');
+    const key = (row: { project: string; file: string; title: string }) =>
+      JSON.stringify([row.project, row.file, row.title]);
+    const subset = rowsOfListing(await lane);
+    const full = new Set(rowsOfListing(await fullSelection).map(key));
+    expect(subset.length).toBeGreaterThan(0);
+    expect(subset.filter((row) => !full.has(key(row))).map(key)).toEqual([]);
+  },
+  rowLimit("listing")
+);
 
 /** The number of rows the pull-request lane may schedule (dispatch://INFRA-1407's R1). */
 const laneBudget = 350;
