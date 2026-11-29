@@ -240,7 +240,8 @@ func TestSearchCoverageAuthentication(t *testing.T) {
 // statement ran under: on the connection that ran the coverage statement, the transaction it ran
 // in set store.StatementTimeoutSetting of that bound after its begin and before the statement. A
 // setting sent on another connection, in a transaction that ended before the statement, or after
-// the statement does not bound it.
+// the statement does not bound it, and unboundedBecause reads the trace as the search statement
+// tests do.
 //
 // The freed state is read from pg_stat_activity: the backends of this test's database that
 // another backend blocks (pg_blocking_pids), but for the reader's own. The lock's holder, idle in
@@ -320,9 +321,9 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 		t.Errorf("coverage past its bound answered %s, want the code SEARCH_COVERAGE_TIMEOUT and an error naming the %s bound", got.Body.String(), bound)
 	}
 	// The coverage statement is the one statement of the trace that reads the delta rows up to a
-	// limit (embedqueue's coverageReadStatement); the fill names that table with no limit. Its
-	// transaction is the last one its backend began before it, and holds the bound when the
-	// setting is among the statements from that begin to it, with no commit or rollback between.
+	// limit (embedqueue's coverageReadStatement); the fill names that table with no limit.
+	// Embedqueue sends the bound in an Exec of its own, one `set local` statement holding the one
+	// setting, so apart is false.
 	const coverageMark = "from search_coverage_deltas limit "
 	setting := store.StatementTimeoutSetting(bound)
 	seen := statements.statements()
@@ -330,29 +331,8 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 		return strings.Contains(statement.sql, coverageMark)
 	}); at < 0 {
 		t.Errorf("the pool's trace holds no statement reading %q, want the coverage statement", coverageMark)
-	} else {
-		coverage := seen[at]
-		var held []string
-		began, ended := false, false
-		for earlier := at - 1; earlier >= 0 && !began && !ended; earlier-- {
-			if seen[earlier].pid != coverage.pid {
-				continue
-			}
-			text := strings.TrimSpace(seen[earlier].sql)
-			held = append(held, text)
-			lower := strings.ToLower(text)
-			began = lower == "begin" || strings.HasPrefix(lower, "begin ")
-			ended = lower == "commit" || lower == "rollback" || lower == "end" || lower == "abort"
-		}
-		slices.Reverse(held)
-		if !began || !slices.Contains(held, setting) {
-			shown := make([]string, 0, len(held)+1)
-			for _, sql := range append(held, coverage.sql) {
-				shown = append(shown, fmt.Sprintf("%.80q", sql))
-			}
-			t.Errorf("the coverage statement ran on backend %d, whose trace back to its last begin or the end of a transaction held %s, want %q after a begin and before the statement, in its transaction",
-				coverage.pid, strings.Join(shown, ", "), setting)
-		}
+	} else if why := unboundedBecause(seen, at, false, setting); why != "" {
+		t.Errorf("the coverage statement %.80q did not run under its %s bound: %s", seen[at].sql, bound, why)
 	}
 	type freed struct {
 		conns      int32
