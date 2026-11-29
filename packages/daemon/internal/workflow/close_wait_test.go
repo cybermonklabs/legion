@@ -774,7 +774,7 @@ func TestNoRoleStatementClosesTheIssue(t *testing.T) {
 	for _, fact := range []intake.Fact{
 		intake.SignOff{Issue: waitRoot, Generation: waitGeneration},
 		intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleMerger, Claim: "root-merger", Generation: waitGeneration, Summary: "merged, done", Commit: headOne},
-		intake.CheckReport{Issue: waitRoot, Look: 1, Verdict: "pass", Summary: "all good in production"},
+		intake.CheckReport{Issue: waitRoot, Look: 1, OpenedAt: rig.check(waitRoot).OpenedAt, Verdict: "pass", Summary: "all good in production"},
 	} {
 		rig.fact(fact)
 		rig.stands(waitRoot, phase.Verifying, "testing")
