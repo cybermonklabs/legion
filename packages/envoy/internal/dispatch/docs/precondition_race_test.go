@@ -19,6 +19,8 @@ import (
 
 func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *testing.T) {
 	t.Parallel()
+	// The two cases run one after the other: run beside each other in envoy-go-race-docs, each
+	// took about as long as the two take in turn, so each passed a second for no gain.
 	for _, test := range []struct {
 		name         string
 		precondition bool
@@ -31,7 +33,6 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 		{name: "unconditional", want: "HUMAN WRITE"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
 			database := storetest.Open(t)
 			testwait.Returns(t, "every connection of the test database's first pool to come back, so the pool closes", database.Pool.Close)
 			database = storetest.Reopened(t, database, func(config *pgxpool.Config) { config.MaxConns = 8 })
