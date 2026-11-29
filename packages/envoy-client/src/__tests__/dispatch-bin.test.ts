@@ -15,8 +15,8 @@ import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 const ENTRY = join(import.meta.dir, "..", "..", "bin", "dispatch.ts");
 const PROJECTS = 4000;
 
-/** One answered ask, as a server from before the server-side fix sends it: its answer chose no
- *  option, and carries `selected: null` rather than an empty list. */
+/** One answered ask whose answer chose no option, as a server may send it: with `selected: null`
+ *  rather than an empty list. */
 const ASK_ID = "aaaaaaaa-0000-4000-8000-000000000341";
 const ASK_REF = `dispatch://CORE-7/ask/${ASK_ID}`;
 const ANSWER_TEXT = "Ship the JSON API once the fix lands.";
@@ -190,9 +190,9 @@ describe("the dispatch entry", () => {
     expect(text.endsWith("\n")).toBe(true);
   });
 
-  // A server from before the server-side fix sends an answer that chose no option with
-  // `selected: null`. Each read that prints the answer still prints its text, and exits 0. The
-  // printed text is read first, so a read that failed shows what it printed instead.
+  // A server may send an answer that chose no option with `selected: null` rather than an empty
+  // list. Each read that prints the answer still prints its text, and exits 0. The printed text
+  // is read first, so a read that failed shows what it printed instead.
   test("dispatch read --ref prints an answer whose selected is null, and exits 0", async () => {
     const { code, stdout, stderr } = await runEntry(["read", "--ref", ASK_REF], OMP);
     const text = new TextDecoder().decode(stdout);

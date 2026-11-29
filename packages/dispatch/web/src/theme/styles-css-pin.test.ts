@@ -10,9 +10,10 @@ import * as P from "./palette";
  * `styles.css` only uses hand-written color literals for the pre-hydration `:root` fallback,
  * outside components' `dark:`-className mechanism. Each literal is annotated with the matching
  * palette swatch so a manual fallback change cannot silently drift from the rendered theme.
- * `css-colors.ts` finds short, full and escaped hex, RGB, RGBA, HSL, HSLA, OKLCH, OKLab and
- * named colours except those in mask data URIs. The pin accepts only annotated six-digit
- * hex or `rgb()` so a new notation cannot pass without a swatch comparison.
+ * The reader checks 3-, 4-, 6- and 8-digit hex, escaped hex, `rgb()`, `rgba()`, `hsl()`,
+ * `hsla()`, `oklch()`, `oklab()` and CSS named colours in colour declarations and SVG paints.
+ * It also checks six-digit hex and `rgb()` in other declarations. It ignores data URIs
+ * used as masks. The pin accepts only annotated six-digit hex or `rgb()`.
  */
 
 const STYLES_CSS_PATH = join(import.meta.dir, "..", "styles.css");
@@ -45,7 +46,11 @@ interface ReaderCase {
 /** An SVG data URI, written as `styles.css` writes one (`%3C`-escaped, single-quoted
  * attributes), with the paint attributes a case needs. */
 function dataUri(attributes: string): string {
-  return `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect ${attributes}/%3E%3C/svg%3E")`;
+  return svgDataUri(`%3Crect ${attributes}/%3E`);
+}
+
+function svgDataUri(body: string): string {
+  return `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E${body}%3C/svg%3E")`;
 }
 
 /** The notations the pin checks, each in a declaration that sets a colour. */
@@ -141,6 +146,32 @@ const NOTATION_CASES: readonly ReaderCase[] = [
     found: [{ literal: "red", notation: "named" }],
   },
   {
+    name: "an RGB SVG gradient stop",
+    css: `a { background-image: ${svgDataUri("%3Cstop stop-color='rgb(15 23 43)'/%3E")}; }`,
+    found: [{ literal: "rgb(15 23 43)", notation: "rgb" }],
+  },
+  {
+    name: "an SVG flood paint",
+    css: `a { background-image: ${svgDataUri("%3CfeFlood flood-color='rgb(15 23 43)'/%3E")}; }`,
+    found: [{ literal: "rgb(15 23 43)", notation: "rgb" }],
+  },
+  {
+    name: "an SVG inline CSS paint",
+    css: `a { background-image: ${dataUri("style='fill: rgb(15 23 43); stroke: tan'")}; }`,
+    found: [
+      { literal: "rgb(15 23 43)", notation: "rgb" },
+      { literal: "tan", notation: "named" },
+    ],
+  },
+  {
+    name: "an SVG embedded stylesheet paint",
+    css: `a { background-image: ${svgDataUri("%3Cstyle%3Erect { fill: rgb(15 23 43); stroke: tan; }%3C/style%3E")}; }`,
+    found: [
+      { literal: "rgb(15 23 43)", notation: "rgb" },
+      { literal: "tan", notation: "named" },
+    ],
+  },
+  {
     // The pin counts every custom property as a colour declaration, including names that
     // start with an underscore or a digit.
     name: "a custom property whose name starts with an underscore",
@@ -160,8 +191,6 @@ const NOTATION_CASES: readonly ReaderCase[] = [
     found: [{ literal: "#aabbcc", notation: "hex6" }],
   },
   {
-    // A comment separates the tokens on either side of it, as a browser reads it: dropped
-    // outright, this value read `solidred` and the colour escaped the pin.
     name: "a named colour a comment is written against with no space",
     css: "a { border: 1px solid/**/red; }",
     found: [{ literal: "red", notation: "named" }],
@@ -203,17 +232,17 @@ const NOTATION_CASES: readonly ReaderCase[] = [
 const EXEMPTION_CASES: readonly ReaderCase[] = [
   {
     name: "a fragment reference",
-    css: "a { fill: url(#tick); }",
+    css: "a { fill: url(#fade); }",
     found: [],
   },
   {
     name: "a fragment reference inside a data URI",
-    css: `a { background-image: ${dataUri("fill='none' mask='url(%23tick)'")}; }`,
+    css: `a { background-image: ${dataUri("fill='url(%23fade)'")}; }`,
     found: [],
   },
   {
     name: "a colour in a CSS comment",
-    css: "a { /* was color: #0f172b, and tomato before that (#1434/#1452) */ color: inherit; }",
+    css: "a { color: inherit /* was #0f172b, then tomato (#1434/#1452) */; }",
     found: [],
   },
   {
@@ -267,13 +296,13 @@ const EXEMPTION_CASES: readonly ReaderCase[] = [
     found: [],
   },
   {
-    name: "a property that sets no colour",
-    css: "a { font-family: Inter, ui-sans-serif, system-ui, sans-serif; }",
+    name: "a colour word used as an animation name",
+    css: "a { animation-name: tomato; }",
     found: [],
   },
 ];
 
-describe("the reader finds every notation a colour can be written in", () => {
+describe("the reader finds the specified colour notations and SVG paints", () => {
   test.each(NOTATION_CASES.map((readerCase) => [readerCase.name, readerCase] as const))(
     "%s",
     (_name, { css, found }) => {
@@ -336,6 +365,19 @@ const colorUses = findColors(stylesCss);
 
 test("every color literal in the file carries a swatch-name annotation", () => {
   expect(unpinned(colorUses)).toEqual([]);
+});
+
+test("every swatch comment in styles.css belongs to a detected colour", () => {
+  // Count independently of the declaration scanner, which could skip a pin silently.
+  const written = [
+    ...stylesCss.matchAll(/;[ \t]*\/\*\s*([\w-]+)(?:\s+at\s+[\d.]+%\s+alpha)?\s*\*\//g),
+  ]
+    .map((match) => match[1])
+    .filter((name) => swatchByName.has(name));
+  expect(written.length).toBeGreaterThan(0);
+  expect(colorUses.flatMap(({ annotation }) => (annotation === null ? [] : [annotation]))).toEqual(
+    written
+  );
 });
 
 function hexToRgb(hex: string): readonly [number, number, number] {

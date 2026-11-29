@@ -60,14 +60,17 @@ export interface IssueUpdateCli {
 
 /**
  * Starts a fake Dispatch serving DSP-1 (the fixture above with `overrides` applied) and returns
- * the CLI that runs against it. Call it at a test file's module scope: it registers that file's
- * `beforeEach`, which forgets the requests and gives each test a fresh state directory, and the
- * `afterAll` that stops the server, and Bun evaluates this module once per process, so a hook in
- * its body would take the scope of whichever file imported it first.
+ * the CLI that runs against it. Its answer to a PATCH is DSP-1 with the sent fields stored, then
+ * `answered` laid over it: a field `answered` names keeps that value whatever the PATCH sent.
+ * Call it at a test file's module scope: it registers that file's `beforeEach`, which forgets the
+ * requests and gives each test a fresh state directory, and the `afterAll` that stops the server,
+ * and Bun evaluates this module once per process, so a hook in its body would take the scope of
+ * whichever file imported it first.
  */
 export function useIssueUpdateCli(
   prefix: string,
-  overrides: Partial<Record<keyof typeof ISSUE, unknown>> = {}
+  overrides: Partial<Record<keyof typeof ISSUE, unknown>> = {},
+  answered: Partial<Record<Exclude<keyof typeof ISSUE, "artifacts">, unknown>> = {}
 ): IssueUpdateCli {
   const makeDirectory = temporaryDirectories(prefix);
   const issue = { ...ISSUE, ...overrides };
@@ -85,13 +88,18 @@ export function useIssueUpdateCli(
       }
       if (pathname === "/api/v1/issues/DSP-1" && request.method === "PATCH") {
         // The issue as the server stores it: each field the body names takes the body's value,
-        // null included, and every other field keeps its old one.
+        // null included, and every other field keeps its old one. Then each field `answered`
+        // names takes the value `answered` gives it instead.
         const sent = Object.entries((body ?? {}) as Record<string, unknown>).filter(
           ([field]) => field in issue
         );
         const { artifacts: _documents, ...stored } = issue;
         return Response.json(
-          routeAnswer("PATCH /api/v1/issues/{key}", { ...stored, ...Object.fromEntries(sent) })
+          routeAnswer("PATCH /api/v1/issues/{key}", {
+            ...stored,
+            ...Object.fromEntries(sent),
+            ...answered,
+          })
         );
       }
       return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });

@@ -15264,8 +15264,8 @@ describe("executeDispatchTool", () => {
       ]);
     });
 
-    // A server from before the server-side fix sends `selected: null` rather than an empty list:
-    // the read says no option was picked, and still prints the answer's text.
+    // A server may send `selected: null` rather than an empty list: the read says no option was
+    // picked, and still prints the answer's text.
     test("an answer whose selected is null reads as none, with its text", async () => {
       expect(await readAsk({ ...askBody, answer: { ...askBody.answer, selected: null } })).toEqual([
         "Question: The service needs a public API. Which approach should we use?",

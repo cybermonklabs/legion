@@ -1,14 +1,16 @@
+import {
+  type CssDeclaration,
+  declarationsWithTrailingComment,
+  quotedEnd,
+  ruleDeclarations,
+} from "./css-source";
+
 /**
  * Finds the colours a stylesheet writes by hand, for `styles-css-pin.test.ts`.
  *
- * One regular expression over the whole file cannot do this: it reads the `#1434` of an issue
- * number in a comment as a hex colour, the `%23tick` of a fragment reference as an escaped one,
- * and the `white` of an SVG mask as a named colour. So this walks the stylesheet's declarations
- * instead, with comments dropped, and looks for colour notations only where a colour can be
- * set: in the value of a declaration whose property sets a colour (or is a custom property),
- * and in an SVG `fill`/`stroke` attribute inside a data URI, which paints a colour whatever
- * property carries it. A data URI under `mask`/`mask-image` paints mask alpha, not colour, so
- * its attributes are skipped.
+ * Uses the shared declaration scanner and checks colour properties, custom properties and
+ * paints in SVG data URIs. It checks six-digit hex and `rgb()` in other declarations too.
+ * A data URI under `mask` or `mask-image` supplies mask alpha, so it is exempt.
  *
  * The notations are 3-, 4-, 6- and 8-digit hex, `%23`-escaped hex, `rgb()`, `rgba()`,
  * `hsl()`, `hsla()`, `oklch()`, `oklab()` and CSS named colours.
@@ -226,13 +228,9 @@ const NAMED_COLORS: ReadonlySet<string> = new Set([
   "yellowgreen",
 ]);
 
-/** A decoded property name. Custom property names may start with `--_` or `--1`. */
-const PROPERTY_NAME_PATTERN = /^(?:--.+|-?[a-z][a-z0-9-]*)$/;
-
 /** The annotation a pinned literal carries, read from just past the declaration's `;`: a
  * Tailwind shade (`sky-600`) or a swatch the issue page names (`page-question-tint`). */
-const ANNOTATION_PATTERN =
-  /^[ \t]*\/\*\s*([a-z]+(?:-[a-z0-9]+)+)(?:\s+at\s+[\d.]+%\s+alpha)?\s*\*\//;
+const ANNOTATION_PATTERN = /^([a-z]+(?:-[a-z0-9]+)+)(?:\s+at\s+[\d.]+%\s+alpha)?$/;
 
 const HEX_DIGIT_PATTERN = /[0-9a-fA-F]/;
 /** Read a whole value token, including the non-ASCII and escaped characters of an identifier. */
@@ -240,7 +238,6 @@ const VALUE_TOKEN_PATTERN =
   /(?:[\w\-\u0080-\uFFFF]|\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[\t\n\f\r ])?|[^\n\f\r]))+/y;
 const IDENT_ESCAPE_PATTERN = /\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[\t\n\f\r ])?|([^\n\f\r]))/g;
 const HASH_SUFFIX_PATTERN = /[\w\\\-\u0080-\uFFFF]/;
-const URL_OPENER = /url\(/iy;
 
 function identifierName(token: string): string {
   return token
@@ -250,15 +247,6 @@ function identifierName(token: string): string {
       return scalar === 0 || scalar > 0x10ffff ? "\uFFFD" : String.fromCodePoint(scalar);
     })
     .toLowerCase();
-}
-
-interface Declaration {
-  readonly property: string;
-  /** The value, comments dropped, trimmed. */
-  readonly value: string;
-  /** Offset of the declaration's first character in the stylesheet. */
-  readonly offset: number;
-  readonly annotation: string | null;
 }
 
 interface FoundColor {
@@ -274,176 +262,36 @@ interface ValueContents {
   readonly urls: readonly string[];
 }
 
-/** Every colour the stylesheet writes by hand, in source order. */
+/** RGB and six-digit hex can occur outside the listed colour properties, such as in gradients. */
+function colorsForProperty(property: string, colors: readonly FoundColor[]): readonly FoundColor[] {
+  return COLOR_PROPERTY_PATTERN.test(property) || property.startsWith("--")
+    ? colors
+    : colors.filter(({ notation }) => notation === "hex6" || notation === "rgb");
+}
+
+/** Finds colour literals in stylesheet declarations. Each SVG paint reports its containing line. */
 export function findColors(css: string): readonly ColorUse[] {
   const uses: ColorUse[] = [];
-  const lineAt = lineCounter(css);
-
-  for (const declaration of readDeclarations(css)) {
-    const { property, value } = declaration;
+  for (const { property, value, line, comment } of declarationsWithTrailingComment(css)) {
     const { colors, urls } = readValue(value);
-    const found: { color: FoundColor; annotated: boolean }[] = [];
-
-    const colorProperty = COLOR_PROPERTY_PATTERN.test(property) || property.startsWith("--");
-    for (const color of colors) {
-      // The old pin checked these two notations in every declaration, even outside the
-      // named-colour property list, for example in a gradient or scrollbar colour.
-      if (colorProperty || color.notation === "hex6" || color.notation === "rgb") {
-        found.push({ color, annotated: value.slice(color.end).trim() === "" });
-      }
-    }
-    if (!MASK_PROPERTY_PATTERN.test(property)) {
-      for (const url of urls) {
-        for (const paint of readSvgPaints(url)) {
-          for (const color of readValue(paint).colors) {
-            found.push({ color, annotated: false });
-          }
-        }
-      }
-    }
-    if (found.length === 0) {
-      continue;
-    }
-
-    const line = lineAt(declaration.offset);
-    for (const { color, annotated } of found) {
+    const swatch = comment === undefined ? null : (ANNOTATION_PATTERN.exec(comment)?.[1] ?? null);
+    for (const { literal, notation, end } of colorsForProperty(property, colors)) {
       uses.push({
-        literal: color.literal,
-        notation: color.notation,
+        literal,
+        notation,
         property,
         line,
-        annotation: annotated ? declaration.annotation : null,
+        annotation: end === value.length ? swatch : null,
       });
     }
+    if (MASK_PROPERTY_PATTERN.test(property)) continue;
+    for (const url of urls) {
+      for (const { literal, notation } of readSvgColors(url)) {
+        uses.push({ literal, notation, property, line, annotation: null });
+      }
+    }
   }
-
   return uses;
-}
-
-/**
- * The stylesheet's declarations, in source order. Text before a `{` is a selector or at-rule
- * prelude and is dropped, as is anything outside a block, so only what a browser would read as
- * a declaration is read as one.
- */
-function readDeclarations(css: string): Declaration[] {
-  const declarations: Declaration[] = [];
-  let depth = 0;
-  let parens = 0;
-  let text = "";
-  let start = -1;
-  let index = 0;
-
-  const append = (chunk: string, at: number): void => {
-    if (start === -1 && chunk.trim() !== "") {
-      start = at;
-    }
-    text += chunk;
-  };
-
-  while (index < css.length) {
-    const char = css[index];
-
-    if (char === "\\") {
-      append(css.slice(index, index + 2), index);
-      index += 2;
-      continue;
-    }
-
-    // A comment opener inside an unquoted URL is part of the address, not a CSS comment.
-    if (
-      (char === "u" || char === "U") &&
-      (index === 0 || !HASH_SUFFIX_PATTERN.test(css[index - 1]))
-    ) {
-      URL_OPENER.lastIndex = index;
-      if (URL_OPENER.test(css)) {
-        const end = readBalanced(css, URL_OPENER.lastIndex - 1);
-        append(css.slice(index, end), index);
-        index = end;
-        continue;
-      }
-    }
-
-    if (char === "/" && css[index + 1] === "*") {
-      const end = css.indexOf("*/", index + 2);
-      index = end === -1 ? css.length : end + 2;
-      // A comment separates the tokens on either side of it, as a browser reads it: dropping it
-      // outright read `border: 1px solid/**/red` as `solidred`, where `red` is a colour this
-      // stylesheet writes by hand and nothing pinned it. A space
-      // starts no declaration of its own (`append`).
-      append(" ", index);
-      continue;
-    }
-
-    if (char === '"' || char === "'") {
-      const end = readString(css, index);
-      append(css.slice(index, end), index);
-      index = end;
-      continue;
-    }
-
-    if (char === "(" || char === ")") {
-      parens = char === "(" ? parens + 1 : Math.max(0, parens - 1);
-      append(char, index);
-      index += 1;
-      continue;
-    }
-
-    if (parens === 0 && char === "{") {
-      depth += 1;
-      text = "";
-      start = -1;
-      index += 1;
-      continue;
-    }
-
-    if (parens === 0 && (char === ";" || char === "}")) {
-      if (depth > 0 && start !== -1) {
-        const declaration = toDeclaration(css, text, start, char === ";" ? index + 1 : -1);
-        if (declaration !== null) {
-          declarations.push(declaration);
-        }
-      }
-      if (char === "}") {
-        depth = Math.max(0, depth - 1);
-      }
-      text = "";
-      start = -1;
-      index += 1;
-      continue;
-    }
-
-    append(char, index);
-    index += 1;
-  }
-
-  return declarations;
-}
-
-function toDeclaration(
-  css: string,
-  text: string,
-  offset: number,
-  afterSemicolon: number
-): Declaration | null {
-  const declaration = text.trimStart();
-  VALUE_TOKEN_PATTERN.lastIndex = 0;
-  const token = VALUE_TOKEN_PATTERN.exec(declaration)?.[0];
-  if (token === undefined) return null;
-  const operand = declaration.slice(token.length).trimStart();
-  if (!operand.startsWith(":")) return null;
-  const property = identifierName(token);
-  if (!PROPERTY_NAME_PATTERN.test(property)) {
-    return null;
-  }
-  const value = operand.slice(1).trim();
-  if (value === "") {
-    return null;
-  }
-  const annotation =
-    afterSemicolon === -1
-      ? null
-      : (ANNOTATION_PATTERN.exec(css.slice(afterSemicolon))?.[1] ?? null);
-  return { property, value, offset, annotation };
 }
 
 /** The colours and the `url(…)` contents of one declaration value. A colour inside a `url(…)`
@@ -456,7 +304,7 @@ function readValue(text: string): ValueContents {
   while (index < text.length) {
     const char = text[index];
     if (char === '"' || char === "'") {
-      index = readString(text, index);
+      index = quotedEnd(text, index);
       continue;
     }
 
@@ -517,8 +365,11 @@ function readValue(text: string): ValueContents {
   return { colors, urls };
 }
 
-/** The value of every SVG `fill`/`stroke` attribute in a data URI. */
-function readSvgPaints(url: string): string[] {
+/** SVG presentation attributes whose values set paint colours. */
+const SVG_PAINT_PROPERTY = /^(?:color|fill|stroke|stop-color|flood-color|lighting-color)$/;
+
+/** Finds paint colours in an SVG data URI, including its inline and embedded CSS. */
+function readSvgColors(url: string): FoundColor[] {
   const data = /^data:image\/svg\+xml((?:;[^,]*)?),(.*)$/is.exec(
     url.trim().replace(/^["']|["']$/g, "")
   );
@@ -537,30 +388,25 @@ function readSvgPaints(url: string): string[] {
     return [];
   }
   const document = new DOMParser().parseFromString(svg, "image/svg+xml");
-  const paints: string[] = [];
-  for (const element of document.querySelectorAll("[fill], [stroke]")) {
+  const colors: FoundColor[] = [];
+  const addDeclarations = (declarations: readonly CssDeclaration[]): void => {
+    for (const { property, value } of declarations) {
+      const found = readValue(value).colors;
+      colors.push(
+        ...(SVG_PAINT_PROPERTY.test(property) ? found : colorsForProperty(property, found))
+      );
+    }
+  };
+  for (const element of document.querySelectorAll("*")) {
     for (const { name, value } of element.attributes) {
-      if (name === "fill" || name === "stroke") paints.push(value);
+      if (SVG_PAINT_PROPERTY.test(name)) colors.push(...readValue(value).colors);
+      if (name === "style") addDeclarations(ruleDeclarations(value));
+    }
+    if (element.localName === "style") {
+      addDeclarations(declarationsWithTrailingComment(element.textContent ?? ""));
     }
   }
-  return paints;
-}
-
-/** Offset just past the string starting at `start`. */
-function readString(text: string, start: number): number {
-  const quote = text[start];
-  let index = start + 1;
-  while (index < text.length) {
-    if (text[index] === "\\") {
-      index += 2;
-      continue;
-    }
-    if (text[index] === quote) {
-      return index + 1;
-    }
-    index += 1;
-  }
-  return text.length;
+  return colors;
 }
 
 /** Offset just past the `)` matching the `(` at `open`. */
@@ -574,7 +420,7 @@ function readBalanced(text: string, open: number): number {
       continue;
     }
     if (char === '"' || char === "'") {
-      index = readString(text, index);
+      index = quotedEnd(text, index);
       continue;
     }
     if (char === "(") {
@@ -588,19 +434,4 @@ function readBalanced(text: string, open: number): number {
     index += 1;
   }
   return text.length;
-}
-
-/** Counts lines for offsets read in ascending order, which is how `findColors` reads them. */
-function lineCounter(text: string): (offset: number) => number {
-  let cursor = 0;
-  let line = 1;
-  return (offset) => {
-    while (cursor < offset && cursor < text.length) {
-      if (text[cursor] === "\n") {
-        line += 1;
-      }
-      cursor += 1;
-    }
-    return line;
-  };
 }

@@ -140,8 +140,8 @@ describe("searchAnswer: where an ask hit stands", () => {
     ]);
   });
 
-  // A server from before the server-side fix sends `selected: null` rather than an empty list;
-  // the hit reads as one with no option chosen, and still shows the answer's text.
+  // A server may send `selected: null` rather than an empty list; the hit reads as one with no
+  // option chosen, and still shows the answer's text.
   test("an answered ask whose selected is null reads as none chosen and keeps its text", () => {
     const lines = searchText(
       askHit({
