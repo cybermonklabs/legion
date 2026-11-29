@@ -368,6 +368,10 @@ func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing
 			_, err := kv.GetFromLeader(ended, key)
 			return err
 		}},
+		{what: "GetRevisionFromLeader", want: fmt.Sprintf("read key %s of KV bucket %s at revision 1 from its stream's leader: %s", key, kv.Bucket(), named), run: func() error {
+			_, err := kv.GetRevisionFromLeader(ended, key, 1)
+			return err
+		}},
 	}
 	bare := func(t *testing.T, when string) {
 		t.Helper()

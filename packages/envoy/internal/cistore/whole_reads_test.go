@@ -12,6 +12,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -100,7 +101,9 @@ func TestTheExpirySweepDropsAnExpiredRowNoPassReadsOnceItKnowsTheMaxAge(t *testi
 // land a later write first, and then answers err; every other read is the bucket's own.
 type revisionGoneKV struct {
 	natsgo.KeyValue
-	key string
+	// leader is the bucket's own handle, which an unarmed read goes through, as the store's does.
+	leader bus.KeyValue
+	key    string
 
 	mu     sync.Mutex
 	armed  bool
@@ -121,7 +124,7 @@ func (kv *revisionGoneKV) refused() int {
 	return kv.served
 }
 
-func (kv *revisionGoneKV) RevisionFromLeader(_ context.Context, key string, revision uint64) (natsgo.KeyValueEntry, error) {
+func (kv *revisionGoneKV) RevisionFromLeader(ctx context.Context, key string, revision uint64) (natsgo.KeyValueEntry, error) {
 	kv.mu.Lock()
 	gone := key == kv.key && kv.armed
 	before, err := kv.before, kv.err
@@ -131,7 +134,7 @@ func (kv *revisionGoneKV) RevisionFromLeader(_ context.Context, key string, revi
 	}
 	kv.mu.Unlock()
 	if !gone {
-		return kv.KeyValue.GetRevision(key, revision)
+		return kv.leader.GetRevisionFromLeader(ctx, key, revision)
 	}
 	if before != nil {
 		before()
@@ -153,7 +156,7 @@ func stuckHead(t *testing.T) (*Store, *revisionGoneKV, head) {
 	}
 	waitCacheChecks(t, s, h.owner, h.repo, h.number, h.sha, 1)
 	setLastEventAt(t, s, h.owner, h.repo, h.number, h.sha, time.Now().Add(-heldAfter-time.Minute).UnixMilli())
-	gone := &revisionGoneKV{KeyValue: s.watcher.KV().Legacy(), key: h.key()}
+	gone := &revisionGoneKV{KeyValue: s.watcher.KV().Legacy(), leader: s.watcher.KV(), key: h.key()}
 	useKV(t, s, gone)
 	return s, gone, h
 }
