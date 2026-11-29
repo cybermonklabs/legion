@@ -11,6 +11,7 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 
 1. Read the issue, then your task, then each earlier phase's handoff (`dispatch handoff-read --issue <issue> --phase <plan|implement|test|review>`).
    Your architect's decisions for you come in your task, and in a reply in the thread of the plan task they concern, which its message links.
+   Where no plan task holds the decision, as on an issue with no task text, it comes in a comment on the issue that its message links.
    Read no list for your work, even one naming you.
    A record beats your memory.
 

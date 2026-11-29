@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The plan reviewer reviews the plan without the block its caller names as the owner's task.
+  Check 8 applies when the caller says that each block stands under the owner's task by its
+  `parent`. The reviewer then rejects a task block with no `parent`, other than the owner's.
+time: 2026-11-28T19:00:00Z
+custom:
+    Issue: planner-blocks-under-task
