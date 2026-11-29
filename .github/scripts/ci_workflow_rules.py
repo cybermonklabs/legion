@@ -176,14 +176,15 @@ RERUN_GUARD = ("(github.event_name != 'merge_group' || github.run_attempt == '1'
                re.compile(r"\(\s*github\.event_name\s*!=\s*'merge_group'\s*\|\|"
                           r"\s*github\.run_attempt\s*==\s*'1'\s*\)"))
 MERGE_GROUP_ONLY = re.compile(r"github\.event_name\s*==\s*'merge_group'")
+PULL_REQUEST_ONLY = re.compile(r"github\.event_name\s*==\s*'pull_request'")
 ATTEMPT_ONE = re.compile(r"github\.run_attempt\s*==\s*'1'")
 
 
 def check_rerun_guard(document: dict, problems: list) -> None:
-    """Every job of ci.yaml but the REQUIRED_CHECKS ones must hold, in its own `if:`, the term
-    that skips it on a re-run attempt of a merge-group run: the disjunction RERUN_GUARD names,
-    or, for a job whose `if:` admits merge_group alone, `github.run_attempt == '1'` by itself. A
-    job named for a required check must hold neither, for the reason above: its skip is a passing
+    """Each job of ci.yaml but the REQUIRED_CHECKS ones and those that run only on pull requests
+    must hold, in its own `if:`, the term that skips it on a re-run attempt of a merge-group run:
+    the disjunction RERUN_GUARD names, or, for a merge-group-only job, `github.run_attempt == '1'`.
+    A job named for a required check must hold neither, for the reason above: its skip is a passing
     required check. Read off the if: text, as check_push_conditions is: the same test written
     another way is the review's to catch.
 
@@ -200,6 +201,8 @@ def check_rerun_guard(document: dict, problems: list) -> None:
                                                 f"merge-group run: a skipped job's check run is a passing required check, so that "
                                                 f"attempt would merge on {job_id} concluded by nothing; drop the term and refuse "
                                                 f"the attempt in a step of the job instead"))
+            continue
+        if PULL_REQUEST_ONLY.fullmatch(condition.strip()):
             continue
         if found.search(condition):
             continue

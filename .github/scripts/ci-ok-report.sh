@@ -92,8 +92,8 @@
 # one more ladder fit within the step's limit and the job's, and fails by name otherwise. A post
 # refused at every attempt fails the step with nothing posted, and the run's other
 # jobs run on — the ci-ok job then posts the verdict at the end of the run, unless
-# .github/workflows/dequeued.yaml force-cancels the run first, which leaves every `if: always()`
-# step skipped.
+# .github/workflows/merge-group-removed.yaml force-cancels the run first, when the queue deletes
+# the group's branch, which leaves every `if: always()` step skipped.
 #
 # The verdict is ci-ok.sh's, over the NEEDS this script builds: `changes`' result and outputs as
 # `toJSON(needs.changes)` gave them to the reporting job, and every other job's result as above.

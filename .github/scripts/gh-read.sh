@@ -20,12 +20,13 @@
 # ::warning:: line naming the wait and the limit, sleeps until then and runs the command once
 # more; when that time has passed by the moment it would sleep (a slow host), it runs the command
 # once more at once and logs no wait. When it falls later, or no limit can be read, it runs
-# nothing more and fails by name at once, without sleeping. Any other failure is the command's
-# own: its stdout, its stderr and its exit status reach the caller as a bare call's would. It
-# returns the status of the run it ended on, or 75 when it failed by name: a wait past the limit,
-# no limit to wait within, a reset it could not read, or a refusal again after the wait. Every
-# line of its own goes to stderr; stdout holds the stdout of the run it ended on and nothing else,
-# so a run it repeats leaves no half page in the caller's hands.
+# nothing more and fails by name at once, without sleeping. Any other failure keeps the command's
+# status and stderr, not its stdout: a failed call can print an error body or only the first
+# pages of a list. The helper returns the final run's status, the copy's status if the saved
+# stdout cannot be read, or 75 when it failed by name: a wait past the limit, no limit to wait
+# within, a reset it could not read, or a refusal again after the wait. Every line of its own
+# goes to stderr. It copies stdout only after a successful run, and only that run's, so a run it
+# repeats leaves no half page in the caller's hands.
 #
 # The margin is the time this call may still take after the wait. For `retry_fetch <what> <bound>
 # -- ...` it is that ladder's whole run, five attempts of <bound> seconds and its sleeps of 10,
@@ -44,10 +45,11 @@
 # ladder's lines.
 #
 # Where the caller sent stdout to stderr (`gh_wait_reset ... >&2`, read as
-# `[ /dev/fd/1 -ef /dev/fd/2 ]`), the run's stdout is text for the log, and it is written inside
-# a stop-commands block of its own (ci-log-guard.sh), as retry_fetch writes such a copy inside its
-# attempt's block. retry_fetch cannot do that here: its stdout is this helper's file, and it reads
-# that as a caller's capture. Anywhere else stdout is the caller's value, and is copied plain.
+# `[ /dev/fd/1 -ef /dev/fd/2 ]`), a successful run's stdout is text for the log, and it is written
+# inside a stop-commands block of its own (ci-log-guard.sh), as retry_fetch writes such a copy
+# inside its attempt's block. retry_fetch cannot do that here: its stdout is this helper's file,
+# and it reads that as a caller's capture. Anywhere else stdout is the caller's value, and is
+# copied plain.
 #
 # A run it repeats leaves its stderr in the log inside a stop-commands block of its own, written
 # before the wait: that text is the host's, and a ladder's `::error::` of exhaustion in it must not
@@ -128,12 +130,13 @@
 # no Runner.Worker among the parents (a container job, whose steps run in another process
 # namespace, or a run outside Actions), the helper has no deadline and does not wait.
 #
-# Its callers: every GitHub call of cancel-started-act.sh, check-pr-text.sh, find-pr-payload.sh,
-# ci-ok-report.sh, ci-ok-reconcile.sh, post-check-run.sh and runner-shutdown.sh, ci-ok-hold.sh's
-# run read and `git ls-remote` ref reads, dispatch-browser-run-reads.sh's jobs read,
-# large-pr-lanes.sh's pull request read, label writes and reads of the earlier approval-time runs,
-# priority-conflicts.sh's label read, fetch and read of the queue's branches, and the steps of
-# ci-caches.yaml, dequeued.yaml and main-bypass-check.yaml, each in the form above; and,
+# Its callers: every GitHub call of cancel-started-act.sh (its started act, its removal act and its
+# report), check-pr-text.sh, find-pr-payload.sh, ci-ok-report.sh, ci-ok-reconcile.sh,
+# post-check-run.sh and runner-shutdown.sh, ci-ok-hold.sh's run read and `git ls-remote` ref
+# reads, dispatch-browser-run-reads.sh's jobs read, large-pr-lanes.sh's pull request read, label
+# writes and reads of the earlier approval-time runs, priority-conflicts.sh's label read, fetch
+# and read of the queue's branches, and the steps of ci-caches.yaml and main-bypass-check.yaml,
+# each in the form above; and,
 # with no ladder, the release calls of release-push.sh, which R2's exception (d) leaves unretried
 # in the credentialed publish jobs, and check-daemon-api-contract.sh's reads.
 
@@ -267,6 +270,9 @@ gh_wait_reset() {
   if [ -n "$failure" ]; then
     echo "::error::$failure" >&2
     status=75
+  elif [ "$status" -ne 0 ]; then
+    [ -s "$dir/err" ] ||
+      printf 'gh-read.sh: %s exited %s without writing to stderr. Its stdout is not passed on.\n' "${1##*/}" "$status" >&2
   elif [ /dev/fd/1 -ef /dev/fd/2 ] && [ -s "$dir/out" ]; then
     # Text for the log, the host's as much as the command's stderr is: inside a block of its own,
     # whose markers go on stderr with it (the stream they share here). `|| token=` keeps a token
@@ -282,7 +288,11 @@ gh_wait_reset() {
       ci_log_block_close "$token"
     fi
   else
-    cat "$dir/out" || status=$?
+    # A caller that checks the status in a condition disables errexit here.
+    cat "$dir/out" || {
+      status=$?
+      printf 'gh-read.sh: could not read the saved output of %s (exit %s)\n' "${1##*/}" "$status" >&2
+    }
   fi
   rm -rf "$dir"
   return "$status"

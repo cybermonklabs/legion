@@ -34,6 +34,7 @@
 #          build group too, and GitHub keeps one pending run per group, cancelling it when a
 #          third arrives, which would fail a ci-ok with nothing failed. A refused read runs the
 #          suites, with a warning that says what a second run then does (the third case below).
+#          If the run list cannot be sorted, `lead` fails without writing a decision.
 #
 #   hold   large-pr-lanes.yaml's job named ci-ok. It has no needs, so GitHub creates its check run,
 #          queued, the moment it creates the run, and that pending ci-ok holds the pull request out
@@ -220,9 +221,11 @@ label() {
 # HEAD_SHA older than this one, oldest first, read off its job named ci-ok (a review that ran no
 # ci-ok, its job skipped under another name, has neither field). Returns 1 when GitHub refused a
 # read at every attempt, at the first read so refused: the reads after it are not made. Returns 2
-# where the head holds more than EARLIER_LIMIT earlier runs, after one `::error::` naming the
-# count, the bound and its reason, and before any of their jobs is read. Returns 3 where the
-# hold's wait has reached its deadline before a read, which is then not made.
+# when the run IDs could not be sorted, after one `::error::` naming the runs, and before any of
+# their jobs is read. Returns 3 where the hold's wait has reached its deadline before a read,
+# which is then not made. Returns 4 where the head holds more than EARLIER_LIMIT earlier runs,
+# after one `::error::` naming the count, the bound and its reason, and before any of their jobs
+# is read.
 #
 # Each read is a ladder of its own at 30 s an attempt, the bound the Retries note of
 # .github/ci-budgets.md gives a `gh` read of the API; both captures are safe, since retry_fetch
@@ -232,7 +235,7 @@ label() {
 # GitHub's rate_limit route, and a secondary rate limit is one of the ladder's failed attempts.
 # The loop is over the earlier runs, one ladder for each, EARLIER_LIMIT at most.
 earlier_runs() {
-  local runs id state count
+  local runs ordered id state count
   if wait_over; then return 3; fi
   runs=$(gh_wait_reset retry_fetch "the approval-time runs at $HEAD_SHA" 30 -- gh api --paginate \
     "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request_review&head_sha=$HEAD_SHA&per_page=100" \
@@ -240,8 +243,12 @@ earlier_runs() {
   count=$(grep -c . <<<"$runs" || true)
   if [ "$count" -gt "$EARLIER_LIMIT" ]; then
     echo "::error::$HEAD_SHA holds $count earlier runs of this workflow, more than the $EARLIER_LIMIT whose jobs this script reads: the lead step's limit is priced at $EARLIER_LIMIT such reads, the most measured over 660 heads (.github/ci-notes/ci.md#the-limits-of-the-large-pull-requests-label-lead-and-hold-steps), so none of them is read and this step fails here rather than at its limit. Every review of a head starts a run there, and a re-run counts the same runs again, so approve a new head: a push starts one that holds none." >&2
-    return 2
+    return 4
   fi
+  ordered=$(sort -n <<<"$runs") || {
+    echo "::error::large-pr-lanes.sh: could not sort the approval-time runs at $HEAD_SHA" >&2
+    return 2
+  }
   while read -r id; do
     [ -n "$id" ] || continue
     if wait_over; then return 3; fi
@@ -249,7 +256,7 @@ earlier_runs() {
       "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=30" \
       --jq '.jobs[] | select(.name == "ci-ok") | "\(.status) \(.conclusion // "-")"') || return 1
     echo "$id $state"
-  done < <(sort -n <<<"$runs")
+  done <<<"$ordered"
 }
 
 # to_follow <rows of earlier_runs>: the run an approval follows, or nothing: the earliest whose
@@ -268,7 +275,7 @@ rerun_lines() {
   awk '$2 == "completed" && $3 != "success" { printf "gh run rerun %s --failed; ", $1 }' <<<"$1"
 }
 
-# remedy [<rows of earlier_runs>, or `-` when GitHub refused them]: what to re-run, and in what
+# remedy [<rows of earlier_runs>, or `-` when the list is unavailable]: what to re-run, and in what
 # order, once this run's ci-ok has failed or may: every approval-time run at this head whose ci-ok
 # failed, oldest first, this one among them, then each later one. Without rows it reads them again,
 # since by the time a run fails the runs before it may have failed too (a follower of a follower).
@@ -284,9 +291,9 @@ remedy() {
   fi
   case $outcome in
     0) earlier=$(rerun_lines "$rows") ;;
-    1) why="GitHub refused the runs at this head" ;;
-    2) why="this head holds more than $EARLIER_LIMIT, whose jobs this script does not read" ;;
-    *) why="this hold's wait has reached its deadline, after which it reads nothing" ;;
+    1 | 2) why="the runs at this head could not be read or sorted" ;;
+    3) why="this hold's wait has reached its deadline, after which it reads nothing" ;;
+    *) why="this head holds more than $EARLIER_LIMIT, whose jobs this script does not read" ;;
   esac
   [ "$outcome" -eq 0 ] || earlier="first each earlier one whose ci-ok failed ($why, so they are not named here), then "
   printf '%s' "Re-run, oldest first and each once it has ended (GitHub refuses a re-run of a run still running, HTTP 403), every approval-time run at $HEAD_SHA whose ci-ok failed: ${earlier}gh run rerun $GITHUB_RUN_ID --failed (this run), and then each later one the same way. A run that followed another does not take that run's next verdict on its own: re-run, it follows the earliest earlier run that is open or passed, so the run it followed goes first."
@@ -297,8 +304,13 @@ lead() {
   local rows follow outcome=0
   rows=$(earlier_runs) || outcome=$?
   # earlier_runs named the stop at EARLIER_LIMIT: the job fails, so GitHub skips the caller.
-  if [ "$outcome" -eq 2 ]; then
+  if [ "$outcome" -eq 4 ]; then
     exit 1
+  fi
+  # earlier_runs could not sort the runs it read: the step fails without writing a decision.
+  if [ "$outcome" -eq 2 ]; then
+    printf '%s\n' "$(remedy -)" >&2
+    return 2
   fi
   if [ "$outcome" -ne 0 ]; then
     echo "::warning::GitHub refused the approval-time runs at $HEAD_SHA at every attempt retry_fetch made, so this approval runs the suites itself. If another approval-time run is testing this head, this run's call of ci.yaml waits behind it in ci.yaml's concurrency group (ci-<merge commit>), which keeps it waiting rather than cancelling it (cancel-in-progress is false), lists no job meanwhile, and runs every suite once that run ends; this run's ci-ok then fails $HOLD_START_LIMIT s after this job ends. $(remedy -)" >&2
@@ -432,9 +444,15 @@ hold_follow() {
     rows=$(earlier_runs) || outcome=$?
     case $outcome in
       0) break ;;
-      # earlier_runs named the stop at EARLIER_LIMIT, and its remedy.
-      2) return 1 ;;
+      # earlier_runs could not sort the runs it read, which a read after the poll would not
+      # change: the hold fails, with the remedy.
+      2)
+        printf '%s\n' "$(remedy -)" >&2
+        return 2
+        ;;
       3) in_time "the approval-time runs at $HEAD_SHA" ;;
+      # earlier_runs named the stop at EARLIER_LIMIT, and its remedy.
+      4) return 1 ;;
     esac
     echo "::warning::GitHub refused the approval-time runs at $HEAD_SHA at every attempt retry_fetch made; reading again in $HOLD_POLL s" >&2
     poll "the approval-time runs at $HEAD_SHA"

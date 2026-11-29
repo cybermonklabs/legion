@@ -191,7 +191,10 @@ func benchmarkStoreRewatch(b *testing.B, keys int) {
 	if line := awaitBenchWarmUp(b, warmUps); line.Entries != int64(keys) {
 		b.Fatalf("first warm-up delivered %d entries, want %d", line.Entries, keys)
 	}
-	if got := len(s.List()); got != keys {
+	s.mu.RLock()
+	got := s.cache.Len()
+	s.mu.RUnlock()
+	if got != keys {
 		b.Fatalf("store cached %d records, want %d: a benchmark record does not decode", got, keys)
 	}
 

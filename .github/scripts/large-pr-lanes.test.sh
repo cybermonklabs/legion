@@ -381,6 +381,23 @@ run_lead
 check "follows it" "$(is "$(output)" "run=false ")"
 check "says so" "$(contains "$out" '^run 40, an approval-time run at abc, is open or passed: this approval follows it')"
 
+echo "case: lead could not sort the earlier approval-time runs"
+reset
+head_runs 40
+reads_of 40 "ci-ok|in_progress|-|1"
+printf '#!/usr/bin/env bash\nexit 42\n' > "$work/bin/sort"
+chmod +x "$work/bin/sort"
+run_lead
+check "fails without run=true or run=false (got $status|$(output))" "$(is "$status|$(output)" '2|')"
+check "names the run list it could not sort" "$(contains "$out" 'could not sort the approval-time runs at abc')"
+check "gives the rerun remedy" "$(contains "$out" 'gh run rerun 41 --failed')"
+check "does not blame GitHub for the sort failure" "$(is "$(contains "$out" 'GitHub refused the runs')" false)"
+reads "approval|completed|skipped|1"
+run_hold
+rm "$work/bin/sort"
+check "hold also fails rather than retrying an unsorted list" "$(is "$status" 2)"
+check "hold gives the rerun remedy too" "$(contains "$out" 'gh run rerun 41 --failed')"
+
 echo "case: lead with an earlier run that passed, after one that failed"
 reset
 head_runs 38 39
@@ -428,7 +445,7 @@ check "after the ladder's five attempts at the runs of the head" "$(is "$(calls_
 check "each bounded at 30 s" "$(bounded 5)"
 check "and warns" "$(contains "$out" '^::warning::GitHub refused the approval-time runs at abc at every attempt retry_fetch made, so this approval runs the suites itself')"
 check "with the remedy, naming this run and that the earlier ones it could not read come first" \
-  "$(contains "$out" 'first each earlier one whose ci-ok failed (GitHub refused the runs at this head, so they are not named here), then gh run rerun 41 --failed (this run), and then each later one')"
+  "$(contains "$out" 'first each earlier one whose ci-ok failed (the runs at this head could not be read or sorted, so they are not named here), then gh run rerun 41 --failed (this run), and then each later one')"
 
 echo "case: lead whose read of an earlier run's jobs GitHub refuses four times"
 # The fifth attempt of that read's ladder answers, so the run is read and followed: a read that

@@ -103,9 +103,8 @@ fi
 # retry that recovered would hand its caller the refused attempt's bytes in front of the good
 # answer, and a caller parsing that value would read two documents or the wrong one.
 #
-# The two sites that capture therefore need no wrapper of their own: dequeued.yaml's read of a
-# pull request's timeline, whose value decides whether the poll goes round again, and
-# main-bypass-check.yaml's read of the head's ci-ok check runs, which `jq --argjson` then parses.
+# A site that captures therefore needs no wrapper of its own: main-bypass-check.yaml's read of the
+# head's ci-ok check runs, which `jq --argjson` then parses, is one.
 # A caller that redirects the call into a file needs none either: the redirection is the caller's
 # own, it is applied once, and nothing of a failed attempt reaches it.
 #
@@ -172,8 +171,9 @@ fi
 # is not $tip` (the tip of the queue's branch, main's #4983); ci-ok-hold.sh's notices `This run
 # was created at $created` (this run's creation time), `$HEAD_REF is ${group:-gone}` (the group
 # branch's commit) and `its base $BASE_SHA is not $tip` (the tip of the queue's branch, main's
-# #5186); dequeued.yaml's lines `left the queue at … for reason '$reason'` (the removal's createdAt
-# and reason) and `What that commit's runs are` (the group head's runs, as jq's compact JSON);
+# #5186); cancel-started-act.sh's removal act's refusals that name a run's head and the base's tip
+# (`$head` and `$tip`, from the run list and the second ref read) and its `::error::` for a refused
+# force-cancel, which quotes the first line gh wrote in the ladder's last attempt;
 # large-pr-lanes.sh's lines that print a pull request's size (`$size`, read from GitHub where the
 # event leaves it out) and the earlier approval-time runs it reads (`run $follow …` and the
 # re-run remedy's run ids);
