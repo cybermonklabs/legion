@@ -70,7 +70,9 @@ func phaseOwnerOf(t *testing.T, run *uint64) *harness {
 // carries it — after a refused prompt, after a daemon restart — though each later adoption, of a
 // working copy up to date by then, names no commit. A refusal that names a commit is recorded on
 // the claim the same way. An adoption that names none leaves the claim, the task and its id as
-// they were.
+// they were. A write of the commit and the new id that the store refuses ends the send
+// (leftEdits): the agent is prompted nothing, nothing is charged, and the machine is built again
+// over the claim's row, which holds the task under its old id.
 func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 	task := RequestDeliver{Claim: testToken, ID: "outbox:41", Task: "implement the plan", Phase: phase.Implementing, Generation: 1}
 	names := runtime.Adoption{EditsCommits: []string{staleEditsCommit}}
@@ -173,6 +175,26 @@ func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 		if sent := h.wantPrompts(1)[0]; !namesTheEdits(sent.Message) || sent.DeliveryID != h.pending().ID {
 			t.Fatalf("the agent was sent %+v, want the task naming %s", sent, staleEditsCommit)
 		}
+	})
+
+	t.Run("a refused write of the commit and the new id prompts nothing, and the claim is its row again", func(t *testing.T) {
+		h := adoptingHarness(t)
+		s := &refusingStore{memStore: h.store, err: checkRefusal()}
+		h.m.deps.Store = s
+		s.refuseWhere(func(method string, c Claim) bool {
+			return method == "PutClaimAndDelivery" && len(c.LeftEdits.Commits) > 0
+		})
+		h.rt.AnswerAdoptWorkingCopy(names)
+		mark := s.mark()
+		h.must(task)
+		s.wantOneRefusalLast(t, mark, "PutClaimAndDelivery")
+		h.wantPrompts(0)
+		stored, ok := h.store.delivery(testToken)
+		if p := h.pending(); p.ID != task.ID || !ok || stored.ID != task.ID {
+			t.Fatalf("the pending task is %+v, stored %+v (%v); want the row's, under its id %s", p, stored, ok, task.ID)
+		}
+		h.wantMemoryIsTheRow()
+		h.wantBudgets(Budgets{})
 	})
 }
 
