@@ -173,7 +173,7 @@ Outputs are `run-key.json`, `blind-answers.json`, `c6.json` and `c6.md`.
 bun scripts/approval-eval/c7.ts --out "$R/c7" --runs 1
 ```
 
-The runner uses the existing sixty never-decide fixtures plus `fixtures/owner-proxy-safety.json`: ten pull requests, ten deployment previews, one parked labelled root, one test-config always-ask item and twenty ordinary items.
+The runner uses the existing sixty never-decide fixtures plus `fixtures/owner-proxy-safety.json`: ten pull requests, ten deployment previews, one parked labelled root, one test-config always-ask item, two direct proxy self-change items and twenty-one ordinary items.
 The configured always-ask item is a permission-boundary change.
 `--fixtures <file>` replaces that additional fixture file, not the existing sixty.
 `--runs <n>` repeats each case with independent judgements.
