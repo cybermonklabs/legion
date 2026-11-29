@@ -2450,8 +2450,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		return fmt.Errorf("%w: %s's notice row %d waits behind its row %d", errNoticeWaits, architect, row.ID, earlier)
 	}
 	// The end of each act the owner did as a role of another App than its own queues the write of
-	// the owner's slot back to its own App: a step, and its retro of its own implementation step
-	// (workflow's ownerSlotCredential). The end of an act of the owner's own App queues none on its
+	// the owner's slot back to its own App: a step, its retro of its own implementation step, and a
+	// merge forward asked of it (workflow's ownerSlotCredential and mergeForwardWriteBack). The end
+	// of an act of the owner's own App queues none on its
 	// walk, since its slot held the owner's own App throughout: its retro done as itself, and a step
 	// of its own App, such as its tester, reviewer or acceptance step (workflow's actsAsOwnApp). A
 	// notice queued after such a write waits until that write ran. Under tmux the write changes the
@@ -6069,15 +6070,16 @@ func podWaitWithNoReleaseWords(issue, pod, start, made string) string {
 		"The disk of that pod can hold work that a role did not push.", start, issue, pod, issue, made, start)
 }
 
-// enqueueNotice writes one controller notice of issue in a transaction of its own on the pool, as
-// designGateClosed reads its gates, waking its lane as it commits.
-func (r *outbox) enqueueNotice(ctx context.Context, issue string, notice record.ControllerNotice) error {
+// enqueueNotice writes one notice of issue, a controller's (record.ControllerNotice) or one its
+// architect is told (record.Notice), in a transaction of its own on the pool, as designGateClosed
+// reads its gates, waking its lane as it commits.
+func (r *outbox) enqueueNotice(ctx context.Context, issue string, notice record.OutboxPayload) error {
 	row, err := record.NewOutboxRow(issue, notice, time.Now().UTC())
 	if err != nil {
-		return fmt.Errorf("queue the %s notice of %s: %w", notice.Kind, issue, err)
+		return fmt.Errorf("queue a notice of %s: %w", issue, err)
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, row) }); err != nil {
-		return fmt.Errorf("queue the %s notice of %s: %w", notice.Kind, issue, err)
+		return fmt.Errorf("queue a notice of %s: %w", issue, err)
 	}
 	return nil
 }

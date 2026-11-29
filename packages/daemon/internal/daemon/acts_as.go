@@ -15,10 +15,10 @@ import (
 // ownerActsAs is the daemon's one runtime.ActsAs, which both runtimes are given: for the token of
 // an architect that is the owner of the issue it names (record.OwnerClaim), the role of the act
 // that owner does now, whose App its slot holds (ownerSlotRole). It is the one list of the owner's
-// acts: a step of its own plan, and its retro of its own implementation step, the retro after its
-// issue's close among them; the runtimes and the outbox read it here and restate it nowhere. It
-// answers false for every other token, an issue the daemon does not record, and an issue whose
-// owner is another claim.
+// acts: a merge forward asked of the owner, a step of its own plan, and its retro of its own
+// implementation step, the retro after its issue's close among them; the runtimes and the outbox
+// read it here and restate it nowhere. It answers false for every other token, an issue the daemon
+// does not record, and an issue whose owner is another claim.
 func ownerActsAs(pool *store.Pool, records record.Store) runtime.ActsAs {
 	return func(ctx context.Context, token claim.Token) (claim.Role, bool, error) {
 		return ownerSlotRole(ctx, pool, records, token)
@@ -26,14 +26,17 @@ func ownerActsAs(pool *store.Pool, records record.Store) runtime.ActsAs {
 }
 
 // ownerSlotRole reads, in one read-only transaction, the role of the act token's owner does now,
-// whose App its slot holds while it does it, and false where it does none: the role its place is
-// done as (record.OwnerActsAs: a step of the key owner as the step's role, the owner's retro of its
-// own implementation step as that step's role), with the plan rows of the run that owes the
-// owner's retro read at that retro alone (ownersRetroSteps); and, on an issue out of the workflow,
-// the role its retro after the close is done as where the owner does it (record.OwnersPlaceActsAs
-// at the retro, over the plan rows of the run that owes it). So its slot holds that role's App
-// while it does the act, and its own role's App again after. A token that is no architect's, or no
-// issue's, or not the issue's owner, does nothing. It is read at each write of a slot's gh files
+// whose App its slot holds while it does it, and false where it does none: the implementer while
+// the record holds a merge forward asked of it that has not ended (ownersMergeForward), whatever
+// place the owner works then, since the owner merges the base forward and pushes the issue branch
+// as the agent of the task's implementation step would; else the role its place is done as
+// (record.OwnerActsAs: a step of the key owner as the step's role, the owner's retro of its own
+// implementation step as that step's role), with the plan rows of the run that owes the owner's
+// retro read at that retro alone (ownersRetroSteps); and, on an issue out of the workflow, the role
+// its retro after the close is done as where the owner does it (record.OwnersPlaceActsAs at the
+// retro, over the plan rows of the run that owes it). So its slot holds that role's App while it
+// does the act, and its own role's App again after. A token that is no architect's, or no issue's,
+// or not the issue's owner, does nothing. It is read at each write of a slot's gh files
 // that asks (runtime.SlotRole), and by the outbox before it tells the owner an act
 // (ownerSlotFor). The key is the token's own (claim.Token.IssueKey), and the owner check then
 // holds the token to the issue's own project as well.
@@ -57,6 +60,11 @@ func ownerSlotRole(ctx context.Context, pool *store.Pool, records record.Store, 
 		if err != nil || owner != token {
 			return err
 		}
+		asked, err := ownersMergeForward(ctx, tx, records, *issue)
+		if err != nil || asked {
+			role, acts = claim.RoleImplementer, asked
+			return err
+		}
 		steps, afterClose, err := ownersRetroSteps(ctx, tx, records, *issue)
 		if err != nil {
 			return err
@@ -72,6 +80,20 @@ func ownerSlotRole(ctx context.Context, pool *store.Pool, records record.Store, 
 		return "", false, err
 	}
 	return role, acts, nil
+}
+
+// ownersMergeForward is whether the record holds a merge forward of issue's pull request asked of
+// issue's owner that has not ended (record.OwnersMergeForward), read in tx, in a tree that does not
+// linger (record.TreeLingers): every role of a tree that lingers is suspended, and the owner's next
+// launch writes its own App, so the linger is the daemon's to read beside the one predicate, which
+// reads none.
+func ownersMergeForward(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) (bool, error) {
+	pr, err := records.PullRequest(ctx, tx, issue.Key)
+	if err != nil || !record.OwnersMergeForward(issue, pr) {
+		return false, err
+	}
+	lingers, err := record.TreeLingers(ctx, records, tx, issue.Tree)
+	return err == nil && !lingers, err
 }
 
 // ownersRetroSteps is the plan rows of the one task of the run that owes issue's retro, which the

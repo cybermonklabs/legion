@@ -85,6 +85,7 @@ describe("worker_notices", () => {
     const daemon = daemonKinds();
     expect(daemon).toContain("phase-finished");
     expect(daemon).toContain("owner-step");
+    expect(daemon).toContain("merge-forward-lost");
     expect(captureKinds().sort()).toEqual(daemon.sort());
   });
 

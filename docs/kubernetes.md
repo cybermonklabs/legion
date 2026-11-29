@@ -3067,23 +3067,38 @@ Name it by its contract entry rather than by its number: it is the release whose
 The release before it is the one that holds the owner's acceptance of the section above, whose `owner-step` notices it reads and delivers.
 This release adds what that release cannot read:
 
-- The supervise op `slot_credential`: the write of the owner's slot back to the App of its own role, queued at the end of each step or retro of the owner's that its slot did as another role's App (`endStep` in `workflow/steps.go`, and `endOffWalk` in `workflow/run_end.go`, which queues one at the end of every run of the owner's that ends off its walk).
+- The supervise op `slot_credential`: the write of the owner's slot back to the App of its own role, queued at the end of each step or retro of the owner's that its slot did as another role's App (`endStep` in `workflow/steps.go`, and `endOffWalk` in `workflow/run_end.go`, which queues one at the end of every run of the owner's that ends off its walk), and at the end of each merge forward asked of the owner, which its slot did as the implement App (`mergeForwardWriteBack` in `workflow/owner_merge_forward.go`).
   It brings the owner's slot back to its own App, unless the owner already does another act of another App, whose App the slot then holds.
+- The notice kind `merge-forward-lost`: an ask or a review of a merge forward that did not reach its agent, another agent than the owner, because that agent's claim failed or retired, told to the issue's architect (`mergeForwardLost` in `daemon/merge_forward.go`).
+- The field `covers` of a merge-forward message: the step of the message it stands in for where one claim holds the recipients of both, the ask covering the hold and the review the landed (`addressMergeForward` in `workflow/merge_forward.go`, and `askOwnerAgain` in `workflow/owner_merge_forward.go` through `MergeForward.Ask` in `record/record.go`).
 
-The release before decodes an outbox payload strictly (`validSuperviseOp` in `record/outbox.go`), so such a row still queued when its image is pinned can never be decoded: a `slot_credential` row fails every read of the runs of its claim's role on its issue (`RoleRuns` in `record/store.go`), each admission pass of its issue among them.
+The release before decodes an outbox payload strictly (`validSuperviseOp` and `validNoticeKinds` in `record/outbox.go`, and each field of a merge-forward payload, `DisallowUnknownFields`), so such a row still queued when its image is pinned can never be decoded.
+A `slot_credential` row fails every read of the runs of its claim's role on its issue (`RoleRuns` in `record/store.go`), each admission pass of its issue among them.
+A `merge-forward-lost` row fails `GET /legion/v1/state` for the whole project once its first attempt failed, by the chain the `volume-near-full` row below sets out (`WaitingNotices` in `record/store.go`, `pacedCatchUps` in `daemon/daemon.go`).
+A merge-forward row that carries `covers` is refused at every attempt, and that row retries for ever on its issue's lane.
 No migration of the release before deletes or changes these rows, so the statements below are the operator's.
 They keep every `owner-step` row: the release before reads and delivers it, so a queued `owner-step` of an acceptance survives the rollback and reaches its owner there.
+They keep every merge-forward row too, and take `covers` off each one that carries it.
 Run them with the daemon of the project that rolls back stopped, before the earlier image is pinned, in one `psql` session (`psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`), with `<PROJECT>` the key of that project.
 They delete or change rows of that project alone:
 
 ```sql
 delete from outbox where kind = 'supervise' and payload->>'op' = 'slot_credential' and split_part(issue, '-', 1) = '<PROJECT>';
+delete from outbox where kind = 'notice' and payload->>'kind' = 'merge-forward-lost' and split_part(issue, '-', 1) = '<PROJECT>';
+update outbox set payload = payload - 'covers' where kind = 'merge_forward' and payload ? 'covers' and split_part(issue, '-', 1) = '<PROJECT>';
 ```
 
+The fields `agent`, `role` and `told` that this release writes on a pull request's merge-forward record (`pull_requests.merge_forward`) need no statement: the release before reads that record leniently and drops the three when it writes the record again.
 Then start the release before.
 The rollback loses:
 
 - Each deleted `slot_credential` row, a write the release before makes anyway: its refresh writes every slot for the App of its claim's own role within a minute.
+- Each deleted `merge-forward-lost` row, an ask or a review that did not reach its agent, which the architect is never told of.
+  The release before tells it of no such message either: it ends the message undelivered with a log line alone.
+- What `covers` added to each merge-forward row that carried it.
+  The row stays without the key, and the release before sends it as it sends an ask or a review of its own, to the claim the row names.
+  So the ask or the review that the pull request's record says was asked is still sent: the merger does not wait for an approval nobody was asked for, and the merge forward is not left unasked at that head, which the release before asks again only where its record holds no ask.
+  The message it stood in for was never queued, so the ask no longer tells its agent that it also works the step the issue stands at, to write nothing else in the workspace until the merge is pushed and then go on with that step at the head the merge leaves, and the review no longer tells its agent to go on with that step at the new head.
 
 #### Rolling back the broker release that holds a pod's grants to the daemon that enrolled it
 

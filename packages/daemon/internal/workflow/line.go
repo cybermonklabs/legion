@@ -479,7 +479,9 @@ func (e *Engine) WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // writeIssueOn is WriteIssue's check and write on w, the walk of issue's run as the caller holds
 // it: WriteIssue's own read, or a workflow move, which read w and moved its task on it (moveTask),
 // so w is where the store holds the task: moveTask writes the place and the state it sets on w,
-// in the same transaction.
+// in the same transaction. A write that holds the issue, releases its hold or takes it out of the
+// workflow ends or opens again a merge forward asked of its owner (issueWritten), read before the
+// write replaces the record it reads.
 func (e *Engine) writeIssueOn(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) error {
 	if w.Stored {
 		at, task := record.StandsAt(issue), record.PhaseAt(w.Line, w.Place, w.State)
@@ -495,6 +497,9 @@ func (e *Engine) writeIssueOn(ctx context.Context, tx pgx.Tx, issue record.Issue
 			return fmt.Errorf("put %s at generation %d: it stands in %s, and its task %s is %s at %+v, which stands in %s",
 				issue.Key, issue.Generation, stands, w.Task, w.State, w.Place, task)
 		}
+	}
+	if err := e.issueWritten(ctx, tx, issue); err != nil {
+		return err
 	}
 	return e.store.PutIssue(ctx, tx, issue)
 }

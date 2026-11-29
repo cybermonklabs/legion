@@ -61,9 +61,11 @@ func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
 
 			asked := len(mergeForwardMessages(t, pool))
 			landsMergeForward(t, pool)
-			want := []string{string(tc.worker) + " landed"}
-			if got := toldWho(mergeForwardMessages(t, pool)[asked:]); !reflect.DeepEqual(got, want) {
-				t.Fatalf("the landing queued %v, want %v", got, want)
+			// The worker's phases row runs no step of the plan, so its claim is the role's own token
+			// (record.WorkerClaim).
+			want := []sent{{step: record.MergeForwardLanded, role: tc.worker, claim: seededClaim(t, tc.worker)}}
+			if got := sentOf(mergeForwardMessages(t, pool)[asked:]); !reflect.DeepEqual(got, want) {
+				t.Fatalf("the landing queued %+v, want %+v", got, want)
 			}
 			if got := issuePhase(t, pool); got != tc.at {
 				t.Fatalf("after the merge landed the issue is in %s, want it still in %s", got, tc.at)
@@ -520,7 +522,9 @@ func TestTheEndOfAnAskToAClaimInALostSlotAsksItNothingAgain(t *testing.T) {
 // and the review names the checker beside the architect (record.MergeForwardMessage.Tells), so the
 // checker hears whether the reviewer rejects the head it works at. A rule that reads the worker
 // from the phase alone (phase.RoleFor) names nobody at step. The control is the same task at the
-// tester's place of `implementer reviewer tester`, whose review names the tester.
+// tester's place of `implementer reviewer tester`, whose review names the tester. The review comes
+// before the landed: mergeForwardLanded addresses the review first, and addressMergeForward keeps
+// the order it is given.
 func TestTheReviewOfAMergeForwardAtAStepTellsTheStepsRole(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
@@ -542,10 +546,10 @@ func TestTheReviewOfAMergeForwardAtAStepTellsTheStepsRole(t *testing.T) {
 			asked := len(mergeForwardMessages(t, pool))
 			landsMergeForward(t, pool)
 			landed := mergeForwardMessages(t, pool)[asked:]
-			if got, want := toldWho(landed), []string{string(tc.worker) + " landed", "reviewer review"}; !reflect.DeepEqual(got, want) {
+			if got, want := toldWho(landed), []string{"reviewer review", string(tc.worker) + " landed"}; !reflect.DeepEqual(got, want) {
 				t.Fatalf("the landing queued %v, want %v", got, want)
 			}
-			review := landed[1]
+			review := landed[0]
 			if got := review.Tells(); got != tc.worker {
 				t.Errorf("the review tells %q beside the architect, want %q", got, tc.worker)
 			}

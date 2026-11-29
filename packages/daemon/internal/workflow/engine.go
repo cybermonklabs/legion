@@ -994,7 +994,7 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err := e.EndOpenRetro(ctx, tx, child); err != nil {
 		return err
 	}
-	if err := e.ClearGeneration(ctx, tx, child, e.now()); err != nil {
+	if err := e.clearGeneration(ctx, tx, child); err != nil {
 		return err
 	}
 	if err := e.enterChild(ctx, tx, *root, fact, next, recordedResolution(child)); err != nil {
@@ -1424,7 +1424,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// completion can make again, since the review a landed merge forward asks of the reviewer is
 	// made with none (record.MergeForwardReview).
 	if current {
-		refusal, fenced, err := e.mergedForwardRefusalOf(ctx, tx, *issue, fact.Role, reported, fact.Commit, pr)
+		refusal, fenced, err := e.mergedForwardRefusalOf(ctx, tx, *issue, fact.Role, fact.Claim, reported, fact.Commit, pr)
 		if err != nil {
 			return intake.Result{}, err
 		}

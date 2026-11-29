@@ -914,8 +914,11 @@ func (i Issue) OwnersRowRole() claim.Role {
 // entry on, and the claim the message reaches where that is not the row's to name. At a place the
 // owner works the role is OwnersRowRole, the step's own role, and not RoleAt's architect, whose own
 // row counts the architect's own starts, and the claim is the owner's (OwnerClaim): the owner does
-// that step, since its owner-step is the owner's. So the owner at its own step is that step's
-// worker, and each message to that worker reaches it (the workflow's tellGateMoved). Everywhere
+// that step, since its owner-step is the owner's. The row can name the architect above, which the
+// start writes there while the issue's own architect holds no role (the workflow's ownerAgent), and
+// a message to the row's claim would reach an architect that does not do the step. So the owner at
+// its own step is that step's worker, and each message to that worker reaches it (the workflow's
+// mergeForward, mergeForwardLanded and tellGateMoved). Everywhere
 // else the role is RoleAt(p) and the claim "", for the role's phases row to name (WorkerClaim).
 // err is OwnerClaim's, for an issue whose key makes no claim token.
 func (i Issue) StepWorker(p phase.Phase) (claim.Role, claim.Token, error) {
@@ -925,14 +928,34 @@ func (i Issue) StepWorker(p phase.Phase) (claim.Role, claim.Token, error) {
 	return StepRecipient(i, i.RoleAt(p), false)
 }
 
+// MergeForwardWorker is the worker a hold or a landed of a merge forward (step) goes to where
+// issue's task stands at at, and whether it goes there: the worker of the step the task stands at
+// (Issue.StepWorker: the step's own role and the owner's claim at a place the owner works, so the
+// owner at its own step is held and told as a fresh worker of that step is), and whether step
+// reaches that role (MergeForwardReaches). Away from a place the owner works the worker is the
+// role that works the issue at at (Issue.RoleAt: the role phase.RoleFor gives at, or at step the
+// role of the running step, which the plan names), and the claim is "" for its phases row to name.
+// It is the one rule of that worker, which the workflow addresses the hold and the landed by
+// (workflow's mergeForward, heldWorker, which the start's hold and the completion fence read, and
+// mergeForwardLanded), which the merge forward's hold of a role reads (MergeForwardHolds), and
+// which a row of either is validated against (validateOutboxPayload): each goes to the worker of
+// the phase it names, and to no other role.
+func MergeForwardWorker(step MergeForwardStep, issue Issue, at phase.Phase) (claim.Role, claim.Token, bool, error) {
+	worker, token, err := issue.StepWorker(at)
+	return worker, token, err == nil && MergeForwardReaches(step, worker), err
+}
+
 // OwnerActsAs is the role whose App the owner's slot holds while the owner works the place issue's
 // task stands at as another role, and false where it does not: the rule of the place
 // (OwnersPlaceActsAs), at a place of the owner's (PlaceRole is the architect) of an issue held by
 // nothing. While the issue is held, which a stopped task holds too, the owner does no act (the
-// route complete_step refuses a report of a step), and its slot holds its own App. The daemon's
-// ActsAs reads steps only for the owner's retro, and nil steps elsewhere change nothing here; the
-// owner's retro after the close of an issue out of the workflow is no place the issue stands at,
-// and the daemon's ActsAs reads it of the run that owes it (OwnersPlaceActsAs at the retro).
+// route complete_step refuses a report of a step), and its slot holds its own App. A merge forward
+// asked of the owner is an act as the implementer whatever place the owner works, which the
+// daemon's ActsAs answers ahead of this one (OwnersMergeForward, internal/daemon's ownerSlotRole).
+// The daemon's ActsAs reads steps only for the owner's retro, and nil steps elsewhere change
+// nothing here; the owner's retro after the close of an issue out of the workflow is no place the
+// issue stands at, and the daemon's ActsAs reads it of the run that owes it (OwnersPlaceActsAs at
+// the retro).
 func OwnerActsAs(issue Issue, steps []PlanStep) (claim.Role, bool) {
 	if issue.Hold != nil || issue.PlaceRole != claim.RoleArchitect {
 		return "", false
@@ -981,12 +1004,45 @@ func RetroActsAs(steps []PlanStep) claim.Role {
 	return claim.Role(steps[retro.Step-1].Role)
 }
 
+// ActiveInWorkflow says whether the issue is in the workflow and held by nothing, where its roles
+// act on its task: the issue's half of whether a merge forward asked of the owner is open
+// (OwnersMergeForward).
+func (i Issue) ActiveInWorkflow() bool {
+	return i.Hold == nil && InWorkflow(i)
+}
+
+// OwnersMergeForward says whether the record holds a merge forward of pr, the pull request of
+// issue, asked of issue's owner (OwnerClaim) that has not ended: an act as the implementer, for
+// which the owner's slot holds the implement App (the daemon's ActsAs). The ask is the owner's
+// where the claim it reached (MergeForward.Agent, the agent of the task's implementation step) is
+// the owner's, whatever that step's role is called; an ask of another agent leaves the owner's slot
+// alone. It has not ended while the issue is in the workflow and held by nothing
+// (Issue.ActiveInWorkflow) and pr holds the ask open (PullRequest.MergeForwardOpen). Each other
+// state of the two records is an end of it: the landing; the clear of the ask on a move into the
+// implementation step, a new generation of the issue or its leave; the close or the merge of the
+// pull request, and a delete of its record; a hold, a stopped task's among them; and the issue's
+// leave. It is the one predicate of the question: the workflow asks it before and after each write
+// of either record, queuing the write-back of the owner's slot where the write ends the ask and
+// asking the owner again where the write opens it again (its ownersMergeForwardWritten), and the
+// daemon's ActsAs asks it, beside its own read of the tree's linger, at each write of the owner's
+// slot (internal/daemon's ownerSlotRole). The linger is no part of it: every role of a tree that
+// lingers is suspended, the daemon's ActsAs answers the owner's own App there, and the owner's next
+// launch writes that App.
+func OwnersMergeForward(issue Issue, pr *PullRequest) bool {
+	if !issue.ActiveInWorkflow() || pr == nil || !pr.MergeForwardOpen() {
+		return false
+	}
+	owner, err := OwnerClaim(issue)
+	return err == nil && pr.MergeForward.Agent == owner
+}
+
 // OwnerSlotWriteBack is the supervise slot_credential that writes the slot of the owner of issue's
 // task (OwnerClaim) back to the App of the owner's own role (internal/daemon's slotCredential): the
 // row the end of each act the owner does as a role of another App than its own queues, a step or a
 // retro (workflow's ownerSlotCredential: endStep where workflow's actsAsOwnApp is false, and
-// endOffWalk for each run off its walk whose start named an architect). ok is false for an issue
-// whose key makes no claim token, which has no owner's slot.
+// endOffWalk for each run off its walk whose start named an architect) and a merge forward asked
+// of it (workflow's mergeForwardWriteBack). ok is false for an issue whose key makes no claim
+// token, which has no owner's slot.
 func OwnerSlotWriteBack(issue Issue) (SuperviseRequest, bool) {
 	owner, err := OwnerClaim(issue)
 	if err != nil {
@@ -1795,10 +1851,25 @@ type ConflictRead struct {
 // implementation under another role's name, where the work the conflict needs already is. Such an
 // ask sends no hold and no notice, tells its agent that its own assignment and its completion
 // stand (MergeForwardMessage.Message), and covers that step alone: once the task stands elsewhere
-// at the same head, the ask is made again, with the hold and the notice. AskedAt is when the ask
-// was written. Landed is the first new head that arrived after the ask, "" until one does;
-// ReviewAsked is whether that landing asked the reviewer to read the merge, which it does when the
-// reviewer step of the issue's task already ran (workflow's mergeForwardLanded), and which the
+// at the same head, the ask is made again, with the hold and the notice.
+// Agent is the claim the ask reached, the agent of the task's implementation step where the issue
+// stood (workflow's implementationAgent), and "" where no task step does that work and for an ask
+// of the merger, which is addressed by its role: what says whose ask it is (OwnersMergeForward),
+// whatever that step's role is called, and who pushed the merge, whom the landing tells nothing
+// (workflow's mergeForwardLanded). Role is the role the ask was made as: that step's role before
+// merging, and the merger in merging (MergeForwardAsker, cybermonklabs/legion#4979); "" in a record
+// of a release before, which asked the implementer (Asked). The one builder of the ask's message
+// reads both (MergeForward.Ask). Told is whom the ask's message reached, by the one rule of told an
+// owner-step's run holds too (OwnerTold: the launch and the session of the owner's claim, the
+// daemon's ownerToldMark, Store.MarkMergeForwardTold), and the zero OwnerTold, which reached nobody,
+// until it reached one: a record with no told key, an ask not yet delivered or one the release
+// before wrote, reads as that zero. A fresh session of the owner holds nothing of the one told, so
+// the owner's catch-up at a launch names an open ask its session was not told (workflow's
+// untoldMergeForward).
+// AskedAt is when the ask was written. Landed is the first new head that arrived after the ask, ""
+// until one does; ReviewAsked is whether that landing queued a review of the merge for the
+// reviewer, which it does when the reviewer step of the issue's task already ran (workflow's
+// mergeForwardLanded), and which the
 // merger's task and its landed message read. Earlier is every merge forward that landed before
 // this ask in the same stretch of work, oldest first: a later ask replaces the one the record
 // holds, so when the head a merge left conflicts in its turn and is merged forward again, Earlier
@@ -1816,8 +1887,9 @@ type ConflictRead struct {
 // after it ended; and, to the merger, at a move into merging (workflow's askMergerAtEntry), since
 // a row of its ask that ended while the issue stood outside merging reached no launch. It is
 // stored as the jsonb of pull_requests.merge_forward (migration 20261119003157), null for nil; the
-// jsonb takes Earlier, Role, Own, Withdrawn and SentLaunch with no migration of their own, and
-// leaves each out while it is empty, and a release before them reads the jsonb without them.
+// jsonb takes Earlier, Role, Own, Agent, Told, Withdrawn and SentLaunch with no migration of their
+// own, and leaves each out while it is empty, and a release before them reads the jsonb without
+// them.
 // Migration 20261129080002 marks Own on each ask the release before recorded in implementing.
 type MergeForward struct {
 	Head        string               `json:"head"`
@@ -1825,6 +1897,8 @@ type MergeForward struct {
 	Role        claim.Role           `json:"role,omitempty"`
 	Phase       phase.Phase          `json:"phase"`
 	Own         bool                 `json:"own,omitempty"`
+	Agent       claim.Token          `json:"agent,omitempty"`
+	Told        OwnerTold            `json:"told,omitzero"`
 	Why         ConflictWhy          `json:"why"`
 	AskedAt     time.Time            `json:"askedAt"`
 	Landed      string               `json:"landed,omitempty"`
@@ -1843,6 +1917,23 @@ func (m MergeForward) Asked() claim.Role {
 		return claim.RoleImplementer
 	}
 	return m.Role
+}
+
+// Ask is the message that asks m's agent for the merge forward of the pull request numbered pull,
+// the one builder of it, which the workflow's ask and its ask again both use: to the claim the ask
+// reached (Agent, "" for the merger, which is addressed by its role), as the role it was made as
+// (Asked), with the head, the base, the phase and why the record holds, and covering covers, the
+// step of the message it stands in for (MergeForwardMessage.Covers).
+func (m MergeForward) Ask(pull int, covers MergeForwardStep) MergeForwardMessage {
+	return MergeForwardMessage{Role: m.Asked(), Claim: m.Agent, Step: MergeForwardAsk, Head: m.Head, Base: m.Base, Phase: m.Phase,
+		PullRequest: pull, Why: m.Why, Covers: covers}
+}
+
+// MergeForwardOpen says whether pr holds an ask of a merge forward that has not ended by the pull
+// request's own state: pr is open and holds an ask (MergeForward) that has not landed. It is the
+// pull request's half of whether a merge forward asked of the owner is open (OwnersMergeForward).
+func (pr PullRequest) MergeForwardOpen() bool {
+	return pr.State == PullRequestOpen && pr.MergeForward != nil && pr.MergeForward.Landed == ""
 }
 
 // LandedMergeForward is a merge forward that landed before the ask the record holds
@@ -3275,10 +3366,19 @@ type Store interface {
 	// run step names (Postgres.OwnerStepPending).
 	OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error)
 	// SlotWritePending says whether the outbox still holds a supervise slot_credential row of the
-	// claim token queued before the row before (workflow's ownerSlotCredential): the write of an
-	// owner's slot back to its own App, which a later notice to that claim waits for (the daemon's
-	// deliverNotice; Postgres.SlotWritePending).
+	// claim token queued before the row before (workflow's ownerSlotCredential and
+	// mergeForwardWriteBack): the write of an owner's slot back to its own App, which a later notice
+	// to that claim waits for (the daemon's deliverNotice; Postgres.SlotWritePending).
 	SlotWritePending(ctx context.Context, tx pgx.Tx, token claim.Token, before int64) (bool, error)
+	// MergeForwardAskPending says whether the outbox still holds a merge-forward ask of issue's
+	// head head to the claim token, so an ask told again is never queued behind the one it repeats
+	// (workflow's askOwnerAgain; Postgres.MergeForwardAskPending).
+	MergeForwardAskPending(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, head string) (bool, error)
+	// MarkMergeForwardTold records told, whom a merge-forward ask of issue's head head to agent
+	// reached (OwnerTold), on the merge forward the record holds (MergeForward.Told), while the
+	// record's ask is still of that head and agent and has not landed (Postgres.MarkMergeForwardTold).
+	// It is the one record that a session holds the ask's message: a delivered row is deleted.
+	MarkMergeForwardTold(ctx context.Context, tx pgx.Tx, issue, head string, agent claim.Token, told OwnerTold) error
 	// DropOwnerSteps deletes the owner-steps of the run step names that issue's outbox holds and
 	// no runner leased (Postgres.DropOwnerSteps).
 	DropOwnerSteps(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) error

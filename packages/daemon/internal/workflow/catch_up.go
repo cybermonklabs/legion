@@ -198,6 +198,11 @@ func queueCatchUp(ctx context.Context, tx pgx.Tx, records record.Store, steps []
 		}
 		catchUp.Decided, catchUp.Kept = decided, kept
 	}
+	untold, err := UntoldMergeForwardClause(ctx, tx, records, issue, launch)
+	if err != nil {
+		return err
+	}
+	reason += untold
 	notice := record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: CatchUpReason(relaunch, reason), CatchUp: &catchUp}
 	if hold == nil {
 		return EnqueueNaming(ctx, tx, records, issue.Key, issue.Tree, notice, kept, now)
@@ -221,6 +226,54 @@ func CatchUpReason(relaunch, tree string) string {
 		return tree
 	}
 	return relaunch + "\n\n" + tree
+}
+
+// UntoldMergeForwardClause is the clause a catch-up's reason appends when the record holds an open
+// merge forward asked of issue's owner that the owner's claim at launch was not told
+// (untoldMergeForward, untoldAskWords), or "" when none stands. Both queueCatchUp and the outbox's
+// recomposition at delivery (the daemon's readNoticeTree) read it, so the delivered reason keeps
+// it.
+func UntoldMergeForwardClause(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, launch uint64) (string, error) {
+	asked, err := untoldMergeForward(ctx, tx, store, issue, launch)
+	if err != nil || asked == nil {
+		return "", err
+	}
+	return "; " + untoldAskWords(issue, *asked), nil
+}
+
+// untoldMergeForward is the pull request whose merge forward the record holds asked of issue's
+// owner and still open (record.OwnersMergeForward) where the owner's claim as it is ready now at
+// launch was not told it, and nil where no such ask stands: no ask row of it is still queued, whose
+// delivery tells it (record.Store.MergeForwardAskPending), and the mark of whom its ask reached
+// (record.MergeForward.Told, the zero OwnerTold while it reached nobody) does not hold the session
+// or the launch the claim runs at now, by the one rule of told an owner-step is judged by too
+// (toldNow). A fresh session — after the owner's claim failed, or a launch whose resume of the
+// session told failed — holds nothing of the one told, and the ask asks an act that no step's
+// notice repeats, so the catch-up of that launch names it (untoldAskWords). A resumed session holds
+// the ask's message and is not told it again, and no second message of the ask is written for it.
+func untoldMergeForward(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, launch uint64) (*record.PullRequest, error) {
+	pr, err := store.PullRequest(ctx, tx, issue.Key)
+	if err != nil || !record.OwnersMergeForward(issue, pr) {
+		return nil, err
+	}
+	asked := pr.MergeForward
+	if pending, err := store.MergeForwardAskPending(ctx, tx, issue.Key, asked.Agent, asked.Head); err != nil || pending {
+		return nil, err
+	}
+	if told, err := toldNow(ctx, tx, store, issue, asked.Told, launch); err != nil || told {
+		return nil, err
+	}
+	return pr, nil
+}
+
+// untoldAskWords is how the catch-up names the open merge forward of pr, the pull request of
+// issue, asked of its owner and not told to the owner's session now (untoldMergeForward), with its
+// head and base, as the ask would.
+func untoldAskWords(issue record.Issue, pr record.PullRequest) string {
+	asked := pr.MergeForward
+	return fmt.Sprintf("a merge forward the daemon asked of you, still open and not told to this session: pull request #%d of %s at head %s conflicts with %s; "+
+		"merge %s forward in the issue workspace and push the issue branch, with no handoff and no completion for the merge",
+		pr.Number, issue.Key, asked.Head, asked.Base, asked.Base)
 }
 
 // queuedRowCovers is whether a row the outbox already holds for this role covers its phase: a

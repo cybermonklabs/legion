@@ -267,22 +267,33 @@ func (e *Engine) owedTask(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 	return e.resumeTaskOn(ctx, tx, issue, w)
 }
 
-// toldThisSession is the one rule of whether an owner-step of the run owed names already reached
-// the owner of issue as its claim is ready now at launch (record.Store.OwnerStepTold, which the
-// outbox writes as the listener takes the notice): published to the session the claim runs in
-// now, whose transcript holds the message, at this launch or at an earlier one this launch
-// resumed. A delivered notice row is deleted, so the step's row is the one record of it.
+// toldThisSession is whether an owner-step of the run owed names already reached the owner of
+// issue as its claim is ready now at launch (record.Store.OwnerStepTold, which the outbox writes as
+// the listener takes the notice), by the one rule of told (toldNow). A delivered notice row is
+// deleted, so the step's row is the one record of it.
+func (e *Engine) toldThisSession(ctx context.Context, tx pgx.Tx, issue record.Issue, owed owedStep, launch uint64) (bool, error) {
+	told, err := e.store.OwnerStepTold(ctx, tx, issue.Key, owed.step.place)
+	if err != nil {
+		return false, err
+	}
+	return toldNow(ctx, tx, e.store, issue, told, launch)
+}
+
+// toldNow is the one rule of whether a message whose mark is told (record.OwnerTold: an owner-step
+// of a step's run, or a merge forward's ask, record.MergeForward.Told) reached the owner of issue
+// as its claim is ready now at launch: published to the session the claim runs in now, whose
+// transcript holds the message, at this launch or at an earlier one this launch resumed. The
+// owner's catch-up reads it for each (tellOwedAfterCatchUp, untoldMergeForward).
 //
 // The mark names the session the listener forwarded to, and a launch only where the claim the
 // outbox read ran in that session (the daemon's ownerToldMark). A mark that names a session is
 // decided by that session alone: a fresh session, after a loss or in the same launch whose resume
 // of the session told failed, was not given the message, and the catch-up tells it again. Only a
 // mark with no session, where the claim the outbox read recorded none, is decided by its launch. A
-// mark that names nobody reached nobody, and a run no owner-step reached is told again too.
-func (e *Engine) toldThisSession(ctx context.Context, tx pgx.Tx, issue record.Issue, owed owedStep, launch uint64) (bool, error) {
-	told, err := e.store.OwnerStepTold(ctx, tx, issue.Key, owed.step.place)
-	if err != nil || told == (record.OwnerTold{}) {
-		return false, err
+// mark that names nobody reached nobody, and a message no session holds is told again too.
+func toldNow(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, told record.OwnerTold, launch uint64) (bool, error) {
+	if told == (record.OwnerTold{}) {
+		return false, nil
 	}
 	if told.Session == "" {
 		return told.Launch == launch, nil
@@ -291,7 +302,7 @@ func (e *Engine) toldThisSession(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return false, nil
 	}
-	session, err := e.store.ClaimSession(ctx, tx, owner)
+	session, err := store.ClaimSession(ctx, tx, owner)
 	if err != nil {
 		return false, err
 	}

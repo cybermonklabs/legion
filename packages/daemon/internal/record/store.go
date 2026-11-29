@@ -3503,6 +3503,39 @@ func (s *Postgres) SlotWritePending(ctx context.Context, tx pgx.Tx, token claim.
 	return pending, nil
 }
 
+// MergeForwardAskPending reads whether issue's outbox still holds a merge-forward ask of head to
+// token: a delivered or finished row is deleted, so any such row is an ask still to tell, waiting
+// for its claim's session or its slot's App, or retrying.
+func (s *Postgres) MergeForwardAskPending(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, head string) (bool, error) {
+	var pending bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where kind = $1 and issue = $2
+		and payload->>'step' = $3 and payload->>'claim' = $4 and payload->>'head' = $5)`,
+		string(OutboxKindMergeForward), issue, string(MergeForwardAsk), string(token), head).Scan(&pending); err != nil {
+		return false, fmt.Errorf("read whether %s has a merge-forward ask of %s to %s pending: %w", issue, head, token, err)
+	}
+	return pending, nil
+}
+
+// MarkMergeForwardTold writes told as whom the record's merge-forward ask of issue reached
+// (MergeForward.Told, OwnerTold), where that ask is of head, reached agent and has not landed: an
+// ask a newer one replaced, or one that landed, is left as it is. It writes the jsonb in place,
+// which changes nothing of whether the ask is open or whose it is, so no write of the pull
+// request's record through the workflow is made for it.
+func (s *Postgres) MarkMergeForwardTold(ctx context.Context, tx pgx.Tx, issue, head string, agent claim.Token, told OwnerTold) error {
+	mark, err := json.Marshal(told)
+	if err != nil {
+		return fmt.Errorf("encode whom the merge-forward ask of %s at %s reached: %w", issue, head, err)
+	}
+	tag, err := tx.Exec(ctx, `update pull_requests set merge_forward = jsonb_set(merge_forward, '{told}', $4::jsonb)
+		where issue = $1 and merge_forward->>'head' = $2 and merge_forward->>'agent' = $3 and coalesce(merge_forward->>'landed', '') = ''`,
+		issue, head, string(agent), string(mark))
+	if err != nil {
+		return fmt.Errorf("record whom the merge-forward ask of %s at %s reached: %w", issue, head, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
 // DropOwnerSteps deletes every owner-step of the run step names that issue's outbox still holds and
 // no runner has leased (a row whose lease_token is set may be publishing, and its finish settles
 // it): the close of an issue whose retro's owner-step reached no session tells the retro after the

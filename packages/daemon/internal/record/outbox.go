@@ -1381,11 +1381,12 @@ func NoticePerClaim(kind NoticeKind) bool {
 // the issue's task back to the App of the owner's own role, which the end of each act the owner
 // did as a role of another App than its own queues: a step whose start named an architect and
 // whose role acts as an App other than the owner's own (workflow's actsAsOwnApp: on its walk, the
-// end of a step of the owner's own App, its tester or reviewer step among them, queues none), and
-// the owner's retro of its own implementation step (workflow's ownerSlotCredential). It stops
-// nothing: it writes only where the slot holds that App as the record stands when the row runs
-// (runtime.SlotRole), and nothing where the owner's next act of another App, a step or its retro
-// of its own implementation step, runs already, whose own row writes the slot for that App (the
+// end of a step of the owner's own App, its tester or reviewer step among them, queues none), the
+// owner's retro of its own implementation step, and a merge forward asked of the owner (workflow's
+// ownerSlotCredential and mergeForwardWriteBack). It stops nothing: it writes only where the slot
+// holds that App as the record stands when the row runs (runtime.SlotRole), and nothing where the
+// owner's next act of another App, a step, its retro of its own implementation step or a merge
+// forward asked of it, runs already, whose own row writes the slot for that App (the
 // daemon's slotCredential). The runtime judges the App again as it writes, in the one order of
 // the slot's writes (runtime.SlotCredentials), so a step begun since the row read the record gets
 // its own App. A daemon of a release before it refuses the op, and its way back deletes the rows
@@ -2709,9 +2710,10 @@ const (
 	// the task's step that does its implementation work, and the merger in merging, to merge the
 	// base forward onto the head and push.
 	MergeForwardAsk MergeForwardStep = "ask"
-	// MergeForwardHold tells the worker of the phase the issue stays in, when that is the
-	// planner, the tester, the reviewer, the merger or, at step, the role of the running step, to
-	// stop writing the workspace while the merge runs.
+	// MergeForwardHold tells the worker of the step the issue stands at, when that is the planner,
+	// the tester, the reviewer, the merger or, at step, the role of the running step, a role the
+	// deployment or the plan defines (MergeForwardReaches), to stop writing the workspace while the
+	// merge runs.
 	MergeForwardHold MergeForwardStep = "hold"
 	// MergeForwardLanded tells that same worker that the merge landed, and which head it left.
 	MergeForwardLanded MergeForwardStep = "landed"
@@ -2746,7 +2748,8 @@ var mergeForwardRoles = map[MergeForwardStep][]claim.Role{
 }
 
 // MergeForwardReaches says whether step of a merge forward goes to role (mergeForwardRoles): the
-// one list MergeForwardWorker reads for the hold and the landed and a row is validated against
+// one list MergeForwardWorker reads for the hold and the landed (which the workflow's
+// mergeForwardHold, mergeForward and mergeForwardLanded read) and a row is validated against
 // (validateOutboxPayload), a merge-forward message by its step and the dropped merge forward a
 // phase-ended message names by the ask. The ask, the hold, the landed and the withdrawal also go
 // to a role the deployment or the plan defines: the ask and the withdrawal to the agent of a step
@@ -2758,18 +2761,6 @@ func MergeForwardReaches(step MergeForwardStep, role claim.Role) bool {
 		return true
 	}
 	return slices.Contains(mergeForwardRoles[step], role)
-}
-
-// MergeForwardWorker is the worker of issue at the phase at, the role that works it there
-// (Issue.RoleAt: the role phase.RoleFor gives at, or at step the role of the running step, which
-// the plan names), and whether step of a merge forward, a hold or a landed, goes to it
-// (MergeForwardReaches). It is the one rule the workflow addresses the hold and the landed by
-// (workflow's mergeForward, heldWorker, which the start's hold and the completion fence read, and
-// mergeForwardLanded) and a row of either is validated against (validateOutboxPayload): each goes
-// to the worker of the phase it names, and to no other role.
-func MergeForwardWorker(step MergeForwardStep, issue Issue, at phase.Phase) (claim.Role, bool) {
-	worker := issue.RoleAt(at)
-	return worker, MergeForwardReaches(step, worker)
 }
 
 // OpenMergeForward is the merge forward pr's record holds while it is the open ask of the head pr
@@ -2862,7 +2853,7 @@ func MergeForwardHolds(pr *PullRequest, issue Issue, at phase.Phase, role claim.
 	if !owed {
 		return false
 	}
-	worker, reaches := MergeForwardWorker(MergeForwardHold, issue, at)
+	worker, _, reaches, _ := MergeForwardWorker(MergeForwardHold, issue, at)
 	return reaches && worker == role && role != asked.Asked()
 }
 
@@ -2886,7 +2877,12 @@ func MergeForwardHolds(pr *PullRequest, issue Issue, at phase.Phase, role claim.
 // step when it runs. Head is the head that conflicted, Landed the head the merge left ("" before it
 // lands), Base the base branch, Phase the phase the issue stays in, PullRequest the pull request's
 // number, and Why the first of R0's reasons that held (MergeForward.Why), which the ask and the
-// hold state.
+// hold state. Covers is the step of the message this one stands in for, "" for none: where one
+// claim holds the recipients of two messages of one event, it is sent the one that asks the more of
+// it alone (MergeForwardCovers), which also says what the other asked. A release before the key
+// refuses a row that carries it (DecodeOutboxPayload, DisallowUnknownFields), so its way back takes
+// the key off each queued row and keeps the row, which then asks or reviews as that release's own
+// does (docs/kubernetes.md, "Rolling back the release whose owner does a step of any role").
 //
 // SentLaunch is carried by an ask the workflow sent again at a launch of the asked role's claim
 // (workflow's askAgain): that launch. A delivered row of it records the launch on the record's ask
@@ -2910,6 +2906,7 @@ type MergeForwardMessage struct {
 	Phase       phase.Phase      `json:"phase"`
 	PullRequest int              `json:"pullRequest"`
 	Why         ConflictWhy      `json:"why,omitempty"`
+	Covers      MergeForwardStep `json:"covers,omitempty"`
 	SentLaunch  uint64           `json:"sentLaunch,omitempty"`
 	// Worker is, on a review at step, the role of the running step, a role the deployment defines,
 	// which the review tells what the reviewer decided beside the architect (Tells): no phase names
@@ -2931,6 +2928,26 @@ type MergeForwardMessage struct {
 	// DisallowUnknownFields), so the way back of 20261128145833_plan_step_agent takes the key off
 	// each queued row, leaving a review that tells the worker as that release does.
 	OneAgent bool `json:"oneAgent,omitempty"`
+}
+
+// mergeForwardCovered is the step of one event of a merge forward each step covers, where one
+// claim holds the recipients of both. The messages of one event go to two recipients each: the ask
+// and the hold (workflow's mergeForward), and the review and the landed (workflow's
+// mergeForwardLanded). Where one claim holds both recipients of an event, it is sent the covering
+// message of the two alone, whichever of them its sender addresses first, and that message
+// carries what the covered one asked (MergeForwardMessage.Covers), so the agent gets each thing it
+// is asked for, once: the ask covers the hold, since it asks the agent to do the merge the hold
+// would tell it to stop writing for, and says that its step waits and goes on at the head the merge
+// leaves; the review covers the landed, since it asks the agent to read the merge, as the landed
+// does, and to approve the new head or request changes, and says that its step goes on at the new
+// head. Each cover goes one way. A pair of messages it names no cover for is sent whole.
+var mergeForwardCovered = map[MergeForwardStep]MergeForwardStep{MergeForwardAsk: MergeForwardHold, MergeForwardReview: MergeForwardLanded}
+
+// MergeForwardCovers says whether a message of step stands in for one of covered where one claim
+// holds the recipients of both (mergeForwardCovered).
+func MergeForwardCovers(step, covered MergeForwardStep) bool {
+	other, ok := mergeForwardCovered[step]
+	return ok && other == covered
 }
 
 func (MergeForwardMessage) OutboxKind() OutboxKind { return OutboxKindMergeForward }
@@ -2975,11 +2992,12 @@ func mergeForwardReason(why ConflictWhy, base string) string {
 // approval (MergeForward.ReviewAsked).
 //
 // The hold gives why the daemon acted, and tells the worker that the agent of the task's
-// implementation step is asked to merge the head forward in the workspace they share and that the
-// issue stays in its phase, to stop writing the workspace now (the merger also: not to merge the
-// pull request or put it in the merge queue), not to complete its phase at the old head but at the
-// new head the daemon names, to keep its session and its turn's jobs, that it is told the new head
-// when it lands, and that a result it recorded at the old head stays a result of the old head.
+// implementation step, the agent the ask goes to, is asked to merge the head forward in the
+// workspace they share and that the issue stays in its phase, to stop writing the workspace now
+// (the merger also: not to merge the pull request or put it in the merge queue), not to complete
+// its phase at the old head but at the new head the daemon names, to keep its session and its
+// turn's jobs, that it is told the new head when it lands, and that a result it recorded at the old
+// head stays a result of the old head.
 //
 // The landed names both heads and how to read what changed (readMerge): for a merge of the base,
 // `git show --remerge-diff` for how the merge resolved the conflict and `git diff --stat` against
@@ -2999,6 +3017,12 @@ func mergeForwardReason(why ConflictWhy, base string) string {
 // running step the row names; the architect alone in accepting, and where the reviewer's own agent
 // works that worker's step, OneAgent).
 //
+// A message that covers another (Covers, mergeForwardCovered) also says what that one asked: the
+// ask that covers the hold says that the agent also works the step the issue stands in, so it
+// writes nothing else in the workspace until the merge is pushed and then goes on with that step
+// at the head the merge leaves; the review that covers the landed says that the agent also works
+// that step, and goes on with it at the new head after its review.
+//
 // The withdrawal names the head, the base and the phase the issue stands in, and tells the
 // implementer that the merge forward it was asked for is no longer its work - the merger is asked
 // for that head, or the issue moved where the ask no longer stands (workflow's withdrawUnowed) - and
@@ -3012,6 +3036,9 @@ func (p MergeForwardMessage) Message(issue string, pr PullRequest) string {
 		switch {
 		case pr.MergeForward != nil && pr.MergeForward.Own && pr.MergeForward.Phase == p.Phase:
 			own = fmt.Sprintf(" Your own assignment in %s stands, and so does its completion.", p.Phase)
+		case p.Covers == MergeForwardHold:
+			own = fmt.Sprintf(" You also work the step of %s. Write nothing else in the workspace until the merge is pushed."+
+				" Then go on with that step at the head the merge leaves.", p.Phase)
 		case p.Role == claim.RoleMerger:
 			own = " The merge and its conflict are yours to resolve, as your role says." +
 				" When your merge lands, the daemon asks the reviewer to read it and approve the new head, where your task has a reviewer step."
@@ -3053,11 +3080,15 @@ func (p MergeForwardMessage) Message(issue string, pr PullRequest) string {
 		if worker := p.Tells(); worker != "" {
 			tell = fmt.Sprintf("the architect and the %s what you decided, each on the topic of the claim that works its step", worker)
 		}
+		goOn := ""
+		if p.Covers == MergeForwardLanded {
+			goOn = fmt.Sprintf(" You also work the step of %s. Then go on with that step at the new head %s.", p.Phase, p.Landed)
+		}
 		return fmt.Sprintf("%s: the merge of %s forward landed on %s, and the issue stands in %s. The old head is %s, and the new head is %s."+
 			" Read what the merge changed since the old head: %s"+
 			" Then approve the new head %s by its SHA, with the Legion footer of your review naming that head, or request changes."+
-			" Write no handoff and make no completion for this review. Then tell %s.",
-			issue, p.Base, pull, p.Phase, p.Head, p.Landed, p.readMerge(), p.Landed, tell)
+			" Write no handoff and make no completion for this review. Then tell %s.%s",
+			issue, p.Base, pull, p.Phase, p.Head, p.Landed, p.readMerge(), p.Landed, tell, goOn)
 	}
 }
 
@@ -3840,7 +3871,13 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				if !claim.IsDeploymentRole(value.Role) {
 					return fmt.Errorf("a merge-forward hold or landed naming %q goes to the role of the running step, a role the deployment defines; a %s goes to %q", value.Phase, value.Step, value.Role)
 				}
-			} else if worker, _ := MergeForwardWorker(value.Step, Issue{}, value.Phase); worker != value.Role {
+			} else if worker, _, _, _ := MergeForwardWorker(value.Step, Issue{}, value.Phase); worker != value.Role &&
+				(plan.RunsAs(string(value.Role)) != value.Phase || !MergeForwardReaches(value.Step, value.Role)) {
+				// A row names no step of the task either, so the worker of the phase it names is the
+				// role phase.RoleFor gives that phase, as on a run with no plan rows, or a role whose
+				// step runs as that phase (plan.RunsAs) and which the message reaches: the worker of the
+				// step at accepting is the step acceptance, the owner at `acceptance:owner` among its
+				// agents (Issue.StepWorker), where a run with no plan rows has the architect.
 				return fmt.Errorf("a merge-forward hold or landed goes to the worker of the phase it names; a %s naming %q goes to %q, not %q", value.Step, value.Phase, worker, value.Role)
 			}
 		}
@@ -3856,6 +3893,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if mergeForwardReason(value.Why, value.Base) == "" && (value.Why != "" || !landing) {
 			return fmt.Errorf("a merge-forward ask or hold names why the daemon acted, as one of R0's reasons, and a landed or a review names one of them or none; a %s names %q", value.Step, value.Why)
+		}
+		if value.Covers != "" && !MergeForwardCovers(value.Step, value.Covers) {
+			return fmt.Errorf("a merge-forward ask covers only a hold, and a review only a landed (mergeForwardCovered); a %s covers %q", value.Step, value.Covers)
 		}
 		if value.Step != MergeForwardAsk && value.SentLaunch != 0 {
 			return fmt.Errorf("only a merge-forward ask sent again at a launch names the launch it was sent at; a %s names %d", value.Step, value.SentLaunch)
@@ -4098,6 +4138,16 @@ func designReview(decision DecisionKind) bool {
 // no turn of the owner heard it (workflow's tellOwedStep). No earlier release decodes it, so a
 // rollback deletes its unsent rows first (docs/kubernetes.md, "Rolling back below the release
 // whose owner does a step").
+//
+// `merge-forward-lost` is an ask or a review of a merge forward that will not reach its agent,
+// another agent than the issue's owner, because that agent's claim has failed or retired (the
+// daemon's mergeForwardLost): its role is the role the message did not reach, its phase the phase
+// the issue stays in, and its reason names the head and what nobody does for that message. A move
+// back into that role's step starts the claim again, and so does an operator's retry of it; the
+// daemon asks once for each head, so nothing asks again at that head. It is a kind of its own and
+// not `checks-red`, which says only that a merge forward was asked (workflow's mergeForward). No
+// earlier release decodes it, so the way back of the release that adds it deletes its unsent rows
+// (docs/kubernetes.md, "Rolling back the release whose owner does a step of any role").
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", "worker-background-stalled", "held",
 	"pr-blocked", "pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
@@ -4109,13 +4159,17 @@ var validNoticeKinds = []NoticeKind{
 	"task-stopped", "plan-not-taken", "retro-held",
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	HookPromptUndeliveredNotice,
-	OwnerStepNotice,
+	OwnerStepNotice, MergeForwardLostNotice,
 }
 
 // OwnerStepNotice is the notice of the owner's acceptance, told to the owner by rule (OwnerClaim),
 // the issue's own architect, and to no architect above it (validNoticeKinds says when it is
 // written).
 const OwnerStepNotice NoticeKind = "owner-step"
+
+// MergeForwardLostNotice is the architect's notice of an ask or a review of a merge forward that
+// will not reach its agent, whose claim has failed or retired (validNoticeKinds says what it means).
+const MergeForwardLostNotice NoticeKind = "merge-forward-lost"
 
 // HookPromptUndeliveredNotice is the architect's notice of a hook's prompt that ended undelivered
 // (validNoticeKinds says when it is written).

@@ -18,12 +18,22 @@ import (
 // whose run still runs (ownerStepRuns, which deliverNotice reads first): it answers nil once
 // owner's slot holds the gh credential of the App of the role the notice's step or retro is done
 // as, so the owner's gh acts as that App when the notice reaches it, and keeps it until the act
-// ends. A step is done as its own role, the notice's Role. The retro, whose Role is "", is done as
+// ends. That App is not held for the whole step: while a merge forward asked of the owner is open,
+// which can be asked later in the step or the retro, the slot holds the implement App, and the
+// owner's gh acts as the implementer during the step until that ask ends (ownerSlotRole). A step is
+// done as its own role, the notice's Role. The retro, whose Role is "", is done as
 // the role of the task's last step of the type implementation, the owner's own where it has none
 // (record.OwnersPlaceActsAs, over the plan rows of the run that owes the retro, which retroSteps
 // reads): so the owner's retro of its own implementation step, before its issue's close or after
 // it, acts as the App that opened the pull request, the one App GitHub lets resolve its review
 // threads.
+//
+// A merge forward asked of the owner that has not ended is an act as the implementer, which the
+// slot holds the implement App for whatever step runs (ownerSlotRole). A step or a retro of another
+// App waits through it as a notice held for its architect (errNoticeWaits), with no write and no
+// ask of the runtime: the owner's review step and its acceptance are not told while its gh acts as
+// the pull request's author, whose approval GitHub refuses, and each is told once the merge forward
+// ended and the slot holds its App again.
 //
 // A step whose App is the App of the owner's own role (ownApp: the review App, which the owner's
 // acceptance and the retro it does as itself act as, and a step of each role whose App it is, the
@@ -47,7 +57,8 @@ func (r *outbox) ownerSlotHolds(ctx context.Context, row record.OutboxRow, paylo
 }
 
 // ownerSlotFor is the one gate of an act told to owner, an issue's own architect, as role: an
-// owner-step (ownerSlotHolds). It answers nil once the role the owner's slot acts as now
+// owner-step (ownerSlotHolds) and a merge-forward message that asks an act (ownerSlotActs). It
+// answers nil once the role the owner's slot acts as now
 // (runtime.SlotRole over the daemon's ActsAs, ownerActsAs: the role of the act ownerSlotRole reads,
 // the owner's own where it does no act of another role) shares role's App (sameApp) and the slot's
 // gh files hold that App (slotHoldsApp). While the slot acts as an App of another role, the act
@@ -148,17 +159,18 @@ func (r *outbox) sameApp(ctx context.Context, issue string, a, b claim.Role) boo
 
 // slotCredential runs a supervise row slot_credential of issue, which the end of each act its
 // owner did as a role of another App than its own queues: a step or a retro (workflow's
-// ownerSlotCredential). It is the write of the owner's slot back to the App of its own role. The
-// role the slot holds now is runtime.SlotRole over the daemon's ActsAs (ownerActsAs), as the record
-// stands when the row runs. Where its App is the owner's own (ownApp: the owner does no other act
-// now, or one of its own App) the slot is written, once, for the App the runtime judges in the
-// serialization of the slot's writes (runtime.SlotCredentials), the owner's own unless an act began
-// since. Where another act of the owner's that needs another App runs already - a step, or the
-// owner's retro of its own implementation step - the row writes nothing: that act's owner-step has
-// the runtime write the slot, which judges its App while it runs (ownerSlotHolds), so the slot is
-// written once at that end too, and a write-back queued before that act never undoes the App the
-// owner is told it holds. Notices to the owner queued after the row wait for it (deliverNotice). A
-// runtime that holds no slots has nothing to write.
+// ownerSlotCredential), and a merge forward asked of it (workflow's mergeForwardWriteBack). It is
+// the write of the owner's slot back to the App of its own role. The role the slot holds now is
+// runtime.SlotRole over the daemon's ActsAs (ownerActsAs), as the record stands when the row runs.
+// Where its App is the owner's own (ownApp: the owner does no other act now, or one of its own
+// App) the slot is written, once, for the App the runtime judges in the serialization of the slot's
+// writes (runtime.SlotCredentials), the owner's own unless an act began since. Where another act
+// of the owner's that needs another App runs already - a step, the owner's retro of its own
+// implementation step, a merge forward asked of it - the row writes nothing: that act's row has the
+// runtime write the slot, which judges its App while it runs (ownerSlotHolds, ownerSlotActs), so the
+// slot is written once at that end too, and a write-back queued before that act never undoes the
+// App the owner is told it holds. Notices to the owner queued after the row wait for it
+// (deliverNotice). A runtime that holds no slots has nothing to write.
 func (r *outbox) slotCredential(ctx context.Context, issue string, payload record.SuperviseRequest) error {
 	slots, ok := r.supervisor.deps.Runtime.(runtime.SlotCredentials)
 	if !ok {
