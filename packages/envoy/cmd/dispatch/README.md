@@ -7024,6 +7024,7 @@ Each item below names a path with its method and identity, then its purpose.
   The first id asked is always answered, so one body made mostly of escaped characters can pass the limit alone.
   With `Dispatch-Trees: 1` each entry also carries `field_trees`, as `GET /api/v1/handoffs/{id}` does, and they count in the limit; a first entry whose body and trees together pass it is sent with its body and no trees, and the page reads that one text itself.
   The refusals, in this order: `ids` absent, empty or given twice, an empty id, or an id asked twice, `400 INVALID_QUERY`; more than `contracts.HandoffBodiesMaxIDs` ids, `400 INVALID_QUERY`; an id that is not a uuid, `400 HANDOFF_ID_INPUT`; a key that names no issue, `404 NOT_FOUND`, as `GET /api/v1/issues/{key}` answers it.
+  Before its handler runs, the route refuses as every row of kind no history does: a read-only token that carries a cut with `403 AS_OF_TOKEN_NOT_SERVED`, and `as_of` with `400 AS_OF_NOT_SERVED`.
   The route writes nothing, reads the issue and the bodies in one read-only transaction, and reads a closed issue's handoffs too.
 
 - `/api/v1/issues/{key}/handoffs/{phase}/latest` (GET; cookie, trusted header, or bearer)

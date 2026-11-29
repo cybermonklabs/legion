@@ -7,7 +7,8 @@ body: |-
   id and every later one in `left`, and always answers the first id. With `Dispatch-Trees: 1` each
   entry also carries its `field_trees`, counted in the limit. More than 20 ids, an empty id or an id
   named twice is `400 INVALID_QUERY`, an id that is no UUID `400 HANDOFF_ID_INPUT`, and a key that
-  no issue has `404 NOT_FOUND`.
+  no issue has `404 NOT_FOUND`. It answers the present only: `as_of` is `400 AS_OF_NOT_SERVED`, and a
+  read-only token that carries a cut `403 AS_OF_TOKEN_NOT_SERVED`.
 time: 2026-11-27T04:54:07Z
 custom:
     Issue: INFRA-4870
