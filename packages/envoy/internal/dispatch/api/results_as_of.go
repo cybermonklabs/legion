@@ -60,24 +60,25 @@ func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 // (docs.CheckBlockOf), and its words (visitTypedBlocks), texts being the text the block index
 // recorded for each block, by id. trees is the request's own reader, nil for a caller that asked
 // for no tree: each check registers with it, as its text_tree, the markdown visitTypedBlocks reads
-// the block's tree from, once the slice has stopped growing, since what is registered is a pointer
+// the block's tree from with the footnotes the block calls that the document defines outside it
+// (registerBlockTree), once the slice has stopped growing, since what is registered is a pointer
 // into the row.
 func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string, trees *displayTreeReader) ([]model.CheckBlock, error) {
 	var checks []model.CheckBlock
-	var contents []string
-	err := visitTypedBlocks(artifactID, "check", markdown, texts, trees != nil, func(node *pmdoc.Node, _, content string) {
+	var typedTrees []typedBlockTree
+	err := visitTypedBlocks(artifactID, "check", markdown, texts, trees != nil, func(node *pmdoc.Node, _ string, tree typedBlockTree) {
 		check := docs.CheckBlockOf(node)
 		check.ArtifactID, check.Text, check.Results = artifactID, blockWords(node), []model.CheckResult{}
 		checks = append(checks, check)
 		if trees != nil {
-			contents = append(contents, content)
+			typedTrees = append(typedTrees, tree)
 		}
 	})
 	if err != nil {
 		return nil, err
 	}
-	for index, content := range contents {
-		trees.text(&checks[index].TextTree, content)
+	for index, tree := range typedTrees {
+		registerBlockTree(trees, &checks[index].TextTree, tree.markdown, tree.source)
 	}
 	return checks, nil
 }

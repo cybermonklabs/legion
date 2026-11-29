@@ -63,9 +63,10 @@ func (s *server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {
 // step with the document it wrote; the requirements' order and words come from the live spec.
 // trees is the reader of a request that answers the requirements' trees, nil for every other
 // caller: each requirement registers with it (requirementBlocksIn), in the row the answer
-// carries, the markdown typedBlocksIn reads the block's tree from, which is the rule GET
-// /api/v1/reference-targets reads the same block's tree by, and the caller resolves it. The rows
-// are filled in place, so each registered pointer is into the answer itself.
+// carries, the markdown typedBlocksIn reads the block's tree from and the footnotes the block
+// calls that the document defines outside it, which is the rule GET /api/v1/reference-targets
+// reads the same block's tree by (registerBlockTree), and the caller resolves it. The rows are
+// filled in place, so each registered pointer is into the answer itself.
 func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, issueKey string, trees *displayTreeReader) (model.IssueCoverage, error) {
 	coverage := model.IssueCoverage{Issue: issueKey, Requirements: []model.RequirementCoverage{}, Gaps: []string{}}
 	err := q.QueryRow(ctx, `
@@ -144,24 +145,25 @@ func missingCheckGaps(coverage model.IssueCoverage) []string {
 // requirementBlocksIn is every `requirement` block of one document, in document order, with its
 // words, read live out of the document's markdown (typedBlocksIn). trees is the request's own
 // reader, nil for a caller that asked for no tree: each requirement registers with it, as its
-// text_tree, the markdown typedBlocksIn hands over from the block's stored text, so a requirement
-// answers here the tree the batched reference read answers for it. It registers once the slice
-// has stopped growing, since what is registered is a pointer into the row, and the caller fills
-// in the rest of each row in place.
+// text_tree, the markdown typedBlocksIn hands over from the block's stored text with the
+// footnotes the block calls that the document defines outside it (registerBlockTree), so a
+// requirement answers here the tree the batched reference read answers for it. It registers once
+// the slice has stopped growing, since what is registered is a pointer into the row, and the
+// caller fills in the rest of each row in place.
 func (s *server) requirementBlocksIn(ctx context.Context, artifactID string, trees *displayTreeReader) ([]model.RequirementCoverage, error) {
 	var requirements []model.RequirementCoverage
-	var contents []string
-	err := s.typedBlocksIn(ctx, artifactID, "requirement", trees != nil, func(node *pmdoc.Node, id, content string) {
+	var typedTrees []typedBlockTree
+	err := s.typedBlocksIn(ctx, artifactID, "requirement", trees != nil, func(node *pmdoc.Node, id string, tree typedBlockTree) {
 		requirements = append(requirements, model.RequirementCoverage{BlockID: id, Text: blockWords(node)})
 		if trees != nil {
-			contents = append(contents, content)
+			typedTrees = append(typedTrees, tree)
 		}
 	})
 	if err != nil {
 		return nil, err
 	}
-	for index, content := range contents {
-		trees.text(&requirements[index].TextTree, content)
+	for index, tree := range typedTrees {
+		registerBlockTree(trees, &requirements[index].TextTree, tree.markdown, tree.source)
 	}
 	return requirements, nil
 }
@@ -172,17 +174,22 @@ func (s *server) requirementBlocksIn(ctx context.Context, artifactID string, tre
 // routes read a check from the block index alone (results_settled_check.go), and at a cut from the
 // document's version then, which visitTypedBlocks parses (checkBlocksAtTheCut).
 //
-// When trees is true, visit is handed as content the markdown the block's text_tree is read
-// from, and "" otherwise. That markdown is blockTextContent of the block's text as the block
-// index stores it: the block's slice of the document's markdown, between the byte range the
-// document read itself gives for the block (docs.Service.TextWithBlocks), as refs.PlanBlocks
-// cuts it. GET /api/v1/reference-targets and GET /api/v2/reference-targets have only that stored
-// text to read a block's tree from, and the results read takes a check's tree from the same stored
-// text (checkBlocksOf), so one block answers one tree in all three reads, the whole stored text of
-// a typed block in a quote included. The ranges come with the markdown from that one read, which
-// serves both from the read cache without a render where it can (typedBlockMarkdown); a block the
-// read gives no range for answers the block's own content (blockContent).
-func (s *server) typedBlocksIn(ctx context.Context, artifactID, blockType string, trees bool, visit func(node *pmdoc.Node, id, content string)) error {
+// When trees is true, visit is handed what the block's text_tree is read from (typedBlockTree),
+// and the zero typedBlockTree otherwise. The markdown is blockTextContent of the block's text as
+// the block index stores it: the block's slice of the document's markdown, between the byte range
+// the document read itself gives for the block (docs.Service.TextWithBlocks), as refs.PlanBlocks
+// cuts it. GET /api/v1/reference-targets and GET /api/v2/reference-targets read a block's tree
+// from that stored text, and the results read takes a check's tree from the same stored text
+// (checkBlocksOf), so those reads take the same text through the same rule. The source's labels
+// are the footnotes the block's node calls that the document defines outside it
+// (pmdoc.CalledFootnoteLabels), which each of those reads registers the markdown with
+// (registerBlockTree): one block answers one tree in all of them, a typed block in a quote
+// included, whose content is cut once the prefix its closing fence carries, the quote's `>`, is
+// taken off its lines (fencePrefix), and a call of such a footnote reads in it as the reference
+// the document holds. The ranges come with the markdown from that one read, which serves both
+// from the read cache without a render where it can (typedBlockMarkdown); a block the read gives
+// no range for answers the block's own content (blockContent).
+func (s *server) typedBlocksIn(ctx context.Context, artifactID, blockType string, trees bool, visit func(node *pmdoc.Node, id string, tree typedBlockTree)) error {
 	markdown, texts, err := s.typedBlockMarkdown(ctx, artifactID, blockType, trees)
 	if err != nil {
 		return err
@@ -192,25 +199,36 @@ func (s *server) typedBlocksIn(ctx context.Context, artifactID, blockType string
 
 // visitTypedBlocks parses markdown, a rendering of document artifactID, and hands visit each block
 // of blockType in it as typedBlocksIn says. texts is the text the block index stores for each
-// block, by id, which visit is handed the tree's content of when trees is true; a block it holds
-// no text for answers its own content.
-func visitTypedBlocks(artifactID, blockType, markdown string, texts map[string]string, trees bool, visit func(node *pmdoc.Node, id, content string)) error {
+// block, by id, which the content visit is handed when trees is true is cut from
+// (typedBlockTree); a block it holds no text for answers its own content.
+func visitTypedBlocks(artifactID, blockType, markdown string, texts map[string]string, trees bool, visit func(node *pmdoc.Node, id string, tree typedBlockTree)) error {
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
 		return fmt.Errorf("read the %s blocks of document %s: %w", blockType, artifactID, err)
 	}
 	typedBlocksOf(tree, blockType, func(node *pmdoc.Node, id string) {
-		content := ""
+		var blockTree typedBlockTree
 		if trees {
+			source := blockTreeSource{labels: pmdoc.CalledFootnoteLabels(node)}
+			var content string
 			if whole, held := texts[id]; held {
-				content = blockTextContent(whole, true)
+				content = blockTextContent(whole, true, fencePrefix(whole))
 			} else {
 				content = blockContent(node)
 			}
+			blockTree = typedBlockTree{markdown: content, source: source}
 		}
-		visit(node, id, content)
+		visit(node, id, blockTree)
 	})
 	return nil
+}
+
+// typedBlockTree is what typedBlocksIn hands visit for the text_tree of one typed block, which its
+// caller registers once its rows stop growing (registerBlockTree): markdown, the content the tree
+// is read from, and source, what the tree is read with beside that content (blockTreeSource).
+type typedBlockTree struct {
+	markdown string
+	source   blockTreeSource
 }
 
 // typedBlockMarkdown is the live markdown of one document and, when trees is true, the text the

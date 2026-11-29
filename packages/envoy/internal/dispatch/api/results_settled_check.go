@@ -301,9 +301,19 @@ func settledCheckUnderLocks(ctx context.Context, q queryer, check checkBlockRef,
 // none of the record route (resolveCheck). The reference is built from the document's own slug,
 // which is a property of the artifacts row and not of a block row. trees is the request's own
 // reader, nil for a caller that asked for no tree: each check registers with it, as its
-// text_tree, blockTextContent of that same stored text, the rule GET /api/v1/reference-targets
-// and GET /api/v2/reference-targets read the same block by, once the slice has stopped growing,
-// since what is registered is a pointer into the row.
+// text_tree, blockTextContent of that same stored text, read with the footnotes the check calls
+// that the document defines outside it (registerBlockTree), the rule GET
+// /api/v1/reference-targets and GET /api/v2/reference-targets read the same block by, once the
+// slice has stopped growing, since what is registered is a pointer into the row.
+//
+// Those labels are read from the document's own parse (calledFootnotes), never from the check's
+// node here. This read parses each check out of its stored text alone, and in that text a call
+// of a label the document defines outside the block is no footnote reference but words, so the
+// node holds none to read: the coverage read and the live-document reads take the labels from
+// their node because their node comes from the whole document's parse, and this one cannot.
+// Only a check whose stored text writes a call has its document read, and a check of a document
+// the read's budget leaves unread keeps the tree of its stored text alone, as every other reader
+// of a stored text does.
 func (s *server) checkBlocksOf(ctx context.Context, q queryer, artifact model.Artifact, trees *displayTreeReader) ([]model.CheckBlock, error) {
 	rows, err := q.Query(ctx, `
 		select d.block_id, d.changed_version, d.text_sha256, t.text, sv.renderer_version
@@ -317,6 +327,8 @@ func (s *server) checkBlocksOf(ctx context.Context, q queryer, artifact model.Ar
 	defer rows.Close()
 	settled := map[string]model.CheckBlock{}
 	contents := map[string]string{}
+	var drawnOrder []string
+	var drawn map[string]drawnText
 	for rows.Next() {
 		var blockID, sum string
 		var version int
@@ -334,7 +346,16 @@ func (s *server) checkBlocksOf(ctx context.Context, q queryer, artifact model.Ar
 		check.Version, check.SHA256 = version, sum
 		settled[blockID] = check
 		if trees != nil {
-			contents[blockID] = blockTextContent(*settledText, true)
+			contents[blockID] = blockTextContent(*settledText, true, fencePrefix(*settledText))
+			if strings.Contains(*settledText, "[^") {
+				if drawn == nil {
+					drawn = map[string]drawnText{}
+				}
+				drawnOrder = append(drawnOrder, blockID)
+				drawn[blockID] = drawnText{
+					block: refs.DocumentBlock{ArtifactID: artifact.ID, BlockID: blockID}, text: *settledText,
+				}
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -361,8 +382,15 @@ func (s *server) checkBlocksOf(ctx context.Context, q queryer, artifact model.Ar
 	}
 	addressChecks(checks, artifact)
 	if trees != nil {
+		var called map[string]blockTreeSource
+		if len(drawn) > 0 {
+			var budget footnoteDocuments
+			called, _ = calledFootnotes(ctx, s, drawnOrder, drawn, 0, &budget)
+			budget.warnUnread("GET /api/v1/issues/{key}/results")
+		}
 		for index := range checks {
-			trees.text(&checks[index].TextTree, contents[checks[index].BlockID])
+			blockID := checks[index].BlockID
+			registerBlockTree(trees, &checks[index].TextTree, contents[blockID], called[blockID])
 		}
 	}
 	return checks, nil
