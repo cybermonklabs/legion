@@ -222,8 +222,10 @@ func TestMigration20261120144241KeepsEachIntakeFailureToItsRules(t *testing.T) {
 		{shape: "a fence of an issue with no pull request recorded", issue: "LEGION-209", kind: "pull_request", position: 0, head: "h1",
 			code: "23503", constraint: "pull_request_settled_heads_issue_fkey"},
 	} {
-		_, err := store.Pool().Exec(ctx, `insert into pull_request_settled_heads (issue, kind, position, head, fence)
-			values ($1, $2, $3, $4, '{"checkRuns": []}'::jsonb)`, row.issue, row.kind, row.position, row.head)
+		// The migration that keys pull_requests by the issue and the branch (20261128232517) keys
+		// these rows by the branch too, so each is written on its pull request's branch.
+		_, err := store.Pool().Exec(ctx, `insert into pull_request_settled_heads (issue, branch, kind, position, head, fence)
+			values ($1, 'legion/' || $1, $2, $3, $4, '{"checkRuns": []}'::jsonb)`, row.issue, row.kind, row.position, row.head)
 		switch {
 		case row.code == "" && err != nil:
 			t.Errorf("%s is refused: %v; the store writes it", row.shape, err)
