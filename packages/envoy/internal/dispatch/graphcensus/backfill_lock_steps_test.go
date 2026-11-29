@@ -575,14 +575,15 @@ func holdWrite(t *testing.T, database *store.Store, hold *lockstep.Hold, nodes [
 	return hold
 }
 
-// followTheBackfill runs Backfill on a connection of its own while holds hold their rows, lets go
-// of each hold the run's backend queues behind, one at a time, holds the order the run queued
-// behind them in to the store's lock order (lockstep.RequireTheStoreLockOrder), and answers the
-// run's report. A statement waits on one lock at a time, so a run queued behind two holds at once
-// is a failure of the test's own reading, and a run that queues behind none and does not answer
-// is waiting on something the test does not hold. The order is read before a failed run fails the
-// test, since a batch that takes a step too early can fail on it: a projection row written before
-// its node is refused by the foreign key, and the order is what names the step.
+// followTheBackfill runs Backfill on a connection of its own while holds hold their rows, follows
+// the run through them with lockstep.Follow, whose doc says what it holds the run to, and answers
+// the run's report once Follow returns. Follow reads the order the run queued in before a failed
+// run fails the test, since a batch that takes a step too early can fail on it: a projection row
+// written before its node is refused by the foreign key, and the order is what names the step.
+//
+// The run's own pool is closed by a cleanup startRun registered, which waits for the run's
+// connection. Follow's cleanup, registered after it, runs before it and lets go of every hold, so a
+// failure never leaves that close waiting on a run queued behind a hold.
 func followTheBackfill(t *testing.T, database *store.Store, batch string, holds []*lockstep.Hold) BackfillReport {
 	t.Helper()
 	return followTheRun(t, database, batch, wholeBackfill, holds)
@@ -593,58 +594,18 @@ func followTheBackfill(t *testing.T, database *store.Store, batch string, holds 
 // whole run would read that pass's lock as the batch's.
 func followTheRun(t *testing.T, database *store.Store, batch string, run backfillRun, holds []*lockstep.Hold) BackfillReport {
 	t.Helper()
-	ctx := context.Background()
 	pid, answered := startRun(t, database, run)
-	// The run's own pool is closed by a cleanup startBackfill registered, which waits for the run's
-	// connection; this one runs before it and lets go of every hold, so a failure never leaves that
-	// close waiting on a run queued behind a hold.
-	t.Cleanup(func() {
-		for _, hold := range holds {
-			hold.Release()
-		}
-	})
-	var queued []*lockstep.Hold
-	deadline := time.Now().Add(lockstep.Wait)
-	for {
-		select {
-		case answer := <-answered:
-			lockstep.RequireTheStoreLockOrder(t, batch, holds, queued)
-			if answer.err != nil {
-				t.Fatalf("the backfill failed after %s queued behind %s: %v", batch, lockstep.HoldNames(queued), answer.err)
-			}
-			storetest.RequireNoMarkedCause(t, database, "the backfill's "+batch)
-			return answer.report
-		default:
-		}
-		var behind []*lockstep.Hold
-		for _, hold := range holds {
-			if hold.Released() {
-				continue
-			}
-			waits, err := storetest.QueuedBehind(ctx, hold.Tx, pid)
-			if err != nil {
-				t.Fatalf("read what %s waits on: %v", batch, err)
-			}
-			if waits {
-				behind = append(behind, hold)
-			}
-		}
-		switch len(behind) {
-		case 0:
-			if time.Now().After(deadline) {
-				t.Fatalf("%s queued behind none of the holds still held and the backfill did not answer within %s (it queued behind %s so far)",
-					batch, lockstep.Wait, lockstep.HoldNames(queued))
-			}
-			time.Sleep(2 * time.Millisecond)
-		case 1:
-			lockstep.RequireStoppedAt(t, ctx, database, pid, batch, behind[0])
-			queued = append(queued, behind[0])
-			behind[0].Release()
-			deadline = time.Now().Add(lockstep.Wait)
-		default:
-			t.Fatalf("%s queued behind %d holds at once (%s), which one statement cannot do", batch, len(behind), lockstep.HoldNames(behind))
-		}
-	}
+	// Follow takes the run's error alone, so the report is kept here. It is written before the
+	// error is sent, and read only after Follow has received that error and returned.
+	done := make(chan error, 1)
+	var report BackfillReport
+	go func() {
+		answer := <-answered
+		report = answer.report
+		done <- answer.err
+	}()
+	lockstep.Follow(t, database, "the backfill's "+batch, pid, done, holds)
+	return report
 }
 
 // reportedKind is one kind's line of a backfill report.
