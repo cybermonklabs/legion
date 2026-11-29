@@ -337,21 +337,21 @@ export const projectAccessQuery = (key: string) =>
     queryFn: () => api.getProjectAccess(key),
   });
 
-/** The live personal tokens that list one project. Only the owner reads them. */
+/** Every page of live personal tokens that list one project. Only the owner reads them. */
 export const projectAccessTokensQuery = (key: string) =>
   queryOptions({
     queryKey: ["project-access-tokens", key],
     queryFn: () => api.listProjectAccessTokens(key),
   });
 
-/** The access groups available to a full member. */
+/** Every page of access groups available to a full member. */
 export const accessGroupsQuery = () =>
   queryOptions({
     queryKey: ["access-groups"],
     queryFn: () => api.listAccessGroups(),
   });
 
-/** Every member, including those who have not signed in. Only administrators read this. */
+/** Every page of members, including those who have not signed in. Only administrators read this. */
 export const membersQuery = () =>
   queryOptions({
     queryKey: ["members"],

@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -104,18 +105,20 @@ const requestSettingsSQL = `select set_config('role', '` + RequestRole + `', tru
 const ownerSettingsSQL = `select ` + viewerSettingsSelect
 
 // viewerSettings is one viewer's settings statement, as a request pool sends it first in each
-// transaction it opens under that viewer.
+// transaction it opens under that viewer: sql, the request pool's (requestSettingsSQL or
+// ownerSettingsSQL), and the value of each of its placeholders, $1 to $6, in order.
 type viewerSettings struct {
-	sql  string
-	args []any
+	sql    string
+	values [6]string
 }
 
 // settingsFor is viewer's settings statement in the form sql, the request pool's (requestSettingsSQL
 // or ownerSettingsSQL). It refuses a project key holding a comma, which viewer_sees, a list joined
-// with commas, cannot carry: a project key is [A-Z][A-Z0-9]{1,9}, so no stored key holds one. The
-// viewer's credential goes as its JSON object, which only the going rule reads
-// (dispatch_viewer_credential), and a viewer with none sends the empty string, which that reader
-// reads as none.
+// with commas, cannot carry: a project key is [A-Z][A-Z0-9]{1,9}, so no stored key holds one. It
+// refuses a value holding a NUL byte, which no setting holds and no string literal carries
+// (beginWith), so a value the statement cannot carry whole is refused before any SQL. The viewer's
+// credential goes as its JSON object, which only the going rule reads (dispatch_viewer_credential),
+// and a viewer with none sends the empty string, which that reader reads as none.
 func settingsFor(sql string, viewer model.Viewer) (*viewerSettings, error) {
 	for _, key := range viewer.Sees {
 		if strings.Contains(key, ",") {
@@ -130,51 +133,236 @@ func settingsFor(sql string, viewer model.Viewer) (*viewerSettings, error) {
 		}
 		credential = string(encoded)
 	}
-	return &viewerSettings{sql: sql, args: []any{
+	settings := &viewerSettings{sql: sql, values: [6]string{
 		strings.Join(viewer.Sees, ","),
 		viewer.Person,
 		strconv.FormatBool(viewer.Open),
 		viewer.Session,
 		strconv.FormatBool(viewer.AnyPrivate),
 		credential,
-	}}, nil
+	}}
+	for index, value := range settings.values {
+		if strings.IndexByte(value, 0) >= 0 {
+			return nil, fmt.Errorf("store: the viewer's setting $%d holds a NUL byte, which no setting can carry", index+1)
+		}
+	}
+	return settings, nil
 }
 
-// send sends the settings statement on tx, which has just begun.
-func (s *viewerSettings) send(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, s.sql, s.args...); err != nil {
-		return fmt.Errorf("store: send the viewer's settings: %w", err)
+// queue queues the settings statement into batch, its values as its arguments: the form a
+// pipeline carries it in (sendPipeline).
+func (s *viewerSettings) queue(batch *pgx.Batch) {
+	values := &s.values
+	batch.Queue(s.sql, values[0], values[1], values[2], values[3], values[4], values[5])
+}
+
+// beginWith is the begin query of a transaction a request pool opens with options under these
+// settings: the begin options name (writeBegin), then the settings statement with each value
+// written into it as a string literal (quoteLiteral), so the begin and the settings go as one
+// round trip. A begin query has no arguments, and pgx sends a statement with none by the simple
+// protocol (pgx.Conn.BeginTx sends it through pgx.Conn.Exec), which runs each statement of the
+// query in turn and answers the first error; the begin leaves the transaction open past the query.
+func (s *viewerSettings) beginWith(options pgx.TxOptions) string {
+	var query strings.Builder
+	size := 64 + len(s.sql)
+	for _, value := range s.values {
+		size += 2 * len(value)
 	}
-	return nil
+	query.Grow(size)
+	writeBegin(&query, options)
+	query.WriteString("; ")
+	for index := 0; index < len(s.sql); index++ {
+		if s.sql[index] == '$' && index+1 < len(s.sql) && s.sql[index+1] >= '1' && s.sql[index+1] <= '6' {
+			quoteLiteral(&query, s.values[s.sql[index+1]-'1'])
+			index++
+			continue
+		}
+		query.WriteByte(s.sql[index])
+	}
+	return query.String()
+}
+
+// writeBegin writes the begin of a transaction with options: the begin query they name
+// (pgx.TxOptions.BeginQuery), else the one pgx writes of their isolation level, access mode and
+// deferrable mode.
+func writeBegin(query *strings.Builder, options pgx.TxOptions) {
+	if options.BeginQuery != "" {
+		query.WriteString(options.BeginQuery)
+		return
+	}
+	query.WriteString("begin")
+	if options.IsoLevel != "" {
+		query.WriteString(" isolation level ")
+		query.WriteString(string(options.IsoLevel))
+	}
+	if options.AccessMode != "" {
+		query.WriteByte(' ')
+		query.WriteString(string(options.AccessMode))
+	}
+	if options.DeferrableMode != "" {
+		query.WriteByte(' ')
+		query.WriteString(string(options.DeferrableMode))
+	}
+}
+
+// quoteLiteral writes value as an escape string literal (E'...') with each quote and each
+// backslash in it doubled: in such a literal a backslash starts an escape whatever
+// standard_conforming_strings says, so a doubled one stands for itself, as a doubled quote does.
+// Neither byte occurs inside a UTF-8 character of more than one byte, the encoding every Dispatch
+// connection runs with, so the value is copied byte by byte. settingsFor has refused a value
+// holding a NUL byte, which no literal carries.
+func quoteLiteral(query *strings.Builder, value string) {
+	query.WriteString("E'")
+	for index := range len(value) {
+		if value[index] == '\'' || value[index] == '\\' {
+			query.WriteByte(value[index])
+		}
+		query.WriteByte(value[index])
+	}
+	query.WriteByte('\'')
 }
 
 // beginOwn opens a transaction on p's own connections with options and, where settings are given,
-// sends them before anything else, rolling the transaction back when they fail: the begin of a
-// transaction Begin or BeginTx hands on, and of the transaction the pool opens of its own for one
-// statement or batch, under a viewer or at a cut.
+// begins it with them in the same round trip (beginWith): the begin of a transaction Begin or
+// BeginTx hands on, of a read-only transaction the pool opens of its own for one statement or batch
+// at a cut, and of a transaction for one statement under a viewer that no pipeline carries
+// (pipelines). A settings statement that fails fails the begin, and pgxpool closes the connection
+// it leaves inside the failed transaction rather than give it back.
 func (p *Pool) beginOwn(ctx context.Context, options pgx.TxOptions, settings *viewerSettings) (pgx.Tx, error) {
-	tx, err := p.pool.BeginTx(ctx, options)
-	if err != nil {
-		return nil, err
-	}
 	if settings != nil {
-		if err := settings.send(ctx, tx); err != nil {
-			rollbackBounded(ctx, tx)
-			return nil, err
-		}
+		options.BeginQuery = settings.beginWith(options)
 	}
-	return tx, nil
+	return p.pool.BeginTx(ctx, options)
 }
 
 // A request pool runs each statement of Query, QueryRow and Exec, and each batch of SendBatch,
-// under a viewer in a transaction of its own: it opens the transaction, sends the viewer's
-// settings, runs the statement or the batch, and commits once the rows end, the row is scanned,
-// the statement returns or the batch closes; an error of the statement rolls it back
-// (endStatement). It is the shape a read at a cut takes (pool_cut.go), with a commit for a
-// rollback, since a statement under a viewer may write. The transaction is not one Begin opens, so
-// it takes no BeforeCommit step: a keyed write's step commits with the transaction its writer
-// opened, not with each statement the request sends beside it. A statement takes three round
-// trips more than on the system pool: the begin, the settings and the commit.
+// under a viewer in a transaction of its own, sent as one pipelined round trip on one connection
+// (sendPipeline): a pgx batch of the begin, the viewer's settings, the statement or the batch's
+// statements, and the commit, which the server runs in turn. The pool reads the results in that
+// order: the rows of Query, the row of QueryRow, the tag of Exec or the batch's own results, and
+// the commit's once the rows end, the row is scanned, the statement returns or the batch closes;
+// the commit's error is the caller's (statementPipeline.end). A statement that fails leaves the
+// transaction failed, and the server runs nothing after it until the batch's end, the commit
+// included, so the pool rolls it back on the same connection before it gives the connection back.
+// The commit goes with the statement, so a statement the server ran commits whatever its caller
+// then does with the answer, as one sent with no transaction commits at the end of its round trip
+// on the system pool: a Scan that fails on the client does not undo a write the server made. The
+// transaction is not one Begin opens, so it takes no BeforeCommit step: a keyed write's step
+// commits with the transaction its writer opened, not with each statement the request sends beside
+// it.
+//
+// pgx sends a batch's statements in the connection's own mode and reads no mode or result format
+// among a queued statement's arguments (pgx.Batch.Queue), so a statement whose arguments begin with
+// one (pipelines) runs in a transaction of its own instead, begun with the settings in the round
+// trip of its begin (beginOwn) and ended by endStatement: two round trips more than on the system
+// pool. So does a statement at a cut, whose bound text takes a mode of its own (pool_cut.go).
+
+// pipelines reports whether a statement whose arguments are args can go in a pipeline: pgx reads
+// only a query rewriter (pgx.QueryRewriter) among a queued statement's leading arguments, so one
+// whose leading arguments name a mode (pgx.QueryExecMode) or a result format
+// (pgx.QueryResultFormats, pgx.QueryResultFormatsByOID), as pgx.Conn.Query reads them, cannot.
+func pipelines(args []any) bool {
+	for _, arg := range args {
+		switch arg.(type) {
+		case pgx.QueryExecMode, pgx.QueryResultFormats, pgx.QueryResultFormatsByOID:
+			return false
+		case pgx.QueryRewriter:
+			continue
+		}
+		return true
+	}
+	return true
+}
+
+// statementPipeline is one statement or batch a request pool sends under a viewer as one pipelined
+// round trip (sendPipeline): the connection it holds until its end, and the batch's results.
+type statementPipeline struct {
+	ctx     context.Context
+	conn    *pgxpool.Conn
+	results pgx.BatchResults
+	ended   bool
+	err     error
+}
+
+// sendPipeline takes a connection of p and sends on it, as one batch, the begin, settings, the
+// caller's statements queued and the commit, and reads the begin's and the settings' results, so
+// what is left to read is the caller's results and then the commit's. A begin or settings that fail
+// end the pipeline (end), and their error is answered.
+func (p *Pool) sendPipeline(ctx context.Context, settings *viewerSettings, queued ...*pgx.QueuedQuery) (*statementPipeline, error) {
+	conn, err := p.pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	batch := &pgx.Batch{QueuedQueries: make([]*pgx.QueuedQuery, 0, len(queued)+3)}
+	batch.Queue("begin")
+	settings.queue(batch)
+	batch.QueuedQueries = append(batch.QueuedQueries, queued...)
+	batch.Queue("commit")
+	pipeline := &statementPipeline{ctx: ctx, conn: conn, results: conn.SendBatch(ctx, batch)}
+	if _, err := pipeline.results.Exec(); err != nil {
+		pipeline.end(err)
+		return nil, err
+	}
+	if _, err := pipeline.results.Exec(); err != nil {
+		pipeline.end(err)
+		return nil, fmt.Errorf("store: send the viewer's settings: %w", err)
+	}
+	return pipeline, nil
+}
+
+// end ends the pipeline once its caller's results are read, or left: the batch's Close reads what
+// is left, running the callbacks of the caller's statements not read yet and reading the commit's
+// result, and answers the first error among them (pgx.BatchResults.Close), which already holds the
+// error the statement failed with, so the error end is given is not read. On an error the pool
+// rolls back what the transaction left open (rollback), and then it gives the connection back. A
+// second end answers the first's error and sends nothing.
+func (s *statementPipeline) end(error) error {
+	if s.ended {
+		return s.err
+	}
+	s.ended = true
+	s.err = s.results.Close()
+	if s.err != nil {
+		s.rollback()
+	}
+	s.conn.Release()
+	return s.err
+}
+
+// rollback rolls back the transaction a failed pipeline left open on its connection: a statement
+// that failed leaves it failed, and the server ran none of the pipeline after it, the commit
+// included. It sends nothing where the connection is idle, as a failed commit leaves it, or closed,
+// as pgx leaves one whose read failed; pgxpool closes a connection given back inside a
+// transaction, as one whose rollback failed is. The rollback runs on a context the end of the
+// caller's does not end, bounded by readRollbackTimeout, as rollbackBounded's does.
+func (s *statementPipeline) rollback() {
+	conn := s.conn.Conn()
+	if conn.IsClosed() || conn.PgConn().TxStatus() == 'I' {
+		return
+	}
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), readRollbackTimeout)
+	defer cancel()
+	_, _ = conn.Exec(rollback, "rollback")
+}
+
+// statementEnd ends one statement a request pool runs under a viewer once its results are read: a
+// pipeline (statementPipeline) or a transaction of its own (statementTx). failed is the error the
+// statement ended with, nil where it ran. It answers the error the caller learns besides the
+// statement's own: the commit's.
+type statementEnd interface {
+	end(failed error) error
+}
+
+// statementTx is the transaction of one statement under a viewer that no pipeline carries
+// (pipelines), which endStatement ends.
+type statementTx struct {
+	ctx context.Context
+	tx  pgx.Tx
+}
+
+func (s *statementTx) end(failed error) error {
+	return endStatement(s.ctx, s.tx, failed)
+}
 
 // statementCommitTimeout bounds the commit that ends a statement's own transaction under a viewer
 // (endStatement). The commit runs past the end of the caller's context, as a statement sent
@@ -182,12 +370,12 @@ func (p *Pool) beginOwn(ctx context.Context, options pgx.TxOptions, settings *vi
 // is what keeps a connection that stopped answering from holding the caller for good.
 const statementCommitTimeout = 5 * time.Second
 
-// endStatement ends tx, the transaction of one statement or batch under a viewer: it commits where
-// the statement succeeded (failed is nil) and answers the commit's error, and rolls back where it
-// failed (rollbackBounded). The commit runs on a context that the end of ctx does not end, bounded
-// by statementCommitTimeout: pgx closes the connection of a commit whose context is cancelled,
-// which would cost the pool that connection and leave the statement's write unwritten after it
-// returned.
+// endStatement ends tx, the transaction of one statement under a viewer that no pipeline carries:
+// it commits where the statement succeeded (failed is nil) and answers the commit's error, and
+// rolls back where it failed (rollbackBounded). The commit runs on a context that the end of ctx
+// does not end, bounded by statementCommitTimeout: pgx closes the connection of a commit whose
+// context is cancelled, which would cost the pool that connection and leave the statement's write
+// unwritten after it returned.
 func endStatement(ctx context.Context, tx pgx.Tx, failed error) error {
 	if failed != nil {
 		rollbackBounded(ctx, tx)
@@ -198,50 +386,75 @@ func endStatement(ctx context.Context, tx pgx.Tx, failed error) error {
 	return tx.Commit(commit)
 }
 
-// queryViewed is Query under a viewer: sql in a transaction of its own that sends settings first.
-// The rows hold the transaction's connection, and the caller counts as holding it, until they
-// end, as a cursor outside a transaction does (trackedRows); their end ends the transaction
-// (statementRows).
+// endedWith is the answer of a statement whose result was tag and failed, once its end answered
+// ended (statementEnd): the statement's own error where it failed, else the end's.
+func endedWith(tag pgconn.CommandTag, failed, ended error) (pgconn.CommandTag, error) {
+	if failed != nil {
+		return tag, failed
+	}
+	if ended != nil {
+		return pgconn.CommandTag{}, ended
+	}
+	return tag, nil
+}
+
+// queryViewed is Query under a viewer: sql in a pipeline (sendPipeline), or, where its arguments
+// name a mode (pipelines), in a transaction of its own. The rows hold the connection, and the
+// caller counts as holding it, until they end, as a cursor outside a transaction does
+// (trackedRows); their end ends the pipeline or the transaction (statementRows).
 func (p *Pool) queryViewed(ctx context.Context, settings *viewerSettings, sql string, args []any) (pgx.Rows, error) {
-	tx, err := p.beginOwn(ctx, pgx.TxOptions{}, settings)
+	if !pipelines(args) {
+		tx, err := p.beginOwn(ctx, pgx.TxOptions{}, settings)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := tx.Query(ctx, sql, args...)
+		if err != nil {
+			rollbackBounded(ctx, tx)
+			return nil, err
+		}
+		return &statementRows{Rows: rows, statement: &statementTx{ctx: ctx, tx: tx}, release: hold(ctx)}, nil
+	}
+	pipeline, err := p.sendPipeline(ctx, settings, &pgx.QueuedQuery{SQL: sql, Arguments: args})
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, sql, args...)
+	rows, err := pipeline.results.Query()
 	if err != nil {
-		rollbackBounded(ctx, tx)
+		pipeline.end(err)
 		return nil, err
 	}
-	return &statementRows{Rows: rows, ctx: ctx, tx: tx, release: hold(ctx)}, nil
+	return &statementRows{Rows: rows, statement: pipeline, release: hold(ctx)}, nil
 }
 
 // statementRows is the rows of Query under a viewer. Their end - an explicit Close, a Next that
 // runs out of rows, or a Scan or Values error, which pgx treats as fatal and closes the rows on -
-// commits the statement's own transaction, or rolls it back where the rows end in an error, and
-// then clears the caller's mark. A commit's error is the rows' error (Err), so a caller that
-// reads every row and then checks Err learns that its statement's write did not land.
+// ends the statement (statementEnd), and then clears the caller's mark. The end's error, the
+// commit's, is the rows' error (Err), so a caller that reads every row and then checks Err learns
+// that its statement's write did not land.
 type statementRows struct {
 	pgx.Rows
-	ctx     context.Context
-	tx      pgx.Tx
-	release func()
-	ended   bool
-	err     error
+	statement statementEnd
+	release   func()
+	ended     bool
+	err       error
 }
 
+// end closes the rows, which a pipeline reads past before its commit's result, and ends the
+// statement.
 func (r *statementRows) end() {
 	if r.ended {
 		return
 	}
 	r.ended = true
-	r.err = endStatement(r.ctx, r.tx, r.Rows.Err())
+	r.Rows.Close()
+	r.err = r.statement.end(r.Rows.Err())
 	if r.release != nil {
 		r.release()
 	}
 }
 
 func (r *statementRows) Close() {
-	r.Rows.Close()
 	r.end()
 }
 
@@ -276,89 +489,146 @@ func (r *statementRows) Err() error {
 	return r.err
 }
 
-// queryRowViewed is QueryRow under a viewer: sql in a transaction of its own that sends settings
-// first, which the row's Scan ends (statementRow).
+// queryRowViewed is QueryRow under a viewer: sql in a pipeline (sendPipeline), or, where its
+// arguments name a mode (pipelines), in a transaction of its own; the row's Scan ends either
+// (statementRow).
 func (p *Pool) queryRowViewed(ctx context.Context, settings *viewerSettings, sql string, args []any) pgx.Row {
-	tx, err := p.beginOwn(ctx, pgx.TxOptions{}, settings)
+	if !pipelines(args) {
+		tx, err := p.beginOwn(ctx, pgx.TxOptions{}, settings)
+		if err != nil {
+			return errRow{err: err}
+		}
+		return statementRow{row: tx.QueryRow(ctx, sql, args...), statement: &statementTx{ctx: ctx, tx: tx}}
+	}
+	pipeline, err := p.sendPipeline(ctx, settings, &pgx.QueuedQuery{SQL: sql, Arguments: args})
 	if err != nil {
 		return errRow{err: err}
 	}
-	return statementRow{ctx: ctx, row: tx.QueryRow(ctx, sql, args...), tx: tx}
+	return statementRow{row: pipeline.results.QueryRow(), statement: pipeline}
 }
 
-// statementRow is the row of QueryRow under a viewer. Its Scan ends the statement's own
-// transaction once pgx's row has given the connection back to it: it commits where the statement
-// ran, pgx.ErrNoRows included, since a statement that matched no row still ran, and answers the
-// commit's error before ErrNoRows; it rolls back on any other error, and answers that error.
+// statementRow is the row of QueryRow under a viewer. Its Scan ends the statement (statementEnd)
+// once pgx's row has read past it: as one that ran where it answered a row or pgx.ErrNoRows, since
+// a statement that matched no row still ran, answering the end's error, the commit's, before
+// ErrNoRows; as one that failed on any other error, which it answers.
 type statementRow struct {
-	ctx context.Context
-	row pgx.Row
-	tx  pgx.Tx
+	row       pgx.Row
+	statement statementEnd
 }
 
 func (r statementRow) Scan(dest ...any) error {
 	err := r.row.Scan(dest...)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		rollbackBounded(r.ctx, r.tx)
-		return err
+	failed := err
+	if errors.Is(err, pgx.ErrNoRows) {
+		failed = nil
 	}
-	if commitErr := endStatement(r.ctx, r.tx, nil); commitErr != nil {
-		return commitErr
+	if ended := r.statement.end(failed); failed == nil && ended != nil {
+		return ended
 	}
 	return err
 }
 
-// execViewed is Exec under a viewer: sql in a transaction of its own that sends settings first,
-// committed once the statement returns.
+// execViewed is Exec under a viewer: sql in a pipeline (sendPipeline), or, where its arguments name
+// a mode (pipelines), in a transaction of its own, ended once the statement returns.
 func (p *Pool) execViewed(ctx context.Context, settings *viewerSettings, sql string, args []any) (pgconn.CommandTag, error) {
-	tx, err := p.beginOwn(ctx, pgx.TxOptions{}, settings)
+	if !pipelines(args) {
+		tx, err := p.beginOwn(ctx, pgx.TxOptions{}, settings)
+		if err != nil {
+			return pgconn.CommandTag{}, err
+		}
+		tag, err := tx.Exec(ctx, sql, args...)
+		return endedWith(tag, err, endStatement(ctx, tx, err))
+	}
+	pipeline, err := p.sendPipeline(ctx, settings, &pgx.QueuedQuery{SQL: sql, Arguments: args})
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	tag, err := tx.Exec(ctx, sql, args...)
-	if commitErr := endStatement(ctx, tx, err); err == nil && commitErr != nil {
-		return pgconn.CommandTag{}, commitErr
-	}
-	return tag, err
+	tag, err := pipeline.results.Exec()
+	return endedWith(tag, err, pipeline.end(err))
 }
 
-// sendBatchViewed is SendBatch under a viewer: batch in a transaction of its own that sends
-// settings first, which the batch's Close ends (statementBatch). An empty batch sends nothing, so
-// it goes to pgx as it is and opens no transaction. A batch that begins a transaction of its own
-// (pgx.Batch.BeginTx) is refused by pgx inside this one.
+// errBatchBeginsTransaction is a request pool refusing a batch under a viewer that begins a
+// transaction of its own (pgx.Batch.BeginTx): the batch runs inside the pool's own transaction,
+// and pgx refuses such a batch inside one.
+var errBatchBeginsTransaction = errors.New("store: a batch under a viewer runs in the request pool's transaction, so it cannot begin one of its own (pgx.Batch.BeginTx)")
+
+// sendBatchViewed is SendBatch under a viewer: batch's statements in a pipeline (sendPipeline),
+// which the batch's Close ends (statementBatch). An empty batch sends nothing, so it goes to pgx as
+// it is and opens no transaction. A batch whose first statement begins a transaction, as the one
+// pgx.Batch.BeginTx queues does, is refused (errBatchBeginsTransaction) before any SQL.
 func (p *Pool) sendBatchViewed(ctx context.Context, settings *viewerSettings, batch *pgx.Batch) pgx.BatchResults {
 	if batch.Len() == 0 {
 		return p.pool.SendBatch(ctx, batch)
 	}
-	tx, err := p.beginOwn(ctx, pgx.TxOptions{}, settings)
+	if beginsTransaction(batch.QueuedQueries[0].SQL) {
+		return errBatchResults{err: errBatchBeginsTransaction}
+	}
+	pipeline, err := p.sendPipeline(ctx, settings, batch.QueuedQueries...)
 	if err != nil {
 		return errBatchResults{err: err}
 	}
-	return &statementBatch{BatchResults: tx.SendBatch(ctx, batch), ctx: ctx, tx: tx}
+	return &statementBatch{pipeline: pipeline, unread: batch.Len()}
 }
 
-// statementBatch is the results of SendBatch under a viewer. Its Close commits the batch's own
-// transaction, or rolls it back where the batch failed, and answers the batch's first error or the
-// commit's.
+// beginsTransaction reports whether sql's first word begins a transaction: begin, or start (start
+// transaction).
+func beginsTransaction(sql string) bool {
+	word := strings.TrimLeft(sql, " \t\r\n")
+	if end := strings.IndexAny(word, " \t\r\n;"); end >= 0 {
+		word = word[:end]
+	}
+	return strings.EqualFold(word, "begin") || strings.EqualFold(word, "start")
+}
+
+// statementBatch is the results of SendBatch under a viewer: the caller's results of its pipeline,
+// read in order. A read past them is refused, as pgx refuses one past a batch's end, since the
+// commit's result follows them. Its Close ends the pipeline and answers the batch's first error or
+// the commit's.
 type statementBatch struct {
-	pgx.BatchResults
-	ctx    context.Context
-	tx     pgx.Tx
-	closed bool
-	err    error
+	pipeline *statementPipeline
+	// unread is how many of the caller's results are left to read.
+	unread int
+}
+
+// next counts the caller's next result as read, or answers why there is none to read.
+func (b *statementBatch) next() error {
+	if b.pipeline.ended {
+		return errors.New("batch already closed")
+	}
+	if b.unread == 0 {
+		return errors.New("no more results in batch")
+	}
+	b.unread--
+	return nil
+}
+
+func (b *statementBatch) Exec() (pgconn.CommandTag, error) {
+	if err := b.next(); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return b.pipeline.results.Exec()
+}
+
+func (b *statementBatch) Query() (pgx.Rows, error) {
+	if err := b.next(); err != nil {
+		return failedRows(err), err
+	}
+	return b.pipeline.results.Query()
+}
+
+func (b *statementBatch) QueryRow() pgx.Row {
+	if err := b.next(); err != nil {
+		return errRow{err: err}
+	}
+	return b.pipeline.results.QueryRow()
 }
 
 func (b *statementBatch) Close() error {
-	if b.closed {
-		return b.err
-	}
-	b.closed = true
-	b.err = b.BatchResults.Close()
-	if commitErr := endStatement(b.ctx, b.tx, b.err); b.err == nil {
-		b.err = commitErr
-	}
-	return b.err
+	return b.pipeline.end(nil)
 }
+
+// Tx is nil: the batch begins no transaction of its own (sendBatchViewed).
+func (b *statementBatch) Tx() pgx.Tx { return nil }
 
 // AsOwner runs fn on tx as the table owner where tx runs as dispatch_app, and puts dispatch_app
 // back before it returns, also when fn fails; on a transaction of any other role it runs fn and

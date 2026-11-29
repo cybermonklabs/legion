@@ -1351,7 +1351,8 @@ func TestAKeyedRepeatOfAQueuedMentionLeavesTheSenderHoldingTheNewClaim(t *testin
 	}
 	claimed := attemptClaimedAt(t, database, queued, "session:s1")
 
-	served.mentions.refreshHeldClaims(context.Background())
+	// The refresh the sender's own loop runs (keepClaims), on its system-work mark.
+	served.mentions.refreshHeldClaims(loopContext(context.Background()))
 	if again := attemptClaimedAt(t, database, queued, "session:s1"); !again.After(claimed) {
 		t.Fatalf("the claim on the queued attempt is %v, want it written again past the repeat's %v: "+
 			"the sender is holding a claim the repeat replaced", again, claimed)

@@ -112,7 +112,7 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 			return err
 		}},
 		{"ReadGroup", func(tx pgx.Tx) error { _, err := ReadGroup(ctx, tx, "crew"); return err }},
-		{"ListGroups", func(tx pgx.Tx) error { _, err := ListGroups(ctx, tx, "", model.MaxGroupsPerOwner); return err }},
+		{"ListGroups", func(tx pgx.Tx) error { _, _, err := ListGroups(ctx, tx, model.MaxGroupsPerOwner, 0); return err }},
 		{"LockForAccessWrite", func(tx pgx.Tx) error { _, err := LockForAccessWrite(ctx, tx, "PRIV", "crew", ""); return err }},
 		{"SetOwner", func(tx pgx.Tx) error {
 			_, _, err := SetOwner(ctx, tx, noBucket(), broker, "PRIV", hiddenEmail, by)

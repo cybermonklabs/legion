@@ -225,13 +225,14 @@ func logRefusal() {
 // Open opens the system pool, which runs as the login that owns the tables and meets no policy.
 // OpenRequestPool opens a request pool beside it, which runs every statement as RequestRole
 // under the viewer the context carries (WithViewer): Query, QueryRow, Exec and SendBatch each
-// run in a transaction of their own, and each transaction that Begin or BeginTx opens, at a cut
-// too, begins with the viewer's settings statement (plan D2; viewer.go). Under the system-work
-// mark (WithSystemWork) with no viewer, a request pool runs the statement on the system pool it
-// was opened beside; with neither, it refuses the statement before any SQL (ErrNoViewer). It
-// hands out no connection, copy or separate pool (ErrRequestPoolRefuses). The nested-acquire mark
-// is one mark across both pools: a caller that holds a connection of either is refused one of
-// the other.
+// run in a transaction of their own, sent with its begin, the viewer's settings statement and its
+// commit as one pipelined round trip, and each transaction that Begin or BeginTx opens, at a cut
+// too, begins with the viewer's settings statement in the round trip of its begin (plan D2;
+// viewer.go). Under the system-work mark (WithSystemWork) with no viewer, a request pool runs the
+// statement on the system pool it was opened beside; with neither, it refuses the statement before
+// any SQL (ErrNoViewer). It hands out no connection, copy or separate pool
+// (ErrRequestPoolRefuses). The nested-acquire mark is one mark across both pools: a caller that
+// holds a connection of either is refused one of the other.
 type Pool struct {
 	pool *pgxpool.Pool
 	// request is what makes this a request pool (OpenRequestPool); nil on the system pool and on
@@ -1057,8 +1058,8 @@ func (p *Pool) refuseOnRequest(method string) error {
 // pool's three connection-holders - a transaction, an open cursor, and a connection taken
 // with Acquire (the durable append's withRoomLock, marked with HoldsConnection) - and work
 // done inside the loop - a publish, a follower lookup, a write per row - is exactly the shape
-// that wedges the pool. Under a viewer the query runs in a transaction of its own, which the
-// rows' end commits (queryViewed).
+// that wedges the pool. Under a viewer the query runs in a transaction of its own, pipelined with
+// its begin, settings and commit, which the rows' end reads (queryViewed).
 func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
@@ -1122,7 +1123,8 @@ func (r *trackedRows) Values() ([]any, error) {
 }
 
 // QueryRow runs a single-row query on a pooled connection; under a viewer, in a transaction of
-// its own, which the row's Scan commits (queryRowViewed).
+// its own, pipelined with its begin, settings and commit, which the row's Scan reads
+// (queryRowViewed).
 func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if err := p.guard(ctx); err != nil {
 		return errRow{err: err}
@@ -1141,7 +1143,7 @@ func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 }
 
 // Exec runs a statement on a pooled connection; under a viewer, in a transaction of its own,
-// which commits once the statement returns (execViewed).
+// pipelined with its begin, settings and commit (execViewed).
 func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	if err := p.guard(ctx); err != nil {
 		return pgconn.CommandTag{}, err
@@ -1222,7 +1224,7 @@ func (p *Pool) CopyFrom(
 }
 
 // SendBatch runs a batch on a pooled connection; under a viewer, in a transaction of its own,
-// which the batch's Close commits (sendBatchViewed).
+// pipelined with its begin, settings and commit, which the batch's Close reads (sendBatchViewed).
 func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	if err := p.guard(ctx); err != nil {
 		return errBatchResults{err: err}
@@ -1286,7 +1288,8 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 // mode options name, and binds its statements to that cut (cutTx), around whatever begin would
 // hand on without one. A begin query that options name (pgx.TxOptions.BeginQuery) sets its own
 // access mode, so under a cut the pool refuses it. A transaction a request pool opens under a
-// viewer sends the viewer's settings first (beginOwn), before the caller's first statement.
+// viewer begins with the viewer's settings in the round trip of its begin (beginOwn), before the
+// caller's first statement.
 func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.TxOptions) (pgx.Tx, error) {
 	cut, atCut := asof.CutFrom(ctx)
 	if atCut {

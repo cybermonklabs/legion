@@ -828,8 +828,8 @@ func servedAtTheCut(route string, read asOfRead, caller asOfReader, answer asOfA
 	if needsPerson && !caller.person {
 		var refusal refusalAnswer
 		_ = json.Unmarshal(answer.body, &refusal)
-		if answer.status != http.StatusForbidden || refusal.Code != codeScopeRequired {
-			return fmt.Sprintf("a caller without person answered %d %s, want 403 %s", answer.status, abbreviateAnswer(answer.body), codeScopeRequired)
+		if answer.status != http.StatusForbidden || refusal.Code != readWalkScopeCode {
+			return fmt.Sprintf("a caller without person answered %d %s, want 403 %s", answer.status, abbreviateAnswer(answer.body), readWalkScopeCode)
 		}
 		return ""
 	}
@@ -1646,7 +1646,9 @@ func TestAPastTimeThreadListRefusesAPageOfThreads(t *testing.T) {
 		// The caller's identity is resolved on the untraced pool, so the count is the request's
 		// own statements and not the sign-in lookup every request makes.
 		identity: headerIdentity(database),
-		settle:   time.Hour,
+		// The request's viewer is resolved on the untraced system store too (access.Resolve).
+		system: database,
+		settle: time.Hour,
 	})
 	const project = "ASOP"
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The thread pages"}, "alice")
