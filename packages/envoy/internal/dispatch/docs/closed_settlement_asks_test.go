@@ -327,7 +327,7 @@ func TestAClosedIssuesDocumentStillRefusesAPersonsWrite(t *testing.T) {
 func TestAnAskBlockOnAServiceThatHasNotHeardTheCloseGetsNoRow(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	pair := newProcessPairWithTaskBClock(t, fake)
+	pair := newProcessPairOn(t, nil, fake)
 	ctx := context.Background()
 	b := pair.taskB
 	if err := b.warmLiveDocument(ctx, pair.artifactID); err != nil {
