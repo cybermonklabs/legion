@@ -41,7 +41,7 @@ func unreadHandoffRig(t *testing.T, sessionID string, named bool, deny ...string
 	}
 	t.Cleanup(client.Close)
 	harness := newListenerDeliveryHarnessOn(t, client)
-	harness.config.clock = clock.Real() // Its rows wait the record read's bound out on the machine's clock, as they did.
+	harness.config.clock = clock.Real() // Its rows wait the record read's bound out on the machine's clock.
 	harness.sessions.StopWatch()
 	agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1))
 	if err != nil {

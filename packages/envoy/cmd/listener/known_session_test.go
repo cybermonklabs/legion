@@ -288,9 +288,8 @@ func TestTheRoutesServeAListenerWithNoKnownSessionStore(t *testing.T) {
 }
 
 // deniedBucketOpenWait is the wait the bucket-open row gives the store's one request for the
-// bucket in place of the 2 s production wait, nats.go's own MaxWait in the test's process, which
-// INFRA-3149 lets a test shorten as a per-client option (dispatch://INFRA-3149/comment/769de508-777d-4a13-99c6-e857f3c9c9f5,
-// item 2). The server drops that request, so it ends at whatever wait it is given, and the row
+// bucket in place of the 2 s production wait, nats.go's own MaxWait in the test's process, set
+// per client. The server drops that request, so it ends at whatever wait it is given, and the row
 // reads the server's refusal of it rather than the wait's end.
 const deniedBucketOpenWait = 50 * time.Millisecond
 

@@ -360,8 +360,7 @@ func (rig *senderLimitRig) start(request *http.Request) pendingAnswer {
 // deadline is on a fake clock of the row's own, which end moves past it. A route derives its own
 // budget from the request's context, so the request's end ends the route's work as the budget's
 // end would. A row stands it in for a route budget that runs on the wall clock where the row's
-// verdict is the same wherever the request ends (dispatch://INFRA-3149/comment/8670979e-7665-4a69-8550-45a86ff8653f),
-// or ends it only once the fact it reads is in.
+// verdict is the same wherever the request ends, or ends it only once the fact it reads is in.
 func endableRequest(t *testing.T) (ctx context.Context, end func()) {
 	t.Helper()
 	clock := clocktest.New(senderLimitStart)
@@ -450,7 +449,7 @@ func (rig *senderLimitRig) interceptForwardWaits(intercept func(n int, window ti
 // makes into a server that answers nothing (interceptForwardWaits), in place of the route's own
 // (forwardWindow, up to roleForwardTimeout). It ends the forward's own wait, nats.go's, which no
 // module clock reaches, and no acknowledgement can come whatever its length, so the forward ends
-// unacknowledged wherever the wait ends (dispatch://INFRA-3149/comment/8670979e-7665-4a69-8550-45a86ff8653f).
+// unacknowledged wherever the wait ends.
 const frozenForwardWait = 50 * time.Millisecond
 
 // loseFirstForwardAck has the stream store the first role forward the rig's routes make and its
@@ -854,7 +853,7 @@ func TestSenderLimitCost(t *testing.T) {
 			return !client.Connected() && client.Connection().IsReconnecting()
 		})
 		// The request's end stands in for the route's budget (sendRequestBudget, on the wall clock):
-		// the same 503 that sent nothing wherever it lands (dispatch://INFRA-3149/comment/8670979e-7665-4a69-8550-45a86ff8653f).
+		// the same 503 that sent nothing wherever it lands.
 		ctx, end := endableRequest(t)
 		armed := len(acks.Armed())
 		pending := down.start(down.publishRequestFrom(t, sender, "notifications.team.sender-limit-reconnecting-"+id.New(), nil).WithContext(ctx))
@@ -1170,7 +1169,7 @@ func TestSenderLimitCost(t *testing.T) {
 		thaw := server.FreezeReplies(t)
 		t.Cleanup(thaw)
 		// The request's end stands in for the route's budget (sendRequestBudget, on the wall clock):
-		// the same 503 wherever it lands after the send (dispatch://INFRA-3149/comment/8670979e-7665-4a69-8550-45a86ff8653f).
+		// the same 503 wherever it lands after the send.
 		ctx, end := endableRequest(t)
 		pending := lost.start(lost.publishRequestFrom(t, sender, topic, nil).WithContext(ctx))
 		pending.awaitServerStored(t, server, topic)
@@ -1204,7 +1203,7 @@ func TestSenderLimitCost(t *testing.T) {
 		thaw := server.FreezeReplies(t)
 		t.Cleanup(thaw)
 		// The request's end stands in for the route's budget (sendRequestBudget, on the wall clock):
-		// the same 503 wherever it lands after the send (dispatch://INFRA-3149/comment/8670979e-7665-4a69-8550-45a86ff8653f).
+		// the same 503 wherever it lands after the send.
 		ctx, end := endableRequest(t)
 		pending := lost.start(lost.sendRequestFrom(t, sender, target, nil).WithContext(ctx))
 		pending.awaitServerStored(t, server, subject)
@@ -1248,7 +1247,7 @@ func TestSenderLimitCost(t *testing.T) {
 		})
 		before := len(frozen.harness.logs.String())
 		// The request's end stands in for the send's window (publishDeliveryWindow, on the wall
-		// clock): the same 504 wherever it lands after the first forward (dispatch://INFRA-3149/comment/8670979e-7665-4a69-8550-45a86ff8653f).
+		// clock): the same 504 wherever it lands after the first forward.
 		ctx, end := endableRequest(t)
 		pending := frozen.start(frozen.publishRequestFrom(t, sender, contracts.RoleTopicPrefix+role, nil).WithContext(ctx))
 		const forwarded = "the role send's first forward, made into the frozen server"

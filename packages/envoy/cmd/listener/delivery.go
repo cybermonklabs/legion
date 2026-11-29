@@ -192,18 +192,15 @@ type listenerDeliveryHandlerConfig struct {
 	// must cross a copy's hour moves this clock rather than waiting the hour out, since the store
 	// time is the stream's own and no caller chooses it.
 	now func() time.Time
-	// clock is what the delivery paths' own bounds and pauses are measured on: the role
-	// holder's read bound (roleHolderReadTimeout) of each claim and session read the role lane,
-	// the kept lane and the takeover passes make, the agent delivery's session read
-	// (deliverySessionReadTimeout), and the pauses a kept-lane handover waits between its walks
-	// (roleKeepDrainBackoff, bus.KeptRoleClaimWindow). It is nil in main.go and in every test
-	// that does not drive time, and clk reads it as clock.Real then. A test that asserts one of
-	// those bounds or pauses sets a clocktest.Fake here before it wires the role forwarder
-	// (wireRoleForwarder copies the configuration), waits for the deadline armed on it
-	// (clocktest.Fake.AwaitArmedAt) and moves the fake past it, rather than waiting it out on
-	// the machine's clock. A copy's age is measured on now, not on this clock. The one attempt
-	// (wakeReportAttempt) of the agent delivery's wake report (storeAgentWake) and of the sweep's
-	// repeated role wake report (publishSweptRoleWake) runs on it too.
+	// clock is what the agent delivery's and the sweep's own bounds are measured on: the agent
+	// delivery's read of a session's record (deliverySessionReadTimeout, agentSubjectDelivery),
+	// and the one attempt (wakeReportAttemptBound) of the agent delivery's wake report
+	// (storeAgentWake, reportNoRecordWake) and of the sweep's repeated role wake report
+	// (publishSweptRoleWake, raiseKeptRoleWake). It is nil in main.go and in every test that does
+	// not drive those, and clk reads it as clock.Real then. A test that asserts one of those bounds
+	// sets a clocktest.Fake here, waits for the deadline armed on it (clocktest.Fake.AwaitArmedAt)
+	// and moves the fake past it rather than waiting it out on the machine's clock, or leaves the
+	// fake unmoved so the bound never ends. A copy's age is measured on now, not on this clock.
 	clock clock.Clock
 }
 

@@ -868,13 +868,12 @@ func lateAcknowledgementRig(t *testing.T) (listenerDeliveryHarness, *bus.Client,
 }
 
 // lateAcknowledgement is the stream's acknowledgement of a wake report coming late, as it does on
-// a loaded machine (INFRA-6372's finding, CI run 46196290762): once the proxy holds the server's
-// replies (testnats.Proxy.FreezeServerReplies) and the handler has published its report, it waits
-// until the stream holds the report, then holds the acknowledgement for half as long again as the
-// report's one attempt (wakeReportAttempt), the latency of a stand-in that answers late on
-// purpose (testwait.Pause), and then lets the replies through. A row whose handler bounds that
-// attempt on the wall clock ends it before the acknowledgement arrives, sends the message back and
-// stores a second report at the next delivery.
+// a loaded machine: once the proxy holds the server's replies (testnats.Proxy.FreezeServerReplies)
+// and the handler has published its report, it waits until the stream holds the report, then holds
+// the acknowledgement for half as long again as the report's one attempt (wakeReportAttempt), the
+// latency of a stand-in that answers late on purpose (testwait.Pause), and then lets the replies
+// through. A row whose handler bounds that attempt on the wall clock ends it before the
+// acknowledgement arrives, sends the message back and stores a second report at the next delivery.
 func lateAcknowledgement(t *testing.T, client *bus.Client, proxy *testnats.Proxy) {
 	t.Helper()
 	testwait.Until(t, "the stream to hold the wake report whose acknowledgement the proxy holds", func() (int, bool) {
@@ -1268,11 +1267,10 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		awaitDurableState(t, client, run.consumer, 0, seq)
 	})
 
-	// Row k (the tester's red row): row g's rig, its delivery after the wait reporting the wake,
-	// with the stream's acknowledgement of that report coming late (lateAcknowledgement). No
-	// verdict of a row that counts wake reports turns on how soon an acknowledgement comes
-	// (dispatch://INFRA-6374/comment/d560df5a-4c3c-4edf-a01d-819401772c49): the handler waits for
-	// it, acknowledges the message at that delivery and stores one report.
+	// Row k: row g's rig, its delivery after the wait reporting the wake, with the stream's
+	// acknowledgement of that report coming late (lateAcknowledgement). No verdict of a row that
+	// counts wake reports turns on how soon an acknowledgement comes: the handler waits for it,
+	// acknowledges the message at that delivery and stores one report.
 	t.Run("k: a wake report the stream acknowledges late is stored once and its message acknowledged", func(t *testing.T) {
 		t.Parallel()
 		harness, client, proxy, acks := lateAcknowledgementRig(t)

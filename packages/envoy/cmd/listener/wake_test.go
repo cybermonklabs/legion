@@ -105,14 +105,13 @@ func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 	requireEveryWakeReportCrossesTheBus(t, url, url, func(_ int, publish func()) { publish() })
 }
 
-// TestEveryWakeReportCrossesTheBusOnceThoughTheStreamAcknowledgesItLate is the tester's red row
-// (INFRA-6374, dispatch://INFRA-6374/comment/c1b69136-815a-4b0b-8c5c-97009fca6c5c): the row above,
-// with the reports' client reaching the server through a proxy that holds the stream's
-// acknowledgement of the first report for half as long again as a report's attempt
-// (wakeReportAttempt), the latency of a stand-in that answers late on purpose (testwait.Pause). The
-// row reads one message for each report, so a report the stream stored and acknowledged after its
-// attempt had ended on the wall clock, which the report then publishes again, is read in the next
-// report's place: no verdict of the row turns on how soon an acknowledgement comes.
+// TestEveryWakeReportCrossesTheBusOnceThoughTheStreamAcknowledgesItLate is the row above, with the
+// reports' client reaching the server through a proxy that holds the stream's acknowledgement of
+// the first report for half as long again as a report's attempt (wakeReportAttempt), the latency
+// of a stand-in that answers late on purpose (testwait.Pause). The row reads one message for each
+// report, so a report the stream stored and acknowledged after its attempt had ended on the wall
+// clock, which the report then publishes again, is read in the next report's place: no verdict of
+// the row turns on how soon an acknowledgement comes.
 func TestEveryWakeReportCrossesTheBusOnceThoughTheStreamAcknowledgesItLate(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -236,14 +235,13 @@ func TestAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T) {
 	requireAWakeReportIsRetriedUntilTheBusTakesIt(t, url, url, nil, func(*bus.Client) {})
 }
 
-// TestAWakeReportIsRetriedUntilTheBusTakesItThoughTheStreamAcknowledgesTheRetryLate is the
-// tester's red row (INFRA-6374, dispatch://INFRA-6374/comment/c1b69136-815a-4b0b-8c5c-97009fca6c5c):
-// the row above, with the report's client reaching the server through a proxy that holds the
-// stream's acknowledgement of the retried attempt for three times a report's attempt
-// (wakeReportAttempt), past the bus's own five-second bound on an acknowledgement. The row moves the
-// report's clock once, so a retried attempt that the client's acknowledgement bound ended on the
-// wall clock waits for a third attempt that never comes: no verdict of the row turns on how soon an
-// acknowledgement comes.
+// TestAWakeReportIsRetriedUntilTheBusTakesItThoughTheStreamAcknowledgesTheRetryLate is the row
+// above, with the report's client reaching the server through a proxy that holds the stream's
+// acknowledgement of the retried attempt for three times a report's attempt (wakeReportAttempt),
+// past the bus's own five-second bound on an acknowledgement. The row moves the report's clock
+// once, so a retried attempt that the client's acknowledgement bound ended on the wall clock waits
+// for a third attempt that never comes: no verdict of the row turns on how soon an acknowledgement
+// comes.
 func TestAWakeReportIsRetriedUntilTheBusTakesItThoughTheStreamAcknowledgesTheRetryLate(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -361,8 +359,7 @@ func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
 	})
 	elapsed := time.Since(started)
 	output := logs.String()
-	// A wall-time verdict that INFRA-1075's tree keeps as it was; INFRA-3149's tree moves it to
-	// the benchtime lane (dispatch://INFRA-3149/comment/c103dfab-aaf9-4ba4-ac01-7640243c63bb).
+	// A wall-time verdict, kept on the machine's clock on purpose.
 	if strings.Contains(output, "retrying until the bus takes it") || elapsed > wakeReportAttempt+3*time.Second {
 		t.Fatalf("the refused report was retried, or ended after %s, want one attempt within %s:\n%s",
 			elapsed.Round(time.Millisecond), wakeReportAttempt+3*time.Second, output)

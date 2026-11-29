@@ -306,7 +306,7 @@ func TestTheSuccessorsRouteAnswersAnUnansweredReadWith503(t *testing.T) {
 
 	relay.arm("$JS.API.STREAM.INFO.", 1)
 	// The request's end stands in for the route's budget (sendRequestBudget, on the wall clock):
-	// the same 503 wherever it lands (dispatch://INFRA-3149/comment/8670979e-7665-4a69-8550-45a86ff8653f).
+	// the same 503 wherever it lands.
 	ctx, end := endableRequest(t)
 	answered := serveInBackground(mux, successorsRequest(ctx, replaced, testDispatchPrincipal))
 	testwait.Receive(t, "the relay to swallow the STREAM.INFO request of the read", relay.swallowed)

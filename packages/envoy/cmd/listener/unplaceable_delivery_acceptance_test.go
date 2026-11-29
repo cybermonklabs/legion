@@ -503,10 +503,9 @@ func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesTh
 		settled(t, run, wakes, target)
 	})
 
-	// The tester's red row: the first row's path, with the stream's acknowledgement of the report
-	// the redelivery stores coming late (lateAcknowledgement). The handler waits for it, so the
-	// redelivery is acknowledged and the stream holds one report, however late the acknowledgement
-	// (dispatch://INFRA-6374/comment/d560df5a-4c3c-4edf-a01d-819401772c49).
+	// The first row's path, with the stream's acknowledgement of the report the redelivery stores
+	// coming late (lateAcknowledgement). The handler waits for it, so the redelivery is acknowledged
+	// and the stream holds one report, however late the acknowledgement.
 	t.Run("a session with no record reports one wake though the stream acknowledges it late", func(t *testing.T) {
 		t.Parallel()
 		harness, client, proxy, acks := lateAcknowledgementRig(t)
