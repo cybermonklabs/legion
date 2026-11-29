@@ -19,7 +19,10 @@ export const pluginContract: number =
  * client takes its options (the plugin's contract and the fetch) as an object, and an older one
  * takes the fetch alone, so one value serves both: a fetch of its own, carrying those options as
  * its own fields, which each version reads its own way. */
-export function fleetDaemonClient(daemonUrl: string, daemonFetch: typeof fetch): LegionDaemonClient {
+export function fleetDaemonClient(
+  daemonUrl: string,
+  daemonFetch: typeof fetch
+): LegionDaemonClient {
   const send = ((request: string | URL | Request, init?: RequestInit) =>
     daemonFetch(request, init)) as typeof fetch;
   const daemonOptions = Object.assign(send, { pluginContract, fetch: daemonFetch });
