@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"strings"
@@ -14,11 +15,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A tail-rule compaction folds the rows older than the tail into the newest of them and leaves
@@ -133,24 +136,66 @@ func TestARoomCloseCompactionLeavesABusyDocumentForALaterCompaction(t *testing.T
 // recovered room reads the document as it was.
 func TestAFailedRoomsEvictionCompactionWaitsForTheLockAndFoldsOnlyOldRows(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	recorder := &roundTripRecorder{}
+	traced := storetest.TracedStore(t, database, recorder)
+	service := newTestServiceOn(t, traced)
 	service.settle = time.Hour
 	foldPoint := writeRoomRows(t, service, artifactID)
 	ageUpdatesThrough(t, service.store, artifactID, foldPoint, time.Hour)
 	before, cursor := storedRows(t, service.store, artifactID), settlementCursor(t, service.store, artifactID)
 	reading := storedReading(t, NewPgVersioned(service.store), artifactID)
 
-	ctx := context.Background()
-	unlock := holdDocumentLock(t, service.store, artifactID)
+	ctx := testwait.Context(t)
+	pool, err := traced.Pool.Compaction()
+	if err != nil {
+		t.Fatalf("open the compaction pool: %v", err)
+	}
+	application := pool.Config().ConnConfig.RuntimeParams["application_name"]
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the document's lock: %v", err)
+	}
+	defer holder.Rollback(context.Background())
+	if err := lockDocumentRoom(ctx, holder, artifactID); err != nil {
+		t.Fatalf("hold the document's lock: %v", err)
+	}
+
+	recorder.reset()
 	service.failRoom(artifactID, errors.New("test: fail the room"))
-	waitFor(t, 10*time.Second, "the failed room's compaction to wait for the document's lock", func() bool {
-		return lockWaits(t, ctx, service.store, "select pg_advisory_lock(%") > 0
+	state := service.lockExistingState(artifactID)
+	if state == nil {
+		t.Fatal("the failed room's eviction returned without waiting for the document's lock")
+	}
+	done := state.failedDone
+	service.unlockState(artifactID, state)
+
+	// Only the eviction compacts on this pool with a blocking advisory-lock statement. A
+	// room append or settlement can queue on the same lock, but runs on a different pool.
+	pid := testwait.Until(t, "the failed room's compaction to ask for the document's lock (backend PID, 0 if not seen)", func() (uint32, bool) {
+		select {
+		case <-done:
+			t.Fatal("the failed room's eviction returned without waiting for the document's lock")
+		default:
+		}
+		for _, trip := range recorder.recorded() {
+			if !trip.batch && !trip.prepare && trip.names(artifactID) &&
+				trip.sql[0] == "select pg_advisory_lock(hashtext($1))" &&
+				trip.conn.Config().RuntimeParams["application_name"] == application {
+				return trip.conn.PgConn().PID(), true
+			}
+		}
+		return 0, false
 	})
+	if _, early := storetest.WaitForQueuedBehind(t, holder, pid, done); early {
+		t.Fatal("the failed room's eviction returned without waiting for the document's lock")
+	}
 	requireRowsAsStored(t, service.store, artifactID, before)
-	unlock()
-	recoveryCtx, cancel := context.WithTimeout(ctx, recoveryBound)
-	defer cancel()
-	if err := service.awaitRoomRecovery(recoveryCtx, artifactID); err != nil {
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the document's lock: %v", err)
+	}
+	if err := service.awaitRoomRecovery(ctx, artifactID); err != nil {
 		t.Fatalf("wait for the failed room's recovery: %v", err)
 	}
 	requireCompactedFrom(t, service.store, artifactID, before, foldPoint, cursor)
@@ -479,7 +524,7 @@ func TestAStoreWritesToTheLoggerOfItsBuilder(t *testing.T) {
 		deps.Persistence, deps.Logger = versioned, serviceLogger
 		service := New(deps)
 		testcleanup.Add(t, func() {
-			if err := service.Shutdown(context.Background()); err != nil {
+			if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
 				t.Errorf("shutdown document service: %v", err)
 			}
 		})
@@ -509,9 +554,7 @@ func TestABrowserAppendLandsWhileACompactionIsInsideItsFold(t *testing.T) {
 	var cursor int64
 	duringCompactionFold(persist, artifactID, func() {
 		editLiveTree(t, service, artifactID, appendBlocks(t, "Third.\n"))
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := service.waitForDurableAppends(ctx, artifactID); err != nil {
+		if err := service.waitForDurableAppends(testwait.Context(t), artifactID); err != nil {
 			t.Fatalf("the browser's append did not land while the compaction was inside its fold: %v", err)
 		}
 		written, cursor = storedRows(t, service.store, artifactID), settlementCursor(t, service.store, artifactID)
@@ -549,13 +592,8 @@ func TestAJoinedWriteCommitsWhileACompactionIsInsideItsFold(t *testing.T) {
 			_, err := joinedReplaceText(service, artifactID, "Replaced.\n", model.Actor{Kind: "session", ID: "agent"})
 			done <- err
 		}()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("the joined write: %v", err)
-			}
-		case <-time.After(30 * time.Second):
-			t.Fatal("the joined write did not commit while the compaction was inside its fold")
+		if err := testwait.Receive(t, "the joined write to commit while the compaction is inside its fold", done); err != nil {
+			t.Fatalf("the joined write: %v", err)
 		}
 		written, cursor = storedRows(t, service.store, artifactID), settlementCursor(t, service.store, artifactID)
 	})
@@ -615,10 +653,11 @@ func TestACompactionThatDoesNotWaitHoldsNoRoomLockWhileItWaitsForAConnection(t *
 	// A fold holds no connection, so the compaction's read has let its own go by the time this
 	// runs: the connections taken here are every one its write can be given.
 	occupied := make(chan []*pgxpool.Conn, 1)
+	ctx := testwait.Context(t)
 	duringCompactionFold(versioned, artifactID, func() {
 		var taken []*pgxpool.Conn
 		for range pool.Config().MaxConns {
-			conn, err := pool.Acquire(context.Background())
+			conn, err := pool.Acquire(ctx)
 			if err != nil {
 				t.Errorf("hold a compaction connection: %v", err)
 				break
@@ -628,13 +667,8 @@ func TestACompactionThatDoesNotWaitHoldsNoRoomLockWhileItWaitsForAConnection(t *
 		occupied <- taken
 	})
 
-	run := compactAside(versioned, artifactID, false)
-	var held []*pgxpool.Conn
-	select {
-	case held = <-occupied:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the compaction never reached its fold, so its write never came to a connection")
-	}
+	run := compactAside(ctx, versioned, artifactID, false)
+	held := testwait.Receive(t, "the compaction to reach its fold and take all compaction-pool connections", occupied)
 	release := sync.OnceFunc(func() {
 		for _, conn := range held {
 			conn.Release()
@@ -648,29 +682,26 @@ func TestACompactionThatDoesNotWaitHoldsNoRoomLockWhileItWaitsForAConnection(t *
 	// Stat.EmptyAcquireWaitTime), so no statistic of the pool's shows an acquire in flight. What
 	// says the compaction's write has come to its connection is the room's in-process lock:
 	// lockRoom counts itself among that lock's users as it is entered, before the connection.
-	waitForRoomLockUsers(t, versioned, artifactID, 1)
+	waitForRoomLockUsers(t, versioned, artifactID, 1, run)
 
 	writer := newProofHistory(t, 202)
 	update := writer.write("six\n")
 	appended := make(chan error, 1)
 	go func() {
-		_, err := versioned.AppendUpdate(context.Background(), artifactID, update)
+		_, err := versioned.AppendUpdate(ctx, artifactID, update)
 		appended <- err
 	}()
-	select {
-	case err := <-appended:
-		if err != nil {
-			t.Fatalf("append to the room while the compaction waits for a connection: %v", err)
-		}
-	case <-time.After(roomWait(t)):
-		t.Fatal("the append never landed while the compaction waited for a compaction-pool connection: the compaction holds the room's lock across that wait")
+	// If the compaction takes the room lock before getting a connection, the append cannot
+	// land until the test releases the connections, which it does only after the append.
+	if err := testwait.Receive(t, "the append to land while the compaction waits for a compaction-pool connection", appended); err != nil {
+		t.Fatalf("append to the room while the compaction waits for a connection: %v", err)
 	}
 	if run.returned() {
 		t.Fatalf("the compaction returned (%+v, %v) before the append landed, so it never waited for a connection", run.result, run.err)
 	}
 
 	release()
-	run.await(t, "the compaction never returned once the connections it waited for were released")
+	run.await(t, "the compaction to return once the connections it waited for are released")
 	if run.err != nil || run.result.outcome != compactCompacted {
 		t.Fatalf("the compaction = (%+v, %v), want the rows folded once it had a connection", run.result, run.err)
 	}
@@ -686,22 +717,19 @@ func TestAWaitingCompactionWhoseReadFailedStillWaitsForTheRoomsLock(t *testing.T
 	unlock := holdDocumentLock(t, database, artifactID)
 	renameDocUpdatesAway(t, database)
 
-	run := compactAside(versioned, artifactID, true)
+	run := compactAside(testwait.Context(t), versioned, artifactID, true)
 	// The compaction's is the one advisory lock of this test's database waited for: nothing else
 	// here takes one, and the lock the test holds is granted.
-	deadline := time.Now().Add(roomWait(t))
-	for waitingAdvisoryLocks(t, database) == 0 {
+	testwait.Until(t, "the compaction whose read failed to wait for the document's lock (number of advisory lock waiters)", func() (int, bool) {
 		if run.returned() {
 			t.Fatalf("the compaction whose read failed returned (%+v, %v) without waiting for the document's lock", run.result, run.err)
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("the compaction whose read failed never waited for the document's lock within roomWait")
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+		waiting := waitingAdvisoryLocks(t, database)
+		return waiting, waiting > 0
+	})
 
 	unlock()
-	run.await(t, "the compaction never returned once the document's lock was let go")
+	run.await(t, "the compaction to return once the document's lock is released")
 	if run.err == nil || !strings.Contains(run.err.Error(), "read compaction fold point") {
 		t.Fatalf("the compaction returned %v, want the error its read failed with", run.err)
 	}
@@ -768,7 +796,7 @@ func ageUpdatesThrough(t *testing.T, database *store.Store, artifactID string, t
 // compactUnderTail compacts the document under the tail rule, waiting for its lock.
 func compactUnderTail(t *testing.T, versioned *PgVersioned, artifactID string) compactResult {
 	t.Helper()
-	result, err := versioned.compactRoom(context.Background(), artifactID, tailRule, true)
+	result, err := versioned.compactRoom(testwait.Context(t), artifactID, tailRule, true)
 	if err != nil {
 		t.Fatalf("compact the document: %v", err)
 	}
@@ -794,10 +822,10 @@ type compacted struct {
 
 // compactAside compacts the document under the tail rule on a goroutine of its own, waiting for
 // the room's lock when wait is set.
-func compactAside(versioned *PgVersioned, artifactID string, wait bool) *compacted {
+func compactAside(ctx context.Context, versioned *PgVersioned, artifactID string, wait bool) *compacted {
 	run := &compacted{done: make(chan struct{})}
 	go func() {
-		run.result, run.err = versioned.compactRoom(context.Background(), artifactID, tailRule, wait)
+		run.result, run.err = versioned.compactRoom(ctx, artifactID, tailRule, wait)
 		close(run.done)
 	}()
 	return run
@@ -813,38 +841,28 @@ func (c *compacted) returned() bool {
 	}
 }
 
-// await waits up to roomWait for the compaction to return, and fails the test by name when it
-// never does rather than leaving the test binary's timeout to say so.
+// await waits for the compaction to return, naming the fact in what if it does not.
 func (c *compacted) await(t *testing.T, what string) {
 	t.Helper()
-	select {
-	case <-c.done:
-	case <-time.After(roomWait(t)):
-		t.Fatal(what)
-	}
+	testwait.Receive(t, what, c.done)
 }
 
-// waitForRoomLockUsers waits up to roomWait for want callers to be counted among the users of the
-// room's in-process lock (acquireRoomLock), which lockRoom counts itself among as it is entered,
-// before the connection and the advisory lock it goes on to take.
-func waitForRoomLockUsers(t *testing.T, versioned *PgVersioned, room string, want int) {
+// waitForRoomLockUsers waits for want callers to be counted among the users of the room's
+// in-process lock (acquireRoomLock), before any takes a connection or the advisory lock.
+func waitForRoomLockUsers(t *testing.T, versioned *PgVersioned, room string, want int, run *compacted) {
 	t.Helper()
-	deadline := time.Now().Add(roomWait(t))
-	for {
-		users := 0
+	testwait.Until(t, fmt.Sprintf("%d users of the room's in-process lock", want), func() (int, bool) {
+		if run.returned() {
+			t.Fatalf("the compaction returned (%+v, %v) before reaching its wait for a connection", run.result, run.err)
+		}
 		versioned.locksMu.Lock()
+		defer versioned.locksMu.Unlock()
+		users := 0
 		if lock := versioned.locks[room]; lock != nil {
 			users = lock.users
 		}
-		versioned.locksMu.Unlock()
-		if users >= want {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d callers of the room's in-process lock within roomWait, want %d", users, want)
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+		return users, users >= want
+	})
 }
 
 // renameDocUpdatesAway renames doc_updates out of the way, so that a compaction's read of the
