@@ -1635,8 +1635,7 @@ func TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering(t *testing.T) 
 
 // blackholePostgres puts a proxy in front of upstream and returns its address. While blackholed
 // is set, bytes stop moving in both directions and nothing is refused, reset or closed, so a
-// client waiting on a reply waits for as long as its own deadline allows. The proxy accepts for as
-// long as the test runs and hands each connection to proxyPostgresConnection.
+// client waiting on a reply waits for as long as its own deadline allows.
 func blackholePostgres(t *testing.T, upstream string, blackholed *atomic.Bool) string {
 	t.Helper()
 	return listenPostgresProxy(t, func(client net.Conn) {
