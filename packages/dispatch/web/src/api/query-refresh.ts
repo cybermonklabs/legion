@@ -289,8 +289,8 @@ function driveAfter(
 
 /**
  * Refreshes the queries `targets` reach, or, with no targets, every query the app holds but the
- * live-owned ones (the whole-cache refresh after a gap in the feed, or an event this build cannot
- * read), through the rules above.
+ * live-owned ones and GitHub reads (the whole-cache refresh after a gap in the feed, or an event
+ * this build cannot read), through the rules above.
  */
 export function refreshQueries(queryClient: QueryClient, targets?: readonly RefreshTarget[]): void {
   const state = schedulerFor(queryClient);
@@ -301,6 +301,12 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
   const reached = new Map<Query, true | RefreshCheck[]>();
   if (targets === undefined) {
     for (const query of cache.getAll()) {
+      // No Dispatch event changes GitHub's answer. Explicit refreshes and window focus still
+      // read it on its own freshness terms, rather than on every feed gap or unknown event.
+      const family = query.queryKey[0];
+      if (family === "github" || family === "github-link" || family === "github-link-checks") {
+        continue;
+      }
       reached.set(query, true);
     }
   } else {

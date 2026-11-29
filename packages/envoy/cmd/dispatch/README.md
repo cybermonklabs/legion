@@ -5743,6 +5743,15 @@ Each item below names a path with its method and identity, then its purpose.
   and a repository the App is not installed on, or no App key, `503 GITHUB_TOKEN_UNAVAILABLE`.
   A GitHub rate limit is `503 GITHUB_RATE_LIMITED` with `Retry-After` the whole seconds GitHub asked for (at least one), never `502 GITHUB_UPSTREAM` or GitHub's own `403`:
   GitHub's answer to the token mint or to the read, or a limit any process already met under the App or the installation, when GitHub is not asked at all (Running more than one process, above).
+  Each process shares successful answers across signed-in people, by GitHub path and query, since every person reads the same App data.
+  An answer is fresh for 15 seconds, which absorbs repeated reads from open pages without hiding a changed pull or check result for long.
+  After that window, the next read sends the stored ETag in `If-None-Match`; a `304 Not Modified` renews the cached answer and costs none of GitHub's primary rate limit, while a `200` replaces it.
+  Concurrent reads of the same path share one upstream request.
+  The cache holds at most 256 answers, evicts the least recently used, and retains at most 256 KiB per body (64 MiB of bodies in total); larger answers still pass through without being retained.
+  It stores the trimmed workflow-runs JSON, not the discarded fields, and never stores a refusal, a rate limit or a failed read.
+  The method, allowed path and repository token checks still run before any cached answer is served, with the installation and token caches unchanged.
+  The web app keeps these GitHub queries fresh for at least 15 seconds and excludes them from Dispatch's event-feed refreshes, since no Dispatch event changes GitHub's answer; window-focus refresh remains enabled.
+  This takes effect when a Dispatch build containing the change runs; each process starts with an empty cache.
 
 - `/healthz` (GET; none)
 

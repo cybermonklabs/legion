@@ -1,7 +1,8 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, within } from "@testing-library/react";
+import { render, waitFor, within } from "@testing-library/react";
 
+import { realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
 import type { ExternalLink } from "../../api/types";
 import { GitHubLink } from "./GitHubLink";
@@ -52,5 +53,39 @@ test("an unsafe address is no link, and its title holds the whole address", () =
     expect(text.getAttribute("title")).toBe(`Unsafe external link, not opened: ${url}`);
   } finally {
     view.unmount();
+  }
+});
+
+test("a remount inside fifteen seconds reuses both GitHub answers", async () => {
+  jest.useFakeTimers();
+  let reads = 0;
+  const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
+    reads += 1;
+    if (path.endsWith("/pulls/7")) {
+      return json({ head: { sha: "abc123" }, state: "open", title: "Shared answer" });
+    }
+    return json({ check_runs: [], workflow_runs: [] });
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const link: ExternalLink = { kind: "github_pr", url: "https://github.com/acme/widgets/pull/7" };
+  const content = (
+    <QueryClientProvider client={client}>
+      <GitHubLink link={link} />
+    </QueryClientProvider>
+  );
+  let view = render(content);
+  try {
+    await within(view.container).findByText("checks: success");
+    view.unmount();
+    await tick(14_000);
+    view = render(content);
+    await within(view.container).findByText("checks: success");
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(reads).toBe(3);
+  } finally {
+    view.unmount();
+    client.clear();
+    githubRest.mockRestore();
+    realClock();
   }
 });

@@ -145,6 +145,8 @@ function githubReference(value: string): string | undefined {
 
 function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode {
   const issue = useQuery({
+    // Match the App proxy's fresh window, including cards remounted while reading a thread.
+    staleTime: 15_000,
     queryKey: ["github", path],
     queryFn: async () => (await api.githubRest(path)).json() as Promise<GitHubIssue>,
   });

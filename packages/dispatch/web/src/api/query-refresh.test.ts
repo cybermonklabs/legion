@@ -232,14 +232,14 @@ test("a live-owned read is never touched, by a target or by the whole-cache refr
 test("the whole-cache refresh keeps the same rules: a recent fetch waits out its second, an idle read nothing renders is only marked stale", async () => {
   const queryClient = newClient();
   const projects = servedQuery(queryClient, ["projects"], 50);
-  queryClient.setQueryData(["github", "acme/widgets/pull/1"], { state: "open" });
+  queryClient.setQueryData(["inactive-dispatch-read"], { state: "open" });
   try {
     await advance(300);
     refreshQueries(queryClient);
     await advance(3_000);
 
     expect(projects.starts).toEqual([0, MIN_REFETCH_INTERVAL_MS]);
-    expect(queryClient.getQueryState(["github", "acme/widgets/pull/1"])?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(["inactive-dispatch-read"])?.isInvalidated).toBe(true);
   } finally {
     projects.stop();
   }
@@ -391,4 +391,36 @@ test("ownQuery hears each refresh of its query, one already stale included, and 
   refreshQueries(queryClient, [{ exact: true, queryKey: ["issue", "CORE-1", "steps"] }]);
   refreshQueries(queryClient);
   expect(heard).toBe(3);
+});
+
+test("whole-cache refresh leaves GitHub answers fresh but refreshes Dispatch answers", async () => {
+  const client = newClient();
+  const queries = [
+    servedQuery(client, ["github-link", "https://github.com/acme/widgets/pull/7"], 10),
+    servedQuery(
+      client,
+      ["github-link-checks", "https://github.com/acme/widgets/pull/7", "abc123"],
+      10
+    ),
+    servedQuery(client, ["github", "/repos/acme/widgets/issues/7"], 10),
+    servedQuery(client, ["issues", "project", "CORE"], 10),
+  ];
+  try {
+    await advance(100);
+    refreshQueries(client);
+    await advance(1_100);
+    expect(queries.map((query) => query.starts.length)).toEqual([1, 1, 1, 2]);
+    for (const key of ["github-link", "github-link-checks", "github"]) {
+      expect(
+        client.getQueryCache().find({ exact: false, queryKey: [key] })?.state.isInvalidated
+      ).toBe(false);
+    }
+    // An explicit refresh still reaches a GitHub query: only the event feed's catch-all skips it.
+    refreshQueries(client, [{ queryKey: ["github"] }]);
+    await advance(1_100);
+    expect(queries[2].starts.length).toBe(2);
+  } finally {
+    for (const query of queries) query.stop();
+    client.clear();
+  }
 });

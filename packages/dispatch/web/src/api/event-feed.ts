@@ -69,8 +69,8 @@ export function prependEventToLog(queryClient: QueryClient, event: DispatchEvent
 // burst - later events join the pending batch but do not extend the window.
 export const BATCH_WINDOW_MS = 100;
 
-// A whole-cache refresh reaches every query the app holds, the GitHub proxy queries included,
-// and two callers ask for one: an event this client cannot parse, and a gap in the feed that its
+// A whole-cache refresh reaches Dispatch queries, not GitHub's own answers (`query-refresh.ts`).
+// Two callers ask for one: an event this client cannot parse, and a gap in the feed that its
 // resume did not replay. Neither is rate-limited on its own - a mid-deploy stream of a new event
 // type arrives at the frame rate, and a Dispatch restarting node by node can close the socket
 // again and again - so the throttle belongs to "refresh everything" rather than to either caller.
@@ -234,13 +234,13 @@ export function useEventFeed({
           return;
         }
         // Events may have committed while nothing carried the feed - or, when the first handshake
-        // failed, since the page's own reads - so every query the app holds refreshes, once the
+        // failed, since the page's own reads - so Dispatch queries refresh, once the
         // feed has started again (refreshing at each send would refetch everything again and
         // again while Dispatch cannot start it), unless Dispatch says this subscription replays
         // every event after the resume it was sent (`replay_complete`: a resume the log still
         // holds): those events refresh what they changed, as any other does. A resume above a
-        // reset log's head says no such thing. TanStack matches every query when no filter is
-        // given. Nothing is excluded from the refresh. The refresh runs at the start itself, which
+        // reset log's head says no such thing. The scheduler excludes live-owned and GitHub
+        // queries: Dispatch events change neither. The refresh runs at the start itself, which
         // follows a reopen `reconnectDelayMs` (`api/live-socket.ts`) already spreads after a
         // dropped socket, so it waits no further: tabs a restart dropped together and Dispatch
         // does not replay in full refresh spread as well.

@@ -1,4 +1,4 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { DISPATCH_BLOCK_UNITS } from "@legion/contracts/dispatch-tools";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
@@ -6,6 +6,7 @@ import type { Window as HappyDOMWindow } from "happy-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
+import { realClock, tick } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
 import type {
   AskRead,
@@ -819,4 +820,33 @@ test("Unfurl marks an edited comment, and a deleted one's title is the deleted l
   );
   expect(deleted).not.toContain("dispatch://");
   expect(deleted).not.toContain("edited");
+});
+
+test("a remounted GitHub card reuses its fresh answer", async () => {
+  jest.useFakeTimers();
+  let reads = 0;
+  const githubRest = spyOn(api, "githubRest").mockImplementation(async () => {
+    reads += 1;
+    return new Response(JSON.stringify({ title: "Shared GitHub card" }));
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const card = (
+    <QueryClientProvider client={client}>
+      <Unfurl body="https://github.com/acme/widgets/issues/7" />
+    </QueryClientProvider>
+  );
+  let view = render(card);
+  try {
+    await within(view.container).findByText("Shared GitHub card");
+    view.unmount();
+    await tick(14_000);
+    view = render(card);
+    await within(view.container).findByText("Shared GitHub card");
+    expect(reads).toBe(1);
+  } finally {
+    view.unmount();
+    client.clear();
+    githubRest.mockRestore();
+    realClock();
+  }
 });

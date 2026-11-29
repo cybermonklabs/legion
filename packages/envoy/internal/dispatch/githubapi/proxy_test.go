@@ -26,6 +26,8 @@ type fakeGitHub struct {
 	response      string
 	limitMint     *limitedAnswer
 	limitRead     *limitedAnswer
+	read          http.HandlerFunc
+	expiresIn     time.Duration
 }
 
 // limitedAnswer is a rate-limited GitHub answer: its status and headers, with GitHub's body.
@@ -59,12 +61,16 @@ func (f *fakeGitHub) handler(t *testing.T) http.Handler {
 			return
 		}
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(map[string]any{"token": "ghs_installation_" + r.PathValue("id"), "expires_at": time.Now().Add(time.Hour)})
+		_ = json.NewEncoder(w).Encode(map[string]any{"token": "ghs_installation_" + r.PathValue("id"), "expires_at": time.Now().Add(f.expiresIn)})
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.reads = append(f.reads, r.Method+" "+r.URL.RequestURI()+" "+r.Header.Get("Authorization"))
 		f.mu.Unlock()
+		if f.read != nil {
+			f.read(w, r)
+			return
+		}
 		if f.limitRead != nil {
 			f.limitRead.write(w)
 			return
@@ -90,12 +96,12 @@ func (f *fakeGitHub) seen() []string {
 	return append([]string(nil), f.reads...)
 }
 
-func newProxyRig(t *testing.T) (*githubapp.Client, *fakeGitHub) {
+func newProxyRig(t *testing.T, options ...githubapp.Option) (*githubapp.Client, *fakeGitHub) {
 	t.Helper()
-	fake := &fakeGitHub{installations: map[string]int64{"acme/web": 11}}
+	fake := &fakeGitHub{installations: map[string]int64{"acme/web": 11}, expiresIn: time.Hour}
 	base := githubtest.Server(t, githubtest.Spec{Handle: fake.handler(t).ServeHTTP})
 	_, pemText := githubapptest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.proxy", PEM: pemText}, base)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.proxy", PEM: pemText}, base, options...)
 	if err != nil {
 		t.Fatalf("githubapp.New: %v", err)
 	}

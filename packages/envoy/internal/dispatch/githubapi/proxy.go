@@ -4,7 +4,6 @@
 package githubapi
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -67,6 +66,8 @@ type workflowRuns struct {
 	} `json:"workflow_runs"`
 }
 
+var errWorkflowRunsDecode = errors.New("GitHub answered the workflow runs with a body that does not decode")
+
 // workflowRunsOfOneCommit reports whether rawQuery reads the workflow runs of one commit and
 // nothing else: head_sha as a full sha, and at most per_page and page beside it.
 func workflowRunsOfOneCommit(rawQuery string) bool {
@@ -97,6 +98,10 @@ func workflowRunsOfOneCommit(rawQuery string) bool {
 // met (githubapp.Limits), in which case GitHub is not asked. The caller has already established
 // that a person is asking.
 func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client) {
+	proxyREST(w, r, client, &proxyResponses)
+}
+
+func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, cache *responseCache) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		api.WriteJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "the GitHub proxy reads only: use GET", "code": codeMethodNotAllowed})
@@ -131,13 +136,28 @@ func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client)
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
 	}
-	read := client.Read
-	if match[runsGroup] != "" {
-		read = func(ctx context.Context, token, path string) ([]byte, int, http.Header, error) {
-			return client.ReadWithin(ctx, token, path, workflowRunsResponseLimit)
+	answer, err := cache.read(r.Context(), responseKey{client: client, path: target}, func(etag string) (proxyResponse, error) {
+		limit := int64(proxyResponseLimit)
+		if match[runsGroup] != "" {
+			limit = workflowRunsResponseLimit
 		}
-	}
-	body, status, header, err := read(r.Context(), token, target)
+		body, status, header, err := client.ReadConditionalWithin(r.Context(), token, target, etag, limit)
+		if err == nil {
+			if limited := githubapp.RateLimit(status, header, body); limited != nil {
+				err = limited
+			}
+		}
+		if err == nil && status == http.StatusOK && match[runsGroup] != "" {
+			var runs workflowRuns
+			if err := json.Unmarshal(body, &runs); err != nil {
+				return proxyResponse{}, errWorkflowRunsDecode
+			}
+			body, err = json.Marshal(runs)
+			body = append(body, '\n')
+			header.Set("Content-Type", "application/json")
+		}
+		return proxyResponse{body: body, status: status, header: header}, err
+	})
 	if limited, ok := githubapp.AsRateLimit(err); ok {
 		rateLimited(w, limited)
 		return
@@ -145,32 +165,21 @@ func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client)
 	if err != nil {
 		slog.Warn("dispatch: GitHub proxy read failed", "path", target, "error", err)
 		var tooLarge *githubapp.ResponseTooLargeError
-		if errors.As(err, &tooLarge) {
+		switch {
+		case errors.As(err, &tooLarge):
 			api.WriteJSON(w, http.StatusBadGateway, map[string]string{"error": tooLarge.Error(), "code": codeUpstream})
-			return
+		case errors.Is(err, errWorkflowRunsDecode):
+			api.WriteJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error(), "code": codeUpstream})
+		default:
+			api.WriteJSON(w, http.StatusBadGateway, map[string]string{"error": "GitHub read failed", "code": codeUpstream})
 		}
-		api.WriteJSON(w, http.StatusBadGateway, map[string]string{"error": "GitHub read failed", "code": codeUpstream})
 		return
 	}
-	if limited := githubapp.RateLimit(status, header, body); limited != nil {
-		rateLimited(w, limited)
-		return
-	}
-	if match[runsGroup] != "" && status == http.StatusOK {
-		var runs workflowRuns
-		if err := json.Unmarshal(body, &runs); err != nil {
-			slog.Warn("dispatch: GitHub proxy could not decode the workflow runs", "path", target, "error", err)
-			api.WriteJSON(w, http.StatusBadGateway, map[string]string{"error": "GitHub answered the workflow runs with a body that does not decode", "code": codeUpstream})
-			return
-		}
-		api.WriteJSON(w, http.StatusOK, runs)
-		return
-	}
-	if contentType := header.Get("Content-Type"); contentType != "" {
+	if contentType := answer.header.Get("Content-Type"); contentType != "" {
 		w.Header().Set("Content-Type", contentType)
 	}
-	w.WriteHeader(status)
-	_, _ = w.Write(body)
+	w.WriteHeader(answer.status)
+	_, _ = w.Write(answer.body)
 }
 
 func unavailable(w http.ResponseWriter, message string) {
