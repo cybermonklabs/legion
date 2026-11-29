@@ -756,19 +756,27 @@ func TestWindowOwnerMigrationDropsAnInvalidLeftoverAndRebuilds(t *testing.T) {
 // bootRaces is how many times TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock runs the race,
 // each on a database of its own, one race after another.
 //
-// One run proves little. The two boots take the key for one migration after another, and most
-// runs end with them level at the concurrent index - both waiting for the same key, which is safe
-// however that wait is taken. The run that deadlocks is the one where a boot takes the key for
-// several migrations before the other is granted it once, so the second is still inside an
-// earlier migration's transaction when the first starts its CONCURRENTLY statement, and which run
-// that is, is up to the order Postgres wakes waiters in. Measured on PostgreSQL 18.6 with
-// applyMigrationOnce's wait made blocking again: one run in three, one in eight and one in
-// sixteen caught it, so twenty runs catch it in better than nine cases out of ten.
+// One run is not sure to catch the defect. The two boots take the key for one migration after
+// another, and a run that ends with them level at a concurrent index - both waiting for the same
+// key - is safe however that wait is taken. The run that deadlocks is the one where a boot takes
+// the key for several migrations before the other is granted it once, so the second is still
+// inside an earlier migration's transaction when the first starts its CONCURRENTLY statement, and
+// which run that is, is up to the order Postgres wakes waiters in and to the moments the test finds
+// the key free (receiveEveryRunnerMovingPastTheKeyPauses). Measured on the pod (two CPUs,
+// -race, GOMAXPROCS=2) against PostgreSQL 18.7, with the transactional path's wait for the key
+// made blocking again (inMigrationLockTx taking it with pg_advisory_lock in place of
+// lockMigrations' poll): with the test moving the store's fake clock as it does now, 59 races of 60
+// caught it; with the boots pausing on the real clock, as main's form of this test does, 40 of 60.
+// So one race of this form catches it more often than one of main's, and the test keeps main's
+// twenty races: fewer would check less than main's twenty (INFRA-6349's plan: a race keeps its
+// rounds), and a race of this form takes less time than one of main's, about 6 s against 10 s on
+// the pod. Its time is its rounds, which INFRA-6349's pull request lists as an exception to the
+// 1 s bar with this reason.
 //
-// The races run one at a time because forty pools and twenty migration sets at once are a load of
-// their own on a server the rest of the package shares, and tests beside this one need a step to
-// land inside production's five-second lock_timeout (the callers of watchReadsTheWait in
-// lock_discipline_test.go).
+// The races run one at a time, because two pools and a whole migration set for each race at once
+// are a load of their own on a server the rest of the package shares, and tests beside this one
+// need a step to land inside production's five-second lock_timeout (the callers of
+// watchReadsTheWait in lock_discipline_test.go).
 const bootRaces = 20
 
 // Two Dispatch processes booting at once over the INVALID leftover INFRA-1973 reports. One of
@@ -785,13 +793,9 @@ const bootRaces = 20
 // The second runner is a Store of its own on the same database, not a goroutine on the first
 // one's pool, because two booting processes are what this is about.
 //
-// The boots wait out the key's pauses on the real clock, the one test that does (lockMigrations,
-// on the store's clock): the catch rates bootRaces gives were measured under the pauses
-// lockMigrations takes on the wall clock, which decide where a boot's next try for the key lands
-// among the other boot's steps, and a test that moved a fake clock past each pause would set those
-// landings itself, at rates no run has measured. Each boot also arms its lock watch's ticks on that
-// clock while it applies a migration, 200 ms apart at production's Timeout, which is the key's
-// third pause, so no reading of a fake's deadlines would tell a pause from a tick.
+// Both boots' stores wait for the key on one fake clock (Store.clock), and the test moves it past
+// each pause a boot arms between two tries for the key while no session holds the key
+// (receiveEveryRunnerMovingPastTheKeyPauses), so no boot waits a pause out on the wall clock.
 func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 	t.Parallel()
 	started := time.Now()
@@ -810,29 +814,31 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 			t.Cleanup(func() {
 				testwait.Returns(t, "the second booting process's pool to close once every connection has come back", second.Pool.Close)
 			})
+			fake := clocktest.New(time.Unix(0, 0).UTC())
+			first.clock = fake
+			second.clock = fake
+			// A boot the test stops moving the fake for, as a failure does, waits in its pause
+			// with a connection of its pool. Its context ends before the pools close (cleanups
+			// run last registered first), so the pause ends with it and the connection comes back.
+			running, stop := context.WithCancel(ctx)
+			t.Cleanup(stop)
 			// Each boot sends its result on a channel of its own, so the wait for it names
 			// the boot that has not returned.
-			boots := []struct {
+			release := make(chan struct{})
+			var boots []keyRunner
+			for _, boot := range []struct {
 				name    string
 				booting *Store
-				booted  chan error
-			}{
-				{"the first booting process", first, make(chan error, 1)},
-				{"the second booting process", second, make(chan error, 1)},
-			}
-			release := make(chan struct{})
-			for _, boot := range boots {
+			}{{"the first booting process", first}, {"the second booting process", second}} {
+				booted := make(chan error, 1)
+				boots = append(boots, keyRunner{name: boot.name, returned: booted})
 				go func() {
 					<-release
-					boot.booted <- boot.booting.migrate(ctx, migrationFiles)
+					booted <- boot.booting.migrate(running, migrationFiles)
 				}()
 			}
 			close(release)
-			for _, boot := range boots {
-				if err := testwait.Receive(t, boot.name+"'s migrate to return", boot.booted); err != nil {
-					t.Errorf("one of two boots at once: %v", err)
-				}
-			}
+			receiveEveryRunnerMovingPastTheKeyPauses(t, first, fake, "both boots' migrate to return", boots)
 			checkRebuiltWindowOwner(t, first, leftover)
 			var records int
 			if err := first.Pool.QueryRow(ctx, "select count(*) from schema_migrations where version = 20261102233630").Scan(&records); err != nil {

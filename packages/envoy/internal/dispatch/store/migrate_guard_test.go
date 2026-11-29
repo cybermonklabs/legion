@@ -25,11 +25,8 @@ import (
 //
 // Every process's store waits for the key on one fake clock (Store.clock), on which a runner
 // refused the key arms its pause between two tries (lockMigrations). While a process has not
-// returned, the test moves the fake to the earliest deadline armed on it, once one no further off
-// than migrationLockMaxPause is, so no process waits a pause out on the wall clock. The runners'
-// one other timer on that clock in this run is the lock watch's tick while a runner applies 0001,
-// 200 ms off at production's Timeout, which is the key's third pause; a move past it has the watch
-// read a statement that waits for no lock, as the wall clock would.
+// returned, the test moves the fake past each such pause while no session holds the key
+// (receiveEveryRunnerMovingPastTheKeyPauses), so no process waits a pause out on the wall clock.
 func TestMigrateFromSeveralProcessesAtOnceOnAnEmptyDatabase(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -59,43 +56,17 @@ func TestMigrateFromSeveralProcessesAtOnceOnAnEmptyDatabase(t *testing.T) {
 	start := make(chan struct{})
 	// Each process sends its answer on a channel of its own, so the wait for it names the process
 	// that has not returned.
-	errs := make([]chan error, len(stores))
+	runners := make([]keyRunner, len(stores))
 	for i, process := range stores {
-		errs[i] = make(chan error, 1)
+		migrated := make(chan error, 1)
+		runners[i] = keyRunner{name: fmt.Sprintf("process %d of %d", i+1, processes), returned: migrated}
 		go func() {
 			<-start
-			errs[i] <- process.migrate(running, set)
+			migrated <- process.migrate(running, set)
 		}()
 	}
 	close(start)
-	returned := make([]bool, processes)
-	testwait.Until(t, "every process's migrate to return, the test moving the store's clock past each pause a process arms between two tries for the key", func() (string, bool) {
-		var left []int
-		for i := range errs {
-			if returned[i] {
-				continue
-			}
-			select {
-			case err := <-errs[i]:
-				returned[i] = true
-				if err != nil {
-					t.Errorf("process %d of %d, migrating at the same moment, failed: %v", i+1, processes, err)
-				}
-			default:
-				left = append(left, i+1)
-			}
-		}
-		if len(left) == 0 {
-			return "every process returned", true
-		}
-		armed, _ := fake.SetWhen(func(now time.Time, pending []time.Time) (time.Time, bool) {
-			if len(pending) == 0 {
-				return now, false
-			}
-			return pending[0], pending[0].Sub(now) <= migrationLockMaxPause
-		})
-		return fmt.Sprintf("processes %v of %d not returned; armed on the store's clock: %v", left, processes, armed), false
-	})
+	receiveEveryRunnerMovingPastTheKeyPauses(t, first, fake, "every process's migrate to return", runners)
 	var recorded int
 	if err := first.Pool.QueryRow(ctx, "select count(*) from schema_migrations where version = 1").Scan(&recorded); err != nil {
 		t.Fatalf("count version 1: %v", err)

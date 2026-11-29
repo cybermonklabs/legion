@@ -1175,14 +1175,16 @@ A timer of the store's own code that a test waits past runs on a clock the test 
 `clocktest.Fake` and moves: the store's clock (`Store.clock`, read through `clk()`), on which the
 runner's pause between two attempts, its lock watch, the bounds of a holder's diagnosis and
 `lockMigrations`' pause between two tries of the migration key run, or the clock a health probe
-is given (`HealthyOn`, `HealthyOnBy`). One test waits out the key's pauses on the real clock, and
-says why: `TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock`, whose catch rates were measured
-under them. The store's runner and its census run under one lock discipline (`Store.locking`, a
-`pgmigrate.Locking` of the store's clock and its lock timeout), whose zero value every store
-`Open` returns keeps; a test gives the one store it runs a shorter lock timeout only where no
-verdict depends on how short it is, and a test whose verdict depends on it, one that reads that a
-wait lasted the timeout before it gave up, keeps production's 5 s. A time the database judges,
-such as an expiry or a stamp of `now()`, is read off the database's clock
+is given (`HealthyOn`, `HealthyOnBy`). No test waits out the key's pauses on the real clock. Where
+several runners wait for the key at once, the test moves the fake past their pauses only while no
+session holds the key (`receiveEveryRunnerMovingPastTheKeyPauses`): the holder's bound on the
+restore of a concurrent build's settings runs on the same clock, and a move past it ends the
+restore and fails the boot. The store's runner and its census run under one lock discipline
+(`Store.locking`, a `pgmigrate.Locking` of the store's clock and its lock timeout), whose zero
+value every store `Open` returns keeps; a test gives the one store it runs a shorter lock timeout
+only where no verdict depends on how short it is, and a test whose verdict depends on it, one that
+reads that a wait lasted the timeout before it gave up, keeps production's 5 s. A time the
+database judges, such as an expiry or a stamp of `now()`, is read off the database's clock
 (`select clock_timestamp()`), never off the test process's. A window the database judges in a
 statement, such as a DPoP proof's record or a claim's retry window, is checked at an instant the
 test reads once off that clock and names to the store (`judgeAt` of `DPoPProofs` and

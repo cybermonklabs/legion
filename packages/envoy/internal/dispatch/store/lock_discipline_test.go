@@ -239,6 +239,68 @@ func receiveMovingPastTheKeyPauses(t *testing.T, store *Store, fake *clocktest.F
 	return answer
 }
 
+// keyRunner is one of the runners receiveEveryRunnerMovingPastTheKeyPauses waits for: the name its
+// failure and the give-up give it, and the channel its migrate sends its one answer on.
+type keyRunner struct {
+	name     string
+	returned <-chan error
+}
+
+// receiveEveryRunnerMovingPastTheKeyPauses waits through testwait for the answer of each of
+// runners, which migrate at once, every one on a store whose clock is fake (Store.clock), on which
+// a runner refused the migration key arms its pause between two tries (lockMigrations). Each answer
+// that is an error fails the test as it comes, naming its runner.
+//
+// While a runner has not returned and no session holds the key (migrationKeyHeld), the test moves
+// the fake to the earliest deadline armed on it, once one no further off than
+// migrationLockMaxPause is, so no runner waits a pause out on the wall clock. While a session holds
+// the key the fake stays where it is: a try for the key would be refused then wherever it landed,
+// and the holder arms timers of its own on that clock while it holds the key - the lock watch's
+// tick, 200 ms off at production's Timeout, which is the key's third pause, and the bound on the
+// restore of a concurrent build's settings, 1 s, which is migrationLockMaxPause. A move past the
+// tick only has the watch read pg_locks; a move past the bound ends the restore's context while its
+// statements run, and the boot fails on it: moved so whatever held the key, each of 20 races of
+// TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock on the pod failed in a restore ("restore
+// session settings: timeout: context deadline exceeded", or the same of session_authorization or
+// role). A runner that takes the key between the reading of pg_locks and the move has armed no more
+// than its watch's first tick by then: the restore's bound is armed only once a build is over.
+// The one bound is testwait's give-up, whose failure names the runners that have not returned and
+// what was armed on the fake at the last reading.
+func receiveEveryRunnerMovingPastTheKeyPauses(t *testing.T, store *Store, fake *clocktest.Fake, what string, runners []keyRunner) {
+	t.Helper()
+	returned := make([]bool, len(runners))
+	testwait.Until(t, what+", the test moving the store's clock past each pause a runner arms between two tries for the migration key while no session holds the key", func() (string, bool) {
+		var left []string
+		for i, runner := range runners {
+			if returned[i] {
+				continue
+			}
+			select {
+			case err := <-runner.returned:
+				returned[i] = true
+				if err != nil {
+					t.Errorf("%s failed: %v", runner.name, err)
+				}
+			default:
+				left = append(left, runner.name)
+			}
+		}
+		if len(left) == 0 {
+			return "every runner returned", true
+		}
+		if migrationKeyHeld(t, store) {
+			return fmt.Sprintf("not returned: %s; a session holds the key; armed on the store's clock: %v", strings.Join(left, ", "), fake.Armed()), false
+		}
+		armed, _ := fake.SetWhen(func(now time.Time, pending []time.Time) (time.Time, bool) {
+			if len(pending) == 0 {
+				return now, false
+			}
+			return pending[0], pending[0].Sub(now) <= migrationLockMaxPause
+		})
+		return fmt.Sprintf("not returned: %s; no session holds the key; armed on the store's clock: %v", strings.Join(left, ", "), armed), false
+	})
+}
+
 // A Store Open returns runs production's lock discipline, the zero pgmigrate.Locking's: its
 // Timeout is zero, which pgmigrate reads as LockTimeout, and its clock is clock.Real(), the clock of
 // the runner's pauses and lock watch. Both are read from the store (locking) and from Postgres: a
