@@ -454,13 +454,14 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // for each task, `needs`, `owner`, a task that is a part of another (Places), a task that merges
 // (Task.Merges) when another task needs it, the key owner on a role but acceptance, acceptance
 // with a key but owner or with none, a role named at two steps, no implementer, each step of a
-// role that reads the implementer's pull request with no implementer step before it, and each step
-// after the implementer's whose role d gives the type implementation, since Legion's retro is done
-// by the implementer. Any other key is taken: it names the agent of its steps (AgentOf). Its steps
-// stand in any other order: the planner at any place, the tester, the reviewer and the acceptance
-// in any order after the implementer, and a role of the deployment at any place. A task that names
-// no steps runs the project's default steps, which the configuration loader holds to these same
-// checks, so none of its step causes apply. Its reasons are bounded as reasons bounds each kind.
+// role that reads the implementer's pull request with no implementer step before it, and each
+// step after the implementer's whose role d gives the type implementation, since Legion's retro
+// is done by the implementer. Any other key is taken: it names the agent of its steps (AgentOf).
+// Its steps stand in any other order: the planner at any place, the tester, the reviewer and the
+// acceptance in any order after the implementer, and a role of the deployment at any place. A
+// task that names no steps runs the project's default steps, which the configuration loader holds
+// to these same checks, so none of its step causes apply. Its reasons are bounded as reasons
+// bounds each kind.
 func Supported(p Plan, d Deployment) []Refusal {
 	var found reasons
 	if len(p.Tasks) > 1 {
@@ -482,14 +483,14 @@ func Supported(p Plan, d Deployment) []Refusal {
 	}
 	needed := firstNeeders(p.Tasks)
 	for _, task := range p.Tasks {
-		taskReasons(task, needed[task.ID], d, &found)
+		taskReasons(task, d, needed[task.ID], &found)
 	}
 	return found.refusals()
 }
 
 // taskReasons adds Supported's causes in one task to found: its attributes first, then its steps
 // (stepReasons).
-func taskReasons(t Task, neededBy string, d Deployment, found *reasons) {
+func taskReasons(t Task, d Deployment, neededBy string, found *reasons) {
 	if len(t.Needs) > 0 {
 		found.yet(taskNeeds, t.ID, func() string { return fmt.Sprintf("task %s needs %s.", t.ID, listed(t.Needs)) })
 	}
