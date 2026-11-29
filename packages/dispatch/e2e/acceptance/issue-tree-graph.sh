@@ -17,46 +17,66 @@
 # and the agent's comment, which no person wrote in and so are no conversation nodes, then the
 # person's message and the person's comment (the head half's names first the base half's person's
 # comment, of another issue); an answered ask and an open one; results recorded on its checks; a
-# child issue whose check serves a requirement of its parent and one of its own; and an issue
-# blocked by the first. It records the block ids and their parents, the ask identities, the
-# citation targets and each check_results row, byte for byte, and stops that server. It boots this
+# child issue whose check serves a requirement of its parent and one of its own; an issue blocked
+# by the first; and the half's architecture, three components (base-platform, base-web under it
+# and depending on base-api, and base-api) of a repository of a fake GitHub (e2e/fake-github.ts,
+# which both servers read as their GitHub), imported through that server's architecture source,
+# with the first issue attached to base-web. It records the block ids and their parents, the ask
+# identities, the citation targets and each check_results row, byte for byte, and stops that
+# server. It boots this
 # head's (the stamped envoy-dispatch on PATH) over the same rows, with the hold settings lib-tree.sh
 # gives every upgrade boot, waits for the backfill as the Verification preamble states it
-# (lib-tree.sh's tree_wait_backfill), and writes the head half,
-# the same shapes through this head's API, beside a criterion a person writes under a comment of
+# (lib-tree.sh's tree_wait_backfill), reads every block id, parent, ask and citation it recorded
+# standing (a parent may stand one level up, under a list item this head indexes beside the
+# earlier release's rows, and the empty paragraph of a list's empty last item, which the earlier
+# release records at the top of its document, stands under that item, each such printed), and
+# writes the head half, the same shapes and its own architecture
+# (head-platform, head-web and head-api) through this head's API, beside a criterion a person
+# writes under a comment of
 # its own issue. The head half's child holds no requirement of its own, and its check serves its
 # parent's alone: an issue this head creates under an open parent that holds requirements is a
 # view on that parent's spec, and a requirement written on it is refused 409
 # REQUIREMENT_BELONGS_TO_ANCESTOR.
 #
-# The census, each half reported apart. For every document of every issue of PROJECT: the blocks
+# The census, each half reported apart, over every issue of PROJECT: the issues the census covers
+# are the ones PROJECT holds. For every document of every issue of PROJECT: the blocks
 # the server's blocks read answers and the block nodes the store holds (each node whose current
 # in_document names the document) are equal, id for id, and so are the nodes and the
 # document_blocks rows that project them. Each node's current part_of names the node the rendering
 # draws it inside, the parent its path (GET /api/v1/artifacts/{id}/blocks/{block_id}) names, as
 # pmdoc.ValidDocument.BlockDescendantIDs walks the tree; an authored node's names its parent
-# attribute's target, else its first serves target of its own issue, else, for a requirement, the
+# attribute's target, the far end refs.TargetOf gives it (a comment's block for a criterion under
+# one), else its first serves target of its own issue, else, for a requirement, the
 # conversation node of its own issue that its From: line names first (so r-from's names the
 # person's message), else its issue; each half must hold a requirement its From: line places; a
 # top-level block of a role document (spec, verification-md, plan-md, the tree's own fragment) hangs
 # under the issue and an uploaded document's under that document's node. Each row's parent_block_id is
 # the block its tuple names, where that is a block of the row's artifact, and none otherwise; a
-# difference prints the node, the parent the row holds and the parent the tuple gives. The
+# difference prints the node, the parent the row holds and the parent the tuple gives, every
+# difference on a line of its own before the FAIL line. The
 # siblings of one document under one parent stand in the order of their source rows by rank, byte
 # for byte, and in the tree read's walk, which two reads answer alike; the top-level blocks of an
 # issue's documents stand in one run per document. Each half's issues are then reported in two
 # classes, those that have converted and those that have not, each with its documents and their
 # document_blocks rows, so the rows of the unconverted issues stand as a class of their own.
 #
-# It takes the same two-sided count for check_results against the result nodes, the rows the
+# It takes the same two-sided count, each half apart, for check_results against the result nodes,
+# the rows the
 # earlier release wrote read byte for byte as captured and each still listed under its check by GET
 # /api/v1/issues/{key}/results; issues.parent_key against the child_of tuples; issue_links against
 # the needs tuples between issues; artifacts and artifact_versions against the artifact, query and
 # document version nodes; components, component_depends and issue_component_members against the
-# component nodes and their part_of, depends_on and affects tuples; and node_search, its rows of
+# component nodes and their part_of, depends_on and affects tuples, each half's components those
+# its own repository holds; and node_search, its rows of
 # the nodes that hold text against the text values and its document rows against the live
-# documents that hold markdown. It prints each side's count and the symmetric difference, and reads `envoy-dispatch census
-# --store`'s line of each of those kinds at zero differences each way and its `census: versions`
+# documents that hold markdown, each half's rows those of its issues' nodes. The component and
+# node_search counts must hold more than zero rows and nodes in each half, so none of them reads
+# equality over nothing; it takes the component and node_search counts once more over the whole
+# project and store. It prints each side's count and the symmetric difference, and reads `envoy-dispatch census
+# --store`'s line of each of those kinds at zero differences each way, the three component kinds
+# at more than zero tuples, its count of every kind's differences, `census: store rows_checked=…
+# differences=0`, so a kind this child writes that no line above names reads zero differences too,
+# and its `census: versions`
 # line at `tree_mismatch=0` and `tree_mismatch_repaired=0` (lib-tree.sh's tree_census_versions),
 # failing and printing that line otherwise, and prints the census's own class of the rows of issues
 # that have not converted, its `unstated_rows` lines, which it compares with nothing. It asserts it
@@ -95,7 +115,7 @@ USAGE
 . "$(dirname "${BASH_SOURCE[0]}")/seed-corpus.sh"
 
 require_env DATABASE_URL PROJECT
-require_commands cmp comm curl diff grep head jq paste psql sed sort tail tr wc
+require_commands base64 bun cmp comm curl diff grep head jq openssl paste psql sed sort tail tr wc
 readonly driver=issue-tree-graph.sh
 # shellcheck disable=SC2153 # PROJECT is the caller's input, checked by name above
 project="$PROJECT"
@@ -124,10 +144,16 @@ conversation=()
 # The base half's person's comment, which the head half's r-from names first in its From: line: a
 # conversation node of another issue, which places no requirement of the head half.
 from_elsewhere=""
+# The fake GitHub both servers read their architecture sources from, its pid and port, and the
+# repositories every half has seeded it with so far: a seed replaces the repositories it held.
+fake_github_pid=""
+fake_github_port=""
+architecture_repos='{}'
 cleanup() {
   local code=$?
   tree_stop_head
   baseline_stop
+  [[ -z "$fake_github_pid" ]] || baseline_stop_pid "$fake_github_pid"
   rm -rf "$work"
   exit "$code"
 }
@@ -161,6 +187,37 @@ issue_tree_graph_from_requirement() {
     "$(jq -cn --arg m ":::requirement{#r-from}"$'\n'"The census places a requirement by the line that says where it came from."$'\n\n'"${line%,}"$'\n'":::"$'\n' \
       '[{op: "insert", after: "end", markdown: $m}]')"
   printf 'wrote r-from into %s: %s\n' "$issue" "${line%,}"
+}
+
+# issue_tree_graph_components SECTION HALF ISSUE: the half's architecture, written through the
+# server at $base. The fake GitHub's repository acme/census-HALF holds three components: HALF-platform,
+# HALF-web, whose parent is HALF-platform and which depends on HALF-api, and HALF-api. It adds that
+# repository as an architecture source of the project, syncs it, reads the three components the
+# sync imported, and attaches ISSUE to HALF-web, which writes its issue_component_members row. The
+# fake is seeded with every half's repository written so far, since a seed replaces what it held.
+issue_tree_graph_components() {
+  local section="$1" half="$2" issue="$3" repo="acme/census-$2" source
+  architecture_repos="$(jq -c --arg repo "$repo" --arg h "$half" '. + {($repo): {contents: "read", installation_id: 367, files: {
+      ($h + "-platform.md"): ("---\ntitle: The " + $h + " platform\n---\nEverything the " + $h + " half runs.\n"),
+      ($h + "-web.md"): ("---\ntitle: The " + $h + " web\nparent: " + $h + "-platform\ndepends_on: [" + $h + "-api]\n---\nThe front end of the " + $h + " half.\n"),
+      ($h + "-api.md"): ("---\ntitle: The " + $h + " API\n---\nThe API of the " + $h + " half.\n")}}}' <<<"$architecture_repos")"
+  printf '%s\n' "$architecture_repos" >"$work/repos.json"
+  tree_last_request="PUT /__fixture/repos of the fake GitHub"
+  status="$(curl -sS -X PUT -o "$work/body" -w '%{http_code}' -H 'Content-Type: application/json' \
+    --data-binary "@$work/repos.json" "http://127.0.0.1:$fake_github_port/__fixture/repos" 2>"$work/curl")" ||
+    status="curl failed: $(<"$work/curl")"
+  tree_want 200 "$section" "seed the fake GitHub with $repo"
+  source="/api/v1/projects/$project/architecture-sources/$repo"
+  tree_send PUT "$source" "$(jq -cn --argjson a "$(tree_actor)" '{branch: "main", actor: $a}')"
+  tree_want 200 "$section" "add $repo as an architecture source of $project"
+  tree_send POST "$source/sync"
+  tree_want 200 "$section" "sync $repo"
+  expect "$section" "the sync of $repo imports its three components" '[null,3]' '[.last_error, .components]'
+  tree_send PATCH "/api/v1/issues/$issue" \
+    "$(jq -cn --arg c "$half-web" --argjson a "$(tree_actor)" '{components: {mode: "explicit", ids: [$c]}, actor: $a}')"
+  tree_want 200 "$section" "attach $issue to the component $half-web"
+  printf 'wrote the %s architecture from %s: %s-platform, %s-web under it depending on %s-api, and %s-api; %s affects %s-web\n' \
+    "$half" "$repo" "$half" "$half" "$half" "$half" "$issue" "$half"
 }
 
 # issue_tree_graph_write_half SECTION HALF: writes one half of the corpus through the server at
@@ -259,6 +316,7 @@ issue_tree_graph_write_half() {
   corpus_issue "$section" "An issue blocked in the $half half" "$work/$half-blocked-spec.md" "" "$shapes"
   blocked="$corpus_key"
   tree_key "$section" "the blocked issue's key" "$blocked"
+  issue_tree_graph_components "$section" "$half" "$shapes"
   corpus_wait_settled "$section"
   if [[ "$half" == base ]]; then
     base_issues=("$shapes" "$child" "$blocked")
@@ -392,6 +450,12 @@ issue_tree_graph_sides() {
   [[ -z "$only_rows" && -z "$only_nodes" ]] ||
     fail "$section" "$name of the $half half reads zero differences in both directions" \
       "rows the store lacks: ${only_rows:-none}; the store's without a row: ${only_nodes:-none}"
+  # held: the corpus writes rows of NAME in HALF, so a count of zero on either side reads equality
+  # over nothing.
+  if [[ "${6:-}" == held ]] && ((rows == 0 || nodes == 0)); then
+    fail "$section" "$name of the $half half holds rows and nodes, so its two-sided count can fail" \
+      "rows=$rows store=$nodes: the corpus wrote rows of it in this half"
+  fi
   pass "$section" "$name of the $half half: $rows rows and $nodes in the store, zero differences in both directions"
 }
 
@@ -440,9 +504,13 @@ readonly census_program='
             | $address ]
           | first
         end;
+    def target_of($ref):
+      ([$ref | capture("^dispatch://[A-Za-z][A-Za-z0-9]*-[0-9]+/(?<item>ask|comment|message)/(?<id>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})#b-(?<block>[A-Za-z0-9_-]+)$")] | first) as $item
+      | if $item != null then "\($item.item)_block:\($item.item)/\($item.id)#\($item.block)"
+        else "block:" + (node_of($ref) // ("unresolved " + $ref)) end;
     def want($d; $b):
       if ($b.type | authored) then
-        if ($b.attrs.parent // "") != "" then "names:" + ($b.attrs.parent | split("/") | last | split("#")[0])
+        if ($b.attrs.parent // "") != "" then target_of($b.attrs.parent)
         else
           ([($b.attrs.serves // "") | split(" ")[] | select(. != "" and issue_of(.) == $d.issue)] | first) as $serves
           | (if $b.type == "requirement" then from_conversation($d; $b) else null end) as $from
@@ -452,9 +520,7 @@ readonly census_program='
         end
       elif ($d.parents[$b.id] // "") != "" then "block:" + ($d.nodes[$d.parents[$b.id]] // ("unresolved " + $d.parents[$b.id]))
       else $d.top end;
-    def placed($want; $have):
-      ($have | length) == 1
-      and (if ($want | startswith("names:")) then ($have[0] | contains($want | ltrimstr("names:"))) else $have[0] == $want end);
+    def placed($want; $have): ($have | length) == 1 and $have[0] == $want;
     [ $h.docs[] as $d
       | ($d.blocks | map(.id)) as $read
       | ($d.nodes | keys) as $held
@@ -567,6 +633,7 @@ issue_tree_graph_census() {
     fail "$section" "take the census of the $half half" "jq: $(<"$work/jq")"
   grep '^count ' "$dir/census.out" | sed "s/^count /count $half /"
   if grep -v '^count ' "$dir/census.out" >"$dir/differences"; then
+    sed "s/^/difference $half: /" "$dir/differences"
     fail "$section" "the $half half's nodes, parents and ranks read zero differences in both directions" \
       "$(wc -l <"$dir/differences") differences: $(head -n 20 "$dir/differences" | paste -sd ';' -)"
   fi
@@ -605,7 +672,40 @@ issue_tree_graph_projections() {
       select id from graph_nodes where kind = 'version' and state <> 'gone' and split_part(id, '/', 1) = any($keys_sql)"
   issue_tree_graph_links issue affects component "t.from_id = any($keys_sql)"
   issue_tree_graph_sides "$section" "$half" issue_component_members \
-    "select issue_key || '>' || project_key || '/' || component_id from issue_component_members where issue_key = any($keys_sql)" "$links_sql"
+    "select issue_key || '>' || project_key || '/' || component_id from issue_component_members where issue_key = any($keys_sql)" "$links_sql" held
+  # The half's components, those its own repository holds, each named after the half
+  # (issue_tree_graph_components).
+  issue_tree_graph_sides "$section" "$half" components \
+    "select project_key || '/' || id from components where project_key = '$project' and id like '$half-%'" \
+    "select id from graph_nodes where kind = 'component' and state <> 'gone' and id like '$project/$half-%'" held
+  issue_tree_graph_links component part_of component "t.from_id like '$project/$half-%'"
+  issue_tree_graph_sides "$section" "$half" components.parent \
+    "select project_key || '/' || id || '>' || project_key || '/' || parent from components
+     where parent is not null and project_key = '$project' and id like '$half-%'" "$links_sql" held
+  issue_tree_graph_links component depends_on component "t.from_id like '$project/$half-%'"
+  issue_tree_graph_sides "$section" "$half" component_depends \
+    "select project_key || '/' || from_id || '>' || project_key || '/' || to_id from component_depends
+     where project_key = '$project' and from_id like '$half-%'" "$links_sql" held
+  # The half's node_search rows: those of the block nodes of its issues, whose addresses open with
+  # the issue's key, and those of its issues' live documents, as the whole store's are read below.
+  issue_tree_graph_sides "$section" "$half" node_search \
+    "select node_kind || ':' || node_address from node_search
+     where node_kind <> 'artifact' and split_part(node_address, '/', 1) = any($keys_sql)" "
+      select c.from_kind || ':' || c.from_id from (
+        select distinct on (t.from_kind, t.from_id) t.from_kind, t.from_id, t.asserted
+        from graph_tuples t
+        where t.kind = 'text' and t.to_kind = 'value' and split_part(t.from_id, '/', 1) = any($keys_sql)
+        order by t.from_kind, t.from_id, t.seq desc
+      ) c
+      join graph_nodes n on n.kind = c.from_kind and n.id = c.from_id and n.state <> 'gone'
+      where c.asserted" held
+  issue_tree_graph_sides "$section" "$half" node_search.documents \
+    "select node_address from node_search where node_kind = 'artifact' and split_part(node_address, '/', 1) = any($keys_sql)" "
+      select a.ref_key from artifacts a
+      join graph_nodes n on n.kind = 'artifact' and n.id = a.ref_key and n.state <> 'gone'
+      where a.kind = 'doc' and a.retired_at is null and a.issue_key = any($keys_sql)
+        and (select v.search from artifact_versions v
+             where v.artifact_id = a.id and v.markdown is not null order by v.number desc limit 1) is not null" held
 }
 
 # issue_tree_graph_classes SECTION HALF ISSUE…: the half's issues in two classes, each reported
@@ -648,6 +748,26 @@ query "$section" "read how this database orders 'a' and 'B'" "select ('a' < 'B')
   fail "$section" "the database's own collation is not byte order, so a rank read without collate \"C\" shows" \
     "select 'a' < 'B' reads $answer on $(env -u PGHOSTADDR psql "$database_url" -Atqc "select datcollate from pg_database where datname = current_database()" 2>&1): such a database cannot tell byte order from its own collation"
 pass "$section" "select 'a' < 'B' reads true: this database's collation is not byte order"
+# The fake GitHub, on a port the kernel chose, which its last line names, and the throwaway App both
+# servers sign their GitHub calls with, given to each through lib-baseline.sh's BASELINE_EXTRA_ENV.
+: >"$work/fake-github.log"
+(cd "$(dirname "${BASH_SOURCE[0]}")/.." && exec env -u FAKE_GITHUB_PORT bun fake-github.ts) >>"$work/fake-github.log" 2>&1 &
+fake_github_pid=$!
+for ((waited = 0; waited < 60; waited++)); do
+  if [[ "$(<"$work/fake-github.log")" =~ fake\ github\ listener\ on\ 127\.0\.0\.1:([0-9]+) ]]; then
+    fake_github_port="${BASH_REMATCH[1]}"
+    break
+  fi
+  kill -0 "$fake_github_pid" 2>/dev/null || break
+  sleep 1
+done
+[[ -n "$fake_github_port" ]] ||
+  fail "$section" "start the fake GitHub the architecture sources are read from" "$(tail -n 20 "$work/fake-github.log")"
+app_pem_b64="$(openssl genrsa 2048 2>/dev/null | base64 -w0)"
+[[ -n "$app_pem_b64" ]] || fail "$section" "make the App key the servers sign their GitHub calls with" "openssl genrsa wrote nothing"
+BASELINE_EXTRA_ENV="${BASELINE_EXTRA_ENV:+$BASELINE_EXTRA_ENV$'\n'}DISPATCH_GITHUB_API_BASE=http://127.0.0.1:$fake_github_port"
+BASELINE_EXTRA_ENV+=$'\n'"DISPATCH_APP_CLIENT_ID=Iv1.e2efake"$'\n'"DISPATCH_APP_PEM_B64=$app_pem_b64"
+pass "$section" "the fake GitHub listens on 127.0.0.1:$fake_github_port"
 baseline_start
 token="$baseline_token"
 unset DISPATCH_TOKEN DISPATCH_TOKEN_FILE
@@ -716,6 +836,48 @@ LC_ALL=C comm -13 "$work/blocks.before" "$work/blocks.after.other" >"$work/block
 [[ ! -s "$work/blocks.added" ]] ||
   fail "$section" "each row the upgrade added to the earlier release's index is a list item's" \
     "added, of another type: $(grep -F -f "$work/blocks.added" "$work/blocks.after" | head -n 20 | paste -sd ';' -)"
+# Every parent the earlier release recorded stands, each top level among them. Two moves are this
+# head's index and no loss: a block this head's renderer holds inside a list item, of which the
+# earlier release's index held no row, hangs under that item now, and the item's own parent is the
+# one recorded; and the empty paragraph of a list's empty last item, which the earlier release
+# records at the top of its document, since it holds no bytes, hangs under that item, a row this
+# head indexes beside the earlier release's, whose own parent is a list the earlier release
+# indexed, which is where the rendering draws it. The driver prints each block of the second, and
+# fails on any other move.
+query "$section" "read the parents of the blocks the earlier release created, after the upgrade" "
+    select a.ref_key || '#' || d.block_id || ' parent=' || coalesce(d.parent_block_id, '') || ' type=' || d.type
+      || ' empty=' || coalesce((select (t.text = '')::text from document_block_texts t
+                                where t.artifact_id = d.artifact_id and t.block_id = d.block_id
+                                order by t.version desc limit 1), 'unknown')
+    from document_blocks d join artifacts a on a.id = d.artifact_id where a.issue_key = any($base_keys_sql)
+    order by 1"
+printf '%s\n' "$answer" >"$work/parents.after"
+parents_compared="$(jq -rn --rawfile before "$work/capture/blocks" --rawfile after "$work/parents.after" '
+  def rows($text):
+    $text | split("\n") | map(select(. != "")
+      | capture("^(?<id>[^ ]+) parent=(?<parent>[^ ]*)(?: type=(?<type>[^ ]+) empty=(?<empty>[a-z]+))?$"));
+  (rows($before) | map({key: .id, value: .parent}) | from_entries) as $was
+  | (rows($after) | map({key: .id, value: .}) | from_entries) as $now
+  | $was | to_entries[] | .key as $id | .value as $parent
+  | ($id | sub("#[^#]*$"; "")) as $document
+  | ($now[$id].parent // null) as $held
+  | (if $held == null or $held == "" then null else ($now[$document + "#" + $held] // null) end) as $item
+  | ($item != null and $item.type == "list_item" and $was[$document + "#" + $held] == null) as $new_item
+  | "\($id), a \($now[$id].type // "block"): the earlier release recorded the parent \($parent | if . == "" then "none" else . end), and after the upgrade its row holds \($held // "" | if . == "" then "none" else . + ", a " + ($item.type // "block") end)" as $line
+  | if $held == null or $held == $parent then "stands"
+    elif $new_item and $item.parent == $parent then "lifted"
+    elif $new_item and $parent == "" and $now[$id].type == "paragraph" and $now[$id].empty == "true"
+      and $was[$document + "#" + $item.parent] != null and $now[$document + "#" + $item.parent].type == "bullet_list" then "corrected\t\($line), the empty last item of the list \($item.parent)"
+    else "moved\t\($line)" end')" ||
+  fail "$section" "compare the parents the earlier release recorded with the rows after the upgrade" "jq could not read them"
+grep '^corrected' <<<"$parents_compared" | cut -f2- | sed 's/^/corrected parent: /' || true
+parents_moved="$(grep '^moved' <<<"$parents_compared" | cut -f2-)" || true
+if [[ -n "$parents_moved" ]]; then
+  sed 's/^/moved parent: /' <<<"$parents_moved"
+  fail "$section" "every parent the earlier release recorded stands after the upgrade, one level up under a list item this head indexes beside it, or, for the empty paragraph of a list's empty last item, under that item" \
+    "$(wc -l <<<"$parents_moved") moved: $(head -n 20 <<<"$parents_moved" | paste -sd ';' -)"
+fi
+pass "$section" "every parent the earlier release recorded stands after the upgrade, of its $(grep -c . <<<"$parents_compared") blocks ($(grep -c ' parent=[^ ]' "$work/capture/blocks" || true) recorded under a block, the rest at the top): $(grep -c '^stands' <<<"$parents_compared" || true) as recorded, $(grep -c '^lifted' <<<"$parents_compared" || true) one level up under a list item this head indexes beside them, and $(grep -c '^corrected' <<<"$parents_compared" || true) empty paragraphs of a list's empty last item, recorded at the top, under that item"
 printf 'the upgrade keeps the %s block ids the earlier release indexed and indexes %s list items beside them\n' \
   "$(wc -l <"$work/blocks.before")" "$(LC_ALL=C comm -13 "$work/blocks.before" "$work/blocks.after.ids" | wc -l)"
 want_value "$section" "every ask the earlier release created stands after the upgrade" "$(<"$work/capture/asks")" \
@@ -758,7 +920,13 @@ section=census
 query "$section" "count the issues of $project" "select count(*) from issues where project_key = '$project'"
 issues_read="$answer"
 ((issues_read > 0)) || fail "$section" "the census reads more than zero issues" "$project holds $issues_read"
-pass "$section" "the census reads $issues_read issues of $project: base ${base_issues[*]}, head ${head_issues[*]}"
+query "$section" "list the issues of $project" "select coalesce(string_agg(key, ' '), '') from issues where project_key = '$project'"
+listed="$(tr ' ' '\n' <<<"$answer" | grep . | LC_ALL=C sort | paste -sd ' ' -)" || true
+covered="$(printf '%s\n' "${base_issues[@]}" "${head_issues[@]}" | LC_ALL=C sort | paste -sd ' ' -)"
+[[ "$listed" == "$covered" ]] ||
+  fail "$section" "the census covers every issue of $project" \
+    "$project holds $listed, and the census covers $covered: not covered: $(LC_ALL=C comm -23 <(tr ' ' '\n' <<<"$listed") <(tr ' ' '\n' <<<"$covered") | paste -sd ' ' -)"
+pass "$section" "the census reads $issues_read issues of $project, every one it holds: base ${base_issues[*]}, head ${head_issues[*]}"
 issue_tree_graph_census "$section" base "${base_issues[@]}"
 issue_tree_graph_census "$section" head "${head_issues[@]}"
 issue_tree_graph_classes "$section" base "${base_issues[@]}"
@@ -842,6 +1010,21 @@ for kind in "${census_kinds[@]}"; do
       "$line; $(grep -E "^census: store kind=$kind difference at" "$work/census.out" | head -n 10 | paste -sd ';' -)"
 done
 pass "$section" "the store census reads zero differences in both directions for ${census_kinds[*]}"
+for kind in component_parent component_depends issue_component_member; do
+  grep -qE "^census: store kind=$kind tuples=[1-9]" "$work/census.out" ||
+    fail "$section" "the store census reads $kind over the components the corpus wrote" \
+      "$(grep -E "^census: store kind=$kind " "$work/census.out" | head -n 3 | paste -sd ';' -)"
+done
+pass "$section" "the store census reads more than zero tuples of component_parent, component_depends and issue_component_member"
+# Every kind the census reads, those this child writes that no line above names among them.
+summary="$(grep -m 1 -E '^census: store rows_checked=' "$work/census.out")" ||
+  fail "$section" "the store census prints its count of the rows it checked and their differences" "$(tail -n 5 "$work/census.out" | paste -sd ';' -)"
+printf '%s\n' "$summary"
+grep -E '^census: store (ok|REFUSED)' "$work/census.out" || true
+[[ "$summary" =~ \ differences=0\  ]] ||
+  fail "$section" "the store census reads zero differences in both directions for every kind it reads, each projection this child writes among them" \
+    "$summary; $(grep -E '^census: store kind=[a-z_]+ (difference at|and [0-9,]+ more)' "$work/census.out" | head -n 20 | paste -sd ';' -)"
+pass "$section" "the store census reads zero differences in both directions for every kind it reads"
 # The rows of documents of issues that have not converted which no pass of this build's rule has
 # stated, which the census counts as a class of their own and compares with nothing.
 grep -E '^census: store kind=[a-z_]+ unstated_rows=' "$work/census.out" >"$work/unstated" ||
