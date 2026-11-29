@@ -1,0 +1,254 @@
+package report
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/tools/quality/internal/census"
+	"github.com/sjawhar/legion/tools/quality/internal/diag"
+	"github.com/sjawhar/legion/tools/quality/internal/run"
+)
+
+// findings makes n findings of one tool and rule, on lines from 101 up, so no line number reads
+// as a small count.
+func findings(tool, rule string, n int) []diag.Finding {
+	var out []diag.Finding
+	for i := 1; i <= n; i++ {
+		out = append(out, diag.Finding{Tool: tool, Rule: rule, Path: fmt.Sprintf("dir/f%d", i), Line: 100 + i, Message: "a message", Anchor: fmt.Sprintf("line %d", i)})
+	}
+	return out
+}
+
+func cleanCensus() census.Census {
+	return census.Census{Tracked: 100, Counts: map[string]int{"shell": 60, "yaml": 40}, Unknown: map[string][]string{}}
+}
+
+func ranRow(tool string, newN, fixedN, unchangedN int) run.Row {
+	return run.Row{
+		Tool: tool, Version: "1.0.0", Status: run.StatusRan, Inputs: [2]int{1, 1},
+		Delta: diag.Delta{New: findings(tool, "N", newN), Fixed: findings(tool, "F", fixedN), Unchanged: findings(tool, "U", unchangedN)},
+	}
+}
+
+func TestSummaryHoldsNoTotalAcrossTools(t *testing.T) {
+	r := Report{Census: cleanCensus(), Rows: []run.Row{ranRow(census.ShellCheck, 2, 3, 10), ranRow(census.Ryl, 4, 20, 40)}}
+	summary := Markdown(r, SummaryLimit)
+	// The sums of the two rows' counts (6 new, 23 fixed, 50 unchanged) appear nowhere.
+	if sums := regexp.MustCompile(`\b(6|23|50)\b`).FindAllString(summary, -1); len(sums) > 0 {
+		t.Fatalf("the summary holds %q, a sum of two tools' counts:\n%s", sums, summary)
+	}
+	for _, line := range strings.Split(summary, "\n") {
+		if strings.Contains(line, census.ShellCheck) && strings.Contains(line, census.Ryl) {
+			t.Errorf("one line names both tools: %q", line)
+		}
+		if strings.Contains(strings.ToLower(line), "total") || strings.Contains(strings.ToLower(line), "score") {
+			t.Errorf("a line holds a total or a score: %q", line)
+		}
+	}
+	// Each tool's own counts are in its row.
+	if !strings.Contains(summary, "| shellcheck | 1.0.0 | ran | 1 → 1 | 2 | 3 | 10 | 0 |") {
+		t.Errorf("the summary has no row with shellcheck's own counts:\n%s", summary)
+	}
+}
+
+func TestSummaryTruncatesAtTheLimitAndSaysHowMany(t *testing.T) {
+	r := Report{Census: cleanCensus(), Rows: []run.Row{ranRow(census.ShellCheck, 1000, 0, 0)}}
+	full := Markdown(r, SummaryLimit)
+	if len(full) < 20000 {
+		t.Fatalf("the full summary is %d bytes, too few to test a limit of 5000", len(full))
+	}
+	const limit = 5000
+	cut := Markdown(r, limit)
+	if len(cut) > limit {
+		t.Fatalf("the summary is %d bytes, over its limit of %d", len(cut), limit)
+	}
+	lines := strings.Split(strings.TrimSuffix(cut, "\n"), "\n")
+	notice := lines[len(lines)-1]
+	var more int
+	if _, err := fmt.Sscanf(notice, "%d more findings are in the artifact quality-report.", &more); err != nil {
+		t.Fatalf("the last line is %q, want the count of findings left out: %v", notice, err)
+	}
+	shown := strings.Count(cut, "\n- `dir/f")
+	if shown == 0 || shown+more != 1000 {
+		t.Fatalf("%d findings shown and %d said left out, want a sum of 1000", shown, more)
+	}
+	// It stops at a whole line of the full text, and closes the open <details> before the notice.
+	kept := cut[:strings.LastIndex(cut, "</details>")]
+	if !strings.HasPrefix(full, kept) || !strings.HasSuffix(kept, "\n") {
+		t.Fatalf("the truncated text is not a whole-line prefix of the full text:\n%s", kept[len(kept)-200:])
+	}
+	if strings.Count(cut, "<details>") != strings.Count(cut, "</details>") {
+		t.Fatalf("the truncated summary leaves a <details> open")
+	}
+	if Markdown(r, len(full)) != full {
+		t.Fatal("a limit the full text fits in changed the text")
+	}
+}
+
+func TestChangedPinIsNamed(t *testing.T) {
+	r := Report{Census: cleanCensus(), ChangedPins: []string{"tools/quality/npm/bun.lock"}, Rows: []run.Row{ranRow(census.Ryl, 0, 0, 1)}}
+	line := lineHolding(Markdown(r, SummaryLimit), "`tools/quality/npm/bun.lock`")
+	if !strings.Contains(line, "pin") || !strings.Contains(line, "the counts do not include its effect") {
+		t.Fatalf("the line naming the pin is %q, want it to say the counts do not include its effect", line)
+	}
+}
+
+func TestChangedConfigurationIsNamed(t *testing.T) {
+	r := Report{Census: cleanCensus(), ChangedConfigs: []string{".ryl.toml"}, Rows: []run.Row{ranRow(census.Ryl, 1, 0, 0)}}
+	line := lineHolding(Markdown(r, SummaryLimit), "`.ryl.toml`")
+	if !strings.Contains(line, "configuration") || !strings.Contains(line, "the counts do not include its effect") {
+		t.Fatalf("the line naming the configuration is %q, want it to say the counts do not include its effect", line)
+	}
+}
+
+func TestConfigurationNewInTheHeadIsNamedInTheSummary(t *testing.T) {
+	row := ranRow(census.Ryl, 0, 0, 1)
+	row.ConfigNew = []string{".ryl.toml"}
+	line := lineHolding(Markdown(Report{Census: cleanCensus(), Rows: []run.Row{row}}, SummaryLimit), "`.ryl.toml`")
+	if !strings.Contains(line, "ryl") || !strings.Contains(line, "head") {
+		t.Fatalf("the line naming the head's configuration is %q, want it to name ryl and the head", line)
+	}
+}
+
+func TestSummaryRowThatDidNotRunShowsItsReasonAndNoCounts(t *testing.T) {
+	r := Report{Census: cleanCensus(), Rows: []run.Row{
+		{Tool: census.Golangci, Status: run.StatusNotApplicable, Reason: "no changed file of the classes go, go-module"},
+		{Tool: census.Sqruff, Version: "0.44.0", Status: run.StatusFailed, Reason: "head: Unparsable section in planted/unparsable.sql:1 | more\nsecond line <x>"},
+	}}
+	summary := Markdown(r, SummaryLimit)
+	for _, want := range []string{
+		"| golangci-lint | — | not applicable: no changed file of the classes go, go-module | — | — | — | — | — |",
+		"| sqruff | 0.44.0 | FAILED: head: Unparsable section in planted/unparsable.sql:1 \\| more<br>second line &lt;x&gt; | — | — | — | — | — |",
+	} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("the summary has no row %q:\n%s", want, summary)
+		}
+	}
+}
+
+func TestSummaryListsToolsInTheCensusOrder(t *testing.T) {
+	var rows []run.Row
+	for i := len(census.ToolNames) - 1; i >= 0; i-- {
+		rows = append(rows, ranRow(census.ToolNames[i], 0, 0, 0))
+	}
+	summary := Markdown(Report{Census: cleanCensus(), Rows: rows}, SummaryLimit)
+	last := -1
+	for _, name := range census.ToolNames {
+		at := strings.Index(summary, "| "+name+" |")
+		if at < 0 || at < last {
+			t.Fatalf("the row of %s is at %d, after the previous row at %d:\n%s", name, at, last, summary)
+		}
+		last = at
+	}
+}
+
+func TestSummaryNamesTheUnreadClasses(t *testing.T) {
+	r := Report{Census: cleanCensus(), Unread: []string{"json: Biome checks it in the lint job, at zero findings."}}
+	if lineHolding(Markdown(r, SummaryLimit), "json: Biome checks it in the lint job, at zero findings.") == "" {
+		t.Fatal("the summary does not name the changed class that no tool reads")
+	}
+}
+
+func TestFailedIsTrueForAnUnknownClassValue(t *testing.T) {
+	r := Report{Census: cleanCensus(), Rows: []run.Row{ranRow(census.Ryl, 3, 0, 0)}}
+	if Failed(r) {
+		t.Fatal("Failed is true for a clean census and a row that ran with new findings")
+	}
+	r.Census.Unknown = map[string][]string{"qrk": {"planted/a.qrk"}}
+	if !Failed(r) {
+		t.Fatal("Failed is false for a path whose class value the table does not hold")
+	}
+}
+
+func TestFailedReadsTheRowsAndTheCensus(t *testing.T) {
+	for name, change := range map[string]func(*Report){
+		"a FAILED row":               func(r *Report) { r.Rows[1].Status = run.StatusFailed },
+		"an unclassified path":       func(r *Report) { r.Census.Unclassified = []string{"planted/unclassified.qrk"} },
+		"a census that read no path": func(r *Report) { r.Census = census.Census{} },
+	} {
+		r := Report{Census: cleanCensus(), Rows: []run.Row{ranRow(census.Ryl, 0, 0, 0), ranRow(census.Sqruff, 0, 0, 0)}}
+		change(&r)
+		if !Failed(r) {
+			t.Errorf("Failed is false for %s", name)
+		}
+	}
+	skipped := Report{Census: cleanCensus(), Rows: []run.Row{{Tool: census.Golangci, Status: run.StatusSkipped, Reason: "lint waited 7m12s for a runner, above the 5m limit"}, {Tool: census.Tsc, Status: run.StatusNotApplicable}}}
+	if Failed(skipped) {
+		t.Error("Failed is true for a skipped row and a not applicable row")
+	}
+}
+
+func TestJSONRoundTrips(t *testing.T) {
+	row := ranRow(census.ShellCheck, 2, 1, 3)
+	row.Dropped = 4
+	row.ConfigNew = []string{".ryl.toml"}
+	row.Deleted = []string{"dir/f1"}
+	row.Elapsed = 2*time.Minute + 27*time.Second
+	r := Report{
+		Schema: Schema, Base: "0123456789abcdef0123456789abcdef01234567", Head: "fedcba9876543210fedcba9876543210fedcba98",
+		PullRequest: 4978,
+		Census:      census.Census{Tracked: 3, Counts: map[string]int{"shell": 1}, Unclassified: []string{"a.qrk"}, Unknown: map[string][]string{"qrk": {"b.qrk"}}},
+		ChangedPins: []string{"tools/quality/npm/bun.lock"}, ChangedConfigs: []string{".ryl.toml"},
+		Unread: []string{"json: Biome checks it in the lint job, at zero findings."},
+		Rows:   []run.Row{row, {Tool: census.Golangci, Status: run.StatusNotApplicable, Reason: "no changed file of the classes go, go-module"}},
+	}
+	path := filepath.Join(t.TempDir(), "out", "report.json")
+	if err := WriteJSON(path, r); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadJSON(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, r) {
+		t.Fatalf("read back %+v, want %+v", got, r)
+	}
+}
+
+func TestJSONReadsAVersionOneDocument(t *testing.T) {
+	// A report.json as `quality report` writes it: `quality runs` reads thirty days of these.
+	path := filepath.Join(t.TempDir(), "report.json")
+	write(t, path, `{
+  "Schema": "legion-quality-report/v1",
+  "Base": "b", "Head": "h", "PullRequest": 12,
+  "Census": {"Tracked": 2, "Counts": {"shell": 2}, "Unclassified": null, "Unknown": {}},
+  "ChangedPins": null, "ChangedConfigs": [".sqruff"], "Unread": null,
+  "Rows": [{"Tool": "sqruff", "Version": "0.44.0", "Status": "ran", "Reason": "", "Inputs": [1, 2],
+    "Delta": {"New": [{"Tool": "sqruff", "Rule": "AM09", "Path": "a.sql", "Line": 1, "Message": "m", "Anchor": "select 1"}], "Fixed": null, "Unchanged": null},
+    "Dropped": 0, "ConfigNew": null, "Deleted": null, "Elapsed": 1500000000}]
+}`)
+	got, err := ReadJSON(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := got.Rows[0]
+	if got.PullRequest != 12 || got.ChangedConfigs[0] != ".sqruff" || row.Inputs != [2]int{1, 2} || row.Delta.New[0].Anchor != "select 1" || row.Elapsed != 1500*time.Millisecond {
+		t.Fatalf("read %+v", got)
+	}
+	write(t, path, `{"Schema": "legion-quality-report/v2"}`)
+	if _, err := ReadJSON(path); err == nil {
+		t.Fatal("ReadJSON read a document of another schema")
+	}
+}
+
+func lineHolding(text, part string) string {
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, part) {
+			return line
+		}
+	}
+	return ""
+}
+
+func write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

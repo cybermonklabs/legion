@@ -1,0 +1,131 @@
+package run
+
+import (
+	"context"
+	"reflect"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/tools/quality/internal/census"
+	"github.com/sjawhar/legion/tools/quality/internal/diag"
+	"github.com/sjawhar/legion/tools/quality/internal/gitx"
+	"github.com/sjawhar/legion/tools/quality/internal/testgit"
+)
+
+func TestDefaultCache(t *testing.T) {
+	for _, c := range []struct {
+		name                       string
+		quality, runner, xdg, home string
+		want                       string
+	}{
+		{name: "QUALITY_CACHE first", quality: "/q", runner: "/r", xdg: "/x", home: "/h", want: "/q"},
+		{name: "RUNNER_TEMP on a runner", runner: "/r", xdg: "/x", home: "/h", want: "/r/quality-cache"},
+		{name: "XDG_CACHE_HOME", xdg: "/x", home: "/h", want: "/x/legion-quality"},
+		{name: "the user's cache under HOME", home: "/h", want: "/h/.cache/legion-quality"},
+		{name: "no directory at all", want: ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("QUALITY_CACHE", c.quality)
+			t.Setenv("RUNNER_TEMP", c.runner)
+			t.Setenv("XDG_CACHE_HOME", c.xdg)
+			t.Setenv("HOME", c.home)
+			if got := DefaultCache(); got != c.want {
+				t.Fatalf("DefaultCache() = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestNewEnvResolvesTheRevisionsAndSetsTheDeadline(t *testing.T) {
+	repo := testgit.Init(t, map[string]string{"a.sh": "echo\n"})
+	base := testgit.Git(t, repo, "rev-parse", "HEAD")
+	head := testgit.Commit(t, repo, map[string]string{"a.sh": "echo 2\n"}, nil, "head")
+	env, err := NewEnv(repo, "HEAD~1", "HEAD", t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.Base != base || env.Head != head {
+		t.Fatalf("Base %q, Head %q; want the SHAs %q and %q", env.Base, env.Head, base, head)
+	}
+	if env.Repo != repo || env.HeadRoot != repo || env.BaseRoot != "" || env.Deadline != 6*time.Minute {
+		t.Fatalf("Repo %q, HeadRoot %q, BaseRoot %q, Deadline %v; want %q twice, \"\" and 6m0s", env.Repo, env.HeadRoot, env.BaseRoot, env.Deadline, repo)
+	}
+	if _, err := NewEnv(repo, "no-such-branch", "HEAD", t.TempDir(), t.TempDir()); err == nil {
+		t.Fatal("NewEnv of an unknown base returned no error")
+	}
+	if _, err := NewEnv(repo, "HEAD~1", "HEAD", t.TempDir(), ""); err == nil {
+		t.Fatal("NewEnv with no cache directory returned no error")
+	}
+}
+
+func TestClassOfReadsEachSidesAttributes(t *testing.T) {
+	repo := testgit.Init(t, map[string]string{".gitattributes": "x quality-class=shell\n", "x": "echo\n"})
+	base := testgit.Git(t, repo, "rev-parse", "HEAD")
+	head := testgit.Commit(t, repo, map[string]string{".gitattributes": "x quality-class=sql\n"}, nil, "reclassify")
+	env, err := NewEnv(repo, base, head, t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := env.ClassOf("base", "x"); got != "shell" {
+		t.Errorf("ClassOf(base, x) = %q, want shell", got)
+	}
+	if got := env.ClassOf("head", "x"); got != "sql" {
+		t.Errorf("ClassOf(head, x) = %q, want sql", got)
+	}
+}
+
+func TestClassesAreReadInOneGitProcessPerBatch(t *testing.T) {
+	files := map[string]string{".gitattributes": "*.sh quality-class=shell\n*.md quality-class=markdown\n"}
+	head := map[string]string{}
+	for _, p := range []string{"a.sh", "b.sh", "c.sh", "d.sh", "e.sh"} {
+		files[p] = "echo base\n"
+		head[p] = "echo head\n"
+	}
+	repo := testgit.Init(t, files)
+	baseSHA := testgit.Git(t, repo, "rev-parse", "HEAD")
+	headSHA := testgit.Commit(t, repo, head, nil, "head")
+	// batch is one call of census.ClassifyAt: its source ("" is the work tree) and path count.
+	type batch struct {
+		source string
+		paths  int
+	}
+	var mu sync.Mutex
+	var batches []batch
+	classify := func(repo, source string, paths []string) (map[string]string, error) {
+		mu.Lock()
+		batches = append(batches, batch{source, len(paths)})
+		mu.Unlock()
+		return census.ClassifyAt(repo, source, paths)
+	}
+	env, err := newEnv(repo, baseSHA, headSHA, t.TempDir(), t.TempDir(), classify)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes, err := gitx.Changes(repo, baseSHA, headSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool := shellTool()
+	tool.run = func(_ context.Context, _ Env, side Side, _ Plan) (Result, error) {
+		res := Result{Version: "0.11.0", Inputs: len(side.Files)}
+		for _, p := range append([]string{"README.md", "notes.md"}, side.Files...) {
+			res.Findings = append(res.Findings, diag.Finding{Tool: "shellcheck", Rule: "SC2086", Path: p, Message: "m"})
+		}
+		return res, nil
+	}
+	row := Execute(context.Background(), tool, env, changes)
+	requireStatus(t, row, StatusRan)
+	// One batch of the five changed files at each side, then one of the two paths that only the
+	// findings name at each side.
+	want := []batch{{baseSHA, 5}, {"", 5}, {baseSHA, 2}, {"", 2}}
+	if !reflect.DeepEqual(batches, want) {
+		t.Fatalf("classify batches = %+v, want %+v", batches, want)
+	}
+	// A second tool over the same change asks git nothing more.
+	before := len(batches)
+	Execute(context.Background(), shellTool(), env, changes)
+	if env.ClassOf("head", "a.sh") != "shell" || len(batches) != before {
+		t.Fatalf("a second pass ran classify %d more times, want 0", len(batches)-before)
+	}
+}

@@ -1,0 +1,194 @@
+package run
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/legion/tools/quality/internal/census"
+	"github.com/sjawhar/legion/tools/quality/internal/gitx"
+)
+
+// DefaultDeadline is the time one tool may take on one side.
+const DefaultDeadline = 6 * time.Minute
+
+// DefaultCache is the directory the report installs its tools into: QUALITY_CACHE, else
+// $RUNNER_TEMP/quality-cache on a GitHub runner, else legion-quality in the user's cache
+// directory ($XDG_CACHE_HOME, else $HOME/.cache). It is "" when none of them is set.
+func DefaultCache() string {
+	if dir := os.Getenv("QUALITY_CACHE"); dir != "" {
+		return dir
+	}
+	if dir := os.Getenv("RUNNER_TEMP"); dir != "" {
+		return filepath.Join(dir, "quality-cache")
+	}
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "legion-quality")
+}
+
+// NewEnv is the Env of one report over the commits base and head of repo, whose work tree is the
+// head. BaseRoot is "": the caller sets it once it has made the base worktree. Config copies
+// each base configuration file under temp; ClassOf reads the base side's classes from the base
+// commit (git check-attr --source) and the head side's from the work tree, each path once.
+func NewEnv(repo, base, head, temp, cache string) (Env, error) {
+	return newEnv(repo, base, head, temp, cache, census.ClassifyAt)
+}
+
+func newEnv(repo, base, head, temp, cache string, classify func(repo, source string, paths []string) (map[string]string, error)) (Env, error) {
+	if temp == "" {
+		return Env{}, errors.New("no temporary directory")
+	}
+	if cache == "" {
+		return Env{}, errors.New("no cache directory: set QUALITY_CACHE")
+	}
+	var err error
+	for _, dir := range []*string{&repo, &temp, &cache} {
+		if *dir, err = filepath.Abs(*dir); err != nil {
+			return Env{}, err
+		}
+	}
+	baseSHA, err := gitx.Commit(repo, base)
+	if err != nil {
+		return Env{}, err
+	}
+	headSHA, err := gitx.Commit(repo, head)
+	if err != nil {
+		return Env{}, err
+	}
+	classes := &classMemo{
+		repo:     repo,
+		sources:  map[string]string{"base": baseSHA, "head": ""},
+		classify: classify,
+		known:    map[string]map[string]string{"base": {}, "head": {}},
+	}
+	configs := &configStore{repo: repo, base: baseSHA, headRoot: repo, dir: filepath.Join(temp, "config", "base"), read: map[string]configAnswer{}}
+	return Env{
+		Repo: repo, HeadRoot: repo,
+		Base: baseSHA, Head: headSHA,
+		Temp: temp, Cache: cache,
+		Config:       configs.path,
+		ConfigSource: configs.source,
+		ClassOf:      classes.classOf,
+		Classes:      classes.classes,
+		Deadline:     DefaultDeadline,
+	}, nil
+}
+
+// classMemo answers each side's classes from one git check-attr per batch of paths it has not
+// seen, and keeps every answer.
+type classMemo struct {
+	repo     string
+	sources  map[string]string // side to the tree-ish git check-attr reads; "" is the work tree
+	classify func(repo, source string, paths []string) (map[string]string, error)
+
+	mu    sync.Mutex
+	known map[string]map[string]string // side to path to class
+}
+
+func (m *classMemo) classes(side string, paths []string) (map[string]string, error) {
+	source, ok := m.sources[side]
+	if !ok {
+		return nil, fmt.Errorf("no side %q: the sides are base and head", side)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	known := m.known[side]
+	var missing []string
+	asked := make(map[string]bool)
+	for _, p := range paths {
+		if _, ok := known[p]; !ok && !asked[p] {
+			asked[p] = true
+			missing = append(missing, p)
+		}
+	}
+	if len(missing) > 0 {
+		got, err := m.classify(m.repo, source, missing)
+		if err != nil {
+			return nil, err
+		}
+		for p, class := range got {
+			known[p] = class
+		}
+	}
+	out := make(map[string]string, len(paths))
+	for _, p := range paths {
+		out[p] = known[p]
+	}
+	return out, nil
+}
+
+// classOf is classes for one path; a path git cannot classify has no class.
+func (m *classMemo) classOf(side, path string) string {
+	got, err := m.classes(side, []string{path})
+	if err != nil {
+		return ""
+	}
+	return got[path]
+}
+
+// configStore copies each configuration file from the base commit into dir once, and answers
+// with the head's copy where the base holds none.
+type configStore struct {
+	repo, base, headRoot, dir string
+
+	mu   sync.Mutex
+	read map[string]configAnswer
+}
+
+type configAnswer struct {
+	path     string
+	headCopy bool
+	err      error
+}
+
+func (s *configStore) source(name string) (string, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, ok := s.read[name]
+	if !ok {
+		a = s.copy(name)
+		s.read[name] = a
+	}
+	return a.path, a.headCopy, a.err
+}
+
+func (s *configStore) path(name string) string {
+	p, _, _ := s.source(name)
+	return p
+}
+
+func (s *configStore) copy(name string) configAnswer {
+	local := filepath.FromSlash(name)
+	if !filepath.IsLocal(local) {
+		return configAnswer{err: fmt.Errorf("the configuration file %q is not a path inside the repository", name)}
+	}
+	blobs, err := gitx.Blobs(s.repo, s.base, []string{name})
+	if err != nil {
+		return configAnswer{err: err}
+	}
+	if content, ok := blobs[name]; ok {
+		p := filepath.Join(s.dir, local)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return configAnswer{err: err}
+		}
+		if err := os.WriteFile(p, content, 0o644); err != nil {
+			return configAnswer{err: err}
+		}
+		return configAnswer{path: p}
+	}
+	head := filepath.Join(s.headRoot, local)
+	if _, err := os.Stat(head); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return configAnswer{err: fmt.Errorf("the configuration file %s is in neither the base nor the head", name)}
+		}
+		return configAnswer{err: err}
+	}
+	return configAnswer{path: head, headCopy: true}
+}
