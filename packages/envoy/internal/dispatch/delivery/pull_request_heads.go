@@ -1478,12 +1478,14 @@ func (a *Attributor) pullRequestHeld(ctx context.Context, q refs.Queryer, canoni
 // The envelope says which pull request changed, and nothing it carries is written: the head,
 // the state, the branch, the title and the body all come from `GET
 // /repos/{owner}/{repo}/pulls/{number}` (fetchPullRequestPayload), stored as every REST reader
-// stores a read (storePullRequestFacts). Two reasons, each
-// enough alone. An envelope carries no state, only the action, and GitHub sends `labeled`,
-// `edited` and `assigned` for a closed pull request too, so a state read from the action stored
-// a closed pull request as open again and a pass at its head stood. And an envelope on a
-// `notifications.github.` subject is not proof GitHub sent it: any Envoy /v1 bearer can publish
-// one, which is why handleWorkflowEnvelope reads its run from GitHub too, and a head a caller
+// stores a read (storePullRequestFacts). Two reasons, each enough alone. An envelope's `state` is
+// its pull request as it stood at its event, and GitHub's updated_at counts whole seconds, so it
+// cannot order the copies of two events of one second; an envelope of a listener before #6055
+// carries no state, only the action, and GitHub sends `labeled`, `edited` and `assigned` for a
+// closed pull request too, so a state read from the action stored a closed pull request as open
+// again and a pass at its head stood. And an envelope on a `notifications.github.` subject is not
+// proof GitHub sent it: any Envoy /v1 bearer can publish one, which is why handleWorkflowEnvelope
+// reads its run from GitHub too, and a head a caller
 // set would be what a `before_merge` pass is judged against.
 // A pull request GitHub does not know (404 or 410) and a repository the App cannot read write
 // no row: there is no answer of GitHub's to write, and nothing an envelope says is one. Both
