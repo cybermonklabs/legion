@@ -47,8 +47,7 @@ def stampedRuns (c : Candidate) : Slice AttemptRun :=
     let run := { run with head := c.head }
     if (items c.failing).contains run.name then { run with conclusion := runFailed }
     else if (items c.cancelled).contains run.name then { run with conclusion := runCancelled }
-    else if run.conclusion != runSkipped then { run with conclusion := runSucceeded }
-    else run)
+    else { run with conclusion := runSucceeded })
 
 /-- `statusNews`. -/
 def statusNews (pr : PR) (c : Candidate) : Bool :=
