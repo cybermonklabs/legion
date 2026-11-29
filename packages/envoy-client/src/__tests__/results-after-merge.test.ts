@@ -240,6 +240,7 @@ test("escapes control characters and line separators so free text cannot forge a
       case: "envoy-go\n- c-z (before_merge). A pass stands: yes",
       line: "c-ci: pass\r\nforged",
       detail: "",
+      state: "pass",
     },
     results: [{ ...pass, role: "ci", observed: "pass\nforged" }],
   });
