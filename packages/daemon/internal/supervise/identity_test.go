@@ -293,8 +293,8 @@ func TestAPhaseTaskWaitsWhileAClaimOfItsIssueReportsBackgroundWork(t *testing.T)
 
 			h.must(RequestDeliver{Claim: testerToken, Task: "test the branch", Phase: phase.Testing, Generation: 5})
 
-			h.wantPrompts(0)
 			h.wantCalls("AdoptWorkingCopy", 0)
+			h.wantPrompts(0)
 			if p := h.pending(); p.Prompted || !p.ConfirmedAt.IsZero() {
 				t.Fatalf("pending %+v, want the task held, unprompted, while the background work runs", p)
 			}
@@ -330,8 +330,8 @@ func TestAPhaseTaskWaitsForATurnOfItsAgentTheDaemonHasNotSeenStart(t *testing.T)
 
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 5})
 
-	h.wantPrompts(0)
 	h.wantCalls("AdoptWorkingCopy", 0)
+	h.wantPrompts(0)
 	h.wantState(StateWorking)
 	if p := h.pending(); p.Prompted || !p.ConfirmedAt.IsZero() {
 		t.Fatalf("pending %+v, want the task held, unprompted, while the agent's own turn runs", p)
@@ -346,6 +346,28 @@ func TestAPhaseTaskWaitsForATurnOfItsAgentTheDaemonHasNotSeenStart(t *testing.T)
 	if adoptions := h.wantCalls("AdoptWorkingCopy", 1); adoptions[0].Identity != bot {
 		t.Fatalf("adoptions = %+v, want one for %v", adoptions, bot)
 	}
+}
+
+func TestAPhaseTaskWaitsForASendThatStartsDuringAdoptionChecks(t *testing.T) {
+	bot := runtime.GitIdentity{Name: "legion-tester[bot]", Email: "7+legion-tester[bot]@users.noreply.github.com"}
+	h := newHarnessOf(t, testerClaim())
+	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
+	otherSending := false
+	h.deps.IssueInTurn = func(string, claim.Token) (claim.Token, bool) {
+		return testToken, otherSending
+	}
+	h.deps.IssueBackgroundWork = func(context.Context, string) (claim.Token, []string, bool, error) {
+		// The implementer's send becomes visible while the tester reads activity reports.
+		otherSending = true
+		return "", nil, false, nil
+	}
+	h.restart()
+	h.reach(StateReady)
+
+	h.must(RequestDeliver{Claim: testerToken, Task: "test the branch", Phase: phase.Testing, Generation: 5})
+
+	h.wantCalls("AdoptWorkingCopy", 0)
+	h.wantPrompts(0)
 }
 
 // A delivery that is no phase task adopts nothing: a message another role sent, a notice, a

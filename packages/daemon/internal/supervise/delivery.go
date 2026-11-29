@@ -1207,11 +1207,6 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// (recordAgentTurn), and the end of that turn sends the task. An agent that cannot answer is
 	// sent the task as before, since its prompt meets the same fault.
 	if m.adopts(*p) {
-		if other, inTurn := m.issueInTurn(); inTurn {
-			m.log.Info("supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share",
-				"delivery", p.ID, "issue", m.claim.Issue, "inTurn", other)
-			return nil
-		}
 		holder, kinds, running, err := m.issueBackgroundWork(ctx)
 		if err != nil {
 			return err
@@ -1225,6 +1220,12 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			if streaming, _ := m.streaming(ctx, conn); streaming {
 				return m.recordAgentTurn(ctx, "supervise: the agent is in a turn the daemon has not seen start; its phase task waits for that turn's end rather than adopt the working copy under it")
 			}
+		}
+		// Read the other claims last: a send or turn can start during either of the reads above.
+		if other, inTurn := m.issueInTurn(); inTurn {
+			m.log.Info("supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share",
+				"delivery", p.ID, "issue", m.claim.Issue, "inTurn", other)
+			return nil
 		}
 	}
 	// A resume task is written at its send, wherever that send is decided: one on a daemon that
