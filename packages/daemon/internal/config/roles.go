@@ -323,7 +323,7 @@ func checkDefaultSteps(cfg Config) error {
 		for i, refusal := range refusals {
 			reasons[i] = refusal.Reason
 		}
-		return fmt.Errorf("projects.%s.default_steps: %s", key, strings.Join(reasons, " "))
+		return fmt.Errorf("%s.default_steps: %s", projectField(key, cfg.Projects[key]), strings.Join(reasons, " "))
 	}
 	return nil
 }
