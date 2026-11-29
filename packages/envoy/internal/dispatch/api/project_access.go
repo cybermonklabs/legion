@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 
@@ -159,6 +158,11 @@ func projectAccessOwnerRefusal(by model.Actor, owner *string, err error) error {
 	if err != nil {
 		return err
 	}
+	return projectOwnerRequired(by, owner)
+}
+
+// projectOwnerRequired refuses access changes unless the caller is the project's owner.
+func projectOwnerRequired(by model.Actor, owner *string) error {
 	if owner == nil || *owner != by.ID {
 		return errorf(http.StatusForbidden, "PROJECT_OWNER_REQUIRED", "only the project's owner can change its access")
 	}
@@ -193,11 +197,6 @@ type accessGroupInput struct {
 	Owner   *string  `json:"owner,omitempty"`
 }
 
-type accessGroupsQuery struct {
-	Limit int    `query:"limit"`
-	After string `query:"after"`
-}
-
 const maxAccessGroupPage = 100
 
 // listAccessGroups answers one page by name. Limited members cannot read the deployment's groups.
@@ -209,13 +208,10 @@ func (s *server) listAccessGroups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
-	limit := maxAccessGroupPage
-	if value, present, valid := parseQueryInt(query, "limit", 1, maxAccessGroupPage); present {
-		if !valid {
-			writeError(w, "INVALID_QUERY", http.StatusBadRequest, "limit must be one integer from 1 to 100")
-			return
-		}
-		limit = value
+	limit, err := pageLimit(query, maxAccessGroupPage)
+	if err != nil {
+		s.writeHandlerError(w, err)
+		return
 	}
 	after := query.Get("after")
 	if values, present := query["after"]; present && (len(values) != 1 || !access.ValidGroupName(after)) {
@@ -237,16 +233,12 @@ func (s *server) listAccessGroups(w http.ResponseWriter, r *http.Request) {
 
 // checkAccessGroupOwner allows the caller to create a missing group, or to edit a group they own.
 func checkAccessGroupOwner(ctx context.Context, q access.Querier, name, caller string, creating bool) (exists bool, err error) {
-	var owner string
-	err = q.QueryRow(ctx, `select owner from access_groups where name = $1`, name).Scan(&owner)
-	if errors.Is(err, pgx.ErrNoRows) {
-		if creating {
-			return false, nil
-		}
-		return false, fmt.Errorf("%w: %s", access.ErrGroupNotFound, name)
+	owner, err := access.ReadGroupOwner(ctx, q, name)
+	if creating && errors.Is(err, access.ErrGroupNotFound) {
+		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("read the owner of group %s: %w", name, err)
+		return false, err
 	}
 	if owner != caller {
 		return true, errorf(http.StatusForbidden, "GROUP_OWNER_REQUIRED", "only the group's owner can change it")
@@ -260,9 +252,10 @@ func (s *server) writeAccessGroup(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ctx, name := r.Context(), strings.TrimSpace(r.PathValue("name"))
-	if !access.ValidGroupName(name) {
-		s.writeAccessError(w, fmt.Errorf("%w: %q is no group name", access.ErrPrincipalInput, name))
+	ctx := r.Context()
+	name, err := access.GroupPrincipal(r.PathValue("name"))
+	if err != nil {
+		s.writeAccessError(w, err)
 		return
 	}
 	put := r.Method == http.MethodPut

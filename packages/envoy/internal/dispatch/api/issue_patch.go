@@ -1134,6 +1134,17 @@ func appendedIssueLastSeq(key string, appended []*model.Event) int {
 // links and ancestors, written's own after the write, rather than one walk per issue: a write over
 // a large tree pays one descent, one read and one batch however many issues are under it. It
 // answers the events it queued, nearest first, which the write's batch fills in as it runs.
+//
+// The descent reads every such issue, in any project, as the owner
+// (refs.IssueInheritingDescendantRows), and loadIssues reads them under the request's viewer, so
+// an issue it does not answer is one the viewer does not see. Each of those still takes its event
+// (dispatch://INFRA-6168/comment/41bdf384-7261-4e01-bc2f-8334ff604990): it is read as the owner
+// (store.AsOwner) and its event appended as the owner in the request's own transaction, right
+// after the write phase's batch (docs.Ledger.AfterWrites), as queueParentEvent appends a hidden
+// parent's, since the request role may not append an event of an issue it does not see. Such an
+// event is the hidden issue's bookkeeping of the caller's own write: nothing of it is read back
+// into the request, and it is not among the events answered, so the write neither answers nor
+// publishes it, and its project's viewers read it from the log.
 func (s *server) queueInheritedPriorityEvents(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, written string, ancestors []string,
 	inheriting []refs.IssueDescendant, changed []string,
@@ -1158,22 +1169,56 @@ func (s *server) queueInheritedPriorityEvents(
 	if err != nil {
 		return nil, err
 	}
+	event := func(issue model.Issue) model.Event {
+		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
+		payload.Changed = changed
+		payload.Ancestors = chains[issue.Key]
+		return issueOwner(issue.Key).event("issue.updated", actor, payload)
+	}
 	queued := make([]*model.Event, 0, len(keys))
+	var hidden []string
 	for _, key := range keys {
 		issue, stored := issues[key]
 		if !stored {
+			hidden = append(hidden, key)
 			continue
 		}
-		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
-		payload.Changed = changed
-		payload.Ancestors = chains[key]
-		event, err := s.queueEvent(ledger, issueOwner(key).event("issue.updated", actor, payload))
+		appended, err := s.queueEvent(ledger, event(issue))
 		if err != nil {
 			return nil, err
 		}
-		queued = append(queued, event)
+		queued = append(queued, appended)
 	}
-	return queued, nil
+	if len(hidden) == 0 {
+		return queued, nil
+	}
+	var owned map[string]model.Issue
+	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		var err error
+		owned, err = s.loadIssues(ctx, tx, hidden)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	unseen := make([]model.Event, 0, len(hidden))
+	for _, key := range hidden {
+		if issue, stored := owned[key]; stored {
+			unseen = append(unseen, event(issue))
+		}
+	}
+	if len(unseen) == 0 {
+		return queued, nil
+	}
+	return queued, ledger.AfterWrites(func(*store.WriteBatch) error {
+		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+			for _, hiddenEvent := range unseen {
+				if _, err := s.deps.Events.Append(ctx, tx, hiddenEvent); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	})
 }
 
 // askIDs is the ids of asks, in their order.

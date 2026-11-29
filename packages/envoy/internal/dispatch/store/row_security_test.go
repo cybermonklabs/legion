@@ -80,11 +80,11 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 		RowSecurityThroughMessage, RowSecurityCommentOrMessage, RowSecurityEvents, RowSecurityThroughEvent,
 		RowSecurityGraphNodes, RowSecurityGraphTuples, RowSecurityReferences, RowSecurityWorkflow, RowSecurityPriorities,
 		RowSecurityGoingRequests, RowSecurityCheckResults, RowSecurityEmbeddings, RowSecurityBroadcasts, RowSecuritySessions,
-		RowSecurityListenerAnswer, RowSecurityRepositories, RowSecurityNone,
+		RowSecurityListenerAnswer, RowSecurityRepositories, RowSecurityProjectCounters, RowSecurityNoPrivilege, RowSecurityNone,
 	} {
 		known[class] = true
 	}
-	var unreviewed, offWithAPolicyClass, forced, noViewerPolicy, notForAllToPublic, onWithoutAPolicyClass []string
+	var unreviewed, offWithAPolicyClass, forced, noViewerPolicy, notForAllToPublic, onWithoutAPolicyClass, privileged []string
 	for _, name := range slices.Sorted(maps.Keys(RowSecurityClasses)) {
 		classed := RowSecurityClasses[name]
 		switch {
@@ -100,9 +100,21 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 		if !ok {
 			continue
 		}
-		if classed.Class == RowSecurityNone {
+		if classed.Class == RowSecurityNone || classed.Class == RowSecurityNoPrivilege {
 			if held.enabled {
-				onWithoutAPolicyClass = append(onWithoutAPolicyClass, name)
+				onWithoutAPolicyClass = append(onWithoutAPolicyClass, fmt.Sprintf("%s (class %s)", name, classed.Class))
+			}
+			if classed.Class == RowSecurityNoPrivilege {
+				var granted bool
+				if err := store.Pool.QueryRow(ctx, `
+					select has_table_privilege('dispatch_app', $1, 'SELECT') or has_table_privilege('dispatch_app', $1, 'INSERT')
+						or has_table_privilege('dispatch_app', $1, 'UPDATE') or has_table_privilege('dispatch_app', $1, 'DELETE')`,
+					"public."+name).Scan(&granted); err != nil {
+					t.Fatalf("read dispatch_app's privileges on %s: %v", name, err)
+				}
+				if granted {
+					privileged = append(privileged, name)
+				}
 			}
 			continue
 		}
@@ -128,7 +140,8 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 		{forced, "tables of the classes P to R-repo force row security (relforcerowsecurity true), so the owner, the old build and the read login meet the policy"},
 		{noViewerPolicy, "tables of the classes P to R-repo hold no policy named viewer"},
 		{notForAllToPublic, "tables hold a viewer policy that is not a permissive policy for all commands to public"},
-		{onWithoutAPolicyClass, "tables of class N have row security enabled, where plan D4 keeps it off"},
+		{onWithoutAPolicyClass, "tables of class N or X have row security enabled, where plan D4 keeps it off"},
+		{privileged, "tables of class X give dispatch_app a privilege (select, insert, update or delete), where the role migration revokes every one"},
 	} {
 		if len(problem.names) > 0 {
 			t.Errorf("%d %s: %s", len(problem.names), problem.says, strings.Join(problem.names, ", "))
@@ -188,6 +201,27 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_broadcast_visible":         definer("broadcasts' policy: access.BroadcastClause reads the broadcast and every copy of it, and a copy to a session the viewer may not read must refuse the broadcast, not be skipped under row security; a policy of broadcasts may not read broadcasts again"),
 	"dispatch_workflow_node_visible":     definer("workflow_nodes' policy: it reads the node's part_of tuple, whose policy reads workflow_nodes, so the node's issue is resolved as the owner"),
 	"dispatch_message_visible":           definer("messages' policy for a message on no issue: it reads the message's node and its thread root, rows the caller reads under row security, to find its conversation's parties"),
+
+	// The search coverage counts' functions (20261124011834, replaced by 20261128230939, plan
+	// departure 16). The refresh and the three that write delta rows run inside a request's write
+	// and write deployment-wide rows of every project, so they run as their owner.
+	"search_coverage_issue_refresh":    definer("an issue's coverage state is computed from every input of the issue (its title, its primary document's latest version, its embeddings row and recorded source) and written to search_coverage_issues whatever the writer sees: it runs inside a request's write of any of those inputs, as dispatch_app"),
+	"search_coverage_issue_classes":    definer("search_coverage_issues' trigger: it writes the old and the new class of an issue as delta rows of search_coverage_project_deltas under the issue's project, rows of a deployment-wide count whatever the writer's viewer passes"),
+	"search_coverage_count_embeddings": definer("embeddings' statement triggers: they write the window classes a statement moved as delta rows under each row's project, '' for a row of no project, which a limited member's viewer does not pass, and refresh the issues the statement's rows name"),
+	"search_coverage_count_rows":       definer("the statement triggers of components, artifact_versions, check_results and handoffs: they write delta rows under each row's project, read from its document or its issue as the owner, '' for a conversation's file, which a limited member's viewer does not pass"),
+	// Pure SQL over its arguments: it reads no table.
+	"search_coverage_issue_inputs": invoker,
+	// The row triggers of issues and artifacts: they read OLD and NEW alone and call
+	// search_coverage_issue_refresh, which runs as its owner.
+	"search_coverage_issues_refresh":    invoker,
+	"search_coverage_artifacts_refresh": invoker,
+	// artifact_versions' row trigger: it reads the version's own document, which the writer sees,
+	// since the version's policy passes only a version of a document the viewer reads, and calls
+	// search_coverage_issue_refresh.
+	"search_coverage_artifact_versions_refresh": invoker,
+	// The truncate triggers: they fire only on TRUNCATE, which dispatch_app is not granted, so the
+	// invoker is the owner that truncates.
+	"search_coverage_truncated": invoker,
 
 	// Plan D2's readers of the viewer settings: each reads only its own setting.
 	"dispatch_viewer_sees":       invoker,

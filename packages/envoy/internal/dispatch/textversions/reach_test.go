@@ -178,9 +178,31 @@ func TestTheReachHoldsForATransactionWhoseStartItCannotRead(t *testing.T) {
 	ctx := t.Context()
 	writer, writerPassword := createLoginRole(t, database, "writer", "")
 	reader, readerPassword := createLoginRole(t, database, "reader", "")
+	// The reader reads events, whose row security policy reads other tables (issues, artifacts),
+	// whose own policies read more (artifacts' reads issues and session_projects_filled); and
+	// PostgreSQL checks the reader's privilege on every table a policy it meets reads before the
+	// statement runs, whichever arm of the policy decides. So a role that reads a table with a
+	// policy needs SELECT on the tables that policy reads, and on those their policies read: the
+	// reader is granted each, read from the catalog (the relations each policy depends on, from
+	// events on), so a later policy's table is granted too (migration
+	// 20261128165634_row_security_events).
+	var policyTables string
+	if err := database.Pool.QueryRow(ctx, `
+		with recursive policy_read(rel) as (
+			select 'public.events'::regclass::oid
+			union
+			select d.refobjid
+			from policy_read
+			join pg_policy p on p.polrelid = policy_read.rel
+			join pg_depend d on d.classid = 'pg_policy'::regclass and d.objid = p.oid and d.refclassid = 'pg_class'::regclass)
+		select string_agg(format('%I.%I', n.nspname, c.relname), ', ' order by c.relname)
+		from policy_read join pg_class c on c.oid = policy_read.rel join pg_namespace n on n.oid = c.relnamespace
+		where c.relkind in ('r', 'p', 'v', 'm')`).Scan(&policyTables); err != nil {
+		t.Fatalf("read the tables events' row security policy reads: %v", err)
+	}
 	for _, statement := range []string{
 		`grant insert on events to ` + writer,
-		`grant select on events, search_text_versions_fill to ` + reader,
+		`grant select on search_text_versions_fill, ` + policyTables + ` to ` + reader,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)

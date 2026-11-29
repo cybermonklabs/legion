@@ -230,20 +230,22 @@ func TestSearchCoverageAuthentication(t *testing.T) {
 // The route answers a coverage read Postgres ended at its bound 503 SEARCH_COVERAGE_TIMEOUT,
 // naming that bound, and frees what it held: the pool's connection is back and the statement no
 // longer runs in the database. The counts are filled first, so the route reads them; the bound is
-// shortened to a second (embedqueue.ShortenCoverageBoundForTest), and search_coverage_counts, the
-// base rows the read sums, is locked in another connection, so the read waits however fast it
-// would run, and the bound is what ends it: the answer's code, which the route gives a statement
+// shortened to a second (embedqueue.ShortenCoverageBoundForTest), and
+// search_coverage_project_counts, the base rows the read sums, is locked in another connection, so
+// the read waits however fast it would run, and the bound is what ends it: the answer's code,
+// which the route gives a statement
 // Postgres ended at its statement_timeout alone, says so, and the answer comes no sooner than the
 // bound after the request began, which load can only lengthen.
 //
 // The freed state is read from pg_stat_activity: the backends of this test's database that
 // another backend blocks (pg_blocking_pids), but for the reader's own. The lock's holder, idle in
-// its transaction, blocks and is not blocked, and nothing but a reader of search_coverage_counts
-// waits on it, so the count is 0 once the bound has ended the coverage read. The control that a
-// count of 0 means the statement ended, and not that the read cannot see it, is a statement of the
-// test's own: it reads search_coverage_counts behind the same lock, on no bound at all, and the
-// read must count it as blocked before the test cancels it. The control has no clock of its own,
-// so no wait for it races the product's one-second bound, as a wait for the coverage statement to
+// its transaction, blocks and is not blocked, and nothing but a reader of
+// search_coverage_project_counts waits on it, so the count is 0 once the bound has ended the
+// coverage read. The control that a count of 0 means the statement ended, and not that the read
+// cannot see it, is a statement of the test's own: it reads search_coverage_project_counts behind
+// the same lock, on no bound at all, and the read must count it as blocked before the test cancels
+// it. The control has no clock of its own, so no wait for it races the product's one-second bound,
+// as a wait for the coverage statement to
 // show blocked did: a machine that took longer than the bound to read pg_stat_activity failed a
 // correct run.
 func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
@@ -254,7 +256,7 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	fillCoverageCounts(t, database)
 	const bound = time.Second
 	t.Cleanup(embedqueue.ShortenCoverageBoundForTest(bound))
-	holdLock(t, database, "lock table search_coverage_counts in access exclusive mode")
+	holdLock(t, database, "lock table search_coverage_project_counts in access exclusive mode")
 	blocked := func() int {
 		t.Helper()
 		var count int
@@ -279,16 +281,16 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	control, cancelControl := context.WithCancel(ctx)
 	controlEnded := make(chan error, 1)
 	go func() {
-		_, err := database.Pool.Exec(control, `select count(*) from search_coverage_counts`)
+		_, err := database.Pool.Exec(control, `select count(*) from search_coverage_project_counts`)
 		controlEnded <- err
 	}()
-	testwait.Until(t, "pg_stat_activity to show the control's own read of search_coverage_counts blocked by the lock (the backends blocked)", func() (int, bool) {
+	testwait.Until(t, "pg_stat_activity to show the control's own read of search_coverage_project_counts blocked by the lock (the backends blocked)", func() (int, bool) {
 		count := blocked()
 		return count, count == 1
 	})
 	cancelControl()
 	if err := testwait.Receive(t, "the cancelled control statement to end", controlEnded); err == nil {
-		t.Fatal("control: the read of search_coverage_counts behind the lock answered, want it ended by its cancel")
+		t.Fatal("control: the read of search_coverage_project_counts behind the lock answered, want it ended by its cancel")
 	}
 	testwait.Until(t, "pg_stat_activity to show no backend blocked once the control was cancelled (the backends blocked)", func() (int, bool) {
 		count := blocked()

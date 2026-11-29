@@ -35,34 +35,34 @@ func foldCounts(t *testing.T, database *store.Store) {
 }
 
 // failFill runs a fill that fails at its last group, after every group before it has written its
-// base rows: search_coverage_filled refuses the row the fill records itself with, and takes it
+// base rows: search_coverage_project_filled refuses the row the fill records itself with, and takes it
 // again once the fill has failed. The counts are then filled in every group but the record that
 // says so, the state a fill a stop or a database error cut off at its end leaves.
 func failFill(t *testing.T, database *store.Store) {
 	t.Helper()
-	mustExec(t, database.Pool, `alter table search_coverage_filled add constraint fill_refused check (false)`)
+	mustExec(t, database.Pool, `alter table search_coverage_project_filled add constraint fill_refused check (false)`)
 	if err := FillCoverage(context.Background(), database); err == nil {
 		t.Fatal("a fill whose record of its end is refused succeeded")
 	}
-	mustExec(t, database.Pool, `alter table search_coverage_filled drop constraint fill_refused`)
+	mustExec(t, database.Pool, `alter table search_coverage_project_filled drop constraint fill_refused`)
 }
 
-// topUpDeltas adds delta rows until search_coverage_deltas holds total, each of the component's
+// topUpDeltas adds delta rows until search_coverage_project_deltas holds total, each of the component's
 // one class and summing to nothing (+1 and -1 in turn, and a 0 last for an odd count), so the
 // counts answer what they answered and the report reads exactly total delta rows.
 func topUpDeltas(t *testing.T, database *store.Store, total int) {
 	t.Helper()
 	ctx := context.Background()
 	var held int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from search_coverage_deltas`).Scan(&held); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select count(*) from search_coverage_project_deltas`).Scan(&held); err != nil {
 		t.Fatalf("count the delta rows: %v", err)
 	}
 	if held > total {
 		t.Fatalf("the database holds %d delta rows already, more than the %d the test reads", held, total)
 	}
 	mustExec(t, database.Pool, `
-		insert into search_coverage_deltas (kind, model, matched, dead, items)
-		select 'component', '', false, false,
+		insert into search_coverage_project_deltas (kind, model, matched, dead, project_key, items)
+		select 'component', '', false, false, '',
 		       case when g = $1 and $1 % 2 = 1 then 0 when g % 2 = 0 then 1 else -1 end
 		from generate_series(1, $1) g`, total-held)
 }
@@ -191,7 +191,7 @@ func explainRead(t *testing.T, database *store.Store, statement string, args []a
 // rowsRead is what plan, an analyzed plan, read: the sum over every scan node - every node that
 // reads a table or an index - of the rows it read, its actual rows plus the rows its Filter removed
 // (RowsRemovedByFilter) and the rows its index recheck removed (RowsRemovedByIndexRecheck), times
-// the times it ran; and those of them that read search_coverage_deltas. A probe that walked an
+// the times it ran; and those of them that read search_coverage_project_deltas. A probe that walked an
 // index's entries and threw them away by a Filter, or a bitmap heap scan whose recheck threw away
 // the rows of pages its bitmap held lossily, counts every row it read, not only the rows it
 // answered.
@@ -203,7 +203,7 @@ func rowsRead(t *testing.T, plan []byte) (read, deltas float64, scans []string) 
 		}
 		rows := node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
 		read += rows
-		if node.Relation == "search_coverage_deltas" {
+		if node.Relation == "search_coverage_project_deltas" {
 			deltas += rows
 		}
 		scans = append(scans, fmt.Sprintf("%s: %v x (%v answered + %v removed by its Filter + %v by its recheck)",
@@ -266,7 +266,7 @@ func TestCoverageReadsTheSameRowsAtTwiceTheCorpus(t *testing.T) {
 // rows and the delta rows, which it reads whole (the delta rows up to coverageDeltaBound + 1), and
 // the two tables of one row. Every other table it reads grows with the corpus and is read through
 // an index condition.
-var coverageReadUnkeyedTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled", "route_roster"}
+var coverageReadUnkeyedTables = []string{"search_coverage_project_counts", "search_coverage_project_deltas", "search_coverage_project_filled", "route_roster"}
 
 // indexTables is every index of the database's public schema, with the table it is on.
 func indexTables(t *testing.T, database *store.Store) map[string]string {

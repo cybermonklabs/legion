@@ -3459,6 +3459,7 @@
             ""
           ]
         },
+        "listenerServiceAccountUid": "example-dispatch-listener-uid",
         "principal": "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/subject/ns/example-dispatch/sa/example-dispatch",
         "serviceAccountIssuer": "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-dispatch",
         "serviceAccountSubject": "system:serviceaccount:example-dispatch:example-dispatch",
@@ -6935,6 +6936,7 @@
             ""
           ]
         },
+        "listenerServiceAccountUid": "example-dispatch-listener-uid",
         "principal": "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/subject/ns/example-dispatch/sa/example-dispatch",
         "serviceAccountIssuer": "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-dispatch",
         "serviceAccountSubject": "system:serviceaccount:example-dispatch:example-dispatch",

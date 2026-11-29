@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 
@@ -48,10 +49,13 @@ func setMemberKind(ctx context.Context, args []string, env settingValues, stdout
 	var changed bool
 	if err := access.WriteWithBucket(ctx, database.Pool.Begin, bucket, func(tx pgx.Tx, write *access.BucketWrite) error {
 		var err error
-		member, changed, err = access.SetMemberKind(ctx, tx, write, email, kind, model.Actor{Kind: "system", ID: "envoy-dispatch member-kind"})
+		member, changed, err = access.SetMemberKind(ctx, tx, write, email, kind)
 		return err
 	}); err != nil {
 		fmt.Fprintf(stderr, "member-kind: %v\n", err)
+		if errors.Is(err, access.ErrMemberOwns) {
+			return 2
+		}
 		return 1
 	}
 	if !changed {

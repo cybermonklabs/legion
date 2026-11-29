@@ -9,12 +9,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -73,19 +75,26 @@ var prioritiesReadPlans = []prioritiesReadPlan{
 const prioritiesReadWarmReads = 10
 
 // prioritiesReadServer is a server over the corpus whose pool holds one connection, which runs
-// every statement under plan: store is that pool, which every read of handler runs on, and trace
-// sees what a counted request sends. The connection also runs with
-// pg_stat_statements.track_planning on, so the database's time of a read counts the planning a
-// plan made for its values pays on every run.
+// every statement under plan: requests is the server's request store, opened beside that pool on
+// its settings (store.OpenRequestPoolForTest) and of one connection too, which every read of
+// handler runs on, as production's reads run on the request pool; viewed is alice's viewer, the
+// one the reads run under, under which the harness reads that connection, since a request pool
+// hands out no connection (requestBackend). trace sees what a counted request sends. The
+// connections also run with pg_stat_statements.track_planning on, so the database's time of a
+// read counts the planning a plan made for its values pays on every run.
 type prioritiesReadServer struct {
-	plan    prioritiesReadPlan
-	handler http.Handler
-	store   *store.Store
-	trace   *speedTrace
+	plan     prioritiesReadPlan
+	handler  http.Handler
+	requests *store.Store
+	viewed   context.Context
+	trace    *speedTrace
 }
 
 // newPrioritiesReadServer opens that server over database, whose connections run with JIT off
-// (withJITOff), and stops the test unless its connection does and runs plan's mode.
+// (withJITOff), and stops the test unless its connection does and runs plan's mode. The request
+// store's connection takes its settings from the system store's config, so the system store's
+// connection answers for both; requirePlansRun holds the request connection to plan's mode by the
+// plans it ran.
 func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritiesReadPlan) prioritiesReadServer {
 	t.Helper()
 	held := storetest.Reopened(t, database, func(config *pgxpool.Config) {
@@ -97,7 +106,7 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 		config.ConnConfig.RuntimeParams["pg_stat_statements.track_planning"] = "on"
 	})
 	trace := &speedTrace{}
-	handler, served, _, _ := newRegisteredTestServer(t, testServerOptions{store: held, tracer: trace, identity: headerIdentity(database)})
+	handler, served, deps, _ := newRegisteredTestServer(t, testServerOptions{store: held, tracer: trace, identity: headerIdentity(database)})
 	requireReadCorpusJITOff(t, served, "the one connection the reads under "+plan.called+" run on")
 	var mode string
 	if err := served.Pool.QueryRow(context.Background(), "show plan_cache_mode").Scan(&mode); err != nil {
@@ -106,13 +115,31 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 	if mode != plan.mode {
 		t.Fatalf("the connection of %s runs plan_cache_mode = %s, want %s", plan.called, mode, plan.mode)
 	}
-	return prioritiesReadServer{plan: plan, handler: handler, store: served, trace: trace}
+	return prioritiesReadServer{
+		plan: plan, handler: handler, requests: deps.Store,
+		viewed: testViewer(t, context.Background(), personViewer(t, served, "alice")), trace: trace,
+	}
+}
+
+// requestLayerStatement reports whether sql is one the request layer sends around a read's own
+// statements, the same for every read: the viewer's resolution on the system store, which
+// withViewer makes once per request (access.Resolve), and what the request store sends around the
+// statements it runs under that viewer (store's viewer.go), the begin, the viewer's settings and
+// the commit or rollback. Each takes a round trip of its own, and no handler sends one.
+func requestLayerStatement(sql string) bool {
+	text := strings.ToLower(strings.TrimSpace(sql))
+	return sql == access.VisibleProjectsSQL() ||
+		text == "begin" || strings.HasPrefix(text, "begin ") || text == "commit" || text == "rollback" ||
+		strings.Contains(text, "set_config('dispatch.viewer_sees'")
 }
 
 // counted makes one GET of target as alice on a context the trace counts, holds it to 200 OK,
 // and answers the response, every statement the server sent for it, in the order it sent them,
 // each with the arguments it was sent with, and the round trips it sent them in, as the trace of
-// TestPrioritiesReadSpeed counts them (speedTrace).
+// TestPrioritiesReadSpeed counts them (speedTrace). The request layer's own statements
+// (requestLayerStatement) and their round trips are left out: they are the same for every read,
+// and the viewer's resolution runs on the system store's connection, not on the one the read's
+// statements run on and the harness reads.
 func (s prioritiesReadServer) counted(t *testing.T, target string) (*httptest.ResponseRecorder, []speedStatement, int) {
 	t.Helper()
 	s.trace.take()
@@ -120,7 +147,12 @@ func (s prioritiesReadServer) counted(t *testing.T, target string) (*httptest.Re
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s under %s: status=%d body=%.300s", target, s.plan.called, response.Code, response.Body.String())
 	}
-	sent, roundTrips := s.trace.take()
+	trips := s.trace.roundTrips.take()
+	s.trace.mu.Lock()
+	sent := slices.DeleteFunc(s.trace.sent, func(statement speedStatement) bool { return requestLayerStatement(statement.sql) })
+	s.trace.sent = nil
+	s.trace.mu.Unlock()
+	roundTrips := len(slices.DeleteFunc(trips, requestLayerStatement))
 	if len(sent) == 0 {
 		t.Fatalf("read %s under %s: the trace saw no statement, so nothing would be read of it", target, s.plan.called)
 	}
@@ -180,14 +212,13 @@ func prioritiesReadStatements(sent []speedStatement) []prioritiesReadStatement {
 // requirePlansRun stops the test unless the connection ran each statement at least runs times,
 // every time under the plan it forces: a reading of a run under another plan is no reading of
 // this one. Every statement of the read takes a parameter, so plan_cache_mode decides each of
-// its plans.
+// its plans. It reads the request store's one connection, which the reads ran on.
 func (s prioritiesReadServer) requirePlansRun(t *testing.T, statements []prioritiesReadStatement, runs int) {
 	t.Helper()
-	ctx := context.Background()
 	for _, statement := range statements {
 		var generic, custom int64
 		var parameters int
-		if err := s.store.Pool.QueryRow(ctx,
+		if err := s.requests.Pool.QueryRow(s.viewed,
 			`select generic_plans, custom_plans, cardinality(parameter_types) from pg_prepared_statements where statement = $1`,
 			statement.sql).Scan(&generic, &custom, &parameters); err != nil {
 			t.Fatalf("read how the connection of %s planned %s: %v", s.plan.called, statement.name, err)
@@ -274,25 +305,21 @@ func percentOf(part, whole float64) float64 {
 
 // explain runs statement on the forced plan's connection under EXPLAIN (ANALYZE, BUFFERS), with
 // the arguments it was sent with, prepared so the plan is the one the connection's mode forces,
-// and reads its plan. A plan that reads no shared buffer was not read, and stops the test.
+// and reads its plan. A plan that reads no shared buffer was not read, and stops the test. The
+// connection is the request store's, which the reads ran on, and each statement runs there under
+// alice's viewer, so the plan is the one the reads ran: with the row security policies they meet.
 func (s prioritiesReadServer) explain(t *testing.T, statement prioritiesReadStatement) prioritiesStatementPlan {
 	t.Helper()
-	ctx := context.Background()
-	connection, err := s.store.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the connection of %s: %v", s.plan.called, err)
-	}
-	defer connection.Release()
-	if _, err := connection.Exec(ctx, "prepare priorities_read_statement as "+statement.sql); err != nil {
+	if _, err := s.requests.Pool.Exec(s.viewed, "prepare priorities_read_statement as "+statement.sql); err != nil {
 		t.Fatalf("prepare %s: %v", statement.name, err)
 	}
 	defer func() {
-		if _, err := connection.Exec(ctx, "deallocate priorities_read_statement"); err != nil {
+		if _, err := s.requests.Pool.Exec(s.viewed, "deallocate priorities_read_statement"); err != nil {
 			t.Errorf("deallocate %s: %v", statement.name, err)
 		}
 	}()
 	var raw []byte
-	if err := connection.QueryRow(ctx, "explain (analyze, buffers, format json) execute priorities_read_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
+	if err := s.requests.Pool.QueryRow(s.viewed, "explain (analyze, buffers, format json) execute priorities_read_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
 		t.Fatalf("explain %s under %s: %v", statement.name, s.plan.called, err)
 	}
 	var plans []struct {

@@ -16,6 +16,6 @@ var _ = declareRoute(routeDecl{
 	ID:          &idRoute{Reason: "a personal agent token id"},
 	OAuthScopes: routeScopeSet{model.ScopePerson, model.ScopeApprove},
 	Shape: routeShape{
-		Status: http.StatusOK, Response: model.AgentToken{}, Request: updateAgentTokenInput{},
+		Status: http.StatusOK, Response: model.AgentToken{}, Request: updateAgentTokenScopesInput{},
 	},
 })

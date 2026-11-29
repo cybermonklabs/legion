@@ -520,7 +520,7 @@ cd packages/envoy && LEGION_TEST_PG_DSN=... bash scripts/project-secrets-check.s
 | Caller | What passes |
 | --- | --- |
 | PRIV's pod (`legion-priv-worker`, mapped to PRIV for carol by its exchange entry) | its trade is `named` with `["PRIV"]`; after `agent-secrets enroll --pod --service legion-priv`, `PRIV_KEY` and `PUB_KEY` are granted |
-| carol's session listing PRIV (`AGENT_SECRETS_PROJECTS=PRIV`) on the stack's machine, which no machine registration names | avenue F's refusal (`machine_not_registered` at the trade, `MACHINE_NOT_REGISTERED` at enrollment); before F's check exists, only a `person`-scope token with `["PRIV"]`, and both secrets granted. The line says which branch ran |
+| carol's session listing PRIV (`AGENT_SECRETS_PROJECTS=PRIV`) on the stack's machine, which no machine registration names | Before F's check, the trade returns the developer-box refusal (`invalid_target` naming `PRIV`), and enrollment grants both secrets. With avenue F's check, the trade returns `machine_not_registered` and enrollment returns `MACHINE_NOT_REGISTERED`. |
 | alice's session listing PRIV | her trade is refused (her person cannot see PRIV) and her enrollment is refused `PROJECT_NOT_VISIBLE` |
 | carol's session naming nothing | `PUB_KEY` granted, `PRIV_KEY` denied `project-not-named` |
 | the machine's own session | its trade names no project, `PUB_KEY` granted, `PRIV_KEY` denied `project-not-named` |
@@ -693,7 +693,8 @@ It names the packages as `go list` does under the run's own flags, so a pattern 
 listed package, then `database_skips=N` and, for a run of its own, `go_test_exit=E`. The tests
 `EXPECTED_SKIPS` names in the script skip by their own design in every CI run, which sets the
 database variables and none of what those tests need (a corpus, a seeded database, a built
-Lean model), and are not counted; each line gives its reason, and a line without one
+Lean model, the timing lane's `DISPATCH_BENCH_TIMING`), and are not counted; each line gives
+its reason, and a line without one
 is refused. A report that is missing or empty, one in which a listed package with test files
 holds no test that passed or failed (its tests all skipped, or its `TestMain` returned before
 it ran them), and an `EXPECTED_SKIPS` line whose package is listed but whose test the report
@@ -2079,7 +2080,7 @@ cd packages/envoy && COVERAGE_SCALE_SCRATCH=/scratch COVERAGE_SCALE_SERVE=1 DISP
 
 At S, once the corpus is loaded, analyzed, its issues' sources recorded and the corpus checked, and before the window indexes are built again or anything is counted,
 the test closes every connection to that scale's database and copies it (`create database <name>_serve template <name> strategy file_copy`).
-The load ran with its tables' triggers off, so the copy holds the corpus with every vector and no row of `search_coverage_filled`, `search_coverage_counts`, `search_coverage_deltas` or `search_coverage_issues`:
+The load ran with its tables' triggers off, so the copy holds the corpus with every vector and no row of `search_coverage_project_filled`, `search_coverage_project_counts`, `search_coverage_project_deltas` or `search_coverage_issues`:
 `done_at` is unset, as the first deploy of the counts finds production.
 On a connection of its own, closed before the test goes on, it makes the copy what a production database is beside that:
 autovacuum on `embeddings` as the migrations leave it, every session committing synchronously,

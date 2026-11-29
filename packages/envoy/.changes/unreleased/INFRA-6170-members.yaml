@@ -3,6 +3,10 @@ body: |-
   Operators can use `envoy-dispatch member-kind` to register a person as full or limited before
   their first sign-in, or to change an existing member's kind. Administrators in `DISPATCH_ADMINS`
   can do the same through the API and list members, including those who have not signed in yet.
+  A person who owns a project or an access group is not made limited (`409 MEMBER_OWNS`, exit 2
+  from the command, naming what they own): their projects and groups go to another full member
+  first. A new project's default assignee, who becomes its owner, must be a full member who has
+  signed in (`400 OWNER_NOT_ALLOWED`).
 time: 2026-11-28T21:40:02Z
 custom:
     Issue: INFRA-6170

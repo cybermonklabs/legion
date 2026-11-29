@@ -113,7 +113,7 @@ func TestMeaningScanAppliesTheServersBoundToItsTransaction(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
-	tx, err := directServer(deps).beginMeaningScan(ctx)
+	tx, err := directServer(deps).beginMeaningScan(testViewer(t, ctx, personViewer(t, database, "alice")))
 	if err != nil {
 		t.Fatalf("begin the meaning scan: %v", err)
 	}
@@ -218,8 +218,9 @@ func TestMeaningScanRollsBackWhenASettingFails(t *testing.T) {
 	searchMeaningScan = []string{`set local statement_timeout = 'not a duration'`}
 	t.Cleanup(func() { searchMeaningScan = healthy })
 
+	viewed := testViewer(t, ctx, personViewer(t, database, "alice"))
 	before := database.Pool.Stat().AcquiredConns()
-	tx, err := directServer(deps).beginMeaningScan(ctx)
+	tx, err := directServer(deps).beginMeaningScan(viewed)
 	if err == nil {
 		_ = tx.Rollback(ctx)
 		t.Fatalf("begin the meaning scan over a setting the server refuses = no error, want the failure reported")
