@@ -13,6 +13,9 @@ The daemon client, the claim boot, the `legion` tool's phase ops and the phase r
 
 - `agents/`: the task agents Legion's prompts dispatch.
 
+- `preload/not-dumpable.ts`: the preload a microVM pod's shim names in the agent's `BUN_OPTIONS`, which makes the agent alone not dumpable before Oh My Pi's own code runs.
+  It imports only Bun's and Node's built-in modules: it ships as source, outside the bundle, and the packed package has no `node_modules` to resolve anything else from.
+
 ## Rules
 
 - Build every tool schema field through the injected `pi.zod` (`toolSchema` in `src/tools.ts`):
