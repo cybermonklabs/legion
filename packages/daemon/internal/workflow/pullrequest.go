@@ -155,10 +155,32 @@ func pullRequestNews(before, after record.PullRequest) bool {
 // (record.PullRequest.Task), and the row it is judged against is the one it replaces, its branch's,
 // read whole (record.Store.PullRequestOnBranch): the pull request of one task of an issue never
 // takes the place of another's.
+//
+// It is recorded only on the issue's own branch (claim.IssueBranch) or on a branch that a task of
+// the issue's plan at its generation holds (record.StoredPlan.TaskOfBranch). A branch of a task's
+// shape that no task holds is still the issue's (issueForBranch), but a pull request on it is no
+// task's: recorded, every later event of it would find the row by its number and act on the issue
+// with it, a merge closing an issue of one task while its own pull request is open. So it is
+// logged and records nothing, and no later event of it finds a row.
 func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.PullRequestOpened) (intake.Result, error) {
 	issue, err := e.issueForBranch(ctx, tx, fact.Repo, fact.Branch)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
+	}
+	if fact.Branch != claim.IssueBranch(issue.Key) {
+		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		held := false
+		if stored != nil {
+			_, held = stored.TaskOfBranch(issue.Key, fact.Branch)
+		}
+		if !held {
+			e.logOnCommit(ctx, "workflow: a pull request opened on a branch no task of its issue holds is not recorded",
+				"issue", issue.Key, "generation", issue.Generation, "branch", fact.Branch, "pull_request", fact.Number)
+			return intake.Result{}, nil
+		}
 	}
 	pr := record.PullRequest{Issue: issue.Key, Repo: fact.Repo, Number: fact.Number, Branch: fact.Branch, Base: fact.Base, HeadSHA: fact.HeadSHA,
 		HeadUpdatedAt: fact.UpdatedAt, Failing: []string{}, State: record.PullRequestOpen}

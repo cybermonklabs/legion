@@ -15,9 +15,9 @@ import (
 
 // pullRequestReader is what the reader list pins for one site: each read of an issue's pull request
 // the function makes, in the order the source holds them (pullRequestReads); the class of what it
-// must read, one of the pullRequestClass values; the part of the plan of dispatch://INFRA-4113
-// that makes it read that class (P2 for the readers this part moved); and the behaviour test that
-// holds it, which that part writes.
+// must read, one of the pullRequestClass values; the part of the plan that makes it read that
+// class (P2 for the readers this part moved); and the behaviour test that holds it, which that part
+// writes.
 type pullRequestReader struct {
 	reads []string
 	class pullRequestClass
@@ -25,10 +25,9 @@ type pullRequestReader struct {
 	test  string
 }
 
-// pullRequestClass is what a reader of an issue's pull request must read, as the table of row 4 of
-// the plan section "P2. The pull requests of an issue are keyed by branch" of
-// dispatch://INFRA-4113/artifact/plan-md@v8 gives it. Every class but theIssues names whose pull
-// request among the tasks of the issue the reader reads.
+// pullRequestClass is what a reader of an issue's pull request must read, each class saying what
+// (the constants below). Every class but theIssues names whose pull request among the tasks of the
+// issue the reader reads.
 type pullRequestClass string
 
 const (
@@ -150,7 +149,7 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestTheMergeOfAnIssueIsItsMergingTasksPullRequest"},
 }
 
-// R6 of dispatch://INFRA-6523: the reader list is complete, each reader reads what its row pins,
+// The reader list is complete, each reader reads what its row pins,
 // and nothing reads an issue's pull request that this test does not hold. A row of class theIssues
 // reads only the issue's own pull request and names the later part that moves it; a row of any
 // other class reads none of it and names a behaviour test that a test file of the daemon declares.

@@ -1645,13 +1645,13 @@ func TestConsumeAppliesAPushToAnIssuesBranchAndToABase(t *testing.T) {
 	}
 }
 
-// A push to a branch that is legion/ followed by an issue key (claim.BranchIssue) decodes to the
-// Push the workflow applies to the pull request it records there; a push to a branch of any other
-// shape decodes to the BasePush that says a pull request's base may have moved, since that is the
-// shape of a branch pull requests sit on. A push to a ref that is no branch at all decodes to
-// neither. GitHub's deletion of an issue's branch, a push whose after is record.NoCommit, names no
-// head and decodes to no fact; the deletion of a base is still the BasePush that says the base
-// moved.
+// A push to an issue's own branch, legion/ followed by its key, or to a task's branch,
+// legion/<KEY>.<slug>, each of them the issue's (claim.BranchIssue), decodes to the Push the
+// workflow applies to the pull request it records there; a push to a branch of any other shape
+// decodes to the BasePush that says a pull request's base may have moved, since that is the shape
+// of a branch pull requests sit on. A push to a ref that is no branch at all decodes to neither.
+// GitHub's deletion of an issue's branch, a push whose after is record.NoCommit, names no head and
+// decodes to no fact; the deletion of a base is still the BasePush that says the base moved.
 func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) {
 	t.Parallel()
 	captured := capturedGitHubEnvelope(t, "push.json")

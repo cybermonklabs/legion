@@ -108,6 +108,7 @@ func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
 				}
 				return &prs[0], nil
 			}},
+			{"PullRequestOnBranch", func() (*PullRequest, error) { return records.PullRequestOnBranch(ctx, tx, issue.Key, pr.Branch) }},
 			{"PullRequestByNumber", func() (*PullRequest, error) { return records.PullRequestByNumber(ctx, tx, pr.Repo, pr.Number) }},
 			{"PullRequestByBranch", func() (*PullRequest, error) { return records.PullRequestByBranch(ctx, tx, pr.Repo, pr.Branch) }},
 		} {
@@ -173,11 +174,11 @@ func TestAStoredFenceNamesNotTheHeadOfItsRow(t *testing.T) {
 }
 
 // Only the whole reads load what a pull request remembers of its settled heads (PullRequest,
-// PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestByNumber, PullRequestByBranch);
-// a list read, and a read of the row alone by its issue, its issue's merge, its number or its
-// branch, loads none of it. So a record such a read made is refused by PutPullRequest, with an
-// error that names the read, and the memory the store holds is left as it was: written, it would
-// have deleted every remembered head.
+// PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch, PullRequestByNumber,
+// PullRequestByBranch); a list read, and a read of the row alone by its issue, its issue's merge,
+// its issue and branch, its number or its branch, loads none of it. So a record such a read made
+// is refused by PutPullRequest, with an error that names the read, and the memory the store holds
+// is left as it was: written, it would have deleted every remembered head.
 func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -210,6 +211,10 @@ func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 			return rowOf(row), err
 		}},
 		{"TaskPullRequestRows", func(tx pgx.Tx) ([]PullRequest, error) { return records.TaskPullRequestRows(ctx, tx, issue.Key) }},
+		{"PullRequestRowOnBranch", func(tx pgx.Tx) ([]PullRequest, error) {
+			row, err := records.PullRequestRowOnBranch(ctx, tx, issue.Key, pr.Branch)
+			return rowOf(row), err
+		}},
 		{"PullRequestRowByNumber", func(tx pgx.Tx) ([]PullRequest, error) {
 			row, err := records.PullRequestRowByNumber(ctx, tx, strings.ToUpper(pr.Repo), pr.Number)
 			return rowOf(row), err

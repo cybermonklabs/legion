@@ -18,10 +18,13 @@ import (
 // pull request beside the other's, the one task of a plan, which waits with no branch and so takes
 // the issue's branch at its first start, takes the pull request on the issue's branch, and an issue
 // with no plan rows records its pull request under the task "". A reopen of a task's pull request
-// is that task's again and leaves the other task's row as it was.
+// is that task's again and leaves the other task's row as it was. A pull request opened on a
+// branch of a task's shape that no task holds, legion/LEGION-210.wip beside x's, records nothing.
 //
 // The fault it catches is a write keyed by the issue alone (its control: PutPullRequest replaces
-// each row of the issue, so b's #42 takes the place of a's #41).
+// each row of the issue, so b's #42 takes the place of a's #41), and a pull request recorded on a
+// branch no task holds (its control: pullRequestOpened records a pull request on every branch of
+// the issue's shape, so LEGION-210 holds #45 beside #43).
 func TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -69,6 +72,7 @@ func TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn(t *testing.T) {
 	open("b-opened", 42, "legion/LEGION-209.b", at.Add(time.Minute), false)
 	open("x-opened", 43, "legion/LEGION-210", at, false)
 	open("alone-opened", 44, "legion/LEGION-211", at, false)
+	open("wip-opened", 45, "legion/LEGION-210.wip", at.Add(time.Minute), false)
 	open("a-reopened", 41, "legion/LEGION-209", at.Add(2*time.Minute), true)
 
 	for _, want := range []struct {
@@ -88,13 +92,21 @@ func TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn(t *testing.T) {
 			t.Fatalf("the pull request of task %q of %s = %+v, want #%d at %s: a pull request is its branch's task's", want.task, want.issue, pr, want.number, want.head)
 		}
 	}
-	var every []record.PullRequest
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		var err error
-		every, err = records.TaskPullRequests(ctx, tx, "LEGION-209")
-		return err
-	})
-	if len(every) != 2 {
-		t.Fatalf("the pull requests of LEGION-209 = %+v, want a's and b's alone", every)
+	for _, want := range []struct {
+		issue, why string
+		count      int
+	}{
+		{"LEGION-209", "a's and b's alone", 2},
+		{"LEGION-210", "x's #43 alone: the pull request on legion/LEGION-210.wip, a branch no task holds, records nothing", 1},
+	} {
+		var every []record.PullRequest
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			var err error
+			every, err = records.TaskPullRequests(ctx, tx, want.issue)
+			return err
+		})
+		if len(every) != want.count {
+			t.Fatalf("the pull requests of %s = %+v, want %s", want.issue, every, want.why)
+		}
 	}
 }
