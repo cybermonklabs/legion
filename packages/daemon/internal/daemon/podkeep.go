@@ -172,14 +172,14 @@ func (s *supervision) tellWaitHeld(ctx context.Context, issue, pod string, group
 func (s *supervision) waitingWaiters(issue, pod string, group []supervise.Claim, waiting []record.WaitingStart) []podWaiter {
 	var waiters []podWaiter
 	for _, w := range waiting {
-		slot, lacking, credential := startWait(s.runtime, s.supervisor, issue, pod, w)
+		lack, credential := startWait(s.runtime, s.supervisor, issue, pod, w)
 		key := string(w.Claim)
 		if key == "" {
 			key = string(w.Role)
 		}
 		switch {
-		case lacking != "":
-			waiters = append(waiters, podWaiter{key: key, role: w.Role, made: podMade(slot, w.Role, lacking)})
+		case lack.Lacks():
+			waiters = append(waiters, podWaiter{key: key, role: w.Role, made: podMade(lack)})
 		case credential:
 			waiters = append(waiters, podWaiter{key: key, role: w.Role, made: "before " + launchersWaitedForCredential})
 		}
@@ -197,8 +197,7 @@ func awaitingWaiters(rt runtime.Runtime, issue, pod string, group []supervise.Cl
 		if !awaitsPod(c, pod) {
 			continue
 		}
-		slot := waitSlot(c.Token, c.Role)
-		waiters = append(waiters, podWaiter{key: string(c.Token), role: c.Role, made: podMade(slot, c.Role, podLacking(rt, issue, pod, slot, c.Role))})
+		waiters = append(waiters, podWaiter{key: string(c.Token), role: c.Role, made: podMade(podLacking(rt, issue, pod, waitSlot(c.Token, c.Role), c.Role))})
 	}
 	return waiters
 }

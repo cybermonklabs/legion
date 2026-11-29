@@ -565,8 +565,8 @@ type Claim struct {
 	MessageMarkAt time.Time
 	// AwaitsPod is the live pod this claim's launch waits on, and nil for none: the claim's last
 	// launch try was refused because that pod waits for its update round
-	// (runtime.AwaitingPodRound: a pod built before the exchange identity, or before the
-	// deployment defined the claim's slot or its step's role, runtime.AwaitsPodUpdate, which names
+	// (runtime.AwaitingPodRound: a pod built before the exchange identity, or without the claim's
+	// slot, or before the deployment defined its step's role, runtime.AwaitsPodUpdate, which names
 	// the pod by the claim's own locator), and the claim records no
 	// process (Locator is nil) until a later try starts one. It is memory only, as ProcessGone is:
 	// Machine.Claim and View report it, the daemon's pod-update sweep reads it off the machine of
@@ -4041,9 +4041,10 @@ func (m *Machine) dropStale(event, fence, got, held string) {
 // (runtime.PromptTooLarge, promptRefused) is no launch failure: the claim fails at once, charged
 // nothing, and a start the session store could not answer is charged nothing and tried again
 // (startWaitsForStore), as is one the runtime refused for want of its pod's update round
-// (startWaitsForPodRound): a pod with no exchange identity, or one built before the slot of the
-// claim or the role of its step (runtime.AwaitsPodUpdate). Nor is a launch the runtime refuses
-// because the launcher of the claim's slot was built before the credential wait
+// (startWaitsForPodRound): a pod with no exchange identity, or one built without the slot of the
+// claim, or before the deployment defined the role of its step (runtime.AwaitsPodUpdate). Nor is
+// a launch the runtime refuses because the launcher of the claim's slot was built before the
+// credential wait
 // (runtime.PodRefusal): it is charged nothing, keeps its refusal as the claim's last start
 // failure, and leaves the claim suspended for the daemon, no launch of it tried while that pod
 // stands, until a start resumes it once another pod stands (podRefused, podStillRefuses). A

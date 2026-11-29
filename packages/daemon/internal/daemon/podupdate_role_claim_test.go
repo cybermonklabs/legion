@@ -486,7 +486,7 @@ func TestAWaitOnAPodIsToldByTheClaimsTokenAndWhatThePodLacksOfIt(t *testing.T) {
 		"the decline's notice":    podWaitDeclinedWords(podUpdateIssue, podUpdatePod, roles, made, pods.IdleDecline{Reason: pods.DeclineUnpushedWork}, true),
 		"the pause hold's notice": podWaitPauseHeldWords(podUpdateIssue, podUpdatePod, roles, made),
 		"the notice with no idle release": podWaitWithNoReleaseWords(podUpdateIssue, podUpdatePod, claim.RoleTester,
-			podMade(waitSlot(inChecker, claim.RoleTester), claim.RoleTester, "checker, the slot of the claim's agent")),
+			podMade(runtime.PodLack{Slot: waitSlot(inChecker, claim.RoleTester), Role: claim.RoleTester, SlotLacked: true})),
 	} {
 		if !strings.Contains(words, "made without checker, the slot of the claim's agent") || strings.Contains(words, "defined checker, the slot") {
 			t.Errorf("%s %q does not say the pod was made without the slot checker, or says the deployment defined it", name, words)
@@ -506,25 +506,26 @@ func TestAWaitOnAPodIsToldByTheClaimsTokenAndWhatThePodLacksOfIt(t *testing.T) {
 func TestAWaitSaysThePodWasMadeWithoutASlotAndBeforeARole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		slot    claim.Agent
-		role    claim.Role
-		lacking string
-		want    string
+		name   string
+		slot   claim.Agent
+		role   claim.Role
+		lacked []claim.Role
+		want   string
 	}{
-		{"a role's own claim", claim.Agent(checkerRole), checkerRole, "checker", "before the deployment defined checker"},
-		{"the role of a key's agent's step", claim.Agent(claim.RoleImplementer), checkerRole, "checker, the role of its step",
+		{"a role's own claim", claim.Agent(checkerRole), checkerRole, []claim.Role{checkerRole}, "before the deployment defined checker"},
+		{"the role of a key's agent's step", claim.Agent(claim.RoleImplementer), checkerRole, []claim.Role{checkerRole},
 			"before the deployment defined checker, the role of its step"},
-		{"the slot of a key's agent", "checker", claim.RoleTester, "checker, the slot of the claim's agent",
+		{"the slot of a key's agent", "checker", claim.RoleTester, []claim.Role{"checker"},
 			"without checker, the slot of the claim's agent"},
-		{"the slot and the role", "checker", "auditor", "checker, the slot of the claim's agent, and auditor, the role of its step",
+		{"the slot and the role", "checker", "auditor", []claim.Role{"checker", "auditor"},
 			"without checker, the slot of the claim's agent, and auditor, the role of its step"},
-		{"nothing the runtime answers", claim.Agent(claim.RoleImplementer), checkerRole, "", "before the deployment defined checker, the role of its step"},
+		{"nothing the runtime answers", claim.Agent(claim.RoleImplementer), checkerRole, nil, "before the deployment defined checker, the role of its step"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := podMade(tc.slot, tc.role, tc.lacking); got != tc.want {
-				t.Errorf("podMade(slot %q, role %q, %q) = %q, want %q", tc.slot, tc.role, tc.lacking, got, tc.want)
+			lack := runtime.PodLacks(func(name claim.Role) bool { return slices.Contains(tc.lacked, name) }, tc.slot, tc.role)
+			if got := podMade(lack); got != tc.want {
+				t.Errorf("podMade(%#v, what PodLacks found of slot %q and role %q with %v lacked) = %q, want %q", lack, tc.slot, tc.role, tc.lacked, got, tc.want)
 			}
 		})
 	}

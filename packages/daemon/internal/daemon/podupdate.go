@@ -4242,37 +4242,37 @@ func (s *supervision) startsWaitingForPod(ctx context.Context, issue string) (ma
 func (s *supervision) waitingStartDrift(issue, pod string, waiting []record.WaitingStart) runtime.DriftReasons {
 	var reasons runtime.DriftReasons
 	for _, start := range waiting {
-		slot, lacking, credential := startWait(s.runtime, s.supervisor, issue, pod, start)
-		if lacking != "" {
-			reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingStartReason(start.Role, pod, lacking)})
+		lack, credential := startWait(s.runtime, s.supervisor, issue, pod, start)
+		if lack.Lacks() {
+			reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingStartReason(start.Role, pod, lack.String())})
 		}
 		if credential {
-			reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftCredentialWait, Text: credentialWaitReason(start.Role, slot, pod)})
+			reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftCredentialWait, Text: credentialWaitReason(start.Role, lack.Slot, pod)})
 		}
 	}
 	return reasons
 }
 
 // startWait is what start, a start of waiting, waits on in pod, issue's pod, by waitingStartDrift's
-// two tests: the slot it is read in, lacking, what the pod was built without of that slot and the
-// role of its step (runtime.PodLacks), "" for nothing, and credential, whether its claim is one the
-// daemon supervises and the pod's launcher of its slot was built before the credential wait. It is
-// the one reading of whether a start waits on the pod, which the walk dates a decline of the pod
-// by too (waitBegan), so a start of either kind is dated as it opens the round. A runtime with no
-// pods, and no pod, answer nothing.
-func startWait(rt runtime.Runtime, sup *supervisor, issue, pod string, start record.WaitingStart) (slot claim.Agent, lacking string, credential bool) {
-	slot = waitSlot(start.Claim, start.Role)
-	lacking = podLacking(rt, issue, pod, slot, start.Role)
+// two tests: lack, what the pod was built without of the slot the start is read in (lack.Slot) and
+// the role of its step (runtime.PodLacks), which lacks neither where it waits on neither, and
+// credential, whether its claim is one the daemon supervises and the pod's launcher of its slot was
+// built before the credential wait. It is the one reading of whether a start waits on the pod,
+// which the walk dates a decline of the pod by too (waitBegan), so a start of either kind is dated
+// as it opens the round. A runtime with no pods, and no pod, answer nothing.
+func startWait(rt runtime.Runtime, sup *supervisor, issue, pod string, start record.WaitingStart) (lack runtime.PodLack, credential bool) {
+	slot := waitSlot(start.Claim, start.Role)
+	lack = podLacking(rt, issue, pod, slot, start.Role)
 	podRoles, ok := rt.(runtime.IssuePodRoles)
 	if !ok || pod == "" {
-		return slot, lacking, false
+		return lack, false
 	}
 	if _, supervised := sup.Machine(start.Claim); supervised {
 		if live, waits, err := podRoles.SlotWaitsForCredential(issue, slot); err == nil && !waits && live == pod {
 			credential = true
 		}
 	}
-	return slot, lacking, credential
+	return lack, credential
 }
 
 // waitSlot is the slot a wait of a claim token on a step of role is read in: the token's slot
@@ -4285,53 +4285,54 @@ func waitSlot(token claim.Token, role claim.Role) claim.Agent {
 	return claim.Agent(role)
 }
 
-// podLacking is what pod, issue's pod, was built without of slot and role, in runtime.PodLacks's
-// words, as the runtime still says the issue's live pod is pod (livePodLacking): the one reading of
-// what a start or a claim waits on in the pod, by the claim's slot and its step's role. It is ""
+// podLacking is what pod, issue's pod, was built without of slot and role (runtime.PodLacks), as
+// the runtime still says the issue's live pod is pod (livePodLacking): the one reading of what a
+// start or a claim waits on in the pod, by the claim's slot and its step's role. It lacks neither
 // where the pod lacks neither, where the issue's live pod is another, for no pod and for a runtime
 // with no pods.
-func podLacking(rt runtime.Runtime, issue, pod string, slot claim.Agent, role claim.Role) string {
+func podLacking(rt runtime.Runtime, issue, pod string, slot claim.Agent, role claim.Role) runtime.PodLack {
+	none := runtime.PodLack{Slot: slot, Role: role}
 	podRoles, ok := rt.(runtime.IssuePodRoles)
 	if !ok || pod == "" {
-		return ""
+		return none
 	}
-	live, lacking := livePodLacking(podRoles, issue, slot, role)
+	live, lack := livePodLacking(podRoles, issue, slot, role)
 	if live != pod {
-		return ""
+		return none
 	}
-	return lacking
+	return lack
 }
 
 // livePodLacking is what the issue's live pod lacks of a launch whose claim runs in slot on a step
-// of role (runtime.PodLacks over podRoles.PodLacksRole), and that pod's uid; "" and "" where it
-// lacks neither. It is the one read of PodLacks over the runtime: the walk's (podLacking) and the
+// of role (runtime.PodLacks over podRoles.PodLacksRole), and that pod's uid, "" where it lacks
+// neither. It is the one read of PodLacks over the runtime: the walk's (podLacking) and the
 // outbox's start's (roleWaitsForItsPod).
-func livePodLacking(podRoles runtime.IssuePodRoles, issue string, slot claim.Agent, role claim.Role) (pod, lacking string) {
-	lacking = runtime.PodLacks(func(name claim.Role) bool {
+func livePodLacking(podRoles runtime.IssuePodRoles, issue string, slot claim.Agent, role claim.Role) (pod string, lack runtime.PodLack) {
+	lack = runtime.PodLacks(func(name claim.Role) bool {
 		uid, lacks := podRoles.PodLacksRole(issue, name)
 		if lacks {
 			pod = uid
 		}
 		return lacks
 	}, slot, role)
-	return pod, lacking
+	return pod, lack
 }
 
-// podMade is how a wait on an issue's pod says the pod was made, where runtime.PodLacks found that
-// it lacks lacking of a launch whose claim runs in slot on a step of role: "before the deployment
-// defined" the role where it lacks the role alone (a claim named for its role, whose slot is that
-// role, among them), and "without" what it lacks where that names the slot of a key's agent, which
-// the plan names and no deployment defines. "" is read as the role alone: a claim whose launch
-// waits on the pod where the runtime answers nothing it lacks (awaitingWaiters). The role alone is
-// PodLacks's own answer for a pod that lacks that role and nothing else, so these words keep to
-// PodLacks's. A start's wait (roleWaitsForItsPod), the notice of it (podWaitPrefix) and the notices
-// of the waits the walk tells (awaitingWaiters, tellPauseHeldWait) all say it.
-func podMade(slot claim.Agent, role claim.Role, lacking string) string {
-	roleAlone := runtime.PodLacks(func(name claim.Role) bool { return name == role }, slot, role)
-	if lacking == "" || lacking == roleAlone {
-		return "before the deployment defined " + roleAlone
+// podMade is how a wait on an issue's pod says the pod was made, of lack, what runtime.PodLacks
+// found the pod lacks of a launch whose claim runs in lack.Slot on a step of lack.Role: "without"
+// what it lacks where that names the slot of a key's agent, which the plan names and no deployment
+// defines, and otherwise "before the deployment defined" the role, in PodLacks's words for a pod
+// that lacks that role and nothing else (a claim named for its role, whose slot is that role,
+// among them). A lack of neither is read as the role alone: a claim whose launch waits on the pod
+// where the runtime answers nothing it lacks (awaitingWaiters). A start's wait
+// (roleWaitsForItsPod), the notice of it (podWaitPrefix) and the notices of the waits the walk
+// tells (awaitingWaiters, tellPauseHeldWait) all say it.
+func podMade(lack runtime.PodLack) string {
+	if lack.SlotLacked {
+		return "without " + lack.String()
 	}
-	return "without " + lacking
+	lack.RoleLacked = true
+	return "before the deployment defined " + lack.String()
 }
 
 // dateStartWaits dates the wait of each start of waiting, the starts that wait for their issue's
@@ -4373,7 +4374,7 @@ func (s *supervision) dateStartWaits(waiting map[string][]record.WaitingStart, n
 func waitBegan(rt runtime.Runtime, sup *supervisor, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, dated map[record.WaitingStart]time.Time) time.Time {
 	var oldest time.Time
 	for _, w := range waiting {
-		if _, lacking, credential := startWait(rt, sup, issue, pod, w); lacking != "" || credential {
+		if lack, credential := startWait(rt, sup, issue, pod, w); lack.Lacks() || credential {
 			oldest = olderWait(oldest, dated[w])
 		}
 	}
@@ -4394,9 +4395,10 @@ func olderWait(oldest, at time.Time) time.Time {
 }
 
 // awaitingRoleDrift is a reason of runtime.DriftRoles for each claim of group whose launch waits on
-// pod, issue's pod (supervise.Claim.AwaitsPod), where the runtime says that pod holds the slot the
-// claim runs in (claim.Token.Slot) but not the role the claim holds now (supervise.Claim.Role,
-// claims.role), as the runtime's refusal of that launch read the two (runtime.PodLacks). PodDrift
+// pod, issue's pod (supervise.Claim.AwaitsPod), where that pod holds the slot the claim runs in
+// (claim.Token.Slot) but not the role the claim holds now (supervise.Claim.Role, claims.role), as
+// runtime.PodLacks answers it of the two (podLacking), the answer the runtime's refusal of that
+// launch read too. PodDrift
 // reads a claim's pod for its slot (the Sandbox runtime's launcherOf), so it names a slot the pod
 // lacks, and a role claim's own name, but never the role a keyed agent's claim was re-roled to:
 // such a claim, launched with no start row (an operator's resume, a retry, fresh_session), would
@@ -4404,21 +4406,13 @@ func olderWait(oldest, at time.Time) time.Time {
 // its role, adds none here: PodDrift's reason is its own, read for its slot (the Sandbox runtime's
 // rolesDrift).
 func awaitingRoleDrift(rt runtime.Runtime, issue, pod string, group []supervise.Claim) runtime.DriftReasons {
-	podRoles, ok := rt.(runtime.IssuePodRoles)
-	if !ok || pod == "" {
-		return nil
-	}
-	lacks := func(name claim.Role) bool {
-		live, lacks := podRoles.PodLacksRole(issue, name)
-		return lacks && live == pod
-	}
 	var reasons runtime.DriftReasons
 	for _, c := range group {
 		if !awaitsPod(c, pod) {
 			continue
 		}
-		slot := claim.Role(waitSlot(c.Token, c.Role))
-		if slot == c.Role || lacks(slot) || !lacks(c.Role) {
+		lack := podLacking(rt, issue, pod, waitSlot(c.Token, c.Role), c.Role)
+		if claim.Role(lack.Slot) == lack.Role || lack.SlotLacked || !lack.RoleLacked {
 			continue
 		}
 		reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: awaitingClaimReason(c.Token, c.Role, pod)})

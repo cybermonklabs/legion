@@ -106,8 +106,8 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // a round. A pod whose template says nothing this daemon can read is replaced at the launch
 // instead, as every drifted pod was before the round.
 //
-// A live pod built before the slot of this launch's claim or the role of its step, a name the
-// deployment defined since, is kept too, and this launch is not started in it: the launch writes
+// A live pod built without the slot of this launch's claim, or before the deployment defined the
+// role of its step, is kept too, and this launch is not started in it: the launch writes
 // nothing and waits for that pod's update round or its release (runtime.AwaitsPodUpdate). Such
 // drift drains (runtime.DriftRoles): every role the pod was built with keeps working in it. A start
 // waits on it all the same. A start with a row waits on its row (internal/daemon's
@@ -364,19 +364,19 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// round's reading that keeps the pod, and tells the issue it stays, would be followed at once
 	// by this launch's replacement of it (the Legion reviewer's point 10).
 	//
-	// A pod this launch would keep that was built before the deployment defined the slot the
-	// launching claim runs in or the role of its step (lacks, runtime.PodLacks over templateLacks)
+	// A pod this launch would keep that was built without the slot the launching claim runs in, or
+	// before the deployment defined the role of its step (lacks, runtime.PodLacks over templateLacks)
 	// has no launcher, Secret or volume of that slot, or none of that role's own resources, so its
 	// bindings are not read for a replacement: replacing it would end every role in it and delete
 	// the issue's disk with whatever they did not push. An update round that is over still
 	// replaces it below, and otherwise the launch waits for the pod's round or its release
 	// (runtime.AwaitsPodUpdate).
 	held := templateRoles(s)
-	lacks := ""
+	var lacks runtime.PodLack
 	if !replace {
 		lacks = runtime.PodLacks(templateLacks(s), slot, spec.Role)
 	}
-	if !replace && lacks == "" {
+	if !replace && !lacks.Lacks() {
 		bound, err := r.launcherBound(bounded, s, pod, &l)
 		if err != nil {
 			return fail("read its pod's launcher bindings", err)
@@ -421,19 +421,20 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	if !replace {
-		// A pod it would keep that was built before the deployment defined the slot this claim
-		// runs in (claim.Token.Slot, its agent's name) or the role of its step has no launcher,
-		// Secret or volume of that slot, or none of that role's own resources (its role_config_files
-		// overlays; lacks, above), so the launch writes nothing and waits for the pod's update round
-		// or its release (PodLacksRole, rolesDrift), naming what the pod lacks. The refusal names
+		// A pod it would keep that was built without the slot this claim runs in
+		// (claim.Token.Slot, its agent's name), or before the deployment defined the role of its
+		// step, has no launcher, Secret or volume of that slot, or none of that role's own
+		// resources (its role_config_files overlays; lacks, above), so the launch writes nothing
+		// and waits for the pod's update round or its release (PodLacksRole, rolesDrift), naming
+		// what the pod lacks. The refusal names
 		// the pod as dispatchCredential's does, by the locator this launch's process in it would
 		// have had, which carries the claim's token (runtime.AwaitsPodUpdate, an AwaitingPodRound
 		// too): the supervisor charges nothing and keeps that pod on the claim, and the daemon's
 		// update round reads the pod's drift through it for the claim's slot and opens over it. A
 		// launch whose slot and role the template holds goes on.
-		if lacks != "" {
+		if lacks.Lacks() {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim,
-				runtime.AwaitsPodUpdate(r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation), spec.Issue, lacks))
+				runtime.AwaitsPodUpdate(r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation), spec.Issue, lacks.String()))
 		}
 		// The pod is kept, so this role is started as that pod was built rather than as the
 		// configuration now reads (keptBy): a drifted pod carries neither an enrollment nor an

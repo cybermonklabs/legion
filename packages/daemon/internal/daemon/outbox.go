@@ -3651,7 +3651,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if !ok {
 			return fmt.Errorf("start %s of %s: its claim token %s names no slot of a pod", payload.Role, issue.Key, token)
 		}
-		if err := r.roleWaitsForItsPod(ctx, row, issue, slot, payload.Role); err != nil {
+		if err := r.roleWaitsForItsPod(ctx, row, issue, slot, startRole(payload)); err != nil {
 			return err
 		}
 		// A child carried into a tree of its own — a finished root's hand-over, or a person's label
@@ -5131,14 +5131,15 @@ func (r *outbox) pausedCancel() store.ReleaseCancelPause {
 // the architect to the turn it reads the finding in (workflow's retroWakeOwed) rather than suspend
 // it.
 //
-// The resume that carries the retro's run names the retro's role (workflow.RetroAgentRole), the
-// role the close's start of the retro names, and not role, the role the claim held when the cancel
-// read it: every start that carries the run gives its claim the role it names (the outbox's
-// readyClaimForStart). A key's agent can hold the role of another step at the cancel, and the
+// The resume names role, the role the claim held when the cancel read it, as a wake of a released
+// claim names the role the claim held (workflow's wakeReleased). The resume that carries the
+// retro's run names it too: every start of the retro's agent gives its claim the retro's role
+// (workflow.RetroAgentRole), whatever role it names (the outbox's readyClaimForStart), so a key's
+// agent that held the role of another step at the cancel works the retro in the retro's role. The
 // close's start of the retro, queued before the cancel, can run before this resume and give the
-// claim the retro's role; a resume in the earlier role would take it back while the claim works
-// the retro. RoundNamed is read of role all the same, since it says what the task carries, and the
-// task of a dropped wake was written for the role the claim held then.
+// claim that role; the resume then finds the claim in it and asks nothing of it. RoundNamed is read
+// of role, since it says what the task carries, and the task of a dropped wake was written for the
+// role the claim held then.
 func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
 	return func(token claim.Token, role claim.Role, generation uint64, wake store.DroppedWake) (store.IdleReleaseRow, error) {
 		task := workflow.CancelledWakeTask(wake.Kind, wake.Detail, wake.Task)
@@ -5147,9 +5148,6 @@ func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
 		}
 		start := record.SuperviseRequest{Op: "start", Tree: tree, Role: role, Claim: token, Generation: generation, Task: task,
 			RoundNamed: task != "" && role == claim.RoleReviewer, RetroRun: wake.RetroRun}
-		if wake.RetroRun != 0 {
-			start.Role = workflow.RetroAgentRole()
-		}
 		if wake.RetroWake {
 			start.RetroWake, start.WakeKind, start.WakeDetail = true, wake.Kind, wake.Detail
 		}
@@ -5966,11 +5964,11 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 	if !ok {
 		return nil
 	}
-	pod, lacking := livePodLacking(podRoles, issue.Key, slot, role)
-	if lacking == "" {
+	pod, lack := livePodLacking(podRoles, issue.Key, slot, role)
+	if !lack.Lacks() {
 		return nil
 	}
-	made := podMade(slot, role, lacking)
+	made := podMade(lack)
 	prefix, err := r.podWaitPrefix(ctx, row, issue.Key, pod, role, made)
 	if err != nil {
 		return err

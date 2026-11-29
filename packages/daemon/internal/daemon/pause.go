@@ -647,7 +647,7 @@ func (p *projectPause) lackedClaims(hold store.PausePodHold) []claim.Token {
 			continue
 		}
 		slot := waitSlot(token, role)
-		if _, lacking := livePodLacking(podRoles, hold.Issue, slot, role); lacking != "" {
+		if _, lack := livePodLacking(podRoles, hold.Issue, slot, role); lack.Lacks() {
 			lacked = append(lacked, token)
 			continue
 		}
