@@ -695,7 +695,7 @@ export function AgentTokensSection(): ReactNode {
             disabled={!projects.isSuccess || createToken.isPending}
             options={projectKeys}
             selected={newProjects}
-            subject="new token"
+            subject="the token to make"
             onChange={setNewProjects}
           />
           <p className={`mt-1 text-xs ${textSecondaryOnCanvas}`}>

@@ -74,12 +74,17 @@ test("mints a token with the selected projects", async () => {
         "A token reaches every public project. List a project so that the token still reaches it when the project is private."
       )
     ).toBeInTheDocument();
-    const picker = screen.getByRole("button", { name: /^Projects for new token/ });
+    const picker = screen.getByRole("button", {
+      name: "Projects for the token to make (0 selected)",
+    });
+    // The browser's non-exact lookup must find only the submit button.
+    expect(screen.getByRole("button", { name: /new token/i })).toHaveAttribute("type", "submit");
     await waitFor(() => expect(picker).toBeEnabled());
     await user.click(picker);
     await user.click(screen.getByRole("option", { name: "CORE" }));
     await user.click(screen.getByRole("option", { name: "OPS" }));
     await user.keyboard("{Escape}");
+    expect(picker).toHaveAccessibleName("Projects for the token to make (2 selected)");
     await pressNewToken(user, "reviewer");
     await waitFor(() =>
       expect(create).toHaveBeenCalledWith(
