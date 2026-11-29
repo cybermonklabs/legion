@@ -83,6 +83,25 @@ test("ProofDocument creates the editor on the synced document as the signed-in u
   }
 });
 
+test("ProofDocument reveals the editor once bound even when the live document holds no block", async () => {
+  const { connections, editors, sync, view } = renderProofDocument({
+    fake: fakeDocumentRuntime(),
+  });
+
+  try {
+    await sync();
+    expect(connections[0]?.doc.getXmlFragment("prosemirror").length).toBe(0);
+    await waitFor(() => expect(editors).toHaveLength(1));
+    await act(async () => {
+      await settle();
+    });
+    expect(editors[0]?.revealed).toBe(true);
+    expect(editors[0]?.root.style.display).not.toBe("none");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("ProofDocument focuses a block named by the document hash after the editor is ready", async () => {
   const originalHash = window.location.hash;
   window.history.replaceState(null, "", "#b-block-1");

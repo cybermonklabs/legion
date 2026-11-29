@@ -46,6 +46,10 @@ export interface FakeEditor {
    *  undefined before it has handed it anything; the real plugin reads a block's text through
    *  `scan` and reports what it found through `onKeys`, which a test does in its place. */
   references: EditorReferences | null | undefined;
+  /** Whether the host has shown the editor's root (`reveal`), which the real editor keeps
+   *  hidden from creation until its first batch that holds a block, or until the host calls
+   *  `reveal`. */
+  revealed: boolean;
   /** What the host last handed the editor to host its reference picker with
    *  (`setReferencePicker`), or undefined before it has handed it anything; the real plugin
    *  reports the text before the caret through `onCaret` and offers it the document's keys,
@@ -130,6 +134,13 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
     return connection;
   };
   const createEditor: CreateEditor = async (root, options) => {
+    // The real editor's root is hidden from creation until its first batch that holds a block,
+    // or until the host calls `reveal` (`@legion/proof-editor`'s `constructProofEditor` and
+    // `reveal`), so the fake's is too: a host that never revealed its editor would otherwise be
+    // the only one with nothing to show for it. It is an inline `display` set and removed again,
+    // as the real one is, rather than a value read off the root and written back, which a second
+    // creation in the same element would read as `none`.
+    root.style.setProperty("display", "none");
     for (const [name, value] of Object.entries(editorAttributes)) {
       root.setAttribute(name, value);
     }
@@ -148,6 +159,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       references: undefined,
       referencePicker: undefined,
       root,
+      revealed: false,
       selectionEmpty: true,
       selectedBlock: null,
       viewProps: { nodeViews: {} },
@@ -166,6 +178,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       },
       destroy() {
         editor.destroyed = true;
+        root.style.removeProperty("display");
       },
       focusBlock(blockId: string) {
         editor.focusedBlocks.push(blockId);
@@ -183,6 +196,10 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       },
       retypeMark() {
         return { refused: "missing" as const };
+      },
+      reveal() {
+        editor.revealed = true;
+        root.style.removeProperty("display");
       },
       setActiveBlocks() {},
       setBlockMarks(marks: readonly BlockMark[]) {

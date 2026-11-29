@@ -1025,6 +1025,9 @@ export function ProofDocument({
                   }
                   editor = handle;
                   editorRef.current = handle;
+                  // `@legion/proof-editor` keeps the root hidden until a batch draws a block, so
+                  // an empty document stays hidden until the host reveals it.
+                  handle.reveal();
                   setEditorHandle(handle);
                   onEditorHandleRef.current?.(handle);
                   disposeEditorBindings = bindEditor(handle, connection);
