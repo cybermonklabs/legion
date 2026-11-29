@@ -117,7 +117,7 @@ func TestTheImageReadAnswersThreeWays(t *testing.T) {
 		{
 			name: "unread: the Sandbox holds no pod",
 			change: func(t *testing.T, g *rig, name string) {
-				g.hold.Store(true)
+				g.setHold(true)
 				if err := g.kube.Tracker().Delete(podsGVR, testNamespace, name); err != nil {
 					t.Fatal(err)
 				}
