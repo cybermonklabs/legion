@@ -1126,14 +1126,15 @@ func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.
 // done once a park moved it, the done that ends a request waiting for its merge read
 // (closedHistoryMove keeps a person's request first), a done on a child a door kept a request on
 // at done with the status todo (KeepRequest), and a done on an issue the record holds closed while
-// Dispatch showed another status (dispatchIssue's status fence). It ends each open reason the done
-// may end by the one rule personClosedPast follows (record.Store.CloseDefectsByPerson): a request
-// of a person ends only on that person's own done, or any person's where its door named none.
-// person is the done's person (intake.DispatchIssue.DispatchUser), empty for a session's done the
-// daemon takes as a person's move. Where the done leaves a request of a person open, one message
-// names each such request and the act that ends it (requestLeftOpen); where it leaves none, it
-// posts nothing. It writes no stored wait, no change and no status: the leave that follows, where
-// one does, writes the issue as for any done.
+// Dispatch showed another status, which dispatchIssue's status fence lets through to the one path
+// of a done, after sessionStatusWrite. It ends each open reason the done may end by the one rule
+// personClosedPast follows (record.Store.CloseDefectsByPerson): a request of a person ends only on
+// that person's own done, or any person's where its door named none. person is the done's person
+// (intake.DispatchIssue.DispatchUser), empty for a session's done the daemon takes as a person's
+// move. Where the done leaves a request of a person open, one message names each such request and
+// the act that ends it (requestLeftOpen); where it leaves none, it posts nothing. It writes no
+// stored wait, no change and no status: the leave that follows, where one does, writes the issue as
+// for any done.
 func (e *Engine) doneOnClosed(ctx context.Context, tx pgx.Tx, issue record.Issue, person string) error {
 	ended, left, err := e.store.CloseDefectsByPerson(ctx, tx, issue.Key, person, e.now())
 	if err != nil || len(ended) == 0 && len(left) == 0 {
@@ -1167,7 +1168,9 @@ func leftOpen(left []record.Defect) (string, []int64) {
 // the person who asked, or any person where its door named none, sets it to icebox and then to
 // done, which the daemon takes (doneOnClosed). The icebox is a park: it ends no request and, unlike
 // a person's backlog of a closed issue whose merge is unknown, confirms nothing (closedHistoryMove).
-// It holds at most 25 words and no semicolon.
+// It keeps a running check too: a park of a closed child whose pull request merged spares its
+// checking role and keeps its pod while that check runs, as the close did (leave). The sentence
+// holds at most 25 words and no semicolon.
 func requestLeftOpen(request record.Defect) string {
 	if request.Person == "" {
 		return fmt.Sprintf("Request %d stays open: only a person, not a session, ends it with no pull request, by setting %s to icebox, then to done.",

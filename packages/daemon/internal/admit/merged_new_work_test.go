@@ -1799,3 +1799,112 @@ func TestARequestAfterAParkedChangeLeavesNoRequestBehind(t *testing.T) {
 		})
 	}
 }
+
+// mnwRequestEnd is how key's one request row stands: the person it keeps as its asker, and whether
+// a merge ended it, or a withdrawal with its reason. It fails the test unless key holds one.
+func mnwRequestEnd(t *testing.T, pool *pgxpool.Pool, key string) (person string, merged bool, withdrawn string) {
+	t.Helper()
+	if err := pool.QueryRow(context.Background(), `select person, merged_at is not null, coalesce(withdraw_reason, '')
+		from defects where issue = $1 and kind = 'request'`, key).Scan(&person, &merged, &withdrawn); err != nil {
+		t.Fatalf("read the one request of %s: %v", key, err)
+	}
+	return person, merged, withdrawn
+}
+
+// A person's request its asker's backlog kept rides the rerun the asker's todo takes as today. A
+// person's todo on a closed root with no proof of its merge waits for the merge read. The asker's
+// backlog ends the read, keeps the request as its row with its asker and confirms that the work
+// never merged, so the asker's todo re-admits the root (readmit). The re-admission carries the kept
+// request at its new generation, so the rerun's merge ends it and the judge of the close starts no
+// change for it. Left carried by no change, it was a reason once the rerun merged, and the judge
+// started a change on it with nobody asking.
+func TestAKeptRequestEndsWithTheMergeOfTheRerunItsAskersTodoTakes(t *testing.T) {
+	pool := migratedPool(t)
+	admission := quiet(t, 4)
+	putIssue(t, pool, mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1))
+	mnwGate(t, pool, mnwRoot)
+	seedLifecycle(t, pool, mnwRoot)
+	mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
+	mnwWaits(t, pool, mnwRoot, 1, record.RequesterPerson)
+	mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "backlog", mnwSeq+2, "person"), mnwMove(mnwRoot, "", "todo", mnwSeq+3, "person"))
+	if got := issue(t, pool, mnwRoot); got.Generation != 2 || got.NextChange != 0 || got.NextChanges != 0 || got.Phase == phase.Done ||
+		got.Phase == phase.Verifying {
+		t.Fatalf("%s after a-person's backlog and todo stands at generation %d in %s, change %d of %d; want today's rerun at generation 2, no change",
+			mnwRoot, got.Generation, got.Phase, got.NextChange, got.NextChanges)
+	}
+	if requests := mnwRequests(t, pool, mnwRoot); len(requests) != 1 || requests[0].role != record.RequesterPerson || requests[0].carriedBy != 2 {
+		t.Errorf("the requests of %s after the rerun started = %+v, want a-person's, carried by the rerun 2", mnwRoot, requests)
+	}
+
+	rcMerging(t, pool, mnwRoot, 30)
+	rcMerge(t, pool, admission, mnwRoot, 30)
+	rcRead(t, pool, admission, mnwRoot, 2, time.Second, rcCheck(mnwRoot, 30, ""))
+
+	if got := issue(t, pool, mnwRoot); got.Generation != 2 || got.NextChange != 0 || got.NextChanges != 0 {
+		t.Fatalf("%s after the rerun merged with its check passing stands at generation %d in %s, change %d of %d; want generation 2 and no change",
+			mnwRoot, got.Generation, got.Phase, got.NextChange, got.NextChanges)
+	}
+	if person, merged, withdrawn := mnwRequestEnd(t, pool, mnwRoot); person != "a-person" || !merged || withdrawn != "" {
+		t.Fatalf("a-person's request after the rerun merged = person %q, merged %t, withdrawn %q; want it ended by the rerun's merge", person, merged, withdrawn)
+	}
+}
+
+// A person's request another person's done left open ends on the asker's icebox, then done, as
+// the close's message says, with the admission recording each move after the engine as the daemon
+// does. Another person's done leaves it open in two places: the change a person's request started
+// on a closed child of a running tree, and a person's request that waits for its merge read, which
+// that done keeps as its row. The asker's icebox ends nothing, and the asker's done ends the
+// request: no change starts, no merge read stands, and nothing confirms that the work never merged.
+func TestTheAskersIceboxThenDoneEndsARequestLeftOpen(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		merged bool
+		// generation and changes are where the child stands once another person's done closed it.
+		generation uint64
+		changes    int
+	}{
+		{name: "the change a person's request started", merged: true, generation: 2, changes: 1},
+		{name: "a person's request that waited for its merge read", generation: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := quiet(t, 4)
+			mnwClosedChild(t, pool, false)
+			if tc.merged {
+				mnwSnapshot(t, pool, mnwChild)
+			}
+			mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "person"))
+			closed := mnwMove(mnwChild, mnwRoot, "done", mnwSeq+2, "")
+			closed.PersonActor = "b-person"
+			mnwMoves(t, pool, admission, closed)
+			if person, merged, withdrawn := mnwRequestEnd(t, pool, mnwChild); person != "a-person" || merged || withdrawn != "" {
+				t.Fatalf("a-person's request after b-person's done = person %q, merged %t, withdrawn %q; want it open: only a-person's own done ends it",
+					person, merged, withdrawn)
+			}
+
+			mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "icebox", mnwSeq+3, "person"))
+			if _, _, withdrawn := mnwRequestEnd(t, pool, mnwChild); withdrawn != "" {
+				t.Fatalf("a-person's request after a-person's icebox is withdrawn %q, want it open: a park ends no request", withdrawn)
+			}
+			mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "done", mnwSeq+4, "person"))
+
+			if _, _, withdrawn := mnwRequestEnd(t, pool, mnwChild); withdrawn != record.DefectClosedByPerson {
+				t.Fatalf("a-person's request after a-person's icebox and done is withdrawn %q, want %s", withdrawn, record.DefectClosedByPerson)
+			}
+			if got := issue(t, pool, mnwChild); got.Phase != phase.Done || got.Generation != tc.generation || got.NextChange != 0 || got.NextChanges != tc.changes {
+				t.Fatalf("%s after a-person's icebox and done stands in %s at generation %d, change %d of %d; want done at %d with %d changes: none started",
+					mnwChild, got.Phase, got.Generation, got.NextChange, got.NextChanges, tc.generation, tc.changes)
+			}
+			if read, standing := mnwPending(t, pool, mnwChild); standing {
+				t.Fatalf("%s holds the merge read %+v after a-person's done, want none", mnwChild, read)
+			}
+			var confirmed bool
+			if err := pool.QueryRow(context.Background(), `select never_merged_confirmed from issues where key = $1`, mnwChild).Scan(&confirmed); err != nil {
+				t.Fatal(err)
+			}
+			if confirmed {
+				t.Fatalf("%s holds a confirmation that its work never merged after a-person's icebox and done, want none", mnwChild)
+			}
+		})
+	}
+}

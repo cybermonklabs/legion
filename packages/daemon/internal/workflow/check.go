@@ -143,9 +143,12 @@ func (e *Engine) checksMerge(check record.ProductionCheck, merge record.Merge) b
 // close's term does not never leaves such an issue waiting on an opening that nothing makes. A
 // check of generation 0 is of a pull request that merged under an older binary, and a pull
 // request merges once. A re-entry and a re-admission delete the merged pull request rows, so the
-// new run's merge is another. The one way back to the same merge at a new generation, a next
-// change that ends with no pull request (endChange), comes after a stay in verifying under this
-// release, whose check this release opened with both fields.
+// new run's merge is another. A next change that ends with no pull request (endChange) comes back
+// to the same merge at a new generation. One that starts from verifying under this release finds
+// the check this release opened with both fields. One a request starts from done (D17) can find
+// the check of the merge that closed under an older binary, so StartNextChange gives that check the
+// generation the change leaves, and at the change's end this rule reads it as another generation's
+// check and the check of the change's own generation opens.
 func (e *Engine) checkOfMerge(check *record.ProductionCheck, generation uint64, merge record.Merge) bool {
 	return check != nil && (check.OpenedGeneration == 0 || check.OpenedGeneration == generation) && e.checksMerge(*check, merge)
 }

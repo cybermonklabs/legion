@@ -336,15 +336,17 @@ func requestRow(issue record.Issue, req Request, now time.Time) record.Defect {
 }
 
 // KeepRequest keeps req, a request for new work on issue that no change carries yet, as its row
-// (requestRow), with who asked and which person. Two places keep one. A door keeps the request on
+// (requestRow), with who asked and which person. Three places keep one. A door keeps the request on
 // a child that its tree cannot place now (RequestInPlace) and that no label hands over, where the
 // record decided that its work merged (RouteRequest) or the merge read found the merge: at done its
 // tree's run starts the change it asked for (StartRequestedChange, with a request that reaches the
-// todo the record took), and in verifying the judge of the close does once its tree runs. And a
-// move out of todo that ends a person's request waiting for its merge read keeps that request
-// (closedHistoryMove). The row stands carried by no change until a change carries it. A request of
-// a person ends with no pull request only on its asker's own done, or any person's where it names
-// none (personClosedPast, doneOnClosed).
+// todo the record took), and in verifying the judge of the close does once its tree runs. A later
+// request of a person while a person's request waits for its merge read is kept beside it
+// (pendingRequestEvent), and the change the read starts carries both. And a move out of todo that
+// ends a person's request waiting for its merge read keeps that request (closedHistoryMove). The
+// row stands carried by no change until a change carries it, or the rerun a request takes as today
+// does (CarryKeptRequests). A request of a person ends with no pull request only on its asker's own
+// done, or any person's where it names none (personClosedPast, doneOnClosed).
 func (e *Engine) KeepRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, req Request) error {
 	if _, err := e.store.PutDefect(ctx, tx, requestRow(issue, req, e.now())); err != nil {
 		return err
@@ -359,6 +361,34 @@ func (e *Engine) KeepRequest(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // uncarried.
 func keptRequest(d record.Defect) bool {
 	return d.Kind == record.DefectKindRequest && d.CarriedBy == 0
+}
+
+// CarryKeptRequests carries each open request of key kept as its row (keptRequest) by generation,
+// the new generation of the run a request takes on today's path: a child's re-entry (ReenterChild)
+// and admission's re-admission (admit's readmit). A person's backlog that ends a request waiting
+// for its merge read keeps that request, and the todo after it reruns the work as today. That run
+// answers the request, so its merge ends it (record.Store.MergeDefects), and the judge of its close
+// counts it as no reason of a next change (changeReasons). Left carried by no change, it would be a
+// reason once the run merged, and the judge would start one more change with nobody asking. A
+// request an earlier generation carried stays as it is: a re-admission leaves that carry, which the
+// judge reads by record.CarriedNow.
+func (e *Engine) CarryKeptRequests(ctx context.Context, tx pgx.Tx, key string, generation uint64) error {
+	open, err := e.store.OpenDefects(ctx, tx, key)
+	if err != nil {
+		return err
+	}
+	var kept []int64
+	for _, defect := range open {
+		if keptRequest(defect) {
+			kept = append(kept, defect.ID)
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	e.logOnCommit(ctx, "workflow: the rerun a request takes as today carries the requests kept on its issue", "issue", key,
+		"generation", generation, "requests", kept)
+	return e.store.CarryDefects(ctx, tx, key, generation, kept)
 }
 
 // requestedChangeReasons is each of open, an issue's open reasons, that the change a request
@@ -380,11 +410,17 @@ func requestedChangeReasons(open []record.Defect) []record.Defect {
 // pendingRequestEvent is a newer Dispatch event of an issue whose request waits for its merge
 // read (record.Store.PendingMergeRead). Any such event asks one read of the issue's links, since a
 // person ends the wait by linking the merged pull request. A later request by a person, a move to
-// todo the route made for them or a status move of theirs, makes the pending request the
-// person's: its asker, its text and its person replace the row's. A later request of a session,
-// the controller's or an architect's, changes none of them, nor does an edit, an echo or the
-// listing. An issue whose record, read in this transaction, shows no such request
-// (Issue.MergeReadWaits) writes nothing.
+// todo the route made for them (the operator's grant among them) or a status move of theirs,
+// reaches the pending request by who asked for it. A pending request of the controller or of an
+// architect becomes the person's: the later request's asker, text and person replace the row's
+// (record.Store.TakeOverMergeRead), and so does a later request of the same Dispatch user over a
+// pending request of that person, which keeps its asker and person and takes the later text. A
+// pending request of any other person keeps its asker, its text and its person, since only its
+// asker's own done ends it: the later request is kept as its own row (KeepRequest), which the
+// change the read starts carries beside it (StartRequestedChange). A later request of a session,
+// the controller's or an architect's, changes nothing, nor does an edit, an echo or the listing.
+// An issue whose record, read in this transaction, shows no such request (Issue.MergeReadWaits)
+// writes nothing.
 func (e *Engine) pendingRequestEvent(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
 	if !issue.MergeReadWaits {
 		return nil
@@ -397,13 +433,20 @@ func (e *Engine) pendingRequestEvent(ctx context.Context, tx pgx.Tx, issue recor
 	if fact.Status != "todo" || !moved || fact.PersonActor == "" {
 		return nil
 	}
+	pending, err := e.store.PendingMergeRead(ctx, tx, issue.Key)
+	if err != nil || pending == nil {
+		return err
+	}
 	req := RequestOf(fact)
+	if pending.Read.Requester == record.RequesterPerson && (req.Person == "" || req.Person != pending.Read.Person) {
+		return e.KeepRequest(ctx, tx, issue, req)
+	}
 	taken, err := e.store.TakeOverMergeRead(ctx, tx, issue.Key, req.Requester, req.Text, req.Person)
 	if err != nil || !taken {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a person's later request takes over the request that waits for its merge read", "issue", issue.Key,
-		"person", fact.PersonActor)
+		"person", fact.PersonActor, "requester", pending.Read.Requester)
 	return nil
 }
 
@@ -416,15 +459,16 @@ func (e *Engine) pendingRequestEvent(ctx context.Context, tx pgx.Tx, issue recor
 // its record holds no proof of its merge, only a person's backlog in Dispatch moves it as today: a
 // Dispatch user's own event (intake.DispatchIssue.DispatchUser). It records that person's
 // confirmation that the work never merged (record.Store.ConfirmNeverMerged): the next todo takes
-// today's rerun. The operator's backlog through its grant (the daemon's own write) confirms
-// nothing: under `controller: operator` the controller's agent holds the operator's token too, so
-// the grant proves no person. Every other move of it, a person's icebox or triage and any move by
-// the operator's grant, a controller, an architect, a session, the boot listing or an event of no
-// actor, keeps the record's own status done with the observation, so the next request is again a
-// closed issue's, and answers true: nothing leaves the workflow again. A done after such a move,
-// other than the daemon's own write, changes no status of the record, and dispatchIssue's status
-// fence takes it to doneOnClosed. A done move, and every move of an issue whose merge is known or
-// that never closed, goes on as today.
+// today's rerun, which carries the request kept here (CarryKeptRequests). The operator's backlog
+// through its grant (the daemon's own write) confirms nothing: under `controller: operator` the
+// controller's agent holds the operator's token too, so the grant proves no person. Every other
+// move of it, a person's icebox or triage and any move by the operator's grant, a controller, an
+// architect, a session, the boot listing or an event of no actor, keeps the record's own status
+// done with the observation, so the next request is again a closed issue's, and answers true:
+// nothing leaves the workflow again. A done after such a move, other than the daemon's own write,
+// is a move all the same, since Dispatch showed another status: dispatchIssue takes it on the one
+// path of a done, and its leave ran at the close. A done move, and every move of an issue whose
+// merge is known or that never closed, goes on as today.
 func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
 	pending, err := e.store.PendingMergeRead(ctx, tx, issue.Key)
 	if err != nil {
@@ -432,8 +476,7 @@ func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.
 	}
 	if pending != nil {
 		if pending.Read.Requester == record.RequesterPerson {
-			kept := Request{Requester: pending.Read.Requester, Text: pending.Read.Request, Person: pending.Read.Person}
-			if err := e.KeepRequest(ctx, tx, issue, kept); err != nil {
+			if err := e.KeepRequest(ctx, tx, issue, requestOfRead(pending.Read)); err != nil {
 				return false, err
 			}
 		}
@@ -467,10 +510,10 @@ func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.
 
 // MergeReadRequest is the standing request a merge read's fact answers (intake.MergeRead), read
 // again under the fact lock: the issue as its record holds it and who asked, what and which person,
-// from the standing merge_read row as it stands now, never from the executor's copy (D17, "The
-// merge read", step 4). It answers false where the fact applies to nothing: the record holds
-// another generation, the issue is no longer at done with the status todo, or no row of the fact's
-// generation stands.
+// from the standing merge_read row as it stands now (requestOfRead), never from the executor's copy
+// (D17, "The merge read", step 4). It answers false where the fact applies to nothing: the record
+// holds another generation, the issue is no longer at done with the status todo, or no row of the
+// fact's generation stands.
 func (e *Engine) MergeReadRequest(ctx context.Context, tx pgx.Tx, fact intake.MergeRead) (record.Issue, Request, bool, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || issue.Generation != fact.Generation || issue.Phase != phase.Done || issue.Status != "todo" {
@@ -480,7 +523,14 @@ func (e *Engine) MergeReadRequest(ctx context.Context, tx pgx.Tx, fact intake.Me
 	if err != nil || pending == nil || pending.Read.Generation != fact.Generation {
 		return record.Issue{}, Request{}, false, err
 	}
-	return *issue, Request{Requester: pending.Read.Requester, Text: pending.Read.Request, Person: pending.Read.Person}, true, nil
+	return *issue, requestOfRead(pending.Read), true, nil
+}
+
+// requestOfRead is the request read, a standing merge_read row, keeps: who asked, its text and the
+// person who asked. The read's apply (MergeReadRequest) and a move that ends the read
+// (closedHistoryMove) both take the request from it.
+func requestOfRead(read record.MergeRead) Request {
+	return Request{Requester: read.Requester, Text: read.Request, Person: read.Person}
 }
 
 // mergeRead applies the merge read's answer (intake.MergeRead) under the fact lock, where its

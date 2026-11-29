@@ -52,13 +52,16 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 // StartRequestedChange, each of which decides place first.
 //
 // In order: an open production check of the issue is closed as not run, with no claim retirement
-// and no IssueSuspend, since the change's own roles work in that pod; the reasons are marked as
-// carried by the new generation, so the merge of this change ends them and no later reason starts
-// a second change for them; the record takes its next generation in place, at admitted with the
-// status todo, the merge snapshot, the number of the merge the change follows
-// (Issue.NextChangeFollows), the mark of the close on checks and the count of changes carried; the
-// generation's facts are cleared with the gate kept (record.Store.ClearChangeGeneration),
-// so the change asks no person to approve the design again; and the owning architect is told.
+// and no IssueSuspend, since the change's own roles work in that pod, while a closed check of the
+// issue's merge that names no generation, as one that closed under an older binary does, takes the
+// generation the change leaves (checkOfMerge): the change's end with no pull request then opens
+// the check of the change's own generation (endChange); the reasons are marked as carried by the
+// new generation, so the merge of this change ends them and no later reason starts a second change
+// for them; the record takes its next generation in place, at admitted with the status todo, the
+// merge snapshot, the number of the merge the change follows (Issue.NextChangeFollows), the mark of
+// the close on checks and the count of changes carried; the generation's facts are cleared with
+// the gate kept (record.Store.ClearChangeGeneration), so the change asks no person to approve the
+// design again; and the owning architect is told.
 //
 // It raises the issue's own generation and never its tree's, so a root's next change keeps each
 // member's queued idle release, its suspension and its design-news credits, and leaves the tree's
@@ -81,10 +84,19 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return nil, err
 	}
-	if check != nil && check.Open() {
+	switch {
+	case check == nil:
+	case check.Open():
 		if err := e.markCheckClosed(ctx, tx, check, record.CheckNotRun, ""); err != nil {
 			return nil, err
 		}
+	case check.OpenedGeneration == 0 && check.Generation == 0 && e.checksMerge(*check, issue.Merge):
+		check.Generation, check.OpenedGeneration = issue.Generation, issue.Generation
+		if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
+			return nil, err
+		}
+		e.logOnCommit(ctx, "workflow: a check of the merge that names no generation takes the generation the next change leaves", "issue", issue.Key,
+			"generation", issue.Generation, "mergeCommit", check.MergeSHA)
 	}
 	// A request is a reason of its own kind, written here or kept by its door until this change
 	// starts (KeepRequest), and carried by the change it starts, so the checks that passed before

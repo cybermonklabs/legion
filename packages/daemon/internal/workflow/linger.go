@@ -46,11 +46,14 @@ import (
 // merged child, which holds the pod while that child's check of its generation and merge is still
 // to open or open; a check that closed already, as one that closed while the child waited in
 // verifying, leaves the pod to the close, which writes the one IssueSuspend where nothing else is
-// spared (podFree). It opens the retro once its stops are queued (openRetroAfterClose); the
-// retro's end stops that agent and writes the suspension (finishRetroAfterClose). A retro running
-// at the close keeps its turn, and the agent of a retro after an earlier close that is still open
-// is spared by any later move of the issue too. A root whose park lingered its tree leaves no
-// second time, but its later done is the close that owes its retro.
+// spared (podFree). A later park of the closed child, the icebox a close's message asks of the
+// asker of a request it left open (requestLeftOpen), spares that role and keeps the pod as the
+// close did, so a running check goes on; only a done opens the check. It opens the retro once its
+// stops are queued (openRetroAfterClose); the retro's end stops that agent and writes the
+// suspension (finishRetroAfterClose). A retro running at the close keeps its turn, and the agent of
+// a retro after an earlier close that is still open is spared by any later move of the issue too. A
+// root whose park lingered its tree leaves no second time, but its later done is the close that
+// owes its retro.
 //
 // A member's leave may be the last one a merged issue above it waited for: an issue whose pull
 // request merged stands in verifying while any issue beneath it is in the workflow (its close's
@@ -181,7 +184,12 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if err != nil {
 		return err
 	}
-	merged := status == "done" && pr != nil && pr.State == record.PullRequestMerged
+	// A done of a child whose pull request merged is its close. A later park of the closed child
+	// (phase.Done), the icebox a close's message asks of the asker of a request left open
+	// (requestLeftOpen), keeps what that close kept of a check that still runs.
+	merged := pr != nil && pr.State == record.PullRequestMerged
+	closing := status == "done" && merged
+	parked := status != "done" && merged && issue.Phase == phase.Done
 	op := record.SuperviseOp("suspend")
 	if status == "done" {
 		op = "issue_close"
@@ -192,7 +200,8 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	// holds it while the child's check of this generation and merge is still to open or open; a
 	// check that closed already, as one that closed while the child waited in verifying, closed
 	// the checking role's claim and deleted nothing of the pod, so the close writes the one
-	// IssueSuspend (podFree).
+	// IssueSuspend (podFree). A park of the closed child opens no check, so it spares the checking
+	// role and keeps the pod while the check is open, and acts as any park otherwise.
 	var spared []claim.Role
 	if plan.kind != retroCloseNone {
 		spared = spareRole(spared, plan.agent)
@@ -201,15 +210,16 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		return err
 	}
 	podFree := len(spared) == 0
-	if merged && e.checkRole() != "" {
+	if (closing || parked) && e.checkRole() != "" {
 		check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
 		if err != nil {
 			return err
 		}
-		if check == nil || check.Open() || !e.checkOfMerge(check, issue.Generation, mergeOf(issue, *pr)) {
+		running := check != nil && check.Open()
+		if running || closing && (check == nil || !e.checkOfMerge(check, issue.Generation, mergeOf(issue, *pr))) {
 			podFree = false
 		}
-		if !slices.Contains(spared, e.checkRole()) {
+		if (closing || running) && !slices.Contains(spared, e.checkRole()) {
 			spared = append(spared, e.checkRole())
 		}
 	}
@@ -280,7 +290,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if err := e.openRetroAfterClose(ctx, tx, issue, plan, pr); err != nil {
 		return err
 	}
-	if !merged {
+	if !closing {
 		return nil
 	}
 	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)

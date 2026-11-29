@@ -157,10 +157,13 @@ func (r *waitRig) answered(issue string, generation uint64, merge record.Merge) 
 // read, and survives every later event while it waits: a rank change and a label change before the
 // read lands lose nothing, and the read starts one change carrying the request as it stood. Each
 // request keeps who asked, its text and the person who asked (record.MergeRead.Person, then
-// record.Defect.Person) through the read. A person's later request makes the pending request the
-// person's, before the read's first turn and after its fact was prepared. A later request of a
-// session, the controller's or an architect's, changes neither the person nor the text, and
-// neither does an event a session wrote.
+// record.Defect.Person) through the read. A person's later request makes the controller's pending
+// request the person's, before the read's first turn and after its fact was prepared. No later
+// request writes its asker over a pending request of a person: the operator's grant asking again
+// keeps its own request as its row, the pending request keeps a-person, and another person's done
+// ends the kept one, which names nobody, and leaves a-person's open. A later request of a session,
+// the controller's or an architect's, changes neither the person nor the text, and neither does an
+// event a session wrote.
 func TestAPendingRequestSurvivesItsUnreadMergeRead(t *testing.T) {
 	t.Parallel()
 
@@ -269,6 +272,35 @@ func TestAPendingRequestSurvivesItsUnreadMergeRead(t *testing.T) {
 			t.Fatalf("the request row names the person %q, want a-person", got.person)
 		}
 	})
+
+	t.Run("the operator's later request keeps a person's pending request with its asker", func(t *testing.T) {
+		t.Parallel()
+		rig := newWaitRig(t, "")
+		closedChild(t, rig, false)
+		rig.fact(todoBy("person", 2))
+		asker := rig.waitsOn(waitChild, record.RequesterPerson)
+		operator := todoBy("operator", 3)
+		rig.fact(operator)
+		if again := rig.waitsOn(waitChild, record.RequesterPerson); again.Request != asker.Request || again.Person != "a-person" {
+			t.Fatalf("the pending request after the operator's = %q of %q, want a-person's, %q of a-person", again.Request, again.Person, asker.Request)
+		}
+		kept := rig.requests(waitChild)
+		if len(kept) != 1 || kept[0].role != record.RequesterPerson || kept[0].person != "" || kept[0].carriedBy != 0 ||
+			kept[0].text != RequestOf(operator).Text {
+			t.Fatalf("the requests of %s after the operator's = %+v, want the operator's kept as its own row, naming nobody, carried by no change",
+				waitChild, kept)
+		}
+		done := todoBy("", 4)
+		done.Status, done.Type, done.PersonActor = "done", "issue.closed", "b-person"
+		rig.fact(done)
+		got := rig.requests(waitChild)
+		if len(got) != 2 || got[0].id != kept[0].id || got[0].withdrawn != record.DefectClosedByPerson ||
+			got[1].person != "a-person" || got[1].text != asker.Request || got[1].withdrawn != "" {
+			t.Fatalf("the requests of %s after b-person's done = %+v, want the operator's ended %s and a-person's kept open with its asker",
+				waitChild, got, record.DefectClosedByPerson)
+		}
+		closeMessage(t, rig, waitChild, got[1], true)
+	})
 }
 
 // A MergeRead fact of the pending row's issue and generation applies under the fact lock: it saves
@@ -364,7 +396,15 @@ func TestAMergeReadAnswerKeepsTheNewerSnapshot(t *testing.T) {
 // its read. A request a door kept on a stranded child at done ends on its asker's own done. Once
 // another person's done closed the issue, or a move of the controller left the record holding it
 // closed, the asker sets it to icebox, then to done, which ends the request, confirms nothing of
-// its merge and starts no change.
+// its merge and starts no change. The icebox keeps the closed child's running production check:
+// its checking role is not suspended and its pod stays, as at the close.
+//
+// A person's request its asker's backlog kept, with that person's confirmation that the work never
+// merged, rides the rerun the asker's todo then takes as today (ReenterChild): the rerun carries it
+// at its own generation, so the rerun's merge ends it and the judge of the close starts no change
+// for it. A done of an agent of the running tree on a closed child the record holds closed, while
+// Dispatch shows the controller's backlog, is set back as any such session's done
+// (sessionStatusWrite): it ends nothing and posts no message of a close.
 func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	t.Parallel()
 
@@ -620,6 +660,60 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		}
 	})
 
+	t.Run("a person's request its asker's backlog kept ends with the merge of the rerun the asker's todo takes", func(t *testing.T) {
+		t.Parallel()
+		rig := newWaitRig(t, "")
+		closedChild(t, rig, false)
+		rig.fact(todoBy("person", 2))
+		rig.waitsOn(waitChild, record.RequesterPerson)
+		backlog := todoBy("person", 3)
+		backlog.Status = "backlog"
+		observe(t, rig, backlog)
+		observe(t, rig, todoBy("person", 4))
+		if got := rig.issue(waitChild); got.Generation != changeGeneration || got.Phase != phase.Admitted || got.NextChange != 0 || got.NextChanges != 0 {
+			t.Fatalf("%s after a-person's backlog and todo stands at generation %d in %s, change %d of %d; want today's rerun at generation %d at admitted, no change",
+				waitChild, got.Generation, got.Phase, got.NextChange, got.NextChanges, changeGeneration)
+		}
+		if got := rig.requests(waitChild); len(got) != 1 || got[0].person != "a-person" || got[0].carriedBy != changeGeneration || got[0].withdrawn != "" {
+			t.Errorf("the requests of %s after the rerun started = %+v, want a-person's, open and carried by the rerun %d", waitChild, got, changeGeneration)
+		}
+		rig.changeMerges(waitChild, 44, waitLaterMerge, headThree)
+		rig.readAt(waitChild, changeGeneration, answerOf(waitChild, nil, passing("c-after", waitLaterMerge)))
+		rig.noChange(waitChild, changeGeneration)
+		if rows := rig.defectRows(waitChild); len(rows) != 1 || rows[0].kind != record.DefectKindRequest || rows[0].carriedBy != changeGeneration ||
+			!rows[0].merged || rows[0].withdrawn {
+			t.Fatalf("the reasons of %s after the rerun merged = %+v, want a-person's request ended by that merge", waitChild, rows)
+		}
+	})
+
+	t.Run("an agent's done on a closed child of a running tree is set back and ends nothing", func(t *testing.T) {
+		t.Parallel()
+		rig := newWaitRig(t, "")
+		closedChild(t, rig, false)
+		seedClaimSession(t, rig.pool, reviewClaim, "ses-reviewer")
+		rig.fact(todoBy("person", 2))
+		rig.waitsOn(waitChild, record.RequesterPerson)
+		backlog := todoBy("controller", 3)
+		backlog.Status = "backlog"
+		observe(t, rig, backlog)
+		done := closedBy("", 4)
+		done.ActorSession = "ses-reviewer"
+		observe(t, rig, done)
+		if got := rig.requests(waitChild); len(got) != 1 || got[0].person != "a-person" || got[0].withdrawn != "" {
+			t.Errorf("the requests of %s after the agent's done = %+v, want a-person's open", waitChild, got)
+		}
+		if found := closeMessages(t, rig, waitChild); len(found) != 0 {
+			t.Errorf("the messages of the close of %s = %q, want none: an agent's done on a running tree is set back", waitChild, found)
+		}
+		if rig.firstID(waitChild, "dispatch_status", "kind", string(record.ReassertStatusRow)) == 0 {
+			t.Errorf("%s holds no status write that sets the agent's done back, want one", waitChild)
+		}
+		iceboxThenDone(t, rig, "a-person", 4)
+		if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != record.DefectClosedByPerson {
+			t.Fatalf("the request after a-person's icebox and done = %+v, want it ended %s", got, record.DefectClosedByPerson)
+		}
+	})
+
 	t.Run("another person's done ends the controller's request that waits for its merge read", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, "")
@@ -712,11 +806,13 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 
 	t.Run("after another person's done the asker's icebox, then done ends the request and starts no change", func(t *testing.T) {
 		t.Parallel()
-		rig := newWaitRig(t, "")
+		rig := newWaitRig(t, claim.RoleTester)
 		lingeringRoot(t, rig)
 		rig.seedChild(waitChild, phase.Merging, "retro")
 		rig.mergeChild()
 		rig.stands(waitChild, phase.Verifying, "testing")
+		// The child's check of its merge runs: its look holds the checking role and the pod.
+		rig.seedCheck(waitChild, waitGeneration, waitChildMerge, "")
 		request := keptBy(t, rig, todoBy("person", 2))
 		observe(t, rig, closedBy("b-person", 3))
 		if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != "" {
@@ -726,7 +822,30 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		if act := "setting " + waitChild + " to icebox, then to done"; !strings.Contains(body, act) {
 			t.Fatalf("the message of the close of %s = %q, want it to name the asker's act %q", waitChild, body, act)
 		}
-		iceboxThenDone(t, rig, "a-person", 3)
+		// checkerSuspends is the number of suspends of the checking role queued on the child.
+		checkerSuspends := func() int {
+			count := 0
+			for _, row := range superviseRowsOf(t, rig.pool, waitChild, "suspend") {
+				if row.Role == claim.RoleTester {
+					count++
+				}
+			}
+			return count
+		}
+		suspended, pods := checkerSuspends(), len(issueSuspensions(t, rig.pool, waitChild))
+		icebox := closedBy("a-person", 4)
+		icebox.Status, icebox.Type = "icebox", "issue.updated"
+		observe(t, rig, icebox)
+		if got := checkerSuspends(); got != suspended {
+			t.Errorf("the suspends of %s's checking role after a-person's icebox = %d, want %d: the icebox keeps its running check", waitChild, got, suspended)
+		}
+		if got := len(issueSuspensions(t, rig.pool, waitChild)); got != pods {
+			t.Errorf("the issue suspensions of %s after a-person's icebox = %d, want %d: the running check keeps the pod", waitChild, got, pods)
+		}
+		if check := rig.check(waitChild); !check.Open() {
+			t.Errorf("the check of %s after a-person's icebox = %+v, want it open", waitChild, check)
+		}
+		observe(t, rig, closedBy("a-person", 5))
 		if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != record.DefectClosedByPerson {
 			t.Fatalf("the request after a-person's icebox and done = %+v, want it ended %s", got, record.DefectClosedByPerson)
 		}
@@ -815,5 +934,36 @@ func TestAnOperatorsRequestEndsOnAPersonsOwnDone(t *testing.T) {
 				closeMessage(t, rig, waitChild, request[0], false)
 			}
 		})
+	}
+}
+
+// A next change a request starts from done, which ends with no pull request, opens the check of
+// its own generation, even where the issue's check of its merge closed under an older binary that
+// wrote no generation on it (opened_generation and generation 0). The change's start gives that
+// check the generation the change leaves (StartNextChange), so at the change's end the check of the
+// merge is another generation's and the check of the change's generation opens (endChange,
+// openCheck). Read as every generation's check, the old check stood for the change's, nothing
+// opened one, and the close, which waits for a check of the issue's generation, waited for good.
+func TestAChangeFromDoneOpensTheCheckOfItsGenerationOverAnOlderBinarysCheck(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, claim.RoleTester)
+	closedChild(t, rig, true)
+	rig.seedCheck(waitChild, 0, waitChildMerge, record.CheckRecorded)
+	rig.fact(todoBy("controller", 2))
+	rig.started(waitChild, changeGeneration, 1)
+	request := rig.requests(waitChild)
+	if len(request) != 1 || request[0].role != claim.RoleController {
+		t.Fatalf("the requests of %s = %+v, want one of the controller", waitChild, request)
+	}
+	rig.withdraw(waitChild, request[0].id, "the work is done: #43 holds it")
+	rig.readAt(waitChild, changeGeneration, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
+	if got := rig.issue(waitChild); got.Phase != phase.Verifying || got.NextChange != 0 || got.Generation != changeGeneration {
+		t.Fatalf("%s stands in %s with change %d at generation %d after the withdrawal, want the change %d ended in verifying",
+			waitChild, got.Phase, got.NextChange, got.Generation, changeGeneration)
+	}
+	if check := rig.check(waitChild); !check.Open() || check.Generation != changeGeneration || check.OpenedGeneration != changeGeneration ||
+		check.MergeSHA != waitChildMerge {
+		t.Fatalf("the production check of %s after the change ended = %+v, want the check of generation %d open at the merge %s",
+			waitChild, check, changeGeneration, waitChildMerge)
 	}
 }

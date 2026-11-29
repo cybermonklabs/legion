@@ -1788,6 +1788,13 @@ func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored rec
 // a root's own todo then finds its tree back in the workflow (no linger, the root at admitted and
 // todo) and stops nothing of it, while a child's leaves the tree it moved out of to stop and close
 // as a report's end would.
+//
+// A re-admission that runs the issue again, every one but a carried orphan's, is the rerun a
+// request takes as today where the work never merged, so the new generation carries each request
+// kept on the issue that no change carries (workflow's CarryKeptRequests): the rerun's merge ends
+// them, and the judge of its close starts no change for them. A carried orphan's run goes on where
+// it stood, past its merge where it waits in verifying, so a request kept on it stays a reason the
+// judge of that close takes.
 func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, carry bool) error {
 	if stored.Generation == ^uint64(0) {
 		return fmt.Errorf("re-admit %s: generation overflows", stored.Key)
@@ -1857,6 +1864,11 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	}
 	if err := a.engine.EndOpenRetro(ctx, tx, stored); err != nil {
 		return fmt.Errorf("end the open retro of re-admitted %s: %w", stored.Key, err)
+	}
+	if !orphan {
+		if err := a.engine.CarryKeptRequests(ctx, tx, stored.Key, stored.Generation); err != nil {
+			return fmt.Errorf("carry the kept requests of re-admitted %s: %w", stored.Key, err)
+		}
 	}
 	// The re-admission is a new generation of the tree: this write changes the generation, the
 	// phase, the status and, below, the facts of every issue under the root, which is news of

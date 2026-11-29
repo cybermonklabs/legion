@@ -564,8 +564,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 	}
 	// A request that waits for its merge read hears each newer event of its issue, an edit among
-	// them (D17): any of them asks one read of the links, and a person's later request takes the
-	// pending one over (pendingRequestEvent).
+	// them (D17): any of them asks one read of the links, and a person's later request takes over a
+	// pending request of the controller or an architect, or is kept beside a pending request of a
+	// person (pendingRequestEvent).
 	if err := e.pendingRequestEvent(ctx, tx, *issue, fact); err != nil {
 		return intake.Result{}, err
 	}
@@ -573,13 +574,11 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// an edit, which it leaves to the observation admission records (admit's recordObservation).
 	// One such event is still a move: a done in Dispatch, not the daemon's own write, on an issue at
 	// done that the record holds closed while Dispatch showed another status, as closedHistoryMove
-	// keeps a closed issue over a move that confirms nothing. That done ends what a done may end
-	// (doneOnClosed). A done on an issue whose record status is not done takes the same call in the
-	// branch below, so the two never both run.
-	if fact.Status == issue.Status {
-		if fact.Status == record.DoneStatus && issue.Phase == phase.Done && fact.Status != issue.DispatchStatus && !fact.DaemonActor {
-			return intake.Result{}, e.doneOnClosed(ctx, tx, *issue, fact.DispatchUser())
-		}
+	// keeps a closed issue over a move that confirms nothing. That done goes on below, on the one
+	// path every done takes: a session's write the workflow does not act on is set back
+	// (sessionStatusWrite), and any other done ends what a done may end (doneOnClosed).
+	closedAgain := fact.Status == record.DoneStatus && issue.Phase == phase.Done && fact.Status != issue.DispatchStatus && !fact.DaemonActor
+	if fact.Status == issue.Status && !closedAgain {
 		return intake.Result{}, nil
 	}
 	// An event carries the whole issue, so it writes a status only when its status differs from the
@@ -612,8 +611,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		// A done ends each open reason it may end, and a request of a person only on that person's
 		// own done (DispatchUser). On an issue that waits for its checks, or whose next change is
 		// open, it is the close of D16's door 6, which names what waited (personClosedPast). On an
-		// issue at done no wait of the close stands (doneOnClosed). One whose record already holds
-		// done took that call at the status fence above and never reaches this branch.
+		// issue at done no wait of the close stands (doneOnClosed). A done on an issue whose record
+		// already holds done, which the status fence above lets through, leaves no second time: the
+		// close that wrote that status ran the leave.
 		if fact.Status == record.DoneStatus {
 			switch {
 			case issue.Phase == phase.Verifying || record.OnNextChange(*issue):
@@ -624,6 +624,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 				if err := e.doneOnClosed(ctx, tx, *issue, fact.DispatchUser()); err != nil {
 					return intake.Result{}, err
 				}
+			}
+			if issue.Status == record.DoneStatus {
+				return intake.Result{}, nil
 			}
 		}
 		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status)
@@ -1032,6 +1035,11 @@ func recordedResolution(issue record.Issue) Resolution {
 // only a report that gives the id of the check's current look, which that look's own task alone
 // gave, is one (dispatch://INFRA-3518). So every claim stays live, and a report of the look its
 // role read still counts while the child runs.
+//
+// A re-entry is a todo's rerun as today, the path a request takes on a child whose work never
+// merged, so the new run carries each request kept on the child that no change carries
+// (CarryKeptRequests): the run's merge ends them, and the judge of its close starts no change for
+// them.
 func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue) error {
 	root, err := e.store.Issue(ctx, tx, child.Tree)
 	if err != nil || root == nil {
@@ -1064,6 +1072,9 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 		return err
 	}
 	if err := e.enterChild(ctx, tx, *root, fact, next, recordedResolution(child)); err != nil {
+		return err
+	}
+	if err := e.CarryKeptRequests(ctx, tx, child.Key, next); err != nil {
 		return err
 	}
 	return e.notice(ctx, tx, child.Key, ChildReenteredNotice(child.Key, root.Key))
