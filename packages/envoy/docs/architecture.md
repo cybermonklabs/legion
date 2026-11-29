@@ -372,7 +372,7 @@ answer carries. `outcome` is one of `accepted`, `invalid_request`, `too_large`,
 `connected_only` send whose target is stopped, `capability_refused` for send and a role send,
 `publish_denied` for send and publish alike, since a publish on either transport can be denied,
 and `role_unclaimed`, `role_lapsed`, `role_no_source_session`, `role_claim_unreadable`,
-`forward_unsettled` and a role send's one 504 reason, `delivery_failed`, for publish, where a
+`forward_unsettled`, `forward_key_conflict` and a role send's one 504 reason, `delivery_failed`, for publish, where a
 role send whose window ends with its forward in process is `earlier_attempt_in_process`. A role
 send whose message the listener kept is `accepted`, because its 202 is an answer and not a
 refusal, so `role_unclaimed` and `role_lapsed` name a send that kept nothing, and
