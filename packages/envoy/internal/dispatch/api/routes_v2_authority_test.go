@@ -32,6 +32,7 @@ import (
 // build whose gateV2Authorities skips the state rules answers those two with the handlers' own
 // refusal, which names no rule, and this test fails on both.
 func TestV2DeclaredAuthority(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	scopeless := tourBearer(tour.scopelessToken)
 	asSession := url.Values{"session": {tourSession}}
