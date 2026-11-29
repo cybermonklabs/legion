@@ -541,6 +541,29 @@ type Json = Record<string, unknown>;
 const codec = StringCodec();
 const nats = await connect({ name: "verification-results", servers: natsUrl });
 
+/** A route the server this run drives does not serve: its 404 says so, `no route for <METHOD>
+ *  <path>` under /api/v1 and NO_ROUTE under /api/v2. A build older than a route the driver writes
+ *  or reads through, such as a negative control's, answers so at a step before the check it is the
+ *  control of: role-holders seeding, which every seeded issue takes (holdRoles), stopped
+ *  v-github-outage's control, the build of 4b2d1e83f85c, that way at #4209's 8b2a8fb6454, and the
+ *  run printed a `FAIL github-outage:` line that read as the control firing. runCase reads it as
+ *  such a stop under VERIFICATION_RESULTS_E2E_ONLY, never as the case's failure. */
+class RouteNotServed extends Error {}
+
+/** Whether a 404's body is the router's answer for a route it does not serve, not a route's own
+ *  404 for an object it does not hold. */
+function noRoute(text: string): boolean {
+  try {
+    const parsed = JSON.parse(text) as Json;
+    return (
+      parsed.code === "NO_ROUTE" ||
+      (parsed.code === "NOT_FOUND" && String(parsed.error ?? "").startsWith("no route for "))
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function call(
   method: string,
   path: string,
@@ -553,7 +576,12 @@ async function call(
     method,
   });
   const text = await response.text();
-  if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${text}`);
+  if (!response.ok) {
+    const message = `${method} ${path}: ${response.status} ${text}`;
+    throw response.status === 404 && noRoute(text)
+      ? new RouteNotServed(message)
+      : new Error(message);
+  }
   return text === "" ? undefined : JSON.parse(text);
 }
 
@@ -1120,7 +1148,10 @@ const results: { name: string; ok: boolean }[] = [];
 
 /** Runs one case and prints its `ok` or `FAIL` line. Under VERIFICATION_RESULTS_E2E_ONLY the run
  *  of the cases before the phases (no --phase) skips each case, since a control of one case of the
- *  seven checks needs none of them. A phase decides on its own which of its halves run. */
+ *  seven checks needs none of them. A phase decides on its own which of its halves run. Under
+ *  VERIFICATION_RESULTS_E2E_ONLY a route the server does not serve (RouteNotServed) stops the run
+ *  with status 2, as a step outside the cases does, and prints no `FAIL` line: the build stopped
+ *  before the check, so the run shows nothing of it, as a control or as a pass. */
 async function runCase(name: string, body: () => Promise<string | undefined>): Promise<void> {
   if (onlyCase !== "" && phaseArg === undefined) {
     console.log(`skip ${name}: VERIFICATION_RESULTS_E2E_ONLY=${onlyCase} runs that case alone`);
@@ -1131,6 +1162,12 @@ async function runCase(name: string, body: () => Promise<string | undefined>): P
   try {
     failure = await body();
   } catch (error) {
+    if (error instanceof RouteNotServed && onlyCase !== "") {
+      setupFailed(
+        `${name}: the server does not serve a route the driver takes before the check`,
+        error
+      );
+    }
     failure = error instanceof Error ? error.message : String(error);
   }
   results.push({ name, ok: failure === undefined });

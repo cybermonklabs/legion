@@ -4673,7 +4673,7 @@ Each item below names an input and its default, then what it means.
   The first phase of `rule-reaches-each-row` still makes its writes, and asserts nothing, when it names `key-reading-changes` or `stores-agree`, which stand on them.
   A phase whose assert the driver skips prints `skip <phase>`, never `ok <phase>`.
   The run exits 1, with the driver's `FAIL <case>` line, only when the named case failed.
-  A run that stops before that case's check (at a prerequisite, a build, a start, a step of the setup or of a fixture, or a failed self-check of the boundary) shows nothing of the check, as a control or as a pass: it prints `UNKNOWN <case>` lines and a last line `verification results e2e: UNKNOWN for <case>`, and exits 2
+  A run that stops before that case's check (at a prerequisite, a build, a start, a step of the setup or of a fixture, a failed self-check of the boundary, or a route the server answers `no route for` or `NO_ROUTE`, as a build older than a route the driver writes through does wherever the driver meets it) shows nothing of the check, as a control or as a pass: it prints `UNKNOWN <case>` lines and a last line `verification results e2e: UNKNOWN for <case>`, and exits 2
 
 - `VERIFICATION_RESULTS_E2E_OLD_BUILD` — unset
 
