@@ -5499,6 +5499,8 @@ The start of each seeded claim is held at the runtime until the step that drives
 The check's two negative controls are one-file `-overlay` builds of the daemon package, handed to the script as `DRIVER`:
 a daemon whose boot queues no publication (`queueRoleHoldersPublish` in `internal/daemon/workflow.go` returns at once) must fail mode `r4` on the deleted row, and a daemon whose end never queues a publication (`putClaim` in `internal/store/claims.go` queues none for a claim leaving its role) must fail mode `owed` on both repaired ends.
 
+The driver builds `legion` and Dispatch from the checkout at the start of each run, so a checkout edited while a run builds fails that run at its setup, with the compiler's message in `proof.log`.
+
 `ROLE_HOLDERS_REAL_SESSIONS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`), each pane's (`panes/`) and the driver's output.
 The run around the driver is [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s.
 Mode `""` runs 59 Oh My Pi processes, so it runs on a devbox or a pod with the memory for them, and not on a GitHub-hosted runner.

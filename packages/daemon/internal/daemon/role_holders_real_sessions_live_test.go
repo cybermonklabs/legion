@@ -32,9 +32,10 @@
 //
 // RH_MODE picks the run: "" (the start of a role, the end of a claim, and the restart), "owed" (an
 // end whose write the daemon owes, repaired by the claim's next request), "r4" (the restart's three
-// faults: a PUT held in flight, a refused outbox insert, and a deleted publish row), and "landed"
-// (a walk of one issue's roles through registration, ready, suspension, resume, a relaunch in a
-// fresh session, a refused end and a claim that fails).
+// faults: a PUT held in flight, a refused outbox insert, and a deleted publish row), "landed" (a
+// walk of one issue's roles through registration, ready, suspension, resume, a relaunch in a fresh
+// session, a refused end and a claim that fails), and "stale" (a stop whose outbox insert the store
+// refused, the stop asked again, and a restart).
 package daemon
 
 import (
@@ -223,14 +224,6 @@ func newRHRRun(t *testing.T) *rhrRun {
 		// Item 7: a row of a kind main already had, in main's payload format, queued before the boot.
 		r.exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ('dispatch_message', $1::text, jsonb_build_object('body', 'a dispatch_message row in the payload format of main, queued before the boot'), 0, now(), '')`, r.bulk[1])
-	}
-	if r.mode == "r4" {
-		// Every role_holders_publish row the store queues, the coalescing upsert's included.
-		r.exec(`create table if not exists acc_rh_queued (issue text not null, at timestamptz not null default clock_timestamp())`)
-		r.exec(`create or replace function acc_rh_log() returns trigger language plpgsql as $$
-			begin insert into acc_rh_queued (issue) values (new.issue); return new; end $$`)
-		r.exec(`create trigger acc_rh_log before insert on outbox for each row
-			when (new.kind = 'role_holders_publish') execute function acc_rh_log()`)
 	}
 
 	// The API port is held for the whole run and handed to every boot, so the daemon a restart
@@ -1528,30 +1521,42 @@ func (r *rhrRun) freshRelaunch(issue string) {
 }
 
 // A relaunch in the same session: a suspension ends the real process, and a resume starts Oh My Pi
-// again over the session it kept, which registers again. The ported check: between the end and
-// the new registration, no set names the session.
+// again over the session it kept, which registers again. After the suspension Dispatch's set names
+// the session no more. The resumed process's start is then held at the runtime, so no registration
+// can be made: a claim launched again over the session it kept holds its role through the launch
+// (supervise.HoldsRole), so while the start is held the set names the session again, with nothing
+// registered. Once the start is let go, the pane registers and readies, and the set is the live set.
 func (r *rhrRun) sameSessionRelaunch(issue string) {
 	c := r.idleUp(issue)
 	start := time.Now()
 	r.operator(c.Token, "suspend")
 	r.waitState(c.Token, "suspended")
 	r.converge(issue, 30*time.Second)
+	r.check(!rhrNames(r.listed(issue), c.Session), "%s: after the suspension Dispatch still lists the session %s", issue, c.Session)
 	before := r.newestGeneration(c.Token)
+	r.gate.hold(c.Token)
+	answered := make(chan string, 1)
+	go func() {
+		status, body := r.operatorStatusLong(c.Token, "resume")
+		answered <- fmt.Sprintf("%d %.200s", status, body)
+	}()
+	want := []rhrPair{{string(claim.RolePlanner), c.Session}}
+	listed := r.holdsWithin(15*time.Second, func() bool { return slices.Equal(r.listed(issue), want) })
+	stored, storedSession := r.storedState(c.Token)
+	_, held, body := r.holders(issue)
+	r.note("the resume's start held at the runtime: the store holds %s with session %q; Dispatch lists %v (%s)", stored, storedSession, held, body)
+	r.check(storedSession == c.Session && listed, "%s: while the resumed process's start is held, the store holds %s with session %q and Dispatch lists %v; want the kept session %s listed, as a launch over a kept session holds its role", issue, stored, storedSession, held, c.Session)
 	mark := r.daemon.count()
-	r.operator(c.Token, "resume")
+	r.gate.open(c.Token)
+	r.note("the start is let go; operator resume answered %s", <-answered)
 	if _, ok := r.launchedFrom(c.Token, before+1, 2*time.Minute); !ok {
 		r.t.Fatalf("the resume started no generation %d of %s", before+1, issue)
 	}
 	registered := r.registeredAfter(c.Token, mark, paneReady)
-	r.note("the resumed pane registered as session %v at %s (the session it kept: %s)", registered.Attrs["session"], registered.at.Format(time.RFC3339Nano), c.Session)
+	r.note("the resumed pane registered as session %v (the session it kept: %s)", registered.Attrs["session"], c.Session)
 	r.awaitReady(c.Token)
 	r.converge(issue, 60*time.Second)
-	time.Sleep(3 * time.Second)
-	for _, p := range r.notePuts(issue, start, "the suspend, resume, registration and ready") {
-		if p.at.Before(registered.at) {
-			r.check(!rhrNames(p.holders, c.Session), "%s: a PUT at +%s, after the suspension and before the new registration, names the session: %v", issue, p.at.Sub(start).Round(time.Millisecond), p.holders)
-		}
-	}
+	r.notePuts(issue, start, "the suspend, resume, registration and ready")
 }
 
 // A claim that fails: the operator delivers a task, the real pane's turn is refused by its model
@@ -1575,11 +1580,10 @@ func (r *rhrRun) claimFails(issue string) {
 // ---- mode stale --------------------------------------------------------------------------------------
 
 // restartAfterRefusedStop is r4-4b's end carried across a restart: a stop whose outbox insert the
-// store refused (500), a second stop with the insert allowed (which answers 200), and then the
-// daemon stops and boots again. It reads what the restart makes of a claim the operator stopped
-// twice, whose process is gone, whose machine read retired and whose stored row still reads idle:
-// whether the new daemon starts that claim again, what the store and the listing hold, and what
-// Dispatch lists. The check's words hold the set to the sessions that hold a role after the end.
+// store refused (500), the same stop asked again with the insert allowed, and then the daemon stops
+// and boots again. The store must hold the claim retired after the second stop, the restarted
+// daemon must start it nowhere and list it in no live state, and Dispatch must list its session no
+// more.
 func (r *rhrRun) restartAfterRefusedStop(issue string) {
 	c := r.idleUp(issue)
 	r.refuseRolePublications()

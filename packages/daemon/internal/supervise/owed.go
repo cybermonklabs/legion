@@ -112,80 +112,72 @@ func (m *Machine) oweWrite(method string, err error) {
 // owes marks the claim write owed when the rule owes err, and returns err as it was: the decision
 // still fails, and its event is still dropped; what the mark adds is that the write itself is not
 // lost with it. A failure the rule does not owe marks no owed write: the server answered and
-// refused the statement, and the daemon does not make it again on its own. Memory still holds the
-// decision, and the row does not, so the claim is marked refusedWrite: the next request the
-// operator or the controller asks of the claim makes the write once (remakeRefused), and any claim
-// write that lands before that clears the mark (settleOwedWrite).
+// refused the statement, and the daemon does not make it again on its own. One such refusal is
+// kept, as refusedWrite: that of a stop or a suspension the operator or the controller asked
+// (endDecision), which the same end asked again makes once (remakeRefused). A judged refusal of
+// any other decision's write clears it: memory then holds that decision's claim, whose write may
+// carry a report or a record the remake would not make (a failed claim's, a pause's stop).
 func (m *Machine) owes(method string, err error) error {
 	switch {
 	case err == nil:
 	case writeOwed(err):
 		m.oweWrite(method, err)
 	default:
-		m.refusedWrite = true
+		m.refusedWrite = m.endDecision
 	}
 	return err
 }
 
-// refusedWriteRemadeLine is the line of a claim write the server once refused that a request
-// asked again has made (remakeRefused), at Info: the row holds what memory holds again.
-const refusedWriteRemadeLine = "supervise: a claim write the server refused was made for a request asked again"
+// refusedWriteRemadeLine is the line of a refused end's write that the same end, asked again, has
+// made (remakeRefused), at Info: the row holds what memory holds again.
+const refusedWriteRemadeLine = "supervise: a claim write the server refused was made for the end asked again"
 
-// askedByAHolder names ev when it is a request a person or the controller asked of the claim: a
-// stop, a suspension, a resume, an asked retry or a forget of its session whose source holds
-// (SuspendSource.Holds: the operator or the controller), or the operator's close. Every other
-// event is the daemon's own (an outbox delivery, start or retry, a rule's resume, a launch, the
-// workflow's close) or the agent's (a registration, a ready, a turn's outcome, an exit), and
-// answers false.
-func askedByAHolder(ev Event) (string, bool) {
+// endAskedByAHolder names ev when it is a stop or a suspension the operator or the controller
+// asked of the claim (SuspendSource.Holds). Every other event answers false: the daemon's own
+// (an outbox delivery, start or retry, a rule's resume, a launch, the workflow's suspension or
+// close), the agent's (a registration, a ready, a turn's outcome, an exit), and a person's other
+// requests, each of which makes a claim write of its own.
+func endAskedByAHolder(ev Event) (string, bool) {
 	switch r := ev.(type) {
 	case RequestStop:
 		return "stop", r.By.Holds()
 	case RequestSuspend:
 		return "suspend", r.By.Holds()
-	case RequestResume:
-		return "resume", r.By.Holds()
-	case RequestAskedRetry:
-		return "retry", r.By.Holds()
-	case RequestForgetSession:
-		return "forget-session", r.By.Holds()
-	case RequestOperatorClose:
-		return "close", true
 	}
 	return "", false
 }
 
-// remakeRefused makes, once, the claim write a decision left refused by the server (owes,
-// refusedWrite), when ev is a request the operator or the controller asked (askedByAHolder) and
-// no write is owed. It runs at the head of the decision, before the repair (Handle), so a repair
-// the server refuses again in this decision is made at the next such request rather than a second
-// time in this one. The daemon's own events and the agent's never make it: writeOwed's rule makes
-// no judged write again on the daemon's own, and an outbox delivery or a launch is not someone
-// asking for the decision again.
+// remakeRefused makes, once, the write of a refused end (refusedWrite) in a decision that is a
+// stop or a suspension the operator or the controller asked (endDecision), past the fences, with
+// no write owed. The end's own row answers that request from memory (`already retired`, `already
+// suspended`) and writes nothing, and nothing else writes a retired claim, so without it the row
+// keeps the claim as it was before the end. The daemon's own events and the agent's never make it,
+// so writeOwed's rule still holds for them: a judged write is not made again on the daemon's own.
 //
-// It exists for the ends: a stop or a suspension whose write the server refused leaves memory
-// retired or suspended and the row as it was, and the end's own row answers the same request asked
-// again from memory (`already retired`, `already suspended`) and writes nothing. Nothing else ever
-// writes a retired claim, so the row kept the claim idle for good: the role-holder publication it
-// queues never ran, Dispatch kept listing the ended session, and a restart read the stopped claim
-// back from that row (v-holders-published of dispatch://INFRA-3994, run with real role sessions).
+// It writes only a claim memory holds retired, or suspended by the operator or the controller:
+// neither state's write carries a durable report (durableWrite) or a pause's record. It writes the
+// claim with its pending delivery when one is pending, as the repair does.
 //
 // A remake the store refuses again fails the request with that refusal, and the request's own row
-// does not run: answering the request from memory would tell its asker the end was made while the
-// row still holds the claim as it was. The mark stays for the next such request.
-func (m *Machine) remakeRefused(ctx context.Context, ev Event) error {
-	if !m.refusedWrite || m.owedWrite != nil {
+// does not run: answering from memory would tell the asker the end was made while the row still
+// holds the claim as it was. The mark stays for the next such request.
+func (m *Machine) remakeRefused(ctx context.Context) error {
+	if !m.endDecision || !m.refusedWrite || m.owedWrite != nil {
 		return nil
 	}
-	name, asked := askedByAHolder(ev)
-	if !asked {
+	if c := m.claim; c.State != StateRetired && (c.State != StateSuspended || !c.SuspendedBy.Holds()) {
 		return nil
 	}
-	if err := m.owes("PutClaim", m.putClaim(ctx)); err != nil {
-		m.log.Warn("supervise: a claim write the server refused, made for a request asked again, was not taken; the request fails", "request", name, "error", err)
-		return fmt.Errorf("%s %s: the claim write this claim's last decision left refused was refused again: %w", name, m.claim.Token, err)
+	method, write := "PutClaim", m.putClaim
+	if m.claim.Pending != nil {
+		method, write = "PutClaimAndDelivery", m.putClaimAndPending
 	}
-	m.log.Info(refusedWriteRemadeLine, "request", name, "state", m.claim.State)
+	if err := m.owes(method, write(ctx)); err != nil {
+		m.log.Warn("supervise: a claim write the server refused, made for the end asked again, was refused again; the request fails",
+			"state", m.claim.State, "error", err)
+		return fmt.Errorf("%s: the write of its %s, which the store refused before, was refused again: %w", m.claim.Token, m.claim.State, err)
+	}
+	m.log.Info(refusedWriteRemadeLine, "state", m.claim.State)
 	return nil
 }
 
@@ -274,8 +266,9 @@ func (m *Machine) repair(ctx context.Context) {
 	m.log.Warn(owedWriteLine, "store", method, "error", err, "owed", false,
 		"droppedReports", len(m.owedWrite.reports), "droppedStops", len(m.owedWrite.stops))
 	m.owedWrite = nil
-	// Memory still holds what the row refused: the next request asked of the claim makes it once.
-	m.refusedWrite = true
+	// The repair writes whatever memory holds now, not a refused end's claim, so a refused end's
+	// mark goes with it, as it goes with any other judged refusal (owes).
+	m.refusedWrite = false
 }
 
 // settleOwedWrite settles the write the machine owes, now that a claim write has landed, and
