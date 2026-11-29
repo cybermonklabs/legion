@@ -366,8 +366,9 @@ export default function legionExtension(pi: PiApi): void {
   // outcome. The first request of each rung's continuation the host took sends input from outside
   // the session, so Oh My Pi's hold ends for that request, and for no rung the host did not take.
   // The hidden turn's pre-prompt compaction comes before that request, so the host holds each of
-  // that compaction's requests to OpenAI; the turn goes on, and its first request ends the hold
-  // (`CyberPolicyLadder.request`).
+  // that compaction's requests to OpenAI: a held method fails and the host tries the next one, and
+  // a local method or an armed speculative summary can still compact with no request. Either way
+  // the turn goes on, and its first request ends the hold (`CyberPolicyLadder.request`).
   const cyberPolicyLadder = createCyberPolicyLadder<SessionContext>({
     settings: cyberPolicyLadderSettings(process.env, logger),
     cyberPolicyRefusal,

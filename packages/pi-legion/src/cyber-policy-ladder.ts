@@ -70,12 +70,16 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
  * continuation with the rung's text, sends one hidden message marked `origin: "outside"`: the
  * host ends the hold on that message before any wait (`session/agent-session.ts:12924`, reached
  * at once from `pi.sendMessage`, `modes/runtime-init.ts:377-378`), before the request's own call
- * reads it. The compaction is asked for with the same origin
- * (`session/agent-session.ts:9653-9657`). A rung the host does not take sends no such request, so
- * the hold stays on, as at the old pin. The rung's hidden turn runs the host's pre-prompt
- * compaction before that request (`session/agent-session.ts:11657-11668`), under the hold: the
- * host holds each request of that compaction to an OpenAI route, which would carry the refused
- * turn to OpenAI again. A held method fails and the host tries the next one
+ * reads it. The `beforeModelCall` gates run after that hook and can still stop the request: the
+ * cost cap (`session/agent-session.ts:4719-4724`), the usage-aware preflight (`:3287-3300`) or an
+ * abort just after the hook (`agent/src/agent-loop.ts:1505-1530`). The hold is then ended with no
+ * request sent; the old pin ended it earlier still, when the plugin answered the rung. The
+ * compaction is asked for with the same origin (`session/agent-session.ts:9653-9657`). A rung the
+ * host does not take sends no such request, so the hold stays on, as at the old pin. The rung's
+ * hidden turn runs the host's pre-prompt compaction before that request
+ * (`session/agent-session.ts:11657-11668`), under the hold: the host holds each request of that
+ * compaction to an OpenAI route, which would carry the refused turn to OpenAI again. A held method
+ * fails and the host tries the next one
  * (`session/session-maintenance.ts:6374-6393`); a local method (snapcompact, shake) or an armed
  * speculative summary can still compact with no request (`:5440-5447, 5810-5823`), and when every
  * method fails the compaction ends with its error (`:6395-6411`). Either way the turn goes on, and
@@ -90,7 +94,8 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
  * Deciding to retry is this plugin's, on the operator's behalf, with the settings below. That
  * message waits for the turn after the continuation, and it and the continuation's own text are
  * taken out of every request again (`CyberPolicyLadder.request`), and so is each refused reply, so
- * the plain retry sends what the refused request sent.
+ * the plain retry sends what the refused request sent where the rung's turn did not compact first;
+ * after a compaction it carries the compacted context.
  *
  * A refused reply that carries a tool call gets no rung: it ends on the host's
  * `trailing-tool-call` route, where the host runs every `session_stop` handler and takes no
