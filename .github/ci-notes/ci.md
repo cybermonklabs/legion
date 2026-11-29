@@ -3383,14 +3383,14 @@ tests a second time, envoy-go's unit step having run them already, so the -run c
 assignment is a line of its own: under bash -e it carries the script's exit status, so an
 empty or refused list fails the step instead of running -run "", which matches every test.
 
-The job's second step runs the CI store's memory test the same way
-(packages/envoy/internal/cistore/heap_bound_test.go, `-tags memory ./internal/cistore`, its -run from
-the same script): it fills a CI bucket of 53,232 and then 106,464 records of 116 check runs each,
-3.3 GB on disk, on a NATS server the test runs in a process of its own, and reads the store's live
-heap and the test process's resident memory at each count. Its bucket would hold up envoy-go's
-unit leg, which runs the package's untagged tests in about 25 s (.github/go-legs.yaml), for
-minutes, and its fill fits this job's runner (ubuntu-24.04-arm: 4 CPUs, 16 GB of memory, 14 GB of
-disk for a public repository), whose Dispatch tests have ended by then.
+The job's second step runs the CI store's memory test the same way, under the same tag and with
+its -run from the same script. The test, in packages/envoy/internal/cistore/heap_bound_test.go,
+fills a CI bucket of 53,232 and then 106,464 records of 116 check runs each, 3.3 GB on disk, on a
+NATS server it runs in a process of its own, and reads the store's live heap and the test
+process's resident memory at each count. Its bucket would hold up envoy-go's unit leg, which runs
+the package's untagged tests in about 25 s, for minutes; its fill fits this job's runner,
+ubuntu-24.04-arm, with 4 CPUs, 16 GB of memory and 14 GB of disk for a public repository, whose
+Dispatch tests have ended by then.
 
 ## The Dispatch server's two-process tests
 
