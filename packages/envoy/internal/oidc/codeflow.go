@@ -30,14 +30,14 @@ const TokenTimeout = 10 * time.Second
 // a code or the client's secret, to wherever the redirect points. Its Timeout, TokenTimeout on the
 // wall clock, bounds each of those calls.
 func tokenClient() *http.Client {
-	client := revocationClient()
+	client := unboundedClient()
 	client.Timeout = TokenTimeout
 	return client
 }
 
-// revocationClient refuses redirects like tokenClient but has no bound of its own. Refresh and
-// Revoke use it and arm TokenTimeout on the code flow's clock.
-func revocationClient() *http.Client {
+// unboundedClient refuses redirects and has no bound of its own. Refresh and Revoke use it
+// and arm TokenTimeout on the code flow's clock.
+func unboundedClient() *http.Client {
 	return &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
@@ -81,10 +81,10 @@ type CodeFlow struct {
 	hostedDomain string
 	// http sends code exchanges with a wall-clock timeout (tokenClient).
 	http *http.Client
-	// revocation sends refreshes and revocations (revocationClient). Their bounds run on clock:
-	// clock.Real in production, or a test's clocktest.Fake (NewCodeFlowOn).
-	revocation *http.Client
-	clock      clock.Clock
+	// unbounded sends refreshes and revocations without its own timeout (unboundedClient).
+	// Their bounds run on clock: clock.Real in production, or a test's clocktest.Fake (NewCodeFlowOn).
+	unbounded *http.Client
+	clock     clock.Clock
 }
 
 // codeFlowIssuer is what a code flow reads from its issuer's discovery document: the verifier of
@@ -115,7 +115,7 @@ func NewCodeFlowOn(issuer, clientID, clientSecret, hostedDomain string, c clock.
 		}),
 		hostedDomain: hostedDomain,
 		http:         tokenClient(),
-		revocation:   revocationClient(),
+		unbounded:    unboundedClient(),
 		clock:        c,
 	}
 }
@@ -443,7 +443,7 @@ func (f *CodeFlow) Refresh(ctx context.Context, refreshToken string) (Session, e
 	}
 	requestCtx, cancel := f.clock.WithTimeout(ctx, TokenTimeout)
 	defer cancel()
-	requestCtx = context.WithValue(requestCtx, oauth2.HTTPClient, f.revocation)
+	requestCtx = context.WithValue(requestCtx, oauth2.HTTPClient, f.unbounded)
 	token, err := issuer.config.TokenSource(requestCtx, &oauth2.Token{RefreshToken: refreshToken}).Token()
 	if err != nil {
 		if oauthrefusal.EndsGrant(err) {
@@ -482,7 +482,7 @@ func (f *CodeFlow) Revoke(ctx context.Context, refreshToken string) error {
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	// The token endpoint's encoding (oauth2's AuthStyleInHeader): RFC 6749 section 2.3.1.
 	request.SetBasicAuth(url.QueryEscape(issuer.config.ClientID), url.QueryEscape(issuer.config.ClientSecret))
-	response, err := f.revocation.Do(request)
+	response, err := f.unbounded.Do(request)
 	if err != nil {
 		return fmt.Errorf("oidc: revoke: %w", err)
 	}

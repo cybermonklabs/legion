@@ -426,11 +426,11 @@ func TestSweepExpiresADeliveryStillFailingAfter72Hours(t *testing.T) {
 	// The last request's backoff is the hour, so the next is due nine tenths of it on; the sweep a
 	// second before that waits, and the one at 72 hours expires the delivery instead.
 	h.clock.Advance(duty.LeasePeriod(time.Hour) - time.Second)
-	if got := outcome(h.sweep(redeliver.Options{}), "guid-down"); got != redeliver.Waiting {
+	if got := outcome(h.sweep(redeliver.Options{}), guid); got != redeliver.Waiting {
 		t.Fatalf("a second before the next request is due: outcome %q, want %q", got, redeliver.Waiting)
 	}
 	h.clock.Advance(time.Hour - duty.LeasePeriod(time.Hour) + time.Second)
-	if got := outcome(h.sweep(redeliver.Options{}), "guid-down"); got != redeliver.Expired {
+	if got := outcome(h.sweep(redeliver.Options{}), guid); got != redeliver.Expired {
 		t.Fatalf("72 hours after the first failed attempt: outcome %q, want %q", got, redeliver.Expired)
 	}
 	for range 3 {
@@ -441,7 +441,7 @@ func TestSweepExpiresADeliveryStillFailingAfter72Hours(t *testing.T) {
 		t.Fatalf("requests made after the seeded 70 = %d, want 2: an expired delivery was asked for again", got)
 	}
 	expired := []string{
-		"level=ERROR", "guid=guid-down", "event=pull_request_review", "action=submitted", "repository_id=7", "requests=72",
+		"level=ERROR", "guid=" + guid, "event=pull_request_review", "action=submitted", "repository_id=7", "requests=72",
 		"first_delivered_at=" + first.Format(time.RFC3339), `reason="GitHub keeps a delivery 72 hours"`,
 	}
 	if got := h.logs.count("webhook delivery expired undelivered", expired...); got != 1 {
@@ -918,6 +918,7 @@ func TestARateLimitStopsTheSweepUntilGitHubsRetryTime(t *testing.T) {
 		{"the listing answered 429 with Retry-After", http.MethodGet, http.StatusTooManyRequests, retryAfter, time.Hour},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			h := newHarness(t)
 			for i := range 3 {
 				h.fail(fmt.Sprintf("guid-%d", i), http.StatusServiceUnavailable, time.Minute)
@@ -1111,11 +1112,8 @@ func TestARedeliveryBackoffHoldsTheSweepAndNotTheApp(t *testing.T) {
 	if got := githubapptest.RecordedWait(t, h.database, githubapp.AppScope); got != time.Minute {
 		t.Fatalf("after three limits the App's limit was recorded for %s, want GitHub's minute", got)
 	}
+	githubapptest.PassLimits(t, h.database)
 	githubapptest.HoldLimits(t, h.database, stagedAhead, "redelivery")
-
-	if _, err := h.database.Pool.Exec(context.Background(), `update github_rate_limits set until = now() - interval '1 second' where scope = $1`, githubapp.AppScope); err != nil {
-		t.Fatalf("move the App's limit back: %v", err)
-	}
 	listings := h.webhook.Listings()
 	if _, err := h.client.Deliveries(context.Background(), h.clock.Now().Add(-time.Hour), nil); err != nil {
 		t.Fatalf("the App's listing past GitHub's minute: %v", err)

@@ -198,17 +198,14 @@ func TestAnEventsSubscriptionFromTheWhoamiHeadReplaysWhatCommittedSince(t *testi
 		t.Fatalf("subscribe to the event feed: %v", err)
 	}
 
-	data := waitEventsStart(t, conn)
+	data := readFrame(t, conn, "the event feed's events_start").Data
 	var start api.LiveEventsStart
 	if err := json.Unmarshal(data, &start); err != nil || start.Type != "events_start" || start.Sub != "events" || start.Since != head {
 		t.Fatalf("first frame = %s (%v), want events' events_start from whoami's head %s", data, err, head)
 	}
 	// The replay follows the events_start out of what the subscription read before sending it,
 	// with no wait on the horizon between them (feedEvents).
-	replayed := testwait.Receive(t, "the change committed while the page loaded", horizontest.ReadFirstFrame(conn))
-	if replayed.Err != nil {
-		t.Fatalf("read the change committed while the page loaded: %v", replayed.Err)
-	}
+	replayed := readFrame(t, conn, "the change committed while the page loaded")
 	var frame api.LiveEventFrame
 	if err := json.Unmarshal(replayed.Data, &frame); err != nil || replayed.Type != "event" {
 		t.Fatalf("second frame = %s (%v), want an event", replayed.Data, err)
@@ -222,6 +219,16 @@ func TestAnEventsSubscriptionFromTheWhoamiHeadReplaysWhatCommittedSince(t *testi
 	if err := json.Unmarshal(frame.Event, &event); err != nil || event.Type != "project.created" || event.Payload.Key != "LOADING" {
 		t.Fatalf("the catch-up's first event = %s (%v), want LOADING's project.created", frame.Event, err)
 	}
+}
+
+// readFrame waits through testwait.Receive for the next frame other than a heartbeat.
+func readFrame(t *testing.T, conn *gws.Conn, what string) horizontest.FirstFrame {
+	t.Helper()
+	result := testwait.Receive(t, what, horizontest.ReadFirstFrame(conn))
+	if result.Err != nil {
+		t.Fatalf("read %s: %v", what, result.Err)
+	}
+	return result
 }
 
 // A whoami that cannot read the event log's head answers 503 EVENT_HEAD_READ_FAILED rather than a

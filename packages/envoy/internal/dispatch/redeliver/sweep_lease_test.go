@@ -391,15 +391,15 @@ func TestNoSweepOfALoneProcessIsSkippedAsAPeriodAlreadyServed(t *testing.T) {
 		events.add("wait")
 		return tenth - 1
 	})
-	h := newHarness(t)
-	due := h.clock.Now().Truncate(redeliver.Interval)
+	state := openState(t)
+	due := time.Now().UTC().Truncate(redeliver.Interval)
 	fake := clocktest.New(due)
 	// The sweep's own lines go to both: events reads the summary that closes each sweep, and
 	// swept holds every line, so a sweep that failed is counted below rather than waited past.
 	swept := &lockedBuffer{}
 	sweeper := &redeliver.Sweeper{
 		GitHub: recordingGitHub{events: events},
-		Open:   func(context.Context) (bus.KeyValue, error) { return h.state, nil },
+		Open:   func(context.Context) (bus.KeyValue, error) { return state, nil },
 		Logger: slog.New(slog.NewTextHandler(io.MultiWriter(events, swept), nil)),
 		Clock:  fake,
 	}
