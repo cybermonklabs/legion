@@ -140,7 +140,12 @@ function renderPanel(
   return render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <DecisionsPanel artifacts={artifacts} isClosed={false} issueKey="CORE-1" />
+        <DecisionsPanel
+          artifacts={artifacts}
+          decisionsDocument={artifacts[1]}
+          isClosed={false}
+          issueKey="CORE-1"
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -171,6 +176,7 @@ function spyDecisionsText() {
       markdown: DECISIONS_TEXT,
       markdown_tree: displayTree(DECISIONS_TEXT),
       token: "token",
+      unsettled: false,
       version: 1,
     })
   );

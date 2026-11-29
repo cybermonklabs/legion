@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -940,44 +941,80 @@ func TestClaimSessionAnswersTheSeededSessionOrEmpty(t *testing.T) {
 	})
 }
 
-// SessionClaimsTree and SessionClaimsAnywhere together separate the three answers a claim
-// release stands on (the outbox's releaseClaim): a session the daemon records in the tree being
-// asked about, a session it records only in another tree — which owns its own issue, not this
-// one — and a session it holds no claim row for at all, which it cannot attribute.
+// SessionOfTree and SessionClaim together separate the answers a claim release stands on (the
+// outbox's releaseClaim), which a root waiting on a person reads too (workflow.Unresumable): a
+// session a claim of the asked tree names now; one a claim of that tree recorded and left behind,
+// which claim_sessions still holds for it; the same two of another tree's claim and of the project
+// controller's, which own no issue of this tree; and a name the daemon cannot attribute to any
+// claim: one claim_sessions holds for no claim (a name two claims recorded, which the boot logs),
+// one only another project's claim holds, and one nobody holds. SessionClaim names the claim with
+// the session it names now, so a caller tells a left session from a current one. SessionClaimsTree
+// reads claims.session alone, so it finds the current session of the asked tree and no left one.
 func TestSessionClaimsSeparateTheAskedTreeFromAnotherAndFromNoClaimAtAll(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
-	seed := func(tx pgx.Tx, token, tree, session string) {
+	controller := string(claim.ControllerToken("legion"))
+	// seed records a claim of project in tree (the controller's on none), naming session now, and
+	// holds each of held for it in claim_sessions, as supervise's holdRecorded does at each
+	// registration.
+	seed := func(tx pgx.Tx, project, token, tree string, role claim.Role, session string, held ...string) {
 		t.Helper()
 		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ($1, 'LEGION', $2, $2, $3, 0, $4, '', $5, 0, 0, 0, 0)`,
-			token, tree, string(claim.RoleArchitect), session, string(supervise.StateWorking))
+			values ($1, $2, $3, $3, $4, 0, $5, '', $6, 0, 0, 0, 0)`,
+			token, project, tree, string(role), session, string(supervise.StateWorking))
 		must(t, err)
+		for _, name := range held {
+			_, err := tx.Exec(ctx, `insert into claim_sessions (project, kind, name, claim) values ($1, 'session', $2, $3)`,
+				project, name, token)
+			must(t, err)
+		}
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		seed(tx, "here", "LEGION-208", "ses-here")
-		seed(tx, "elsewhere", "LEGION-209", "ses-elsewhere")
+		seed(tx, "LEGION", "here", "LEGION-208", claim.RoleArchitect, "ses-here", "ses-here", "ses-here-left")
+		seed(tx, "LEGION", "elsewhere", "LEGION-209", claim.RoleArchitect, "ses-elsewhere", "ses-elsewhere", "ses-elsewhere-left")
+		seed(tx, "LEGION", controller, "", claim.RoleController, "ses-controller", "ses-controller", "ses-controller-left")
+		seed(tx, "OTHER", "theirs", "OTHER-5", claim.RoleArchitect, "ses-theirs", "ses-theirs")
+		_, err := tx.Exec(ctx, `insert into claim_sessions (project, kind, name, claim) values ('LEGION', 'session', 'ses-conflict', '')`)
+		must(t, err)
 	})
+	here := SessionClaim{Token: "here", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleArchitect, Session: "ses-here"}
+	elsewhere := SessionClaim{Token: "elsewhere", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleArchitect, Session: "ses-elsewhere"}
+	controlling := SessionClaim{Token: controller, Role: claim.RoleController, Session: "ses-controller"}
 	for _, tc := range []struct {
-		name            string
-		session         string
-		inTree, claimed bool
+		name    string
+		session string
+		// inTree is SessionClaimsTree's answer, ofTree SessionOfTree's, both for LEGION-208.
+		inTree bool
+		ofTree bool
+		// claimed is the claim SessionClaim finds in project LEGION, and found whether it finds one.
+		claimed SessionClaim
+		found   bool
 	}{
-		{name: "claims the asked tree", session: "ses-here", inTree: true, claimed: true},
-		{name: "claims only another tree", session: "ses-elsewhere", claimed: true},
-		{name: "claims nothing anywhere", session: "ses-unknown"},
+		{name: "the current session of the asked tree", session: "ses-here", inTree: true, ofTree: true, claimed: here, found: true},
+		{name: "a session the asked tree left behind", session: "ses-here-left", ofTree: true, claimed: here, found: true},
+		{name: "the current session of another tree", session: "ses-elsewhere", claimed: elsewhere, found: true},
+		{name: "a session another tree left behind", session: "ses-elsewhere-left", claimed: elsewhere, found: true},
+		{name: "the project controller's session", session: "ses-controller", claimed: controlling, found: true},
+		{name: "a session the project controller left behind", session: "ses-controller-left", claimed: controlling, found: true},
+		{name: "a name held for no claim", session: "ses-conflict"},
+		{name: "a name only another project's claim holds", session: "ses-theirs"},
+		{name: "a name nobody holds", session: "ses-unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inTx(t, st, func(tx pgx.Tx) {
 				inTree, err := records.SessionClaimsTree(ctx, tx, "LEGION-208", tc.session)
 				must(t, err)
-				claimed, err := records.SessionClaimsAnywhere(ctx, tx, tc.session)
+				ofTree, err := records.SessionOfTree(ctx, tx, "LEGION-208", tc.session)
 				must(t, err)
-				if inTree != tc.inTree || claimed != tc.claimed {
-					t.Fatalf("%s claims LEGION-208 = %t and anywhere = %t, want %t and %t",
-						tc.session, inTree, claimed, tc.inTree, tc.claimed)
+				claimed, found, err := records.SessionClaim(ctx, tx, "LEGION", tc.session)
+				must(t, err)
+				if inTree != tc.inTree || ofTree != tc.ofTree {
+					t.Fatalf("%s claims LEGION-208 = %t and is one of its sessions = %t, want %t and %t", tc.session, inTree, ofTree, tc.inTree, tc.ofTree)
+				}
+				if found != tc.found || (found && claimed != tc.claimed) {
+					t.Fatalf("SessionClaim(LEGION, %s) = %+v, %t, want %+v, %t", tc.session, claimed, found, tc.claimed, tc.found)
 				}
 			})
 		})
@@ -1083,10 +1120,12 @@ func samePullRequest(got, want PullRequest) bool {
 }
 
 // A production check is one record per closed issue, every field read back as written — the role
-// that works it and the wake it named among them — with its null columns (the wake times, the
-// close and the outcome) absent until written; it is keyed by its issue, so a second write of the
-// same issue replaces the first. The open lists leave a closed check out,
-// OpenProductionChecksOfTree those of other trees too, and both order by the open.
+// that works it, the wake it named, and the look id of its current look with the look and the
+// check instance that id was made for, and the generation it opened in, among them — with its null
+// columns (the wake times, the close, the outcome, the look id's and the generation) absent until
+// written; it is keyed by its issue, so a second write of the same issue replaces the first. The
+// open lists leave a closed check out, OpenProductionChecksOfTree those of other trees too, and
+// both order by the open.
 func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -1095,16 +1134,19 @@ func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) 
 	woke, lastWoke, wakeAt, closed := opened.Add(time.Minute), opened.Add(2*time.Hour), opened.Add(4*time.Hour), opened.Add(3*time.Hour)
 	root, child, other := issueFixture("LEGION-300"), issueFixture("LEGION-301"), issueFixture("LEGION-310")
 	child.Tree, other.Tree = root.Key, other.Key
-	// fresh carries no wake: nothing has named one and no look has gone unreported.
+	// fresh carries no wake: nothing has named one and no look has gone unreported. It opened in
+	// its issue's generation 2, and it has no look id yet.
 	fresh := ProductionCheck{
 		Issue: child.Key, Project: "LEGION", Tree: root.Key, Repo: "sjawhar/legion", Number: 1301, Role: claim.RoleImplementer,
-		OpenedAt: opened.Add(time.Hour), BoundAt: opened.Add(337 * time.Hour),
+		OpenedAt: opened.Add(time.Hour), BoundAt: opened.Add(337 * time.Hour), OpenedGeneration: 2,
 	}
+	// woken is at its second look, whose look id it holds for look 2 of this check.
 	woken := ProductionCheck{
 		Issue: root.Key, Project: "LEGION", Tree: root.Key, Repo: "sjawhar/legion", Number: 1300, MergeSHA: "d4e5f6", Role: claim.RoleTester,
 		OpenedAt: opened, BoundAt: opened.Add(336 * time.Hour), Looks: 2, LookOpen: true, LookWakeAt: &woke,
 		LastWakeKind: "check wake", LastWakeDetail: "the tester's own wake", LastWakeAt: &lastWoke,
-		WakeAt: &wakeAt, Last: true,
+		WakeAt: &wakeAt, Last: true, FailedLooks: 1,
+		LookID: "LOOKIDOFLOOKTWOOFTHECHECK", LookIDLook: 2, LookIDOpenedAt: opened, OpenedGeneration: 5,
 	}
 	done := ProductionCheck{
 		Issue: other.Key, Project: "LEGION", Tree: other.Key, Repo: "sjawhar/legion", Number: 1310, MergeSHA: "e5f6a7", Role: claim.RoleImplementer,
@@ -1115,7 +1157,8 @@ func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) 
 		for _, issue := range []Issue{root, child, other} {
 			must(t, records.PutIssue(ctx, tx, issue))
 		}
-		must(t, records.PutProductionCheck(ctx, tx, ProductionCheck{Issue: root.Key, Project: "LEGION", Tree: root.Key, Repo: "sjawhar/legion", Number: 1300, Role: claim.RoleImplementer, OpenedAt: opened, BoundAt: opened}))
+		must(t, records.PutProductionCheck(ctx, tx, ProductionCheck{Issue: root.Key, Project: "LEGION", Tree: root.Key, Repo: "sjawhar/legion", Number: 1300, Role: claim.RoleImplementer, OpenedAt: opened, BoundAt: opened,
+			LookID: "LOOKIDOFTHEFIRSTWRITE", LookIDLook: 1, LookIDOpenedAt: opened.Add(-time.Hour), OpenedGeneration: 4}))
 		for _, check := range []ProductionCheck{fresh, woken, done} {
 			must(t, records.PutProductionCheck(ctx, tx, check))
 		}
@@ -1165,7 +1208,9 @@ func sameProductionCheck(got *ProductionCheck, want ProductionCheck) bool {
 		got.Role == want.Role && got.Looks == want.Looks && got.LookOpen == want.LookOpen && sameInstant(got.LookWakeAt, want.LookWakeAt) &&
 		got.LastWakeKind == want.LastWakeKind && got.LastWakeDetail == want.LastWakeDetail && sameInstant(got.LastWakeAt, want.LastWakeAt) &&
 		sameInstant(got.WakeAt, want.WakeAt) && got.Last == want.Last &&
-		sameInstant(got.ClosedAt, want.ClosedAt) && got.Outcome == want.Outcome
+		sameInstant(got.ClosedAt, want.ClosedAt) && got.Outcome == want.Outcome && got.FailedLooks == want.FailedLooks &&
+		got.LookID == want.LookID && got.LookIDLook == want.LookIDLook && got.LookIDOpenedAt.Equal(want.LookIDOpenedAt) &&
+		got.OpenedGeneration == want.OpenedGeneration
 }
 
 // sameInstant is whether two optional times are both absent or name the same instant.
@@ -1907,7 +1952,7 @@ func TestTwoDaemonsClaimingDifferentLifecycleRowsOfOneIssueAtOnceLeaseOnlyOne(t 
 		}
 		var waiting int
 		err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock'`).Scan(&waiting)
+			where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
 		return err == nil && waiting > 0
 	})
 	must(t, txA.Commit(ctx))
@@ -1997,7 +2042,7 @@ func TestABoardRowClaimedWhileItsIssuesLifecycleClaimIsUncommittedIsLeasedAtOnce
 		}
 		var waiting int
 		err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock'`).Scan(&waiting)
+			where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
 		return err == nil && waiting > 0
 	})
 	if !returned {
@@ -2084,7 +2129,7 @@ func TestDroppingCatchUpsLeavesTheRowALaneIsLeasing(t *testing.T) {
 		}
 		var waiting int
 		err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`).Scan(&waiting)
+			where datname = current_database() and `+lockwaittest.WaitingOn("advisory")).Scan(&waiting)
 		return err == nil && waiting > 0
 	})
 	must(t, txLane.Commit(ctx))
@@ -2160,7 +2205,7 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 	testwait.Eventually(t, "the finish to wait on the decisions the adoption locked", func() bool {
 		var waiting int
 		err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock'`).Scan(&waiting)
+			where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
 		return err == nil && waiting > 0
 	})
 	select {
@@ -2257,7 +2302,7 @@ func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
 		}
 		var waiting int
 		err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`).Scan(&waiting)
+			where datname = current_database() and `+lockwaittest.WaitingOn("advisory")).Scan(&waiting)
 		return err == nil && waiting > 0
 	})
 	must(t, txDrop.Commit(ctx))
@@ -2693,13 +2738,13 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 			"ancestry", "handed_over_from", "told_parent", "memory_group", "memory_draw_mode", "memory_drawn_at", "memory_carried",
 			"moved_at", "tree_stalled_told_at", "released_for_wait_at", "view_of",
 			"children_wait_start", "children_wait_task", "children_wait_reason", "children_wait_since", "children_wait_children", "children_waited_at",
-			"members_owed", "priority", "resolved_known", "resolved_priority", "priority_from"},
+			"members_owed", "priority", "resolved_known", "resolved_priority", "priority_from", "claim_left"},
 		"phases":            {"issue", "role", "claim", "handoff_commit", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "verdict", "summary", "last_handoff", "decision", "completed_at", "merge_note", "entry", "entry_task", "entry_awaiting", "entry_raised_at", "entry_moved_back", "entry_from", "entry_given_task", "entry_given_entry", "entry_given_generation", "handoff_record", "handoff_version", "reviewed_head", "step_task", "step_place"},
 		"pull_requests":     {"issue", "repo", "number", "branch", "base", "base_moved", "head_sha", "head_updated_at", "failing", "cancelled", "fix_attempts", "blocked_attempts", "check_runs", "generation", "snapshot", "statuses", "pushes", "head_moves", "head_counted", "head_run", "planned_red", "review_seen", "review_seen_at", "state", "checked_head", "required", "required_workflows", "required_workflows_head", "mergeability", "merge_state", "reviews_requested", "head_checks", "null_mergeable_reads", "null_mergeable_since", "evidence_read_at", "state_read_at", "conflicting_head", "merge_sha", "conflict_read", "merge_forward"},
 		"issue_plans":       {"issue", "generation", "version", "source", "artifact_id", "given_by", "given_at", "earlier_givers"},
-		"plan_tasks":        {"issue", "generation", "task", "plan_version", "block_text", "needs", "part_of", "owner_role", "merges", "steps_by_default", "state", "stopped_reason", "running_kind", "position", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told"},
+		"plan_tasks":        {"issue", "generation", "task", "plan_version", "block_text", "needs", "part_of", "parent_ref", "owner_role", "merges", "steps_by_default", "state", "stopped_reason", "running_kind", "position", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told"},
 		"plan_steps":        {"issue", "generation", "task", "position", "role", "type", "agent_key"},
-		"production_checks": {"issue", "project", "tree", "repo", "pr_number", "merge_sha", "opened_at", "bound_at", "role", "looks", "look_open", "look_wake_at", "last_wake_kind", "last_wake_detail", "last_wake_at", "wake_at", "last", "closed_at", "outcome", "failed_looks"},
+		"production_checks": {"issue", "project", "tree", "repo", "pr_number", "merge_sha", "opened_at", "bound_at", "role", "looks", "look_open", "look_wake_at", "last_wake_kind", "last_wake_detail", "last_wake_at", "wake_at", "last", "closed_at", "outcome", "failed_looks", "look_id", "look_id_look", "look_id_opened_at", "opened_generation"},
 		"design_gates":      {"issue", "step", "artifact_id", "latest_version", "approved_version", "approved_seq", "approved_at", "told_changes_version", "told_changes_reason", "told_changes_seq", "told_changes_at", "ever_opened", "basis_issue", "basis_artifact_id", "basis_version", "basis_approved_seq", "basis_approved_at", "basis_approver", "basis_serves", "basis_reason", "basis_session", "basis_registered_at", "basis_pending_ask", "kept_person_version", "kept_person_seq", "kept_person_at", "rests_on", "basis_moves"},
 		"root_asks":         {"issue", "ask", "kind", "artifact", "open", "seq", "waiting_on", "waiting_on_seq", "closed_by", "closed_seq", "by_tree", "person_seq", "person_answer_seq", "declined", "declined_note", "declined_words"},
 		"dispatch_issues": {"key", "project", "status", "blockers", "dispatch_seq", "parent", "labels", "rank",

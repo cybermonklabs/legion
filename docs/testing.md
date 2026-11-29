@@ -16,14 +16,15 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `Remaining` is what is left of the binary's deadline less 30 s, for a hang guard that is not the test's subject, such as the acknowledgement window of a consumer whose window also bounds each store read a handling makes, and a wait for those acknowledgements (`packages/daemon/internal/intake`): a fixed bound there, a minute say, lets the machine decide whether a store read of 61 s is cut.
   `Receive`, in both modules, waits for one receive from a channel, such as the answer of a call the test started, and sets no span of its own: it gives up 30 s before the binary's deadline (the daemon module's, a quarter of a `-timeout` under 2 minutes, so its waits still wait under a short `-timeout`), writes why to stderr at once and then fails the test, so a call that waits for ever fails by name, even without `-v`, and a call that is merely slow passes; the launcher rig's waits for a role's connection and for its next frame are such waits.
   A row whose verdict is what a call answers, a refusal or a replaced file, waits for it with `Receive`.
-  In both modules, `Until` waits until a reading holds and returns it, at `Poll`, and `Context` is a context for a call that takes one, or for a socket's deadline; `packages/envoy`'s `UntilPolling` is `Until` at a pace of the caller's. Like `Receive`, they end at the binary's own deadline less 30 s, the time the failing test's cleanups run in, and take no bound of their own, so a step that is only slow on a loaded machine fails nothing. Under a `-timeout` of 30 s or less that moment has passed before the test starts, so each of them, and the daemon module's `Eventually`, fails at once.
+  `StandInDeadline` is the daemon module's context for a test clock that stands in for a production limit, budget or deadline (a `context.WithTimeout` or `WithTimeoutCause`) and passes at a fact of the run under test, such as the moment a probe's stand-in writes that it hangs, rather than at a time a loaded machine can reach before that run has started. A clock whose code under test reads its end by `context.Cause`, its parent's end or `Deadline` uses it, because it ends as the real one does by each of those and by `Err`, and only its `Deadline` differs, on purpose; its doc comment (`internal/testwait/deadline.go`) says how, and why a clock built on `context.WithCancelCause`, whose `Err` is `context.Canceled`, passes a test it should fail. `PassedDeadline` (`internal/testwait/passed_deadline.go`) is the smaller form a test uses to stop a child process where nothing reads more than `Done` and `Err`: its `Err` is `context.DeadlineExceeded` from `Pass` on, and it carries no cause, parent or deadline of its own.
+  In both modules, `Until` waits until a reading holds and returns it, at `Poll`, and `Context` is a context for a call that takes one, or for a socket's deadline; `packages/envoy`'s `UntilPolling` is `Until` at a pace of the caller's. `packages/envoy`'s `UntilChanged` is `Until` for a reading whose source signals each change of what it reads: it reads again at each change rather than at `Poll`, so `clocktest.Fake`'s `AwaitArmed`, `AwaitArmedAt` and `AwaitArmedCountAt`, which wait through it, return at the arm itself. Like `Receive`, they end at the binary's own deadline less 30 s, the time the failing test's cleanups run in, and take no bound of their own, so a step that is only slow on a loaded machine fails nothing. Under a `-timeout` of 30 s or less that moment has passed before the test starts, so each of them, and the daemon module's `Eventually`, fails at once.
   The daemon module's `Eventually` and `Until` have no cap, and that has a cost: a wait whose fact never comes holds its test binary until 30 s before the deadline (in `daemon-go-race`, `-timeout 30m`, about 29.5 minutes), and every later `Eventually` or `Until` in that binary then begins past that moment, asks once and fails. Such a give-up line adds ", a moment that had passed before this wait began: the first give-up line in time order is the cause", so read a red package run from its first give-up line in time order: that one names the wait that never held, and the lines of tests that failed after it in 0.00 s are its side effects.
   A loop that is not a wait-for keeps its body: one that runs its check for a whole span rather than stopping at the first success, one that sends or serves on a tick, one that drives a stand-in process's own main loop, and one that retries a compare-and-set.
 
 - A fifo that the code under test must replace without opening it for writing is planted with the daemon module's `internal/testfifo`.
   `Plant(t, path, perm)` makes the fifo and holds a reader on it until the test ends, so an open of it for writing returns at once rather than waiting for a reader, and `OpenedForWriting` answers what that reader was shown: POLLHUP once a writer opened and closed the fifo, POLLIN for bytes it wrote, a writer that holds it open, and nothing otherwise, with no clock.
   `Plant` first proves, on a scratch fifo of its own, that a held reader sees a writer's open and nothing before it, and fails the test by name on a kernel where it does not.
-  It does not see an open for reading, which shows the reader nothing, and it does not keep a plain open for reading from waiting for a writer: a row whose code must refuse a fifo that it opens keeps the fifo bare and waits for the refusal with `testwait.Receive`.
+  It does not see an open for reading, which shows the reader nothing, and it does not keep a plain open for reading from waiting for a writer: a row whose code must refuse a fifo that it opens keeps the fifo bare and waits for the refusal with `testwait.Receive`, and where the code writes the fifo's path with `programfile.Write`, which holds the fork lock while an open waits, the row's wait is bounded and then gives the fifo both ends, so a regression fails that row and not every later fork (`returnsWithoutAWriter`, `packages/daemon/internal/leakguard/install_scratch_test.go`).
 
 - A fixture that runs git or jj takes its runner and its `init` argv from `packages/daemon/internal/fixturegit`.
   `Runner` holds the test and the child's whole environment — `Isolated(t, home)` is the usual one — and runs one command four ways: `Run` trimmed, `Raw` untrimmed, `Out` for standard output alone, and `Try` for a caller that keeps the error.
@@ -114,7 +115,11 @@ itself, whose tests import its sources by relative path.
   `temporaryDirectory(prefix)`: call it at the test file's module scope, or in the body of a
   `describe`, never inside a test body. It reserves the path at the call and returns it, and
   registers the `beforeAll` that makes the directory and the `afterAll` that removes it where it is
-  called. A directory per test is `temporaryDirectories(prefix)`, registered in those same two
+  called; with `{ removeInBackground: true }` the `afterAll` hands the directory to a removal in a
+  process of its own and does not wait for it, so no removal runs under Bun's 5 s default hook
+  limit, which a slow disk's removal of a large tree (a stack's built binaries) can outlast. A
+  directory per test is
+  `temporaryDirectories(prefix)`, registered in those same two
   places, which returns a maker that makes a directory at each call and removes every one of them in
   its `afterEach`. Call that maker from a test body or a `beforeEach`, never from a `beforeAll`: it
   makes its directory at the call, and its `afterEach` removes it after the scope's first row, so
@@ -333,6 +338,88 @@ itself, whose tests import its sources by relative path.
   running. A request with a JSON object body, an empty body or no body is recorded and answered as
   the case's own answer decides.
 
+## Which bun tests a CI job ran
+
+- Every bun test step of `ci.yaml`'s run runs its bun test under `.github/scripts/bun_test_run.py`:
+  `../../.github/scripts/bun_test_run.py test bun run test` from a package, or
+  `.github/scripts/bun_test_run.py scripts-dispatch bun test scripts/dispatch` at the root. The
+  wrapper adds bun's JUnit reporter (`--reporter=junit --reporter-outfile`) and writes the record
+  of the run under `$RUNNER_TEMP/bun-test-reports/`, at the path of the working directory then
+  the name it is given (`packages/pi-shared/test.xml`, or `scripts-dispatch.xml` at the root): the
+  report, `<report>.run` before bun starts, `<report>.t` for a `-t` pattern, and `<report>.exit`
+  once bun has ended, with bun's exit status and error count. At status 0 the count is zero,
+  because bun 1.4.4 exits non-zero when its summary counts an error. At a non-zero status the
+  count comes from bun's summary. A whole summary block sets it to the block's error count, or
+  zero if the block has none. A walk back from a `Ran` line that finds a non-summary line leaves
+  the count unchanged. If the walk reaches the start of the trimmed 64 KiB buffer, it sets the
+  count to null even after an earlier whole block. The count starts at null, so it can also
+  stay null if bun prints no whole block or the step's log reader stalls past `DRAIN_SECONDS`
+  before the wrapper reaches it. When bun starts, the wrapper exits with bun's status, except
+  that it exits 1 if bun exits 0 and its record breaks clause 1, 2 or 4 (below). For a plain
+  run, the wrapper's verdict decides the step. For a run `.github/scripts/harness-pool.sh` starts,
+  the step that queues it passes. The pool's wait step reports the wrapper's verdict and names
+  the suite. The console is bun's, but for the `::error::` lines the wrapper adds when it refuses
+  a run or fails one.
+- `.github/scripts/bun_test_record.py` states the one rule that says when a run's record is
+  whole, in five clauses: an exit status is there; a report bun 1.4.4 writes is there; bun counted
+  no error outside a test (a file that does not load is one); no entry with no line is a failure
+  (a hook that threw, a `--parallel` worker that crashed); and a non-zero exit comes with a
+  failure the record shows. The reader prints an `unknown` line for each clause a run breaks, and
+  for clause 4 one for each failed entry, and exits 1; the wrapper exits 1 when bun exited 0 and
+  its run breaks one (bun 1.4.4 exits 0 and writes no report when it cannot write its outfile,
+  and when a test calls `process.exit`).
+- The wrapper refuses, before bun starts, a run whose record could not be whole. It checks `-t`
+  and `--test-name-pattern` on the command line and in the script `bun run` runs, even when
+  the pattern is attached to the flag (`-tpicked`, `-t=picked`, or `--test-name-pattern=picked`).
+  It refuses a pattern with a regular expression's special characters or more than 1,000
+  characters. It also refuses a reporter of the command's or the script's own, a `bun run` from
+  a directory with no `package.json`, a `bun run` that names no script, a `package.json` that
+  does not parse, a script name that `package.json` does not have, and a script that is not
+  one `bun test` command (for example, one with a line break). bun runs a script at its package's
+  root and gives the reporter flags to the last command alone. For a chained `test` script,
+  CI runs each test command under its own wrapper invocation. The "Test dispatch dashboard"
+  and "Test Envoy client" steps check that the package's chained script matches the commands
+  CI runs.
+- The job uploads that directory, its hidden files included, as the artifact
+  `bun-test-reports-<job id>` in its step "Keep the bun test reports"
+  (`.github/actions/bun-test-reports-upload`), under `if: always()`, after its last bun test step
+  (after the pool's wait, for a run `harness-pool.sh` starts). The job id is the check run id in
+  the job's URL. A re-run attempt gives the jobs it re-runs new ids and artifacts of their own; a
+  job it does not re-run is listed again under a new id with no artifact, and the artifact keeps
+  the id of the attempt that ran the job. The artifact is kept for the repository's retention,
+  90 days, and is public, as the log is.
+- `.github/scripts/check-workflow-files.sh`'s rule 10 (`.github/scripts/bun_test_steps.py`) refuses
+  a bare `bun test` or `bun run test…` in a form the rule reads. If a step uses
+  `harness-pool.sh start` to start the wrapper, a later step must run `harness-pool.sh wait`.
+  The job must use the upload action after its last bun test ends. The rule checks the first
+  such step for the name, condition and check run id above, even if a correct upload step
+  follows. It also checks the upload action's artifact name, path and hidden-files setting.
+- bun writes a test that a `-t` pattern does not select as skipped, exactly as it writes a
+  `test.skip`. So the reader calls a skipped test whose name the run's `<report>.t` does not find
+  `unselected`: it did not run in that step, which says nothing about its code.
+- `.github/scripts/bun_test_reports.py <run id>` prints one JSON line per test of the run: its job
+  and the attempt that ran it, its file from the repository's root, its name with its describe
+  blocks (`outer > inner > name`, as the console prints it), its status (pass, fail, skip, todo,
+  unselected), bun's seconds and its line. Where a record is not whole it prints an `unknown` line
+  and exits 1; its docstring lists every such line. `--store DIR` keeps what it downloads.
+- On a cancel or a step's `timeout-minutes` the runner signals the step's shell alone, so the
+  wrapper and bun run on until the job ends. A step's timeout ends that step as failed, not the
+  job as cancelled (`.github/scripts/ci-tools-proof.sh` reads such a step as `outcome=failure`),
+  so the reader's line for a cancelled job does not see it. An upload before bun ends finds the
+  run's marker with no exit status, which the first clause makes unknown; an upload after bun
+  ended on its own reads the run whole, as its tests did run.
+- A run's own tests can write into its artifact, so the reader treats it as untrusted input. It
+  matches a `.t` only as a literal substring and refuses a report with more than 100 nested
+  `<testsuite>` levels under clause 2. It names an artifact above 64 MiB without downloading it
+  if GitHub lists its size above that bound. It names an artifact without unpacking any member
+  if its members unpack to more than 64 MiB or it holds more than 10,000 zip members.
+- What the record cannot see: a step that never started (an earlier step failed, or its `if:` was
+  false) writes nothing, and nothing of it is printed. A file that did not load, a file or
+  describe whose hook threw, or a crashed worker can leave tests out of the report. The run is
+  unknown, and the log holds what bun printed. Rule 10 does not require the wrapper for forms
+  its docstring lists as unread or for workflows outside `ci.yaml`'s run. Such a bun test keeps
+  a record only if its step runs it under the wrapper anyway.
+
 ## A Bun test waits for its fact, and its command sets its one guard
 
 - Wait for a fact through `@legion/test-fixtures/wait` (`until`, `settled`), and give the wait no
@@ -498,10 +585,10 @@ printed an act message, naming each message with its component and the frames th
 `packages/dispatch/bunfig.toml` sets `[test] randomize = true`. Bun reads that file only from the
 directory it starts in, and `bun run <script>` starts in the package's directory, so the file
 reaches `bun run test`, `test:web`, `test:web:cold`, `test:harness` and `test:repeat` from any
-directory, and with them CI's "Test dispatch dashboard" step and the weekly repeated run. It also
-reaches a `bun test <file>` started in `packages/dispatch`, but not one started from the repository
-root or from a subdirectory. Each `web/src/` and `e2e/` path below is under `packages/dispatch`,
-and each command runs there.
+directory, and with them CI's "Test dispatch dashboard" and "Test dispatch harness" steps and the
+weekly repeated run. It also reaches a `bun test <file>` started in `packages/dispatch`, but not one
+started from the repository root or from a subdirectory. Each `web/src/` and `e2e/` path below is
+under `packages/dispatch`, and each command runs there.
 
 - To reproduce a failing row, run its file alone with the seed its lane printed in its summary
   (` --seed=<n>`): `bun run test:web web/src/<file> --seed=<n>`,
@@ -671,10 +758,15 @@ process shares: the default logger (`logtest.SetDefault`, `slog.SetDefault`), th
 (`t.Setenv`), a package variable, flags, the GC or `GOMAXPROCS`, heap statistics or goroutine
 counts, or pmdoc's schema manifest, display tree version or block ID generator
 (`pmdoc.UseManifestForTest`, `pmdoc.UseStagedBlockForTest`, `pmdoctest.UseBlockSchema`,
-`pmdoc.SetDisplayTreeVersionForTest`, `pmdoc.SetBlockIDGenerator`). go test runs every serial
-test before it starts the parallel ones, so such a test runs alone. A serial test whose reason is
-not a call in its own body or a helper of the package's says why on its first line: a wall-clock
-bound that missed under parallel load, or a write through another package's test hook.
+`pmdoc.SetDisplayTreeVersionForTest`, `pmdoc.SetBlockIDGenerator`). A docs test that reads the
+document service's lines gives each service it builds a logger of its own (`Deps.Logger`, which
+also reaches the store `New` builds, the service's ygo server and its duty loops), sets its own in
+the `logger` field of each store it builds itself, and runs beside the others; only a test of the
+default itself sets the default logger
+(`TestAServiceWithNoLoggerWritesWhereTheDefaultPointsAtEachLine`). go test runs every serial test
+before it starts the parallel ones, so such a test runs alone. A serial test whose reason is not a
+call in its own body or a helper of the package's says why on its first line: a wall-clock bound
+that missed under parallel load, or a write through another package's test hook.
 
 A test that reads `pg_locks` or `pg_stat_activity` names its own database in the predicate
 (`database = (select oid from pg_database where datname = current_database())`, or
@@ -708,11 +800,13 @@ such a test would take the binary toward the step's limit.
 
 ## A test in a daemon package that states the rule runs beside the others
 
-Five packages of `packages/daemon` state in their `TestMain`'s file that every top-level test of
+Seven packages of `packages/daemon` state in their `TestMain`'s file that every top-level test of
 the default build calls `t.Parallel()` as its first statement or says why not: `internal/daemon`,
-`internal/workflow`, `internal/store`, `internal/runtime/sandbox` and `cmd/legion`. Each
-`TestMain` sets how many run at once (`daemonTestParallelism`, `workflowTestParallelism` and
-`storeTestParallelism` 4, `sandboxTestParallelism` and `cmdTestParallelism` 8).
+`internal/workflow`, `internal/store`, `internal/runtime/sandbox`, `internal/workspace`,
+`cmd/legion` and `internal/ghroute`. Each `TestMain` sets how many run at once
+(`daemonTestParallelism`, `workflowTestParallelism` and `storeTestParallelism` 4,
+`sandboxTestParallelism`, `workspaceTestParallelism`, `cmdTestParallelism` and
+`ghrouteTestParallelism` 8).
 The live drivers behind `//go:build e2e` of `internal/daemon`, `internal/workflow`,
 `internal/store` and `cmd/legion`, which no unit run compiles, are not held to the rule, and the
 check below reads only the default build. Each test of `internal/daemon` already has a database of
@@ -732,9 +826,9 @@ one second in `TestAPodStartsItsRolesOneLoadAtATime`, or the rig's two-second bo
 `TestSuspendOfAPodWhoseLauncherNeverConnectedReturnsAtOnce`). A new test with neither the call nor
 the comment runs alone for no reason.
 
-So each of the five packages fails such a test by name: `TestEveryTestCallsParallelOrSaysWhyNot`,
-in its `main_test.go`, runs `packages/daemon/internal/testparallel`'s `Require` over the package's
-own test files, those go/build's default context selects (no `-tags`). It finds a test as go test
+So each of the seven packages fails such a test by name: `TestEveryTestCallsParallelOrSaysWhyNot`,
+in the file that declares `TestMain`, runs `packages/daemon/internal/testparallel`'s `Require`
+over the package's own test files, those go/build's default context selects (no `-tags`). It finds a test as go test
 does, whatever name the file imported `testing` under. The reason goes on the comment's first
 line, after the colon: a `// Not parallel:` line with nothing after it is no reason, and neither
 is a comment that is not the body's first. A `t.Parallel()` after another statement, in a `defer`
@@ -748,19 +842,34 @@ the rule holds it the same way, with a test of its own that calls `Require` on i
 `internal/intake` states a looser one (above): a serial test whose reason is a call in its own body
 needs no comment there.
 
+## A test in `packages/daemon/internal/workspace` keeps its runner's state local
+
+The package's `TestMain` runs eight parallel tests at once (`workspaceTestParallelism`); an
+explicit `go test -parallel` overrides it. Tests that change the process environment, stderr or a
+package variable stay serial. The stalled-download row also runs alone because it changes
+`downloadWindow`; its sibling rows call `t.Parallel()`.
+
+Each recording runner supplies its own jj identity and tool wrappers to `NewRunnerIn`. The
+GitHub stand-in supplies its own certificate and proxy there too, without changing the process
+environment. Tests share one temporary home: jj stores repository and workspace configuration
+under their own random ids. A test that plants such configuration must use a fresh id. A seeded
+remote is copied from a template built once per default branch; the template itself is not changed.
+
 ## A daemon test writes a file it then executes with `internal/execfile`
 
 In a package of the daemon module whose tests run beside each other (`cmd/legion`,
-`internal/daemon`, `internal/intake`, `internal/runtime/sandbox`), a test writes a file it or its
-program then executes (a stand-in git, gh, jj or curl, a wrapper on a PATH) with
-`packages/daemon/internal/execfile` (`execfile.Write`, `execfile.Append`), never `os.WriteFile` or
-an `os.OpenFile` of its own. A child
+`internal/daemon`, `internal/ghroute`, `internal/intake`, `internal/runtime/sandbox`,
+`internal/workspace`), a test writes a file it or its program then executes (a stand-in git, gh,
+jj or curl, a wrapper on a PATH) with `packages/daemon/internal/execfile` (`execfile.Write`,
+`execfile.Append`), never `os.WriteFile` or an `os.OpenFile` of its own. A child
 another test forks while the file is open for writing holds the write descriptor until its own
 exec, and the kernel refuses to exec a file open for writing: `fork/exec …: text file busy`
-(ETXTBSY, Go issue 22315), which a serial run never meets. `execfile` holds `syscall.ForkLock` for
-reading from the open to the close, so no fork lands in between. Code a test runs that writes such
-a file holds the lock the same way (`internal/runtime/workerbin`'s `writeTemporary`,
-`internal/leakguard`'s `writeCopyFile`). A file no program executes (a token, a configuration, a
+(ETXTBSY, Go issue 22315), which a serial run never meets. `execfile.Write` and `execfile.Append`
+are `programfile.Write` and `programfile.Append` (section "A file a test runs"), which hold
+`syscall.ForkLock` for reading from the open to the close, so no fork lands in between; `Write`
+gives the file its mode exactly, not less the umask. Code a test runs that writes such a file
+calls `programfile.Write` itself (`internal/runtime/workerbin`'s scripts, `internal/leakguard`'s
+private copy of the shared check). A file no program executes (a token, a configuration, a
 record) needs neither.
 
 ## A test in `packages/daemon/internal/runtime/sandbox` runs beside the others
@@ -799,6 +908,17 @@ redeliver, routes, sessionanswers, startup and pglisten) run 4 at once: each `Te
 re-index's xid window (`Measure` needs the process to itself), the statement timings, and three
 resolver tests that replace the default logger.
 
+`internal/dispatch/cireconcile` also runs 4 at once through `storetest.SetDefaultParallel`.
+Each harness has its own database, GitHub stand-in and NATS account on the package's shared
+server. A test that needs to advance a deadline or pacing wait gives the reconciler a
+`clocktest.Fake` through its unexported `clock.Clock` field.
+The harness's wrapper checks the configured `PassTimeout`; the fake preserves
+`context.DeadlineExceeded`. Pacing tests use the same clock for query durations, request gaps and
+pass deadlines, and check the exact production gaps. Settlement tests wait for a scheduling
+decision from a completed pass that matches each durable record of the pull request's subject,
+then check NATS. Filing alone precedes verify-mode publication and is not an absence witness.
+These tests run beside the others. One deadline control keeps the real timer and stays serial.
+
 A test stays serial when it, or a helper it calls, changes something the whole test process
 shares: the environment (`t.Setenv`, and the S3 helpers `filestest.ServeS3` and `tests3.Start`
 through it), the default logger or the log package's output (`logtest.SetDefault`), or a package
@@ -806,7 +926,8 @@ variable (`fixJitter`'s `duty.JitterN`, `redeliver.FixJitter`, processes' `Heart
 `PruneInterval` and `LiveWindow` through `setInterval` and `quickRegistry`, architecture's
 `syncTimeout`, contracts' `githubEventKinds`). It also stays serial when it holds a wall-clock
 bound, a quiet window or a step a sleep orders, which the parallel tests' load could make it miss
-on a correct product or pass with the defect present; the comment names the span. A wait for an
+on a correct product or pass with the defect present; the comment names the span. A seam that
+takes the deciding clock out lets the test run beside the others. A wait for an
 event takes `testwait` (`Receive`, `Until`, `Context`), bounded only by the test binary's deadline,
 and a product bound the test does not mean to race takes `testwait.PastTheRun`. Nothing checks the
 marker in these packages: a new test with neither the call nor the comment runs alone for no
@@ -835,13 +956,47 @@ rather than beside the module's other Postgres-backed packages: together they sh
 service and the machine's CPU, and on a small machine `api` and `docs` then each overran the default
 (`docs/solutions/testing/the-dispatch-servers-go-suites-in-an-issue-pod-run-api-and-docs-alone-with-a-timeout-and-read-the-c-collation-docker-and-bun-failures-as-the-environment-LEGION-752.md`).
 
-`packages/envoy/internal/dispatch/legion`, the Legion state intake, took 489 s alone on an issue
-pod's two shared CPUs, and ran go test's ten minutes out with another test run beside it. Its
-seeded test of the read rule
-(`TestAnySequenceOfInputsAppliesNoOtherStoreCatchesUpHoldsNoMessageLongAndReadsOnceAMinute`)
-takes 226 s of that: where a row ends with a message handed back with a delay, the row waits in
-real time for its redelivery, up to `ReadRetryAfter`, a minute (seed 12's row waits 59 s of its
-92 s).
+`packages/envoy/internal/dispatch/legion`, the Legion state intake, waits rather than computes: the
+whole package used 2 % of one core over the 913 s it took alone on a four-CPU CI runner
+(`/usr/bin/time -v`, job 140689032093). Its seeded test of the read rule
+(`TestAnySequenceOfInputsAppliesNoOtherStoreCatchesUpHoldsNoMessageLongAndReadsOnceAMinute`) was
+508 s of that, because a row that ends with a message handed back with a delay waits in real time
+for its redelivery, up to `ReadRetryAfter`, a minute. So each of its seeds is a parallel subtest,
+`storetest.DefaultParallel` of them at once (the package's `TestMain` calls
+`storetest.SetDefaultParallel`), and the test takes about as long as its longest seed alone.
+
+A seed holds a rig of its own: its own database (`storetest.Open`), its own NATS account
+(`testnats.URL`), its own fake daemons and its own intake, whose clock, logger and client window
+are the rig's. The intake writes its lines to `Intake.log` and calls its daemons with
+`Intake.stateOptions`, both of them the rig's, so **a seed** replaces neither the process's default
+logger nor `http.DefaultTransport`, which every test of the process shares. That is what lets the
+seeds run beside each other.
+
+The package's other tests are the package's serial ones, and **none of them runs while a seed
+does**: a top-level test that calls no `t.Parallel` holds the binary to itself, and the seeds'
+parent holds it while they run. The 86 tests of the files declared before
+`read_rule_model_test.go` run before them and the 33 of the five files after it run after. Five of
+those tests still write something the whole process shares, which is what stands in the way of
+making them parallel next:
+
+- `TestAHeldReadThatTimesOutHoldsTheFloorAboutElevenMinutes`,
+  `TestATakeOverDuringAHeldReadThatTimesOutKeepsTheFloorAboutElevenMinutes`,
+  `TestASettingWrittenDuringAHeldReadThatTimesOutKeepsTheFloorAboutElevenMinutes` and
+  `TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead` each clone
+  `http.DefaultTransport`, give the clone a `ResponseHeaderTimeout` and put it back at the end, so
+  their daemons' answers have a window. A test beside one of them would take that window too.
+  Each is the rig's `windowed` written out before the rig existed; `rig.windowed(d)`, which names
+  the window on that rig's intake alone (`Intake.stateOptions`), replaces it where someone makes
+  them parallel.
+- `TestTheWholeReadLineNamesTheSequenceUnderDispatchsOwnHandler` replaces the process's default
+  logger (`logtest.SetDefault`) on purpose: it reads the whole-read line as `cmd/dispatch`'s own
+  text handler writes it, through `ReadWhole`, which builds an intake with no logger of its own.
+  It stays serial.
+
+A test here holds wall-clock bounds of its own besides (`ReadRetryAfter`, the client window, a
+NATS redelivery), so one made parallel needs its bound read again under the load of the tests
+beside it.
+
 CI's `envoy-go` unit step runs it with `-timeout 20m` (`.github/workflows/ci-job-envoy-go.yaml`),
 and a command that runs the whole package passes the same:
 
@@ -925,7 +1080,7 @@ A run that reports nothing is no proof on its own: the check runs at a garbage c
 `GOGC=10` beside the detector makes a single test likelier to fire it, not certain, so repeat the run before you read a quiet one as a clean one: with this fix reversed, `TestALiveWritesAskBlockKeepsItsWriterWhenAnotherProcessSettlesIt` under `GOGC=10 GODEBUG=checkfinalizers=1` fired in 2 of 3 runs for the implementer and in 1 of 6 for the reviewer, and at the fixed head it was quiet in 9 of 9.
 CI runs it in `envoy-go-race-docs` (`.github/workflows/ci-job-envoy-go-race-docs.yaml`), on the same line as the race detector, so one run of the package's tests serves both detectors, and on the package's lines of `envoy-go`'s two plain steps for what the race build leaves out or shrinks: "Test what the race build cannot run at all or at full size" (`envoy-go-race-impossible`) for the memory bounds and the render storms, and "Test the xid window rows, the API's issue-list bound and the auth service's storm, alone" (`envoy-go-alone`) for the xid window rows.
 The `envoy_go_race_docs` and `envoy_go` filters in `.github/ci-filters.yaml` select them.
-Both are slow suites: the merge queue runs them on the tree the change lands as, which is where their result normally comes from, and a pull request runs one only under that suite's `lane:` label, for a need the pull request names (`.github/ci-notes/ci.md`, "Which lane a job runs in: the pull request or the merge queue").
+Both are slow suites: the merge queue runs each when the queue's own generator selects it against the queue's base, which is where their result normally comes from, and a pull request runs one only under that suite's `lane:` label, for a need the pull request names (`.github/ci-notes/ci.md`, "Which lane a job runs in: the pull request or the merge queue").
 
 The race run streams the test binary's own output (`go test -json`) and so carries a second check Go's detector does not make:
 the package's `TestMain` prints `docs: <built> services built, <alive> still alive after <duration>` once the tests have run, and the line after it names each test that built a service still alive at the end of the run.
@@ -1043,6 +1198,36 @@ process and removes the directory when `testbuild.Main` ends the run.
 A test changes no server setting (`fsync`, `full_page_writes`, `max_wal_size`): the server
 `DISPATCH_TEST_DATABASE_URL` names can hold other databases, such as the local Dispatch's on
 `packages/envoy/scripts/dev-postgres.sh`'s container.
+
+## A test reads a lock wait from pg_locks
+
+A Go test that waits for a backend to queue on a lock, or checks that one still waits, reads it
+through `lockwaittest.Waiting` or `WaitingOn` or `pg_blocking_pids`, never from `wait_event_type`
+or `wait_event`, which read nothing each time the waiter is woken. Envoy's `internal/textcheck`
+holds Envoy, Envoy's infra and the daemon to this; `lockwaittest`'s package documentation gives why
+and what was measured, and the check's doc comment the forms it names and misses.
+
+## A file a test runs
+
+A file a process writes and then runs (a script, a helper git runs, a fake command, a stub on
+`PATH`) can fail to run with `ETXTBSY`: a fork of the process holds the write descriptor until its
+exec. Code a deployment runs writes such a file with `programfile.Write`
+(`packages/envoy/programfile`), which holds `syscall.ForkLock` while the file is open, so no fork
+falls inside the write, and a test writes one with `testexec.WriteFile`, which calls it. A
+package whose tests call `Parallel` writes such a file with it in its test files, a test-support
+package (a name that begins or ends with `test`) in every file, and any test that starts a command
+from another goroutine wherever it writes one, whether or not its package calls `Parallel`. Only a
+test that starts no command from another goroutine, in a package whose tests run one at a time,
+has no fork beside its write, so `os.WriteFile` is safe there; a file a command such as `cp`
+writes needs nothing. Each module's `internal/textcheck` holds its files to this with
+`testexec.RequireGuarded`, which fails on a directory with no `go.mod` or no test file. It does not
+read the test files of a package whose tests run one at a time, so a test there whose own
+goroutines start a command needs `testexec.WriteFile` by hand, as does a write in a form the guard
+does not see, and such a write in the code a deployment runs needs `programfile.Write`. A test of a
+place that writes such a file runs it with `testexec.RunsBeside`, which fails on a kernel that runs a
+file held open for writing, as gVisor does: such a test needs a native Linux kernel. The package docs
+say the rest: `programfile.Write` the writer's contract, `testexec.Unguarded` the forms the guard
+names and misses and what it leaves out, and `testexec.RunsBeside` what it does on each kernel.
 
 ## A Go test that opens a NATS client
 
@@ -1238,6 +1423,16 @@ With `Close` alone, the stop can close a connection whose request headers the se
 `stopServing` in `packages/daemon/internal/sessionproxy/connector_test.go` is that stop, and its comment says why it calls `Shutdown` before `Close` and where net/http checks Shutdown's mark; `TestStopServingRunsNoHandlerOnAConnectionItCloses` beside it fails with `Close` alone.
 A fake whose handler fails the test on every request keeps `Close` alone, so a request whose headers the server has read by then still fails the test.
 
+## A request on `http.DefaultTransport` beside other tests' servers
+
+`httptest.Server.Close` also closes the idle connections of `http.DefaultTransport`, when that transport has a `CloseIdleConnections` method (`net/http/httptest`'s `Server.Close`).
+A request that is about to reuse one of those connections at that instant fails with `net/http: HTTP/1.x transport connection broken: http: CloseIdleConnections called`.
+`cmd/legion`'s tests run legion's commands in their own process, in parallel beside many test servers, and some of those commands send on `http.DefaultTransport`.
+So the package's `TestMain` puts the default transport under `sharedTransport`, a type whose one method is `RoundTrip`, and no server's `Close` reaches those requests; `TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen` fails without it.
+A run of the test binary as `legion` (`testMainEnv`) keeps the default as it is.
+`sharedTransport` is no `*http.Transport`, so code in that process that reads `http.DefaultTransport` as one after `TestMain` panics; a package variable's initializer, such as `internal/workspace`'s `bucketClient`, runs before `TestMain` and is safe.
+Another package's test that sends on `http.DefaultTransport` beside other tests' servers meets the same failure: give that client a transport of its own.
+
 ## A test that starts jj or git names a working directory
 
 jj searches upward from the directory it runs in for the closest `.jj` and opens that repository, and it has no ceiling option.
@@ -1352,6 +1547,91 @@ Those three causes are what GitHub can say, and none of them is a reading of you
 A job that carries `.github/scripts/disk_watch.py` through its steps prints the free disk, the memory the kernel reports available and the one-minute load of every second it watched, which is what tells the second cause from the other two on the next run that does store a log.
 `tool-fallback` and `tool-fallback-arm` carry it from before their first faulted install to after their last, and `envoy-smoke` carries it around its live-tests step alone.
 It says nothing about the run that was lost: the series goes to the log, and that run has none (dispatch://INFRA-2605).
+
+## When each shell harness ran its cases
+
+A job's shell harnesses run beside each other through `.github/scripts/harness-pool.sh`, each into a log of its own, and the job's step "Wait for the script harnesses and judge them" prints every log when the last harness has ended.
+GitHub stamps a job's log by the line, so each line of a pooled harness carries the time the wait printed it, and the time the harness wrote it, which is the only one that says how long a case took, is in no log GitHub keeps.
+
+So the pool stamps the lines itself.
+Beside each harness it starts `.github/scripts/harness_line_times.py` on that harness's log, which writes one record per line to `<entry>.lines`, `<epoch seconds with microseconds>` and a tab and the line's own bytes.
+A line's time is when the stamper read it, which is after the line was written and normally within one poll of it, 50 ms; the sleep between polls is a least time, not a most, so a loaded runner can make that later.
+A last line the harness left without a newline carries the time its bytes were last read, since nothing says when such a line ended.
+The harness starts only once the stamper is reading, and a stamper that is not reading two seconds after its harness's slot is granted is killed, so that no line is stamped with the time of a late first read: that entry then has no record, which the reader reports as UNKNOWN.
+When the harness ends, the recorder first gives up the harness's slot (`<entry>.ended`), so the next harness queued never waits on the record, and then asks the stamper to stop.
+The stamper reads the log to its end, checks what it stamped against the log's own bytes, and writes the bytes it read to `<entry>.lines.end`; the recorder writes the log's size to `<entry>.logbytes`, and the entry's exit status is written last of all, which is what the wait waits for.
+A reader takes the record as whole only when those two numbers agree, and the wait drops `<entry>.logbytes` where a harness's log has grown since — a process the harness left behind — so that record reads as a part rather than as a whole one.
+
+The job uploads those files, with each entry's `.name`, `.started`, `.ended` (the exact moment its command returned, `date +%s.%N`), `.seconds`, `.exit` and `.bound` and the wait's `judged` (how many harnesses it judged, which tells a job that queued none from one whose record was lost), as the artifact `harness-times-<job id>` with `.github/actions/harness-times-upload` (`if: always()`, so a failed, timed-out or cancelled job keeps what was stamped).
+The harnesses' own logs are not uploaded: `.lines` carries every line's text beside its time, and the wait step still prints each log into the job's log.
+The artifact is kept for 90 days, this repository's default: the two artifacts of run 46030298068, made on 2026-11-27, carry `expires_at` 2027-02-25.
+They are small — 193,212 bytes for the test job's 55 harnesses and 77,657 for envoy-go-checks' 26, as GitHub stored them in that run.
+
+To read one run's cases, each with the time it started and ended:
+
+```sh
+.github/scripts/harness_case_times.py --run <run id>
+```
+
+It prints one JSON line per case — the job, the harness, the case's name, its status, its start, its end and its seconds — where a case is a `PASS:`/`FAIL:`, `ok`/`not ok`, `case: <name>` or `<name>: PASS` line of the harness's own output, a case ends at its line and starts at the previous case's line, and the first case of a harness starts when the harness did.
+A harness that printed no case line gets one row for the whole harness.
+A harness that exited non-zero always has a row of its own, `kind` `harness`, `status` `fail`, from its last case line to its end, and a passing harness gets a passing one when its end is more than 0.05 s after its last case line.
+Its end is the exact time in `<entry>.ended`; an entry with an `.exit` and no `.ended` is UNKNOWN, since its end is not known.
+Each harness row, and each UNKNOWN row of a harness whose `.exit` was read, carries that status as `exit`; a case row carries no `exit`.
+To find failures, select on `status`: `fail` is a failed case or a harness that exited non-zero, and `unknown` is a record that cannot say; `exit` alone says nothing about a case row.
+
+It prints an UNKNOWN row for a job that ran a pool wait step and has no artifact — an upload that failed included — and for a harness whose record is missing or does not cover its whole log — a stamper that was killed, or a harness still running when the job ended.
+It exits 1 when any row is UNKNOWN, and 3 when any row failed and nothing is UNKNOWN.
+An UNKNOWN row is printed rather than left out because a missing row reads as a case that never ran.
+
+Nothing in this record may change what a test decides.
+The stamper reads the log and never the harness, so the harness's output goes to the same file, with the same writer, as before the record existed; a stamper that cannot start, is killed or is cut off leaves an incomplete record and its own error output in the entry's recorder log, which the wait prints in the harness's group, and every file the recorder writes for the record is written so that a failure to write it cannot end the recorder.
+A harness's CPU seconds stay its own: the recorder runs it in a subshell of its own and reads `times` there, and a subshell starts with no children's seconds, so nothing else the recorder started can reach that number; where `times` cannot be written or read, the CPU is written `?`, never 0.
+The upload warns rather than fails when it finds no file (`if-no-files-found: warn`), since a job whose every harness step was skipped by its `if:` queues nothing and is rightly green.
+The upload step has `continue-on-error: true` in each job that queues harnesses, so an upload that fails is a red mark on that step alone: the job, and the ci-ok report that reads its status, keep the harnesses' verdict, and the reader's UNKNOWN for a job with no artifact covers the lost record.
+
+The one thing the record changes for a harness is buffering: the pool exports `PYTHONUNBUFFERED=1` to it, so a Python harness, and a Python program a harness runs, writes each line when it prints it.
+Without it those lines reach the log when the program ends and carry that one time — a wrong time, which reads as a true one, where a missing record reads as missing.
+It changes no output and no status; it does change the order in which a Python program's standard output and error reach the log, which is now the order it wrote them.
+
+This repository's artifacts can be downloaded by anyone for those 90 days, and GitHub's log masking does not reach them: the record holds each harness's output as the harness wrote it.
+No pooled harness is given a secret today — the shell harnesses run over fakes, and envoy-session-stall's suites over stacks of their own with fixture secrets made for the run — and a harness that is ever given one must keep it out of its output, as every harness whose log the wait prints already must.
+
+## Which tests a CI job ran
+
+Each `go test` run of ci.yaml's run keeps go's test2json events, one JSON object per line, in a file of its own, and each job uploads its files as the artifact `go-test-events-<job id>`, where the id is the check run id that the jobs API and the job's URL give.
+Without `-v`, a package that passes prints only its `ok` line, so the job's log names no test and gives no test a time; the events name each test, its result and its `Elapsed` seconds.
+
+To read one job's events:
+
+```sh
+gh run download <run id> -R cybermonklabs/legion -n go-test-events-<job id> -D <directory>
+jq -c 'select(.Test == "<TestName>" and (.Action == "pass" or .Action == "fail" or .Action == "skip"))' <directory>/*.jsonl
+```
+
+A test passed only where its own `pass` event is in the files: an event with `"Action": "pass"` and that test's `Package` and `Test`.
+A `run` event with no later `pass`, `fail` or `skip` for that test means the test did not finish (`go test`'s `-timeout`, a panic, or the end of the job can stop it), and it reads as unknown, never as a pass.
+A package's own result is the event with its `Package` and no `Test`.
+`gotestsum tool slowest --jsonfile <file> --threshold 1s` lists the tests of one file that took more than one second.
+
+A step runs its go test as `gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/<name>.jsonl" --format standard-quiet --raw-command -- go test -json <its arguments>`, with `--format standard-verbose` where its arguments hold `-v`.
+gotestsum (gotest.tools/gotestsum) runs that command as written, writes each event to the file as it reads it, prints a log and summary (with `standard-quiet`, used by most steps, the log has only package-level lines such as each package's `ok` or `FAIL` line and package output, and each failed test's `=== FAIL:` line and output appear only in the `=== Failed` summary section; with `standard-verbose`, the log has `go test -v` lines from the events, and the summary repeats each failed test's output), and exits with go test's status, `128+N` if gotestsum forwarded signal N to go test, `127` if a signal gotestsum did not forward ended go test, or `3` for gotestsum's own fault.
+gotestsum makes the file new, so `<name>` is a name that no other go test run of the job uses.
+`.github/scripts/ci_filter_coverage.py`'s `as_go_test` is the one reading of that form for every CI tool that reads a step's go test: it reads it as `go test <its arguments>`.
+The scripts that run go test themselves (`packages/envoy/scripts/database-skips.sh`, `backend-count.sh` and `forced-order.sh`, `packages/envoy/infra/scripts/race-unit.sh` and `natslive.sh`, and `.github/scripts/race_memory.py`) write each run's events to a file of their own in the same directory when `RUNNER_TEMP` is set, and to a temporary file that they delete when it is not.
+The job's step "Upload the go test events" (`.github/actions/go-test-events-upload`) runs after its last go test step, under `if: always()`, or under `always() &&` the conditions of its go test steps where each of them has one, so a failed, timed-out or cancelled job keeps the events written before it ended.
+A job whose go test ran and that kept no file, or whose upload failed, fails at that step, so a run whose record was lost never reads as green.
+
+A new `go test` step of ci.yaml's run keeps its events in the same way: its job has the install step (`.github/actions/install-gotestsum`) before it and the upload step after it.
+No check refuses a step that does not; the reviewer of the pull request holds that line.
+
+The `gotestsum` and `gotestsum-aarch64` rows of `.github/ci-tools.yaml` pin gotestsum. `.github/actions/install-gotestsum` installs it in CI.
+On a Linux workstation, download the release tarball from `primary` in the row for your architecture: `gotestsum` for x86_64 or `gotestsum-aarch64` for arm64.
+Run `sha256sum` on the entire tarball and compare its output with the row's `digest`.
+Only if the digest matches, extract the `gotestsum` member into a directory on your `PATH`.
+
+Anyone can download this repository's artifacts for 90 days, its default retention, and GitHub's log masking does not reach them: the events hold every test's output, the `t.Log` lines of a passing test among them.
+So a `go test` step gives its tests no secret, whether through the workflow's, the job's or the step's `env`, through `$GITHUB_ENV`, or in a file that an earlier step writes.
 
 ## A test asserts no count of work a broker may repeat
 
