@@ -1694,7 +1694,14 @@ func (p *Provider) launcher(subjectTokenType string) identity.Launcher {
 // presented. The person and the machine a sign-in names are the ones the decision wrote onto the
 // session.
 func (p *Provider) launcherSubject(subjectTokenType string, session *oauthstore.ExchangeSession, thumbprint string) (subject, host string) {
-	_, provider, ok := p.exchange.Registry.TokenType(subjectTokenType)
+	_, registered, ok := p.exchange.Registry.TokenType(subjectTokenType)
+	if !ok {
+		return "", ""
+	}
+	// A type whose trades mint a launcher credential belongs to a provider that writes its
+	// subject; a type that mints none is answered the empty subject the caller takes as "no
+	// credential", as a type no provider registers is.
+	provider, ok := registered.(identity.LauncherProvider)
 	if !ok {
 		return "", ""
 	}

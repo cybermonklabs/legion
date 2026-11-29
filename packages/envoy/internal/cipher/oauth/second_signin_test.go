@@ -58,7 +58,7 @@ func (secondSignIn) Principal(address string) string { return "second-sign-in:" 
 // This is the rule a kind-named branch would skip. Before the branches read
 // identity.LauncherSignIn, this provider's read trade was given a token bound to no holder key.
 func TestASecondSignInProviderIsHeldToTheHolderRule(t *testing.T) {
-	registry, err := identity.NewRegistry([]identity.Provider{secondSignIn{}}, nil)
+	registry, err := identity.NewRegistry([]identity.Provider{secondSignIn{}}, []identity.Provider{secondSignIn{}}, nil)
 	if err != nil {
 		t.Fatalf("identity.NewRegistry: %v", err)
 	}

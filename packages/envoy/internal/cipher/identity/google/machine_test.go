@@ -72,7 +72,7 @@ func build(entries []google.GoogleEntry) (*identity.Registry, error) {
 	if err != nil {
 		return nil, err
 	}
-	return identity.NewRegistry([]identity.Provider{p}, nil)
+	return identity.NewRegistry([]identity.Provider{p}, []identity.Provider{p}, nil)
 }
 
 // machine is a machine's trade of token naming session and projects; signIn is a person's trade
@@ -168,7 +168,7 @@ func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
 // TestTheReservationsAreTheNamesTheEntriesFix: the session name the fixed fleet's entry fixes is
 // reserved for its principal, and the entries that fix none reserve nothing.
 func TestTheReservationsAreTheNamesTheEntriesFix(t *testing.T) {
-	registry, err := identity.NewRegistry([]identity.Provider{listed(t)}, nil)
+	registry, err := identity.NewRegistry([]identity.Provider{listed(t)}, []identity.Provider{listed(t)}, nil)
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
 	}
@@ -468,7 +468,7 @@ func TestEveryDecisionCarriesItsProjects(t *testing.T) {
 // lists its account for, which enroll and requests read in place of that setting, and the person
 // and project it names.
 func TestEachEntryListsItsService(t *testing.T) {
-	registry, err := identity.NewRegistry([]identity.Provider{listed(t)}, nil)
+	registry, err := identity.NewRegistry([]identity.Provider{listed(t)}, []identity.Provider{listed(t)}, nil)
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
 	}

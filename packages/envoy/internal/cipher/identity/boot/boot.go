@@ -53,7 +53,8 @@ type Settings struct {
 }
 
 // entry is one provider's registration: its kind, its rank (the order the registry asks the
-// providers in), its own configuration as the broker reads one it was told nothing about (zero)
+// providers in), its listingRank (the order its listed identities join the exchange's policy),
+// its own configuration as the broker reads one it was told nothing about (zero)
 // and as its package reads the environment (load). parseAccount reads an account of this kind
 // wherever the broker's settings name one, and accountForm is how such an account is written;
 // parseServiceAccount and parsePodAccount are the pod provider's own readings, for the settings
@@ -61,8 +62,15 @@ type Settings struct {
 // question the broker asks a provider is a method of its configuration (identity.ProviderConfig),
 // so no question here names a provider's type.
 type entry struct {
-	kind                identity.Kind
-	rank                int
+	kind identity.Kind
+	rank int
+	// listingRank is the order this provider's listed identities join the exchange's policy,
+	// which is the order the broker has always composed them in: a pod's account entries and
+	// read entries, then a workflow's, then a machine's. It decides which of two entries that
+	// fix one session name a refusal names first, so it is the provider's settings order (rank)
+	// only by coincidence: config read the Google settings before the GitHub ones and composed
+	// the GitHub listings before the Google ones.
+	listingRank         int
 	zero                func() identity.ProviderConfig
 	load                func(getenv func(string) string) (identity.ProviderConfig, error)
 	parseAccount        func(setting, text, account string) (identity.Account, bool, error)
@@ -86,7 +94,7 @@ type (
 	mentioning  interface {
 		Mentions(identity.Account) []identity.Mention
 	}
-	registering   interface{ Services() []string }
+	servicing     interface{ Services() []string }
 	natsAudienced interface{ NATSAudienceSet() bool }
 	resultListing interface{ ResultWorkflows() bool }
 	logging       interface{ LogSettings() }
@@ -111,9 +119,9 @@ func Kinds() []identity.Kind {
 }
 
 // Load reads every registered provider's own variables from getenv, in rank order, and answers
-// them whole. Each refusal is the provider's own, in the words config.Load answered before the
-// variables moved; the first provider that refuses stops the load, so a configuration with
-// faults of two kinds is refused for the kubernetes one, then the google one, then github's.
+// them whole. Each refusal is the provider's own, in the words the broker refuses that setting
+// with; the first provider that refuses stops the load, so a configuration with faults of two
+// kinds is refused for the kubernetes one, then the google one, then github's.
 func Load(getenv func(string) string) (Settings, error) {
 	s := Settings{configs: make(map[identity.Kind]identity.ProviderConfig, len(entries))}
 	for _, e := range entries {
@@ -257,7 +265,7 @@ func (s Settings) Mentions(account identity.Account) []identity.Mention {
 func (s Settings) Services() []string {
 	var services []string
 	for _, e := range entries {
-		if registers, ok := s.configOf(e.kind).(registering); ok {
+		if registers, ok := s.configOf(e.kind).(servicing); ok {
 			services = append(services, registers.Services()...)
 		}
 	}
@@ -378,31 +386,41 @@ func Open(ctx context.Context, s Settings, keysFor KeysFunc) (Boot, error) {
 		return k, nil
 	}
 	var b Boot
+	// The providers in the order their listings join the policy, which is not the order the
+	// registry asks them questions in (listingRank).
+	listing := make([]identity.Provider, 0, len(entries))
 	providers := make([]identity.Provider, 0, len(entries))
 	callers := map[identity.Use][]identity.CallerVerifier{}
 	settings := map[string]string{}
+	byListing := append([]entry(nil), entries...)
+	slices.SortStableFunc(byListing, func(a, b entry) int { return a.listingRank - b.listingRank })
+	built := make(map[identity.Kind]identity.Provider, len(entries))
 	for _, e := range entries {
-		built, err := s.configOf(e.kind).Open(keys)
+		opened, err := s.configOf(e.kind).Open(keys)
 		if err != nil {
 			return Boot{}, err
 		}
-		providers = append(providers, built.Provider)
+		built[e.kind] = opened.Provider
+		providers = append(providers, opened.Provider)
 		for _, use := range []identity.Use{identity.UseAPI, identity.UseNATS} {
-			if verifier, ok := built.Callers[use]; ok {
+			if verifier, ok := opened.Callers[use]; ok {
 				callers[use] = append(callers[use], verifier)
 			}
 		}
-		if built.Pods != nil {
-			b.Pods = built.Pods
+		if opened.Pods != nil {
+			b.Pods = opened.Pods
 		}
-		if built.PodRegistration != nil {
-			b.PodRegistration = built.PodRegistration
+		if opened.PodRegistration != nil {
+			b.PodRegistration = opened.PodRegistration
 		}
-		if err := settingsfields.Merge(settings, built.Settings); err != nil {
+		if err := settingsfields.Merge(settings, opened.Settings); err != nil {
 			return Boot{}, fmt.Errorf("identity: the %s provider's settings fields: %w", e.kind, err)
 		}
 	}
-	registry, err := identity.NewRegistry(providers, callers)
+	for _, e := range byListing {
+		listing = append(listing, built[e.kind])
+	}
+	registry, err := identity.NewRegistry(providers, listing, callers)
 	if err != nil {
 		return Boot{}, err
 	}

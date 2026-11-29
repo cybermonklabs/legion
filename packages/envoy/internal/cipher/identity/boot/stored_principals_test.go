@@ -169,7 +169,7 @@ func storedProviders(t *testing.T, row recordedRow) *identity.Registry {
 	if err != nil {
 		t.Fatalf("github.New: %v", err)
 	}
-	registry, err := identity.NewRegistry([]identity.Provider{pods, fleets, runs}, nil)
+	registry, err := identity.NewRegistry([]identity.Provider{pods, fleets, runs}, []identity.Provider{pods, fleets, runs}, nil)
 	if err != nil {
 		t.Fatalf("identity.NewRegistry: %v", err)
 	}
@@ -325,7 +325,10 @@ func subjectStaysValid(t *testing.T, row recordedRow) {
 		if !held {
 			t.Fatalf("this build holds no %s provider, which writes a machine's and a person's subject", google.Kind)
 		}
-		machines := provider
+		machines, writes := provider.(identity.LauncherProvider)
+		if !writes {
+			t.Fatalf("the %s provider writes no launcher subject, and every stored machine and sign-in subject is one of its", google.Kind)
+		}
 		trade, claims := identity.Trade{TokenType: google.SubjectTokenType, Subject: machineToken(c)}, exchange.Claims{}
 		if c.Person != "" {
 			trade = identity.Trade{TokenType: google.PersonTokenType, Actor: machineToken(c)}
@@ -421,7 +424,7 @@ func storedEnrollment(t *testing.T, row recordedRow) (*enroll.Service, enroll.Cr
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}
-	registry, err := identity.NewRegistry([]identity.Provider{pods}, nil)
+	registry, err := identity.NewRegistry([]identity.Provider{pods}, []identity.Provider{pods}, nil)
 	if err != nil {
 		t.Fatalf("identity.NewRegistry: %v", err)
 	}

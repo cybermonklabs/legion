@@ -190,13 +190,20 @@ type Provider interface {
 	Listings() []exchange.Listing
 	// Decide answers the claims a trade of one of its subject types mints.
 	Decide(trade Trade) (exchange.Claims, error)
-	// LauncherSubject is the subject and host of the launcher credential a trade of a type whose
-	// Launcher is not LauncherNone mints, thumbprint being the key the trade's proof presented.
+	// Principal spells the principal of one of its accounts.
+	Principal(address string) string
+}
+
+// LauncherProvider is a provider that mints a launcher credential for some of its token types
+// (TokenType.Launcher is not LauncherNone). A provider whose trades mint none is not one, and the
+// registry reads no subject from it.
+type LauncherProvider interface {
+	Provider
+	// LauncherSubject is the subject and host of the launcher credential such a trade mints,
+	// thumbprint being the key the trade's proof presented.
 	LauncherSubject(trade Trade, claims exchange.Claims, thumbprint string) (subject, host string)
 	// ReadSubject claims a launcher subject this provider wrote, and false for any other.
 	ReadSubject(subject string) (Subject, bool)
-	// Principal spells the principal of one of its accounts.
-	Principal(address string) string
 }
 
 // CallerProvider is a provider whose tokens authenticate the broker's own callers: a caller of

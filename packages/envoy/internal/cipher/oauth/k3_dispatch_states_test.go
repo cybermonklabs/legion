@@ -81,7 +81,7 @@ func TestK3TradesByDispatchState(t *testing.T) {
 		{"(b) answers 403", refuses},
 		{"(c) cannot be reached", unreachable},
 	}
-	registry, err := identity.NewRegistry(nil, nil)
+	registry, err := identity.NewRegistry(nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

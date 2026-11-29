@@ -402,3 +402,27 @@ func TestOpenListsTheJobEntries(t *testing.T) {
 		t.Fatalf("Load with %s in BROKER_EXCHANGE_ACCOUNTS and BROKER_EXCHANGE_JOB_ACCOUNTS = %v; want a refusal naming both settings and the account", worker, err)
 	}
 }
+
+// TestTwoEntriesFixingOneSessionAreRefusedAsConfigNamedThem: a Google entry and a workflow entry
+// that fix one session name refuse the start, and the sentence names them in the order the
+// broker's own config named them — the Google entry first, then the workflow entry it clashes
+// with. The order follows from the order the listings join the policy (each registration's
+// listingRank), which is not the order the providers are asked their settings in, so a change to
+// either is caught here.
+func TestTwoEntriesFixingOneSessionAreRefusedAsConfigNamedThem(t *testing.T) {
+	i := newIssuers(t)
+	env := everyIssuer(i)
+	env["BROKER_VM_EXCHANGE_ACCOUNTS"] = "example-fleet@example-project.iam.gserviceaccount.com=ACME=ada@example.com=shared-session"
+	env["BROKER_EXCHANGE_WORKFLOWS"] = "example-org/example-repo=.github/workflows/release.yaml=refs/heads/main=ACME=ada@example.com=shared-session"
+	_, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}}).keys)
+	if err == nil {
+		t.Fatal("Open took two entries that fix one session name, want the refusal")
+	}
+	got := err.Error()
+	if !strings.HasPrefix(got, "exchange: google entry 1") || !strings.Contains(got, "workflow entry 1") {
+		t.Errorf("the refusal reads\n  %q\nwant it to name the google entry first and the workflow entry it clashes with", got)
+	}
+	if !strings.Contains(got, "fixes the same session name, and one name belongs to one identity") {
+		t.Errorf("the refusal reads\n  %q\nwant the sentence the broker has always given", got)
+	}
+}

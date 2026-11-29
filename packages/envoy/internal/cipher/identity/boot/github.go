@@ -9,7 +9,7 @@ import (
 
 func init() {
 	register(entry{
-		kind: github.Kind, rank: 30,
+		kind: github.Kind, rank: 30, listingRank: 20,
 		zero: func() identity.ProviderConfig { return github.Config{} },
 		load: func(getenv func(string) string) (identity.ProviderConfig, error) { return github.LoadConfig(getenv) },
 	})

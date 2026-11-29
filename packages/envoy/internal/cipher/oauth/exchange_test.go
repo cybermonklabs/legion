@@ -149,7 +149,7 @@ func (id identities) build() (*identity.Registry, error) {
 	if err != nil {
 		return nil, err
 	}
-	return identity.NewRegistry([]identity.Provider{pods, machines, runs}, nil)
+	return identity.NewRegistry([]identity.Provider{pods, machines, runs}, []identity.Provider{pods, machines, runs}, nil)
 }
 
 // listing lists the accounts, the workflows and the Google accounts given and no read entry, in

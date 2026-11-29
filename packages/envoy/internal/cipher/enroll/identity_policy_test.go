@@ -27,7 +27,7 @@ func registryOf(machines []google.GoogleEntry) *identity.Registry {
 	if err != nil {
 		panic(err)
 	}
-	registry, err := identity.NewRegistry([]identity.Provider{pods, fleets, runs}, nil)
+	registry, err := identity.NewRegistry([]identity.Provider{pods, fleets, runs}, []identity.Provider{pods, fleets, runs}, nil)
 	if err != nil {
 		panic(err)
 	}
@@ -52,7 +52,7 @@ func kubernetesPolicy(accounts []kubernetes.AccountEntry) (*exchange.Set, error)
 	if err != nil {
 		return nil, err
 	}
-	registry, err := identity.NewRegistry([]identity.Provider{pods}, nil)
+	registry, err := identity.NewRegistry([]identity.Provider{pods}, []identity.Provider{pods}, nil)
 	if err != nil {
 		return nil, err
 	}

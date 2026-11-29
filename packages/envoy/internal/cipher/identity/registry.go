@@ -25,17 +25,24 @@ type registeredType struct {
 }
 
 // NewRegistry builds the registry of providers, in the order given (the boot passes rank order,
-// which ReadSubject asks them in), and callers, kept in the order given. It refuses a kind two
+// which ReadSubject asks them in), with listing the providers in the order their listed
+// identities join the exchange's policy, and callers, kept in the order given. It refuses a kind two
 // providers answer, a token type two providers register, two pod providers, and a type configured
 // in part (TokenType.Validate), and it composes every provider's Listings into one exchange.Set.
-func NewRegistry(providers []Provider, callers map[Use][]CallerVerifier) (*Registry, error) {
+func NewRegistry(providers, listing []Provider, callers map[Use][]CallerVerifier) (*Registry, error) {
 	r := &Registry{
 		providers: providers,
 		byKind:    make(map[Kind]Provider, len(providers)),
 		types:     map[string]registeredType{},
 		callers:   make(map[Use][]CallerVerifier, len(callers)),
 	}
+	// The listings join the policy in the order given, which the broker composes in rather than
+	// in the order it asks the providers questions: which of two entries that fix one session
+	// name a refusal names first follows from it.
 	var listings []exchange.Listing
+	for _, p := range listing {
+		listings = append(listings, p.Listings()...)
+	}
 	for _, p := range providers {
 		if _, twice := r.byKind[p.Kind()]; twice {
 			return nil, fmt.Errorf("identity: two providers answer the kind %q", p.Kind())
@@ -57,7 +64,6 @@ func NewRegistry(providers []Provider, callers map[Use][]CallerVerifier) (*Regis
 			r.types[tt.Name] = registeredType{tokenType: tt, provider: p}
 			r.order = append(r.order, tt.Name)
 		}
-		listings = append(listings, p.Listings()...)
 	}
 	for use, verifiers := range callers {
 		r.callers[use] = append([]CallerVerifier(nil), verifiers...)
@@ -123,11 +129,16 @@ func (r *Registry) Callers(use Use) []CallerVerifier {
 // Pods is the provider that serves pods, nil without one.
 func (r *Registry) Pods() PodProvider { return r.pods }
 
-// ReadSubject asks each provider in rank order to read subject and answers the first that claims
-// it, and SubjectOther, with nothing filled, when none does.
+// ReadSubject asks each provider that mints a launcher credential (LauncherProvider), in rank
+// order, to read subject and answers the first that claims it, and SubjectOther, with nothing
+// filled, when none does — which is every subject on a broker whose providers mint none.
 func (r *Registry) ReadSubject(subject string) Subject {
 	for _, p := range r.providers {
-		if read, ok := p.ReadSubject(subject); ok {
+		launcher, ok := p.(LauncherProvider)
+		if !ok {
+			continue
+		}
+		if read, claimed := launcher.ReadSubject(subject); claimed {
 			return read
 		}
 	}

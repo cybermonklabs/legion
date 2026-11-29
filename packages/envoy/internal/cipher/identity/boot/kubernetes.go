@@ -9,7 +9,7 @@ import (
 
 func init() {
 	register(entry{
-		kind: kubernetes.Kind, rank: 10,
+		kind: kubernetes.Kind, rank: 10, listingRank: 10,
 		zero: func() identity.ProviderConfig { return kubernetes.Config{} },
 		load: func(getenv func(string) string) (identity.ProviderConfig, error) {
 			return kubernetes.LoadConfig(getenv)

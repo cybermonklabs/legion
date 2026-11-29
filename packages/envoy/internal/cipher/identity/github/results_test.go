@@ -334,7 +334,7 @@ func TestNewRefusesAResultEntryItCannotServe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("github.New: %v", err)
 	}
-	if registry, err := identity.NewRegistry([]identity.Provider{p}, nil); err == nil || !strings.Contains(err.Error(), "result entry 1") {
+	if registry, err := identity.NewRegistry([]identity.Provider{p}, []identity.Provider{p}, nil); err == nil || !strings.Contains(err.Error(), "result entry 1") {
 		t.Errorf("the registry of a workflow entry fixing the session a result entry fixes = %v, %v; want a refusal naming the result entry", registry, err)
 	}
 }

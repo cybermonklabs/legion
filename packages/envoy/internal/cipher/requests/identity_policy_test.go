@@ -28,7 +28,7 @@ func registryOf(t testing.TB, accounts []kubernetes.AccountEntry, machines []goo
 	if err != nil {
 		t.Fatalf("github.New: %v", err)
 	}
-	registry, err := identity.NewRegistry([]identity.Provider{pods, fleets, runs}, nil)
+	registry, err := identity.NewRegistry([]identity.Provider{pods, fleets, runs}, []identity.Provider{pods, fleets, runs}, nil)
 	if err != nil {
 		t.Fatalf("identity.NewRegistry: %v", err)
 	}
@@ -46,7 +46,7 @@ func kubernetesPolicy(accounts []kubernetes.AccountEntry) (*exchange.Set, error)
 	if err != nil {
 		return nil, err
 	}
-	registry, err := identity.NewRegistry([]identity.Provider{pods}, nil)
+	registry, err := identity.NewRegistry([]identity.Provider{pods}, []identity.Provider{pods}, nil)
 	if err != nil {
 		return nil, err
 	}

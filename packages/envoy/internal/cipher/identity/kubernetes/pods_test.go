@@ -58,7 +58,7 @@ func build(accounts []kubernetes.AccountEntry, reads []kubernetes.ReadEntry) (*i
 	if err != nil {
 		return nil, err
 	}
-	return identity.NewRegistry([]identity.Provider{p}, nil)
+	return identity.NewRegistry([]identity.Provider{p}, []identity.Provider{p}, nil)
 }
 
 // decide is a pod's trade of token naming session and projects.
@@ -172,7 +172,7 @@ func TestAnAccountEntryWithNoProjectNamesNone(t *testing.T) {
 	if _, err := decide(p, podToken(workerAccount, podUID), "public-session-1", []string{project}); !errors.Is(err, exchange.ErrProjectsFixed) {
 		t.Fatalf("a request naming %s under an entry naming none = %v, want ErrProjectsFixed", project, err)
 	}
-	registry, err := identity.NewRegistry([]identity.Provider{p}, nil)
+	registry, err := identity.NewRegistry([]identity.Provider{p}, []identity.Provider{p}, nil)
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
 	}
@@ -188,7 +188,7 @@ func TestAnAccountEntryWithNoProjectNamesNone(t *testing.T) {
 // that entry's principal, in the order the entries were listed, and a name no entry fixes is not
 // reserved at all.
 func TestTheReservationsAreTheNamesTheEntriesFix(t *testing.T) {
-	registry, err := identity.NewRegistry([]identity.Provider{listed(t)}, nil)
+	registry, err := identity.NewRegistry([]identity.Provider{listed(t)}, []identity.Provider{listed(t)}, nil)
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
 	}

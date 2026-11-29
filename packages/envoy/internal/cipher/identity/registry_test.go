@@ -65,7 +65,7 @@ type keys struct{}
 func (keys) Key(context.Context, string, string) (crypto.PublicKey, error) { return nil, nil }
 
 func TestNewRegistryRefusesAKindTwice(t *testing.T) {
-	_, err := identity.NewRegistry([]identity.Provider{stub{kind: "stub"}, stub{kind: "stub"}}, nil)
+	_, err := identity.NewRegistry([]identity.Provider{stub{kind: "stub"}, stub{kind: "stub"}}, []identity.Provider{stub{kind: "stub"}, stub{kind: "stub"}}, nil)
 	if err == nil || !strings.Contains(err.Error(), `"stub"`) {
 		t.Fatalf("NewRegistry(one kind twice) = %v, want a refusal naming \"stub\"", err)
 	}
@@ -76,6 +76,9 @@ func TestNewRegistryRefusesATokenTypeTwoProvidersRegister(t *testing.T) {
 	_, err := identity.NewRegistry([]identity.Provider{
 		stub{kind: "one", types: []identity.TokenType{configured(urn)}},
 		stub{kind: "two", types: []identity.TokenType{{Name: urn}}},
+	}, []identity.Provider{
+		stub{kind: "one", types: []identity.TokenType{configured(urn)}},
+		stub{kind: "two", types: []identity.TokenType{{Name: urn}}},
 	}, nil)
 	if err == nil || !strings.Contains(err.Error(), urn) {
 		t.Fatalf("NewRegistry(a type two providers register) = %v, want a refusal naming %s", err, urn)
@@ -83,7 +86,7 @@ func TestNewRegistryRefusesATokenTypeTwoProvidersRegister(t *testing.T) {
 }
 
 func TestNewRegistryRefusesTwoPodProviders(t *testing.T) {
-	_, err := identity.NewRegistry([]identity.Provider{stubPods{stub{kind: "one"}}, stubPods{stub{kind: "two"}}}, nil)
+	_, err := identity.NewRegistry([]identity.Provider{stubPods{stub{kind: "one"}}, stubPods{stub{kind: "two"}}}, []identity.Provider{stubPods{stub{kind: "one"}}, stubPods{stub{kind: "two"}}}, nil)
 	if err == nil || !strings.Contains(err.Error(), `"one"`) || !strings.Contains(err.Error(), `"two"`) {
 		t.Fatalf("NewRegistry(two pod providers) = %v, want a refusal naming both", err)
 	}
@@ -91,6 +94,14 @@ func TestNewRegistryRefusesTwoPodProviders(t *testing.T) {
 
 func TestTokenTypesAreTheConfiguredOnes(t *testing.T) {
 	registry, err := identity.NewRegistry([]identity.Provider{stub{kind: "stub", types: []identity.TokenType{
+		configured("urn:example:configured"),
+		{Name: "urn:example:unconfigured"},
+		func() identity.TokenType {
+			actor := configured("urn:example:actor")
+			actor.ActorOnly = true
+			return actor
+		}(),
+	}}}, []identity.Provider{stub{kind: "stub", types: []identity.TokenType{
 		configured("urn:example:configured"),
 		{Name: "urn:example:unconfigured"},
 		func() identity.TokenType {
@@ -121,7 +132,7 @@ func TestTokenTypesAreTheConfiguredOnes(t *testing.T) {
 	}
 
 	half := identity.TokenType{Name: "urn:example:half", Issuer: "https://issuer.example"}
-	_, err = identity.NewRegistry([]identity.Provider{stub{kind: "stub", types: []identity.TokenType{half}}}, nil)
+	_, err = identity.NewRegistry([]identity.Provider{stub{kind: "stub", types: []identity.TokenType{half}}}, []identity.Provider{stub{kind: "stub", types: []identity.TokenType{half}}}, nil)
 	if err == nil || err.Error() != half.Validate().Error() || !strings.Contains(err.Error(), "urn:example:half") {
 		t.Fatalf("NewRegistry(a type with an issuer alone) = %v, want Validate's refusal naming the type", err)
 	}
@@ -131,6 +142,9 @@ func TestReadSubjectAsksEachProviderInRankOrderAndAnswersOtherForNone(t *testing
 	first := identity.Subject{Kind: identity.SubjectMachine, Account: identity.Account{Kind: "first", Address: "a"}, Principal: "first:a"}
 	second := identity.Subject{Kind: identity.SubjectSignIn, Account: identity.Account{Kind: "second", Address: "a"}, Principal: "second:a"}
 	registry, err := identity.NewRegistry([]identity.Provider{
+		stub{kind: "first", subjects: map[string]identity.Subject{"both": first}},
+		stub{kind: "second", subjects: map[string]identity.Subject{"both": second, "second only": second}},
+	}, []identity.Provider{
 		stub{kind: "first", subjects: map[string]identity.Subject{"both": first}},
 		stub{kind: "second", subjects: map[string]identity.Subject{"both": second, "second only": second}},
 	}, nil)
@@ -150,7 +164,7 @@ func TestReadSubjectAsksEachProviderInRankOrderAndAnswersOtherForNone(t *testing
 
 func TestCallersKeepTheOrderGiven(t *testing.T) {
 	callers := []identity.CallerVerifier{verifier{kind: "b", issuer: "https://b.example"}, verifier{kind: "a", issuer: "https://a.example"}}
-	registry, err := identity.NewRegistry([]identity.Provider{stub{kind: "a"}, stub{kind: "b"}}, map[identity.Use][]identity.CallerVerifier{identity.UseAPI: callers})
+	registry, err := identity.NewRegistry([]identity.Provider{stub{kind: "a"}, stub{kind: "b"}}, []identity.Provider{stub{kind: "a"}, stub{kind: "b"}}, map[identity.Use][]identity.CallerVerifier{identity.UseAPI: callers})
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
 	}
@@ -165,6 +179,9 @@ func TestCallersKeepTheOrderGiven(t *testing.T) {
 func TestPolicyListsEveryProvidersListings(t *testing.T) {
 	listing := exchange.Listing{Where: "stub entry 1", Principal: "stub:listed", Person: "ada@example.com", Project: "ACME", Service: "fleet"}
 	registry, err := identity.NewRegistry([]identity.Provider{
+		stub{kind: "other", listings: []exchange.Listing{{Where: "other entry 1", Principal: "other:listed"}}},
+		stub{kind: "stub", listings: []exchange.Listing{listing}},
+	}, []identity.Provider{
 		stub{kind: "other", listings: []exchange.Listing{{Where: "other entry 1", Principal: "other:listed"}}},
 		stub{kind: "stub", listings: []exchange.Listing{listing}},
 	}, nil)

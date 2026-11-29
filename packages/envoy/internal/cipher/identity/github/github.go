@@ -213,13 +213,8 @@ func (p *Provider) Decide(trade identity.Trade) (exchange.Claims, error) {
 	return p.workflow(trade.Subject, trade.Session, trade.Projects)
 }
 
-// LauncherSubject is never asked: a run's trade mints no launcher credential.
-func (p *Provider) LauncherSubject(identity.Trade, exchange.Claims, string) (string, string) {
-	return "", ""
-}
-
-// ReadSubject claims no launcher subject: no workflow run holds a launcher credential.
-func (p *Provider) ReadSubject(string) (identity.Subject, bool) { return identity.Subject{}, false }
+// This provider mints no launcher credential, so it is no identity.LauncherProvider: its trades
+// write no launcher subject, and the registry reads none from it.
 
 // Principal is the principal of a workflow named by its address, <repository>/<path>@<ref>.
 func (p *Provider) Principal(address string) string { return "workflow:" + address }

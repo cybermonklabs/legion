@@ -133,7 +133,10 @@ func build(accounts []kubernetes.AccountEntry, reads []kubernetes.ReadEntry, wor
 	if err != nil {
 		return listedSet{}, err
 	}
-	registry, err := identity.NewRegistry([]identity.Provider{pods, fleets, runs}, nil)
+	// The providers in the order the registry asks them (rank) and in the order their listings
+	// join the policy, which is the broker's own: a pod's entries, then a workflow's, then a
+	// machine's (identity/boot's listingRank).
+	registry, err := identity.NewRegistry([]identity.Provider{pods, fleets, runs}, []identity.Provider{pods, runs, fleets}, nil)
 	if err != nil {
 		return listedSet{}, err
 	}
@@ -403,16 +406,16 @@ func TestListedAnswersEachEntrysListing(t *testing.T) {
 // does. The answer is the caller's own copy, so the set stays as it was built.
 func TestTheReservationsAreTheNamesTheEntriesFix(t *testing.T) {
 	set := listed(t)
-	// The providers in rank order, kubernetes, google, github, and each provider's entries in
-	// its own order.
+	// The listings in the order the broker composes them — a pod's entries, then a workflow's,
+	// then a machine's — and each provider's entries in its own order.
 	want := []exchange.Reservation{
 		{Session: fixedSession, Principal: daemonPrincipal},
 		{Session: jobPodSession, Principal: fixedJobPrincipal},
 		{Session: readerSession, Principal: readerPrincipal},
-		{Session: machineSession, Principal: fixedPrincipal},
-		{Session: jobMachineSession, Principal: fixedJobMachinePrincipal},
 		{Session: nightlySession, Principal: nightlyPrincipal},
 		{Session: jobRunSession, Principal: fixedJobWorkflowPrincipal},
+		{Session: machineSession, Principal: fixedPrincipal},
+		{Session: jobMachineSession, Principal: fixedJobMachinePrincipal},
 	}
 	got := set.Reservations()
 	if !slices.Equal(got, want) {
