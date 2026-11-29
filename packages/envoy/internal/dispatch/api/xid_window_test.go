@@ -727,10 +727,13 @@ func xidWindowIssueCloseUnderTheRule(t *testing.T, f *xidFixture) {
 // read before the transaction opens; the two issues' owner locks, which assign no transaction id
 // (store.LockOwner, lockIssueOwners); whether each issue is open; the version, digest and text the
 // index holds for the check, read under those locks in one statement (settledCheckUnderLocks);
-// who may record a result of it (refuseResultOfAnotherRecorder); and the screenshots the result
-// names - and no read of a document is inside this window or behind these locks.
+// who may record a result of it (refuseResultOfAnotherRecorder); the screenshots the result
+// names; and the role the recording session holds (resultRoleOf) - and no read of a document is
+// inside this window or behind these locks. The session is given its role before the measure,
+// since that publication is a transaction of its own.
 func xidWindowResultRecorded(t *testing.T, f *xidFixture) {
 	f.uploadVerification(t)
+	holdRole(t, f.handler, f.issueKey, "implementer", "ses-implementer")
 	f.measure(t, http.StatusCreated, storetest.XidWindowOf(3,
 		"the batch appending result.recorded, the result row's insert and the COMMIT ending them"), func(h http.Handler) *httptest.ResponseRecorder {
 		return recordResult(t, h, f.issueKey, resultBody("k1", "pass", headCommit, map[string]any{

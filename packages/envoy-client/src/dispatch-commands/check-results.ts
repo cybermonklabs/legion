@@ -252,6 +252,18 @@ function branchPassStandsText(
   }
 }
 
+/** Whom a pass that stands came from, as `A pass stands: yes` names them: each role, then a
+ *  session with no role of the issue where the server says the pass of one stands (`no_role`).
+ *  The server never names that session among the roles. Empty where it names neither. */
+function passFromText(pass: CheckPassStands): string {
+  const roles = pass.roles ?? [];
+  const from = [
+    ...(roles.length === 0 ? [] : [roles.join(", ")]),
+    ...(pass.no_role === true ? ["a session with no role of the issue"] : []),
+  ];
+  return from.length === 0 ? "" : `, from ${from.join(" and from ")}`;
+}
+
 /** R5 and R12 for one check: whether a pass of it stands, and from which roles. A check with
  *  subjects, the heads a pass must stand at, says how many of the heads read yes where the answer
  *  is not yes (`headsReadYes`); each subject's own line follows (`subjectLines`). A check compared
@@ -260,9 +272,7 @@ function branchPassStandsText(
  *  result, or the one Dispatch could not place, at its commit. A check whose answer names no
  *  `pass_stands` gets no such words at all (`checkLines`). */
 function passStandsText(check: CheckBlock, pass: CheckPassStands, repository?: string): string {
-  const roles = pass.roles ?? [];
-  const yes =
-    roles.length === 0 ? "A pass stands: yes" : `A pass stands: yes, from ${roles.join(", ")}`;
+  const yes = `A pass stands: yes${passFromText(pass)}`;
   const subjects = pass.subjects ?? [];
   if (subjects.length > 0) {
     if (pass.answer === "yes") return yes;
@@ -331,10 +341,24 @@ function readingLine(result: CheckResult, brief: boolean, indent = "    "): stri
   return `${indent}Reading: ${observed}`;
 }
 
-/** One result, in the order the API served it: the verdict, the role, the branch a CI job's
- *  result was pushed on, the whole commit, R4's two facts, the time, the id, the retraction that
- *  stands against it, and the reading; then, for a result that counts for nothing, the reason
- *  Dispatch served in `not_counted`. At a cut (`asOf`) R4's two facts are left out. */
+/** Who recorded a result, with no punctuation of its own: the role its session holds on the issue
+ *  it was recorded on, or, where the result stores no role, that session or person and that it
+ *  was recorded with no role of the issue. "With no role" is true whether the session holds no
+ *  role there or its credential did not prove it on a project that records proven sessions, and
+ *  for a person. `dispatch results` and the answer of `dispatch result` both name the recorder
+ *  with it, each with its own punctuation. */
+export function recorderPhrase(result: CheckResult): string {
+  if (result.role !== "") return result.role;
+  return result.session === ""
+    ? `${actorText(result.actor)}, with no role of ${result.issue_key}`
+    : `session ${result.session}, with no role of ${result.issue_key}`;
+}
+
+/** One result, in the order the API served it: the verdict, who recorded it (`recorderPhrase`),
+ *  the branch a CI job's result was pushed on, the whole commit, R4's two facts, the time, the id,
+ *  the retraction that stands against it, and the reading; then, for a result that counts for
+ *  nothing, the reason Dispatch served in `not_counted`. At a cut (`asOf`) R4's two facts are left
+ *  out. */
 function resultLines(
   check: CheckBlock,
   result: CheckResult,
@@ -342,8 +366,11 @@ function resultLines(
   asOf: string | undefined
 ): string[] {
   const branch = result.branch === undefined ? "" : ` on branch ${result.branch}`;
+  // A recorder phrase that names an issue is closed by a comma, so the commit after it reads apart
+  // from the issue.
+  const recorder = result.role === "" ? `${recorderPhrase(result)},` : recorderPhrase(result);
   const lines = [
-    `  - ${result.verdict} by ${result.role}${branch} at ${result.commit_sha}. ${commitStandsText(result.commit_stands, asOf)}. ${checkWordsText(check, result, asOf)}. Recorded ${result.created_at}. Result ${result.id}.`,
+    `  - ${result.verdict} by ${recorder}${branch} at ${result.commit_sha}. ${commitStandsText(result.commit_stands, asOf)}. ${checkWordsText(check, result, asOf)}. Recorded ${result.created_at}. Result ${result.id}.`,
   ];
   const retracted = result.retracted;
   if (retracted !== undefined) {

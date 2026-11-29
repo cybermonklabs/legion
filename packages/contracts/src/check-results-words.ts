@@ -54,16 +54,21 @@ export function subjectPlace(basis: CheckBasis): string {
 
 /**
  * The state at one head, its roles and the ids of the results that decide it, as the words after
- * `<place> at <commit>: `. A pass and a fail at the head name both, and what ends that state; a
- * head whose CI run Dispatch could not read names the run, and a head where Dispatch could not
- * read the repository its issue resolves to, which says whether the CI job's result there takes
- * the run's place (the case read_failed of its `ci`), says so.
+ * `<place> at <commit>: `. A pass of a session that held no role of its recording issue is named
+ * in words where the server says one counts there (`no_role`), never as a blank role, as
+ * `dispatch results` names it on the check's own line. A pass and a fail at the head name both,
+ * and what ends that state; a head whose CI run Dispatch could not read names the run, and a head
+ * where Dispatch could not read the repository its issue resolves to, which says whether the CI
+ * job's result there takes the run's place (the case read_failed of its `ci`), says so.
  */
 export function subjectStateWords(subject: PassStandsSubject): string {
   const ids = subject.results ?? [];
   if (subject.answer === "yes") {
-    const roles = subject.roles ?? [];
-    const from = roles.length === 0 ? "yes." : `yes, from ${roles.join(", ")}.`;
+    const named = [
+      ...((subject.roles ?? []).length === 0 ? [] : [(subject.roles ?? []).join(", ")]),
+      ...(subject.no_role === true ? ["a session with no role of the issue"] : []),
+    ];
+    const from = named.length === 0 ? "yes." : `yes, from ${named.join(" and from ")}.`;
     if (ids.length === 0) return from;
     return ids.length === 1
       ? `${from} Pass ${ids[0]} decides it.`

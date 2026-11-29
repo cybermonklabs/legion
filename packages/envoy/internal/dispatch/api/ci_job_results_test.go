@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/legionagents"
 )
 
 const (
@@ -285,9 +287,18 @@ func (r *ciJobRig) says(answer ciphertoken.Introspection) string {
 	return token
 }
 
-// post records body on issue's results route under token.
+// post records body on issue's results route under token. A body that names a Legion role is a
+// role's result, and Dispatch stores the role the recording session holds on issue, never the one
+// a body names (resultRoleOf): the session of every session token the rig mints,
+// brokerTestSession, is given that role first (holdRole), as recordResult gives a role's session
+// its role.
 func (r *ciJobRig) post(t *testing.T, issue, token string, body any) *httptest.ResponseRecorder {
 	t.Helper()
+	if fields, ok := body.(map[string]any); ok {
+		if role, _ := fields["role"].(string); slices.Contains(legionagents.Roles, role) {
+			holdRole(t, r.handler, issue, role, brokerTestSession)
+		}
+	}
 	return r.serve(r.caller.presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/results", token, body))
 }
 
