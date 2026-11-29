@@ -1,3 +1,7 @@
+/** The row stays on the real stack: `resetDatabase()` empties a database the harness's real
+ *  Dispatch migrated, asks that server to close its documents first, and runs under the psql
+ *  session a worker holds, and the abandoned reset it stands up is a backend of that database.
+ *  A stub has none of these. */
 import { once } from "node:events";
 
 import { harnessApplicationName, spawnPsql, sql } from "./psql";
