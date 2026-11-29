@@ -337,6 +337,26 @@ for entry in 'path-newline|path|".claude-plugin/marketplace.json\n"' \
   check "the verdict is UNKNOWN" "$(last_line_is "UNKNOWN")"
 done
 
+echo "case: --clients, a marketplace repo of 100,000 newlines and an x is read in linear time"
+box_case clients-marketplace-long-repo
+long_marketplace=$(jq -cn '{source: "github", repo: ("\n" * 100000 + "x")}')
+marketplace_source "$long_marketplace"
+trim_time="${case_root}/trim.cpu"
+TIMEFORMAT='%U %S'
+{ time run_gate -- --clients "$commit"; } 2>"$trim_time"
+unset TIMEFORMAT
+check "exits 3" "$(is "$status" 3)"
+expected="UNKNOWN: dotfiles .claude/settings.json: the marketplace legion-plugins it names is ${long_marketplace}, which is no GitHub repository this gate reads"
+# The line exceeds Linux's 131,072-byte limit for the grep argument that has_line uses.
+check "refuses UNKNOWN naming the full compact marketplace source" \
+  "$(grep -qxF -f - "$out" <<<"$expected" && echo true || echo false)"
+check "uses under 10 CPU-seconds (user, system: $(<"$trim_time"))" \
+  "$(LC_ALL=C awk '
+    { gsub(/,/, "."); under = $0 ~ /^[0-9]+\.[0-9]+ [0-9]+\.[0-9]+$/ && $1 + $2 < 10 }
+    END { print (NR == 1 && under ? "true" : "false") }
+  ' "$trim_time")"
+check "the verdict is UNKNOWN" "$(last_line_is "UNKNOWN")"
+
 echo "case: --clients, an npm source with a key the gate does not read"
 box_case clients-plugin-unknown-key
 plugin_source '{"source": "npm", "package": "@sjawhar/claude-envoy", "version": ">=1.0.0", "integrity": "sha512-x"}'

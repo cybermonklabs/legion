@@ -197,13 +197,13 @@ dotfiles_clients() {
   fi
   local root=$dotfiles tree state own home outside="" unread="" pin installed label problem name path why
   # The Python reader gets each path name unchanged over its pipe, the records under HOME and
-  # CLAUDE_CONFIG_DIR among them (entry_state, installed_claude_envoy). jq gets as arguments only
-  # paths under the dotfiles directory, and a launcher that reads its arguments as text (a mise
-  # shim) hands on each byte that is no UTF-8 as U+FFFD: jq then fails on a path where nothing is,
-  # and the gate prints UNKNOWN. printable's python3 still takes non-ASCII text as an argument. A
-  # directory these paths start from whose name is no UTF-8 is still UNKNOWN by name, and
-  # plugin_trees still refuses such a profile, as when the gate handed every path to its programs
-  # as arguments, so the gate's output for such a box is unchanged.
+  # CLAUDE_CONFIG_DIR among them (entry_state, installed_claude_envoy). jq gets paths under the
+  # dotfiles directory and "$work/marketplace.json" in the gate's temporary directory. A launcher
+  # that reads its arguments as text (a mise shim) hands on each byte that is no UTF-8 as U+FFFD:
+  # jq then fails on a path where nothing is, and the gate prints UNKNOWN. printable's python3
+  # still takes non-ASCII text as an argument. A directory these paths start from whose name is
+  # no UTF-8 is still UNKNOWN by name, and plugin_trees still refuses such a profile, as when
+  # the gate handed every path to its programs as arguments, so the gate's output is unchanged.
   for name in HOME "the dotfiles directory" CLAUDE_CONFIG_DIR; do
     case "$name" in
       HOME) path=$HOME ;;
@@ -359,12 +359,14 @@ dotfiles_claude_envoy() {
     unknown=$((unknown + 1))
     return
   fi
-  # Bash drops NULs and trailing newlines from jq -r output in a command substitution. Each check
-  # reads that shell form of its field, so it prints the line it printed when the gate read each
-  # field with a jq -r of its own. A value the shell would change, or a key it would read as
-  # empty, is refused just before the fetch it would change. NULs delimit the fields.
+  # Bash drops NULs and trailing newlines from jq -r output in a command substitution. The path
+  # rule and the type checks read raw values. The path rule itself refuses a path the shell would
+  # change. Other field checks read the shell form, so they print the same lines as when each
+  # field had its own jq -r. The gate refuses any other value the shell would change, or a key it
+  # would read as empty, just before the fetch. NULs delimit the fields.
   local jq_fields='
-    def shell_value: if type == "string" then split("\u0000") | join("") | sub("\n+\\z"; "") else . end;
+    # Start only at the first newline of a run to avoid rescanning it.
+    def shell_value: if type == "string" then split("\u0000") | join("") | sub("(?<!\n)\n+\\z"; "") else . end;
     def field: shell_value, "\u0000";
     def changed_by_shell: . != shell_value;
     def unread_value($keys):
@@ -460,7 +462,7 @@ dotfiles_claude_envoy() {
       (.source // "" | field),
       (.package // "" | field),
       (.registry // "" | type == "string" | field),
-      (unread_value(["source", "package", "version", "registry"]) | field),
+      (unread_value($known) | field),
       (extra_key($known) | field),
       (blank_key($known) | field),
       (.version // "latest" | field),
