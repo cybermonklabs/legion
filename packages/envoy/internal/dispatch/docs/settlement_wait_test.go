@@ -27,29 +27,28 @@ import (
 // A room's append held while Shutdown drains the room: the drain waits for it
 // (waitForDurableAppends) and settles the document once it lands. Its wait wakes when the append
 // lands and on nothing else, and the drain's settlement starts on the wake the landing gives it.
-// The service's clock is a fake, held, so no timer of the service's - a poll, a pause before
-// settling - fires by itself; what the drain arms on it is read instead: once the drain is parked
-// in its wait (the room's appendWaiters), the clock holds nothing beyond what it held before
-// Shutdown but the drain's budget (ShutdownDrainBudget), so the wait arms no poll, and once
-// Shutdown has returned nothing beyond it at all, so no wait left a timer behind. The wakes are
-// read in process: each wake of the drain's wait is counted (settlementWoke), and the count is
-// read at the append's commit (afterAppendCommit) and at the settlement's start
-// (beforeSettleStart), a start counted only once the commit was seen. Exactly one wake falls
-// between the two: the landing's, on which the drain settles, where a wait woken before the
-// append landed would sleep again and wake a second time. Once the drain is parked the append
-// stays held for half a second (testwait.Span, for the reason it gives), so a wait that polls
-// on the wall clock, which arms nothing on the fake, wakes more than three times across it and
-// fails.
+// The drain's budget (ShutdownDrainBudget) runs on the service's clock, a fake that is held, so no
+// timer armed on it fires by itself and what the drain arms on it is read instead: once the drain
+// is parked in its wait (the room's appendWaiters), the fake holds nothing beyond what it held
+// before Shutdown but the budget, so a wait that arms a poll on the service's clock fails, and
+// once Shutdown has returned it holds nothing beyond that at all, so a wait that left a timer
+// behind fails. Each wake of the drain's wait is counted (settlementWoke). Once the drain is
+// parked the append stays held for half a second (testwait.Span, for the reason it gives) and the
+// count must not move across it, so a wait that wakes on anything but the landing, on any clock,
+// more often than once in half a second fails. The count is also read at the append's commit
+// (afterAppendCommit) and at the settlement's start (beforeSettleStart), a start counted only once
+// the commit was seen, and exactly one wake falls between the two: the landing's, on which the
+// drain settles. Two faulty drains still pass, since catching either needs a verdict on elapsed
+// wall-clock time, which this repository's tests do not hold: one whose wait polls on the wall
+// clock more slowly than once in half a second, and one that pauses on the wall clock between the
+// landing's wake and the settlement's start.
 func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 	t.Parallel()
-	// held is how long the room's append stays held once the drain is parked: half a second.
 	const held = 500 * time.Millisecond
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	persist := NewPgVersioned(database)
 	var counting atomic.Bool
-	// wakes counts the drain's wakes, and wakesAtCommit and wakesAtStart hold the count at the
-	// append's commit and at the settlement's start, which counts only once the commit was seen.
 	var committed, started atomic.Bool
 	var wakes, wakesAtCommit, wakesAtStart atomic.Int64
 	persist.afterAppendCommit = func(room string, _ persistence.Version) {
@@ -79,8 +78,6 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 	versioned, _, _ := latestDocumentVersion(t, database, artifactID)
 	observer := storetest.SecondProcess(t, database)
 
-	// No timer's settlement runs before the drain's.
-	service.settle = 30 * time.Minute
 	counting.Store(true)
 	appends.armed.Store(true)
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
@@ -89,9 +86,15 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 	shutdown := make(chan error, 1)
 	go func() { shutdown <- service.Shutdown(testwait.Context(t)) }()
 	testwait.Until(t, "the drain parked in its wait for the room's held append", func() (int, bool) {
+		select {
+		case err := <-shutdown:
+			t.Fatalf("Shutdown returned (%v) before its drain parked in a wait for the room's held append", err)
+		default:
+		}
 		waiters := appendWaiters(service, artifactID)
 		return waiters, waiters == 1
 	})
+	parked := wakes.Load()
 	if extra := armedBeyond(before, serviceClock.Armed()); len(extra) != 1 {
 		t.Errorf("with the drain parked in its wait the service's clock holds %v beyond what it held before Shutdown, want the drain's budget alone: a wait that polls arms a timer for each poll", extra)
 	}
@@ -99,6 +102,9 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 		"so the service's fake does not see it, and nothing in the test's state records a wake that a correct wait never makes; "+
 		"synctest.Wait does not reach a service that waits on Postgres, and no later action's effect shows wakes that did not come, "+
 		"so the append is held for half a second and the drain's wakes are counted across it")
+	if woke := wakes.Load() - parked; woke != 0 {
+		t.Errorf("the drain woke %d times while its room's append was held for %s, want none: its wait woke on something other than the append landing", woke, held)
+	}
 	appends.let()
 	if err := testwait.Receive(t, "Shutdown to return once the room's append was let go", shutdown); err != nil {
 		t.Fatalf("shutdown: %v", err)
@@ -109,7 +115,7 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 	}
 
 	if got := wakes.Load(); got > 3 {
-		t.Errorf("the drain woke %d times while its room's append was held for %s, want at most 3", got, held)
+		t.Errorf("the drain woke %d times from the held edit to Shutdown's return, want at most 3", got)
 	}
 	switch {
 	case !committed.Load():
