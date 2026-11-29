@@ -1267,7 +1267,7 @@ func (c *stepClaimant) turnAlone(sh *shim, d *daemon, reply func(shimwire.Frame)
 	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return started() || c.cutShort(sh, d) }) {
 		c.r.t.Errorf("the daemon logged no start of %s's turn on delivery %s within %s of its agent_start", c.token, prompt.DeliveryID, stepRecordsWait)
 	}
-	c.settle(d, sh)
+	c.reportActivity(d, sh, claim.BackgroundWork{})
 	c.mu.Lock()
 	c.aloneTurns--
 	c.mu.Unlock()
@@ -1290,26 +1290,20 @@ func (c *stepClaimant) aloneOpen() bool {
 	}
 }
 
-// settle is the report Oh My Pi's plugin makes as a turn of c's pane ends, which its session_stop
-// handler awaits before the turn's agent_end (packages/pi-legion's reportActivity): read now, no
-// background work of the session's own running, posted through d's own route (POST
-// /legion/v1/claims/activity) under the secret of c's launch, which relaunched writes and settle
-// reads under mu. A claim that owes the report of a turn it ended holds its issue's next phase task
-// from adopting the working copy they share (internal/daemon's claimBackgroundWork), so a pane that
-// ended its turns with no report would hold each next phase task of its issue for that report's
-// grace. Each caller posts it once d has dated the turn's start, before the turn's agent_end.
+// reportActivity posts through the plugin's claim-activity route. Turn-end callers report
+// no running work before agent_end. A test that needs work to survive a turn can report it.
 //
 // The route reads the claim from its machine (api's authenticated, supervise.Machine.Claim), which
 // waits out the decision in flight, and such a decision can wait for an answer only serve writes,
-// which takes c.mu. So settle runs on the walk's goroutine or on a turn's own (turnAlone), never on
+// which takes c.mu. The report runs on the walk's goroutine or on a turn's own (turnAlone), never on
 // serve's, and holds c.mu only to read the secret. It fails the test by Errorf, which either
 // goroutine may call, and a post the test cut short (cutShort) fails nothing.
-func (c *stepClaimant) settle(d *daemon, sh *shim) {
+func (c *stepClaimant) reportActivity(d *daemon, sh *shim, background claim.BackgroundWork) {
 	c.mu.Lock()
 	secret := c.secret
 	c.mu.Unlock()
 	encoded, err := json.Marshal(claim.ActivityRequest{ClaimToken: c.token, SessionID: c.session, Secret: secret,
-		Activity: claim.SessionActivity{At: time.Now().UTC()}})
+		Activity: claim.SessionActivity{At: time.Now().UTC(), BackgroundWork: background}})
 	if err != nil {
 		c.r.t.Errorf("encode the turn's report of %s: %v", c.token, err)
 		return
@@ -1482,7 +1476,7 @@ func (c *stepClaimant) ownTurn() {
 	c.mu.Lock()
 	sh := c.sh
 	c.mu.Unlock()
-	c.settle(c.r.d, sh)
+	c.reportActivity(c.r.d, sh, claim.BackgroundWork{})
 	c.send(shimwire.AgentEnd{})
 	c.waitState(supervise.StateIdle)
 }
@@ -1531,7 +1525,7 @@ func (c *stepClaimant) endTurn() {
 	if !open {
 		return
 	}
-	c.settle(c.r.d, sh)
+	c.reportActivity(c.r.d, sh, claim.BackgroundWork{})
 	c.mu.Lock()
 	ended := c.open
 	c.open = nil
