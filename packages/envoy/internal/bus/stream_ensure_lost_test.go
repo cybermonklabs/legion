@@ -13,17 +13,19 @@ import (
 
 // ensureAfterALostRequest bounds how long after a reconnect the stream's ensure that the reconnect
 // lost a request of may take to finish, and the reconnect hook after it to run: the connection
-// event, the request sent again on the connection that came back and the update behind it, with
-// room for a loaded test machine, and far inside the JetStream context's 10 s wait the lost request
-// held before.
+// event, the ensure that event's run of the hooks makes on the connection that came back and the
+// update behind it, with room for a loaded test machine, and far inside the JetStream context's
+// 10 s wait.
 const ensureAfterALostRequest = 2 * time.Second
 
 // The stream's ensure on a connection event (ensureStreamOn, an owning client's first reconnect
 // hook) whose read of the stream is lost with a connection that drops again mid-ensure finishes
 // at the reconnect, and the hooks after it run then too. The relay drops the ensure's
-// STREAM.INFO, so nothing answers it, and then cuts the link: nats.go fails no request its
-// connection drops, so without the connection watch the read waited out its JetStream context's
-// whole 10 s, and every hook queued behind it - the KV rewatch among them - with it.
+// STREAM.INFO, so nothing answers it, and then cuts the link. What ends the read is the run's
+// context (whileConnected), which the cut's disconnect ends: that run is superseded, and the run
+// the reconnect brings ensures the stream again on the connection that came back. The row fails
+// only with that context's bound on the ensure's requests, #4343's read limit and its resend
+// (readAgain) removed together.
 // The stream's age, changed behind the client's back, is what the ensure puts back, so the row
 // reads the ensure's end off the stream itself.
 func TestAStreamEnsureWhoseReadIsLostWithItsConnectionFinishesAtTheReconnect(t *testing.T) {

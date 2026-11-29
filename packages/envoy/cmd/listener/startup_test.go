@@ -629,22 +629,24 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 	// internal/bus logs its connection lines through the default logger. Taking the server away is
 	// how this test gets one to read.
 	server.Stop(t)
+	// The text line keeps its shape (date, time, then the message), since the deployed filters are
+	// positional; the process is named there by its NATS client name. The poll waits for the main
+	// client's own line: the listener's other clients log their disconnects too, and one of theirs
+	// can come first.
 	textLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} .*envoy nats disconnected`)
+	instanceLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO envoy nats disconnected name="envoy-listener ` + instance + `"`)
 	deadline := time.Now().Add(listenerWaitBound(t))
-	for !textLine.MatchString(listener.Output.String()) {
+	for !instanceLine.MatchString(listener.Output.String()) {
 		if time.Now().After(deadline) {
 			if listenerJSONRecord(t, listener, "envoy nats disconnected") != nil {
 				t.Fatalf("internal/bus's disconnect line is a JSON record: the default logger was replaced, and the deployed text metric filters for publish failures, webhook refusals and dropped stream subjects no longer match:\n%s", listener.Output.String())
 			}
-			t.Fatalf("no disconnect line in Go's text format after the server stopped:\n%s", listener.Output.String())
+			if !textLine.MatchString(listener.Output.String()) {
+				t.Fatalf("no disconnect line in Go's text format after the server stopped:\n%s", listener.Output.String())
+			}
+			t.Fatalf("internal/bus's disconnect line is not date, time, message, or does not name the client envoy-listener %s:\n%s", instance, listener.Output.String())
 		}
 		time.Sleep(200 * time.Millisecond)
-	}
-	// The text line keeps its shape (date, time, then the message), since the deployed filters are
-	// positional; the process is named there by its NATS client name.
-	instanceLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO envoy nats disconnected name="envoy-listener ` + instance + `"`)
-	if !instanceLine.MatchString(listener.Output.String()) {
-		t.Fatalf("internal/bus's disconnect line is not date, time, message, or does not name the client envoy-listener %s:\n%s", instance, listener.Output.String())
 	}
 }
 

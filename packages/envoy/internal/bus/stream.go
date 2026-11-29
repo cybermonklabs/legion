@@ -1456,10 +1456,13 @@ func maxConsumersRefused(err error) bool {
 
 // unanswered reports whether err is a JetStream request that drew no answer, rather than the
 // server's refusal: its wait ran out, or it was lost with its connection
-// (ErrRequestLostWithConnection, which the stream's ensure on a connection event answers through
-// connectionBoundJetStream). A lost request is sent again at once (sentAgain), since its wait ended
-// at the reconnect that dropped it rather than at its deadline, and the send after it goes out on
-// the connection that came back.
+// (ErrRequestLostWithConnection). The stream's ensure on a connection event meets that error
+// (connectionBoundJetStream) only when its connection is lost before the disconnect has ended the
+// run's context (whileConnected), which otherwise ends the ensure's request first, with its own
+// error; such a run is superseded, and the next connection event's run ensures the stream again.
+// A lost request is sent again at once (sentAgain), since its wait ended at the reconnect that
+// dropped it rather than at its deadline, and the send after it goes out on the connection that
+// came back.
 func unanswered(err error) bool {
 	return errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrRequestLostWithConnection)
 }
