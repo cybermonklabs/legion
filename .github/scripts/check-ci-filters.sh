@@ -491,53 +491,91 @@
 #      backslash and a newline join the lines with nothing between, outside a comment, which ends at
 #      its newline, and inside double quotes too; a here-document's lines are read each alone, to
 #      its end word, which loses its leading tabs only after <<-, and a << inside arithmetic opens
-#      none, nor does one inside $[...]; and a case arm's ) ends a command. Each text that a shell
-#      runs as commands of its own is read as a script of its own too, once however many texts
-#      hold it, and again only where it is shorter than the text it came from, so the reading ends:
-#      a quoted string that spans lines (a bash -c or sh -c body); the operand of a shell's -c in
-#      any spelling, past its option words, the values of -o, -O, --rcfile and --init-file, and
-#      redirections, before the -c or after it; su's, runuser's, script's and flock's -c, in a word
-#      of its program's letters too, and env's -S, each where it is an option of that program, and
-#      joined to its value or not as that program takes it, with the words env adds after -S's
-#      string; a here-string to a shell; the words after eval; parallel's command words, or its
-#      inputs where it has no command; and a backtick's body. grep's and jq's -c, and an -S or -c
-#      of a program flock or env runs, hand no shell a script, and a here-string to xargs or echo is
-#      their input. A go test in such a text that xargs or parallel runs is refused as one they
-#      run, since their input reaches the text as {}, % or "$@", and so is one whose command runs
-#      after a word the rule cannot read, as "$XARGS" or "$SHELL", which can name one of them or a
-#      shell; a backtick's body runs once, in the outer shell. A go test of a plain go and test
-#      counts wherever it
-#      stands. A word bash fills in where go or test stands counts where the program of its command
-#      can stand: past the words that open a command (if, then, do, !, coproc, function NAME, NAME
-#      (), a case's pattern), NAME=value words and redirections wherever they stand, and each
-#      program that runs the rest of its command (env, sudo, xargs, timeout, eval, setsid, flock and
-#      their kin) with the options and operands its manual gives it, the program standing either
-#      right after an option the rule does not know or one word later; and where a word it cannot
-#      read stands there before it. Elsewhere it is another program's argument: make -C "$dir"
-#      test, timeout 600 make -C "$dir" test, make -f "$mk" -C "$dir" test and echo go
-#      "$GOVERSION" pass, and so does a go or test that bash fills in after a program outside that
-#      list that runs its arguments (chroot, ssh, docker run), which the rule cannot read. A
-#      NAME=value word names no program, env's among them, and bash splits none that leads a
-#      command. The rule cannot read a go test that another program runs from a file or a value (a
-#      script, a Makefile, bash -c "$CMD", an alias), from its input (printf ... | parallel, the
-#      inputs of parallel :::: file) or from a one-line string handed to it any other way (ssh host
-#      '...', nix-shell --run '...'). One expanding word passes: one that
-#      bash fills in only inside double quotes, with no "$@", no ${ } that holds a quote, $ or @,
-#      and no ${{ }}, as the value of a go test flag that takes one, before -args (-run "$pattern",
-#      -run="$pattern"). bash neither splits that word nor matches it to file names, and go test
-#      gives the flag the word after it whatever it holds, so it is never a flag; for the same
-#      reason a -v that is such a value passes, and an -args that is one ends nothing. A $ that bash
-#      keeps, as in -run "^TestA$", fills in nothing, and a glob or a brace whose words keep a
-#      directory or a flag's = before it (./mod/*, -run=TestA*) can make no flag. It does not tie a
-#      command to the report path the action is given: a job whose report a script makes, beside a
-#      go test -json of its own that makes none, passes. go test -json runs the test binary with
-#      -test.v=test2json, and any other value replaces it, so a frame line carries no mark, a test
-#      can print a line that reads as its own pass, and the report cannot be told from one of `go
-#      test -json` by its content: the reader cannot refuse it, so the command that makes it must
-#      not pass such a flag. A -v after -args is a flag of the test's own, such as the log level of
-#      glog and klog, and passes. A -v in GOFLAGS (the variable, or go's own env file) reaches no
-#      test binary: under -json, go drops v and test.v from the flags it forwards from GOFLAGS
-#      (cmd/go/internal/test/testflag.go, go1.27.3), so the rule reads the command line alone.
+#      none, nor does one inside $[...]; and a case arm's ) ends a command. A word ends at a blank,
+#      so a substitution glued to text is part of that text's word (GOMAXPROCS=$(nproc)). Each text
+#      that a shell runs as commands of its own is read as a script of its own too, once however
+#      many texts hold it, and not again while it is a script the reading has started and not
+#      finished, so the reading ends; the scripts are read from a list of the readings still to
+#      make, so no depth of nesting needs a deeper stack.
+#      The program a text goes to is one that stands in the command, and the words
+#      each program reads are those its own grammar gives it, not the words next to the text. The
+#      command's programs are its first, past NAME=value words (one with a substitution glued to it
+#      among them, where it leads the command, after bash's keyword time too) and redirections; each
+#      program that runs the rest of its command (env, sudo, xargs, timeout, eval, setsid, flock,
+#      chroot, prlimit, ionice, taskset, busybox and their kin) and the one it runs, past the
+#      options and operands its manual gives it, the program standing either right after an option
+#      the rule does not know or one word later; and, after a program the rule reads no grammar for
+#      (docker exec, kubectl exec, ssh, a word bash fills in), which can run any of its words, each
+#      later word that names a shell, su, runuser, script, flock, env or one of those programs but
+#      bash's builtins, which only bash runs (the exec of docker exec is none). Each reads its
+#      words: a shell's options as that shell reads them, in any spelling (bash, dash and sh give
+#      each o or O of a cluster a word after it, as -euo pipefail and -oc pipefail; ksh, mksh and
+#      zsh give an o the rest of its word or the next, as zsh -opipefail, and zsh's --emulate the
+#      next), --rcfile and --init-file the next, c making the first word after all the
+#      options its commands, and its input its commands where it has no -c and no file to run; su's,
+#      runuser's, script's and flock's -c, in a word of its program's letters too, and env's -S,
+#      joined to its value or not as that program takes it, or as a start of the long option that
+#      names it alone (env --split), with each word env adds after -S's string kept a word of its
+#      own and its \_ read as a blank, and the input of su, runuser and script where no -c names
+#      their commands; the words after eval; and parallel's command words, or its inputs where it has
+#      no command. A command's input reaches a program only through the programs that hand theirs on:
+#      the wrappers, docker, podman, kubectl, ssh and find, and a word bash fills in, so a here-string
+#      to grep -q bash, to prlimit -- printf bash, or to the printf of strace -o f printf bash, whose
+#      strace and numactl run the program their words name, is grep's or printf's. A quoted string
+#      that spans lines (a bash -c or sh -c body) and the body of each command substitution the outer
+#      shell runs (a backtick's, and a $(...)'s inside double quotes) are read too. A line of a
+#      here-document whose end word is unquoted is read as bash hands it to the program that reads
+#      it: the backslash taken off before a $, a backtick and a backslash, and each substitution bash
+#      runs read as the outer shell's own command, its output standing in the line, whatever quotes
+#      stand around it. The program then reads that line by its own quote rules, so an escaped
+#      \$(go test -v) in its single quotes or in a comment runs nothing; and where no shell reads the
+#      document, as under cat, the line stands as it is and the program runs none of it.
+#      grep's and jq's -c, and an -S or -c of a program flock or env runs, hand no shell a script,
+#      and a here-string to xargs or echo is their input. A go test in such a text that xargs or
+#      parallel runs is refused as one they run, since their
+#      input reaches the text as {}, % or "$@", and so is one whose program runs after a word the
+#      rule cannot read, or has one among its options, as "$XARGS", "$SHELL" or bash $opts -c,
+#      which can name one of them or a shell. So is each go test in a text whose word holds a value
+#      bash or GitHub fills in, and on a line of a here-document with an unquoted end word that a
+#      shell reads, naming the value: the shell parses that value again, as words of the command and
+#      quotes that end the text's own (bash -c "go test -run '$PAT'"). A command substitution's own
+#      go test runs once, in the outer shell, before the text is parsed again, so it is read as the
+#      outer shell's and the text holds only its output. A text whose words would read back as the
+#      line's own, or that is a text being read already, is not read again. A go test of a plain go
+#      and test counts wherever it stands. A word bash fills in where go or test stands counts where
+#      the program of its command can stand, as the rule reads those above, and where a word it
+#      cannot read stands there before it.
+#      Elsewhere it is another program's argument: make -C "$dir" test, timeout 600 make -C "$dir"
+#      test, make -f "$mk" -C "$dir" test and echo go "$GOVERSION" pass, and so does a go or test
+#      that bash fills in after a program outside that list that runs its arguments (docker exec,
+#      kubectl exec, ssh), which the rule cannot read. A NAME=value word names no program, env's among
+#      them, and bash splits none that leads a command. The rule cannot read a go test that another
+#      program runs from a file or a value (a script, a Makefile, bash -c "$CMD", an alias), from its
+#      input (printf ... | parallel, the inputs of parallel :::: file) or from a one-line string
+#      handed to it any other way (ssh host '...', nix-shell --run '...'); and a value filled into a
+#      string that spans lines refuses nothing where no program the rule reads hands that string to
+#      a shell. It reads a here-document's lines one at a time, not as the script the program reads,
+#      so a line of one that ends in a backslash is not joined to the next, a quote does not span
+#      two of them, a document opened inside a document is read as commands, and every document of
+#      a command is read, not the one its redirection sends to the program's standard input.
+#      One expanding word passes: one that bash fills in only inside double quotes, with no
+#      "$@", no ${ } that holds a quote, $ or @, and no ${{ }}, as the value of a go test flag that
+#      takes one, before -args
+#      (-run "$pattern", -run="$pattern"), where bash parses it once. bash neither splits that word
+#      nor matches it to file names, and go test gives the flag the word after it whatever it holds,
+#      so it is never a flag; for the same reason a -v that is such a value passes, and an -args
+#      that is one ends nothing. A $ that bash keeps, as in -run "^TestA$", fills in nothing, and a
+#      glob or a brace whose words keep a directory or a flag's = before it (./mod/*, -run=TestA*)
+#      can make no flag. It does not tie a command to the report path the action is given: a job
+#      whose report a script makes, beside a go test -json of its own that makes none, passes. go
+#      test -json runs the test binary with -test.v=test2json, and any other value replaces it, so a
+#      frame line carries no mark, a test can print a line that reads as its own pass, and the
+#      report cannot be told from one of `go test -json` by its content: the reader cannot refuse
+#      it, so the command that makes it must not pass such a flag. A -v after -args is a flag of the
+#      test's own, such as the log level of glog and klog, and passes. A -v in GOFLAGS (the
+#      variable, or go's own env file) reaches no test binary: under -json, go drops v and test.v
+#      from the flags it forwards from GOFLAGS (cmd/go/internal/test/testflag.go, go1.27.3), so the
+#      rule reads the command line alone.
 #
 # A branch made before the gates and the //ci: lines moved out of ci_job_reads.py keeps its old
 # RULES and GATES there, and .github/ci-filters.yaml, when it merges main: the table refuses to

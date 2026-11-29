@@ -6294,11 +6294,14 @@ for row in "printf '%s\\n' -v | xargs go|xargs" "printf '%s\\n' ./mod/... | xarg
 done
 # A word bash fills in, or a substitution, before the go of its simple command can name the program
 # that runs go test, as xargs, or be an option's value: the rule cannot read which, so it refuses
-# the go test, naming the word, as it refuses a word whose value it cannot see. A NAME=value word,
-# leading the command or env's, and the programs that run the rest of it, name no program, and pass,
-# and so does a go test of a case arm.
+# the go test, naming the word, as it refuses a word whose value it cannot see. With a blank before
+# it, a substitution after a NAME= word is the program, and env's NAME=value word, an argument of
+# env, splits. A NAME=value word that leads the command, a substitution glued to it among its parts
+# (GOMAXPROCS=$(nproc), x$(nproc)y), after bash's keyword time too, and the programs that run the
+# rest of it, name no program, and pass, and so does a go test of a case arm.
 for row in '"$RUNNER"|$RUNNER' '$(command -v xargs)|$(' 'env "$tool"|$tool' \
-  'docker run -v "$PWD:/src" golang|$PWD:/src' 'timeout "$T"|$T'; do
+  'docker run -v "$PWD:/src" golang|$PWD:/src' 'timeout "$T"|$T' 'FOO= $(command -v xargs)|$(' \
+  'env GOMAXPROCS=$(nproc)|$('; do
   word=${row%|*} named=${row##*|}
   replace "$root/.github/workflows/results.yaml" "          go test -json -count=1" "          $word go test -json -count=1"
   run_check "$root"
@@ -6310,7 +6313,10 @@ for other in "./mod/... | xargs echo | tee@./mod/... | tee" \
   "printf '%s\\n' a | xargs echo; go test -json -count=1@go test -json -count=1" \
   'CGO_ENABLED="$cgo" timeout 600 go test -json -count=1@go test -json -count=1' \
   'env GOFLAGS="$GOFLAGS" go test -json -count=1@go test -json -count=1' \
-  'case "$os" in linux) go test -json -count=1@go test -json -count=1'; do
+  'case "$os" in linux) go test -json -count=1@go test -json -count=1' \
+  'GOMAXPROCS=$(nproc) go test -json -count=1@go test -json -count=1' \
+  'GOMAXPROCS=x$(nproc)y CGO_ENABLED=0 go test -json -count=1@go test -json -count=1' \
+  'time GOMAXPROCS=$(nproc) go test -json -count=1@go test -json -count=1'; do
   honest=${other%@*} plain=${other##*@}
   replace "$root/.github/workflows/results.yaml" "$plain" "$honest"
   run_check "$root"
@@ -6445,10 +6451,11 @@ for other in 'make -C "$dir" test' 'ssh "$host" test -f go.mod' 'pnpm --filter "
   check "passes with $other on a line of the step" "$(is "$status" 0)"
 done
 # What the rule's text says it cannot read passes unread: a go or test that bash fills in after a
-# program outside WRAPPERS that runs its arguments, and a one-line string another program runs that
-# no shell's -c, su's, runuser's, script's or flock's -c, env's -S, here-string to a shell, eval or
-# parallel hands a shell, nor a go test that parallel reads from its input as a command.
-for blind in 'chroot /srv "$GO" test -json -v ./mod/...' "ssh ci 'go test -json -v ./mod/...'" \
+# program outside WRAPPERS that runs its arguments at a place among them the rule cannot find, as
+# docker exec, and a one-line string another program runs that no shell's -c, su's, runuser's,
+# script's or flock's -c, env's -S, here-string to a shell, eval or parallel hands a shell, nor a go
+# test that parallel reads from its input as a command.
+for blind in 'docker exec ctr "$GO" test -json -v ./mod/...' "ssh ci 'go test -json -v ./mod/...'" \
   "printf '%s\\n' 'go test -json -v ./mod/...' | parallel"; do
   on_line "          $blind"
   check "passes, unread, with $blind on a line of the step" "$(is "$status" 0)"
@@ -6465,10 +6472,20 @@ for row in "parallel 'go test -json {}' ::: -v|parallel" "parallel sh -c 'go tes
   check "fails with $line, naming the $program" \
     "$(contains "$out" "runs: $program puts words of its input after the command's own or into its text")"
 done
+# A body that spans lines, under xargs, is one text, read once and refused as one xargs runs: its -v
+# is no second refusal.
+on_line "          printf x | xargs -I% bash -c '"$'\n'"            go test -json -v ./mod/..."$'\n'"          '"
+check "fails with a bash -c body over lines that xargs runs, naming the xargs" \
+  "$(contains "$out" "runs: xargs puts words of its input after the command's own or into its text")"
+check "and reads that body once, so its -v is no refusal of its own" "$(is "$(contains "$out" "which passes \`-v\`")" false)"
 # A text whose command runs after a word this check cannot read, a word bash fills in or a
-# substitution, which can name xargs, parallel or a shell, is refused naming that word.
+# substitution, which can name xargs, parallel or a shell, is refused naming that word: the input
+# of a shell whose name bash fills in, or that runs after such a word, among them; and so is one
+# that a word bash fills in among a shell's options can make its commands.
 for row in "printf -- '-v\\n' | \"\$XARGS\" -I% sh -c 'go test -json % ./mod/...'|\\\$XARGS" \
-  "\$(command -v parallel) sh -c 'go test -json {}' ::: -v|\\\$(" "\"\$SHELL\" -c 'go test -json ./mod/...'|\\\$SHELL"; do
+  "\$(command -v parallel) sh -c 'go test -json {}' ::: -v|\\\$(" "\"\$SHELL\" -c 'go test -json ./mod/...'|\\\$SHELL" \
+  "\"\$SHELL\" <<< 'go test -json ./mod/...'|\\\$SHELL" "\"\$SUDO\" bash <<< 'go test -json ./mod/...'|\\\$SUDO" \
+  "bash \$opts -c 'go test -json ./mod/...'|\\\$opts"; do
   line=${row%|*} named=${row##*|}
   on_line "          $line"
   check "fails with $line, naming $named" "$(contains "$out" "whose go test runs after \"$named\", which this check cannot read")"
@@ -6479,7 +6496,11 @@ done
 # chain and does not double with each word. Each row runs under a bound of 60 s, well under the
 # job's own. bash refuses the first three lines; the fourth's quote closes on the next line, so it
 # runs `sh -c go`, which prints go's usage. None runs a go test, so the step passes on its own go
-# test -json; and the -v at the end of 40 eval words is read.
+# test -json; and the -v at the end of 40 eval words is read. An eval or a parallel that another
+# runs stands in that one's text, a text whose words read back as the line's own is not read again,
+# and the words of a program with no grammar here are read once, so a chain of 200 eval or parallel
+# words, 1,200 eval words after a word bash fills in and 2,000 printf env words are each read in
+# well under the bound.
 for line in "sh -c ${tick}echo go ' ${tick}" "-c ${tick} go ' ${tick}" "-c A=1 ${tick} go ' ${tick}" \
   "sh -c ${tick}echo go '"$'\n          '"' ${tick}"; do
   on_line "          $line" 60
@@ -6487,6 +6508,16 @@ for line in "sh -c ${tick}echo go ' ${tick}" "-c ${tick} go ' ${tick}" "-c A=1 $
 done
 on_line "          $(printf 'eval %.0s' {1..40})go test -json -v ./mod/..." 60
 check "reads the -v of a go test after 40 eval words within 60 s" "$(contains "$out" "which passes \`-v\`")"
+on_line "          $(printf 'eval %.0s' {1..200})go test -json -v ./mod/..." 60
+check "reads the -v of a go test after 200 eval words within 60 s" "$(contains "$out" "which passes \`-v\`")"
+on_line "          $(printf 'parallel %.0s' {1..200})go test -json ./mod/..." 60
+check "refuses a go test after 200 parallel words within 60 s, naming the parallel" \
+  "$(contains "$out" "runs: parallel puts words of its input after the command's own or into its text")"
+on_line "          \"\$RUNNER\" $(printf 'eval %.0s' {1..1200})go test -json ./mod/..." 60
+check "refuses a go test after \"\$RUNNER\" and 1,200 eval words within 60 s, naming \$RUNNER" \
+  "$(contains "$out" "whose go test runs after \"\$RUNNER\", which this check cannot read")"
+on_line "          $(printf 'printf env %.0s' {1..2000})bash -c 'go test -json ./mod/...'" 60
+check "answers within 60 s, and passes, with 2,000 printf env words before bash -c" "$(is "$status" 0)"
 # A word bash fills in where go stands is read wherever bash can run it as the program of its
 # command: past a redirection and its target, a process substitution among them, before the
 # program, between its NAME=value words, after a wrapper or after the ; it is glued to; past eval
@@ -6501,6 +6532,7 @@ for form in '>log % @' '2>&1 % @' '> "$RUNNER_TEMP/go-test.json" % @' '> >(tee r
   'coproc % @' 'coproc tests { % @; }' 'function f { % @; }' 'function f() { % @; }' 'f() { % @; }' 'f () { % @; }' \
   'case "$os" in (linux) % @ ;; esac' 'case "$os" in linux) % @ ;; esac' 'time ! % @' '/usr/bin/time -o t.txt % @' \
   'setsid % @' 'flock /tmp/l % @' 'GOFLAGS=-v % @' 'GOFLAGS=-mod=mod CGO_ENABLED="$cgo" % @' 'A="x y" B=1 % @' \
+  'chroot /srv % @' 'taskset 0x1 % @' 'ionice -c 3 % @' 'prlimit --as=1000000 % @' 'busybox env % @' \
   'exec % @' 'command % @' 'nohup % @' 'nice -n 5 % @' 'stdbuf -oL % @' 'sudo -Eu ci % @' 'env - % @' \
   'env -u >log NAME % @' '( % @ )' '( cd mod && % @ )' '( false || % @ )'; do
   line=${form/@/$go_test}
@@ -6521,15 +6553,19 @@ for honest in 'GOFLAGS=-v go test -json ./mod/...' 'GOFLAGS=-v CGO_ENABLED="$cgo
   check "passes with $honest on a line of the step" "$(is "$status" 0)"
 done
 # A shell runs some texts of a line as commands of its own, and the rule reads each as a script of
-# its own: a quoted string that spans lines, as the body of bash -c, sh -c, find -execdir's sh -c
-# or ssh's command; the operand of a shell's -c in any spelling, past its option words, the values
-# of -o, -O, --rcfile and --init-file and the redirections before the -c or after it; su's,
-# runuser's, script's and flock's -c, in a word of its program's letters too; env's -S, joined to
-# its value or not, with the words env adds after it; the words after eval, joined as eval joins
-# them; a here-string to a shell; parallel's inputs, where it has no command; and a backtick's
-# body, bare or in double quotes. A here-document's lines are read each alone. A -v of a go test
-# there is refused. bash -O extglob -c, bash --rcfile /dev/null -c, sh 2>/dev/null -c, bash >log -c
-# and su -lc each have a row, so a narrower reading of -c cannot lose one unseen.
+# its own, from what each program of the command reads in its own words: a quoted string that spans
+# lines, as the body of bash -c, sh -c, find -execdir's sh -c or ssh's command; a shell's -c in any
+# spelling, past its options as bash reads them, each o or O of a cluster taking a word after it
+# (-euo pipefail, -oc pipefail, -c -eo pipefail), --rcfile and --init-file, and the redirections
+# before the -c or after it; su's, runuser's, script's and flock's -c, in a word of its program's
+# letters too; env's -S, joined to its value or not, with the words env adds after it and its \_
+# read as a blank; the words after eval, joined as eval joins them; the input of a shell with no
+# -c and no file to run, and of su with no -c, as a here-string; parallel's inputs, where it has no
+# command; and a backtick's body, bare or in double quotes. Each program is the one that stands in
+# the command, after another program that runs its words too (chroot /srv su, docker exec -i ctr
+# bash, sudo -h localhost su). A here-document's lines are read each alone. A -v of a go test there
+# is refused. bash -O extglob -c, bash --rcfile /dev/null -c, sh 2>/dev/null -c, bash >log -c and
+# su -lc each have a row, so a narrower reading of -c cannot lose one unseen.
 for row in $'bash -c \'\n            go test -json -v ./mod/... | tee r.json\n          \'' \
   $'find mod -name go.mod -execdir sh -c \'\n            go test -json -v ./...\n          \' \\;' \
   $'sh -c "\n            go test -json -v ./mod/...\n          "' $'ssh ci \'\n            go test -json -v ./mod/...\n          \'' \
@@ -6548,14 +6584,105 @@ for row in $'bash -c \'\n            go test -json -v ./mod/... | tee r.json\n  
   "eval 'go test -json -v ./mod/...'" "command eval 'go test -json -v ./mod/...'" "bash <<< 'go test -json -v ./mod/...'" \
   'out=`go test -json -v ./mod/...`' 'echo "`go test -json -v ./mod/...`"' \
   $'bash <<\'EOF\'\n          go test -json -v ./mod/...\n          EOF' \
-  $'bash <<\'EOF\'\n          sh -c \'\n          go test -json -v ./mod/...\n          \'\n          EOF'; do
+  $'bash <<\'EOF\'\n          sh -c \'\n          go test -json -v ./mod/...\n          \'\n          EOF' \
+  "bash -euo pipefail -c 'go test -json -v ./mod/...'" "bash -eo pipefail -c 'go test -json -v ./mod/...'" \
+  "bash -xo pipefail -c 'go test -json -v ./mod/...'" "bash -eO extglob -c 'go test -json -v ./mod/...'" \
+  "bash -oc pipefail 'go test -json -v ./mod/...'" "bash -ceo pipefail 'go test -json -v ./mod/...'" \
+  "bash -c -eo pipefail 'go test -json -v ./mod/...'" "chroot /srv su ci -c 'go test -json -v ./mod/...'" \
+  "docker exec ctr su ci -c 'go test -json -v ./mod/...'" "chroot /srv env -S 'go test -json' -v ./mod/..." \
+  "docker exec ctr env -S 'go test -json -v ./mod/...'" "chroot /srv bash <<< 'go test -json -v ./mod/...'" \
+  "docker exec -i ctr bash <<< 'go test -json -v ./mod/...'" "sudo -h localhost su ci -c 'go test -json -v ./mod/...'" \
+  "sudo -h localhost bash <<< 'go test -json -v ./mod/...'" "su ci <<< 'go test -json -v ./mod/...'" \
+  "env -S 'go test -json\\_-v ./mod/...'" "zsh -opipefail -c 'go test -json -v ./mod/...'" \
+  "zsh +onomatch -c 'go test -json -v ./mod/...'" "zsh -feopipefail -c 'go test -json -v ./mod/...'" \
+  "env -S 'bash -c' 'go test -json -v ./mod/...'" "env --split 'go test -json -v ./mod/...'" \
+  'echo "$(go test -json -v ./mod/...)"' 'r="$(printf %s "$(go test -json -run "TestA|[)]" -v ./mod/...)")"' \
+  "zsh --emulate sh -c 'go test -json -v ./mod/...'" "busybox sh <<< 'go test -json -v ./mod/...'" \
+  "env -S 'go test -json' $(printf './p%s ' {1..20})-v" \
+  $'bash <<EOF\n          echo \'$(go test -json -v ./mod/...)\'\n          EOF' \
+  "nsenter -t 1 -w bash -c 'go test -json -v ./mod/...'" \
+  $'bash <<EOF\n          # $(go test -json -v ./mod/...)\n          EOF' \
+  $'bash <<EOF\n          echo "\\$(go test -json -v ./mod/...)"\n          EOF' \
+  'r="$(case "$MODE" in test) go test -json -v ./mod/... ;; esac)"' \
+  $'MODE=b\n          result="$(case "$MODE" in a) case x in x) :;; esac;; b) go test -json -v ./mod/... ;; esac)"' \
+  "strace -fqo trace.log bash -c 'go test -json -v ./mod/...'" "numactl -- bash -c 'go test -json -v ./mod/...'" \
+  "numactl --cpunode \"\$NODE\" bash -c 'go test -json -v ./mod/...'" \
+  "strace --interrupt \"\$MODE\" -o trace.log bash -c 'go test -json -v ./mod/...'" \
+  $'bash <<E\'OF\'\n          printf %s "$(go test -json -v ./mod/...)"\n          EOF'; do
   on_line "          $row"
   check "fails with a go test -json -v that ${row%%$'\n'*} runs" "$(contains "$out" "which passes \`-v\`")"
 done
+# A reading of a text that called itself needed a frame for each level of nesting, and raised
+# RecursionError past Python's default limit of 1,000, which is the limit this check runs under:
+# 500 "$(...)" nested in one another were enough. commands_of reads the texts from a list of the
+# readings still to make, so no depth of nesting needs a deeper stack.
+nested='go test -json -v ./mod/...'
+for _ in $(seq 600); do nested="printf %s \"\$($nested)\""; done
+on_line "          $nested"
+check "fails with a go test -json -v inside 600 nested \"\$(...)\"" "$(contains "$out" "which passes \`-v\`")"
 # eval reads its words again as bash, so a $ that single quotes kept from the line expands there.
 on_line "          eval go test -json ./mod/... '\$FLAGS'"
 check "fails with eval go test -json and a single-quoted \$FLAGS, naming it" \
   "$(contains "$out" "whose go test holds \"\$FLAGS\", which this check cannot read past")"
+# A value bash or GitHub fills into a text that a shell then parses again is read as words of the
+# command there, a quote that ends the one around it among them, so a -v can ride in on it: each
+# go test in a -c's text, su's, env's -S string and the words env adds to it, eval's words, a
+# here-string to a shell and an unquoted here-document's line read by one is refused, naming what
+# is filled in. The value handed to the shell as an argument, a text in single quotes, a
+# here-document whose end word is quoted, and a command substitution, which the outer shell runs
+# before the shell reads the text, fill in nothing there, and pass; so do a -v in a here-string to
+# a shell that runs a file and not its input, and a here-string to grep or printf, whose words
+# name a shell as data. A backslash before a $ or a backtick in an unquoted here-document keeps
+# bash from running that substitution and hands the program the text, which that program reads by
+# its own quote rules: in its single quotes, or in a comment, it runs nothing, and a program that
+# reads the document as data, as cat does, runs none of it either. strace and numactl run the
+# program their words name, so a here-string after `strace -o f printf bash` or
+# `numactl --cpunodebind=0 grep -q bash` reaches no shell.
+for row in "bash -c \"go test -json -run '\$PAT' ./mod/...\"|\$PAT" "su ci -c \"go test -json -run '\$PAT' ./mod/...\"|\$PAT" \
+  "bash <<< \"go test -json -run '\$PAT' ./mod/...\"|\$PAT" "eval \"go test -json -run '\$PAT' ./mod/...\"|\$PAT" \
+  "env -S \"go test -json -run '\$PAT' ./mod/...\"|\$PAT" "bash -c \"go test -json -run '${tick}cat p${tick}' ./mod/...\"|${tick}cat p${tick}" \
+  "env -S 'bash -c' \"go test -json -run '\$PAT' ./mod/...\"|\$PAT" \
+  $'bash <<EOF\n          go test -json -run "$PAT" ./mod/...\n          EOF|$PAT' \
+  $'bash <<EOF\n          go test -json ./mod/... # $(go test -json ./mod/...)\n          EOF|$('; do
+  line=${row%|*} named=${row##*|}
+  on_line "          $line"
+  check "fails with ${line%%$'\n'*}, naming $named" \
+    "$(contains "$out" "whose go test stands in a text that a shell parses again after bash or GitHub fills \"$named\" into it")"
+done
+for honest in "bash -c 'go test -json -run \"\$1\" ./mod/...' _ \"\$PAT\"" \
+  $'bash <<\'EOF\'\n          go test -json -run "$PAT" ./mod/...\n          EOF' \
+  $'bash <<EOF\n          go test -json ./mod/...\n          EOF' "x=${tick}go test -json -run \"\$PAT\" ./mod/...${tick}" \
+  "bash run.sh <<< 'go test -json -v ./mod/...'" "GOMAXPROCS=\$(nproc) bash -c 'go test -json ./mod/...'" \
+  "bash -euo pipefail -c 'go test -json ./mod/...'" "zsh -opipefail -c 'go test -json ./mod/...'" \
+  'bash -c "echo $(go test -json ./mod/...)"' "bash -c \"echo ${tick}go test -json ./mod/...${tick}\"" \
+  $'bash <<EOF\n          echo $(go test -json -run "$PAT" ./mod/...)\n          EOF' \
+  $'bash <<EOF\n          echo `go test -json -run "$PAT" ./mod/...`\n          EOF' \
+  "grep -q bash <<< 'go test -json -v ./mod/...'" "printf '%s\\n' bash <<< 'go test -json -v ./mod/...'" \
+  "prlimit -- printf '%s\\n' bash <<< 'go test -json -v ./mod/...'" \
+  "ionice -c 3 grep -q bash <<< 'go test -json -v ./mod/...'" \
+  "env -S 'go test -json' -count 1 -run TestA -timeout 5m ./mod/..." \
+  'r="$(printf %s "$(go test -json -run "TestA|[)]" ./mod/...)")"' "zsh --emulate sh -c 'go test -json ./mod/...'" \
+  "strace -o \"\$TRACE\" bash -c 'go test -json ./mod/...'" \
+  "numactl --cpunodebind \"\$NODE\" bash -c 'go test -json ./mod/...'" "nsenter -t 1 -w bash -c 'go test -json ./mod/...'" \
+  'r="$(case "$MODE" in test) go test -json ./mod/... ;; esac)"' 'r="$(echo case)"' \
+  "setpriv --reuid=\"\$(id -u)\" bash -c 'go test -json ./mod/...'" \
+  "setpriv --reuid \"\$(id -u)\" bash -c 'go test -json ./mod/...'" \
+  "nsenter --wd=\"\$(pwd)\" bash -c 'go test -json ./mod/...'" \
+  "nsenter --wd=\"\$PWD\" bash -c 'go test -json ./mod/...'" \
+  $'bash <<EOF\n          echo \'\\$(go test -json -v ./mod/...)\'\n          EOF' \
+  $'bash <<EOF\n          # \\$(go test -json -v ./mod/...)\n          EOF' \
+  $'bash <<EOF\n          echo \'\\`go test -json -v ./mod/...\\`\'\n          EOF' \
+  $'cat <<EOF\n          "\\$(go test -json -v ./mod/...)"\n          EOF' \
+  $'cat > gen.sh <<EOF\n          result="\\$(go test -json -v ./mod/...)"\n          EOF' \
+  "strace -o trace.log printf '%s\\n' bash <<< 'go test -json -v ./mod/...'" \
+  "numactl --cpunodebind=0 grep -q bash <<< 'go test -json -v ./mod/...'" \
+  "strace -fqo trace.log bash -c 'go test -json ./mod/...'" "numactl -- bash -c 'go test -json ./mod/...'" \
+  "numactl --cpunode \"\$NODE\" bash -c 'go test -json ./mod/...'" \
+  "strace --interrupt \"\$MODE\" -o trace.log bash -c 'go test -json ./mod/...'" \
+  $'bash <<E\'OF\'\n          printf %s "$(go test -json ./mod/...)"\n          EOF'; do
+  on_line "          $honest"
+  check "passes with ${honest%%$'\n'*} on a line of the step" "$(is "$status" 0)"
+done
 # The job's one go test -json, made inside such a body, is its report, and the job passes.
 report_line="          go test -json -count=1 -vet=off -run '^(TestA|TestB)\$' ./mod/... | tee \"\$RUNNER_TEMP/go-test.json\""
 for body in $'          docker run --rm -v "$PWD:/src" -w /src golang:1.22 sh -c \'\n            set -e\n            go test -json ./mod/... > "$RUNNER_TEMP/go-test.json"\n          \'' \
