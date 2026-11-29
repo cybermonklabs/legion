@@ -23,6 +23,17 @@ export type DeliveryCapability = (typeof DELIVERY_CAPABILITIES)[number];
 
 export type MessageDeliveryMode = DeliveryCapability;
 
+/**
+ * The most bytes the entries of one `GET /api/v1/issues/{key}/handoffs/bodies` answer come to.
+ * The route adds each entry's size as it is sent to a count: its body as a JSON string, each `<`,
+ * `>` and `&` written as six bytes by Dispatch's encoder, and its `field_trees` where it carries
+ * them. It answers no entry that would take the count past this, and names that id and every id
+ * after it in `left`, for a later request. The first id asked is always answered, so a body made
+ * mostly of escaped characters is the one answer that can pass it. Generated into Go as
+ * `contracts.HandoffBodiesMaxBytes`, which the route enforces.
+ */
+export const HANDOFF_BODIES_MAX_BYTES = 1_048_576;
+
 /** The longest `IDEMPOTENCY_KEY_HEADER` value, in characters. */
 export const IDEMPOTENCY_KEY_MAX = 128;
 

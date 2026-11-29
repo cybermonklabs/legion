@@ -1275,24 +1275,38 @@ func (m *Machine) rootHears(ctx context.Context, d Delivery) (bool, error) {
 }
 
 // currentRootTask writes the held task back to what it says now (Deps.RootTask) and answers
-// whether there is still a task to send. Such a task names decisions this delivery holds, and an
-// issue one of them was decided on can have left this claim's tree while the task waited: the tree
-// it stands in now owes the person that answer, so the answer drops it from the task, releases
-// this delivery's hold on it and writes that tree's architect a catch-up naming it. This is where
-// the task stops naming it, because it is the machine that owns the pending delivery: the
-// hand-over commits in a transaction of the admission's own, with no lock on this claim, and a
-// task rewritten there would be overwritten by the machine's next write of what memory still held.
+// whether there is still a task to send. Such a task names decisions this delivery holds, and each
+// item it names can stop being this task's to tell while the task waited. It can stand no longer:
+// the person's later word superseded a decision or the kept approval, or the step's gate stands
+// open while it holds the kept approval, opened by the person's approval or by an ancestor's
+// approval beside which the gate keeps the person's apart, so the answer drops it from the task. Or
+// the kept approval stands while the step's gate does not stand open, but the step was told open
+// and a newer version of its document owes its digest: nothing is owed for it while the step is
+// told open, so the answer drops it from the task as well, and since nothing ended it, releases
+// this delivery's hold on it, which leaves it kept for the tree's next start or ready to name once
+// that digest has the step told closed. Or an issue one of the decisions was decided on can have
+// left this claim's tree: the tree it stands in now owes the person that answer, so the answer
+// drops it from the task, releases this delivery's hold on it and writes that tree's architect a
+// catch-up naming it. This is where the task stops naming it, because it is the machine that owns
+// the pending delivery: the hand-over commits in a transaction of the admission's own, with no
+// lock on this claim, and a task rewritten there would be overwritten by the machine's next write
+// of what memory still held. An item that stays can be told otherwise now as well, such as the
+// kept approval at a later version of its document, so a rewrite can drop nothing, and the one
+// line a rewrite logs is true of both.
 //
 // A task left naming nothing is retired rather than sent: there is nothing to tell this architect,
 // and the start row that queued it is recorded on the claim (Claim.DeliveredRows), so no retry
 // gives it again. A task that carries news of the approved design is narrowed in the start's own
 // text, which its news follows, and the answer renders both again through the one render a send of
 // news goes through, so the news it carries is exactly what its text names and no later send
-// renders a released decision from the text the start wrote. The id is kept across a rewrite of
-// the text and the decisions alone: it is this delivery, under the row that queued it, with less in
-// it than when it was queued, and the prompt that would be deduped against it carried more rather
-// than less. A rewrite that changes the news takes a new id, as currentNews's does (renderedID). The
-// narrowed task is persisted before it is sent, so a restart reads the same task this send carried.
+// renders a released decision from the text the start wrote. The id is kept where the rewrite
+// leaves the news as it was (renderedID), which is a task that carries no news: it is this
+// delivery, under the row that queued it, and a send under that id that reached the agent before
+// is one the shim answers from its record, so the agent keeps the text it read then, which named
+// more than the rewrite or told an item as the record held it then. A task that carries news holds
+// its text in that news (record.DeliveryNews.Task), so every rewrite of it changes the news and
+// takes a new id. The narrowed task is persisted before it is sent, so a restart reads the same
+// task this send carried.
 func (m *Machine) currentRootTask(ctx context.Context) (bool, error) {
 	p := m.claim.Pending
 	if m.deps.RootTask == nil {
@@ -1306,7 +1320,7 @@ func (m *Machine) currentRootTask(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 	if task == "" {
-		m.log.Info("supervise: everything this held task named is owed to another tree now; it is retired rather than sent",
+		m.log.Info("supervise: nothing this held task named is this tree's to tell now; it is retired rather than sent",
 			"delivery", p.ID, "issue", m.claim.Issue, "run", p.Generation)
 		return false, m.retirePending(ctx)
 	}
@@ -1320,7 +1334,7 @@ func (m *Machine) currentRootTask(ctx context.Context) (bool, error) {
 			"delivery", id, "was", was, "issue", m.claim.Issue, "run", p.Generation)
 		return true, nil
 	}
-	m.log.Info("supervise: a decision this held task named is owed to another tree now; the task is sent without it",
+	m.log.Info("supervise: this held task is written again as the record stands at this send, without any item that is no longer this tree's to tell now",
 		"delivery", id, "was", was, "issue", m.claim.Issue, "run", p.Generation)
 	return true, nil
 }

@@ -420,6 +420,10 @@ function pageRoutes(
   if (route === undefined || (isProjectRoute(route) && route.kind !== "document")) {
     return undefined;
   }
+  // A handoff's page names nothing in text, as the server's `text` reads it (`parseIssuePath`).
+  if (route.kind === "handoff") {
+    return undefined;
+  }
   // Dashboard's path names nothing in text, as the server's `text` reads it (`parseIssuePath`).
   if (route.kind === "dashboard") {
     return undefined;
@@ -499,6 +503,10 @@ export function buildDispatchReference(route: DispatchReferenceRoute): string {
   // verification, plan, steps, activity, children, artifacts, collaborators and the
   // conversation's `log` - were references the server refused to read.
   if (isPlainIssueRoute(route) || route.kind === "conversation") {
+    return issue;
+  }
+  // A handoff's page is the issue, as every tab is, though no reference names the handoff.
+  if (route.kind === "handoff") {
     return issue;
   }
   // Dashboard's tab is the issue, as every other tab is, though no reference names the tab.
@@ -705,6 +713,8 @@ export function shortForm(route: DispatchReferenceRoute): string {
       return `${route.key} spec${block}`;
     case "conversation":
       return `${route.key} log`;
+    case "handoff":
+      return `${route.key} handoff`;
     case "decisions":
       return `${route.key} decisions`;
     case "dashboard":
