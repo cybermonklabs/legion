@@ -212,6 +212,7 @@ These public fixtures are regression data, not a fresh blind sample.
 ## Cache, exit codes and local checks
 
 Each valid judgement is cached under its packet, arm, repetition, owner, skill bytes and model configuration (model, reasoning effort, models file and executable), not the runner's source text.
+The served model id must exactly match the requested model. A fallback-model response is a recorded fault and is retried, never scored as the requested model. This check also applies to saved access-fault attempts and previously accepted cache entries; rejected cached answers retain their served id and fault in `rejected-answer-<attempt>.json`.
 An identical command reuses valid answers without another model call.
 Faults, malformed responses, invalid option selections and bad ledgers are recorded as attempts, not final answers; up to three attempts are made per invocation.
 Two out-of-packet-access attempts stop that judgement early.

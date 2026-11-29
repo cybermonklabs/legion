@@ -372,7 +372,13 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
         const answerPath = join(cache, "answer.json");
         if (await Bun.file(answerPath).exists()) {
           const cached = Result.parse(await Bun.file(answerPath).json());
-          if (!accept || accept(cached)) return cached;
+          const modelFault = servedModelFault(options.model, cached.model, true);
+          if (modelFault)
+            await Bun.write(
+              join(cache, `rejected-answer-${cached.attempts}.json`),
+              JSON.stringify({ ...cached, failure: modelFault }, null, 2)
+            );
+          else if (!accept || accept(cached)) return cached;
           await unlink(answerPath);
         }
         await mkdir(cache, { recursive: true });
@@ -390,7 +396,7 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
             saved.failure?.startsWith("Out-of-packet access:") &&
             !(await Bun.file(join(cache, "started.json")).exists()) &&
             (await transcript.exists()) &&
-            servedModelFault(options.model, saved.model, false) === null &&
+            servedModelFault(options.model, saved.model, true) === null &&
             (await outsideReads(await transcript.text(), request.directory, request.home))
               .length === 0
           ) {
@@ -441,9 +447,9 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
           const transcript = clean(result.transcript ?? "");
           await Bun.write(join(cache, `attempt-${attempt}.jsonl`), transcript);
           const violations = await outsideReads(transcript, request.directory, request.home);
-          let failure = result.failure ?? servedModelFault(options.model, result.model, false);
+          let failure = result.failure ?? servedModelFault(options.model, result.model, true);
           if (violations.length) {
-            failure = `Out-of-packet access: ${violations.join(", ")}`;
+            failure ??= `Out-of-packet access: ${violations.join(", ")}`;
             privacyFaults++;
           }
           if (!failure && arm === "skill") {

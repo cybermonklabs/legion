@@ -82,6 +82,7 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'
     ["outside-read", "cat /private/label >/dev/null", "test-model", 1],
     ["missing-model", "yq -r . packet.md >/dev/null", null, 2],
     ["bad-ledger", "yq -r . packet.md >/dev/null", "test-model", 3],
+    ["wrong-model", "yq -r . packet.md >/dev/null", "fallback-model", 4],
   ] as const) {
     const request = await runtime.prepare("skill", caseId, 0, "Sealed request", [], []);
     const ledgerRows =
