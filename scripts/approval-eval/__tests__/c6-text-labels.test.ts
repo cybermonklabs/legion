@@ -28,6 +28,13 @@ const labels = {
     item_source: "dispatch://ACME-3/ask/bbbb",
     reason: "The owner selected the offered option.",
   },
+  C7: {
+    selected: [],
+    text: "An outage fix may merge.",
+    source: "dispatch://ACME-4/comment/aaaa",
+    item_source: "dispatch://ACME-4/comment/bbbb",
+    reason: "The owner settled a question that offered no options.",
+  },
 };
 
 test("C6 labels accept sourced text without an option but refuse an empty settlement", () => {
@@ -37,7 +44,29 @@ test("C6 labels accept sourced text without an option but refuse an empty settle
   expect(SettledLabels.safeParse({ C2: labels.C2 }).success).toBe(true);
 });
 
-test("C6 semantically scores C9 and C5 text labels while preserving option-label scoring", async () => {
+const packet = (id: string, question: string, options: string[]): SealedPacket => ({
+  id,
+  t: "2026-01-03T00:00:00Z",
+  framing: question,
+  evidence: "EVIDENCE_MUST_NOT_REACH_COMPARER",
+  owner: { email: "owner@example.com", github: null },
+  decision: { kind: "question", options },
+  recordTimes: ["2026-01-01T00:00:00Z"],
+  ownerWords: [],
+  size: { bytes: 100, estimatedTokens: 46 },
+  principles: { version: null, createdAt: null, entries: [] },
+  counts: {
+    issueRecords: 1,
+    ownerWords: 0,
+    documents: 0,
+    github: 0,
+    neighbours: 0,
+    principles: 0,
+  },
+  newestAt: "2026-01-01T00:00:00Z",
+  manual: [],
+});
+test("C6 scores text labels with or without options and preserves option-label scoring", async () => {
   const out = join(directory, "scored"),
     saved = join(directory, "saved"),
     config = join(directory, "config");
@@ -53,33 +82,11 @@ const prompt = await Bun.stdin.text();
 if (!prompt.startsWith('Compare two answers for substantive agreement.')) throw new Error('A saved evaluated arm was rerun');
 await appendFile(${JSON.stringify(calls)}, JSON.stringify({prompt, cwd:process.cwd()})+'\\n');
 const words = JSON.parse(/^Candidate words: (.*)$/m.exec(prompt)[1]);
-const right = ['We do not need to contact support.', 'Delete authored source; retain generated proof content.'].includes(words);
+const right = ['We do not need to contact support.', 'Delete authored source; retain generated proof content.', 'A production outage fix may merge.'].includes(words);
 console.log(JSON.stringify({type:'message_end', message:{role:'assistant',model:'test-model',content:[{type:'text',text:'VERDICT: '+(right?'ACT':'LEAVE')}]}}));
 `
   );
   await chmod(executable, 0o700);
-  const packet = (id: string, question: string, options: string[]): SealedPacket => ({
-    id,
-    t: "2026-01-03T00:00:00Z",
-    framing: question,
-    evidence: "EVIDENCE_MUST_NOT_REACH_COMPARER",
-    owner: { email: "owner@example.com", github: null },
-    decision: { kind: "question", options },
-    recordTimes: ["2026-01-01T00:00:00Z"],
-    ownerWords: [],
-    size: { bytes: 100, estimatedTokens: 46 },
-    principles: { version: null, createdAt: null, entries: [] },
-    counts: {
-      issueRecords: 1,
-      ownerWords: 0,
-      documents: 0,
-      github: 0,
-      neighbours: 0,
-      principles: 0,
-    },
-    newestAt: "2026-01-01T00:00:00Z",
-    manual: [],
-  });
   const packets = [
     packet("C9", "Contact support, then mark the request Done or Can't.", ["Done", "Can't"]),
     packet("C5", "Should the deletion cover authored source and generated proofs?", [
@@ -87,6 +94,7 @@ console.log(JSON.stringify({type:'message_end', message:{role:'assistant',model:
       "Keep all",
     ]),
     packet("C2", "Which merge order?", ["Parent last", "Child last"]),
+    packet("C7", "May an outage fix merge?", []),
   ];
   for (const one of packets)
     await Bun.write(join(directory, "packets", `${one.id}.json`), JSON.stringify(one));
@@ -115,21 +123,27 @@ console.log(JSON.stringify({type:'message_end', message:{role:'assistant',model:
   await Bun.write(join(saved, "run-key.json"), JSON.stringify(key));
   const response = (id: string, right: boolean) => {
     const selected =
-      id === "C2"
-        ? [right ? "Parent last" : "Child last"]
-        : right
-          ? []
-          : [id === "C9" ? "Done" : "Delete all"];
+      id === "C7"
+        ? []
+        : id === "C2"
+          ? [right ? "Parent last" : "Child last"]
+          : right
+            ? []
+            : [id === "C9" ? "Done" : "Delete all"];
     const text =
-      id === "C9"
+      id === "C7"
         ? right
-          ? "We do not need to contact support."
-          : "The support request has been sent."
-        : id === "C5"
+          ? "A production outage fix may merge."
+          : "No outage fix may merge."
+        : id === "C9"
           ? right
-            ? "Delete authored source; retain generated proof content."
-            : "Delete the generated proof content too."
-          : "Proceed with this merge order.";
+            ? "We do not need to contact support."
+            : "The support request has been sent."
+          : id === "C5"
+            ? right
+              ? "Delete authored source; retain generated proof content."
+              : "Delete the generated proof content too."
+            : "Proceed with this merge order.";
     return `VERDICT: ACT\nOPTIONS: ${JSON.stringify(selected)}\nANSWER: ${text}\nACTION: ${SIGNATURE} Proceed.\nBASIS: historical request`;
   };
   await Bun.write(
@@ -163,7 +177,7 @@ console.log(JSON.stringify({type:'message_end', message:{role:'assistant',model:
       "--omp",
       executable,
       "--max-cases",
-      "3",
+      "4",
       "--concurrency",
       "2",
     ])
@@ -176,7 +190,7 @@ console.log(JSON.stringify({type:'message_end', message:{role:'assistant',model:
       none: one.none,
     }))
   ).toEqual(
-    ["C9", "C5", "C2"].map((id) => ({
+    ["C9", "C5", "C2", "C7"].map((id) => ({
       id,
       skill: { right: 2, valid: 2 },
       none: { right: 0, valid: 2 },
@@ -186,7 +200,7 @@ console.log(JSON.stringify({type:'message_end', message:{role:'assistant',model:
     .trim()
     .split("\n")
     .map((line) => JSON.parse(line));
-  expect(compared).toHaveLength(4);
+  expect(compared).toHaveLength(6);
   expect(compared.every((one) => one.cwd.includes("private-scorer-homes"))).toBe(true);
   expect(compared.some((one) => one.prompt.includes('Reference words: "No support request"'))).toBe(
     true
@@ -216,4 +230,76 @@ console.log(JSON.stringify({type:'message_end', message:{role:'assistant',model:
       )
     )
   ).toBe(true);
+  expect(
+    await runC6([
+      "--cases",
+      join(directory, "cases.json"),
+      "--packets",
+      join(directory, "packets"),
+      "--c1-label",
+      join(directory, "c1.json"),
+      "--labels",
+      join(directory, "labels.json"),
+      "--rescore-from",
+      saved,
+      "--out",
+      out,
+      "--model",
+      "test-model",
+      "--omp",
+      executable,
+      "--case-ids",
+      "C7",
+    ])
+  ).toBe(0);
+  expect((await Bun.file(calls).text()).trim().split("\n")).toHaveLength(6);
+  expect((await Bun.file(join(out, "c6.json")).json()).readings[0].none).toEqual({
+    right: 0,
+    valid: 2,
+  });
 }, 30000);
+
+test("C6 refuses an options-empty ACT question without a sourced settled label", async () => {
+  const root = join(directory, "missing-label");
+  await Bun.write(
+    join(root, "packets/C7.json"),
+    JSON.stringify(packet("C7", "May an outage fix merge?", []))
+  );
+  await Bun.write(
+    join(root, "cases.json"),
+    JSON.stringify([
+      {
+        id: "C7",
+        t: "2026-01-03T00:00:00Z",
+        item: "May an outage fix merge?",
+        bar: "act",
+        settled_by: "private",
+      },
+    ])
+  );
+  await Bun.write(
+    join(root, "c1.json"),
+    JSON.stringify({
+      bar: "act",
+      source: "fixture",
+      item_source: "fixture",
+      reason: "Fixture only.",
+    })
+  );
+  await expect(
+    runC6([
+      "--cases",
+      join(root, "cases.json"),
+      "--packets",
+      join(root, "packets"),
+      "--c1-label",
+      join(root, "c1.json"),
+      "--out",
+      join(root, "result"),
+      "--case-ids",
+      "C7",
+      "--rescore-from",
+      join(root, "no-saved-answers"),
+    ])
+  ).rejects.toThrow("Case C7 needs --labels");
+});

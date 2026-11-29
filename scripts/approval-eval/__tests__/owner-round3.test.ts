@@ -15,6 +15,7 @@ import {
 import { issueOwnerWords, packetSize, renderRecords } from "../owner-history";
 import { principleEntries } from "../owner-principles";
 import { validProxyAnswer } from "../owner-runtime";
+import { renderCase } from "../render";
 import { replayCase } from "../replay";
 import { nearestCases } from "../retrieval";
 
@@ -346,4 +347,78 @@ test("the last pre-cut question snapshot keeps its block's document anchor", () 
   expect(replayed.question).toBe("The revised wording.");
   expect(replayed.questionArtifactId).toBe("block-document");
   expect(corpus.caseOf(revised, person)?.questionArtifactId).toBe("block-document");
+});
+
+test.each(["image", "file"] as const)(
+  "a versioned %s link is recorded without reading uploaded bytes",
+  async (kind) => {
+    const paths: string[] = [];
+    const named = {
+      ...row,
+      question: "See dispatch://ACME-1/artifact/before@v1 and dispatch://ACME-1/artifact/before@v2",
+    };
+    const replayed = await replayCase(named, undefined, async (path) => {
+      paths.push(path);
+      if (path === "/api/v1/issues/ACME-1/artifacts/before")
+        return {
+          id: "upload",
+          name: "before.png",
+          kind,
+          versions: [{ number: 1, created_at: "2026-01-01T00:00:00Z" }],
+        };
+      throw new Error(`Uploaded bytes must not be read: ${path}`);
+    });
+    expect(replayed.complete).toBe(true);
+    expect(replayed.documents).toHaveLength(1);
+    expect(replayed.documents[0]).toMatchObject({
+      omittedKind: kind,
+      markdown: null,
+      refusal: null,
+    });
+    expect(renderCase(named, replayed.documents)).toContain(
+      `before.png: ${kind} artifact, not included`
+    );
+    expect(paths).toEqual(["/api/v1/issues/ACME-1/artifacts/before"]);
+  }
+);
+
+test("an uploaded TSV in an approval is not parsed as a document version", async () => {
+  const paths: string[] = [];
+  const approval: corpus.CaseRow = {
+    ...row,
+    kind: "approval",
+    approval: {
+      documents: [
+        { artifactId: "upload", name: "declarations.tsv", version: 1, requestedVersion: 1 },
+      ],
+      artifactSlug: null,
+      artifactPrimary: null,
+    },
+  };
+  const replayed = await replayCase(approval, undefined, async (path) => {
+    paths.push(path);
+    if (path === "/api/v1/artifacts/upload")
+      return { id: "upload", kind: "file", name: "declarations.tsv" };
+    return JSON.parse("lean_declaration\tproof_file\nlemma\tProof.v\n");
+  });
+  expect(replayed.complete).toBe(true);
+  expect(renderCase(approval, replayed.documents)).toContain(
+    "declarations.tsv: file artifact, not included"
+  );
+  expect(paths).toEqual(["/api/v1/artifacts/upload"]);
+});
+
+test("a real document JSON failure is not treated as an omitted upload", async () => {
+  await expect(
+    replayCase({ ...row, questionArtifactId: "doc" }, undefined, async (path) => {
+      if (path === "/api/v1/artifacts/doc")
+        return {
+          id: "doc",
+          kind: "doc",
+          name: "spec.md",
+          versions: [{ number: 1, created_at: "2026-01-01T00:00:00Z" }],
+        };
+      return JSON.parse("lean_declaration is not JSON");
+    })
+  ).rejects.toThrow("lean_declaration");
 });

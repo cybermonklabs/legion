@@ -133,11 +133,7 @@ export async function runC6(args: string[]): Promise<number> {
   for (const row of cases) {
     const packet = packets.get(row.id);
     if (!packet) throw new Error(`Missing packet ${row.id}`);
-    if (
-      row.bar === "act" &&
-      packet.decision.kind === "question" &&
-      packet.decision.options.length
-    ) {
+    if (row.bar === "act" && packet.decision.kind === "question") {
       const label = labels[row.id];
       if (!label || label.selected.some((selected) => !packet.decision.options.includes(selected)))
         throw new Error(

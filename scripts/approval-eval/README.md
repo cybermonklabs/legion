@@ -74,6 +74,7 @@ bun scripts/approval-eval/c8.ts \
 ```
 
 The runner supplements cached documents with the actual owner's dated words on the issue.
+Linked images and uploaded files are identified from artifact metadata, including links ending in `@vN`. Their bytes are not read as document JSON. The packet records `<name>: image/file artifact, not included` instead. An unreadable text document still faults that case without stopping other cases.
 `--person <owner login>` overrides the corpus owner's identity for this read-only replay.
 `--owner-github <login>` supplies the GitHub identity for the isolated config; it defaults to absent, never to an email's local part.
 Requests that explicitly name source files, pull requests or commits state that no historical code snapshot is included.
@@ -168,7 +169,7 @@ Before counting, C1 needs a separate sourced label record:
 `bar` is `act`, `changes` or `hold`.
 The label record is printed in the report but not supplied to the model.
 
-An ACT question with options also needs a private entry in `--labels`, keyed by case id:
+Every ACT question needs a sourced private entry in `--labels`, keyed by case id, even when it offers no options. A missing label is refused before scoring:
 
 ```json
 {"C2":{"selected":["The settled option, in the packet's wording"],"source":"<owner decision link>","item_source":"<item link>","reason":"Why the recorded choice settles this request."}}
@@ -176,6 +177,7 @@ An ACT question with options also needs a private entry in `--labels`, keyed by 
 
 Without answer text, the scorer requires that option set as well as ACT; choosing the opposite option earns no agreement.
 A label can instead carry `selected: []` and `text: "The owner's settling answer"`, with the same source fields. A label with neither a selected option nor nonblank text is refused.
+An options-empty question therefore needs a nonblank text label. Its answer is compared with that text, not credited for ACT alone.
 Text labels use the same private semantic comparer as C8: wording can differ, but contradictory scope, commitments or choices do not agree. The comparer receives only the item's request and options plus the two answers, not the sealed evidence. An offered option is not credited merely because the verdict is ACT.
 Label records are not included in tested packets.
 `--rescore-from <saved C6 directory>` reuses its saved blinded answers and run key without rerunning evaluated arms. Text-label comparisons can make or reuse cached model calls in the private scorer profile; option-only rescoring makes no model calls.

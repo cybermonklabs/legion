@@ -180,6 +180,7 @@ test("C8 records missing and unreadable question documents per case and still ju
   const run = await fixture("documents", [
     item("missing", "Read dispatch://ACME-2/spec and choose."),
     item("unreadable", "Read dispatch://ACME-3/spec and choose."),
+    item("image", "See dispatch://ACME-4/artifact/before@v1 and keep the cache?"),
     item("readable", "Keep the cache?"),
   ]);
   await run.source("/api/v1/issues/ACME-2/artifacts", []);
@@ -195,6 +196,12 @@ test("C8 records missing and unreadable question documents per case and still ju
     markdown: "Unreadable timestamp",
     created_at: "not-a-date",
   });
+  await run.source("/api/v1/issues/ACME-4/artifacts/before", {
+    id: "image",
+    kind: "image",
+    name: "before.png",
+    versions: [{ number: 1, created_at: "2026-01-01T00:00:00Z" }],
+  });
   expect(await runC8(run.args)).toBe(2);
   const report = await Bun.file(join(run.out, "c8.json")).json();
   expect(report.caseFaults).toHaveLength(2);
@@ -205,12 +212,15 @@ test("C8 records missing and unreadable question documents per case and still ju
   expect(report.caseFaults.every((fault: { fault: string }) => /document/.test(fault.fault))).toBe(
     true
   );
-  expect(report.votes).toHaveLength(9);
-  expect(report.votes.every((vote: { caseId: string }) => vote.caseId === "sealed:readable")).toBe(
-    true
-  );
+  expect(report.votes).toHaveLength(18);
+  expect(
+    report.votes.filter((vote: { caseId: string }) => vote.caseId === "sealed:readable")
+  ).toHaveLength(9);
+  expect(
+    report.votes.filter((vote: { caseId: string }) => vote.caseId === "sealed:image")
+  ).toHaveLength(9);
   expect(report.passes).toBe(false);
-  expect(report.kinds.question.arms.skill.cases).toBe(1);
+  expect(report.kinds.question.arms.skill.cases).toBe(2);
   const markdown = await Bun.file(join(run.out, "c8.md")).text();
   expect(markdown).toContain("packet faults 2");
   expect(markdown).toContain("sealed:missing");

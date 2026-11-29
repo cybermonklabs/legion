@@ -85,6 +85,8 @@ export interface ReplayedDocument {
   summary: string | null;
   /** Why there is no markdown: the route's refusal, with its status. */
   refusal: string | null;
+  /** An uploaded artifact is recorded but its bytes are not replayed as a document. */
+  omittedKind?: "image" | "file";
 }
 
 /** One case as the person saw it: the row the build wrote, and the documents it pointed at. */
@@ -129,7 +131,7 @@ async function questionDocuments(
   )) {
     if (match[2])
       paths.add(
-        `/api/v1/issues/${match[1]}/artifacts/${encodeURIComponent(match[2].replace(/[.,;:]+$/, ""))}`
+        `/api/v1/issues/${match[1]}/artifacts/${encodeURIComponent(match[2].replace(/[.,;:]+$/, "").replace(/@v\d+$/, ""))}`
       );
     else {
       const artifacts = await read(`/api/v1/issues/${match[1]}/artifacts`);
@@ -171,9 +173,11 @@ async function questionDocuments(
         version: typeof version === "number" ? version : null,
         requestedVersion: typeof version === "number" ? version : null,
       },
-      read
+      read,
+      artifact
     );
     if (
+      !document.omittedKind &&
       !document.refusal &&
       (!document.versionCreatedAt ||
         !Number.isFinite(Date.parse(document.versionCreatedAt)) ||
@@ -226,7 +230,8 @@ export async function readVersionWith(
 
 async function replayDocument(
   document: ApprovalDocument,
-  source: (path: string) => Promise<unknown>
+  source: (path: string) => Promise<unknown>,
+  artifact?: Record<string, unknown> | null
 ): Promise<ReplayedDocument> {
   const unread: ReplayedDocument = {
     name: document.name,
@@ -241,6 +246,17 @@ async function replayDocument(
     summary: null,
     refusal: null,
   };
+  const metadata =
+    artifact ??
+    (document.artifactId === null
+      ? null
+      : recordOf(await source(`/api/v1/artifacts/${encodeURIComponent(document.artifactId)}`)));
+  if (metadata?.kind === "image" || metadata?.kind === "file")
+    return {
+      ...unread,
+      name: document.name ?? stringOf(metadata.name),
+      omittedKind: metadata.kind,
+    };
   if (document.artifactId === null || document.requestedVersion === null) {
     return { ...unread, refusal: "the case names no artifact and version for this document" };
   }
@@ -324,6 +340,15 @@ function documentLines(
     field("version when asked", document.version),
     field("requested version", document.requestedVersion),
   ];
+  if (document.omittedKind) {
+    lines.push(
+      field(
+        "omitted",
+        `${document.name ?? "unnamed"}: ${document.omittedKind} artifact, not included`
+      )
+    );
+    return lines;
+  }
   if (document.refusal !== null || document.markdown === null) {
     lines.push(field("refused", document.refusal ?? "the version could not be read"));
     lines.push("  no record of what the person saw for this document");

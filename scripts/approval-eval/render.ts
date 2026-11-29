@@ -205,6 +205,10 @@ export function renderCase(
   }
   documents.forEach((document, index) => {
     lines.push("", headingOf(document, index, documents.length), "");
+    if (document.omittedKind) {
+      lines.push(`${document.name ?? "unnamed"}: ${document.omittedKind} artifact, not included`);
+      return;
+    }
     if (document.markdown === null) {
       lines.push(`(this document could not be read: ${document.refusal ?? "no markdown"})`);
       return;

@@ -326,7 +326,10 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
   const replayed = await replayCase(row, undefined, (path) => source.read(path));
   if (!replayed.complete) throw new Error(`Missing document version for ${item.id}`);
   for (const doc of replayed.documents)
-    if (!doc.versionCreatedAt || (dated && Date.parse(doc.versionCreatedAt) >= Date.parse(item.t)))
+    if (
+      !doc.omittedKind &&
+      (!doc.versionCreatedAt || (dated && Date.parse(doc.versionCreatedAt) >= Date.parse(item.t)))
+    )
       throw new Error(`Document is not before ${item.id}`);
   const nearest = await nearestCases(corpus, row, {
     count: 8,
@@ -412,7 +415,7 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
     counts: {
       issueRecords: records.length,
       ownerWords: ownerWords.length,
-      documents: replayed.documents.length,
+      documents: replayed.documents.filter((document) => !document.omittedKind).length,
       github: options.github ? 1 : 0,
       neighbours: neighbours.length,
       principles: principles.entries.length,

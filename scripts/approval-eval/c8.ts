@@ -246,7 +246,10 @@ export async function runC8(argv: string[]): Promise<number> {
         cache.documents = replayed.documents;
       }
       if (
-        cache.documents.some((document) => document.refusal !== null || document.markdown === null)
+        cache.documents.some(
+          (document) =>
+            document.refusal !== null || (document.markdown === null && !document.omittedKind)
+        )
       )
         throw new Error(`Case ${row.caseId} has unreadable evidence`);
       if (!row.issueKey) throw new Error(`Case ${row.caseId} has no issue for owner-word replay`);
