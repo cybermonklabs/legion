@@ -245,29 +245,31 @@ func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windo
 		clear = append(clear, mergewindow.UnreadStack)
 	}
 	head := e.p["head_sha"]
+	// Both fences read the columns of the row the update locks, never a separate read of the
+	// table: a reconcile write that commits while this update waits for the row's lock is then
+	// what they compare with, since Postgres evaluates the update again on the row's newest
+	// version once the lock is granted, where a subquery's row would stay as the statement first
+	// read it.
+	const fresh = `($11::timestamptz is null or f.event_at is null or $11 >= f.event_at)`
+	const queueFresh = `($5::boolean is not null and ($11::timestamptz is null or f.queue_event_at is null or $11 >= f.queue_event_at))`
 	return writeWindowFacts(ctx, pool, e.repo, number, head, false, func(tx pgx.Tx) (bool, error) {
 		tag, err := tx.Exec(ctx, `
 			update pull_request_window_facts f
-			set head_sha = case when g.fresh and $3 <> '' then $3 else f.head_sha end,
-				draft = case when g.fresh then coalesce($4, f.draft) else f.draft end,
-				queued = case when g.queue_fresh then $5 else f.queued end,
-				cross_repository = case when g.fresh then coalesce($6, f.cross_repository) else f.cross_repository end,
-				stack_head = case when g.fresh and $7 then $3 else f.stack_head end,
-				stack_base = case when g.fresh and $7 then $8 else f.stack_base end,
-				stack_number = case when g.fresh and $7 then $9 else f.stack_number end,
-				stack_base_ref = case when g.fresh and $7 then $10 else f.stack_base_ref end,
-				stack_read_at = case when g.fresh and $7 then now() else f.stack_read_at end,
-				event_at = case when g.fresh then greatest(f.event_at, $11) else f.event_at end,
-				queue_event_at = case when g.queue_fresh then greatest(f.queue_event_at, $11) else f.queue_event_at end,
+			set head_sha = case when `+fresh+` and $3 <> '' then $3 else f.head_sha end,
+				draft = case when `+fresh+` then coalesce($4, f.draft) else f.draft end,
+				queued = case when `+queueFresh+` then $5 else f.queued end,
+				cross_repository = case when `+fresh+` then coalesce($6, f.cross_repository) else f.cross_repository end,
+				stack_head = case when `+fresh+` and $7 then $3 else f.stack_head end,
+				stack_base = case when `+fresh+` and $7 then $8 else f.stack_base end,
+				stack_number = case when `+fresh+` and $7 then $9 else f.stack_number end,
+				stack_base_ref = case when `+fresh+` and $7 then $10 else f.stack_base_ref end,
+				stack_read_at = case when `+fresh+` and $7 then now() else f.stack_read_at end,
+				event_at = case when `+fresh+` then greatest(f.event_at, $11) else f.event_at end,
+				queue_event_at = case when `+queueFresh+` then greatest(f.queue_event_at, $11) else f.queue_event_at end,
 				updated_at = now(),
 				unread = `+unreadEditOf("f.unread", "'{}'",
-			"(case when g.fresh then $12::text[] else '{}'::text[] end || case when g.queue_fresh then $13::text[] else '{}'::text[] end)")+`
-			from (
-				select $11::timestamptz is null or event_at is null or $11 >= event_at as fresh,
-					$5::boolean is not null and ($11::timestamptz is null or queue_event_at is null or $11 >= queue_event_at) as queue_fresh
-				from pull_request_window_facts where repo = $1 and number = $2
-			) g
-			where f.repo = $1 and f.number = $2 and (g.fresh or g.queue_fresh)`,
+			"(case when "+fresh+" then $12::text[] else '{}'::text[] end || case when "+queueFresh+" then $13::text[] else '{}'::text[] end)")+`
+			where f.repo = $1 and f.number = $2 and (`+fresh+` or `+queueFresh+`)`,
 			e.repo, number, head, draft, queued, cross, stackRead, e.p["base_ref"], stack, trunk,
 			envelopeTime(e.p["updated_at"]), clear, windowNames(mergewindow.UnreadQueue))
 		return tag.RowsAffected() > 0, err

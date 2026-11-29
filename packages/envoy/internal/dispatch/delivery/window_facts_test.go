@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // windowRows is every row of the window's facts, reviews and merge groups, one line each and
@@ -243,6 +244,56 @@ func TestARefusedPullRequestEventLeavesTheRowUntouched(t *testing.T) {
 	}
 	if !after.Equal(before) || head != "h2" {
 		t.Fatalf("after a refused event: updated_at %v (was %v), head %s; want the row as it was, at h2", after, before, head)
+	}
+}
+
+// A pull_request event that waits for its row's lock is judged by the row as it is once the lock
+// is granted: a reconcile write that commits a newer read while the event waits makes the event
+// too old to apply. Another transaction locks #7's row first, the event's update then waits on it,
+// and the other transaction writes a read at h2 of a newer time and commits; the event, of h1 at an
+// older time, must leave the row at h2.
+func TestAPullRequestEventIsFencedByTheRowItLocks(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": "7", "head_sha": "h0", "base_ref": "main", "updated_at": "2026-01-01T00:00:00Z"})
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackOnItsOwnContext(ctx, holder)
+	if _, err := holder.Exec(ctx, `select 1 from pull_request_window_facts where repo = 'acme/widgets' and number = 7 for update`); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"},
+			`{"kind":"pr","action":"labeled","repo":"acme/widgets","number":"7","head_sha":"h1","base_ref":"main","updated_at":"2026-01-01T00:02:00Z"}`)
+		done <- err
+	}()
+	testwait.Eventually(t, "the event's update waits for the row's lock", func() bool {
+		var waiting int
+		err := pool.QueryRow(ctx, `
+			select count(*) from pg_stat_activity
+			where datname = current_database() and wait_event_type = 'Lock' and query like '%update pull_request_window_facts f%'`).Scan(&waiting)
+		return err == nil && waiting == 1
+	})
+	if _, err := holder.Exec(ctx, `
+		update pull_request_window_facts set head_sha = 'h2', event_at = '2026-01-01T00:05:00Z', updated_at = now()
+		where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the event's write", done); err != nil {
+		t.Fatal(err)
+	}
+	var head string
+	if err := pool.QueryRow(ctx, `select head_sha from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&head); err != nil {
+		t.Fatal(err)
+	}
+	if head != "h2" {
+		t.Fatalf("head after an older event that waited for a newer read = %s, want h2", head)
 	}
 }
 
