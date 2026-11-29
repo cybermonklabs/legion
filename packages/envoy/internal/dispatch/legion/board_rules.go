@@ -31,10 +31,11 @@ import (
 // holding a slot, is in its phase's column with its place in the line on its card. Design holds
 // the issues whose phase is still `admitted` that are on a card at all — the slot holders, whose
 // architect runs at the design gate, and the ones no card stands above, which are on no other
-// issue's count; Retro `retro` alone; Merging `merging` and `awaiting_merge`; Waiting on children
-// the parents in `awaiting_children`, the phase dispatch://INFRA-3320 added, whether or not the
-// daemon's blocked list names them (ColumnOf); ColumnAwaiting, Waiting on a person,
-// `awaiting_person`; and Held the phase metric 2 puts on the "no role" bar beside
+// issue's count; Step the issues at a step of a role the deployment defines, whatever its type;
+// Retro `retro` alone; Merging `merging` and `awaiting_merge`; Waiting on children the parents
+// in `awaiting_children`, the phase dispatch://INFRA-3320 added, whether or not the daemon's
+// blocked list names them (ColumnOf); ColumnAwaiting, Waiting on a person, `awaiting_person`; and
+// Held the phase metric 2 puts on the "no role" bar beside
 // `awaiting_person` and `awaiting_children` (the plan's D11).
 const (
 	ColumnQueue            = "queue"
@@ -43,6 +44,7 @@ const (
 	ColumnImplementing     = "implementing"
 	ColumnTesting          = "testing"
 	ColumnReviewing        = "reviewing"
+	ColumnStep             = "step"
 	ColumnAccepting        = "accepting"
 	ColumnRetro            = "retro"
 	ColumnMerging          = "merging"
@@ -66,7 +68,10 @@ type Column struct {
 // has never heard of is not something it can place. Which phases share a column is the board's
 // own choice, made here: `retro` has a column of its own, as it has a word of its own in the
 // spec's tables ("Phase words in tables"), Merging holds the two phases those tables name
-// merging, `merging` and `awaiting_merge` (dispatch://INFRA-1077's b74df7a79b), and
+// merging, `merging` and `awaiting_merge` (dispatch://INFRA-1077's b74df7a79b), `step` has a
+// column of its own, since a step of a role the deployment defines is of any type its settings
+// name, which neither Testing nor Reviewing would say, and stands after Reviewing, where a task
+// of the default steps would put a step of its own, though a plan can name one at any place, and
 // `awaiting_children` has a column of its own: a parent in it keeps no slot and waits for none,
 // and no role works it. The metrics and the per-issue facts key an issue's hours by these
 // columns, so an issue's retro hours are under `retro` there too, and on no merger figure, and a
@@ -78,6 +83,7 @@ var Columns = []Column{
 	{ColumnImplementing, []string{PhaseImplementing}},
 	{ColumnTesting, []string{PhaseTesting}},
 	{ColumnReviewing, []string{PhaseReviewing}},
+	{ColumnStep, []string{PhaseStep}},
 	{ColumnAccepting, []string{PhaseAccepting}},
 	{ColumnRetro, []string{PhaseRetro}},
 	{ColumnMerging, []string{PhaseMerging, PhaseAwaitingMerge}},
@@ -116,6 +122,7 @@ var WorkingColumns = map[string]bool{
 	ColumnImplementing: true,
 	ColumnTesting:      true,
 	ColumnReviewing:    true,
+	ColumnStep:         true,
 	ColumnAccepting:    true,
 	ColumnRetro:        true,
 	ColumnMerging:      true,
