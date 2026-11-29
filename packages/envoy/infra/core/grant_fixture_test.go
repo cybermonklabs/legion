@@ -17,10 +17,12 @@ var updateGrantFixtures = flag.Bool("update", false, "rewrite the grant fixtures
 // grantFixtureDir is where Envoy's tests read the grant fixtures, from this package's directory.
 var grantFixtureDir = filepath.Join("..", "..", "internal", "testnats", "testdata")
 
-// Envoy's tests run its processes under the grants this module renders, which they read from
-// fixtures because the envoy module cannot import this one (testnats.ListenerGrant,
-// testnats.HostGrant). Each fixture must hold its grant rendered for testnats.MachinePlaceholder,
-// byte for byte, so a grant change that leaves a fixture behind fails here; -update rewrites them.
+// Envoy's tests can run a process under the grants this module renders by reading them from
+// fixtures (testnats.ListenerGrant, testnats.HostGrant). The grants come from fixtures because the
+// envoy module cannot import this one, and testnats cannot import natsgrant, which builds them:
+// natsgrant imports internal/bus, whose own in-package tests import testnats. Each fixture must
+// hold its grant rendered for testnats.MachinePlaceholder, byte for byte, so a grant change that
+// leaves a fixture behind fails here; -update rewrites them.
 func TestTheTestGrantFixturesAreTheRenderedGrants(t *testing.T) {
 	for name, permissions := range map[string]core.Permissions{
 		testnats.ListenerGrantFixture: core.ListenerPermissions(testnats.MachinePlaceholder),

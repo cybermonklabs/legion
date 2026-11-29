@@ -52,7 +52,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Image is the NATS server image every Envoy test container runs: ghcr.io/cybermonklabs/legion/ci, the
+// Image is one of the NATS server images Envoy's test containers run, beside HubImage and
+// LegacyImage: ghcr.io/cybermonklabs/legion/ci, the
 // copy of nats:2.15.1 (.github/ci-images.yaml), the version the listener requires and the
 // deployment runs. The envoy-go CI job reads this declaration and pulls the image before its first
 // test step, so no test reaches the registry mid-run; keep it a single-line string constant.

@@ -106,6 +106,7 @@ func (c *Client) workThroughReconnects() {
 			return
 		}
 		nc := c.reconnectQueue[0]
+		c.reconnectQueue[0] = nil
 		c.reconnectQueue = c.reconnectQueue[1:]
 		c.reconnectQueueMu.Unlock()
 		c.onReconnect(nc)

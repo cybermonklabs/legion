@@ -265,14 +265,14 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // (ListenerState) or of the last-seen bucket (LastSeen), which Listener holds and which include
 // those buckets' stream create, update and direct gets, so it cannot change any stream's
 // configuration - its subjects, its limits, or a republish. It can, though, delete any stream of
-// its account, through two answers the server
-// sends with no body on whatever reply subject a client names, each needing no other client: a
-// no_wait pull on a consumer with nothing to deliver is answered a "404 No Messages" status, and a
-// synchronous ack an empty reply, so either aimed at $JS.API.STREAM.DELETE.<s> deletes stream <s>
-// (the consumer calls below, TestAPullStatusAndAnAckAnswerOnTheAPIDeleteAStream). That reach is
-// availability only - no message of any project crosses it - and is accepted for day one until
-// the hub's nats-server is raised from 2.15.1 to 2.15.3, which refuses a reply into $JS.API. The
-// two routes that would change a stream's configuration are both held off:
+// its account, through two answers the server sends with no body on whatever reply subject a
+// client names, each needing no other client: a no_wait pull on a consumer with nothing to
+// deliver is answered a "404 No Messages" status, and a synchronous ack an empty reply, so either
+// aimed at $JS.API.STREAM.DELETE.<s> deletes stream <s> (the consumer calls below,
+// TestAPullStatusAndAnAckAnswerOnTheAPIDeleteAStream). That reach is availability only - no
+// message of any project crosses it - and is accepted for day one until the hub's nats-server is
+// raised from 2.15.1 to 2.15.3, which refuses a reply into $JS.API. The two routes that would
+// change a stream's configuration are both held off:
 //   - A republish carries the stored value to its destination with that value as its body, and a
 //     destination under $JS.API. is a request of the account's: on the hub's image an empty value
 //     republished to a stream delete deletes the stream, and a non-empty one is refused as that
@@ -441,12 +441,15 @@ func KVWrite(bucket string) []string {
 // nine subjects that the calls of a listener that opens bus.ListenerStateBucket send, each no
 // wider than its call. No listener of this build opens the bucket yet; the listener of
 // dispatch://INFRA-557 and dispatch://INFRA-6344 will make these calls. Below, <u> is the
-// machine's durable (bus.ListenerDurable), one subject token for any listener that binds it, since
-// nats.go refuses a consumer name holding a '.' (nats.go@v1.55.0 jsm.go, checkConsumerName). Each
-// call is named by its function: paths are packages/envoy's, and nats.go's at v1.55.0 where the
-// text says nats.go. Such a listener opens the bucket with bus.EnsureKeyValue, and reads and
-// writes its keys with nats.go's KeyValue calls through the handle that open returns. The
-// sessions' last-seen records have a bucket of their own, whose calls LastSeen holds.
+// machine's durable (bus.ListenerDurable) as the bucket's keys spell it (bus.ListenerLeaseKey):
+// each byte other than '-', '/', '_', '=', a letter or a digit, each '.' and the '%' of each of
+// the durable's escapes among them, is written as '/' and two upper-case hex digits, so <u> holds
+// no '.' and is one subject token: a dotted id's durable listener-host%2Eexample is
+// listener-host/252Eexample there. Each call is named by its function: paths are packages/envoy's,
+// and nats.go's at v1.55.0 where the text says nats.go. Such a listener opens the bucket with
+// bus.EnsureKeyValue, and reads and writes its keys with nats.go's KeyValue calls through the
+// handle that open returns. The sessions' last-seen records have a bucket of their own, whose
+// calls LastSeen holds.
 //
 //   - $JS.API.STREAM.INFO.KV_envoy_listener: the open's lookups and its read of a found bucket
 //     (internal/bus/kv_ensure.go, ensureKeyValue: its lookUpBucket, which awaitBucketApplied

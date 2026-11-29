@@ -22,10 +22,12 @@ const MachinePlaceholder = "__MACHINE_ID__"
 
 // The grant fixtures, in testdata/: the grants envoy-infra's core.ListenerPermissions and
 // core.HostPermissions render for MachinePlaceholder, so a test here can run a process under
-// exactly the grant a deployment gives it. This module cannot import envoy-infra, so the infra
-// module's TestTheTestGrantFixturesAreTheRenderedGrants (packages/envoy/infra/core) renders each
-// grant and fails unless its fixture holds the same bytes (EncodeGrant). After a change to a grant,
-// rewrite them from packages/envoy/infra with
+// exactly the grant a deployment gives it. This package cannot import natsgrant, which builds
+// those grants: natsgrant imports internal/bus, whose own in-package tests import this package.
+// This module cannot import envoy-infra, so the infra module's
+// TestTheTestGrantFixturesAreTheRenderedGrants (packages/envoy/infra/core) renders each grant and
+// fails unless its fixture holds the same bytes (EncodeGrant). After a change to a grant, rewrite
+// them from packages/envoy/infra with
 //
 //	go test ./core -run TestTheTestGrantFixturesAreTheRenderedGrants -update
 const (

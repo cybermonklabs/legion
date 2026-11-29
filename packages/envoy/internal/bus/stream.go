@@ -157,11 +157,10 @@ func ListenerHandBackPrefix(durable string) string {
 // key, so every byte outside that alphabet, and a `.`, is written as `/` and its two upper-case hex
 // digits: the `%` that starts each escape in a dotted machine id's durable
 // (listener-host%2Eexample%2Einternal) is `/25`, so that machine's lease key is
-// `lease.listener-host/252Eexample/252Einternal`. Every other byte stays as it is, so the key of a
-// machine whose durable is already spelled in the alphabet - every id that holds none of the
-// characters listenerName escapes - is the key it has always been. A durable never holds a `/`,
-// which listenerName escapes, so no two durables give one token, and each machine's grant
-// (natsgrant.ListenerState) names its own keys alone.
+// `lease.listener-host/252Eexample/252Einternal`. Every other byte stays as it is, so a durable
+// that holds only `-`, `_`, `=`, letters and digits, such as listener-example-host, is its own
+// token. A durable never holds a `/`, which listenerName escapes, so no two durables give one
+// token, and each machine's grant (natsgrant.ListenerState) names its own keys alone.
 func listenerStateToken(durable string) string {
 	keySafe := func(c byte) bool {
 		return c == '-' || c == '/' || c == '_' || c == '=' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
@@ -1550,11 +1549,8 @@ func maxConsumersRefused(err error) bool {
 }
 
 // unanswered reports whether err is a JetStream request that drew no answer, rather than the
-// server's refusal: its wait ran out, or it was lost with its connection
-// (ErrRequestLostWithConnection, which the stream's ensure on a connection event answers through
-// connectionBoundJetStream). A lost request is sent again at once (sentAgain), since its wait ended
-// at the reconnect that dropped it rather than at its deadline, and the send after it goes out on
-// the connection that came back.
+// server's refusal: its wait ran out (nats.ErrTimeout, context.DeadlineExceeded), or it was lost
+// with its connection (ErrRequestLostWithConnection).
 func unanswered(err error) bool {
 	return errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrRequestLostWithConnection)
 }
