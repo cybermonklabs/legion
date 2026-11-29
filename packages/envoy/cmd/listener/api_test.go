@@ -1142,17 +1142,18 @@ func TestTheInterestReaperWhoseSessionCacheTrailsTheBucketKeepsALiveSessionsInte
 	}
 }
 
-// stalledReadKV is a session bucket whose writes land and whose reads of the keys it stalls never
-// answer, like a bucket the listener can write through but whose direct get and stream message get
-// have stopped answering for those keys: a direct get waits until the test ends, and a leader read
-// (bus.LeaderReads) until its context ends. Each read it stalls is named on began as the read
-// starts (stalledRead), so a test knows the read is under way, under the bound its caller armed
-// before it, and can read whether a leader read's context has ended. A read of any other key is
-// the bucket's own, a leader read through leader, the handle it stands over.
+// stalledReadKV is a session bucket whose writes land and whose reads it stalls never answer, like
+// a bucket the listener can write through but whose direct get and stream message get have
+// stopped answering for those reads: a direct get waits until the test ends, and a leader read
+// (bus.LeaderReads) until its context ends. stalls decides, for each read as it is about to begin,
+// whether the read is one it stalls. Each read it stalls is named on began as the read starts
+// (stalledRead), so a test knows the read is under way, under the bound its caller armed before
+// it, and can read whether a leader read's context has ended. Any other read is the bucket's own,
+// a leader read through leader, the handle it stands over.
 type stalledReadKV struct {
 	nats.KeyValue
 	leader   bus.KeyValue
-	stalls   func(key string) bool
+	stalls   func(stalledRead) bool
 	began    *testwait.Stream[stalledRead]
 	released <-chan struct{}
 }
@@ -1166,19 +1167,21 @@ type stalledRead struct {
 }
 
 func (kv stalledReadKV) Get(key string) (nats.KeyValueEntry, error) {
-	if !kv.stalls(key) {
+	read := stalledRead{key: key}
+	if !kv.stalls(read) {
 		return kv.KeyValue.Get(key)
 	}
-	kv.began.Add(stalledRead{key: key})
+	kv.began.Add(read)
 	<-kv.released
 	return nil, errors.New("the session bucket's read never answered")
 }
 
 func (kv stalledReadKV) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
-	if !kv.stalls(key) {
+	read := stalledRead{key: key, ctx: ctx}
+	if !kv.stalls(read) {
 		return kv.leader.NewestFromLeader(ctx, key)
 	}
-	kv.began.Add(stalledRead{key: key, ctx: ctx})
+	kv.began.Add(read)
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -1232,10 +1235,17 @@ func swapSessionHandle(t *testing.T, sessions *session.SessionRegistry, swap fun
 // for a test that moves its clock past a read's bound only once the read is under way.
 func stallSessionReads(t *testing.T, sessions *session.SessionRegistry, keys ...string) *testwait.Stream[stalledRead] {
 	t.Helper()
+	return stallSessionReadsWhen(t, sessions, func(read stalledRead) bool { return len(keys) == 0 || slices.Contains(keys, read.key) })
+}
+
+// stallSessionReadsWhen is stallSessionReads for the reads stalls reports true for, asked of each
+// read as it is about to begin, for a test whose stall turns on more than the key: which read of
+// a key it is, or whether it is a direct get (a stalledRead with no context).
+func stallSessionReadsWhen(t *testing.T, sessions *session.SessionRegistry, stalls func(stalledRead) bool) *testwait.Stream[stalledRead] {
+	t.Helper()
 	released := make(chan struct{})
 	t.Cleanup(func() { close(released) })
 	began := &testwait.Stream[stalledRead]{}
-	stalls := func(key string) bool { return len(keys) == 0 || slices.Contains(keys, key) }
 	swapSessionHandle(t, sessions, func(old bus.KeyValue) bus.KeyValue {
 		stalled := stalledReadKV{KeyValue: old.Legacy(), leader: old, stalls: stalls, began: began, released: released}
 		return bus.NewKeyValue(stalled, old.WatchHandle(), old.Streams())

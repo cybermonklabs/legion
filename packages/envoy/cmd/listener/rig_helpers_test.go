@@ -67,8 +67,7 @@ func publish(t *testing.T, client *bus.Client, item contracts.Envelope) {
 // awaitDurableState waits for durable to hold pending messages for an ack with every message
 // through floor acked. The wait ends on that state, through the shared wait with no bound of its
 // own (testwait.Until): the state follows the listener's ack of each message, which a loaded
-// machine delays without anything being wrong, so a fixed span (5 s, before) failed rows whose
-// listener acked late.
+// machine delays without anything being wrong.
 func awaitDurableState(t *testing.T, client *bus.Client, durable string, pending int, floor uint64) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the durable %s to hold %d pending ack with everything through %d acked", durable, pending, floor), func() (string, bool) {
@@ -100,8 +99,7 @@ func awaitSessionConsumerStored(t *testing.T, conn *natsgo.Conn, sessionID strin
 // through machineID, so a delivery through this listener reads that session entry. The wait ends
 // on that listing, through the shared wait with no bound of its own (testwait.Until): the entry
 // reaches the listener through its watch of the session bucket, which a loaded machine delays
-// without anything being wrong, so a fixed span (10 s, before) failed rows whose watch delivered
-// late.
+// without anything being wrong.
 func (p *listenerProcess) awaitSessionMachine(t *testing.T, sessionID, machineID string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the listener on port %d to list %s as registered through %s", p.port, sessionID, machineID), func() (string, bool) {
@@ -127,7 +125,7 @@ func (p *listenerProcess) awaitSessionMachine(t *testing.T, sessionID, machineID
 // clock then stands still, so none of them ends a request because the machine is slow. A budget a
 // route times on the wall clock (the send route's sendRequestBudget among them) runs as it does in
 // production. It is called before d serves its first request. A row that waits one of the bounds
-// on still out gives d a fake of its own and moves it instead. It answers d.
+// on still out passes a fake of its own and moves it itself. It answers d.
 func onStillClock(d *listenerDeps, still *clocktest.Fake) *listenerDeps {
 	d.clock = still
 	if d.consumers != nil {

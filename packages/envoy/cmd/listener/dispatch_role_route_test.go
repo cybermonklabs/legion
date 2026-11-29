@@ -16,8 +16,6 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -293,17 +291,18 @@ func roleMessageCreated(t *testing.T, role string, created *httptest.ResponseRec
 // pause, so its moment is the first try's. Each time the sender pauses before a take-over retry
 // (takeoverRetry, which sleeps on the API's clock), the row runs paused with the pause's number,
 // from 1, and then moves fake to the end of that pause: only once a timer is armed at exactly the
-// deadline Dispatch's backoff names, retryPause after the first try for the first pause and, for
-// each later one, twice the last pause, up to retryPauseMax, after the end of the one before, as
-// Dispatch caps its backoff (takeoverMaxBackoff). It returns the message once Dispatch answered,
-// and fails the test once the shared wait gives up on an answer or that deadline.
+// deadline Dispatch's backoff names, that pause (takeoverPauses) after the end of the one before,
+// the first one's after the first try. It returns the message once Dispatch answered, and fails
+// the test once the shared wait gives up on an answer or that deadline.
 func dispatchRoleMessageOnClock(t *testing.T, handler http.Handler, fake *clocktest.Fake, key, role, body string, paused func(pause int)) rigMessage {
 	t.Helper()
 	// The request ends with the test, so a send a failed row left paused on fake returns.
 	answered := serveOnItsOwn(handler, roleMessageRequest(t, key, role, body).WithContext(t.Context()))
-	first, pause := fake.Now(), retryPause
-	end := first.Add(pause)
+	pauses := takeoverPauses()
+	first := fake.Now()
+	end := first
 	for n := 1; ; n++ {
+		end = end.Add(pauses[min(n, len(pauses))-1])
 		var created *httptest.ResponseRecorder
 		testwait.Until(t, fmt.Sprintf("Dispatch's answer to the message to role:%s, or its take-over retry pause %d armed to end %s after its first try", role, n, end.Sub(first)),
 			func() (string, bool) {
@@ -320,8 +319,6 @@ func dispatchRoleMessageOnClock(t *testing.T, handler http.Handler, fake *clockt
 		}
 		paused(n)
 		fake.Set(end)
-		pause = min(2*pause, retryPauseMax)
-		end = end.Add(pause)
 	}
 }
 
@@ -393,12 +390,11 @@ func (rig *roleRouteRig) crash(t *testing.T, s *rigSession) {
 }
 
 // heard waits through the shared wait until a copy of each of texts has reached s, then reads
-// what else reached s by a later action rather than a window: it stores a marker envelope on s's
-// agent subject and reads s's frames up to the marker. s's consumer follows its agent subject
-// alone (register has it follow no topic), and the listener relays a session's consumer in stream
-// order (sessionRelays), so every copy the stream held for s when the marker was stored reaches s
-// before the marker. It answers the frames read that carry each of texts and of watched, by the
-// text each carries; a frame that carries none of them is passed over.
+// what else reached s by a later action rather than a window: the frames that reach s before a
+// marker stored on s's agent subject (relayedBeforeMarker). s's consumer follows its agent subject
+// alone (register has it follow no topic), so every copy the stream held for s when the marker
+// was stored reaches s before the marker. It answers the frames read that carry each of texts and
+// of watched, by the text each carries; a frame that carries none of them is passed over.
 func (rig *roleRouteRig) heard(t *testing.T, s *rigSession, texts []string, watched ...string) map[string][]relayedFrame {
 	t.Helper()
 	all := slices.Concat(texts, watched)
@@ -422,39 +418,10 @@ func (rig *roleRouteRig) heard(t *testing.T, s *rigSession, texts []string, watc
 		}
 		take(testwait.Receive(t, fmt.Sprintf("a copy of each of %q at %s", missing, s.id), s.standIn.frames))
 	}
-	marker := rig.storeMarker(t, s, "role-route-marker-")
-	for {
-		frame := testwait.Receive(t, fmt.Sprintf("the marker stored on %s after the copies of %q", marker.Topic, texts), s.standIn.frames)
-		if frame.item.EventID == marker.EventID {
-			return frames
-		}
+	for _, frame := range rig.relayedBeforeMarker(t, s, "role-route-marker-") {
 		take(frame)
 	}
-}
-
-// storeMarker stores a marker envelope on s's legacy agent subject through the warm listener's
-// client, its dedupe key prefix and a new id, and answers it, for a caller that reads s's frames up
-// to the marker (heard, nothingRelayedTo).
-func (rig *dispatchRig) storeMarker(t *testing.T, s *rigSession, prefix string) contracts.Envelope {
-	t.Helper()
-	subject := contracts.LegacyAgentSubject(s.id)
-	marker := listenerTestEnvelope(subject, prefix+id.New())
-	if _, err := rig.warm.client.JS().Publish(subject, marshalListenerEnvelope(t, marker), natsgo.Context(testwait.Context(t))); err != nil {
-		t.Fatalf("store the marker on %s: %v", subject, err)
-	}
-	return marker
-}
-
-// storedWith is how many of the messages the stream holds on subject carry text.
-func (rig *dispatchRig) storedWith(t *testing.T, subject, text string) int {
-	t.Helper()
-	carrying := 0
-	for _, message := range rig.stored(t, subject) {
-		if bytes.Contains(message.Data, []byte(text)) {
-			carrying++
-		}
-	}
-	return carrying
+	return frames
 }
 
 // receivedOnce reports, with Errorf so the row's replies still run, each of texts that did not

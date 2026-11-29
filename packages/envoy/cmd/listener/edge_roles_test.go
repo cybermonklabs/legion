@@ -291,94 +291,59 @@ func requireNamesNone(t *testing.T, asked, body string, names ...string) {
 	}
 }
 
-// stalledSessionGetKV is a session bucket whose read of key does not answer until released is
-// closed, as a bucket whose direct get of one entry stopped answering; every other call is the
-// bucket's own. With answers set, each read of key asks it first, and one it answers true is the
-// bucket's own. Each read it holds is named on entered first, when entered is set, so a test
-// knows the read is under way and its bound armed.
+// stalledSessionGetKV is a session bucket whose direct get of key does not answer until released
+// is closed, as a bucket whose direct get of one entry stopped answering; every other call is the
+// bucket's own, and a read from the stream's leader does not reach it.
 type stalledSessionGetKV struct {
 	natsgo.KeyValue
 	key      string
-	answers  func() bool
 	released <-chan struct{}
-	entered  chan<- string
 }
 
 func (kv stalledSessionGetKV) Get(key string) (natsgo.KeyValueEntry, error) {
-	if key != kv.key || (kv.answers != nil && kv.answers()) {
+	if key != kv.key {
 		return kv.KeyValue.Get(key)
 	}
-	kv.enter("the direct get")
 	<-kv.released
 	return nil, errors.New("the session bucket's read of the entry never answered")
 }
 
-// enter names read on entered, when entered is set.
-func (kv stalledSessionGetKV) enter(read string) {
-	if kv.entered != nil {
-		kv.entered <- read
-	}
-}
-
-// stalledSessionReadKV is stalledSessionGetKV whose read of key from the stream's leader
-// (bus.LeaderReads) does not answer either, until released is closed or its context ends: a
-// bucket whose stream stopped answering for that entry. A leader read of any other key goes to
-// the stream through leader, a handle on the bucket that is no stall.
-type stalledSessionReadKV struct {
-	stalledSessionGetKV
-	leader bus.KeyValue
-}
-
-func (kv stalledSessionReadKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
-	if key != kv.key {
-		return kv.leader.NewestFromLeader(ctx, key)
-	}
-	kv.enter("the leader read")
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-kv.released:
-		return nil, errors.New("the session bucket's leader read of the entry never answered")
-	}
-}
-
-// callPastStalledReads makes one request of rig's whole stack, on a goroutine of its own
-// (serveOnItsOwn), while rig's routes run on fake (listenerDeps.clock), and answers it. Each read
-// the stall holds names itself on entered as it starts, its bound already armed; once one has, and
-// a bound is armed on fake at exactly roleHolderReadTimeout past the fake's present, the moment
-// such a bound was armed at, the call moves the fake there, which ends each read under it as its
-// bound does, and waits again, until the request answers. The fake moves only to that bound, and
-// only while a read the stall holds has begun since its last move.
-func callPastStalledReads(t *testing.T, rig *edgeRig, fake *clocktest.Fake, entered <-chan string, method, token, path, body string) *httptest.ResponseRecorder {
+// callPastStalledReads makes one request of rig's whole stack, on a goroutine of its own, while
+// rig's routes run on fake (listenerDeps.clock), and answers it. began is the stall's stream
+// (stallSessionReads), on which each read the stall holds names itself as it starts. For each such
+// read the call waits until a bound is armed on fake at exactly roleHolderReadTimeout past the
+// fake's present, the moment such a read's bound was armed at, and moves the fake there, which
+// ends each read under it as its bound does, until the request answers. The fake moves only to
+// that bound, and only once for each read the stall holds. began is read only by waiting for its
+// next item (testwait.Next), so once the request has answered, the goroutine adds a read of no key
+// to began, which no stall holds: that item ends the wait for a held read once none can come.
+func callPastStalledReads(t *testing.T, rig *edgeRig, fake *clocktest.Fake, began *testwait.Stream[stalledRead], method, token, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	answered := serveOnItsOwn(rig.handler, brokerTokenRequest(t, rig.caller, method, path, token, body))
-	var reads []string
+	request := brokerTokenRequest(t, rig.caller, method, path, token, body)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		rig.handler.ServeHTTP(recorder, request)
+		answered <- recorder
+		began.Add(stalledRead{})
+	}()
+	asked := method + " " + path
 	for {
-		var recorder *httptest.ResponseRecorder
-		testwait.Until(t, "the answer to "+method+" "+path+", or the listener's bound on a read of the stalled session under it",
-			func() (string, bool) {
-				select {
-				case recorder = <-answered:
-					return "answered", true
-				default:
-				}
-				for taken := true; taken; {
-					select {
-					case read := <-entered:
-						reads = append(reads, read)
-					default:
-						taken = false
-					}
-				}
-				bound, armed := fake.Now().Add(roleHolderReadTimeout), fake.Armed()
-				return fmt.Sprintf("stalled reads begun %q, armed %v, the bound at %s", reads, armed, bound),
-					len(reads) > 0 && slices.ContainsFunc(armed, bound.Equal)
-			})
-		if recorder != nil {
-			return recorder
+		read := testwait.Next(t, "a read of the stalled session under "+asked+" to begin, or the answer to it", began, func(stalledRead) bool { return true })
+		if read.key == "" {
+			return <-answered
 		}
-		fake.Advance(roleHolderReadTimeout)
-		reads = nil
+		// A read that began before the last move ended with it, so a bound of its own may never be
+		// armed again: the answer that comes instead ends this wait too.
+		bound := fake.Now().Add(roleHolderReadTimeout)
+		testwait.Until(t, fmt.Sprintf("the bound of the read of %s begun under %s, at %s, or the answer to it", read.key, asked, bound),
+			func() (string, bool) {
+				armed := fake.Armed()
+				return fmt.Sprintf("armed %v, answered %t", armed, len(answered) > 0), len(answered) > 0 || slices.ContainsFunc(armed, bound.Equal)
+			})
+		if len(answered) == 0 {
+			fake.Advance(roleHolderReadTimeout)
+		}
 	}
 }
 
@@ -405,11 +370,10 @@ func TestAnEdgeRoleAnswerNamesNoForeignHolder(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
 	// The routes' bounds, and a registration's consumer calls with them, run on a fake that only
-	// the stalled reads below move (listenerDeps.clock, sessionDelivery.clock), set before the
-	// rig's first request: every read before the stall answers inside its bound.
+	// the stalled reads below move (onStillClock), set before the rig's first request: every read
+	// before the stall answers inside its bound.
 	fake := clocktest.New(time.Now())
-	rig.deps.clock = fake
-	rig.deps.consumers.clock = fake
+	onStillClock(rig.deps, fake)
 	const reader, peer, foreign, gone = "ses_edge_answer_reader", "ses_edge_answer_peer", "ses_edge_answer_pub", "ses_edge_answer_pub_gone"
 	const foreignInstance, goneInstance = "instance-of-the-pub-process", "instance-of-the-gone-process"
 	const foreignRole, goneRole, peerRole = "legion-priv-priv-6-tester", "legion-priv-priv-7-tester", "legion-priv-priv-8-tester"
@@ -506,18 +470,12 @@ func TestAnEdgeRoleAnswerNamesNoForeignHolder(t *testing.T) {
 	}
 
 	// The read of S_gone's session from the bucket, which a resolution makes for a holder the
-	// listener's copy does not hold live (roleHolderSessions.Holder), stalls until the test ends,
-	// and so does its read from the stream's leader, which a soft claim makes of the holder it
-	// would take the role from (roleSupersessionVerdict). Each such read ends at its bound,
-	// roleHolderReadTimeout on the routes' clock, which the row moves past once the read has begun
-	// and the bound is armed (callPastStalledReads).
-	released := make(chan struct{})
-	t.Cleanup(func() { close(released) })
-	entered := make(chan string, 64)
-	swapSessionHandle(t, rig.deps.sessions, func(old bus.KeyValue) bus.KeyValue {
-		stalled := stalledSessionReadKV{stalledSessionGetKV{KeyValue: old.Legacy(), key: gone, released: released, entered: entered}, old}
-		return bus.NewKeyValue(stalled, old.WatchHandle(), old.Streams())
-	})
+	// listener's copy does not hold live (roleHolderSessions.Holder), stalls until the test ends
+	// (stallSessionReads), and so does its read from the stream's leader, which a soft claim makes
+	// of the holder it would take the role from (roleSupersessionVerdict). Each such read ends at
+	// its bound, roleHolderReadTimeout on the routes' clock, which the row moves past once the read
+	// has begun and the bound is armed (callPastStalledReads).
+	began := stallSessionReads(t, rig.deps.sessions, gone)
 	sent := fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":%q,"message":"to the role"}`, contracts.RoleTopicPrefix+"PRIV."+goneRole, reader)
 	for _, unread := range []struct{ method, path, body string }{
 		{http.MethodGet, "/v1/roles/" + goneRole, ""},
@@ -526,7 +484,7 @@ func TestAnEdgeRoleAnswerNamesNoForeignHolder(t *testing.T) {
 		{http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true,"previous_session_id":%q}`, reader, goneRole, gone)},
 	} {
 		asked := strings.TrimSpace(unread.method+" "+unread.path+" "+unread.body) + " while the read of the holder's session does not answer"
-		recorder := callPastStalledReads(t, rig, fake, entered, unread.method, token, unread.path, unread.body)
+		recorder := callPastStalledReads(t, rig, fake, began, unread.method, token, unread.path, unread.body)
 		t.Logf("%s: status %d %s", asked, recorder.Code, strings.TrimSpace(recorder.Body.String()))
 		var refusal listenerwire.APIError
 		_ = json.Unmarshal(recorder.Body.Bytes(), &refusal)
@@ -649,18 +607,15 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 	if _, err := rig.deps.registry.SetRole(holder, "shared-listener", role, false); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, holder, err)
 	}
-	// heldRead names the read of movedTo's record the third pass makes, which does not answer.
-	heldRead := make(chan string, 1)
+	// began names the read of movedTo's record the third pass makes, which does not answer.
+	var began *testwait.Stream[stalledRead]
 	if movedTo != "" {
-		released := make(chan struct{})
-		t.Cleanup(func() { close(released) })
-		var raw natsgo.KeyValue
+		// A resolution reads movedTo's record by a direct get (roleHolderSessions.Holder), a read
+		// with no context; the leader reads that confirm movedTo at the edge
+		// (edgeScope.holderConfirmed) answer, and are not counted.
 		var readsSinceMove atomic.Int32
-		swapSessionBucket(t, rig.harness.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
-			raw = kv
-			return stalledSessionGetKV{KeyValue: kv, key: movedTo, released: released, entered: heldRead, answers: func() bool {
-				return !moved.Load() || readsSinceMove.Add(1) != 2
-			}}
+		began = stallSessionReadsWhen(t, rig.harness.sessions, func(read stalledRead) bool {
+			return read.key == movedTo && read.ctx == nil && moved.Load() && readsSinceMove.Add(1) == 2
 		})
 		live, _ := rig.deps.sessions.Windows()
 		// The record names its own key, so it is a registration the edge shows (edgeScope.shows):
@@ -672,7 +627,11 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := raw.Put(movedTo, lapsed); err != nil {
+		bucket, err := rig.harness.client.JS().KeyValue(bus.SessionBucket)
+		if err != nil {
+			t.Fatalf("open the session bucket: %v", err)
+		}
+		if _, err := bucket.Put(movedTo, lapsed); err != nil {
 			t.Fatalf("write %s's lapsed entry: %v", movedTo, err)
 		}
 		testwait.Eventually(t, movedTo+"'s entry to reach this listener's copy", func() bool {
@@ -724,7 +683,7 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 	if movedTo == "" {
 		testwait.Next(t, "the send's third forward, which its third pass makes", forwarded, func(n int32) bool { return n == 3 })
 	} else {
-		testwait.Receive(t, "the third pass's read of "+movedTo+"'s record, the second since the role moved to it", heldRead)
+		testwait.Next(t, "the third pass's read of "+movedTo+"'s record, the second since the role moved to it", began, func(read stalledRead) bool { return read.key == movedTo })
 	}
 	window.Advance(publishDeliveryWindow)
 	testwait.Receive(t, "the send to "+role+" to answer once its window ended", sent)

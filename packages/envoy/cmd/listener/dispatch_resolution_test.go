@@ -65,33 +65,42 @@ const (
 	// a minute in production): a copy for a session with no record waits this long before its wake
 	// is reported. The wait is the NATS server's redelivery delay (NakWithDelay), which no clock of
 	// this module reaches, so the rig passes a short one; a row reads it only as a lower bound of
-	// when the wake is stored, which a slow machine can only make later (INFRA-3149's answer,
-	// dispatch://INFRA-3149/comment/cb3f348b-f762-44b5-9f3f-debabeb560ee).
+	// when the wake is stored, which a slow machine can only make later.
 	dispatchRigAgentWait = 200 * time.Millisecond
 	// dispatchLookupBound is Dispatch's bound on one listener lookup of a comment's mention
 	// (mentionLookupTimeout in internal/dispatch/api, unexported there), timed on Dispatch's clock.
 	dispatchLookupBound = 250 * time.Millisecond
 	// retryPause is the pause before Dispatch's first take-over retry of a send
 	// (takeoverFirstBackoff in internal/dispatch/api, unexported there); each later pause doubles
-	// the one before, up to retryPauseMax (dispatchRoleMessageOnClock).
+	// the one before, up to retryPauseMax (takeoverPauses).
 	retryPause = 250 * time.Millisecond
 	// retryPauseMax is the longest of Dispatch's take-over pauses (takeoverMaxBackoff in
 	// internal/dispatch/api, unexported there): each pause doubles the one before, from
-	// retryPause, up to it.
+	// retryPause, up to it (takeoverPauses).
 	retryPauseMax = 2 * time.Second
 )
+
+// takeoverPauses is Dispatch's take-over backoff (takeoverRetry), the pause before each retry of a
+// send in turn: retryPause, and each later one twice the one before until the pauses reach
+// retryPauseMax, which every later pause repeats. Every row here that moves a clock past a pause
+// reads the pause from it (rigClockSteps, dispatchRoleMessageOnClock).
+func takeoverPauses() []time.Duration {
+	pauses := []time.Duration{retryPause}
+	for pause := retryPause; pause < retryPauseMax; {
+		pause = min(2*pause, retryPauseMax)
+		pauses = append(pauses, pause)
+	}
+	return pauses
+}
 
 // rigClockSteps are the spans past its present that a rig's fake clock is moved by
 // (dispatchRig.step), each the bound or the pause one wait of the rig's arms on it: the cold
 // listener's bound on one read of a session (roleHolderReadTimeout), Dispatch's bound on one lookup
 // of a comment's mention (dispatchLookupBound), and Dispatch's pauses between the tries of a send
-// through a listener take-over (takeoverRetry: retryPause, each later one twice the one before, up
-// to retryPauseMax). A listener call's window, Dispatch's bound on one HTTP call to the listener
-// (contracts.ListenerCallTimeout, 5 s), is none of them, so no move ends a call Dispatch has in
-// flight: the listener's own answer ends each.
-var rigClockSteps = []time.Duration{
-	roleHolderReadTimeout, dispatchLookupBound, retryPause, 2 * retryPause, 4 * retryPause, retryPauseMax,
-}
+// through a listener take-over (takeoverPauses). A listener call's window, Dispatch's bound on one
+// HTTP call to the listener (contracts.ListenerCallTimeout, 5 s), is none of them, so no move ends
+// a call Dispatch has in flight: the listener's own answer ends each.
+var rigClockSteps = append([]time.Duration{roleHolderReadTimeout, dispatchLookupBound}, takeoverPauses()...)
 
 // dispatchRig is the pair of services one test here drives.
 type dispatchRig struct {
@@ -488,6 +497,18 @@ func (rig *dispatchRig) stored(t *testing.T, subject string) []bus.StoredMessage
 	return stored
 }
 
+// storedWith is how many of the messages the stream holds on subject carry text.
+func (rig *dispatchRig) storedWith(t *testing.T, subject, text string) int {
+	t.Helper()
+	carrying := 0
+	for _, message := range rig.stored(t, subject) {
+		if bytes.Contains(message.Data, []byte(text)) {
+			carrying++
+		}
+	}
+	return carrying
+}
+
 // nothingStoredFor fails the test when the stream holds a copy on s's agent subject. The listener
 // relays a session only what the stream holds on that subject (sessionRelays), and Dispatch's send
 // stores there through the listener's send route, so a stream that holds nothing there for a send
@@ -502,21 +523,51 @@ func (rig *dispatchRig) nothingStoredFor(t *testing.T, s *rigSession) {
 }
 
 // nothingRelayedTo fails the test when a frame has reached s's stand-in, proving the absence with
-// a marker rather than a window: it stores a marker envelope on s's agent subject and waits through
-// the shared wait for the stand-in's next frame, which must be the marker. s's consumer follows its
-// agent subject in each form, the project forms (contracts.AgentSubject) beside the legacy one
-// (bus.SessionConsumerFilters), and the listener relays a session's consumer in stream order
-// (sessionRelays), so every copy the stream held for s on any of them when the marker was stored
-// reaches the stand-in before the marker. The stream holds the marker on s's legacy agent subject
-// from then on, so nothingStoredFor reads that subject before this.
+// a marker rather than a window: no frame may reach the stand-in before a marker stored on s's
+// agent subject (relayedBeforeMarker). s's consumer follows its agent subject in each form, the
+// project forms (contracts.AgentSubject) beside the legacy one (bus.SessionConsumerFilters), so
+// every copy the stream held for s on any of them when the marker was stored reaches the
+// stand-in before the marker. The stream holds the marker on s's legacy agent subject from then
+// on, so nothingStoredFor reads that subject before this.
 func (rig *dispatchRig) nothingRelayedTo(t *testing.T, s *rigSession) {
 	t.Helper()
-	marker := rig.storeMarker(t, s, "relay-marker-")
-	frame := testwait.Receive(t, fmt.Sprintf("the marker stored on %s to reach %s's stand-in", marker.Topic, s.id), s.standIn.frames)
-	if frame.item.EventID != marker.EventID {
+	if frames := rig.relayedBeforeMarker(t, s, "relay-marker-"); len(frames) != 0 {
+		frame := frames[0]
 		t.Fatalf("%s's stand-in received %s (event %s, topic %s) before the marker stored after the answer, want nothing: %s was relayed a copy",
 			s.id, frame.msg.Data, frame.item.EventID, frame.item.Topic, s.id)
 	}
+}
+
+// relayedBeforeMarker stores a marker envelope on s's legacy agent subject, its dedupe key prefix
+// prefix (storeMarker), and answers every frame that reached s's stand-in before the marker, in
+// the order they reached it, each waited for through the shared wait. The listener relays a
+// session's consumer in stream order (sessionRelays), so every copy the stream held on a subject
+// s's consumer follows when the marker was stored is among them: what reached s is read by a
+// later action rather than a window.
+func (rig *dispatchRig) relayedBeforeMarker(t *testing.T, s *rigSession, prefix string) []relayedFrame {
+	t.Helper()
+	marker := rig.storeMarker(t, s, prefix)
+	var frames []relayedFrame
+	for {
+		frame := testwait.Receive(t, fmt.Sprintf("the marker stored on %s to reach %s's stand-in", marker.Topic, s.id), s.standIn.frames)
+		if frame.item.EventID == marker.EventID {
+			return frames
+		}
+		frames = append(frames, frame)
+	}
+}
+
+// storeMarker stores a marker envelope on s's legacy agent subject through the warm listener's
+// client, its dedupe key prefix and a new id, and answers it, for a caller that reads s's frames up
+// to the marker (relayedBeforeMarker).
+func (rig *dispatchRig) storeMarker(t *testing.T, s *rigSession, prefix string) contracts.Envelope {
+	t.Helper()
+	subject := contracts.LegacyAgentSubject(s.id)
+	marker := listenerTestEnvelope(subject, prefix+id.New())
+	if _, err := rig.warm.client.JS().Publish(subject, marshalListenerEnvelope(t, marker), natsgo.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("store the marker on %s: %v", subject, err)
+	}
+	return marker
 }
 
 // asHuman makes one Dispatch request as the person who signed in: a comment and a broadcast carry
