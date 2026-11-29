@@ -328,8 +328,8 @@ func TestTheMergeStateFollowsGitHubAfterASecondReadEndsOnUnknown(t *testing.T) {
 			if pr.ConflictingHead != "code" || pr.ConflictRead != nil {
 				t.Fatalf("the record holds %q conflicting with first read %+v, want the conflict of code confirmed", pr.ConflictingHead, pr.ConflictRead)
 			}
-			if asked := pr.MergeForward; asked == nil || asked.Head != "code" || asked.Why != record.ConflictCheckNotGreen || asked.Phase != phase.Testing {
-				t.Fatalf("the record holds merge forward %+v, want one asked of code in testing for %s: lint is required and green nowhere", asked, record.ConflictCheckNotGreen)
+			if pr.MergeForward != nil {
+				t.Fatalf("the record holds merge forward %+v, want none while testing: the only reason is a missing required check", pr.MergeForward)
 			}
 			testwait.Eventually(t, "the follow to end on GitHub's answer", func() bool {
 				running, waiting := ladders(rig.w)

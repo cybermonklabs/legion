@@ -4,9 +4,8 @@
 // (cybermonklabs/legion#4979): a pull request that conflicts with its base after the review is the
 // merger's to resolve, and nobody hands the issue back to the implementer for it. The issue stands
 // in accepting on a head GitHub then answers CONFLICTING: the daemon reads it twice a minute apart,
-// as it reads any conflicting head, records the confirmed conflict and asks nobody, the
-// architect's checks-red notice included, since the next step is the merge and the merger makes
-// that merge. The architect's sign-off moves the issue to retro, which asks nothing either. Retro's
+// records the confirmed conflict and tells the architect but asks for no merge. The architect's
+// sign-off moves the issue to retro, which asks nothing either. Retro's
 // completion moves it to merging: the merger is started, and asked on its own Envoy role topic to
 // merge the base forward and resolve the conflict itself (record.MergeForwardMessage, Role merger,
 // Step ask); the implementer's topic takes no such message, and the architect is told once, in a
@@ -199,9 +198,8 @@ func (r *conflictMergerLive) seed() {
 // conflicting one: the daemon queues its second read a minute on. The second read confirms the
 // conflict, and the daemon records it (record.PullRequest.ConflictingHead) and asks nobody
 // (classify.ConflictNeedsMerge answers none in accepting), logging a confirmed conflict that needs
-// no merge yet. No role topic of the issue takes a message or refuses one, the architect's
-// included, so it gets no checks-red notice; the architect's connection is sent nothing at all; the
-// record holds no merge forward; and the issue stays in accepting.
+// no merge yet. The architect gets one informational message, not a checks-red notice.
+// Its connection receives nothing. The record holds no merge forward and stays in accepting.
 func (r *conflictMergerLive) acceptingRecordsTheConflict() {
 	t := r.t
 	r.arch = r.claimant(claim.RoleArchitect, "ses_architect")
@@ -226,17 +224,24 @@ func (r *conflictMergerLive) acceptingRecordsTheConflict() {
 	if asked := r.loggedFor(conflictAskedLine, r.key); len(asked) != 0 {
 		t.Fatalf("the daemon logged %q for %s in accepting with %v, want no merge forward asked before merging", asked[0].Message, r.key, asked[0].Attrs)
 	}
+	told := r.awaitHeard(claim.RoleArchitect, 1, bound)
+	want := fmt.Sprintf("Pull request https://github.com/%s/pull/%d at %s conflicts with %s. No merge forward was requested.",
+		liveRepo, r.number, mergerAcceptedHead, conflictBase)
+	if len(told) != 1 || told[0].Message != want {
+		t.Fatalf("the architect received %+v, want only %q", told, want)
+	}
 
 	r.arch.silent(liveSettle)
 	r.note("read back over %s: the daemon sent the architect's connection nothing at all", liveSettle)
 	r.published(r.key)
+	r.heard[claim.RoleArchitect]++
 	if heard := r.heardOn(r.key); !maps.Equal(heard, r.heard) {
-		t.Fatalf("the role topics of %s took %v messages after the confirmed conflict, want %v as before it: a conflict in accepting asks nobody", r.key, heard, r.heard)
+		t.Fatalf("the role topics of %s took %v messages, want %v after the architect's conflict message", r.key, heard, r.heard)
 	}
 	if refused := r.refusalsOn(r.key); !maps.Equal(refused, r.refused) {
-		t.Fatalf("the role topics of %s refused %v publishes after the confirmed conflict, want %v as before it: a conflict in accepting sends nobody anything", r.key, refused, r.refused)
+		t.Fatalf("the role topics of %s refused %v publishes after the conflict, want %v as before", r.key, refused, r.refused)
 	}
-	r.note("read back: no role topic of %s took a message or refused one, the architect's included: no checks-red notice", r.key)
+	r.note("read back: the architect alone received an informational conflict message, and no merge was requested")
 	pr := r.pullRequest()
 	if pr.ConflictingHead != mergerAcceptedHead || pr.MergeForward != nil {
 		t.Fatalf("the record of #%d holds conflicting head %q and merge forward %+v, want the conflict of %s recorded and no merge forward",

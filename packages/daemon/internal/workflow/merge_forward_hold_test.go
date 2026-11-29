@@ -178,12 +178,11 @@ func TestAPlannerAfterTheImplementerIsHeldAndFenced(t *testing.T) {
 // implementer, starts the planner the same way.
 func TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeld(t *testing.T) {
 	t.Parallel()
-	requiresCI := &record.BaseRules{Required: []string{"ci"}}
-	why := record.ConflictCheckNotGreen
+	why := record.ConflictRequiresCurrent
 
 	t.Run("the move into reviewing after the tester's completion", func(t *testing.T) {
 		pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
-		confirmsConflict(t, pool, requiresCI)
+		confirmsConflict(t, pool, requiresCurrent)
 		applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
 			Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested", Verdict: "pass", Commit: conflictHead,
 			HandoffRecord: "test-1", HandoffVersion: 1})
@@ -208,7 +207,7 @@ func TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeld(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := seedConflictIssue(t, tc.from, PhaseStatus(tc.from), settledGreen("lint"))
-			confirmsConflict(t, pool, requiresCI)
+			confirmsConflict(t, pool, requiresCurrent)
 			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.BackwardMove{Issue: "LEGION-208", Requester: tc.by, To: tc.to,
 				Reason: "the work needs another look"})
 			if got := issuePhase(t, pool); got != tc.to {
@@ -232,7 +231,7 @@ func TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeld(t *testing.T) {
 // the restart, starts the tester again, and it is held again.
 func TestAWorkerStartedAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 	t.Parallel()
-	why := record.ConflictCheckNotGreen
+	why := record.ConflictRequiresCurrent
 	for _, tc := range []struct {
 		name  string
 		start intake.Fact
@@ -242,7 +241,7 @@ func TestAWorkerStartedAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
-			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+			confirmsConflict(t, pool, requiresCurrent)
 			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleTester})
 			if got := issuePhase(t, pool); got != phase.Held {
 				t.Fatalf("after the tester's claim failed the issue is in %s, want held", got)
@@ -301,14 +300,14 @@ func TestAWorkerRelaunchedWhileTheMergeIsOpenIsHeldAtItsReady(t *testing.T) {
 }
 
 // testerHeldWhileTheImplementerMerges is LEGION-208 on the default steps in testing, whose head
-// GitHub confirms conflicting with a base that requires a green ci: the implementer is asked to
+// GitHub confirms conflicting with a base that requires a current head: the implementer is asked to
 // merge the base forward, and the tester is held. It fails the test unless those are the two
 // merge-forward messages written.
 func testerHeldWhileTheImplementerMerges(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	why := record.ConflictCheckNotGreen
+	why := record.ConflictRequiresCurrent
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
-	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+	confirmsConflict(t, pool, requiresCurrent)
 	if got, want := mergeForwardMessages(t, pool), []record.MergeForwardMessage{implementerAsked(phase.Testing, why),
 		heldIn(claim.RoleTester, phase.Testing, why)}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the confirmed conflict the merge-forward messages are %+v, want %+v", got, want)
@@ -324,7 +323,7 @@ func testerHeldWhileTheImplementerMerges(t *testing.T) *pgxpool.Pool {
 // asked in testing and the tester is held; each send holds the tester once more.
 func TestAWorkerSentItsWorkAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 	t.Parallel()
-	why := record.ConflictCheckNotGreen
+	why := record.ConflictRequiresCurrent
 	for _, tc := range []struct {
 		name string
 		send func(ctx context.Context, tx pgx.Tx, e *Engine, issue record.Issue, row record.PhaseRow) error
@@ -521,7 +520,6 @@ func TestTheDefaultStepsSendWhatTheySentWhenAReviewedHeadConflicts(t *testing.T)
 // recipient, and how many messages each gets, is as before.
 func TestAMergeForwardTellsTheWorkerOfThePhaseInEveryOrder(t *testing.T) {
 	t.Parallel()
-	requiresCI := &record.BaseRules{Required: []string{"ci"}}
 	for _, tc := range []struct {
 		name  string
 		steps []string // none: no plan rows, today's line
@@ -564,7 +562,7 @@ func TestAMergeForwardTellsTheWorkerOfThePhaseInEveryOrder(t *testing.T) {
 			} else {
 				pool = plannedConflictIssue(t, tc.at, tc.pr, tc.steps...)
 			}
-			confirmsConflict(t, pool, requiresCI)
+			confirmsConflict(t, pool, requiresCurrent)
 			asked := mergeForwardMessages(t, pool)
 			if got := toldWho(asked); !reflect.DeepEqual(got, tc.ask) {
 				t.Errorf("the confirmed conflict in %s queued %v, want %v", tc.at, got, tc.ask)

@@ -316,44 +316,40 @@ func TestAConflictIsActedOnOnlyAfterASecondRead(t *testing.T) {
 }
 
 // A confirmed conflict that needs a merge keeps the issue in its phase (dispatch://INFRA-4374 R1).
-// Before merging the work is still the implementer's: in testing and reviewing, where the need is
-// a check the base requires that is not green, the implementer is asked to merge the base forward
-// on its own role topic, the worker of the phase - the tester or the reviewer - is told to hold
-// while the merge runs, and the architect gets one checks-red notice naming the phase the issue
-// stays in. No worker starts, no status is written and no phase ends. The same read again asks
-// nothing a second time.
+// Before merging the work is still the implementer's: on a base that requires a current head,
+// the implementer is asked to merge the base forward on its own role topic. The tester or
+// reviewer is told to hold while the merge runs, and the architect gets one checks-red notice
+// naming the phase the issue stays in. No worker starts, no status is written and no phase ends.
+// The same read again asks nothing a second time.
 func TestAConflictKeepsPhaseAndAsksTheImplementerToMergeForward(t *testing.T) {
 	t.Parallel()
-	requiresCI := &record.BaseRules{Required: []string{"ci"}}
 	for _, tc := range []struct {
 		at     phase.Phase
 		status string
-		why    record.ConflictWhy
 		hold   claim.Role
 	}{
-		{phase.Testing, "testing", record.ConflictCheckNotGreen, claim.RoleTester},
-		{phase.Reviewing, "needs_review", record.ConflictCheckNotGreen, claim.RoleReviewer},
+		{phase.Testing, "testing", claim.RoleTester},
+		{phase.Reviewing, "needs_review", claim.RoleReviewer},
 	} {
 		t.Run(string(tc.at), func(t *testing.T) {
 			pool := seedConflictIssue(t, tc.at, tc.status, settledGreen("lint"))
-			confirmsConflict(t, pool, requiresCI)
-			askedOnce(t, pool, tc.at, tc.status, tc.why, tc.hold)
+			confirmsConflict(t, pool, requiresCurrent)
+			askedOnce(t, pool, tc.at, tc.status, record.ConflictRequiresCurrent, tc.hold)
 
-			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), conflictingRead(requiresCI))
-			askedOnce(t, pool, tc.at, tc.status, tc.why, tc.hold)
+			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), conflictingRead(requiresCurrent))
+			askedOnce(t, pool, tc.at, tc.status, record.ConflictRequiresCurrent, tc.hold)
 		})
 	}
 }
 
 // A conflict confirmed while the issue is held is decided where it stands, the phase its hold came
-// from (record.StandsAt): an issue held from testing whose base requires a check that is not green
-// on the head has the implementer asked to merge the base forward, and the architect's checks-red
-// notice names testing and says the issue stays held from it, since it stands in held, not in
+// from (record.StandsAt). When the base requires a current head, the daemon asks the implementer
+// to merge it forward. The architect's checks-red notice names testing and says the issue stays
+// held from it, since it stands in held, not in
 // testing (mergeForward). The issue stays held. The control is the same issue in testing, not held,
 // whose notice says it stays in testing.
 func TestAConflictConfirmedWhileHeldTellsTheArchitectTheIssueStaysHeldFromItsPhase(t *testing.T) {
 	t.Parallel()
-	requiresCI := &record.BaseRules{Required: []string{"ci"}}
 	for _, tc := range []struct {
 		name  string
 		held  bool
@@ -368,10 +364,10 @@ func TestAConflictConfirmedWhileHeldTellsTheArchitectTheIssueStaysHeldFromItsPha
 			if tc.held {
 				holdFrom(t, pool, "LEGION-208", phase.Testing)
 			}
-			confirmsConflict(t, pool, requiresCI)
+			confirmsConflict(t, pool, requiresCurrent)
 			if asked := recordedPR(t, pool, "LEGION-208").MergeForward; asked == nil || asked.Role != claim.RoleImplementer ||
-				asked.Phase != phase.Testing || asked.Why != record.ConflictCheckNotGreen {
-				t.Fatalf("the record's merge forward = %+v, want the implementer's ask in testing for a required check not green", asked)
+				asked.Phase != phase.Testing || asked.Why != record.ConflictRequiresCurrent {
+				t.Fatalf("the record's merge forward = %+v, want the implementer's ask in testing for a base that requires a current head", asked)
 			}
 			if told := capNotices(t, pool, "checks-red"); told != 1 {
 				t.Fatalf("%d checks-red notices, want one", told)
@@ -624,7 +620,8 @@ func queuedStatuses(t *testing.T, pool *pgxpool.Pool) []string {
 // as before. The reviewer's approval of that head ends its round whatever GitHub's merge state, and
 // the issue's move into accepting asks nothing: the conflict waits for merging, where the merger
 // merges the base forward (cybermonklabs/legion#4979, TestAConflictAfterTheReviewLandsThroughTheMerger).
-// Any required check not green, a strict ruleset, and rules the daemon could not read each act at once.
+// Outside testing, a required check not green acts at once. A strict ruleset and rules the daemon
+// could not read still act at once in testing.
 // GitHub's refusal of rulesets to a plan that has none is no failed read: it reads as no rules, and
 // so records only. A classic protection rule is read as not strict, so its contexts decide; and a
 // required context is green by a success status the record keeps for the head as well as by a
@@ -646,9 +643,9 @@ func TestAConflictIsActedOnOnlyWhenNeeded(t *testing.T) {
 			&record.BaseRules{Required: []string{"ci", "pr-title"}}, ""},
 		{"every required check green in reviewing with no approval", phase.Reviewing, "needs_review", settledGreen("ci", "pr-title"),
 			&record.BaseRules{Required: []string{"ci", "pr-title"}}, ""},
-		{"no required check green", phase.Testing, "testing", settledGreen("lint"),
+		{"no required check green", phase.Reviewing, "needs_review", settledGreen("lint"),
 			&record.BaseRules{Required: []string{"ci", "pr-title"}}, record.ConflictCheckNotGreen},
-		{"one of two required checks green", phase.Testing, "testing", settledGreen("ci"),
+		{"one of two required checks green", phase.Reviewing, "needs_review", settledGreen("ci"),
 			&record.BaseRules{Required: []string{"ci", "pr-title"}}, record.ConflictCheckNotGreen},
 		{"a strict ruleset with every check green in testing", phase.Testing, "testing", settledGreen("ci"),
 			&record.BaseRules{Required: []string{"ci"}, Strict: true}, record.ConflictRequiresCurrent},
@@ -660,7 +657,7 @@ func TestAConflictIsActedOnOnlyWhenNeeded(t *testing.T) {
 			&record.BaseRules{}, ""},
 		{"a classic rule's contexts all green", phase.Reviewing, "needs_review", settledGreen("ci", "lint"),
 			&record.BaseRules{Required: []string{"ci", "lint"}}, ""},
-		{"a required context green by a success status of the head", phase.Testing, "testing", greenStatus,
+		{"a required context green by a success status of the head", phase.Reviewing, "needs_review", greenStatus,
 			&record.BaseRules{Required: []string{"ci"}}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -857,7 +854,7 @@ var basePushOntoMain = intake.BasePush{Repo: "sjawhar/legion", Branch: "main", A
 // ask a daemon before cybermonklabs/legion#4979 made there (askedBeforeTheMerger).
 func TestAConflictKeepsPhaseAndRefusesACompletionAtTheReplacedHead(t *testing.T) {
 	t.Parallel()
-	requiresCI := &record.BaseRules{Required: []string{"ci"}}
+	rules := requiresCurrent
 	for _, tc := range []struct {
 		at       phase.Phase
 		status   string
@@ -902,7 +899,7 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtTheReplacedHead(t *testing.T)
 				pr = askedBeforeTheMerger(phase.Retro)
 			}
 			pool := seedConflictIssue(t, tc.at, tc.status, pr)
-			confirmsConflict(t, pool, requiresCI)
+			confirmsConflict(t, pool, rules)
 			landsMergeForward(t, pool)
 			if asked := recordedPR(t, pool, "LEGION-208").MergeForward; asked == nil || asked.Head != conflictHead || asked.Landed != forwardHead {
 				t.Fatalf("the record's merge forward = %+v, want head landed as %s", asked, forwardHead)
@@ -944,7 +941,7 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtTheReplacedHead(t *testing.T)
 
 	t.Run("merging", func(t *testing.T) {
 		pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
-		confirmsConflict(t, pool, requiresCI)
+		confirmsConflict(t, pool, rules)
 		landsMergeForward(t, pool)
 		result := applyFacts(t, pool, readsAfter(4*time.Minute))("the merger's completion", intake.HandoffComplete{Generation: 1,
 			Issue: "LEGION-208", Role: claim.RoleMerger, Claim: "merger-claim", Summary: "merged", Commit: conflictHead})
@@ -958,7 +955,7 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtTheReplacedHead(t *testing.T)
 
 	t.Run("accepting", func(t *testing.T) {
 		pool := seedConflictIssue(t, phase.Accepting, "needs_review", askedBeforeTheMerger(phase.Accepting))
-		confirmsConflict(t, pool, requiresCI)
+		confirmsConflict(t, pool, rules)
 		landsMergeForward(t, pool)
 		if got := issuePhase(t, pool); got != phase.Accepting {
 			t.Fatalf("after the merge landed the issue is in %s, want accepting", got)
@@ -1091,11 +1088,8 @@ func TestAConflictKeepsPhaseAndAsksTheReviewerToReadTheMerge(t *testing.T) {
 
 // A push onto the base can make a head conflict with it, and GitHub sends no event of the pull
 // request while it computes that (dispatch://INFRA-4374 R0, R4). So a base push reads the merge
-// state of each open pull request on the base whose issue stands in a phase after implementing on
-// its task's line (classify.MergeForwardStands), here the default steps' testing, reviewing and
-// accepting; an issue in implementing is read for at its next head push instead, and a base push
-// reads nothing for it.
-func TestAConflictKeepsPhaseWhenABasePushReadsAnIssueAfterImplementing(t *testing.T) {
+// state of each open pull request on that base whose issue is still in the workflow.
+func TestAConflictKeepsPhaseWhenABasePushReadsAnActiveIssue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		at     phase.Phase
@@ -1105,7 +1099,7 @@ func TestAConflictKeepsPhaseWhenABasePushReadsAnIssueAfterImplementing(t *testin
 		{phase.Testing, "testing", []string{"LEGION-208"}},
 		{phase.Reviewing, "needs_review", []string{"LEGION-208"}},
 		{phase.Accepting, "needs_review", []string{"LEGION-208"}},
-		{phase.Implementing, "in_progress", []string{}},
+		{phase.Implementing, "in_progress", []string{"LEGION-208"}},
 	} {
 		t.Run(string(tc.at), func(t *testing.T) {
 			pool := seedConflictIssue(t, tc.at, tc.status, settledGreen("ci"))
@@ -1125,8 +1119,7 @@ func TestAConflictKeepsPhaseWhenABasePushReadsAnIssueAfterImplementing(t *testin
 // is read for a conflict at once (dispatch://INFRA-4374 R0): without the read, a conflicting push
 // stands with no CI and nobody is told. The synchronize that carries the pushed head is the fact
 // that asks: the push of the same commits, delivered before it, moves no head of the record and
-// asks nothing, so one push to the branch asks for one ladder. Before implementing there is no
-// pull request work to merge forward, and a head push reads nothing.
+// asks nothing, so one push to the branch asks for one ladder.
 func TestAConflictKeepsPhaseWhenAHeadPushInImplementingAsksARead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1135,7 +1128,7 @@ func TestAConflictKeepsPhaseWhenAHeadPushInImplementingAsksARead(t *testing.T) {
 		want   []string
 	}{
 		{phase.Implementing, "in_progress", []string{"LEGION-208"}},
-		{phase.Planning, "in_progress", []string{}},
+		{phase.Planning, "in_progress", []string{"LEGION-208"}},
 	} {
 		t.Run(string(tc.at), func(t *testing.T) {
 			pool := seedConflictIssue(t, tc.at, tc.status, settledGreen("ci"))
@@ -1160,8 +1153,7 @@ func TestAConflictKeepsPhaseWhenAHeadPushInImplementingAsksARead(t *testing.T) {
 // request while it does, so a record read `blocked` stood while GitHub answered DIRTY
 // (INFRA-4315). So a base push reads the merge state of an issue in reviewing though no round
 // waits on it - no review has approved the head (dispatch://INFRA-4374 R4) - and the record then
-// holds what GitHub answered for the head. An issue in implementing is read for at its next head
-// push, and the same base push reads nothing for it.
+// holds what GitHub answered for the head. The base push also asks for a read in implementing.
 func TestTheMergeStateFollowsGitHubWhenABasePushReadsAnIssueInReview(t *testing.T) {
 	t.Parallel()
 	blocked := settledGreen("ci")
@@ -1191,8 +1183,8 @@ func TestTheMergeStateFollowsGitHubWhenABasePushReadsAnIssueInReview(t *testing.
 		pool := seedConflictIssue(t, phase.Implementing, "in_progress", blocked)
 		asked := []string{}
 		applyRefusingNothing(t, pool, readingEngine(&asked), basePushOntoMain)
-		if len(asked) != 0 {
-			t.Fatalf("the base push asked reads of %v in implementing, want none", asked)
+		if !reflect.DeepEqual(asked, []string{"LEGION-208"}) {
+			t.Fatalf("the base push asked reads of %v in implementing, want one of LEGION-208", asked)
 		}
 	})
 }
@@ -1233,13 +1225,12 @@ func TestAConflictSecondReadIsNeverOneMadeBeforeTheFirst(t *testing.T) {
 // and records and moves nothing.
 func TestAConflictKeepsPhaseAndRefusesACompletionAtAHeadAnEarlierMergeReplaced(t *testing.T) {
 	t.Parallel()
-	requiresCI := &record.BaseRules{Required: []string{"ci"}}
 	secondMergeForward := func(t *testing.T) *pgxpool.Pool {
 		t.Helper()
 		pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
-		confirmsConflict(t, pool, requiresCI)
+		confirmsConflict(t, pool, requiresCurrent)
 		landsMergeForward(t, pool)
-		again := conflictingRead(requiresCI)
+		again := conflictingRead(requiresCurrent)
 		again.HeadSHA = forwardHead
 		applyRefusingNothing(t, pool, readsAfter(4*time.Minute), again)
 		applyRefusingNothing(t, pool, readsAfter(5*time.Minute), again)
@@ -1292,11 +1283,10 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtAHeadAnEarlierMergeReplaced(t
 // (record.MergeForward.Earlier), since the ask the record holds has not landed.
 func TestAConflictKeepsPhaseAndRefusesACompletionNamingNoHeadWhileASecondMergeForwardIsAsked(t *testing.T) {
 	t.Parallel()
-	requiresCI := &record.BaseRules{Required: []string{"ci"}}
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
-	confirmsConflict(t, pool, requiresCI)
+	confirmsConflict(t, pool, requiresCurrent)
 	landsMergeForward(t, pool)
-	again := conflictingRead(requiresCI)
+	again := conflictingRead(requiresCurrent)
 	again.HeadSHA = forwardHead
 	applyRefusingNothing(t, pool, readsAfter(4*time.Minute), again)
 	applyRefusingNothing(t, pool, readsAfter(5*time.Minute), again)
@@ -1341,7 +1331,7 @@ func TestAConflictKeepsPhaseAndRefusesACompletionNamingNoHeadWhileASecondMergeFo
 func TestAConflictKeepsPhaseAndTakesACompletionNamingNoHeadWhileNoMergeForwardLanded(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
-	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+	confirmsConflict(t, pool, requiresCurrent)
 	if asked := recordedPR(t, pool, "LEGION-208").MergeForward; asked == nil || asked.Head != conflictHead || asked.Landed != "" || len(asked.Earlier) != 0 {
 		t.Fatalf("the record's merge forward = %+v, want one ask, of %s, with nothing landed", asked, conflictHead)
 	}
@@ -1370,11 +1360,10 @@ func TestAConflictKeepsPhaseAndTakesACompletionNamingNoHeadWhileNoMergeForwardLa
 // moves nothing.
 func TestAConflictKeepsPhaseAndRefusesACompletionAtAReplacedHeadWhileASecondMergeForwardIsAsked(t *testing.T) {
 	t.Parallel()
-	requiresCI := &record.BaseRules{Required: []string{"ci"}}
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
-	confirmsConflict(t, pool, requiresCI)
+	confirmsConflict(t, pool, requiresCurrent)
 	landsMergeForward(t, pool)
-	again := conflictingRead(requiresCI)
+	again := conflictingRead(requiresCurrent)
 	again.HeadSHA = forwardHead
 	applyRefusingNothing(t, pool, readsAfter(4*time.Minute), again)
 	applyRefusingNothing(t, pool, readsAfter(5*time.Minute), again)

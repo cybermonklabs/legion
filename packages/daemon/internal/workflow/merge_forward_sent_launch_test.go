@@ -56,7 +56,7 @@ func sentAgainAtLaunch2(t *testing.T) *pgxpool.Pool {
 	pool := testerHeldWhileTheImplementerMerges(t)
 	asksDelivered(t, pool, 1)
 	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), implementerReady(2))
-	why := record.ConflictCheckNotGreen
+	why := record.ConflictRequiresCurrent
 	want := []record.MergeForwardMessage{heldIn(claim.RoleTester, phase.Testing, why), sentAgain(implementerAsked(phase.Testing, why), 2)}
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the ready of launch 2 the merge-forward messages are %+v, want %+v", got, want)
@@ -76,7 +76,7 @@ func TestAnAskRowEndedUndeliveredLeavesItsLaunchToBeToldAgain(t *testing.T) {
 	t.Parallel()
 	pool := sentAgainAtLaunch2(t)
 	askRowEnds(t, pool, readsAfter(3*time.Minute), false, 0, 2)
-	why := record.ConflictCheckNotGreen
+	why := record.ConflictRequiresCurrent
 	want := []record.MergeForwardMessage{heldIn(claim.RoleTester, phase.Testing, why), sentAgain(implementerAsked(phase.Testing, why), 2)}
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 		t.Errorf("after the undelivered end the merge-forward messages are %+v, want %+v: launch 2 is told the ask", got, want)
@@ -115,7 +115,7 @@ func TestAnOlderAskRowDeliveredRecordsNothingOnANewerAsk(t *testing.T) {
 	pr.HeadSHA, pr.MergeForward = forwardHead, &newer
 	seedPR(t, pool, pr)
 	askRowEnds(t, pool, readsAfter(3*time.Minute), true, 2, 2)
-	why := record.ConflictCheckNotGreen
+	why := record.ConflictRequiresCurrent
 	toNewer := sentAgain(implementerAsked(phase.Testing, why), 2)
 	toNewer.Head = forwardHead
 	want := []record.MergeForwardMessage{heldIn(claim.RoleTester, phase.Testing, why), toNewer}
@@ -167,9 +167,8 @@ func TestAnAskRowEndedOnAClosedPullRequestIsAskedAgainAfterTheReopen(t *testing.
 		t.Fatalf("after the reopen the record's ask is %+v, want none: the reopen drops it", mf)
 	}
 	before := len(mergeForwardMessages(t, pool))
-	rules := &record.BaseRules{Required: []string{"ci"}}
-	applyRefusingNothing(t, pool, readsAfter(10*time.Minute), conflictingRead(rules))
-	applyRefusingNothing(t, pool, readsAfter(10*time.Minute+conflictConfirmWait), conflictingRead(rules))
+	applyRefusingNothing(t, pool, readsAfter(10*time.Minute), conflictingRead(requiresCurrent))
+	applyRefusingNothing(t, pool, readsAfter(10*time.Minute+conflictConfirmWait), conflictingRead(requiresCurrent))
 	got := toldWho(mergeForwardMessages(t, pool)[before:])
 	if !reflect.DeepEqual(got, []string{"implementer ask", "tester hold"}) {
 		t.Errorf("after the reopened head's conflict was confirmed the merge-forward messages queued are %v, want [implementer ask tester hold]", got)

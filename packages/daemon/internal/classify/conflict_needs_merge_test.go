@@ -16,8 +16,8 @@ import (
 // before merging (MergeComesNext) - retro, or accepting where no step of the task follows the
 // acceptance, which on the default steps is every accepting, or held from one of them - nothing is
 // acted on, whatever the rules: the conflict waits for merging, where the merger merges the base
-// forward (cybermonklabs/legion#4979). On a task whose acceptance a step follows, accepting is
-// decided as testing and reviewing are, and its retro waits for merging as every retro does. A
+// forward (cybermonklabs/legion#4979). In testing, a missing or red required check does not
+// interrupt the tester's round. A
 // required context is green by a check run on the head that succeeded, or by a success status the
 // record keeps for the head once a settlement stands for it; a failed run, a run or a status of
 // another head, and a status kept while no settlement stands for the head are not green. Each
@@ -73,16 +73,20 @@ func TestConflictNeedsMergeAnswersTheFirstReasonThatHolds(t *testing.T) {
 		{"reviewing, the read failed under what would be a strict ruleset", issueIn(phase.Reviewing), phase.Order, green,
 			&record.BaseRules{Required: []string{"ci"}, Strict: true, Unread: "HTTP 502"}, record.ConflictRulesUnread},
 		{"implementing, a strict ruleset with every check green", issueIn(phase.Implementing), phase.Order, green, strict, record.ConflictRequiresCurrent},
-		{"testing, a required check with no run", issueIn(phase.Testing), phase.Order, settled(nil), requires("ci"), record.ConflictCheckNotGreen},
-		{"testing, a required check whose run failed", issueIn(phase.Testing), phase.Order, settled([]record.AttemptRun{failed}), requires("ci"), record.ConflictCheckNotGreen},
-		{"testing, one of two required checks green", issueIn(phase.Testing), phase.Order, settled([]record.AttemptRun{passed("ci", head)}), requires("ci", "pr-title"), record.ConflictCheckNotGreen},
-		{"testing, a required check that passed on another head", issueIn(phase.Testing), phase.Order, settled([]record.AttemptRun{passed("ci", other)}), requires("ci"), record.ConflictCheckNotGreen},
-		{"testing, a required status kept for another head", issueIn(phase.Testing), phase.Order,
+		{"testing, a required check with no run", issueIn(phase.Testing), phase.Order, settled(nil), requires("ci"), ""},
+		{"testing, a required check whose run failed", issueIn(phase.Testing), phase.Order, settled([]record.AttemptRun{failed}), requires("ci"), ""},
+		{"held from testing, a required check with no run", heldFrom(phase.Testing), phase.Order, settled(nil), requires("ci"), ""},
+		{"testing, a required check with no run under a strict ruleset", issueIn(phase.Testing), phase.Order, settled(nil), strict, record.ConflictRequiresCurrent},
+		{"reviewing, a required check with no run", issueIn(phase.Reviewing), phase.Order, settled(nil), requires("ci"), record.ConflictCheckNotGreen},
+		{"reviewing, a required check whose run failed", issueIn(phase.Reviewing), phase.Order, settled([]record.AttemptRun{failed}), requires("ci"), record.ConflictCheckNotGreen},
+		{"reviewing, one of two required checks green", issueIn(phase.Reviewing), phase.Order, settled([]record.AttemptRun{passed("ci", head)}), requires("ci", "pr-title"), record.ConflictCheckNotGreen},
+		{"reviewing, a required check that passed on another head", issueIn(phase.Reviewing), phase.Order, settled([]record.AttemptRun{passed("ci", other)}), requires("ci"), record.ConflictCheckNotGreen},
+		{"reviewing, a required status kept for another head", issueIn(phase.Reviewing), phase.Order,
 			settled(nil, keptStatus("ci", record.CommitStatusSuccess, 1, other)), requires("ci"), record.ConflictCheckNotGreen},
-		{"testing, a required status that failed", issueIn(phase.Testing), phase.Order,
+		{"reviewing, a required status that failed", issueIn(phase.Reviewing), phase.Order,
 			settled(nil, keptStatus("ci", record.CommitStatusFailure, 1, head)), requires("ci"), record.ConflictCheckNotGreen},
-		{"testing, a success status while no settlement stands for the head", issueIn(phase.Testing), phase.Order, unsettled, requires("ci"), record.ConflictCheckNotGreen},
-		{"testing, every required check green by a run", issueIn(phase.Testing), phase.Order, green, requires("ci", "pr-title"), ""},
+		{"reviewing, a success status while no settlement stands for the head", issueIn(phase.Reviewing), phase.Order, unsettled, requires("ci"), record.ConflictCheckNotGreen},
+		{"reviewing, every required check green by a run", issueIn(phase.Reviewing), phase.Order, green, requires("ci", "pr-title"), ""},
 		{"reviewing, a required check green by a success status of the settled head", issueIn(phase.Reviewing), phase.Order,
 			settled([]record.AttemptRun{passed("pr-title", head)}, keptStatus("ci", record.CommitStatusSuccess, 1, head)), requires("ci", "pr-title"), ""},
 		{"implementing, a plan with no rulesets: nothing is required", issueIn(phase.Implementing), phase.Order, settled(nil), &record.BaseRules{}, ""},

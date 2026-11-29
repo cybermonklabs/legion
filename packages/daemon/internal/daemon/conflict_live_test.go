@@ -206,20 +206,23 @@ func (r *conflictLive) published(issue string) {
 	})
 }
 
-// conflictBaseRules is what GitHub answers of the base for a head it answers conflicting, as the
-// daemon reads it (readBaseRules): the rules of the branch, one ruleset requiring ci whose rule
-// does not require a pull request to be current with the branch, and the branch itself unprotected
-// otherwise, which a 404 would make rules the daemon could not read, and act on at once
+// conflictBaseRules is GitHub's answer for a base that requires ci, optionally on a current head.
+// The branch is otherwise unprotected. A 404 would instead leave the rules unread
 // (record.ConflictRulesUnread). Each answer is keyed by its path under /repos/acme/widgets, as
 // liveGitHub's also holds it, and a driver adds its own answers to the map it is given.
 func conflictBaseRules() map[string]any {
+	return conflictRulesFor(conflictBase, false)
+}
+
+func conflictRulesFor(base string, strict bool) map[string]any {
 	return map[string]any{
-		"/rules/branches/" + conflictBase: []map[string]any{
+		"/rules/branches/" + base: []map[string]any{
 			{"type": "pull_request"},
 			{"type": "required_status_checks", "parameters": map[string]any{
-				"required_status_checks": []map[string]string{{"context": conflictRequiredCheck}},
+				"required_status_checks":               []map[string]string{{"context": conflictRequiredCheck}},
+				"strict_required_status_checks_policy": strict,
 			}},
 		},
-		"/branches/" + conflictBase: map[string]any{"name": conflictBase, "protected": false},
+		"/branches/" + base: map[string]any{"name": base, "protected": false},
 	}
 }

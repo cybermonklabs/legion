@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -172,10 +173,9 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 //     (classify.MergeComesNext: retro, or accepting where no step of the task follows the
 //     acceptance) asks nothing, since the conflict waits for the merger
 //     (classify.ConflictNeedsMerge); an approval of a conflicting head, which ends its round
-//     (reviewRound), is acted on there once every step of the task has run. With no open ask, a
-//     move into a step that follows the review or the acceptance asks nothing either: the conflict
-//     was decided by R0's reasons where it was confirmed, and the step goes on at the head as a
-//     tester or a reviewer after the implementer does.
+//     (reviewRound), is acted on there once every step of the task has run. A move into reviewing
+//     with no ask re-reads GitHub's merge state and base rules: a conflict that did not interrupt
+//     testing can still block the review if required CI cannot run.
 //   - Where the move leaves the implementer's open ask owed by nobody and nobody was asked again,
 //     the implementer is told once that the merge is no longer its work (withdrawUnowed), and the
 //     record keeps the ask, marked withdrawn, for its completion fence. A parent held before its
@@ -220,6 +220,10 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, issue recor
 			}
 			if err := e.mergeForward(ctx, tx, issue, w.Line, pr, why); err != nil {
 				return err
+			}
+		case issue.Phase == phase.Reviewing && pr.State == record.PullRequestOpen:
+			if read := e.cfg.ReadMergeState; read != nil {
+				store.OnCommit(ctx, func() { read(issue.Key) })
 			}
 		}
 	}

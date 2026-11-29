@@ -318,7 +318,7 @@ func TestAMoveBackToTheRetroReturnsToPlaceZero(t *testing.T) {
 func TestAConflictEndsNoStep(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Testing, "testing", record.PullRequest{})
-	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+	confirmsConflict(t, pool, requiresCurrent)
 	if asked := recordedPR(t, pool, "LEGION-208").MergeForward; asked == nil || asked.Phase != phase.Testing {
 		t.Fatalf("the merge forward = %+v, want one asked with the issue in testing", asked)
 	}

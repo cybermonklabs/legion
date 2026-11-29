@@ -344,8 +344,51 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 				"issue", pr.Issue, "pullRequest", pr.Number, "head", pr.HeadSHA, "base", base, "phase", issue.Phase,
 				"required", required, "green", green)
 		}
+		if err := e.tellConfirmedConflict(ctx, tx, *issue, pr); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	return intake.Result{}, e.reaskRound(ctx, tx, *issue, pr, prior, byMergeState)
+}
+
+// tellConfirmedConflict informs the role that owns the current step if no merge-forward message
+// already does. The mark and the outbox row commit together. The head, not the base tip or phase,
+// is the key, so another push to the base or a successful read between conflicts cannot repeat it.
+func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
+	if !record.InWorkflow(issue) || pr.HeadSHA == "" {
+		return nil
+	}
+	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+		return err
+	}
+	id := fmt.Sprintf("%s:%s:%d:%s", issue.Key, pr.Repo, pr.Number, pr.HeadSHA)
+	fresh, err := e.store.MarkProcessed(ctx, tx, "pr-conflict-told", id)
+	if err != nil || !fresh {
+		return err
+	}
+	if _, asked := record.OwedMergeForward(*pr, record.StandsAt(issue)); asked {
+		return nil
+	}
+	role, owner := RoleFor(issue.Phase), issue.Key
+	if role == "" || role == claim.RoleArchitect {
+		owner, err = e.owningArchitect(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		role = claim.RoleArchitect
+	}
+	addressed, err := e.addressRoles(issue.Project, []roleRecipient{{issue: owner, role: role, row: issue.Key}}, nil)
+	if err != nil {
+		return err
+	}
+	body := fmt.Sprintf("Pull request https://github.com/%s/pull/%d at %s conflicts with %s. No merge forward was requested.",
+		pr.Repo, pr.Number, pr.HeadSHA, pr.Base)
+	for _, to := range addressed {
+		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // settledChecks is what the CI settlement standing for the pull request's head says: the head it
@@ -1623,8 +1666,8 @@ func toldFinding(r round) record.StuckTold {
 // askMergeState asks the daemon to read GitHub's merge state for the pull request fact is of,
 // when the fact owes that read (mergeStateOwed, Config.ReadMergeState): the round the fact has
 // just been applied to leaves waiting on GitHub's answer for the head (round.waitsOnMergeState),
-// or the fact moves the head of an issue in implementing through merging, which a conflict with
-// the base needs read (the gate's reason, classify.MergeStateReadOwed, dispatch://INFRA-4374 R0).
+// or the fact moves the head of an active issue's open pull request, which can introduce a
+// conflict with the base (classify.MergeStateReadOwed).
 // It is the engine's own account of what the round is owed rather than a second reading of
 // the record beside it, and it runs on the commit, so the fact's transaction waits for no GitHub
 // call.
@@ -1695,11 +1738,10 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	return nil
 }
 
-// mergeStateOwed says whether a fact of kind fact owes a read of pr's merge state, by one of the
-// gate's two reasons (classify.MergeStateReadOwed, on the walk's line: a head move of an issue in
-// implementing or a phase after it, a base push of an issue in a phase after it) or by the third,
-// which the gate does not hold: the issue's review round waiting on GitHub's answer for the head
-// (reviewRound's waitsOnMergeState), or ended by an approval the fact did not move on, worked out
+// mergeStateOwed asks for a read when the head or base of an active issue's pull request moves
+// (classify.MergeStateReadOwed). It also asks for one when the issue's review round waits on
+// GitHub's answer for the head (reviewRound's waitsOnMergeState), or ended by an approval the
+// fact did not move on, worked out
 // here only for a fact the gate owes no read for. It is the one decision both askMergeState, for a
 // fact of one pull request, and basePush, for each pull request on a pushed base, read by. A pull
 // request that is not open is owed nothing: it merges nothing until a reopen, which asks again,
@@ -1713,11 +1755,7 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	if err != nil || issue == nil {
 		return false, err
 	}
-	w, err := e.walk(ctx, tx, *issue)
-	if err != nil {
-		return false, err
-	}
-	if classify.MergeStateReadOwed(*issue, w.Line, fact) {
+	if classify.MergeStateReadOwed(*issue, fact) {
 		return true, nil
 	}
 	// The round's own answer matters only where the fact and the phase owe no read: every phase

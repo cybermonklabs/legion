@@ -3,7 +3,7 @@
 # takes no role's turn over (dispatch://INFRA-4374). While the tester works its assignment, a push
 # onto the base leaves the head conflicting: the daemon's first read of it is logged and sends
 # nothing to any role or its connection; the second read, a minute on, confirms the conflict, and
-# since a check the base requires has not passed on the head, the issue stays in testing while the
+# since the base requires a current head, the issue stays in testing while the
 # implementer is asked on its own Envoy role topic to merge the base forward, the tester is told on
 # its own to hold, the architect is told once in a checks-red notice naming testing, and nothing at
 # all is sent to the tester's connection, whose turn runs on. Once the implementer's push lands the

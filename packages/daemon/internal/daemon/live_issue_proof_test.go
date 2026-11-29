@@ -252,10 +252,14 @@ func (p *liveIssueProof) publishSynchronize(before, head, sender string) {
 // relays a GitHub push (intake's decodePush reads it as a BasePush, the notice that the base
 // moved). Each is the next of seq, with before and after commits of its own.
 func (p *liveIssueProof) publishBasePush() {
+	p.publishPushOntoBase(p.base)
+}
+
+func (p *liveIssueProof) publishPushOntoBase(base string) {
 	p.t.Helper()
 	p.seq++
 	payload, err := json.Marshal(map[string]string{
-		"kind": "push", "repo": liveRepo, "ref": "refs/heads/" + p.base,
+		"kind": "push", "repo": liveRepo, "ref": "refs/heads/" + base,
 		"before": fmt.Sprintf("base-%d", p.seq-1), "after": fmt.Sprintf("base-%d", p.seq),
 		"changed_paths": "src/widget.go", "changed_paths_truncated": "false", "forced": "false",
 		"pusher": "someone-else", "commit_count": "1", "head_subject": "another pull request merged",
@@ -263,7 +267,7 @@ func (p *liveIssueProof) publishBasePush() {
 	if err != nil {
 		p.t.Fatalf("encode the base push payload: %v", err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.push.branch.%s", p.subjectRepo(), p.base)
+	subject := fmt.Sprintf("notifications.github.%s.push.branch.%s", p.subjectRepo(), base)
 	p.publish(subject, "github", fmt.Sprintf("base-push-%d-%d", p.number, p.seq), string(payload))
 }
 

@@ -1530,44 +1530,12 @@ func MergeForwardStands(issue record.Issue, line []phase.Phase) bool {
 	return at == phase.Implementing && implementing >= 0 || implementing >= 0 && here > implementing
 }
 
-// MergeStateReadOwed is the gate of the read of GitHub's merge state for an issue's open pull
-// request (workflow's mergeStateOwed, which both a fact of one pull request reads by, to queue the
-// ladder behind daemon's readMergeState, and a base push reads by for each pull request on the
-// base, to queue that base's batch of reads, daemon's queueBaseMergeStates): whether a fact of
-// kind fact asks for it, for an issue whose task walks line. Each of two reasons asks, and one is
-// enough:
-//
-//   - The fact moves the head, and a merge forward stands where the issue stands
-//     (MergeForwardStands, dispatch://INFRA-4374 R0): implementing, or a phase after it on the
-//     task's line. GitHub runs no checks on a head that conflicts with its base, so without a read
-//     a conflicting push stands with no CI and nobody is told; the read that finds the head
-//     CONFLICTING is the first of the two reads that confirm a conflict (R2).
-//   - The fact is a push to the base, and the issue stands in a phase after implementing on the
-//     task's line. GitHub sends no event of the pull request while it computes whether the head
-//     still merges into the moved base. In merging the merge is next (record.ConflictMergeNext),
-//     so a conflict there is acted on at once (R0). Where the merge comes next before merging
-//     (MergeComesNext: retro, or accepting where no step of the task follows the acceptance) it
-//     is recorded for the move into merging (cybermonklabs/legion#4979). Elsewhere, without a
-//     read, the record would keep the state the read before the push left: a record read
-//     `blocked` while GitHub answered DIRTY, because no read followed the base push (INFRA-4315,
-//     dispatch://INFRA-4374/spec#b-r4). A base push reads nothing for an issue in implementing or
-//     before it: there the head the implementer pushes next is read, by the reason above.
-//
-// Every other fact asks nothing here, and so does a head move or a base push of an issue outside
-// those phases. The third reason a read is owed is not the gate's: the issue's review round
-// waiting on GitHub's answer about the head, whatever the fact - an approval that stands on a head
-// GitHub has answered nothing for, or a state that does not end its round (RoundWaitsOnMergeState),
-// or a head whose first conflicting read waits for its second (workflow's reviewRound,
-// round.waitsOnMergeState). Only the engine works out the round, so workflow's mergeStateOwed adds
-// that reason, and works the round out only for a fact the gate owes no read for.
-func MergeStateReadOwed(issue record.Issue, line []phase.Phase, fact MergeStateFact) bool {
-	switch fact {
-	case MergeStateFactHeadMove:
-		return MergeForwardStands(issue, line)
-	case MergeStateFactBasePush:
-		return phase.MovesBackOn(line, record.StandsAt(issue), phase.Implementing)
-	}
-	return false
+// MergeStateReadOwed asks for a read when the head or base of an active issue's open pull request
+// moves. Either move can introduce a conflict, and GitHub sends no pull request event for a move
+// of its base. This read can find a conflict even where no merge forward is needed yet. The
+// workflow separately asks for reads for a review round that waits on GitHub's answer.
+func MergeStateReadOwed(issue record.Issue, fact MergeStateFact) bool {
+	return (fact == MergeStateFactHeadMove || fact == MergeStateFactBasePush) && record.InWorkflow(issue)
 }
 
 // ConflictNeedsMerge is R0's decision on a confirmed conflict (dispatch://INFRA-4374 R0): why the
@@ -1585,8 +1553,7 @@ func MergeStateReadOwed(issue record.Issue, line []phase.Phase, fact MergeStateF
 //     resolves it (workflow's mergeForwardOnEntry), rather than going back to the implementer
 //     (cybermonklabs/legion#4979). Neither the architect's acceptance nor retro needs a head that
 //     merges, so nothing there waits on the merge forward. In accepting where a tester or a
-//     reviewer step follows the acceptance, the reasons below decide, as in testing and
-//     reviewing: that step still needs a head the base's checks run on.
+//     reviewer step follows the acceptance, the reasons below still decide.
 //   - record.ConflictRulesUnread: the daemon could not read the base's rules (rules nil, or
 //     rules.Unread set). It cannot tell whether every check the base requires passed, so it acts
 //     at once, which is never later than a daemon that acted on every conflicting read. GitHub's
@@ -1595,6 +1562,8 @@ func MergeStateReadOwed(issue record.Issue, line []phase.Phase, fact MergeStateF
 //   - record.ConflictRequiresCurrent: a ruleset of the base requires a pull request to be current
 //     with it (rules.Strict), so the head cannot merge whatever its checks say until the base is
 //     merged into it.
+//   - "": a missing or red required check does not interrupt a tester's round. Keep the
+//     confirmed conflict on record so the move into merging still asks for the merge forward.
 //   - record.ConflictCheckNotGreen: a context the base requires (rules.Required) is not green on
 //     the head (green, which is GreenContexts of the pull request). GitHub runs no checks on a
 //     head that conflicts with its base, so a required check that has not passed there never
@@ -1619,6 +1588,8 @@ func ConflictNeedsMerge(issue record.Issue, line []phase.Phase, rules *record.Ba
 		return record.ConflictRulesUnread
 	case rules.Strict:
 		return record.ConflictRequiresCurrent
+	case record.StandsIn(issue, phase.Testing):
+		return ""
 	}
 	for _, required := range rules.Required {
 		if at := sort.SearchStrings(green, required); at == len(green) || green[at] != required {

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    Missing or failed required checks no longer stop a tester's round when the pull request
+    conflicts with its base. If the daemon does not request a merge, it tells the phase owner
+    about the confirmed conflict once per pull request head.
+time: 2026-11-29T07:16:31Z
+custom:
+    Issue: pr6233

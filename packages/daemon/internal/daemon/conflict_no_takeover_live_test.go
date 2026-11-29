@@ -5,16 +5,15 @@
 // first read that finds the head CONFLICTING acts on nothing, since GitHub computes mergeability in
 // a background job and can answer about a base it has not caught up with: the read is logged, its
 // second read is queued a minute on, and nothing is sent to any role or to its connection. The
-// second read confirms the conflict, and the daemon acts on it only because the issue's next step
-// needs a head that merges — here a check the base requires has not passed on the head, which
-// GitHub runs no checks on while it conflicts. The issue stays in testing: the implementer is
+// second read confirms the conflict. The base requires a current head, so the daemon asks for
+// the merge forward even in testing. The issue stays in testing: the implementer is
 // asked, on its own Envoy role topic, to merge the base forward, the tester is told on its own to
 // hold while that runs, the architect is told once in a checks-red notice naming testing, and the
 // tester's connection, in the turn its own assignment began, is sent nothing at all. Once the
 // implementer's push lands, the tester is told so; a completion it reports at the head the merge
 // replaced is refused HANDOFF_HEAD_MERGED_FORWARD and moves nothing, and one at the new head is
-// taken. The control is a second issue on the same base whose required check passed on its
-// conflicting head: its second read confirms the conflict too, and gets it nothing.
+// taken. The control conflicts with a base that does not require a current head, and its
+// required check passed. Its tester gets one conflict message without a merge request.
 // scripts/e2e/conflict-no-takeover.sh builds this driver with `-tags e2e` and owns the nats-server
 // and the PostgreSQL it runs against.
 //
@@ -84,6 +83,7 @@ const (
 	conflictFirstHead   = "h1"
 	conflictMergedHead  = "h2"
 	conflictControlHead = "c1"
+	conflictControlBase = "release"
 )
 
 // conflictNoTakeoverLive is one run of the proof: the booted daemon, its log and the baseline of
@@ -121,7 +121,7 @@ func TestAConflictKeepsThePhaseAndTakesNoTurnOverLive(t *testing.T) {
 	r.step("step2-the-first-conflicting-read-waits-for-a-second-and-sends-nothing", r.firstReadSendsNothing)
 	r.step("step3-the-second-read-asks-for-the-merge-forward-and-the-issue-stays-in-testing", r.secondReadAsksTheMergeForward)
 	r.step("step4-the-merge-lands-and-the-completion-at-the-replaced-head-is-refused", r.mergeLands)
-	r.step("step5-a-conflict-whose-required-check-passed-gets-nothing", r.passedControlGetsNothing)
+	r.step("step5-a-conflict-whose-required-check-passed-sends-no-merge-request", r.passedControlGetsNoMergeRequest)
 }
 
 // newConflictNoTakeoverLive boots the daemon over the script's broker with the two issues already
@@ -140,10 +140,9 @@ func newConflictNoTakeoverLive(t *testing.T) *conflictNoTakeoverLive {
 }
 
 // seed records the issue as seedImplementing does, on an open pull request at its first head onto
-// a base that requires ci, and the control: a second root handed to Legion, in testing, holding its
-// tree's admission slot, its lifecycle open under the workflow, on an open pull request of its own
-// onto the same base, whose head CI has settled with ci passed (the record's CheckRuns, stamped
-// with that head), and with no claim and no phases row, since none of its roles is driven. The
+// a base that requires ci and a current head. The control is a second root in testing, holding
+// its tree's admission slot with an open pull request onto a base that requires ci alone. Its
+// head CI passed, and it has no claim or phases row because none of its roles are driven. The
 // issue's implementer's phases row is left unwritten, as a daemon that minted no assignment for that
 // phase would leave it, which is why its completion is not held to one (api/handoff.go: either side
 // empty is nothing to compare); the tester's assignment is minted live, by the start that
@@ -158,7 +157,7 @@ func (r *conflictNoTakeoverLive) seed() {
 	r.board.show(r.control, "testing")
 	r.write("the control, its pull request and its slot", func(tx pgx.Tx) error {
 		if err := r.records.PutIssue(ctx, tx, record.Issue{
-			Key: r.control, Repo: liveRepo, DefaultBranch: conflictBase, GitHubRepo: liveRepo, Tree: r.control,
+			Key: r.control, Repo: liveRepo, DefaultBranch: conflictControlBase, GitHubRepo: liveRepo, Tree: r.control,
 			Project: r.cfg.Project, Title: "the issue whose required check passed", Phase: phase.Testing, Generation: 1,
 			Status: "testing", DispatchStatus: "testing", Rank: "U1", LastDispatchSeq: 1, HandedOver: true,
 		}); err != nil {
@@ -166,7 +165,7 @@ func (r *conflictNoTakeoverLive) seed() {
 		}
 		if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
 			State: record.PullRequestOpen, Issue: r.control, Repo: liveRepo, Number: r.controlNumber,
-			Branch: claim.IssueBranch(r.control), HeadSHA: conflictControlHead, Base: conflictBase, Failing: []string{},
+			Branch: claim.IssueBranch(r.control), HeadSHA: conflictControlHead, Base: conflictControlBase, Failing: []string{},
 			CheckedHead: conflictControlHead, Generation: 1,
 			CheckRuns: []record.AttemptRun{{Name: conflictRequiredCheck, ID: 1, Head: conflictControlHead, Conclusion: record.RunSucceeded}},
 		}); err != nil {
@@ -182,9 +181,14 @@ func (r *conflictNoTakeoverLive) seed() {
 	// holder the listener names to a claim's session, which only a held message does (the daemon's
 	// deliverHeld).
 	r.notices.holds(string(r.token(claim.RoleArchitect)), "ses_architect")
-	r.note("seeded: %s implementing on pull request #%d at %s, base %s requiring [%s], its implementer mid-launch serving run 1, and session ses_architect holding its architect's role on the Envoy stand-in; and the control %s in testing on pull request #%d at %s, onto the same base, with %s passed there",
+	controlTester, err := claim.NewToken(r.project, r.control, claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.notices.holds(string(controlTester), "ses_control")
+	r.note("seeded: %s implementing on pull request #%d at %s onto %s, which requires a current head and [%s]; control %s testing on #%d at %s onto %s, with %s passed",
 		r.key, r.number, conflictFirstHead, conflictBase, conflictRequiredCheck, r.control, r.controlNumber,
-		conflictControlHead, conflictRequiredCheck)
+		conflictControlHead, conflictControlBase, conflictRequiredCheck)
 }
 
 // Step 1. The seeded implementer completes implementing, naming a handoff record of its own,
@@ -234,8 +238,9 @@ func (r *conflictNoTakeoverLive) firstReadSendsNothing() {
 	r.heard, r.refused, r.suspends = r.heardOn(r.key), r.refusalsOn(r.key), len(r.rt.CallsOf("Suspend"))
 	r.github.conflicts(true)
 	r.publishBasePush()
-	r.note("drove a push onto %s while the tester's turn runs, after which GitHub answers %s conflicting with it; %s's ruleset requires %s, which has no run on %s",
-		conflictBase, conflictFirstHead, conflictBase, conflictRequiredCheck, conflictFirstHead)
+	r.publishPushOntoBase(conflictControlBase)
+	r.note("drove a push onto %s while the tester's turn runs. GitHub answers %s conflicting with %s, which requires a current head",
+		conflictBase, conflictFirstHead, conflictBase)
 	first := r.awaitLogged(conflictFirstReadLine, r.key, testwait.Remaining(t))
 	r.note("read back: the daemon logged %q for %s, head %v against base %v", first.Message, r.key, first.Attrs["head"], first.Attrs["base"])
 	if rows := outboxRowsOfKind(t, r.st.Pool(), r.key, record.OutboxKindConflictConfirm); rows != 1 {
@@ -261,8 +266,8 @@ func (r *conflictNoTakeoverLive) firstReadSendsNothing() {
 
 // Step 3. The second read, the row the first one queued, runs a minute on, and GitHub still
 // answers the head conflicting with the same base: the conflict is confirmed, and R0 decides on the
-// base's rules that read carries. ci is required, and no run of it passed on h1, which GitHub runs
-// no checks on while it conflicts (record.ConflictCheckNotGreen). The issue stays in testing. The
+// base's rules that read carries. The base requires a current head (record.ConflictRequiresCurrent).
+// The issue stays in testing. The
 // implementer is asked, on its own role topic, to merge the base forward (record.MergeForwardAsk),
 // the tester is told, on its own, to hold while the merge runs (MergeForwardHold), and the
 // architect is told once, in a checks-red notice naming testing, the phase the issue stays in; no
@@ -277,9 +282,9 @@ func (r *conflictNoTakeoverLive) secondReadAsksTheMergeForward() {
 	r.note("read back: the second read ran %s after the first was logged: the daemon logged %q for %s, GitHub answering %v for head %v",
 		second.at.Sub(first.at).Round(time.Second), second.Message, r.key, second.Attrs["mergeable"], second.Attrs["readHead"])
 	asked := r.awaitLogged(conflictAskedLine, r.key, bound)
-	if asked.Attrs["why"] != string(record.ConflictCheckNotGreen) || asked.Attrs["phase"] != string(phase.Testing) || asked.Attrs["head"] != conflictFirstHead {
+	if asked.Attrs["why"] != string(record.ConflictRequiresCurrent) || asked.Attrs["phase"] != string(phase.Testing) || asked.Attrs["head"] != conflictFirstHead {
 		t.Fatalf("the daemon logged %q for %s with %v, want the merge forward of %s asked in testing for %s",
-			asked.Message, r.key, asked.Attrs, conflictFirstHead, record.ConflictCheckNotGreen)
+			asked.Message, r.key, asked.Attrs, conflictFirstHead, record.ConflictRequiresCurrent)
 	}
 	r.note("read back: the daemon logged %q for %s: head %v, phase %v, why %v", asked.Message, r.key, asked.Attrs["head"], asked.Attrs["phase"], asked.Attrs["why"])
 
@@ -287,7 +292,7 @@ func (r *conflictNoTakeoverLive) secondReadAsksTheMergeForward() {
 	// nor the hold reads anything else of the record.
 	pull := record.PullRequest{Repo: liveRepo}
 	ask := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: conflictFirstHead,
-		Base: conflictBase, Phase: phase.Testing, PullRequest: r.number, Why: record.ConflictCheckNotGreen}
+		Base: conflictBase, Phase: phase.Testing, PullRequest: r.number, Why: record.ConflictRequiresCurrent}
 	if told := r.awaitHeard(claim.RoleImplementer, 1, bound); told[0].Message != ask.Message(r.key, pull) {
 		t.Fatalf("the implementer was told %q, want the merge forward's ask %q", told[0].Message, ask.Message(r.key, pull))
 	}
@@ -342,7 +347,7 @@ func (r *conflictNoTakeoverLive) mergeLands() {
 	r.note("drove the implementer's push of %s, its merge of %s forward onto %s, and GitHub's synchronize of #%d to it, GitHub answering it mergeable",
 		conflictMergedHead, conflictBase, conflictFirstHead, r.number)
 	landed := record.MergeForwardMessage{Role: claim.RoleTester, Step: record.MergeForwardLanded, Head: conflictFirstHead,
-		Landed: conflictMergedHead, Base: conflictBase, Phase: phase.Testing, PullRequest: r.number, Why: record.ConflictCheckNotGreen}
+		Landed: conflictMergedHead, Base: conflictBase, Phase: phase.Testing, PullRequest: r.number, Why: record.ConflictRequiresCurrent}
 	// The tester's landed reads nothing of the record but the repository it holds the pull request under.
 	pull := record.PullRequest{Repo: liveRepo}
 	told := r.awaitHeard(claim.RoleTester, 2, testwait.Remaining(t))
@@ -375,16 +380,13 @@ func (r *conflictNoTakeoverLive) mergeLands() {
 		conflictMergedHead, r.key, moved.Phase)
 }
 
-// Step 5. The control. The push onto the base of step 2 asked for a read of every open pull
-// request on that base, the control's among them, and GitHub answers the control's head conflicting
-// too; its second read, a minute on, confirms the conflict as the issue's did. But ci, the one
+// Step 5. The control. A push onto the control's base in step 2 also asks for a read. GitHub
+// answers CONFLICTING, and the second read confirms that conflict too. But ci, the one
 // check the base requires, passed on that head, the ruleset requires no pull request to be current
 // with the base, and the control's next step is no merge, so its conflict needs no merge yet
-// (classify.ConflictNeedsMerge answers none): the daemon logs the conflict with the checks the base
-// requires and those green on the head, and sends nothing. No role topic of the control takes a
-// message or refuses one, its architect's included, the outbox holds no merge-forward message of
-// it, and it stays in testing.
-func (r *conflictNoTakeoverLive) passedControlGetsNothing() {
+// (classify.ConflictNeedsMerge answers none). The daemon tells the tester about the conflict
+// without asking for a merge. Nothing else is sent, and the issue stays in testing.
+func (r *conflictNoTakeoverLive) passedControlGetsNoMergeRequest() {
 	t := r.t
 	confirmed := r.awaitLogged(conflictNoMergeLine, r.control, testwait.Bounded(t, conflictSecondReadBound, time.Second))
 	if first := r.loggedFor(conflictFirstReadLine, r.control); len(first) == 0 {
@@ -393,14 +395,21 @@ func (r *conflictNoTakeoverLive) passedControlGetsNothing() {
 	r.note("read back: the daemon logged a first read of %s's head, then %q: head %v, phase %v, required %v, green %v",
 		r.control, confirmed.Message, confirmed.Attrs["head"], confirmed.Attrs["phase"], confirmed.Attrs["required"], confirmed.Attrs["green"])
 	time.Sleep(liveSettle)
+	r.published(r.control)
+	told := r.notices.acceptedOn(r.roleTopic(r.control, claim.RoleTester))
+	want := fmt.Sprintf("Pull request https://github.com/%s/pull/%d at %s conflicts with %s. No merge forward was requested.",
+		liveRepo, r.controlNumber, conflictControlHead, conflictControlBase)
+	if len(told) != 1 || told[0].Message != want {
+		t.Fatalf("the control's tester received %+v, want only %q", told, want)
+	}
 	for role, heard := range r.heardOn(r.control) {
-		if heard != 0 {
-			t.Fatalf("the %s's role topic of %s took %d messages, want none: a conflict that needs no merge is told to nobody", role, r.control, heard)
+		if role != claim.RoleTester && heard != 0 {
+			t.Fatalf("the %s's role topic of %s took %d messages, want none", role, r.control, heard)
 		}
 	}
 	for role, refused := range r.refusalsOn(r.control) {
 		if refused != 0 {
-			t.Fatalf("the %s's role topic of %s refused %d publishes, want none: a conflict that needs no merge sends nobody anything", role, r.control, refused)
+			t.Fatalf("the %s's role topic of %s refused %d publishes, want none", role, r.control, refused)
 		}
 	}
 	if asked := r.loggedFor(conflictAskedLine, r.control); len(asked) != 0 {
@@ -412,8 +421,7 @@ func (r *conflictNoTakeoverLive) passedControlGetsNothing() {
 	if got := r.issue(r.control); got.Phase != phase.Testing {
 		t.Fatalf("%s is in %s after its confirmed conflict, want testing", r.control, got.Phase)
 	}
-	r.note("read back over %s: no role topic of %s took a message or refused one, the architect's included, the daemon asked no merge forward of it, the outbox holds no merge-forward message of it, and it is still in testing",
-		liveSettle, r.control)
+	r.note("read back: the control %s is still in testing. Only its tester received a conflict message. No merge was requested", r.control)
 }
 
 // heldOn holds that the tester's turn of step 1 runs on after what: its claim is still working on
@@ -432,15 +440,14 @@ func (r *conflictNoTakeoverLive) heldOn(what string) {
 	r.note("read back: after %s the tester's claim is still %s on delivery %s, and the fake runtime was asked to suspend nothing", what, held.State, held.Pending.ID)
 }
 
-// conflictGitHub is what this proof's GitHub answers beyond the harness's stand-in (liveGitHub's
-// also): the base's rules for a conflicting head (conflictBaseRules), then the control's pull
-// request, which GitHub answers conflicting with that base from the start, and its reviews, as
-// none.
+// conflictGitHub gives GitHub's rules for both bases, and the control's pull request, which
+// GitHub answers conflicting from the start with no reviews.
 func (r *conflictNoTakeoverLive) conflictGitHub() map[string]any {
-	also := conflictBaseRules()
+	also := conflictRulesFor(conflictBase, true)
+	maps.Copy(also, conflictRulesFor(conflictControlBase, false))
 	also[fmt.Sprintf("/pulls/%d", r.controlNumber)] = map[string]any{
 		"number": r.controlNumber, "state": "open", "mergeable": false,
-		"base": map[string]string{"ref": conflictBase},
+		"base": map[string]string{"ref": conflictControlBase},
 		"head": map[string]string{"ref": claim.IssueBranch(r.control), "sha": conflictControlHead},
 	}
 	also[fmt.Sprintf("/pulls/%d/reviews", r.controlNumber)] = []any{}
