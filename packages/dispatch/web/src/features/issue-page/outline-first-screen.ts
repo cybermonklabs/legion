@@ -12,7 +12,7 @@ import {
 import { presetView } from "./presets";
 import { citedReferences } from "./row-references";
 import { summaryIn } from "./spec-summary";
-import { askState } from "./tree-drafts";
+import { declinedAsks } from "./tree-drafts";
 import { CHILD_PAGE, treeRows } from "./tree-fold";
 import { nodesInOrder } from "./tree-keys";
 
@@ -137,13 +137,14 @@ export function firstScreenBuild(
   const subtrees = Array.from({ length: prefix }, (_unused, at) => plan.subtree(at));
   const root = { ...plan.rootOf(subtrees), held: plan.held() };
   const walk = referenceWalk();
+  const declined = declinedAsks(reads.asks);
   walk.node(root);
   for (const subtree of subtrees) walk.tree(subtree);
   let built = prefix;
   let walked = prefix;
   let whole: WholeTree | undefined;
   return {
-    asked: walk.refs(reads.asks),
+    asked: walk.refs(declined),
     next: () => {
       if (built < plan.size) {
         plan.subtree(built);
@@ -158,7 +159,7 @@ export function firstScreenBuild(
     root,
     whole: () => {
       whole ??= {
-        refs: walk.refs(reads.asks),
+        refs: walk.refs(declined),
         root: plan.rootOf(Array.from({ length: plan.size }, (_unused, at) => plan.subtree(at))),
       };
       return whole;
@@ -173,8 +174,9 @@ export interface ReferenceWalk {
   /** Adds what `node` itself cites: its chips' and its other parents' addresses, and what its
    *  words and its answer cite. */
   readonly node: (node: TreeNode) => void;
-  /** Every address added so far, then what the notes of `asks` that are declined cite. */
-  readonly refs: (asks?: readonly TreeAsk[]) => string[];
+  /** Every address added so far, then what the notes of `declined`, the asks a person declined
+   *  (`declinedAsks`), cite. */
+  readonly refs: (declined?: readonly TreeAsk[]) => string[];
   /** Adds what `node` and every node under it cite, each node before its children. */
   readonly tree: (node: TreeNode) => void;
 }
@@ -201,10 +203,9 @@ export function referenceWalk(): ReferenceWalk {
   };
   return {
     node,
-    refs: (asks = []) => {
+    refs: (declined = []) => {
       const all = new Set(refs);
-      for (const ask of asks) {
-        if (askState(ask) !== "declined") continue;
+      for (const ask of declined) {
         for (const reference of citedReferences(ask.resolution?.reason ?? "")) add(all, reference);
       }
       return [...all];

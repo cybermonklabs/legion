@@ -63,6 +63,7 @@ import {
   referenceWalk,
 } from "./outline-first-screen";
 import { isFilter } from "./presets";
+import { declinedAsks } from "./tree-drafts";
 import { holdsPlanTask } from "./tree-read/tree-nodes";
 import { type TreeAnswer, type TreeRead, useTreeRead, viewQuery } from "./tree-read/tree-read";
 import { useLineRefusals } from "./useLineRefusals";
@@ -158,13 +159,14 @@ export interface NamesFailure {
  *
  * The note a person wrote as they declined an ask is drawn under the ask's row in the Decisions
  * view (`DecisionsRow.tsx`'s `Declined`) from the asks read, not from a node, so what each note
- * cites (`asks`) is asked for here too. An ask is declined by the tree's own rule (`askState`):
- * the server stores a decline as a `resolved` ask whose resolution is of kind `declined`.
+ * cites (`asks`) is asked for here too. An ask is declined by the tree's own rule (`declinedAsks`,
+ * over `askState`): the server stores a decline as a `resolved` ask whose resolution is of kind
+ * `declined`.
  */
 function treeReferences(root: TreeNode, asks: readonly TreeAsk[] = []): string[] {
   const walk = referenceWalk();
   walk.tree(root);
-  return walk.refs(asks);
+  return walk.refs(declinedAsks(asks));
 }
 
 /** What the page publishes of the batched name read until it answers: no target read, and the

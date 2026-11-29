@@ -621,6 +621,13 @@ export function askState(ask: Ask): AskState | undefined {
   return words[token] === undefined ? undefined : (token as AskState);
 }
 
+/** The asks of `asks` a person declined (`askState`): the server stores a decline as a `resolved`
+ *  ask whose resolution is of kind `declined`. What each one's note cites is named with the tree's
+ *  own addresses (`useIssueTree.ts`' `treeReferences`, `outline-first-screen.ts`' walk). */
+export function declinedAsks(asks: readonly TreeAsk[] = []): readonly TreeAsk[] {
+  return asks.filter((ask) => askState(ask) === "declined");
+}
+
 /** Each text source (`textSourceOf`) a row was handed, by its kind, since one object can stand
  *  for more than one - an ask block's reading is its ask's text and a block of its document - and
  *  then by the object the row draws: the reading of its words, else the node or the entry it was

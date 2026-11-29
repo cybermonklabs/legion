@@ -459,7 +459,7 @@ test("row 1 and row 3: for every fixture the prefix's subtrees, rows and chips' 
       const walk = referenceWalk();
       walk.tree(full);
       expect(whole.refs, `${where}: the walk cites other addresses than the whole tree`).toEqual(
-        walk.refs(reads.asks)
+        walk.refs(treeDrafts.declinedAsks(reads.asks))
       );
     }
   }
