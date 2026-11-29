@@ -6,7 +6,9 @@ body: |-
   pull requests in one GraphQL query, their heads fetched into `refs/pr/` (which jj does not
   import) and diffed in the clone, a repository's files from a clone, and the rule for a
   subagent's task. The merge gate and the `ci_check` reference say a reviewer waits for a running
-  check until CI's settlement wakes it, never by polling.
+  check until CI's settlement wakes it, never by polling. `skill://legion-oracle` says a
+  solved-problem page that watches or polls CI, or reads pull requests or files one `gh` call
+  each, is replaced by the new reference.
 time: 2026-11-29T21:33:05Z
 custom:
     Issue: roles-no-poll
