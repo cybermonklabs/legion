@@ -730,66 +730,57 @@ func holdGateThread(t *testing.T, database *store.Store, gate string) gateHold {
 	`, gate)
 }
 
-// raceBehindGate starts first and second at once, each on a goroutine of its own, waits until
-// both queue behind the row held holds, releases it, and answers what each answered, with how
-// many backends were queued behind the hold when it let them go. names says which request each
-// is, for the failures.
+// raceBehindGate starts first and second at once, each on a goroutine of its own (startRequest),
+// waits until both queue behind the row held holds, releases it, and answers what each answered,
+// with how many backends were queued behind the hold when it let them go. names says which request
+// each is, for the failures.
 //
 // The wait runs on the test's goroutine (testwait.Until) and reads the backends queued behind the
 // hold through the hold's own transaction (storetest.LockWaiters, as storetest.WaitForLockWaiters
 // reads them). It ends once two have queued, or once either request has answered: a request that
 // answers while the gate is held never queued behind it, so the round cannot cross, and the test
 // fails at once with what that request answered rather than waiting out the binary's deadline for
-// a queue that never forms. Every path releases the gate and takes both answers (testwait.Receive)
-// before it fails, so no request outlives its round. The one bound of each wait is the test
-// binary's deadline less testwait's margin.
+// a queue that never forms. Once the wait has ended, the gate is released and both answers are
+// taken (testwait.Receive) before the round fails or goes on, so no request outlives its round. A
+// wait that gives up fails the test before that: the gate is then released by the cleanup
+// beginGateHold registered, and the two requests answer after the round. The one bound of each
+// wait is the test binary's deadline less testwait's margin.
 func raceBehindGate(
 	t *testing.T, round int, held gateHold, names [2]string, first, second func() *httptest.ResponseRecorder,
 ) (*httptest.ResponseRecorder, *httptest.ResponseRecorder, int) {
 	t.Helper()
-	answers := [2]chan *httptest.ResponseRecorder{
-		make(chan *httptest.ResponseRecorder, 1), make(chan *httptest.ResponseRecorder, 1),
-	}
-	go func() { answers[0] <- first() }()
-	go func() { answers[1] <- second() }()
+	requests := [2]*pendingRequest{startRequest(first), startRequest(second)}
 	type gateQueue struct {
 		waiting int
 		err     error
-		early   *httptest.ResponseRecorder
-		which   int
+		// early is the request that answered while the gate was held, or -1 for none.
+		early int
 	}
 	queue := testwait.Until(t, fmt.Sprintf(
 		"round %d: %s and %s to queue behind the gate row, or one of them to answer (the queue last read)",
 		round, names[0], names[1],
 	), func() (gateQueue, bool) {
-		for which, answer := range answers {
-			select {
-			case early := <-answer:
-				return gateQueue{early: early, which: which}, true
-			default:
+		for which, request := range requests {
+			if request.finished() {
+				return gateQueue{early: which}, true
 			}
 		}
 		waiting, err := storetest.LockWaiters(context.Background(), held.tx)
-		return gateQueue{waiting: waiting, err: err}, err != nil || waiting >= 2
+		return gateQueue{waiting: waiting, err: err, early: -1}, err != nil || waiting >= 2
 	})
 	held.release()
-	var answered [2]*httptest.ResponseRecorder
-	for which := range answers {
-		if queue.early != nil && which == queue.which {
-			answered[which] = queue.early
-			continue
-		}
-		answered[which] = testwait.Receive(t,
-			fmt.Sprintf("round %d: %s to answer once the gate row was released", round, names[which]), answers[which])
+	for which, request := range requests {
+		testwait.Receive(t, fmt.Sprintf("round %d: %s to answer once the gate row was released", round, names[which]), request.done)
 	}
 	if queue.err != nil {
 		t.Fatalf("round %d: read the backends queued behind the gate row: %v", round, queue.err)
 	}
-	if queue.early != nil {
+	if queue.early >= 0 {
+		early := requests[queue.early].response
 		t.Fatalf("round %d: %s answered %d %s while the gate row was held, so it never queued behind it",
-			round, names[queue.which], queue.early.Code, queue.early.Body.String())
+			round, names[queue.early], early.Code, early.Body.String())
 	}
-	return answered[0], answered[1], queue.waiting
+	return requests[0].response, requests[1].response, queue.waiting
 }
 
 // Two Mark all read presses by one person over the same threads, at once, with their query

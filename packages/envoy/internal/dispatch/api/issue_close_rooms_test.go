@@ -210,32 +210,15 @@ func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 	}
 }
 
-// waitPastOnTheDatabasesClock waits on database's clock until it stands more than span past the
-// moment it read as the wait began, and fails the test unless it does. It waits in the database,
-// as the docs package's waitPastCloseMargin does, rather than sleeping on this process's clock:
-// the append gate reads a close's age on the database's clock. The moment it begins at is read
-// first, so the wait outlasts span from a moment no earlier than the call.
+// waitPastOnTheDatabasesClock waits on database's clock for more than span, from a moment no
+// earlier than the call. It waits in the database, as the docs package's waitPastCloseMargin does,
+// rather than sleeping on this process's clock: the append gate reads a close's age on the
+// database's clock, and pg_sleep returns only once that clock stands its argument past the moment
+// the sleep began.
 func waitPastOnTheDatabasesClock(t *testing.T, database *store.Store, span time.Duration) {
 	t.Helper()
-	ctx := context.Background()
-	var began time.Time
-	if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&began); err != nil {
-		t.Fatalf("read the database's clock: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		select pg_sleep(greatest(0::double precision,
-			$2::double precision - extract(epoch from clock_timestamp() - $1::timestamptz)::double precision))
-	`, began, (span + 10*time.Millisecond).Seconds()); err != nil {
+	if _, err := database.Pool.Exec(context.Background(), `select pg_sleep($1)`, (span + 10*time.Millisecond).Seconds()); err != nil {
 		t.Fatalf("wait %s on the database's clock: %v", span, err)
-	}
-	var micros int64
-	if err := database.Pool.QueryRow(ctx, `
-		select (extract(epoch from clock_timestamp() - $1::timestamptz) * 1000000)::bigint
-	`, began).Scan(&micros); err != nil {
-		t.Fatalf("read how far the database's clock moved: %v", err)
-	}
-	if passed := time.Duration(micros) * time.Microsecond; passed <= span {
-		t.Fatalf("the database's clock stands %s past the wait's start, want more than %s", passed, span)
 	}
 }
 

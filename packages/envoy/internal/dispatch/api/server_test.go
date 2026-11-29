@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -425,8 +426,11 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Identity: socketIdentity,
 		Origins: origins, Clock: options.documentClock, Logger: options.documentLogger,
 	})
+	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
+	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake
+	// (documentClock) does not move at the cleanup, so that give-up is its one bound there.
 	t.Cleanup(func() {
-		if err := documentService.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
