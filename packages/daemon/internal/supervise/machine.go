@@ -1912,9 +1912,8 @@ type Machine struct {
 	// memory only.
 	ranTask string
 	// carryPending is whether the next claim write must carry the pending delivery in the same
-	// transaction (carriesPending): set by a let-go's take-back of a confirmation (letGo) and by a
-	// take-back with no prompt of the task left outstanding whose own write the store did not take
-	// (takeBackPending), cleared once a write of both lands (wroteCarried).
+	// transaction (carriesPending): set by carryTakeBack and cleared once a write of both lands
+	// (wroteCarried).
 	// It is memory only.
 	carryPending bool
 	// turnOutcomeFailed is whether the turn-outcome report this decision handles failed the
@@ -5521,7 +5520,8 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.wake = nil
 	if m.sendUnproven() {
 		m.takeBackConfirmation(m.claim.Pending)
-		m.unsaved, m.carryPending = true, true
+		m.unsaved = true
+		m.carryTakeBack()
 	}
 	m.forgetSend()
 	m.forgetOutstanding()
@@ -5894,16 +5894,13 @@ func (m *Machine) bounded(ctx context.Context) (context.Context, context.CancelF
 // without the pause's records. What a decision does outside the machine once its record is
 // written waits for this write's answer (recorded).
 //
-// After a let-go's take-back of a confirmation, or a take-back with no prompt of the task left
-// outstanding whose own write the store did not take (takeBackPending), the claim is never written
-// alone (carriesPending): the delivery goes in the same transaction (putClaimAndPending),
-// whichever caller writes the claim — persist, which a decision and an update round's mark
-// (markRound) write through, and a pause's stop (persistStop). Written apart, a stop between the
-// writes would restore the stopped claim beside a delivery still confirmed by a turn that may have
-// been another input's, which a restart reads as served; and a claim write that landed while the
-// take-back's own write was still owed would store the claim's turn over beside the delivery
-// still confirmed, which a restart retires as served. Every other claim write leaves the delivery
-// to its own write, so an outage on the delivery's table does not hold the claim's writes too.
+// While a take-back must be carried (carryTakeBack), the claim is never written alone
+// (carriesPending): the delivery goes in the same transaction (putClaimAndPending), whichever
+// caller writes the claim — persist, which a decision and an update round's mark (markRound)
+// write through, and a pause's stop (persistStop). Written apart, a stop between the writes would
+// restore the stopped claim beside a delivery still confirmed by a turn that may have been another
+// input's, which a restart reads as served. Every other claim write leaves the delivery to its own
+// write, so an outage on the delivery's table does not hold the claim's writes too.
 func (m *Machine) putClaim(ctx context.Context) error {
 	if m.carriesPending() {
 		return m.putClaimAndPending(ctx)
@@ -5938,10 +5935,8 @@ func (m *Machine) publishAnswered(err error) {
 }
 
 // carriesPending is the one decision of whether a write of the claim carries the pending
-// delivery in the same transaction: a let-go's take-back of a confirmation, or a take-back with no
-// prompt of the task left outstanding whose own write the store did not take, obliges it until a
-// write of both lands (letGo, takeBackPending, Machine.carryPending, wroteCarried). putClaim,
-// writeCarried and persistStop each read it here.
+// delivery in the same transaction (carryTakeBack, wroteCarried). putClaim, writeCarried and
+// persistStop each read it here.
 func (m *Machine) carriesPending() bool {
 	return m.carryPending && m.claim.Pending != nil
 }

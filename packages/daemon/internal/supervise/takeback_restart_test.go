@@ -19,9 +19,9 @@ import (
 // The restored rows are those from before the take-back, as a crash between a decision and its
 // write leaves them, so this row does not drive the turn's end the restored daemon asks about.
 //
-// The negative control is the obligation not set: the turn's end writes the claim alone, idle,
-// beside the task still confirmed, and the Uncertain report retires the task as served and resets
-// the deaths with it.
+// The negative control is the obligation not set: the turn's end writes the claim alone, idle
+// with deaths reset, beside the task still confirmed. The Uncertain report then retires the
+// task as served.
 func TestAProviderErrorsTakeBackTheStoreRefusedSurvivesARestart(t *testing.T) {
 	if got := SortClaimWriteFailure(errBoom); got != WriteOwed {
 		t.Fatalf("SortClaimWriteFailure(errBoom) = %v, want WriteOwed", got)

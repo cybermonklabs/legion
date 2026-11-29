@@ -1974,7 +1974,9 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // exists to end. Nothing of the delivery is lost by carrying on: the failed write left it
 // unsaved (saved), and settle writes the claim and the delivery together before the next
 // decision, so the taken-back confirmation and this record reach the store on the first write
-// the store takes.
+// the store takes. Where it took a confirmation back, every claim write until then carries the
+// delivery too (carryTakeBack), so a claim write that lands alone never stores the claim moved on
+// beside the confirmation the failed write left in the store.
 //
 // A confirmation the refusal takes back that the claim's handshake recorded goes from the
 // handshake too (takeBackConfirmation), and the write is then of the claim and the delivery
@@ -2003,7 +2005,8 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	m.helloDuringSend = false
 	p := m.claim.Pending
 	untold, handshakeMoved := false, false
-	if !m.awaitsResult() {
+	tookBack := !m.awaitsResult()
+	if tookBack {
 		// No prompt of the task is outstanding, acknowledged or held, so no copy of its news
 		// stands, and the write below ends the credit of a confirmation it takes back
 		// (Delivery.Carried, takeBackConfirmation).
@@ -2018,7 +2021,7 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	switch outcome {
 	case runtime.OutcomeAgentBusy:
 		msg = "supervise: the agent refused the prompt; it is in a turn of its own, whose end sends the task again"
-		if m.awaitsResult() {
+		if !tookBack {
 			level, msg = slog.LevelInfo, "supervise: the agent refused the prompt; it is busy with the turn of an earlier prompt of this task, whose result settles the task"
 			args = append(args, "outstanding", m.outstanding)
 		}
@@ -2041,6 +2044,9 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 		err = m.putPending(ctx)
 	}
 	if err != nil {
+		if tookBack {
+			m.carryTakeBack()
+		}
 		m.log.Warn("supervise: the failed send was not recorded on the delivery; settle writes it again and the charge goes on",
 			"delivery", r.DeliveryID, "error", err)
 	}
