@@ -10613,21 +10613,24 @@ These rules pass over it:
   jj's hidden commits, the rewritten, abandoned and undone ones that only `refs/jj/*` keep, are not counted, and go with the disk.
   A commit that a fetch left visible after origin rewrote or deleted a branch counts too, since the read cannot tell it from a side head a role made, so a disk that holds one keeps its pod (`unowned_unpushed_work`).
   The launcher runs Git's plumbing alone for that read, with no pager, no signature check, no file monitor and no lazy fetch, so no program that a role writes into the clone's Git configuration runs as the launcher.
-  No replace ref, entry of `info/grafts` or of `shallow`, or commit-graph file in the clone changes which parents the read walks (`gitReadOptions`, `internal/workspace/work.go`).
+  No replace ref, entry of `shallow` or commit-graph file in the clone changes which parents the read walks (`gitReadOptions`, `internal/workspace/work.go`), and no entry of `info/grafts` does either, since the read names a graft file that does not exist (`launcherReadEnv`, `internal/launcher/workspaceread.go`).
   The read trusts the rest of the clone, which a role can also write: its objects, its refs under `refs/remotes/origin` and jj's own view of the commits (`ReadAllWork` says what each could hide).
   A read that finds work, or that cannot be made, keeps the pod and its hold and tells no role, and the daemon logs why.
   A launcher that cannot make the read, as on a worker image older than it, is a read that cannot be made.
   Such a pod goes when one of its roles runs again: resume one role of it (`legion claims resume --claim <token>`) when the model budget allows, a few claims a minute, or let the issue's next work start one;
 
-- an update round neither replaces a held pod nor reaches its bound while the pod is still needed.
+- an update round neither replaces a held pod nor reaches its bound while the pod is still needed, except where only launches that wait for that round need it.
   The round waits and tells nobody, and no round opens over such a pod, the one the controller's `replace_pod` asks for included.
   While the project is paused that request is refused 409 `PROJECT_PAUSED` before the daemon is asked.
   Over such a pod it is refused 409 `POD_HELD_BY_PAUSE` where a claim of the issue records the pod, by its process or a launch that waits on the pod, and 404 `NO_POD` where no claim records it (`openPodUpdateUnderLimits`, `internal/daemon/podupdate.go`, and `postRequestedPodUpdate`, `internal/daemon/podupdate_request.go`).
-  After the resume, a held pod that nothing needs holds no round: a round that was open goes on, and the controller's request opens one, and neither starts a role.
-  Neither does a held pod that only launches waiting for its own round need (`podHolds.awaited`, `internal/daemon/podupdate.go`): such a launch is refused until the round replaces the pod, so a hold kept for it would keep both waiting for ever.
+  The exception is a launch that the runtime refuses until the pod's round replaces the pod (`AwaitingPodRound`): it keeps its claim launching, which counts as a claim that may run, so a hold kept for it would keep the launch and the round waiting for ever.
+  So a round reads a hold that only such launches need as it reads one that nothing needs (`podHolds.awaited`, `internal/daemon/podupdate.go`).
+  After the resume, a held pod that nothing needs, or only such launches, holds no round: a round that was open goes on, and the controller's request opens one, and neither starts a role.
   A launch that the pause owes such a role keeps the pod until the round's bound.
   Such a round replaces the pod only after the same all-heads read finds nothing on it that origin lacks, whatever drift opened the round.
   A read that finds work, or that cannot be made, keeps the pod, ends the round and tells no role.
+  Where a launch waits for that round, the daemon tells the controller once, by an update-stalled notice that names the pod, the waiting roles and what the read found, and the sweep opens no other round over the pod while that read stands; a read that failed is tried again an hour after it (`recordPodKept` and `podHolds.keptForWaitingLaunch`).
+  A person decides what becomes of the work: push it from the pod's disk, then ask for the pod's round again with `replace_pod`.
   The round's bound moves later by the time the pod was held, and a hold that ended at the resume or at a role's ready counts on until the wake pacing lets out the last launch that the pause held for a role of the pod (`roundBound` and `heldUntil`, `internal/daemon/podupdate.go`).
   So a round replaces no pod while a role of it whose launch the pause held still waits its turn in the pacing, and the roles get what was left of the round's grace from that let-out.
   The round's own ask (`update_ask`) is queued only for a role that is ready (`askRound`, `internal/daemon/podupdate.go`), so it brings back no role that the pause stopped before the ask was queued.

@@ -424,8 +424,8 @@ func TestTheAllHeadReadMakesNoLazyFetchThroughAPromisorTheClonesConfigurationNam
 // work commit; where a row cuts the child's parents, the child's tree is the empty tree, so that a
 // root child holds no change. The all-head read guards against all four: its git runs with
 // --no-replace-objects, --shallow-file "" and core.commitGraph=false (workspace's
-// gitReadOptions), under an empty graft file (launcherReadEnv). So it reads the parents the
-// child's own object names, and counts the work.
+// gitReadOptions), under a graft file that does not exist (launcherReadEnv). So it reads the
+// parents the child's own object names, and counts the work.
 func TestTheAllHeadReadCountsACommitTheClonesGitFilesHide(t *testing.T) {
 	for _, row := range []struct {
 		name string

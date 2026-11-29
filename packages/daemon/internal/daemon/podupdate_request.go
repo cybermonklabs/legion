@@ -71,8 +71,7 @@ const requestedPodUpdateReasons = "the project's controller asked for the replac
 //   - no claim records a pod, and the issue's pause hold is not unused, or the runtime holds no
 //     pod of the issue: refused (api.PodUpdateNoPod). A pod whose hold nothing needs any more
 //     (podHolds.unused) is one whose roles the pause stopped, so no claim records it; the request
-//     reads it from the runtime (runtime.IssuePodReader). Every other held pod that no claim
-//     records is refused here, as NoPod.
+//     reads it from the runtime (runtime.IssuePodReader).
 //   - no claim whose machine would record the round (noticeClaims) — none has a session or waits
 //     on that pod for its launch, or every one that does has failed: refused (api.PodUpdateNoPod).
 //   - a project's pause holds the issue's pod and the hold is still needed (podPauseHolds,

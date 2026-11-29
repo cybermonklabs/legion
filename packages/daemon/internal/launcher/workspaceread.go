@@ -116,10 +116,10 @@ func (m *manager) readWorkspace(ctx context.Context, writer *shimwire.Writer, re
 // working directory, which the pod sets to the issue's workspace. The jj and the git are PATH's,
 // the image's own, and each command starts through the launcher's pid guard, so PID 1's reaper
 // leaves its exit to the command's own wait (pidGuard.starter). jj runs with no configuration of
-// anyone's and git with the shared clone's repository configuration alone, under an empty graft
-// file (launcherReadEnv), in a home made for the one read and removed after it, and only after the
-// workspace guards hold the workspace to the layout and remove each legacy configuration file
-// (workspace.GuardJJ); a workspace they refuse is not read.
+// anyone's and git with the shared clone's repository configuration alone, under a graft file
+// that does not exist (launcherReadEnv), in a home made for the one read and removed after it,
+// and only after the workspace guards hold the workspace to the layout and remove each legacy
+// configuration file (workspace.GuardJJ); a workspace they refuse is not read.
 func (m *manager) workspaceWork(ctx context.Context, request shimwire.WorkspaceWork) (head string, changed bool, work []string, err error) {
 	dir := m.cfg.Workspace
 	if dir == "" {

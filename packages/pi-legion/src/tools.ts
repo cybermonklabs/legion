@@ -1041,8 +1041,10 @@ export function createLegionTool(deps: {
         "claim records a pod, a pod the pause still holds and still needs is refused NO_POD. A held pod that nothing " +
         "needs after the resume, or only launches that wait for its round, is not refused, and its round wakes no role: " +
         "it replaces the pod only after the launcher reads every visible jj commit and every Git ref outside jj's own on " +
-        "its disk and finds nothing that origin lacks, and otherwise keeps the pod and ends. The daemon also releases " +
-        "an unused held pod by itself after its idle period, and for a pod-owned disk only through the same read of it. " +
+        "its disk and finds nothing that origin lacks, and otherwise keeps the pod and ends; where a launch waits for " +
+        "that round, you get one update-stalled notice of the kept pod, and no other round opens over it by itself. " +
+        "The daemon also releases an unused held pod by itself after its idle period, and for a pod-owned disk only " +
+        "through the same read of it. " +
         "fresh_session (issue, role) starts one agent again in a new session, leaving behind the session it ran in: the daemon " +
         "stops the agent if it runs, forgets the session, and starts the agent, which loses everything that session held. A " +
         "phase worker that comes back owing no task is started through its issue's current phase, so it has that phase's work. " +
