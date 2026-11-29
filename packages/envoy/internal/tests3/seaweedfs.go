@@ -131,7 +131,14 @@ func startServer(ctx context.Context, t testing.TB, script string) (testcontaine
 		// The image's own entrypoint, which adds the server's volume flags, with the server's
 		// output in serverLog, where one-collection.sh reads it, rather than the container's log.
 		testcontainers.WithEntrypoint("sh", "-c", `exec /entrypoint.sh "$@" > `+serverLog+` 2>&1`, "sh"),
-		testcontainers.WithCmd("server", "-s3", "-dir=/data", "-ip=0.0.0.0", "-s3.port=8333"),
+		testcontainers.WithCmd("server", "-s3", "-dir=/data", "-ip=0.0.0.0", "-s3.port=8333",
+			// The one-node master bootstraps its own HashiCorp Raft at once instead of
+			// waiting for the default Raft election.
+			"-master.raftHashicorp", "-master.raftBootstrap",
+			// Stop the volume server without its default 10-second delay. The test waits
+			// for the container to stop, subject to testcontainers' stop timeout.
+			"-volume.preStopSeconds=0",
+		),
 		testcontainers.WithFiles(testcontainers.ContainerFile{
 			Reader:            strings.NewReader(script),
 			ContainerFilePath: scriptPath,
