@@ -1,7 +1,7 @@
 {
-  "commit": "7f7ea6194de6b981fa7d3563400e2c06c18c3d7a",
+  "commit": "8d25154354a0dd94a1df6a8ec2d7d962a0362cd6",
   "format": 4,
-  "parts": ["77e66b71dd021ae0d06372c4ae080ac78bf4573d", "e18d2df4f6b3213f7774eff779db623dc29f8062"],
+  "parts": ["e18d2df4f6b3213f7774eff779db623dc29f8062", "e761b6005e13e623c92cca8175d1d18cce88070c"],
   "view": "plan",
   "widths": {
     "390": {
@@ -23,28 +23,55 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[7]",
+              "name": "children[6]",
               "ranks": {
                 "key": 0
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[7]}\":\n    - /url: /issues/{children[7]}\n  - text: \"Child 8: the outline draws one row for each statement, with its checks under itTesting\"",
+          "aria": "- listitem:\n  - link \"{children[6]}\":\n    - /url: /issues/{children[6]}\n  - text: \"Child 7: the reply line names the next page only when the reader presses for itDone\"",
           "hidden": [],
-          "key": "{children[7]}",
+          "key": "{children[6]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[7]}"],
+          "links": ["/issues/{children[6]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[7]}",
+              "name": "{children[6]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[7]} Child 8: the outline draws one row for each statement, with its checks under itTesting"
+          "words": "{children[6]} Child 7: the reply line names the next page only when the reader presses for itDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[8]",
+              "ranks": {
+                "key": 1
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[8]}\":\n    - /url: /issues/{children[8]}\n  - text: \"Child 9: the contents pane pages every node the answer holds, in the order the read givesDone\"",
+          "hidden": [],
+          "key": "{children[8]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[8]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[8]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[8]} Child 9: the contents pane pages every node the answer holds, in the order the read givesDone"
         },
         {
           "address": null,
@@ -52,7 +79,7 @@
             {
               "name": "children[11]",
               "ranks": {
-                "key": 1
+                "key": 2
               }
             }
           ],
@@ -79,7 +106,7 @@
             {
               "name": "children[10]",
               "ranks": {
-                "key": 2
+                "key": 3
               }
             }
           ],
@@ -104,33 +131,55 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[9]",
+              "name": "children[17]",
               "ranks": {
-                "key": 3
+                "key": 4
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[9]}\":\n    - /url: /issues/{children[9]}\n  - text: \"Child 10: the plan's chart reads the next page only when the reader presses for itIn progress · Blocked by\"\n  - link \"{children[11]}\":\n    - /url: /issues/{children[11]}",
+          "aria": "- listitem:\n  - link \"{children[17]}\":\n    - /url: /issues/{children[17]}\n  - text: \"Child 18: the reply line reads every node the answer holds, in the order the read givesDone\"",
           "hidden": [],
-          "key": "{children[9]}",
+          "key": "{children[17]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[9]}", "/issues/{children[11]}"],
+          "links": ["/issues/{children[17]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[9]}",
-              "role": null,
-              "tag": "a"
-            },
-            {
-              "name": "{children[11]}",
+              "name": "{children[17]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[9]} Child 10: the plan's chart reads the next page only when the reader presses for itIn progress · Blocked by {children[11]}"
+          "words": "{children[17]} Child 18: the reply line reads every node the answer holds, in the order the read givesDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[13]",
+              "ranks": {
+                "key": 5
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[13]}\":\n    - /url: /issues/{children[13]}\n  - text: \"Child 14: the first load counts one row for each statement, with its checks under itBacklog\"",
+          "hidden": [],
+          "key": "{children[13]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[13]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[13]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[13]} Child 14: the first load counts one row for each statement, with its checks under itBacklog"
         },
         {
           "address": null,
@@ -138,7 +187,7 @@
             {
               "name": "children[14]",
               "ranks": {
-                "key": 4
+                "key": 6
               }
             }
           ],
@@ -168,36 +217,9 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[12]",
-              "ranks": {
-                "key": 5
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[12]}\":\n    - /url: /issues/{children[12]}\n  - text: \"Child 13: a folded branch orders the next page only when the reader presses for itDone\"",
-          "hidden": [],
-          "key": "{children[12]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[12]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[12]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[12]} Child 13: a folded branch orders the next page only when the reader presses for itDone"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
               "name": "children[16]",
               "ranks": {
-                "key": 6
+                "key": 7
               }
             }
           ],
@@ -222,9 +244,36 @@
           "address": null,
           "anchors": [
             {
+              "name": "children[12]",
+              "ranks": {
+                "key": 8
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[12]}\":\n    - /url: /issues/{children[12]}\n  - text: \"Child 13: a folded branch orders the next page only when the reader presses for itDone\"",
+          "hidden": [],
+          "key": "{children[12]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[12]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[12]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[12]} Child 13: a folded branch orders the next page only when the reader presses for itDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
               "name": "children[15]",
               "ranks": {
-                "key": 7
+                "key": 9
               }
             }
           ],
@@ -249,82 +298,28 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[13]",
-              "ranks": {
-                "key": 8
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[13]}\":\n    - /url: /issues/{children[13]}\n  - text: \"Child 14: the first load counts one row for each statement, with its checks under itBacklog\"",
-          "hidden": [],
-          "key": "{children[13]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[13]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[13]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[13]} Child 14: the first load counts one row for each statement, with its checks under itBacklog"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
-              "name": "children[17]",
-              "ranks": {
-                "key": 9
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[17]}\":\n    - /url: /issues/{children[17]}\n  - text: \"Child 18: the reply line reads every node the answer holds, in the order the read givesDone\"",
-          "hidden": [],
-          "key": "{children[17]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[17]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[17]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[17]} Child 18: the reply line reads every node the answer holds, in the order the read givesDone"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
-              "name": "children[5]",
+              "name": "children[1]",
               "ranks": {
                 "key": 10
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[5]}\":\n    - /url: /issues/{children[5]}\n  - text: \"Child 6: the verification filter counts every node the answer holds, in the order the read givesNeeds review\"",
+          "aria": "- listitem:\n  - link \"{children[1]}\":\n    - /url: /issues/{children[1]}\n  - text: \"Child 2: a folded branch reads one row for each statement, with its checks under itDone\"",
           "hidden": [],
-          "key": "{children[5]}",
+          "key": "{children[1]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[5]}"],
+          "links": ["/issues/{children[1]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[5]}",
+              "name": "{children[1]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[5]} Child 6: the verification filter counts every node the answer holds, in the order the read givesNeeds review"
+          "words": "{children[1]} Child 2: a folded branch reads one row for each statement, with its checks under itDone"
         },
         {
           "address": null,
@@ -357,9 +352,36 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[19]",
+              "name": "children[18]",
               "ranks": {
                 "key": 12
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[18]}\":\n    - /url: /issues/{children[18]}\n  - text: \"Child 19: the outline holds the next page only when the reader presses for itIn progress\"",
+          "hidden": [],
+          "key": "{children[18]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[18]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[18]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[18]} Child 19: the outline holds the next page only when the reader presses for itIn progress"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[19]",
+              "ranks": {
+                "key": 13
               }
             }
           ],
@@ -386,7 +408,7 @@
             {
               "name": "children[20]",
               "ranks": {
-                "key": 13
+                "key": 14
               }
             }
           ],
@@ -416,63 +438,9 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[18]",
-              "ranks": {
-                "key": 14
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[18]}\":\n    - /url: /issues/{children[18]}\n  - text: \"Child 19: the outline holds the next page only when the reader presses for itIn progress\"",
-          "hidden": [],
-          "key": "{children[18]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[18]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[18]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[18]} Child 19: the outline holds the next page only when the reader presses for itIn progress"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
-              "name": "children[23]",
-              "ranks": {
-                "key": 15
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[23]}\":\n    - /url: /issues/{children[23]}\n  - text: \"Child 24: a folded branch draws every node the answer holds, in the order the read givesNeeds review\"",
-          "hidden": [],
-          "key": "{children[23]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[23]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[23]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[23]} Child 24: a folded branch draws every node the answer holds, in the order the read givesNeeds review"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
               "name": "children[21]",
               "ranks": {
-                "key": 16
+                "key": 15
               }
             }
           ],
@@ -492,6 +460,33 @@
             }
           ],
           "words": "{children[21]} Child 22: the tree read counts the next page only when the reader presses for itDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[23]",
+              "ranks": {
+                "key": 16
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[23]}\":\n    - /url: /issues/{children[23]}\n  - text: \"Child 24: a folded branch draws every node the answer holds, in the order the read givesNeeds review\"",
+          "hidden": [],
+          "key": "{children[23]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[23]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[23]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[23]} Child 24: a folded branch draws every node the answer holds, in the order the read givesNeeds review"
         },
         {
           "address": null,
@@ -524,28 +519,28 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[25]",
+              "name": "children[28]",
               "ranks": {
                 "key": 18
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[25]}\":\n    - /url: /issues/{children[25]}\n  - text: \"Child 26: the children's section reads one row for each statement, with its checks under itTesting\"",
+          "aria": "- listitem:\n  - link \"{children[28]}\":\n    - /url: /issues/{children[28]}\n  - text: \"Child 29: the reply line orders one row for each statement, with its checks under itDone\"",
           "hidden": [],
-          "key": "{children[25]}",
+          "key": "{children[28]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[25]}"],
+          "links": ["/issues/{children[28]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[25]}",
+              "name": "{children[28]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[25]} Child 26: the children's section reads one row for each statement, with its checks under itTesting"
+          "words": "{children[28]} Child 29: the reply line orders one row for each statement, with its checks under itDone"
         },
         {
           "address": null,
@@ -580,8 +575,8 @@
             {
               "name": "ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"",
               "ranks": {
-                "closed": 0,
-                "made": 1
+                "closed": 1,
+                "made": 0
               }
             }
           ],
@@ -602,14 +597,14 @@
             {
               "name": "ask \"Should the children's section keeps the next page only when the reader presses for it?\"",
               "ranks": {
-                "closed": 4,
+                "closed": 3,
                 "made": 2
               }
             },
             {
               "name": "posts[4]",
               "ranks": {
-                "made": 26
+                "made": 27
               }
             }
           ],
@@ -634,7 +629,7 @@
             {
               "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
               "ranks": {
-                "closed": 3,
+                "closed": 0,
                 "made": 3
               }
             }
@@ -656,7 +651,7 @@
             {
               "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
               "ranks": {
-                "closed": 3,
+                "closed": 0,
                 "made": 3
               }
             }
@@ -678,7 +673,7 @@
             {
               "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
               "ranks": {
-                "closed": 3,
+                "closed": 0,
                 "made": 3
               }
             }
@@ -718,13 +713,13 @@
             {
               "name": "posts[11]",
               "ranks": {
-                "made": 57
+                "made": 56
               }
             },
             {
               "name": "posts[9]",
               "ranks": {
-                "made": 58
+                "made": 59
               }
             }
           ],
@@ -745,7 +740,7 @@
             {
               "name": "posts[19]",
               "ranks": {
-                "made": 102
+                "made": 107
               }
             },
             {
@@ -804,7 +799,7 @@
             {
               "name": "ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"",
               "ranks": {
-                "closed": 16,
+                "closed": 15,
                 "made": 17
               }
             }
@@ -830,7 +825,7 @@
             {
               "name": "posts[34]",
               "ranks": {
-                "made": 135
+                "made": 134
               }
             }
           ],
@@ -851,8 +846,8 @@
             {
               "name": "ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"",
               "ranks": {
-                "closed": 0,
-                "made": 1
+                "closed": 1,
+                "made": 0
               }
             },
             {
@@ -879,15 +874,15 @@
             {
               "name": "ask \"Should the children's section keeps the next page only when the reader presses for it?\"",
               "ranks": {
-                "closed": 4,
+                "closed": 3,
                 "made": 2
               }
             },
             {
               "name": "ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"",
               "ranks": {
-                "closed": 0,
-                "made": 1
+                "closed": 1,
+                "made": 0
               }
             }
           ],
@@ -926,14 +921,14 @@
             {
               "name": "ask \"Should the children's section keeps the next page only when the reader presses for it?\"",
               "ranks": {
-                "closed": 4,
+                "closed": 3,
                 "made": 2
               }
             },
             {
               "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
               "ranks": {
-                "closed": 3,
+                "closed": 0,
                 "made": 3
               }
             }
@@ -955,7 +950,7 @@
             {
               "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
               "ranks": {
-                "closed": 3,
+                "closed": 0,
                 "made": 3
               }
             }
@@ -981,7 +976,7 @@
             {
               "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
               "ranks": {
-                "closed": 3,
+                "closed": 0,
                 "made": 3
               }
             }
@@ -1017,19 +1012,19 @@
             {
               "name": "posts[11]",
               "ranks": {
-                "made": 57
+                "made": 56
               }
             },
             {
               "name": "posts[14]",
               "ranks": {
-                "made": 87
+                "made": 88
               }
             },
             {
               "name": "posts[9]",
               "ranks": {
-                "made": 58
+                "made": 59
               }
             }
           ],
@@ -1054,7 +1049,7 @@
             {
               "name": "posts[19]",
               "ranks": {
-                "made": 102
+                "made": 107
               }
             }
           ],
@@ -1090,7 +1085,7 @@
               "name": "ask \"Should the tree read keeps the questions that wait on the reader before anything else?\"",
               "ranks": {
                 "closed": 11,
-                "made": 11
+                "made": 8
               }
             }
           ],
@@ -1115,7 +1110,7 @@
             {
               "name": "ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"",
               "ranks": {
-                "closed": 16,
+                "closed": 15,
                 "made": 17
               }
             }
@@ -1137,14 +1132,14 @@
             {
               "name": "ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"",
               "ranks": {
-                "closed": 13,
-                "made": 15
+                "closed": 14,
+                "made": 13
               }
             },
             {
               "name": "posts[34]",
               "ranks": {
-                "made": 135
+                "made": 134
               }
             }
           ],
@@ -1165,8 +1160,8 @@
             {
               "name": "ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"",
               "ranks": {
-                "closed": 0,
-                "made": 1
+                "closed": 1,
+                "made": 0
               }
             },
             {
@@ -1435,28 +1430,28 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[8]",
+              "name": "children[11]",
               "ranks": {
                 "key": 0
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[8]}\":\n    - /url: /issues/{children[8]}\n  - text: \"Child 9: the contents pane pages every node the answer holds, in the order the read givesDone\"",
+          "aria": "- listitem:\n  - link \"{children[11]}\":\n    - /url: /issues/{children[11]}\n  - text: \"Child 12: each page of comments keeps every node the answer holds, in the order the read givesTriage\"",
           "hidden": [],
-          "key": "{children[8]}",
+          "key": "{children[11]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[8]}"],
+          "links": ["/issues/{children[11]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[8]}",
+              "name": "{children[11]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[8]} Child 9: the contents pane pages every node the answer holds, in the order the read givesDone"
+          "words": "{children[11]} Child 12: each page of comments keeps every node the answer holds, in the order the read givesTriage"
         },
         {
           "address": null,
@@ -1489,9 +1484,36 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[10]",
+              "name": "children[6]",
               "ranks": {
                 "key": 2
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[6]}\":\n    - /url: /issues/{children[6]}\n  - text: \"Child 7: the reply line names the next page only when the reader presses for itDone\"",
+          "hidden": [],
+          "key": "{children[6]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[6]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[6]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[6]} Child 7: the reply line names the next page only when the reader presses for itDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[10]",
+              "ranks": {
+                "key": 3
               }
             }
           ],
@@ -1516,87 +1538,82 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[9]",
-              "ranks": {
-                "key": 3
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[9]}\":\n    - /url: /issues/{children[9]}\n  - text: \"Child 10: the plan's chart reads the next page only when the reader presses for itIn progress · Blocked by\"\n  - link \"{children[11]}\":\n    - /url: /issues/{children[11]}",
-          "hidden": [],
-          "key": "{children[9]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[9]}", "/issues/{children[11]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[9]}",
-              "role": null,
-              "tag": "a"
-            },
-            {
-              "name": "{children[11]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[9]} Child 10: the plan's chart reads the next page only when the reader presses for itIn progress · Blocked by {children[11]}"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
-              "name": "children[16]",
+              "name": "children[12]",
               "ranks": {
                 "key": 4
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[16]}\":\n    - /url: /issues/{children[16]}\n  - text: \"Child 17: the verification filter pages one row for each statement, with its checks under itTesting\"",
+          "aria": "- listitem:\n  - link \"{children[12]}\":\n    - /url: /issues/{children[12]}\n  - text: \"Child 13: a folded branch orders the next page only when the reader presses for itDone\"",
           "hidden": [],
-          "key": "{children[16]}",
+          "key": "{children[12]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[16]}"],
+          "links": ["/issues/{children[12]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[16]}",
+              "name": "{children[12]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[16]} Child 17: the verification filter pages one row for each statement, with its checks under itTesting"
+          "words": "{children[12]} Child 13: a folded branch orders the next page only when the reader presses for itDone"
         },
         {
           "address": null,
           "anchors": [
             {
-              "name": "children[13]",
+              "name": "children[17]",
               "ranks": {
                 "key": 5
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[13]}\":\n    - /url: /issues/{children[13]}\n  - text: \"Child 14: the first load counts one row for each statement, with its checks under itBacklog\"",
+          "aria": "- listitem:\n  - link \"{children[17]}\":\n    - /url: /issues/{children[17]}\n  - text: \"Child 18: the reply line reads every node the answer holds, in the order the read givesDone\"",
           "hidden": [],
-          "key": "{children[13]}",
+          "key": "{children[17]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[13]}"],
+          "links": ["/issues/{children[17]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[13]}",
+              "name": "{children[17]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[13]} Child 14: the first load counts one row for each statement, with its checks under itBacklog"
+          "words": "{children[17]} Child 18: the reply line reads every node the answer holds, in the order the read givesDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[15]",
+              "ranks": {
+                "key": 6
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[15]}\":\n    - /url: /issues/{children[15]}\n  - text: \"Child 16: the view row draws the next page only when the reader presses for itDone\"",
+          "hidden": [],
+          "key": "{children[15]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[15]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[15]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[15]} Child 16: the view row draws the next page only when the reader presses for itDone"
         },
         {
           "address": null,
@@ -1604,7 +1621,7 @@
             {
               "name": "children[14]",
               "ranks": {
-                "key": 6
+                "key": 7
               }
             }
           ],
@@ -1634,168 +1651,82 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[12]",
-              "ranks": {
-                "key": 7
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[12]}\":\n    - /url: /issues/{children[12]}\n  - text: \"Child 13: a folded branch orders the next page only when the reader presses for itDone\"",
-          "hidden": [],
-          "key": "{children[12]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[12]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[12]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[12]} Child 13: a folded branch orders the next page only when the reader presses for itDone"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
-              "name": "children[17]",
+              "name": "children[16]",
               "ranks": {
                 "key": 8
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[17]}\":\n    - /url: /issues/{children[17]}\n  - text: \"Child 18: the reply line reads every node the answer holds, in the order the read givesDone\"",
+          "aria": "- listitem:\n  - link \"{children[16]}\":\n    - /url: /issues/{children[16]}\n  - text: \"Child 17: the verification filter pages one row for each statement, with its checks under itTesting\"",
           "hidden": [],
-          "key": "{children[17]}",
+          "key": "{children[16]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[17]}"],
+          "links": ["/issues/{children[16]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[17]}",
+              "name": "{children[16]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[17]} Child 18: the reply line reads every node the answer holds, in the order the read givesDone"
+          "words": "{children[16]} Child 17: the verification filter pages one row for each statement, with its checks under itTesting"
         },
         {
           "address": null,
           "anchors": [
             {
-              "name": "children[15]",
+              "name": "children[13]",
               "ranks": {
                 "key": 9
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[15]}\":\n    - /url: /issues/{children[15]}\n  - text: \"Child 16: the view row draws the next page only when the reader presses for itDone\"",
+          "aria": "- listitem:\n  - link \"{children[13]}\":\n    - /url: /issues/{children[13]}\n  - text: \"Child 14: the first load counts one row for each statement, with its checks under itBacklog\"",
           "hidden": [],
-          "key": "{children[15]}",
+          "key": "{children[13]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[15]}"],
+          "links": ["/issues/{children[13]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[15]}",
+              "name": "{children[13]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[15]} Child 16: the view row draws the next page only when the reader presses for itDone"
+          "words": "{children[13]} Child 14: the first load counts one row for each statement, with its checks under itBacklog"
         },
         {
           "address": null,
           "anchors": [
             {
-              "name": "children[4]",
+              "name": "children[1]",
               "ranks": {
                 "key": 10
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[4]}\":\n    - /url: /issues/{children[4]}\n  - text: \"Child 5: the view row orders one row for each statement, with its checks under itBacklog · Blocked by\"\n  - link \"{children[5]}\":\n    - /url: /issues/{children[5]}",
+          "aria": "- listitem:\n  - link \"{children[1]}\":\n    - /url: /issues/{children[1]}\n  - text: \"Child 2: a folded branch reads one row for each statement, with its checks under itDone\"",
           "hidden": [],
-          "key": "{children[4]}",
+          "key": "{children[1]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[4]}", "/issues/{children[5]}"],
+          "links": ["/issues/{children[1]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[4]}",
-              "role": null,
-              "tag": "a"
-            },
-            {
-              "name": "{children[5]}",
+              "name": "{children[1]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[4]} Child 5: the view row orders one row for each statement, with its checks under itBacklog · Blocked by {children[5]}"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
-              "name": "children[22]",
-              "ranks": {
-                "key": 11
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[22]}\":\n    - /url: /issues/{children[22]}\n  - text: \"Child 23: each page of comments names one row for each statement, with its checks under itBacklog\"",
-          "hidden": [],
-          "key": "{children[22]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[22]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[22]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[22]} Child 23: each page of comments names one row for each statement, with its checks under itBacklog"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
-              "name": "children[18]",
-              "ranks": {
-                "key": 12
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[18]}\":\n    - /url: /issues/{children[18]}\n  - text: \"Child 19: the outline holds the next page only when the reader presses for itIn progress\"",
-          "hidden": [],
-          "key": "{children[18]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[18]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[18]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[18]} Child 19: the outline holds the next page only when the reader presses for itIn progress"
+          "words": "{children[1]} Child 2: a folded branch reads one row for each statement, with its checks under itDone"
         },
         {
           "address": null,
@@ -1803,7 +1734,7 @@
             {
               "name": "children[20]",
               "ranks": {
-                "key": 13
+                "key": 11
               }
             }
           ],
@@ -1828,6 +1759,60 @@
             }
           ],
           "words": "{children[20]} Child 21: the plan's chart orders every node the answer holds, in the order the read givesTriage · Blocked by {children[18]}"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[21]",
+              "ranks": {
+                "key": 12
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[21]}\":\n    - /url: /issues/{children[21]}\n  - text: \"Child 22: the tree read counts the next page only when the reader presses for itDone\"",
+          "hidden": [],
+          "key": "{children[21]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[21]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[21]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[21]} Child 22: the tree read counts the next page only when the reader presses for itDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[22]",
+              "ranks": {
+                "key": 13
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[22]}\":\n    - /url: /issues/{children[22]}\n  - text: \"Child 23: each page of comments names one row for each statement, with its checks under itBacklog\"",
+          "hidden": [],
+          "key": "{children[22]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[22]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[22]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[22]} Child 23: each page of comments names one row for each statement, with its checks under itBacklog"
         },
         {
           "address": null,
@@ -1887,60 +1872,28 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[21]",
+              "name": "children[18]",
               "ranks": {
                 "key": 16
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[21]}\":\n    - /url: /issues/{children[21]}\n  - text: \"Child 22: the tree read counts the next page only when the reader presses for itDone\"",
+          "aria": "- listitem:\n  - link \"{children[18]}\":\n    - /url: /issues/{children[18]}\n  - text: \"Child 19: the outline holds the next page only when the reader presses for itIn progress\"",
           "hidden": [],
-          "key": "{children[21]}",
+          "key": "{children[18]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[21]}"],
+          "links": ["/issues/{children[18]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[21]}",
+              "name": "{children[18]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[21]} Child 22: the tree read counts the next page only when the reader presses for itDone"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
-              "name": "children[27]",
-              "ranks": {
-                "key": 17
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[27]}\":\n    - /url: /issues/{children[27]}\n  - text: \"Child 28: the verification filter keeps the next page only when the reader presses for itIn progress · Blocked by\"\n  - link \"{children[23]}\":\n    - /url: /issues/{children[23]}",
-          "hidden": [],
-          "key": "{children[27]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[27]}", "/issues/{children[23]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[27]}",
-              "role": null,
-              "tag": "a"
-            },
-            {
-              "name": "{children[23]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[27]} Child 28: the verification filter keeps the next page only when the reader presses for itIn progress · Blocked by {children[23]}"
+          "words": "{children[18]} Child 19: the outline holds the next page only when the reader presses for itIn progress"
         },
         {
           "address": null,
@@ -1948,7 +1901,7 @@
             {
               "name": "children[24]",
               "ranks": {
-                "key": 18
+                "key": 17
               }
             }
           ],
@@ -1968,6 +1921,33 @@
             }
           ],
           "words": "{children[24]} Child 25: the first load pages the next page only when the reader presses for itDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[28]",
+              "ranks": {
+                "key": 18
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[28]}\":\n    - /url: /issues/{children[28]}\n  - text: \"Child 29: the reply line orders one row for each statement, with its checks under itDone\"",
+          "hidden": [],
+          "key": "{children[28]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[28]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[28]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[28]} Child 29: the reply line orders one row for each statement, with its checks under itDone"
         },
         {
           "address": null,
@@ -2003,7 +1983,7 @@
               "name": "ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"",
               "ranks": {
                 "closed": 3,
-                "made": 1
+                "made": 5
               }
             }
           ],
@@ -2024,14 +2004,14 @@
             {
               "name": "ask \"Should the children's section keeps the next page only when the reader presses for it?\"",
               "ranks": {
-                "closed": 0,
+                "closed": 5,
                 "made": 0
               }
             },
             {
               "name": "posts[4]",
               "ranks": {
-                "made": 25
+                "made": 27
               }
             }
           ],
@@ -2056,8 +2036,8 @@
             {
               "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
               "ranks": {
-                "closed": 1,
-                "made": 5
+                "closed": 4,
+                "made": 4
               }
             }
           ],
@@ -2078,8 +2058,8 @@
             {
               "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
               "ranks": {
-                "closed": 1,
-                "made": 5
+                "closed": 4,
+                "made": 4
               }
             }
           ],
@@ -2100,8 +2080,8 @@
             {
               "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
               "ranks": {
-                "closed": 1,
-                "made": 5
+                "closed": 4,
+                "made": 4
               }
             }
           ],
@@ -2140,13 +2120,13 @@
             {
               "name": "posts[11]",
               "ranks": {
-                "made": 57
+                "made": 54
               }
             },
             {
               "name": "posts[9]",
               "ranks": {
-                "made": 58
+                "made": 59
               }
             }
           ],
@@ -2167,13 +2147,13 @@
             {
               "name": "posts[19]",
               "ranks": {
-                "made": 107
+                "made": 108
               }
             },
             {
               "name": "posts[24]",
               "ranks": {
-                "made": 117
+                "made": 114
               }
             }
           ],
@@ -2226,8 +2206,8 @@
             {
               "name": "ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"",
               "ranks": {
-                "closed": 17,
-                "made": 14
+                "closed": 16,
+                "made": 17
               }
             }
           ],
@@ -2274,13 +2254,13 @@
               "name": "ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"",
               "ranks": {
                 "closed": 3,
-                "made": 1
+                "made": 5
               }
             },
             {
               "name": "posts[1]",
               "ranks": {
-                "made": 24
+                "made": 28
               }
             }
           ],
@@ -2301,7 +2281,7 @@
             {
               "name": "ask \"Should the children's section keeps the next page only when the reader presses for it?\"",
               "ranks": {
-                "closed": 0,
+                "closed": 5,
                 "made": 0
               }
             },
@@ -2309,7 +2289,7 @@
               "name": "ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"",
               "ranks": {
                 "closed": 3,
-                "made": 1
+                "made": 5
               }
             }
           ],
@@ -2348,15 +2328,15 @@
             {
               "name": "ask \"Should the children's section keeps the next page only when the reader presses for it?\"",
               "ranks": {
-                "closed": 0,
+                "closed": 5,
                 "made": 0
               }
             },
             {
               "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
               "ranks": {
-                "closed": 1,
-                "made": 5
+                "closed": 4,
+                "made": 4
               }
             }
           ],
@@ -2377,8 +2357,8 @@
             {
               "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
               "ranks": {
-                "closed": 1,
-                "made": 5
+                "closed": 4,
+                "made": 4
               }
             }
           ],
@@ -2403,8 +2383,8 @@
             {
               "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
               "ranks": {
-                "closed": 1,
-                "made": 5
+                "closed": 4,
+                "made": 4
               }
             }
           ],
@@ -2439,19 +2419,19 @@
             {
               "name": "posts[11]",
               "ranks": {
-                "made": 57
+                "made": 54
               }
             },
             {
               "name": "posts[14]",
               "ranks": {
-                "made": 88
+                "made": 86
               }
             },
             {
               "name": "posts[9]",
               "ranks": {
-                "made": 58
+                "made": 59
               }
             }
           ],
@@ -2476,7 +2456,7 @@
             {
               "name": "posts[19]",
               "ranks": {
-                "made": 107
+                "made": 108
               }
             }
           ],
@@ -2511,7 +2491,7 @@
             {
               "name": "ask \"Should the tree read keeps the questions that wait on the reader before anything else?\"",
               "ranks": {
-                "closed": 9,
+                "closed": 10,
                 "made": 8
               }
             }
@@ -2537,8 +2517,8 @@
             {
               "name": "ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"",
               "ranks": {
-                "closed": 17,
-                "made": 14
+                "closed": 16,
+                "made": 17
               }
             }
           ],
@@ -2559,7 +2539,7 @@
             {
               "name": "ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"",
               "ranks": {
-                "closed": 13,
+                "closed": 14,
                 "made": 15
               }
             },
@@ -2588,13 +2568,13 @@
               "name": "ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"",
               "ranks": {
                 "closed": 3,
-                "made": 1
+                "made": 5
               }
             },
             {
               "name": "posts[1]",
               "ranks": {
-                "made": 24
+                "made": 28
               }
             }
           ],
