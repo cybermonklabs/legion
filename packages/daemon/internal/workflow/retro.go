@@ -415,12 +415,12 @@ func (e *Engine) retroBoundEnded(ctx context.Context, tx pgx.Tx, fact intake.Ret
 }
 
 // EndOpenRetro ends issue's open retro after a close, where it has one, as stopped by a todo with
-// no rating: the todo takes the issue into a new run, as a child's re-entry
-// (ReenterChild) and admission's re-admission (admit's readmit) each do, and the closed run's
-// retro ends there, as the re-entry ends an open production check as not run. Its step row ends
-// stopped at the fact's settle. The end then takes the path every end of a retro after a close
-// takes (finishRetroAfterClose), which stops no claim of the issue and takes no pod of it at a
-// todo: those are the new run's.
+// no rating: the todo takes the issue into a new run, as a child's re-entry (ReenterChild),
+// admission's re-admission (admit's readmit) and the next change a request starts
+// (StartRequestedChange) each do, and the closed run's retro ends there, as the re-entry ends an
+// open production check as not run. Its step row ends stopped at the fact's settle. The end then
+// takes the path every end of a retro after a close takes (finishRetroAfterClose), which stops no
+// claim of the issue and takes no pod of it at a todo: those are the new run's.
 //
 // What the tree the ended row names kept for its retros is decided there by that tree's own state,
 // whatever issue's record says now (stopTreeAfterRetro). A child of a tree that lingers or is past

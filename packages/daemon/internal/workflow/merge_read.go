@@ -286,6 +286,12 @@ func (e *Engine) requestDoor(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // open reasons the change carries, with who asked and which person, so no second row is written,
 // and the close waits from the change's start as a request's does. Every other request writes its
 // own row (ChangePlace.Request).
+//
+// A request is a todo, and the change it starts ends the open retro after the close of the run it
+// follows (EndOpenRetro), as a child's re-entry (ReenterChild) and a re-admission (admit's
+// readmit) do. The end comes once the change's record is written, so the issue's tree reads as
+// running and the end stops nothing of it, while a tree a child left stops as its own state says.
+// A change the guard does not start ends nothing.
 func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string, request Request, place ChangePlace) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -304,7 +310,14 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	} else {
 		place.Request = &request
 	}
-	return e.StartNextChange(ctx, tx, *issue, requestedChangeReasons(open), place)
+	if err := e.StartNextChange(ctx, tx, *issue, requestedChangeReasons(open), place); err != nil {
+		return err
+	}
+	started, err := e.store.Issue(ctx, tx, key)
+	if err != nil || started == nil || started.Generation == issue.Generation {
+		return err
+	}
+	return e.EndOpenRetro(ctx, tx, *started)
 }
 
 // requestRow is the row (record.DefectKindRequest) that keeps req, a request for new work on

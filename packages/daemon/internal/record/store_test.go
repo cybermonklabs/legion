@@ -2642,7 +2642,7 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 		"plan_steps":        {"issue", "generation", "task", "position", "role", "type", "agent_key"},
 		"production_checks": {"issue", "project", "tree", "repo", "pr_number", "merge_sha", "opened_at", "bound_at", "role", "looks", "look_open", "look_wake_at", "last_wake_kind", "last_wake_detail", "last_wake_at", "wake_at", "last", "closed_at", "outcome", "failed_looks", "relook_seq", "generation"},
 		"defects": {"id", "issue", "generation", "kind", "text", "role", "head", "check_block", "result_id", "reported_at", "carried_by", "merged_at",
-			"withdrawn_at", "withdraw_reason"},
+			"withdrawn_at", "withdraw_reason", "person"},
 		"close_reads":     {"issue", "generation", "read_at", "failure", "answer", "recorded_at"},
 		"branch_refusals": {"issue", "generation", "row_id", "branch_write", "kind", "reason", "refused_at"},
 		"design_gates":    {"issue", "step", "artifact_id", "latest_version", "approved_version", "approved_seq", "approved_at", "told_changes_version", "told_changes_reason", "told_changes_seq", "told_changes_at", "ever_opened", "basis_issue", "basis_artifact_id", "basis_version", "basis_approved_seq", "basis_approved_at", "basis_approver", "basis_serves", "basis_reason", "basis_session", "basis_registered_at", "basis_pending_ask", "kept_person_version", "kept_person_seq", "kept_person_at", "rests_on", "basis_moves"},
