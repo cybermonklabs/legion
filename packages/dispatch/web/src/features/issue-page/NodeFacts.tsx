@@ -17,7 +17,7 @@ import { useOutOfTabOrder } from "./RowText";
 
 /**
  * The facts a node's body draws under its text (R15): a check's four attributes and what a
- * recorded result says of itself (`check-facts.ts`).
+ * recorded result says of itself (`check-node-facts.ts`).
  *
  * It is a two-column grid and not a wrapping row, which is the cause of most of the sixteen
  * faults measured on the old Verification tab (section 5 of the page's design notes): a label
