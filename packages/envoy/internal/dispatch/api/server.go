@@ -693,6 +693,13 @@ type server struct {
 	// test sets it, so a read past the span an answer is believed for is the test's choice rather
 	// than a wait of that span on the wall clock.
 	resultsClock func() time.Time
+	// stampClock is the clock the moments this process stamps itself, rather than the database,
+	// are read off (stampedNow): an ask's resolution, whether a close or a repair withdrew it or it
+	// was resolved, retracted, declined, or left resolved by a refused restore. nil, which every
+	// server the deployment builds leaves it, means clock.Real(). Only a test that judges one of
+	// those stamps sets a fake here, so the moment it compares is one it set rather than a bracket
+	// of wall-clock reads around the write.
+	stampClock clock.Clock
 	// drainDeadlineSet is called with the moment a drain began and the read deadline it computed
 	// from that moment, before the drain sets the deadline on the connection (readFor); nil, which
 	// every server the deployment builds leaves it, calls nothing. Only a test sets it, to judge the
@@ -2497,6 +2504,14 @@ func (s *server) clock() clock.Clock {
 		return s.deps.Clock
 	}
 	return clock.Real()
+}
+
+// stampedNow is the moment this process stamps a record it dates itself with: the reading of
+// stampClock, or of the wall clock where that is nil, as it is on every server the deployment
+// builds. It is not s.clock() (Deps.Clock, the clock the server's timers run on), so a server
+// whose timers a test holds still stamps the wall clock.
+func (s *server) stampedNow() time.Time {
+	return cmp.Or[clock.Clock](s.stampClock, clock.Real()).Now()
 }
 
 func (s *server) begin(ctx context.Context) (pgx.Tx, error) {

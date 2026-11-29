@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -288,17 +289,22 @@ func TestRepairWithdrawsTheOpenAsksOfAnIssueClosedWithoutWithdrawing(t *testing.
 	}
 	requireLiveText(t, f.handler, issue.PrimaryArtifactID, `#close-decision urgency="med" multiple="false" state="open"`)
 
-	started := time.Now()
-	repair := repairNow(t, f)
-	finished := time.Now()
+	// The repair stamps each withdrawal on its own clock (stampedNow), here a fake standing a
+	// minute after the close, so a withdrawal stamped with the close's moment, or with the wall
+	// clock's, fails by name.
+	repairedAt := closedAt.Add(time.Minute)
+	s := &server{deps: f.deps, stampClock: clocktest.New(repairedAt)}
+	repair, _, _, err := s.repairIssueAsks(context.Background(), nil, nil)
+	if err != nil {
+		t.Fatalf("repair: %v", err)
+	}
 	if repair.Withdrawn != len(asks) || repair.Restored != 0 {
 		t.Fatalf("repair = %+v, want %d withdrawn and none restored", repair, len(asks))
 	}
 	for _, ask := range asks {
 		requireWithdrawn(t, f.handler, issue.Key, ask, closer)
-		at := readBlockAsk(t, f.handler, ask).Resolution.At
-		if at.Before(started.Add(-time.Second)) || at.After(finished.Add(time.Second)) || !at.After(closedAt) {
-			t.Fatalf("ask %s withdrawn at %s, want when the repair ran (%s - %s), not at the close %s", ask, at, started, finished, closedAt)
+		if at := readBlockAsk(t, f.handler, ask).Resolution.At; !at.Equal(repairedAt) {
+			t.Fatalf("ask %s withdrawal stamped %s, want the repair's moment %s, not the close %s", ask, at, repairedAt, closedAt)
 		}
 		if count := askEventCount(t, f.database, ask, "ask.resolved"); count != 1 {
 			t.Fatalf("ask %s has %d ask.resolved events, want 1", ask, count)
