@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -61,24 +62,32 @@ func (h *heldWatch) WatchFiltered(ctx context.Context, keys []string, opts ...je
 	return h.hold(func() (jetstream.KeyWatcher, error) { return h.KeyValue.WatchFiltered(ctx, keys, opts...) })
 }
 
-// startHeldWatch starts a server whose user may publish to anything but deny, opens
-// watchRefusalBucket through a client of that user, and starts watch on a handle of the bucket whose
-// watches are held (heldWatch). It returns once the watch is held, with the client, whose record the
-// watch reads, the held handle, the channel the watch answers on, and the channel the client hands
-// what each read of its record that a refusal's signal woke found (WithSignalledRecordRead). The
-// watch is the one send that waits on the record while a row runs, so each read handed over is the
-// watch's. The client reads the seed from an environment of its own (testnats.SeedOnly), not from
-// the process's, so rows that each start their own server run in parallel. Its wait for the hold
-// reads the answer channel too: a watch that answered never reaches the hold, and the wait fails at
-// once with its answer, where a wait for the hold alone would run on to the test binary's deadline.
+// startHeldWatch is startHeldWatchWith on a client that hands what each read of its record that a
+// refusal's signal woke found (WithSignalledRecordRead) to the channel it returns after the
+// client, the held handle and the channel the watch answers on. The watch is the one send that
+// waits on the record while a row runs, so each read handed over is the watch's.
 func startHeldWatch(t *testing.T, deny string, watch func(context.Context, KeyValue) (jetstream.KeyWatcher, error)) (*Client, *heldWatch, <-chan watchBuilt, <-chan error) {
 	t.Helper()
-	seed, public := testnats.User(t)
-	uri := testnats.StartNkeyDenied(t, public, deny)
 	// Room for more reads than a row can see, one per refusal the connection earns while the
 	// watch waits on the record, where a row earns at most one: the hook never holds the watch.
 	reads := make(chan error, 4)
-	client, err := Connect([]string{uri}, WithEnvironment(testnats.SeedOnly(seed)), WithSignalledRecordRead(func(found error) { reads <- found }))
+	client, held, answered := startHeldWatchWith(t, deny, watch, WithSignalledRecordRead(func(found error) { reads <- found }))
+	return client, held, answered, reads
+}
+
+// startHeldWatchWith starts a server whose user may publish to anything but deny, opens
+// watchRefusalBucket through a client of that user built with options, and starts watch on a
+// handle of the bucket whose watches are held (heldWatch). It returns once the watch is held, with
+// the client, whose record the watch reads, the held handle, and the channel the watch answers on.
+// The client reads the seed from an environment of its own (testnats.SeedOnly), not from the
+// process's, so rows that each start their own server run in parallel. Its wait for the hold reads
+// the answer channel too: a watch that answered never reaches the hold, and the wait fails at once
+// with its answer, where a wait for the hold alone would run on to the test binary's deadline.
+func startHeldWatchWith(t *testing.T, deny string, watch func(context.Context, KeyValue) (jetstream.KeyWatcher, error), options ...ConnectOption) (*Client, *heldWatch, <-chan watchBuilt) {
+	t.Helper()
+	seed, public := testnats.User(t)
+	uri := testnats.StartNkeyDenied(t, public, deny)
+	client, err := Connect([]string{uri}, append([]ConnectOption{WithEnvironment(testnats.SeedOnly(seed))}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the client: %v", err)
 	}
@@ -103,23 +112,21 @@ func startHeldWatch(t *testing.T, deny string, watch func(context.Context, KeyVa
 	case <-testwait.Context(t).Done():
 		t.Fatal("the watch had not reached its held construction by the test's deadline")
 	}
-	return client, held, answered, reads
+	return client, held, answered
 }
 
-// refuse has client's connection publish to subject, which its grant refuses, and returns the
-// time it sent it, so the record can be read for that refusal. The time is read on the wall clock,
-// since that is the clock the record stamps a refusal with as it records it (recordPublishDenial),
-// and not the client's (WithClock).
-func refuse(t *testing.T, client *Client, subject string) time.Time {
+// refuse has client's connection publish to subject, which its grant refuses, and flushes the
+// publish. It returns no moment to read the record from: a row reads the record for any refusal of
+// subject (the zero moment), which is this publish's, since the row's connection, on a server of
+// the row's own, earns the refusal of subject only once, so no other refusal of it is in the record.
+func refuse(t *testing.T, client *Client, subject string) {
 	t.Helper()
-	sent := time.Now()
 	if err := client.Conn.Publish(subject, nil); err != nil {
 		t.Fatalf("publish to %s: %v", subject, err)
 	}
 	if err := client.Conn.Flush(); err != nil {
 		t.Fatalf("flush the publish to %s: %v", subject, err)
 	}
-	return sent
 }
 
 // stopWatch stops watcher and reads it until it closes.
@@ -208,7 +215,7 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 			t.Run("another consumer's create is refused", func(t *testing.T) {
 				t.Parallel()
 				client, held, answered, reads := startHeldWatch(t, other, watch.call)
-				refusedAt := refuse(t, client, other)
+				refuse(t, client, other)
 				early := func(got watchBuilt) {
 					held.release()
 					if built := testwait.Receive(t, "what the watch's own create built", held.built); built.err == nil {
@@ -225,7 +232,7 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 						early(got)
 					default:
 					}
-					holds := client.holdsRefusal(other, refusedAt)
+					holds := client.holdsRefusal(other, time.Time{})
 					return holds, holds
 				})
 				// The other consumer's refusal is the one refusal the connection earns, and the
@@ -250,7 +257,7 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 					t.Fatalf("the watch answered a watcher its own construction did not build")
 				}
 				stopWatch(got.watcher)
-				if err := client.deniedPublish(other, refusedAt); !errors.Is(err, ErrPublishDenied) {
+				if err := client.deniedPublish(other, time.Time{}); !errors.Is(err, ErrPublishDenied) {
 					t.Fatalf("the record's refusal of %s, after the watch = %v, want it left there for the request that earned it", other, err)
 				}
 			})
@@ -314,6 +321,83 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 					t.Fatalf("the watch answered %v, and the watcher its own create then built was still running at the test's deadline, with nobody holding it", got.err)
 				}
 			})
+		})
+	}
+}
+
+// The hook WithSignalledRecordRead sets changes no answer. Three clients, each on a server of its
+// own, make the same send: a watch whose create's shape the grant refuses, held before its create
+// goes out while its connection earns the refusal of another create of that shape. Each answers
+// ErrPublishDenied naming that refusal. The client built without the option and the one built with
+// its zero value have no hook, so the read of the record the refusal's signal woke calls nothing,
+// and does not panic on the nil it holds; the client built with a hook hands it what that read
+// found, the same refusal. The held watch's own send cannot answer it, so each answer comes from
+// that read, the one the hook is called at (refusedByRecord), and a hook that dropped the report of
+// a read that took a refusal fails the third row.
+func TestTheSignalledRecordReadHookChangesNoAnswer(t *testing.T) {
+	t.Parallel()
+	bucketKeys := "$KV." + watchRefusalBucket + "."
+	// own refuses every create of the watch's shape, and named is one of them, of a consumer named
+	// "named", which the row's connection publishes while the watch is held.
+	own := watchRefusalCreate("*", bucketKeys+"allowed")
+	named := watchRefusalCreate("named", bucketKeys+"allowed")
+	refusal := `Permissions Violation for Publish to "` + named + `"`
+	watch := func(ctx context.Context, kv KeyValue) (jetstream.KeyWatcher, error) {
+		return kv.WatchKeys(ctx, "allowed")
+	}
+	for _, row := range []struct {
+		name string
+		// start starts the held watch on a client of the row's own and returns the client, the
+		// channel the watch answers on, and the channel the client's hook hands its reports to,
+		// nil when the client has no hook.
+		start func(t *testing.T) (*Client, <-chan watchBuilt, <-chan error)
+	}{
+		{
+			name: "without the option",
+			start: func(t *testing.T) (*Client, <-chan watchBuilt, <-chan error) {
+				client, _, answered := startHeldWatchWith(t, own, watch)
+				return client, answered, nil
+			},
+		},
+		{
+			name: "with the option's zero value",
+			start: func(t *testing.T) (*Client, <-chan watchBuilt, <-chan error) {
+				client, _, answered := startHeldWatchWith(t, own, watch, WithSignalledRecordRead(nil))
+				return client, answered, nil
+			},
+		},
+		{
+			name: "with a hook",
+			start: func(t *testing.T) (*Client, <-chan watchBuilt, <-chan error) {
+				client, _, answered, reads := startHeldWatch(t, own, watch)
+				return client, answered, reads
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client, answered, reads := row.start(t)
+			refuse(t, client, named)
+			got := testwait.Receive(t, "the answer of the held watch once its connection earned the refusal of "+named, answered)
+			if !errors.Is(got.err, ErrPublishDenied) || !strings.Contains(got.err.Error(), refusal) {
+				t.Fatalf("the held watch = %v, want ErrPublishDenied naming %s", got.err, refusal)
+			}
+			if reads == nil {
+				if client.signalledRecordRead != nil {
+					t.Fatalf("a client built %s has a hook, want none: the read the refusal's signal woke has nothing to call", row.name)
+				}
+				return
+			}
+			// The hook runs before the read's send returns, so its report is in reads by the time
+			// the row holds the watch's answer, which only that read could give a held watch.
+			select {
+			case found := <-reads:
+				if !errors.Is(found, ErrPublishDenied) || !strings.Contains(found.Error(), refusal) {
+					t.Fatalf("the hook's report of the read the refusal's signal woke = %v, want ErrPublishDenied naming %s", found, refusal)
+				}
+			default:
+				t.Fatalf("the held watch answered %v and the hook reported no read: the read the refusal's signal woke, the one that answered it, was not handed to the hook", got.err)
+			}
 		})
 	}
 }
