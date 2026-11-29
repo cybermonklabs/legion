@@ -847,7 +847,8 @@ type targetRange struct {
 
 // targetRanges is the range of targets each unit that states one holds, by the unit's name as a
 // definition spells it (Definition.Unit): a ratio's from 0 to 1; a count's (the catalogue's
-// issues, deploys, deploys/day and rounds), a duration's (minutes, hours, seconds, milliseconds)
+// issues, deploys, deploys/day and rounds), a duration's (minutes, hours, seconds, milliseconds,
+// and their short spellings min, h, s and ms, each the range of its long one)
 // and a size's (bytes) 0 or more, since no reading in any of them is below 0. A target outside
 // its unit's range judges every reading alike, so no reading could meet or miss it: -3 deploys a
 // day is met by every day, and a share of 7 by none. No other unit states a range: a logged eval's
@@ -865,6 +866,10 @@ var targetRanges = map[string]targetRange{
 	unitHours:         {least: 0, most: math.Inf(1)},
 	"seconds":         {least: 0, most: math.Inf(1)},
 	"milliseconds":    {least: 0, most: math.Inf(1)},
+	"min":             {least: 0, most: math.Inf(1)},
+	"h":               {least: 0, most: math.Inf(1)},
+	"s":               {least: 0, most: math.Inf(1)},
+	"ms":              {least: 0, most: math.Inf(1)},
 	"bytes":           {least: 0, most: math.Inf(1)},
 }
 
