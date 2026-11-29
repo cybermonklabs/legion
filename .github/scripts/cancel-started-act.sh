@@ -110,7 +110,7 @@ base_tip() {
 }
 
 removal_act() {
-  local runs heads remote base first second tip head answer acts act id words status=0 failed=''
+  local runs heads remote base first second tip head answer acts act id words status=0 refused failed=''
   local -a merged=()
   # The `--limit` is 20: one branch names one group, and the queue builds a group again under the
   # same name only after it removed the last one.
@@ -161,14 +161,15 @@ removal_act() {
     fi
     # The line the report attributes this cancel by, written before the call.
     echo "cancel $id"
-    if gh_wait_reset --stderr "$words" gh api --silent --method POST \
-      "repos/$GITHUB_REPOSITORY/actions/runs/$id/force-cancel" < /dev/null; then
-      cat "$words" >&2
+    refused=0
+    gh_wait_reset --stderr "$words" gh api --silent --method POST \
+      "repos/$GITHUB_REPOSITORY/actions/runs/$id/force-cancel" < /dev/null || refused=$?
+    cat "$words" >&2
+    if [ "$refused" = 0 ]; then
+      continue
     elif grep -q 'HTTP 409' "$words"; then
-      cat "$words" >&2
       echo "::warning::force-cancel of run $id was answered 409: the run completed between the list and the call"
     else
-      cat "$words" >&2
       echo "::error::force-cancel of run $id failed: $(head -n 1 "$words")" >&2
       failed=1
     fi
