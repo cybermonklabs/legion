@@ -31,13 +31,13 @@ const releasedPodUID = "pod-being-released"
 // answers no work for an issue nothing set), and the issue-level teardown that takes the pod down
 // — the release's (ReleaseIssue), and the close's (SuspendIssue), which a test reaches through the
 // same lane. It also answers what the daemon reads of the pod outside the transaction (issuePods):
-// whether it runs the configured image, and whether the runtime still holds the issue's Sandbox.
-// The rest of issuePods, which pod the Sandbox holds and whether the runtime keeps the issue's
-// volume, is the embedded fake's.
+// which image it runs, and whether the runtime still holds the issue's Sandbox. The rest of
+// issuePods, which pod the Sandbox holds and whether the runtime keeps the issue's volume, is the
+// embedded fake's.
 type releaseRuntime struct {
 	*fake.Runtime
 	mu        sync.Mutex
-	onImage   bool
+	image     runtime.PodImage
 	suspended int
 	refused   int
 	// teardowns are the issue-level teardowns the daemon asked for, by method and in order,
@@ -71,10 +71,10 @@ type releaseRuntime struct {
 	afterPodRead func()
 }
 
-func (r *releaseRuntime) IssuePodRunsConfiguredImage(string) bool {
+func (r *releaseRuntime) IssuePodImage(string) runtime.PodImage {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.onImage
+	return r.image
 }
 
 // PodWorkspaceWork is the embedded fake's read through the pod's launcher, with afterPodRead run
@@ -249,7 +249,7 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 
 	// The workspace holds nothing that origin does not hold until a test scripts work into it
 	// (ScriptWorkspaceWork), so the release's check lets it go on.
-	rt := &releaseRuntime{Runtime: fake.NewRuntime(), onImage: true}
+	rt := &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract = rt, st, api.DaemonAPIVersion()
 	// The teardown records the release through the supervisor's store, as the daemon's does.

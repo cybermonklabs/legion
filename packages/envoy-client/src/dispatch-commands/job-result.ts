@@ -34,6 +34,8 @@ export interface JobResultIo {
   readonly resultBound?: ResultBound | undefined;
   /** Where a dry run with `--token-file` names the credential it chose (`tokenFileLine`). */
   stderr(text: string): void;
+  /** The `User-Agent` every Dispatch request of the call sends (`dispatchCommandUserAgent`). */
+  readonly userAgent?: string | undefined;
 }
 
 /**
@@ -163,6 +165,7 @@ export async function jobResultCommand(
       withinMs: Math.min(DISPATCH_WRITE_RETRY.withinMs, bound.totalMs - bound.reserveMs),
       inFlightWithinMs: bound.totalMs - bound.reserveMs,
     },
+    userAgent: io.userAgent,
   });
   for (;;) {
     try {
