@@ -120,12 +120,15 @@
 #                   <primary|second>      the one word that source is named by, for a call site
 #                                         that must write no source word of its own.
 #   ci_tools_rows                         every row's name, in the manifest's own order.
-#   ci_tools_mirror_rows <machine>        the names of the `ghcr-mirror` rows built for that
+#   ci_tools_mirror_rows <machine> [<part>]
+#                                         the names of the `ghcr-mirror` rows built for that
 #                                         machine, x86_64 or aarch64, in the manifest's own
-#                                         order. It refuses a ghcr-mirror row built for neither
-#                                         by name, and a machine no such row is built for, so
-#                                         the two machines' calls together read every such row
-#                                         once.
+#                                         order: all of them with no part (the tool-fallback
+#                                         job's blob checks), or that part's contiguous chunk
+#                                         with a part (mirror-ci-tools.sh). It refuses a
+#                                         ghcr-mirror row built for neither by name, a machine
+#                                         no such row is built for, and a part outside its
+#                                         range or whose chunk is empty.
 #   ci_tools_github_url <url>             that URL with the CI_TOOLS_GITHUB_BASE seam in place
 #                                         of its https://github.com prefix.
 #   ci_tools_curl <file> <max_time>
@@ -480,15 +483,18 @@ PY
   [ -z "$names" ] || printf '%s\n' "$names"
 }
 
-# ci_tools_mirror_rows <x86_64|aarch64>: the names of the `ghcr-mirror` rows built for that
-# machine, in the manifest's own order.
-# The package's copy is filled and checked one machine at a time, by a step per machine in
-# ci.yaml's ci-images job (.github/scripts/mirror-ci-tools.sh) and in its tool-fallback job (its
-# blob checks), because each of those reads costs a ladder per row and the ten rows of both
-# machines in one step would put the ci-images job past the 360 minutes a GitHub-hosted job may
-# run (.github/ci-budgets.md, "The ci-images job's ceiling and the tool copy"). This is the one
-# reading of which rows a machine's step reads, so the filler and the check cannot split the
-# manifest two ways.
+# ci_tools_mirror_rows <x86_64|aarch64> [<part>]: the names of the `ghcr-mirror` rows built for
+# that machine, in the manifest's own order — all of them when no part is given, or that part's
+# contiguous chunk when a part is given.
+# The tool-fallback job's two blob checks call it with no part, reading a machine's whole list.
+# ci.yaml's ci-images job fills each machine in parts (.github/scripts/mirror-ci-tools.sh),
+# because a cold fill of all of a machine's rows in one step would put that job past the
+# 360 minutes a GitHub-hosted job may run (.github/ci-budgets.md, "The ci-images job's ceiling
+# and the tool copy"). With n rows for a machine and N = PARTS parts, part p (1..N) takes rows
+# (p - 1) * ceil(n / N) .. p * ceil(n / N) - 1, so no part holds more than ceil(n / N) rows and
+# the parts together cover every row once. A part outside 1..N, or whose chunk is empty, is
+# refused by name, so no step reads nothing in silence. This is the one reading of both splits,
+# so the filler and the check cannot split the manifest two ways.
 # A row's machine is read twice, and the two readings must agree. Its name is the first:
 # `<tool>-aarch64` is the arm64 build of the `<tool>` row (.github/scripts/check-ci-tools.sh's
 # rule 2 holds the pair to one version), and every install action reads the one or the other
@@ -503,13 +509,18 @@ PY
 # none; and a machine no row is built for is refused too, since a step that reads nothing proves
 # nothing about the copy.
 ci_tools_mirror_rows() {
-  if [ "$#" -ne 1 ]; then
-    ci_tools__error "ci_tools_mirror_rows takes a machine, x86_64 or aarch64, and this call gave $#"
+  if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+    ci_tools__error "ci_tools_mirror_rows takes a machine, x86_64 or aarch64, and an optional part, and this call gave $#"
     return 1
   fi
-  local manifest names
+  local manifest names has_part=0 part=""
+  if [ "$#" -eq 2 ]; then
+    has_part=1
+    part=$2
+  fi
   manifest=$(ci_tools__manifest) || return 1
-  names=$(CI_TOOLS_MACHINE="$1" CI_TOOLS_FILE="$manifest" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+  names=$(CI_TOOLS_MACHINE="$1" CI_TOOLS_HAS_PART="$has_part" CI_TOOLS_PART="$part" \
+    CI_TOOLS_FILE="$manifest" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
 import os
 import re
 import sys
@@ -519,15 +530,29 @@ import yaml
 # The words a release asset names each machine with, and the suffix of a row built for it.
 WORDS = {"x86_64": ("x86_64", "amd64", "x64"), "aarch64": ("aarch64", "arm64")}
 ARM64_SUFFIX = "-aarch64"
+# The one count of parts per machine for the tool copy (.github/ci-budgets.md, "The ci-images
+# job's ceiling and the tool copy").
+PARTS = 2
 
 path = os.environ["CI_TOOLS_FILE"]
 want = os.environ["CI_TOOLS_MACHINE"]
+has_part = os.environ["CI_TOOLS_HAS_PART"] == "1"
+part_raw = os.environ["CI_TOOLS_PART"]
 if want not in WORDS:
     sys.stderr.write(
         f"::error::ci-tools: ci_tools_mirror_rows reads the ghcr-mirror rows of x86_64 or aarch64, "
         f"and this call asked for '{want}'\n"
     )
     raise SystemExit(1)
+part_index = None
+if has_part:
+    if not part_raw.isascii() or not part_raw.isdigit() or not 1 <= int(part_raw) <= PARTS:
+        sys.stderr.write(
+            f"::error::ci-tools: ci_tools_mirror_rows takes a part in 1..{PARTS}, "
+            f"and this call asked for '{part_raw}'\n"
+        )
+        raise SystemExit(1)
+    part_index = int(part_raw)
 try:
     with open(path) as handle:
         document = yaml.safe_load(handle) or {}
@@ -572,6 +597,17 @@ if not picked:
         f"reads that machine's rows would read nothing: add the rows, or take the step out\n"
     )
     raise SystemExit(1)
+if part_index is not None:
+    total = len(picked)
+    chunk = (total + PARTS - 1) // PARTS
+    picked = picked[(part_index - 1) * chunk : part_index * chunk]
+    if not picked:
+        sys.stderr.write(
+            f"::error::ci-tools: {path} leaves part '{part_raw}' of 1..{PARTS} for {want} empty "
+            f"({total} row(s) in {PARTS} parts of at most {chunk}), so the step that reads it "
+            f"would read nothing: add rows, or take the part out\n"
+        )
+        raise SystemExit(1)
 print("\n".join(picked))
 PY
   ) || return 1

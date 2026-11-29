@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
-# Copies every image .github/ci-images.yaml names an upstream for into the package that file's
-# `registry:` names, so no CI job fetches an image from a third-party registry
+# Copies one part of the images .github/ci-images.yaml names an upstream for into the package that
+# file's `registry:` names, so no CI job fetches an image from a third-party registry
 # (sjawhar/legion#2512). `crane copy` keeps the manifest digest, so a copy's digest is its
 # upstream's digest, and every consumer names that one string. A row carrying `built:` where a
 # copied row carries `upstream:` is an image this repository builds rather than copies:
 # .github/workflows/browser-image.yaml builds and pushes it, this script copies nothing for it,
 # and the package mode of .github/scripts/check-ci-images.sh is what reads whether the package
 # holds it.
+#
+# ONE PART A RUN. The rows of .github/ci-images.yaml are split into contiguous parts in the
+# manifest's own order by `.github/scripts/ci_images.py#mirror_part_rows`, built rows included
+# (they cost nothing), so each step stays inside the ci-images job's ceiling (.github/ci-budgets.md,
+# "The ci-images job's ceiling and the tool copy"). A part outside the helper's range, or whose
+# chunk is empty, is refused by name before any registry read.
 #
 # Per row: `crane digest <registry>:<tag>` reads the digest the tag points at now. A tag that
 # already points at the row's digest is held, and nothing is copied, so the common run copies
@@ -55,17 +61,22 @@
 # It prints one line for each row the package already holds, two for each row it copies (the
 # copy it starts, then the digest that copy landed at), one for each row this repository builds
 # rather than copies, one more before either copy line for each library/golang row (the
-# reference it read and the Go those bytes carry), and one summary line at the end, which
-# accounts for every row. It copies with `crane` from PATH (.github/actions/install-crane
-# installs it) under a login that may write the package.
+# reference it read and the Go those bytes carry), and one summary line at the end, which accounts
+# for this part's rows. It copies with `crane` from PATH (.github/actions/install-crane installs
+# it) under a login that may write the package.
 #
-# Run from anywhere: .github/scripts/mirror-ci-images.sh
-# CI runs it in ci.yaml's ci-images job, before the package mode of
+# Run from anywhere: .github/scripts/mirror-ci-images.sh <part>
+# CI runs it in ci.yaml's ci-images job, one step per part, before the package mode of
 # .github/scripts/check-ci-images.sh reads the package in that same job. That job is the one
 # copy path. Its tests are in ci.yaml's test job.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
+if [ "$#" -ne 1 ]; then
+  echo "::error file=.github/scripts/mirror-ci-images.sh::this run copies one part of .github/ci-images.yaml, and takes that part as its one argument; this call gave $#, so it reads nothing and copies nothing." >&2
+  exit 1
+fi
+part=$1
 
 if ! command -v crane >/dev/null 2>&1; then
   echo "::error file=.github/scripts/mirror-ci-images.sh::crane is not on PATH, and this script copies with it. Run .github/actions/install-crane first." >&2
@@ -81,11 +92,13 @@ fi
 # The reference grammar is .github/scripts/ci_images.py's, beside this script in the repository
 # it copies for, which PYTHONPATH names: the gate reads a row's upstream with the same two
 # functions, so a row it counts as the library/golang row is a row this script checks.
+# `.github/scripts/ci_images.py#mirror_part_rows` owns the split of rows into parts.
 # PYTHONDONTWRITEBYTECODE keeps the imports from leaving a __pycache__ in the tree.
-rows=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 - <<'PY'
+rows=$(CI_IMAGES_PART="$part" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 - <<'PY'
+import os
 import yaml
 
-from ci_images import BUILT, row_kind, upstream_parts
+from ci_images import BUILT, mirror_part_rows, row_kind, upstream_parts
 
 GOLANG = "library/golang"
 # Which kind a row is, is ci_images.row_kind's, the one reader of that every script of this
@@ -97,9 +110,13 @@ GOLANG = "library/golang"
 # 1 says which of the four shapes it is; this script's own refusal below only has to stop the
 # copy.
 
-document = yaml.safe_load(open(".github/ci-images.yaml"))
+document = yaml.safe_load(open(".github/ci-images.yaml")) or {}
 registry = document["registry"]
-for row in document["images"]:
+try:
+    selected = mirror_part_rows(document.get("images") or [], os.environ["CI_IMAGES_PART"])
+except ValueError as error:
+    raise SystemExit(f"::error file=.github/ci-images.yaml::{error}")
+for row in selected:
     kind_and_source = row_kind(row)
     if kind_and_source is None:
         raise SystemExit(
@@ -184,9 +201,12 @@ while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
   # The one registry read here that is not retried, and the only one whose failure is an answer:
   # a tag the package does not hold is what `crane digest` refuses, and that refusal is the
   # signal to copy. Five attempts here would sleep 150 s for every row the package lacks, which
-  # is the path that then copies. A 5xx costs a copy of bytes the package already held instead,
-  # and that copy is retried and its digest checked.
-  have=$(crane digest "$registry:$tag" 2>/dev/null || true)
+  # is the path that then copies. Bounded at 60 s, the metadata bound this script uses above:
+  # go-containerregistry's default transport sets dial and TLS-handshake timeouts but no
+  # response-header timeout, so a registry that accepts the connection and sends nothing would
+  # hold the step to its limit. A 5xx or a stall now reads as not held and goes to the retried
+  # copy instead, whose digest is checked after it lands.
+  have=$(timeout 60 crane digest "$registry:$tag" 2>/dev/null || true)
   if [ "$have" = "$digest" ]; then
     # The Go check on the package's own copy: `crane copy` kept the manifest digest, so those
     # are this row's bytes under this row's digest, and a run that copies nothing — the common
@@ -204,12 +224,9 @@ while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
     check_go "$source" "$claimed_go" "${source%@*}"
   fi
   echo "copy   $source -> $registry:$tag"
-  # 300 s per attempt. When that bound was written, the ci-images job had a budget of 15 minutes
-  # to copy each row this loop copies onto a package that held none, then 13 rows, so a row's
-  # copy had under 70 s, and the bound is over four times that. This loop copies every row of
-  # .github/ci-images.yaml but the ones the `built` arm above skips; the step that runs it is
-  # held to this loop's own retry arithmetic, which the comment above that step's key in
-  # .github/workflows/ci-job-ci-images.yaml derives.
+  # 300 s per attempt, twelve times the 25 s measured maximum of the ci-images job's image half
+  # (.github/workflows/ci-job-ci-images.yaml). Each image copy step is priced at a cold fill of
+  # its part's rows (.github/ci-budgets.md, "The ci-images job's ceiling and the tool copy").
   retry_fetch "the copy of $source" 300 -- crane copy "$source" "$registry:$tag"
   have=$(retry_fetch "the digest of $registry:$tag" 60 -- crane digest "$registry:$tag")
   if [ "$have" != "$digest" ]; then
@@ -219,4 +236,4 @@ while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
   echo "copied $registry:$tag $digest"
   copied=$((copied + 1))
 done <<<"$rows"
-echo "$held row(s) already in the package, $copied copied, $built built by this repository"
+echo "part $part: $held row(s) already in the package, $copied copied, $built built by this repository"

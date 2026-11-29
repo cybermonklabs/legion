@@ -9,10 +9,10 @@
 # the push went to and not against the path the registry base carries, a row whose second source
 # this repository reads from no service stops the run where that read failed, a run with no
 # push credential refuses before it reads anything, a run fills the ghcr-mirror rows of the one
-# machine its argument names and the two machines' runs fill each row once between them, and a
-# ghcr-mirror row built for neither machine, a machine no row is built for, a machine this
-# script does not read and a run that names no machine are each refused before the package is
-# asked anything.
+# machine and part its arguments name, the parts together cover every row once (including a
+# seven-row fixture split 4 + 3), and a ghcr-mirror row built for neither machine, a machine no
+# row is built for, a machine this script does not read, a part outside 1..2 or empty, and a run
+# that names too few arguments are each refused before the package is asked anything.
 #
 # NO CASE REACHES THE NETWORK. Each case starts an HTTP origin of its own on 127.0.0.1, at a port
 # the kernel picks. It answers the registry API at its root, as ghcr.io does, and under /ghcr as
@@ -495,12 +495,12 @@ fixture() {
   base="http://127.0.0.1:$(cat "$work/$name/port")"
 }
 
-# The machine run_mirror hands the script as its one argument: x86_64, which every fixture row
-# but the arm64 and riscv64 ones is built for. A case that runs another sets it and puts it back.
-mirror_machine=(x86_64)
+# The machine and part run_mirror hands the script: x86_64 part 1, which every single-row x86_64
+# fixture fits in. A case that runs another machine or part sets it and puts it back.
+mirror_args=(x86_64 1)
 
 # run_mirror [environment assignment…]: the script under test against this case's tree and
-# origin, for the machine mirror_machine names. Sets `out` to the combined output and `status` to
+# origin, for the arguments mirror_args names. Sets `out` to the combined output and `status` to
 # the exit code. Not a subshell, so both survive the call. It sets CI_TOOLS_REDIRECT_HTTP=1,
 # which would let the helper follow a redirect to this file's http store and which no workflow
 # sets, as .github/scripts/ci-tools.test.sh explains; the script asks the helper to follow none,
@@ -517,7 +517,7 @@ run_mirror() {
     GITHUB_TOKEN=fixture-password \
     PATH="$work/bin:$PATH" \
     RUNNER_TEMP="$runner_temp" \
-    "$@" "$root/.github/scripts/mirror-ci-tools.sh" ${mirror_machine[@]+"${mirror_machine[@]}"} 2>&1)
+    "$@" "$root/.github/scripts/mirror-ci-tools.sh" ${mirror_args[@]+"${mirror_args[@]}"} 2>&1)
   status=$?
   set -e
 }
@@ -774,15 +774,15 @@ check "says of no row that it needs no copy" "$(is "$(contains "$out" 'needs no 
 check "and prints no summary line" "$(is "$(contains "$out" 'row(s) held')" false)"
 
 echo "case: a run fills its own machine's rows, and the other machine's run the rest"
-# ci.yaml's ci-images job runs the script once per machine. Each run names the rows its machine
-# is built for, fills those, and asks the package and the release host nothing about the other
-# machine's row, so the two runs fill each ghcr-mirror row once between them; an npm row is
-# named by both, since neither has anything to fill for it.
+# ci.yaml's ci-images job runs the script by machine and part. Each run names the machine, part
+# and rows it fills, and asks the package and the release host nothing about the other machine's
+# row, so the runs fill each ghcr-mirror row once between them; an npm row is named by both, since
+# neither has anything to fill for it.
 fixture one-machine-a-run whole whole-aarch64 packaged
 run_mirror
 check "the x86_64 run exits 0" "$(is "$status" 0)"
-check "names the one row its machine is built for" \
-  "$(contains "$out" '^x86_64: this run fills the copy of whole$')"
+check "names the machine, part and row" \
+  "$(contains "$out" '^x86_64 part 1: this run fills the copy of whole$')"
 check "fills that row" "$(contains "$out" "^filled whole sha256:$WHOLE ($WHOLE_TAG)\$")"
 check "says nothing of the arm64 row" "$(is "$(contains "$out" 'whole-aarch64')" false)"
 check "names the npm row" "$(contains "$out" '^none packaged needs no copy')"
@@ -792,12 +792,12 @@ check "asks the package about its own row alone" \
   "$(is "$(requests HEAD)" "HEAD blob sha256:$WHOLE HEAD manifest $WHOLE_TAG HEAD blob sha256:$WHOLE ")"
 check "and reads its own asset alone" "$(is "$(requests 'GET asset')" "GET asset /$WHOLE_ASSET ")"
 : > "$log"
-mirror_machine=(aarch64)
+mirror_args=(aarch64 1)
 run_mirror
-mirror_machine=(x86_64)
+mirror_args=(x86_64 1)
 check "the aarch64 run exits 0" "$(is "$status" 0)"
-check "names the one row its machine is built for" \
-  "$(contains "$out" '^aarch64: this run fills the copy of whole-aarch64$')"
+check "names the machine, part and row" \
+  "$(contains "$out" '^aarch64 part 1: this run fills the copy of whole-aarch64$')"
 check "fills that row" "$(contains "$out" "^filled whole-aarch64 sha256:$ARM ($ARM_TAG)\$")"
 check "says nothing of the x86_64 row" "$(is "$(contains "$out" '^\(held\|filled\|cold\) whole ')" false)"
 check "names the npm row too" "$(contains "$out" '^none packaged needs no copy')"
@@ -806,6 +806,56 @@ check "asks the package about its own row alone" \
 check "and reads its own asset alone" "$(is "$(requests 'GET asset')" "GET asset /$ARM_ASSET ")"
 check "the package now holds each row's layer and config, one row from each run, and nothing else" \
   "$(is "$(cd "$state/blobs" && ls | sort | tr '\n' ' ')" "$(printf 'sha256:%s\n' "$WHOLE" "$ARM" "$WHOLE_CONFIG" "$(config_digest "$ARM")" | sort | tr '\n' ' ')")"
+check "and left no temporary file" "$(is "$(temporary_files)" "")"
+
+echo "case: seven x86_64 rows split 4 + 3 across the two parts and cover every row once"
+fixture seven-rows-split
+expected_blobs=()
+for idx in 1 2 3 4 5 6 7; do
+  payload="$work/payloads/tool-$idx.tar.gz"
+  printf 'the bytes of tool %s\n' "$idx" > "$payload"
+  digest=$(digest_of "$payload")
+  asset_path="example/tool$idx/releases/download/v1.0.0/tool${idx}_linux_amd64.tar.gz"
+  mkdir -p "$state/assets/$(dirname "$asset_path")"
+  cp "$payload" "$state/assets/$asset_path"
+  cat >> "$root/.github/ci-tools.yaml" <<YAML
+  - name: tool$idx
+    version: 1.0.0
+    digest: $digest
+    digest_of: fixture tool $idx tarball
+    primary_source: github-release
+    primary: https://github.com/$asset_path
+    second_source: ghcr-mirror
+    max_time: 7
+    mirror_from: https://github.com/$asset_path
+    mirror_member: ""
+YAML
+  expected_blobs+=("sha256:$digest" "sha256:$(config_digest "$digest")")
+done
+
+mirror_args=(x86_64 1)
+run_mirror
+check "part 1 exits 0" "$(is "$status" 0)"
+check "part 1 names its four rows" \
+  "$(contains "$out" '^x86_64 part 1: this run fills the copy of tool1 tool2 tool3 tool4$')"
+check "part 1 counts four filled rows" \
+  "$(contains "$out" '^0 ghcr-mirror row(s) held, 4 filled, 0 cold, and 0 row(s) that need no copy$')"
+check "part 1 fetched only tool1..tool4 assets" \
+  "$(is "$(requests 'GET asset')" "GET asset /example/tool1/releases/download/v1.0.0/tool1_linux_amd64.tar.gz GET asset /example/tool2/releases/download/v1.0.0/tool2_linux_amd64.tar.gz GET asset /example/tool3/releases/download/v1.0.0/tool3_linux_amd64.tar.gz GET asset /example/tool4/releases/download/v1.0.0/tool4_linux_amd64.tar.gz ")"
+: > "$log"
+
+mirror_args=(x86_64 2)
+run_mirror
+mirror_args=(x86_64 1)
+check "part 2 exits 0" "$(is "$status" 0)"
+check "part 2 names its three rows" \
+  "$(contains "$out" '^x86_64 part 2: this run fills the copy of tool5 tool6 tool7$')"
+check "part 2 counts three filled rows" \
+  "$(contains "$out" '^0 ghcr-mirror row(s) held, 3 filled, 0 cold, and 0 row(s) that need no copy$')"
+check "part 2 fetched only tool5..tool7 assets" \
+  "$(is "$(requests 'GET asset')" "GET asset /example/tool5/releases/download/v1.0.0/tool5_linux_amd64.tar.gz GET asset /example/tool6/releases/download/v1.0.0/tool6_linux_amd64.tar.gz GET asset /example/tool7/releases/download/v1.0.0/tool7_linux_amd64.tar.gz ")"
+check "the two parts together filled every row's layer and config once, and nothing else" \
+  "$(is "$(cd "$state/blobs" && ls | sort | tr '\n' ' ')" "$(printf '%s\n' "${expected_blobs[@]}" | sort | tr '\n' ' ')")"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
 
 echo "case: a ghcr-mirror row built for neither machine"
@@ -820,9 +870,9 @@ check "names the row, what its name reads and what its asset names" \
   "$(contains "$out" "^::error::ci-tools: whole-riscv64: this ghcr-mirror row is filled and checked by no machine's step. Its name reads x86_64 .* and the asset its copy is filled from, 'whole_linux_riscv64.tar.gz', names neither x86_64 nor aarch64")"
 check "fills nothing" "$(is "$(contains "$out" '^\(held\|filled\|cold\) ')" false)"
 check "and asks the package nothing" "$(is "$(cat "$log")" "")"
-mirror_machine=(aarch64)
+mirror_args=(aarch64 1)
 run_mirror
-mirror_machine=(x86_64)
+mirror_args=(x86_64 1)
 check "the aarch64 run fails" "$(is "$status" 1)"
 check "naming the same row" \
   "$(contains "$out" "^::error::ci-tools: whole-riscv64: this ghcr-mirror row is filled and checked by no machine's step")"
@@ -830,9 +880,9 @@ check "and asks the package nothing either" "$(is "$(cat "$log")" "")"
 
 echo "case: a machine no ghcr-mirror row is built for"
 fixture no-row-of-the-machine whole
-mirror_machine=(aarch64)
+mirror_args=(aarch64 1)
 run_mirror
-mirror_machine=(x86_64)
+mirror_args=(x86_64 1)
 check "fails" "$(is "$status" 1)"
 check "names the machine" \
   "$(contains "$out" "^::error::ci-tools: .github/ci-tools.yaml holds no ghcr-mirror row built for aarch64, so the step that reads that machine's rows would read nothing")"
@@ -840,22 +890,44 @@ check "and asks the package nothing" "$(is "$(cat "$log")" "")"
 
 echo "case: a machine this script does not read"
 fixture unknown-machine whole
-mirror_machine=(riscv64)
+mirror_args=(riscv64 1)
 run_mirror
-mirror_machine=(x86_64)
+mirror_args=(x86_64 1)
 check "fails" "$(is "$status" 1)"
 check "names the machine and the two it reads" \
   "$(contains "$out" "^::error::ci-tools: ci_tools_mirror_rows reads the ghcr-mirror rows of x86_64 or aarch64, and this call asked for 'riscv64'\$")"
 check "and asks the package nothing" "$(is "$(cat "$log")" "")"
 
-echo "case: a run that names no machine"
-fixture no-machine whole
-mirror_machine=()
+echo "case: a part outside the range or empty is refused by name"
+fixture bad-parts whole
+for bad in 0 3 nope; do
+  mirror_args=(x86_64 "$bad")
+  run_mirror
+  check "part '$bad' fails" "$(is "$status" 1)"
+  check "part '$bad' names the part and range" \
+    "$(contains "$out" "^::error::ci-tools: ci_tools_mirror_rows takes a part in 1\.\.2, and this call asked for '$bad'\$")"
+done
+# One x86_64 row splits ceil(1/2) = 1 per part, so part 2 is empty and refused by name.
+mirror_args=(x86_64 2)
 run_mirror
-mirror_machine=(x86_64)
-check "fails" "$(is "$status" 1)"
-check "refuses in one sentence" \
-  "$(is "$out" "::error file=.github/ci-tools.yaml::this run fills the copy of one machine's ghcr-mirror rows, and takes that machine, x86_64 or aarch64, as its one argument; this call gave 0, so it reads nothing and fills nothing.")"
-check "and asks the package nothing" "$(is "$(cat "$log")" "")"
+mirror_args=(x86_64 1)
+check "empty part 2 fails" "$(is "$status" 1)"
+check "names part 2 and the range" \
+  "$(contains "$out" "^::error::ci-tools: .github/ci-tools.yaml leaves part '2' of 1\.\.2 for x86_64 empty")"
+check "and none of those calls asked the package anything" "$(is "$(cat "$log")" "")"
 
+echo "case: a run that names no machine or no part"
+fixture no-machine whole
+mirror_args=()
+run_mirror
+check "zero arguments fail" "$(is "$status" 1)"
+check "refuses zero arguments in one sentence" \
+  "$(is "$out" "::error file=.github/ci-tools.yaml::this run fills the copy of one part of one machine's ghcr-mirror rows, and takes the machine, x86_64 or aarch64, and the part as its two arguments; this call gave 0, so it reads nothing and fills nothing.")"
+mirror_args=(x86_64)
+run_mirror
+mirror_args=(x86_64 1)
+check "one argument fails" "$(is "$status" 1)"
+check "refuses one argument in one sentence" \
+  "$(is "$out" "::error file=.github/ci-tools.yaml::this run fills the copy of one part of one machine's ghcr-mirror rows, and takes the machine, x86_64 or aarch64, and the part as its two arguments; this call gave 1, so it reads nothing and fills nothing.")"
+check "and asks the package nothing" "$(is "$(cat "$log")" "")"
 summary "mirror-ci-tools.sh"

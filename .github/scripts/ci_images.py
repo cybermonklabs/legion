@@ -1,7 +1,8 @@
 """How this repository reads .github/ci-images.yaml: the grammar of a container image
 reference, the repository a row names with Docker Hub's implicit `library/` written out, the
-kind of row it is, the tag that kind and its digest give it, and, for a row this repository
-builds, the hash of the whole recipe its image is built from.
+kind of row it is, the tag that kind and its digest give it, the split of its rows into copy
+parts, and, for a row this repository builds, the hash of the whole recipe its image is built
+from.
 
 check-ci-images.sh, mirror-ci-images.sh, check-bun-version.sh and check-playwright-version.sh,
 and the `row` and `record` steps of .github/workflows/browser-image.yaml, import it from the
@@ -18,6 +19,7 @@ upstream tag it has not got.
 import hashlib
 import re
 from pathlib import Path, PurePosixPath
+from typing import Sequence, TypeVar
 
 # ---------------------------------------------------------------- reference grammar
 HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]+)?")
@@ -120,6 +122,49 @@ def row_tag(kind: str, source: str, digest: str) -> str:
     _, path, carried, _ = upstream_parts(source)
     parts = [part for part in (path.rpartition("/")[2], carried, short) if part]
     return "-".join(parts)
+
+
+# ---------------------------------------------------------------- splitting rows into copy parts
+# The one count of parts for the image copy (.github/ci-budgets.md, "The ci-images job's ceiling
+# and the tool copy"). mirror-ci-images.sh reads every part through mirror_part_rows below so
+# every row goes to exactly one part and no step reads nothing in silence.
+IMAGE_COPY_PARTS = 3
+T = TypeVar("T")
+
+
+def mirror_part_rows(rows: Sequence[T], part: str) -> list[T]:
+    """The contiguous chunk of `rows` belonging to `part` (1..IMAGE_COPY_PARTS), in the
+    manifest's own order.
+
+    With n rows and N = IMAGE_COPY_PARTS parts, part p (1..N) takes rows
+    (p - 1) * ceil(n / N) .. p * ceil(n / N) - 1, so no part holds more than ceil(n / N) rows
+    and the parts together cover every row once. Refuses a part outside 1..IMAGE_COPY_PARTS and
+    a part whose chunk is empty, naming the part given and the range.
+    """
+    if not isinstance(part, str) or not part.isascii() or not part.isdigit():
+        raise ValueError(
+            f"mirror-ci-images takes a part in 1..{IMAGE_COPY_PARTS}, "
+            f"and this call asked for '{part}'"
+        )
+    index = int(part)
+    if not 1 <= index <= IMAGE_COPY_PARTS:
+        raise ValueError(
+            f"mirror-ci-images takes a part in 1..{IMAGE_COPY_PARTS}, "
+            f"and this call asked for '{part}'"
+        )
+    total = len(rows)
+    if total == 0:
+        raise ValueError(
+            f"this file holds no row, so part '{part}' of 1..{IMAGE_COPY_PARTS} has nothing to copy"
+        )
+    chunk = (total + IMAGE_COPY_PARTS - 1) // IMAGE_COPY_PARTS
+    picked = list(rows[(index - 1) * chunk : index * chunk])
+    if not picked:
+        raise ValueError(
+            f"part '{part}' of 1..{IMAGE_COPY_PARTS} has no rows to copy "
+            f"({total} row(s) in {IMAGE_COPY_PARTS} parts of at most {chunk} leaves part {index} empty)"
+        )
+    return picked
 
 
 # ---------------------------------------------------------------- a built row's build recipe

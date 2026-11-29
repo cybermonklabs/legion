@@ -608,12 +608,12 @@ wrote the proxy ones.
 
 ## What each blob check costs
 
-One blob check per machine, as the filler runs one per machine in the ci-images job: each step
-runs .github/scripts/tool-fallback-package-blobs.sh with its machine, which reads the ghcr-mirror
-rows built for that machine with ci_tools_mirror_rows, the one reading of that split both sides
-make, so every ghcr-mirror row is checked by exactly one of the two steps or both fail
-(.github/ci-budgets.md, "The ci-images job's ceiling and the tool copy", says why the reads are
-split). Each step's own retry arithmetic is read off the script's loop rather than taken as one
+One blob check per machine, while the filler in the ci-images job splits each machine's rows into
+two parts: each step runs .github/scripts/tool-fallback-package-blobs.sh with its machine, which
+calls ci_tools_mirror_rows with no part to read all of that machine's ghcr-mirror rows, using the
+one reading of the machine split both sides share, so every ghcr-mirror row is checked by exactly
+one of the two steps or both fail (.github/ci-budgets.md, "The ci-images job's ceiling and the
+tool copy", says why the reads are split). Each step's own retry arithmetic is read off the script's loop rather than taken as one
 ladder: the anonymous pull token, at the 60 s an attempt .github/scripts/ci-tools.sh's token
 helper defaults to, 427 s; and one HEAD per ghcr-mirror row of its machine, through
 ci_tools_registry_head with `--follow`, whose two requests - the package's answer and the read

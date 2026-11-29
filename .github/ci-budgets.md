@@ -156,27 +156,50 @@ A step budget at or under that step's own arithmetic would cancel it in the midd
 
 ## The ci-images job's ceiling and the tool copy
 
-The tool copy is this job's slowest retried step, and its arithmetic is derived here once, for the steps' budgets and the job's ceiling both.
-Every request .github/scripts/mirror-ci-tools.sh makes rides the one ladder .github/scripts/ci-tools.sh holds (dispatch://INFRA-1545, R2), and each of its requests costs the ceiling .github/scripts/ci-tools.sh derives for that request's own bound in the block on its `--retry-max-time`
+THE RULE, ONCE.
+A script in the ci-images job that loops over manifest rows takes a part, and one helper, the one reading of the split, gives each part its rows: `.github/scripts/ci_images.py#mirror_part_rows` (`.github/scripts/ci_images.py#IMAGE_COPY_PARTS` = 3) for the image copy, and `.github/scripts/ci-tools.sh#ci_tools_mirror_rows` (2 parts per machine) for the tool copy.
+Parts are contiguous chunks in the manifest's own order: with n rows and N parts, part p (1..N) takes rows `(p - 1) * ceil(n / N) .. p * ceil(n / N) - 1`, so no part holds more than `ceil(n / N)` rows and every row goes to exactly one part.
+Each helper refuses a part outside its range and a part whose chunk is empty, naming the part given and the range in a `::error::` line, so a step can never read nothing in silence.
+Each copy step is priced at a cold fill of its own part's rows at this head, and the job's ceiling is 1500 s plus its slowest step, under GitHub's 360-minute (21600 s) hosted-job limit.
+A change that adds a row prices again the step that takes it, and adds a part when a step would pass what the job's ceiling can hold (`1500 + step <= 21600 s`).
+Comments above the keys in `.github/workflows/ci-job-ci-images.yaml` cite this section rather than repeat it.
+Each figure is derived by hand here, and dispatch://INFRA-6158 adds the check that holds them.
+
+THE IMAGE COPY (`.github/scripts/mirror-ci-images.sh`).
+Each copied row of `.github/ci-images.yaml` costs: its unretried initial `crane digest`, bounded at 60 s (`timeout 60`), because go-containerregistry's default transport sets dial and TLS-handshake timeouts with no response-header timeout; `crane copy` at `5 x 300 + 150 = 1650 s`; and the read-back `crane digest` at `5 x 60 + 150 = 450 s` — `60 + 1650 + 450 = 2160 s` per copied row.
+A `built` row counts in the split and costs 0 s, because this script copies nothing and reads no registry for it.
+Each tagged `library/golang` row adds one `crane config` ladder of `5 x 60 + 150 = 450 s`, read in either the held branch or the copied branch, never both.
+At this head `.github/ci-images.yaml` holds 20 rows (19 copied, 1 built, and 1 tagged `library/golang` row).
+One step for all 20 would wait, cold, for `19 x 2160 + 450 = 41490 s`, past the 360-minute hosted-job limit.
+In three parts (`ceil(20 / 3) = 7`):
+part 1 takes 7 copied rows (`7 x 2160 = 15120 s`, a whole 252 min -> 253 min);
+part 2 takes 7 copied rows, including the tagged `library/golang` row (`7 x 2160 + 450 = 15570 s` -> 260 min);
+part 3 takes 5 copied rows and 1 built row (`5 x 2160 = 10800 s`, a whole 180 min -> 181 min).
+
+THE TOOL COPY (`.github/scripts/mirror-ci-tools.sh`).
+Every request `.github/scripts/mirror-ci-tools.sh` makes rides the one ladder `.github/scripts/ci-tools.sh` holds (dispatch://INFRA-1545, R2), and each costs the ceiling `.github/scripts/ci-tools.sh` derives for that request's own bound in the block on its `--retry-max-time`
 — 397 s at the 30 s a request carrying no asset bytes is given, 427 s at the `max_time: 60` of a request that carries them — and this paragraph derives neither.
 A ghcr-mirror row a run fills costs nine requests, none of its HEADs following a redirect
 — the two HEADs that read its state, the asset, the layer's POST and PUT, the config's POST and PUT, the manifest and the read-back, two of them carrying the asset's bytes
-— which is 2 x 427 + 7 x 397 = 3633 s.
-
-THE COPY IS FILLED ONE MACHINE AT A TIME, IN TWO STEPS, AND THE CEILING IS WHY.
-Main's #4313 gave each of the five ghcr-mirror rows (crane, changie, mise, jj and elan) an arm64 build of its own, `<tool>-aarch64`, so the manifest holds ten.
-One step that filled all ten would wait, cold, for 427 + 10 x 3633 = 36757 s, and the job's ceiling by the Budgets note's rule would be 1500 + 36757 = 38257 s -> 638 min, past the 360 minutes GitHub runs a job on one of its hosted runners: a ceiling the runner cannot honour is one the step's own ladder outlives, and the step would then end in GitHub's bare timeout line rather than naming the row that failed.
-So the job runs the script once per machine, `Fill the copy of every x86_64 tool asset the package does not hold` and `Fill the copy of every aarch64 tool asset the package does not hold`, and each run fills the five rows of its machine with the one token request, 427 + 5 x 3633 = 18592 s.
-Which rows a machine's run fills is read by `.github/scripts/ci-tools.sh#ci_tools_mirror_rows`, the one reading of that split, which the tool-fallback job's two blob checks read their rows with too:
+— which is `2 x 427 + 7 x 397 = 3633 s`.
+Each step adds its one `pull,push` token request, 427 s.
+Which rows a step fills is read by `.github/scripts/ci-tools.sh#ci_tools_mirror_rows`, the one reading of both the machine split and the part split:
 an `-aarch64` row is aarch64's and any other x86_64's, as the install actions read it from `uname -m`, and the asset the row's copy is filled from must name that machine as release assets do.
-It refuses, by name and in either machine's run, a ghcr-mirror row the two readings do not agree on, which is how a third machine's row would read, and it refuses a machine no row is built for, so every ghcr-mirror row is filled by exactly one of the two steps or both fail; nothing is skipped in silence.
-That is a cold fill, the run in which the package answers no request of a machine's five rows until every ladder is exhausted, and it is what each step can wait for.
-Each step that runs .github/scripts/mirror-ci-tools.sh is priced at those 18592 s since round 37 of dispatch://INFRA-1545, in place of the one `ci_tools_fetch` it was priced at before, then 1281 s, a figure that left the step's loop of requests out; the figure is derived by hand here, and dispatch://INFRA-6158 adds the check that holds it.
-Each step has a 310-minute limit, the next whole minute above 18592 s. The first sum in .github/ci-budgets.md#the-budgets-note is 1500 + 18592 = 20092 s, which rounds to the job's 335 minutes.
-Two such steps in one job is the case that rule answers: a run in which both machines' fills meet a package that answers nothing is an outage of the package, where failing at the job's ceiling is the right end, and a fill that meets a transient fault spends its own ladder and no more.
-Until round 37 this note left the term out of the ceiling, to keep the job near two hours for every change the ci_images filter selects, and the step's own budget of 22 minutes cut a cold fill inside its first row.
+It refuses, by name and in every run, a ghcr-mirror row the two readings do not agree on, which is how a third machine's row would read, and a machine no row is built for.
+The tool-fallback job's two blob checks call it with no part to read each machine's whole list; `.github/scripts/mirror-ci-tools.sh` passes the part.
+At this head x86_64 holds 7 ghcr-mirror rows (crane, changie, gotestsum, mise, jj, elan and helm) and aarch64 holds 6 (the `-aarch64` rows of the first six; helm has no arm64 row).
+One step for x86_64 alone would wait, cold, for `427 + 7 x 3633 = 25858 s`, and one for aarch64 alone for `427 + 6 x 3633 = 22225 s`, both past the 360-minute (21600 s) hosted-job limit.
+In two parts per machine (four steps):
+x86_64 part 1 takes 4 rows (crane, changie, gotestsum, mise), `427 + 4 x 3633 = 14959 s` -> 250 min;
+x86_64 part 2 takes 3 rows (jj, elan, helm), `427 + 3 x 3633 = 11326 s` -> 189 min;
+aarch64 part 1 takes 3 rows (crane-aarch64, changie-aarch64, gotestsum-aarch64), `427 + 3 x 3633 = 11326 s` -> 189 min;
+aarch64 part 2 takes 3 rows (mise-aarch64, jj-aarch64, elan-aarch64), `427 + 3 x 3633 = 11326 s` -> 189 min.
 
-The package step's own budget is derived by hand in `.github/workflows/ci-job-ci-images.yaml`, and the job's ceiling held it too until the tool copy above it was priced:
+THE JOB CEILING AND THE PACKAGE READ.
+The slowest retried step of the job is image copy part 2 at 15570 s (260 min), above image copy part 1 (15120 s), x86_64 tool copy part 1 (14959 s), the three three-row tool copy parts (11326 s each), image copy part 3 (10800 s), the package read step (7050 s), ci-ok-report (2460 s) and install-crane (1708 s).
+The first sum in .github/ci-budgets.md#the-budgets-note is `1500 + 15570 = 17070 s`, which rounds to the job's 285 minutes (`JOB_TIMEOUT_MINUTES: 285`), above every step's retry arithmetic and rounded limit.
+Several copy steps in one job is the case that rule answers: a run in which more than one part meets a registry that answers nothing is an outage of that registry, where failing at the job's ceiling is the right end, and a part that meets a transient fault spends its own ladder and no more.
+The package step's own budget is derived by hand in `.github/workflows/ci-job-ci-images.yaml`:
 that step's reads are urllib's and subprocess's, inside the Python that .github/scripts/check-ci-images.sh runs.
 
 ## The tool-fallback-arm job

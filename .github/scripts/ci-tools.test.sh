@@ -1596,4 +1596,86 @@ for row in $real_rows; do
     "$(contains "$out" '^[0-9a-f]\{64\}$')"
 done
 
+echo "case: ci_tools_mirror_rows — whole machine list, 7 rows split 4 + 3, and refused parts"
+parts_manifest="$work/mirror-parts.yaml"
+cat > "$parts_manifest" <<YAML
+registry: $REGISTRY
+
+tools:
+  - name: t1
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/t1/releases/download/v1.0.0/t1_linux_amd64.tar.gz
+  - name: t2
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/t2/releases/download/v1.0.0/t2_linux_amd64.tar.gz
+  - name: t3
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/t3/releases/download/v1.0.0/t3_linux_amd64.tar.gz
+  - name: t4
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/t4/releases/download/v1.0.0/t4_linux_amd64.tar.gz
+  - name: t5
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/t5/releases/download/v1.0.0/t5_linux_amd64.tar.gz
+  - name: t6
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/t6/releases/download/v1.0.0/t6_linux_amd64.tar.gz
+  - name: t7
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/t7/releases/download/v1.0.0/t7_linux_amd64.tar.gz
+  - name: t1-aarch64
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/t1/releases/download/v1.0.0/t1_linux_arm64.tar.gz
+  - name: packaged
+    second_source: npm
+YAML
+saved_manifest=$manifest
+manifest=$parts_manifest
+
+run ci_tools_mirror_rows x86_64
+check "no-part call exits 0" "$(is "$status" 0)"
+check "no-part call prints all seven x86_64 rows in manifest order" \
+  "$(is "$out" $'t1\nt2\nt3\nt4\nt5\nt6\nt7')"
+
+run ci_tools_mirror_rows x86_64 1
+check "part 1 exits 0" "$(is "$status" 0)"
+check "part 1 gets the first four rows" "$(is "$out" $'t1\nt2\nt3\nt4')"
+part1=$out
+
+run ci_tools_mirror_rows x86_64 2
+check "part 2 exits 0" "$(is "$status" 0)"
+check "part 2 gets the last three rows" "$(is "$out" $'t5\nt6\nt7')"
+part2=$out
+check "the two parts together cover every x86_64 row once" \
+  "$(is "$(printf '%s\n%s\n' "$part1" "$part2")" $'t1\nt2\nt3\nt4\nt5\nt6\nt7')"
+
+for bad in 0 3 nope ""; do
+  run ci_tools_mirror_rows x86_64 "$bad"
+  check "part '$bad' fails" "$(is "$status" 1)"
+  check "part '$bad' names the part and range" \
+    "$(contains "$out" "^::error::ci-tools: ci_tools_mirror_rows takes a part in 1\.\.2, and this call asked for '$bad'\$")"
+done
+
+run ci_tools_mirror_rows aarch64 2
+check "empty part 2 for one-row aarch64 fails" "$(is "$status" 1)"
+check "names part 2 and range" \
+  "$(contains "$out" "^::error::ci-tools: .* leaves part '2' of 1\.\.2 for aarch64 empty")"
+
+manifest=$saved_manifest
+
+# Confirm the real repository manifest's whole list matches its two parts on both machines.
+for arch in x86_64 aarch64; do
+  run_real ci_tools_mirror_rows "$arch"
+  check "real $arch no-part call exits 0" "$(is "$status" 0)"
+  whole_arch=$out
+  run_real ci_tools_mirror_rows "$arch" 1
+  check "real $arch part 1 exits 0" "$(is "$status" 0)"
+  p1=$out
+  run_real ci_tools_mirror_rows "$arch" 2
+  check "real $arch part 2 exits 0" "$(is "$status" 0)"
+  p2=$out
+  check "real $arch parts 1 and 2 together match the no-part list" \
+    "$(is "$(printf '%s\n%s\n' "$p1" "$p2")" "$whole_arch")"
+done
+
 summary "ci-tools.sh"
