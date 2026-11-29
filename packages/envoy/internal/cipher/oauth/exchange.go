@@ -1358,22 +1358,21 @@ func developerBoxAnswerAged() error {
 // exchange opens its transaction (exchangeGrant). It reads the claims back off the session, so
 // what it checks is exactly what the token will carry.
 //
-// A token marked oauthwire.ClaimDeveloperBox can come from a person's sign-in on a machine, a
-// full or limited member's machine login, or a Dispatch sign-in. Every project it names must be
-// visible to its person and open to developer boxes (projectaccess.DeveloperBoxAsOf). If Dispatch
-// answers that a project is closing or private, projectAccess refuses the trade with invalid_target
-// and names that project. Renewal checks the same rule. On success, projectAccess returns the
-// oldest project answer's time so exchangeGrant can refuse to store the token if the answer ages
-// out. It returns the zero time if the token names no projects or is not marked.
+// A token from a person's sign-in on a machine, a full or limited member's machine login, or a
+// Dispatch sign-in carries oauthwire.ClaimDeveloperBox. After the checks for entry tokens below,
+// every remaining project must be visible to the token's person and open to developer boxes
+// (projectaccess.DeveloperBoxAsOf). If Dispatch answers that a project is closing or private,
+// projectAccess refuses the trade with invalid_target and names that project. Renewal checks the
+// same rule. On success, projectAccess returns the oldest project answer's time so exchangeGrant
+// can refuse to store the token if the answer ages out. If no such answer was needed, it returns
+// the zero time.
 //
 // These visibility checks make no separate request for the person's member kind. The broker
 // already verified a person's machine sign-in against BROKER_SIGNIN_DOMAIN or asked Dispatch
 // about the approver of a machine login or Dispatch sign-in trade (approverKind).
 //
-// With no check configured, a marked token naming projects is refused with the setting to fix.
-// If Dispatch cannot be reached, it is refused temporarily_unavailable. An unmarked token that
-// names a person keeps its visibility check (projectaccess.Visible, or projectaccess.ListAllowed
-// for the entry tokens below).
+// With no check configured, a developer-box token naming projects is refused with the setting
+// to fix. If Dispatch cannot be reached, it is refused temporarily_unavailable.
 //
 // A token an operator's entry maps to its person, a named token or a result entry's results
 // token: its one project must be one Dispatch says the entry's person sees, and a pairing
@@ -1419,7 +1418,6 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType string, s
 		return time.Time{}, oauth2.ErrServerError.WithWrap(err).WithDebugf("the decided projects %q do not parse: %v", stored, err)
 	}
 	access := p.exchange.Projects
-	developerBox, _ := session.Extra[oauthwire.ClaimDeveloperBox].(bool)
 	if (scope == oauthwire.ProjectScopeNamed && subjectTokenType != tokenTypeAccessToken) || scope == oauthwire.ProjectScopeResults {
 		if access == nil {
 			return time.Time{}, nil
@@ -1451,12 +1449,7 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType string, s
 	if access == nil {
 		return time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The token names projects, and this broker checks no project against Dispatch: its operator sets BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE to take a list of projects.")
 	}
-	var asked time.Time
-	if developerBox {
-		asked, err = projectaccess.DeveloperBoxAsOf(ctx, access, person, projects)
-	} else {
-		err = projectaccess.Visible(ctx, access, person, projects)
-	}
+	asked, err := projectaccess.DeveloperBoxAsOf(ctx, access, person, projects)
 	var unseen *projectaccess.NotVisibleError
 	var closed *projectaccess.ClosedError
 	switch {

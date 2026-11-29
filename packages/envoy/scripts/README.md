@@ -520,7 +520,7 @@ cd packages/envoy && LEGION_TEST_PG_DSN=... bash scripts/project-secrets-check.s
 | Caller | What passes |
 | --- | --- |
 | PRIV's pod (`legion-priv-worker`, mapped to PRIV for carol by its exchange entry) | its trade is `named` with `["PRIV"]`; after `agent-secrets enroll --pod --service legion-priv`, `PRIV_KEY` and `PUB_KEY` are granted |
-| carol's session listing PRIV (`AGENT_SECRETS_PROJECTS=PRIV`) on the stack's machine, which no machine registration names | avenue F's refusal (`machine_not_registered` at the trade, `MACHINE_NOT_REGISTERED` at enrollment); before F's check exists, only a `person`-scope token with `["PRIV"]`, and both secrets granted. The line says which branch ran |
+| carol's session listing PRIV (`AGENT_SECRETS_PROJECTS=PRIV`) on the stack's machine, which no machine registration names | Before F's check, the trade returns the developer-box refusal (`invalid_target` naming `PRIV`), and enrollment grants both secrets. With avenue F's check, the trade returns `machine_not_registered` and enrollment returns `MACHINE_NOT_REGISTERED`. |
 | alice's session listing PRIV | her trade is refused (her person cannot see PRIV) and her enrollment is refused `PROJECT_NOT_VISIBLE` |
 | carol's session naming nothing | `PUB_KEY` granted, `PRIV_KEY` denied `project-not-named` |
 | the machine's own session | its trade names no project, `PUB_KEY` granted, `PRIV_KEY` denied `project-not-named` |

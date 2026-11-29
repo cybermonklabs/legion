@@ -135,7 +135,8 @@ const (
 // RestrictedLifetime is the longest a restricted member's machine-login token lives, whatever
 // BROKER_ACCESS_TOKEN_SECONDS says when that is longer: 270 seconds. It bounds how long a person
 // taken off a project's access list keeps a token for it, with no revoke at all: every trade names
-// the project and is checked against Dispatch (projectaccess.Visible), so the last token minted
+// the project and is checked against Dispatch (projectaccess.DeveloperBoxAsOf, which asks whether
+// its person sees it before it reads the closing word), so the last token minted
 // for it is minted on a check that read the broker's earlier answer that they see the project, at
 // most projectaccess.CacheTTL (30 s) after the removal, and since its lifetime counts from that
 // check's return and not from its mint (oauthstore.ExchangeSession.StartAccessLifetime), it ends

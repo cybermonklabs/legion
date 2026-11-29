@@ -21,9 +21,11 @@ body: |-
   **At deploy:** a project whose stored visibility is already private (`projects.visibility =
   'private'`, however it got there; no route of this release sets it)
   is closed to developer boxes as soon as both this Dispatch and this broker run: every
-  developer-box trade naming it, and its renewal, is refused `invalid_target`, and a token minted
-  before lives out its own lifetime. A project before its full switch may have no namespace of
-  its own yet, where the refusal says to work on it. To undo the closure for a project, its owner
+  developer-box trade naming it by a person who can see it, and its renewal, is refused
+  `invalid_target`, while a person who cannot see it is refused `invalid_request`, as before;
+  a token minted before lives out its own lifetime. A project before its full switch may have no
+  namespace of its own yet, where the refusal says to work on it. To undo the closure for a
+  project, its owner
   sets it public (`PATCH /api/v1/projects/{key}/access` with `visibility: "public"`), which also
   ends any closing state.
 time: 2026-11-28T21:31:00Z

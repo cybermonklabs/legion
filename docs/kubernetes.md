@@ -11702,6 +11702,13 @@ An issued token carries these claims and no others:
 - `machine` — the machine a person signed in on acted through, the Google account its actor token named.
   Every other kind of subject token carries none.
 
+- `developer_box` — `true` on every token the exchange mints from a machine login's trade or a person's sign-in on a machine (`exchange.Claims.DeveloperBox`).
+  This includes a full member's `person` token, a Dispatch sign-in's `consented` token, and a limited member's `named` token, whether or not the trade narrows the token to `read`.
+  Every other token, including an operator entry's `named` token, carries none.
+  The exchange refuses to mint a token carrying this claim if Dispatch answers `closed_to_developer_boxes` for any project it names.
+  The broker reads this claim when it counts live developer-box tokens (`GET /v1/admin/machine-tokens`).
+  Introspection never answers it.
+
 - `project_scope` — `named`, `person`, `none`, `public`, `results` or `consented`, which says what `projects` means, or, for a token whose trade asked for the scope `read`, the narrowed word of `named`, `person` or `none`: `read-named`, `read-person` or `read-none`, whose `projects` mean what the word without `read-` means.
   Only a read entry's token carries `none`, and that token writes nothing.
   A token carrying a narrowed word writes nothing either.
