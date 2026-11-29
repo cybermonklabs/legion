@@ -2634,14 +2634,19 @@ type specWriterSender func(t *testing.T, method, path string, body map[string]an
 
 // provenSender is a sender on a broker token that proves session and is scoped to the rig's
 // project P, the credential a pane of P holds once its daemon writes with proven sessions: the
-// token names the session, so a body need not. brokered is the rig's server's broker
-// (newSpecWriterBrokerServer).
+// token names the session, so a body need not. A token that proves a Legion daemon's session
+// holds legion-status, as the broker grants it to a daemon's own token alone and Dispatch takes a
+// daemon's session from a broker token only with it (isIssueDaemon). brokered is the rig's
+// server's broker (newSpecWriterBrokerServer).
 func (rig *specWriterRig) provenSender(t *testing.T, brokered *brokerTokenRig, session string) specWriterSender {
 	t.Helper()
 	caller := newBrokerCaller(t)
 	token := "a-broker-token-proving-" + strings.ReplaceAll(session, ":", "-")
 	says := liveNamedToken(caller.jkt)
 	says.Session, says.Projects = session, []string{rig.project}
+	if strings.HasPrefix(session, legionDaemonSessionPrefix) {
+		says.Scope = ciphertoken.ScopeLegionStatus
+	}
 	brokered.broker.Says(token, says)
 	return func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
 		t.Helper()

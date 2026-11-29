@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -812,20 +813,19 @@ func expectNoRecordWritten(t *testing.T, database *store.Store, write issueRecor
 	}
 }
 
-// A Legion daemon's broker token that names its project and proves that project's daemon's
-// session writes the records of another project's issue (INFRA-4799), as the daemon does when it
-// runs a claim on that issue (`legion claims spawn`): a step, a step's rating, a step's experiment,
-// a plan and the role holders, each answered 200 and read back. Each write is a subtest of its own
-// on an issue of its own, so each answer is seen whatever the others answer, and the read of a
-// plan, which closes the issue it reads (holdsPlan), touches no other write's issue.
+// A Legion daemon's own broker token, which names its project, holds legion-status and proves that
+// project's daemon's session, writes the records of another project's issue (INFRA-4799), as the
+// daemon does when it runs a claim on that issue (`legion claims spawn`): a step, a step's rating,
+// a step's experiment, a plan and the role holders, each answered 200 and read back. Each write is
+// a subtest of its own on an issue of its own, so each answer is seen whatever the others answer,
+// and the read of a plan, which closes the issue it reads (holdsPlan), touches no other write's
+// issue.
 func TestAnotherProjectsDaemonWritesTheRecordsOfAnIssue(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
 	const token = "a-daemon-token-of-one-project"
-	answer := liveNamedToken(caller.jkt)
-	answer.Session = legionDaemonSessionPrefix + brokerTestProject
-	rig.broker.Says(token, answer)
+	rig.broker.Says(token, liveDaemonToken(caller.jkt))
 	createAdviceProject(t, rig.handler, brokerTestProject)
 	createAdviceProject(t, rig.handler, "OTH")
 	daemon := daemonSessionOf(brokerTestProject)
@@ -891,14 +891,17 @@ func TestANoProjectCredentialNamingAnotherProjectsDaemonWritesNoRecord(t *testin
 	}
 }
 
-// A person's own token names the session of the issue's project's daemon in its body and writes
-// none of the daemon's records of the issue: a personal token holding person, and one holding no
-// scope, are each refused 403 STEP_WRITER, or 403 ROLE_HOLDER_FORBIDDEN on the role holders, and
-// store nothing. Such a token acts for its person and proves no daemon, whatever session its body
-// names. The daemon's own two credentials still write each record and read it back: the shared
-// agent token naming that session, which acts for no person, and the daemon's broker token, which
-// proves that session. Each of their writes is on an issue of its own, since the read of a plan
-// closes the issue it reads (holdsPlan).
+// A person's own credential names the session of the issue's project's daemon and writes none of
+// the daemon's records of the issue: each is refused 403 STEP_WRITER, or 403 ROLE_HOLDER_FORBIDDEN on
+// the role holders, and stores nothing. The credentials are a personal token holding person and one
+// holding no scope, each naming that session in its body, and two broker tokens that act for their
+// person and prove that session: one scoped to its person, which holds person, and a Dispatch
+// sign-in's token whose person approved p0 and not person, which holds no person scope. A
+// credential acting for a person is never the daemon, whatever session it names or proves. The
+// daemon's own two credentials still write each record and read it back: the shared agent token
+// naming that session, which acts for no person, and the daemon's broker token, which holds
+// legion-status and proves that session. Each of their writes is on an issue of its own, since the
+// read of a plan closes the issue it reads (holdsPlan).
 func TestAPersonsTokenNamingTheDaemonWritesNoRecord(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -907,16 +910,35 @@ func TestAPersonsTokenNamingTheDaemonWritesNoRecord(t *testing.T) {
 	caller := newBrokerCaller(t)
 	const daemonToken = "the-daemon-token"
 	rig.broker.Says(daemonToken, liveDaemonToken(caller.jkt))
+	bearer := func(token string) func(t *testing.T, path string, body map[string]any) *http.Request {
+		return func(t *testing.T, path string, body map[string]any) *http.Request {
+			return brokerRequest(t, http.MethodPut, path, body, "Bearer "+token, "")
+		}
+	}
+	provingTheDaemon := func(token string, answer ciphertoken.Introspection) func(t *testing.T, path string, body map[string]any) *http.Request {
+		answer.Session = legionDaemonSessionPrefix + brokerTestProject
+		rig.broker.Says(token, answer)
+		return func(t *testing.T, path string, body map[string]any) *http.Request {
+			return caller.presenting(t, http.MethodPut, path, token, body)
+		}
+	}
 
-	for _, person := range []struct{ name, token string }{
-		{"a personal token holding person", personalTokenHolding(t, rig.database, model.ScopePerson)},
-		{"a personal token holding no scope", personalTokenHolding(t, rig.database)},
+	for _, person := range []struct {
+		name string
+		send func(t *testing.T, path string, body map[string]any) *http.Request
+	}{
+		{"a personal token holding person", bearer(personalTokenHolding(t, rig.database, model.ScopePerson))},
+		{"a personal token holding no scope", bearer(personalTokenHolding(t, rig.database))},
+		{"a person-scoped broker token proving the daemon's session",
+			provingTheDaemon("a-person-scoped-daemon-token", personScopedTokenAnswer(caller.jkt))},
+		{"a Dispatch sign-in's token holding p0 and not person, proving the daemon's session",
+			provingTheDaemon("a-consented-daemon-token", consentedToken(caller.jkt, model.ScopeP0))},
 	} {
 		issue := createAdviceIssue(t, rig.handler, brokerTestProject, "Records of "+person.name, nil).Key
 		for _, write := range issueRecordWrites() {
 			t.Run(person.name+": "+write.name, func(t *testing.T) {
 				expectNoRecordWritten(t, rig.database, write, func() *httptest.ResponseRecorder {
-					return rig.serve(brokerRequest(t, http.MethodPut, write.path(issue), write.body(daemon), "Bearer "+person.token, ""))
+					return rig.serve(person.send(t, write.path(issue), write.body(daemon)))
 				})
 			})
 		}
@@ -942,6 +964,38 @@ func TestAPersonsTokenNamingTheDaemonWritesNoRecord(t *testing.T) {
 					return
 				}
 				write.landed(t, rig.handler, issue)
+			})
+		}
+	}
+}
+
+// A broker token that proves a Legion daemon's session but holds no legion-status writes none of
+// the daemon's records, of an issue of the project it names or of another project's issue: each
+// write is refused 403 STEP_WRITER, or 403 ROLE_HOLDER_FORBIDDEN on the role holders, and stores
+// nothing. The broker grants legion-status to a daemon's own token alone, so a token that proves a
+// daemon's session without it is no daemon's: an account entry's token that names a person and a
+// project and was given a daemon's session name, say. The daemon's own token, which holds
+// legion-status, writes them (TestAnotherProjectsDaemonWritesTheRecordsOfAnIssue,
+// TestAPersonsTokenNamingTheDaemonWritesNoRecord).
+func TestADaemonSessionTokenWithoutLegionStatusWritesNoRecord(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	const token = "a-named-token-proving-a-daemon-session"
+	answer := liveNamedToken(caller.jkt)
+	answer.Session = legionDaemonSessionPrefix + brokerTestProject
+	rig.broker.Says(token, answer)
+	createAdviceProject(t, rig.handler, brokerTestProject)
+	createAdviceProject(t, rig.handler, "OTH")
+	daemon := daemonSessionOf(brokerTestProject)
+
+	for _, project := range []string{brokerTestProject, "OTH"} {
+		issue := createAdviceIssue(t, rig.handler, project, "Records of "+project+" on a token without legion-status", nil).Key
+		for _, write := range issueRecordWrites() {
+			t.Run(write.name+" of "+issue, func(t *testing.T) {
+				expectNoRecordWritten(t, rig.database, write, func() *httptest.ResponseRecorder {
+					return rig.serve(caller.presenting(t, http.MethodPut, write.path(issue), token, write.body(daemon)))
+				})
 			})
 		}
 	}
