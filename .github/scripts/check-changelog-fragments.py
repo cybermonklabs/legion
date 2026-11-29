@@ -11,7 +11,8 @@ import yaml
 
 FRAGMENTS = ":(glob)packages/*/.changes/unreleased/*.yaml"
 PR_FILENAME = re.compile(r"pr[0-9]+(?:-|\.yaml$)")
-ISSUE_KEY = re.compile(r"(?<![A-Za-z0-9])[A-Z][A-Z0-9]*-[0-9]+(?![A-Za-z0-9])")
+# Dispatch's issue-key shape. PR CI has no Dispatch project catalog.
+ISSUE_KEY = re.compile(r"(?<![A-Za-z0-9])[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*(?![A-Za-z0-9])")
 README_FORM = "Use the README.md form: --custom Issue=pr<number>."
 
 
@@ -46,7 +47,7 @@ def fragment_findings(path, data):
             for key in ISSUE_KEY.findall(field) if not key.startswith("LEGION-")
         }
         if keys:
-            findings.append(f"body or custom fields name {', '.join(sorted(keys))}")
+            findings.append(f"body or custom fields contain possible issue keys: {', '.join(sorted(keys))}")
     return findings
 
 
