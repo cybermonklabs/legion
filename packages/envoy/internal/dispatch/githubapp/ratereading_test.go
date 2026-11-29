@@ -40,6 +40,7 @@ type rateGitHub struct {
 	// permissions is the JSON object every token mint answers as the token's permissions; empty
 	// answers none (answerPermissions).
 	permissions string
+	granted     string
 }
 
 func (g *rateGitHub) serve(w http.ResponseWriter, r *http.Request) {
@@ -62,6 +63,13 @@ func (g *rateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		_, _ = fmt.Fprint(w, "["+strings.Join(listed, ",")+"]")
+		return
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/app/installations/"):
+		grant := g.granted
+		if grant == "" {
+			grant = `{"actions":"read","checks":"read","contents":"read","issues":"read","metadata":"read","pull_requests":"read","statuses":"read"}`
+		}
+		_, _ = fmt.Fprintf(w, `{"permissions":%s}`, grant)
 		return
 	case strings.HasPrefix(r.URL.Path, "/app/installations/") && strings.HasSuffix(r.URL.Path, "/access_tokens"):
 		g.minted++
@@ -132,6 +140,12 @@ func (g *rateGitHub) answerPermissions(permissions string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.permissions = permissions
+}
+
+func (g *rateGitHub) answerGrant(granted string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.granted = granted
 }
 
 // A client built with a Counter counts each call made with a token it minted under the token's

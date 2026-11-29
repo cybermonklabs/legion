@@ -135,25 +135,13 @@ const defaultBase = "https://api.github.com"
 // GitHub's expiry so a token handed to a caller never dies mid-request.
 const tokenExpirySlack = 5 * time.Minute
 
-// readPermissions is the complete set of permissions Dispatch asks for on every installation
-// token. Installation-token calls are GETs and GraphQL queries; token mints and webhook
-// redelivery use the App JWT. GitHub refuses the whole mint when the installation lacks any
-// requested permission, so every installation must grant all seven reads.
+// readPermissions bounds every installation token to the reads Dispatch uses. A mint asks for
+// only those reads the installation grants at read or write. Installation-token calls are GETs
+// and GraphQL queries; token mints and webhook redelivery use the App JWT.
 var readPermissions = map[string]string{
 	"actions": "read", "checks": "read", "contents": "read", "issues": "read",
 	"metadata": "read", "pull_requests": "read", "statuses": "read",
 }
-
-// accessTokensBody is encoded once and leaves the installation's repository selection unchanged.
-var accessTokensBody = func() []byte {
-	encoded, err := json.Marshal(struct {
-		Permissions map[string]string `json:"permissions"`
-	}{readPermissions})
-	if err != nil {
-		panic(err) // a map of strings always encodes
-	}
-	return encoded
-}()
 
 // Installation is the slice of GitHub's repository-installation response
 // dispatch inspects. AccountLogin (the installation's own account -- a user or an org) is set
@@ -184,7 +172,7 @@ type cachedToken struct {
 	token   string
 	expires time.Time
 	// permissions is what GitHub's access_tokens answer said this token holds, checked against
-	// readPermissions before the token is cached or registered with the rate counter.
+	// that mint's narrowed request before the token is cached or registered with the rate counter.
 	permissions auth.AppPerms
 }
 
@@ -230,6 +218,13 @@ func (c *ttlCache[K, V]) fresh(key K) (V, bool) {
 	return zero, false
 }
 
+// remember keeps a lookup's answer for the same TTL as a value fetched through get.
+func (c *ttlCache[K, V]) remember(key K, value V) {
+	c.mu.Lock()
+	c.items[key] = ttlCacheEntry[V]{value: value, at: c.now()}
+	c.mu.Unlock()
+}
+
 // get returns key's cached value when fresh; otherwise it calls fetch exactly once across every
 // concurrent caller for this key (singleflight, keyed by key's string form) and caches the
 // result for the rest.
@@ -258,9 +253,7 @@ func (c *ttlCache[K, V]) get(ctx context.Context, key K, fetch func(context.Cont
 		if err != nil {
 			return nil, err
 		}
-		c.mu.Lock()
-		c.items[key] = ttlCacheEntry[V]{value: fetched, at: c.now()}
-		c.mu.Unlock()
+		c.remember(key, fetched)
 		return fetched, nil
 	})
 	select {
@@ -443,6 +436,9 @@ type Client struct {
 	// (installationsCacheKey): the installation list changes only when a human
 	// installs/uninstalls the App, far slower than every reconcile pass needs to re-fetch it.
 	installations *ttlCache[string, []Installation]
+	// grants remembers each installation's complete grant for installationsCacheTTL, populated by
+	// repository and list lookups too. A mint needs a separate lookup by ID only on a cold cache.
+	grants *ttlCache[int64, map[string]string]
 	// installationRepos caches ListInstallationRepositoriesByID's own answer per installation id,
 	// for the same reason.
 	installationRepos *ttlCache[int64, []string]
@@ -519,6 +515,7 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	nowFunc := func() time.Time { return c.now() }
 	c.repositories = newTTLCache[string, int64](installationsCacheTTL, nowFunc)
 	c.installations = newTTLCache[string, []Installation](installationsCacheTTL, nowFunc)
+	c.grants = newTTLCache[int64, map[string]string](installationsCacheTTL, nowFunc)
 	c.installationRepos = newTTLCache[int64, []string](installationsCacheTTL, nowFunc)
 	return c, nil
 }
@@ -611,10 +608,12 @@ func (c *Client) installation(ctx context.Context, owner, repo string) (Installa
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return Installation{}, fmt.Errorf("decode installation: %w", ShownErr(err))
 	}
-	return Installation{
+	installation := Installation{
 		ID: payload.ID, AppID: payload.AppID, AppSlug: payload.AppSlug, Permissions: payload.Permissions.read,
 		Granted: payload.Permissions.granted(),
-	}, nil
+	}
+	c.grants.remember(installation.ID, installation.Granted)
+	return installation, nil
 }
 
 // installationPayload is GitHub's one object shape for an installation, shared by
@@ -690,11 +689,11 @@ func (c *Client) ListInstallations(ctx context.Context) ([]Installation, error) 
 	return c.installations.get(ctx, installationsCacheKey, c.listInstallations)
 }
 
-// ReadInstallations is ListInstallations as GitHub answers it now, read past the cache and
-// leaving it as it was. The rate reading lists the App's installations at every pass and writes
-// one line for each installation the list held, naming how many it held: the cache's ten minutes
-// are the reading's whole interval, so through it a pass would read an installation removed since
-// and miss one added since for up to a pass, and name a count GitHub no longer answers.
+// ReadInstallations is ListInstallations as GitHub answers it now, read past the list cache and
+// leaving that cache as it was. Like every installation lookup, it refreshes the grants a token
+// mint can reuse. The rate reading lists the App's installations at every pass: the list cache's
+// ten minutes are the reading's whole interval, so through it a pass could miss a change for up
+// to a pass and name a count GitHub no longer answers.
 func (c *Client) ReadInstallations(ctx context.Context) ([]Installation, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
@@ -737,6 +736,9 @@ func (c *Client) listInstallations(ctx context.Context) ([]Installation, error) 
 		if len(payload) < 100 {
 			break
 		}
+	}
+	for _, installation := range installations {
+		c.grants.remember(installation.ID, installation.Granted)
 	}
 	return installations, nil
 }
@@ -1016,6 +1018,27 @@ func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, li
 	}
 }
 
+// installationGrant reuses a grant read less than installationsCacheTTL ago by a repository,
+// list or ID lookup. Only a cold cache asks GitHub for the installation's grant by ID. The mint
+// supplies its JWT so a cold lookup and the mint share one signature.
+func (c *Client) installationGrant(ctx context.Context, id int64, jwt string) (map[string]string, error) {
+	return c.grants.get(ctx, id, func(ctx context.Context) (map[string]string, error) {
+		target := c.base + "/app/installations/" + strconv.FormatInt(id, 10)
+		body, status, header, err := c.do(ctx, AppScope, http.MethodGet, target, "Bearer "+jwt)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkResponseAt(status, header, body, c.limitNow()); err != nil {
+			return nil, fmt.Errorf("GET %s: %w", ShownBody(target), err)
+		}
+		var payload installationPayload
+		if err := json.Unmarshal(body, &payload); err != nil {
+			return nil, fmt.Errorf("decode installation grant: %w", ShownErr(err))
+		}
+		return payload.Permissions.granted(), nil
+	})
+}
+
 // Token returns an installation access token, minting one only when the
 // cached token is within tokenExpirySlack of GitHub's expiry.
 func (c *Client) Token(ctx context.Context, installationID int64) (string, error) {
@@ -1025,8 +1048,9 @@ func (c *Client) Token(ctx context.Context, installationID int64) (string, error
 
 // token is Token with the permissions GitHub's access_tokens answer named for the token, which
 // are kept in the one cache entry beside the token they came with.
-// It requests readPermissions alone and refuses a wider answer before handing out, caching or
-// registering the token. Without a body GitHub grants the installation's whole permission set.
+// It requests only readPermissions that the installation grants and refuses a wider answer
+// before handing out, caching or registering the token. Without a body GitHub grants the whole
+// installation permission set.
 func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, error) {
 	if c == nil {
 		return cachedToken{}, ErrNoAppKey
@@ -1041,8 +1065,24 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	if err != nil {
 		return cachedToken{}, err
 	}
+	installationGranted, err := c.installationGrant(ctx, installationID, jwt)
+	if err != nil {
+		return cachedToken{}, err
+	}
+	asked := make(map[string]string, len(readPermissions))
+	for permission := range readPermissions {
+		if access := installationGranted[permission]; access == "read" || access == "write" {
+			asked[permission] = "read"
+		}
+	}
+	encoded, err := json.Marshal(struct {
+		Permissions map[string]string `json:"permissions"`
+	}{asked})
+	if err != nil {
+		return cachedToken{}, fmt.Errorf("encode installation token permissions: %w", err)
+	}
 	target := c.base + "/app/installations/" + strconv.FormatInt(installationID, 10) + "/access_tokens"
-	body, status, header, err := c.request(ctx, AppScope, http.MethodPost, target, "Bearer "+jwt, mediaTypeJSON, "", bytes.NewReader(accessTokensBody), responseLimit)
+	body, status, header, err := c.request(ctx, AppScope, http.MethodPost, target, "Bearer "+jwt, mediaTypeJSON, "", bytes.NewReader(encoded), responseLimit)
 	if err != nil {
 		return cachedToken{}, err
 	}
@@ -1070,7 +1110,7 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 			return cachedToken{}, fmt.Errorf("decode installation token permissions: %w", ShownErr(err))
 		}
 	}
-	if past := pastReads(granted); past != "" {
+	if past := pastReads(granted, asked); past != "" {
 		return cachedToken{}, fmt.Errorf("POST %s: GitHub answered a token wider than the reads asked for: it holds %s", ShownBody(target), past)
 	}
 	fresh := cachedToken{token: payload.Token, expires: payload.ExpiresAt, permissions: permissions}
@@ -1094,14 +1134,14 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 // githubPermissionName bounds the permission names that can appear in a refusal.
 var githubPermissionName = regexp.MustCompile(`^[a-z_]{1,64}$`)
 
-// pastReads names the alphabetically first permission beyond readPermissions. An access of none
-// holds nothing. Only permission-shaped names and GitHub access words enter the error: a bad
-// answer could otherwise put a credential into a refusal served by the health endpoint.
-func pastReads(permissions map[string]string) string {
+// pastReads names the alphabetically first permission beyond this mint's request. An access of
+// none holds nothing. Only permission-shaped names and GitHub access words enter the error: a
+// bad answer could otherwise put a credential into a refusal served by the health endpoint.
+func pastReads(permissions, asked map[string]string) string {
 	var past string
 	found := false
 	for permission, access := range permissions {
-		if access == "none" || access == "read" && readPermissions[permission] == "read" {
+		if access == "none" || access == "read" && asked[permission] == "read" {
 			continue
 		}
 		if !found || permission < past {
