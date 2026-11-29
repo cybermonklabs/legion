@@ -19,8 +19,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -64,11 +62,11 @@ type Answer struct {
 }
 
 // Open builds question's dispatch environment for the agent whose session is session, once,
-// before its first call: a fresh 0700 directory <state_dir>/answers/<question>/dispatch (whatever
-// an earlier run of the same question left there removed first) holding the empty HOME and the
-// Dispatch state directory every call runs with. place is where the loop posts the question's
-// reply, at which Run refuses every write the model aims (aimRefusal); the zero Place, for a
-// caller that has none, makes Run refuse nothing for it.
+// before its first call: a fresh 0700 directory <state_dir>/answers/<question>/dispatch
+// (ghtool.MakeAnswerDir: whatever an earlier run of the same question left there removed first)
+// holding the empty HOME and the Dispatch state directory every call runs with. place is where the
+// loop posts the question's reply, at which Run refuses every write the model aims (aimRefusal);
+// the zero Place, for a caller that has none, makes Run refuse nothing for it.
 func Open(host Host, session, question string, place Place) (*Answer, error) {
 	switch {
 	case !filepath.IsAbs(host.Dispatch):
@@ -82,31 +80,17 @@ func Open(host Host, session, question string, place Place) (*Answer, error) {
 	case session == "":
 		return nil, fmt.Errorf("the dispatch tool for %s names no session to run as", question)
 	}
-	name := url.PathEscape(question)
-	if question == "" || name == "." || name == ".." {
-		return nil, fmt.Errorf("the dispatch tool: %q is no question id a directory can be named for", question)
+	dir, err := ghtool.MakeAnswerDir(host.StateDir, question, "dispatch", "home", "state")
+	if err != nil {
+		return nil, err
 	}
-	dir := filepath.Join(host.StateDir, "answers", name, "dispatch")
-	a := &Answer{host: host, session: session, question: question, place: place, dir: dir, home: filepath.Join(dir, "home"), state: filepath.Join(dir, "state")}
-	if err := os.RemoveAll(a.dir); err != nil {
-		return nil, fmt.Errorf("the dispatch tool for %s: clear %s: %w", question, a.dir, err)
-	}
-	for _, d := range []string{a.home, a.state} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			_ = os.RemoveAll(a.dir)
-			return nil, fmt.Errorf("the dispatch tool for %s: %w", question, err)
-		}
-	}
-	if err := os.Chmod(a.dir, 0o700); err != nil {
-		_ = os.RemoveAll(a.dir)
-		return nil, fmt.Errorf("the dispatch tool for %s: %w", question, err)
-	}
-	return a, nil
+	return &Answer{host: host, session: session, question: question, place: place, dir: dir, home: filepath.Join(dir, "home"), state: filepath.Join(dir, "state")}, nil
 }
 
-// Close removes the answer's directory, its HOME and its Dispatch state with it.
+// Close removes the answer's directory, its HOME and its Dispatch state with it, and the
+// question's directory above it once nothing else is left in it (ghtool.RemoveAnswerDir).
 func (a *Answer) Close() error {
-	if err := os.RemoveAll(a.dir); err != nil {
+	if err := ghtool.RemoveAnswerDir(a.dir); err != nil {
 		return fmt.Errorf("the dispatch tool for %s: remove %s: %w", a.question, a.dir, err)
 	}
 	return nil

@@ -129,8 +129,7 @@ func TestAHandoffTheDaemonCannotTrustIsGivenUpAsUndecodable(t *testing.T) {
 // The listener writes an envelope's expects_reply as the JSON literal false for a sender that
 // wants no reply and as its word for one that wants one (listenerwire.ExpectsReply), and a
 // hand-off carries that envelope whole. Each decodes and reaches the loop's handler, acknowledged,
-// with the value it carried. This reader once decoded expects_reply as a string of its own, so a
-// hand-off carrying false did not decode and was terminated as poison, its message never answered.
+// with the value it carried.
 func TestAHandoffReachesTheLoopWhateverItsExpectsReply(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

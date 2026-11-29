@@ -19,11 +19,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/programfile"
@@ -92,7 +95,7 @@ type Recorder interface {
 // copy, installed at its pin (LeakCheck, which refuses the call until an install lands), or a
 // tmux daemon's machine check, resolved in Environ at each call (MachineLeakCheck, which refuses
 // the call with the setup failure naming the missing check where the machine carries none). The
-// daemon states which of the two its runtime takes (internal/daemon's answersTools).
+// daemon picks one per runtime.
 // LeakCheckManifestSHA256 is the deployment's manifest digest (leakguard.Setting.ManifestSHA256,
 // config's leak_check), which the guard is told as leakguard.CheckerVar (Answer.guardEnv) and
 // holds the check LeakCheck answers to, as a pane's or a pod's guard holds its role's; "" is a
@@ -115,28 +118,32 @@ type Host struct {
 	Git                     string
 	Legion                  string
 	StateDir                string
-	LeakCheck               LeakChecker
-	LeakCheckManifestSHA256 string
-	PrivateNameRules        string
-	Environ                 []string
 	Credential              runtime.GitHubCredential
 	Calls                   Recorder
 	Log                     *slog.Logger
 	Now                     func() time.Time
+	LeakCheck               LeakChecker
+	LeakCheckManifestSHA256 string
+	PrivateNameRules        string
+	Environ                 []string
 }
 
 // Answer is one answer's gh environment, Open's: the agent, the question, the agent's credential
-// bundle, the empty directories a call runs in, the directory the leak guard copies the check
-// into, the answer's copy of the deployment's private-name rule file, the wrapper GH_PATH names,
-// and the agent's usage as a refusal ends with it, rendered once. Close removes it.
+// bundle and its default directory, the empty directories a call runs in, the directory the leak
+// guard copies the check into, the answer's copy of the deployment's private-name rule file, the
+// wrapper GH_PATH names, the agent's usage as a refusal ends with it, rendered once, and the gh
+// help its calls have read. Close removes it.
 type Answer struct {
 	host     Host
 	agent    Agent
 	question string
-	bundle   ghconfig.Bundle
 	// dir is <state_dir>/answers/<question>/gh, everything below it the answer's own.
-	dir                                   string
-	owners                                string
+	dir    string
+	owners string
+	// defaultDir is the gh directory of the bundle's default owner, the issue's own repository's,
+	// under owners (ghconfig.Dir): the one a call naming no repository runs with, and every help
+	// read's (Answer.route).
+	defaultDir                            string
 	home, config, cache, data, state, cwd string
 	// copies is dir's leak-check-copies, where the guard of each call makes its private copy of
 	// the check under the deployment's digest (Answer.leakGuard, leakguard.Options.PrivateCopyBase).
@@ -147,16 +154,20 @@ type Answer struct {
 	rules   string
 	wrapper string
 	usage   string
+	// helps is gh's help of each command path a call has read (Answer.help), keyed by the path,
+	// guarded by helpsMu: the calls of one model turn run at once.
+	helpsMu sync.Mutex
+	helps   map[string]string
 }
 
 // Open builds question's gh environment for agent once, before its first call: a fresh 0700
-// directory <state_dir>/answers/<question>/gh (whatever an earlier run of the same question left
-// there removed first) holding the agent's bundle (host.Credential for its role and its issue's
-// repository, written with ghconfig.WriteBundle, exactly as a tmux pane's is), the empty
-// HOME, XDG and working directories every call runs with, the 0700 directory the leak guard
+// directory <state_dir>/answers/<question>/gh (MakeAnswerDir: whatever an earlier run of the same
+// question left there removed first) holding the agent's bundle (host.Credential for its role and
+// its issue's repository, written with ghconfig.WriteBundle, exactly as a tmux pane's is), the
+// empty HOME, XDG and working directories every call runs with, the 0700 directory the leak guard
 // copies the check into, the deployment's private-name rule file, 0600, where it names one
-// (host.PrivateNameRules), and the GH_PATH wrapper. It logs the App and owners the bundle holds,
-// never a token.
+// (host.PrivateNameRules), and the GH_PATH wrapper. A step that fails removes what the earlier
+// ones made (RemoveAnswerDir). It logs the App and owners the bundle holds, never a token.
 func Open(ctx context.Context, host Host, agent Agent, question string) (*Answer, error) {
 	switch {
 	case !filepath.IsAbs(host.GH):
@@ -172,32 +183,21 @@ func Open(ctx context.Context, host Host, agent Agent, question string) (*Answer
 	case agent.Repository.IsZero():
 		return nil, fmt.Errorf("the gh tool for %s's %s: the issue's repository is unknown", agent.Issue, agent.Role)
 	}
-	name := url.PathEscape(question)
-	if question == "" || name == "." || name == ".." {
-		return nil, fmt.Errorf("the gh tool: %q is no question id a directory can be named for", question)
+	dir, err := MakeAnswerDir(host.StateDir, question, "gh", "home", "work", filepath.Join("xdg", "config"), filepath.Join("xdg", "cache"),
+		filepath.Join("xdg", "data"), filepath.Join("xdg", "state"), "leak-check-copies", "bin")
+	if err != nil {
+		return nil, err
 	}
-	answers := filepath.Join(host.StateDir, "answers")
-	a := &Answer{host: host, agent: agent, question: question, dir: filepath.Join(answers, name, "gh"), usage: agent.Usage().String()}
+	a := &Answer{host: host, agent: agent, question: question, dir: dir, usage: agent.Usage().String(), helps: map[string]string{}}
 	a.owners = filepath.Join(a.dir, "owners")
 	a.home, a.cwd = filepath.Join(a.dir, "home"), filepath.Join(a.dir, "work")
 	a.config, a.cache = filepath.Join(a.dir, "xdg", "config"), filepath.Join(a.dir, "xdg", "cache")
 	a.data, a.state = filepath.Join(a.dir, "xdg", "data"), filepath.Join(a.dir, "xdg", "state")
 	a.wrapper, a.copies = filepath.Join(a.dir, "bin", "gh"), filepath.Join(a.dir, "leak-check-copies")
-	if err := os.RemoveAll(a.dir); err != nil {
-		return nil, fmt.Errorf("the gh tool for %s: clear %s: %w", question, a.dir, err)
-	}
-	for _, d := range []string{a.home, a.cwd, a.config, a.cache, a.data, a.state, a.copies, filepath.Dir(a.wrapper)} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			return nil, fmt.Errorf("the gh tool for %s: %w", question, err)
-		}
-	}
-	if err := os.Chmod(a.dir, 0o700); err != nil {
-		return nil, fmt.Errorf("the gh tool for %s: %w", question, err)
-	}
 	opened := false
 	defer func() {
 		if !opened {
-			_ = os.RemoveAll(a.dir)
+			_ = RemoveAnswerDir(a.dir)
 		}
 	}()
 	bundle, err := host.Credential(ctx, agent.Role, agent.Repository)
@@ -207,7 +207,7 @@ func Open(ctx context.Context, host Host, agent Agent, question string) (*Answer
 	if _, err := ghconfig.WriteBundle(a.owners, bundle); err != nil {
 		return nil, fmt.Errorf("the gh tool for %s: write the %s's github credential: %w", question, agent.Role, err)
 	}
-	a.bundle = bundle
+	a.defaultDir = ghconfig.Dir(a.owners, bundle.Default)
 	// git asks the helper gh names after GH_PATH, `<GH_PATH> auth git-credential`, for a token:
 	// `legion gh auth git-credential` answers it from the directory of the owner in git's path, as
 	// in a pane, and reads the bundle and the real gh from the two variables a pane's environment
@@ -230,10 +230,57 @@ func Open(ctx context.Context, host Host, agent Agent, question string) (*Answer
 	return a, nil
 }
 
-// Close removes the answer's directory, its credential bundle with it.
+// Close removes the answer's directory, its credential bundle with it, and the question's
+// directory above it once nothing else is left in it (RemoveAnswerDir).
 func (a *Answer) Close() error {
-	if err := os.RemoveAll(a.dir); err != nil {
+	if err := RemoveAnswerDir(a.dir); err != nil {
 		return fmt.Errorf("the gh tool for %s: remove %s: %w", a.question, a.dir, err)
+	}
+	return nil
+}
+
+// MakeAnswerDir makes the directory a tool of the answer loop runs question's calls in, tool its
+// name, and answers it: a fresh 0700 <stateDir>/answers/<question>/<tool>, question path-escaped,
+// whatever an earlier run of the same question left there removed first, holding each of subdirs,
+// paths below it, made 0700 too. A question no directory can be named for is refused, and a
+// directory that could not be made whole is removed again (RemoveAnswerDir), so a failed setup
+// leaves nothing. The gh tool's is gh (Open), the dispatch tool's dispatch (internal/dispatchtool),
+// and each tool's Close removes its own with RemoveAnswerDir.
+func MakeAnswerDir(stateDir, question, tool string, subdirs ...string) (string, error) {
+	name := url.PathEscape(question)
+	if question == "" || name == "." || name == ".." {
+		return "", fmt.Errorf("the %s tool: %q is no question id a directory can be named for", tool, question)
+	}
+	dir := filepath.Join(stateDir, "answers", name, tool)
+	if err := os.RemoveAll(dir); err != nil {
+		return "", fmt.Errorf("the %s tool for %s: clear %s: %w", tool, question, dir, err)
+	}
+	if err := makeDirs(dir, subdirs); err != nil {
+		_ = RemoveAnswerDir(dir)
+		return "", fmt.Errorf("the %s tool for %s: %w", tool, question, err)
+	}
+	return dir, nil
+}
+
+// makeDirs makes each of subdirs below dir, and dir with them, and holds dir at 0700.
+func makeDirs(dir string, subdirs []string) error {
+	for _, sub := range subdirs {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
+			return err
+		}
+	}
+	return os.Chmod(dir, 0o700)
+}
+
+// RemoveAnswerDir removes dir, a tool's directory MakeAnswerDir made, with everything below it,
+// and then the question's directory above it where nothing is left in it: the answer's last tool
+// to close removes it, so an answered question leaves no directory under answers/.
+func RemoveAnswerDir(dir string) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Dir(dir)); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) {
+		return err
 	}
 	return nil
 }

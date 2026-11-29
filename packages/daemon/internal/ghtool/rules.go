@@ -3,6 +3,8 @@ package ghtool
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -586,7 +588,7 @@ func Writes(calls []store.AnswerToolCall) []record.AgentQuestionWrite {
 // help, a command the allow list refuses among them. Arguments that are no such array, or that
 // name no command and subcommand, write nothing: Run refuses them, or gh answers with its help.
 // The answer refuses each call that writes while the project is paused (internal/answer's
-// toolSet).
+// run.startTool).
 func CallWrites(args string) bool {
 	argv, err := DecodeArgs(args, "gh")
 	if err != nil {
@@ -599,8 +601,8 @@ func CallWrites(args string) bool {
 // writeCommand is the command words and repository of argv, a call the tool ran, and whether it
 // writes (Writes). A call whose arguments parseArgs cannot read is judged by its words alone: it
 // writes unless they name a read, and it names no repository, so no write is left out for want of
-// a reading. A gh api POST to graphql is a query, since the tool refuses a mutation before it runs
-// (apiWithFooter).
+// a reading. A gh api POST to graphql, in any spelling apiPath reads as it, is a query, since the
+// tool refuses a mutation before it runs (apiWithFooter).
 func writeCommand(argv []string) (string, string, bool) {
 	words := commandWords(argv)
 	spec, key := specOf(words)
@@ -617,7 +619,7 @@ func writeCommand(argv []string) (string, string, bool) {
 			return "api", "", true
 		}
 		endpoint, method := apiPath(parsed.positionals[1]), apiMethod(parsed)
-		if method == "GET" || method == "HEAD" || endpoint == "graphql" {
+		if method == "GET" || method == "HEAD" || strings.EqualFold(endpoint, "graphql") {
 			return "", "", false
 		}
 		repository := ""
@@ -925,7 +927,7 @@ func apiWithFooter(run []string, parsed parsedArgs, foot string) ([]string, stri
 	if len(parsed.positionals) > 1 {
 		endpoint = apiPath(parsed.positionals[1])
 	}
-	if endpoint == "graphql" {
+	if strings.EqualFold(endpoint, "graphql") {
 		for _, field := range fields {
 			if name, value, _ := strings.Cut(field.value, "="); name == "query" && graphQLMutation.MatchString(value) {
 				return nil, "a GraphQL mutation cannot carry the agent's footer; make the write through its REST endpoint (a comment: repos/<owner>/<repo>/issues/<number>/comments with -f body=<text>)"
@@ -949,18 +951,27 @@ func apiWithFooter(run []string, parsed parsedArgs, foot string) ([]string, stri
 	return run, ""
 }
 
-// apiPath is a gh api endpoint as a path, for matching: no API host, leading slash or query.
-// https://api.github.com/ and https://uploads.github.com/ are the host forms a call that runs can
-// carry, since the routing refuses every other absolute endpoint before gh starts (ghroute's
-// selectors.endpoint).
+// apiPath is a gh api endpoint as the path GitHub serves it, for matching: no API host, query or
+// fragment, its percent-escapes decoded and its `.` and `..` segments resolved, and no leading or
+// trailing slash. https://api.github.com/ and https://uploads.github.com/ are the host forms a
+// call that runs can carry, since the routing refuses every other absolute endpoint before gh
+// starts (ghroute's selectors.endpoint). A path whose escapes do not decode is kept as written,
+// which gh cannot send. So `graphql#x`, `/graphql?x=1` and `%67raphql` are `graphql`, which names
+// GitHub's GraphQL endpoint in any case, and `repos/o/r/pulls/7%2Freviews` is
+// `repos/o/r/pulls/7/reviews`, as leakguard's ghAPIEndpoint and ghroute's apiRESTEndpoint read the
+// same endpoint.
 func apiPath(endpoint string) string {
-	path := endpoint
+	served := endpoint
 	for _, host := range []string{"https://api.github.com/", "https://uploads.github.com/"} {
-		if strings.HasPrefix(strings.ToLower(path), host) {
-			path = path[len(host):]
+		if strings.HasPrefix(strings.ToLower(served), host) {
+			served = served[len(host):]
 			break
 		}
 	}
-	path, _, _ = strings.Cut(strings.TrimPrefix(path, "/"), "?")
-	return path
+	served, _, _ = strings.Cut(served, "#")
+	served, _, _ = strings.Cut(served, "?")
+	if decoded, err := url.PathUnescape(served); err == nil {
+		served = decoded
+	}
+	return strings.Trim(path.Clean("/"+served), "/")
 }

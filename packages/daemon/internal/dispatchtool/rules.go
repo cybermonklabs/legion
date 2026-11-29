@@ -310,7 +310,7 @@ func Writes(calls []store.AnswerToolCall) []Write {
 // tool runs, and asks for neither help nor a dry run. Every other call writes nothing: a read, a
 // write's help or dry run, and a command the tool does not run or arguments that are no such
 // array, which Run refuses before dispatch starts. The answer refuses each call that writes while
-// the project is paused (internal/answer's toolSet), and runs the rest.
+// the project is paused (internal/answer's run.startTool), and runs the rest.
 func CallWrites(args string) bool {
 	argv, err := ghtool.DecodeArgs(args, "dispatch")
 	return err == nil && writes(argv)

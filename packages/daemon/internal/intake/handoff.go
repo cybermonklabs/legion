@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
@@ -14,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -53,16 +53,10 @@ func DecodeHandoff(data []byte) (Handoff, error) {
 	return h, nil
 }
 
-// DispatchActor is a Dispatch writer: a person ("user", their login), an agent ("session", its
-// session id), or Dispatch itself ("system").
-type DispatchActor struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id"`
-}
-
-// Person says whether the actor is a person: only a person's act is a decision on an agent's ask
-// (dispatch.Actor.Person of sjawhar/legion#2163).
-func (a DispatchActor) Person() bool { return a.Kind == "user" }
+// DispatchActor is a Dispatch writer as an event names it (dispatch.Actor): a person ("user", their
+// login), an agent ("session", its session id), or Dispatch itself ("system"). Only a person's act
+// is a decision on an agent's ask (dispatch.Actor.Person).
+type DispatchActor = dispatch.Actor
 
 // DispatchDelivery is a targeted send's delivery: the attempt the recipient replies through, the
 // mode it was sent in, and for a mention the comment and the mention's target.
@@ -87,11 +81,11 @@ type DispatchAnswer struct {
 	Text     *string  `json:"text"`
 }
 
-// DispatchPayload is what the loop reads of a Dispatch event's payload: the message's, comment's
-// or ask's id, its issue, its text, its author (an ask's), its thread (InReplyTo of a message,
-// ReplyTo and AskID of a comment), a message's target, a comment's mentions, whom an ask waits on
-// after a reply, and an ask's kind (`question`, or `approval` for a document's review request) and
-// answer.
+// DispatchPayload is a Dispatch event's payload as the loop decodes it. The loop reads the
+// message's, comment's or ask's id, its issue, its text, a comment's thread (ReplyTo, and AskID
+// for a reply on an ask), a comment's mentions, whom an ask waits on after a reply, and an ask's
+// kind (`question`, or `approval` for a document's review request) and answer. It reads none of
+// Author (an ask's), Target and InReplyTo (a message's), which the payload carries beside them.
 type DispatchPayload struct {
 	ID           string            `json:"id"`
 	IssueKey     *string           `json:"issue_key"`
@@ -178,14 +172,12 @@ type HandoffHandler func(ctx context.Context, handoff Handoff, raw []byte) (drop
 // Handoffs is the project's durable hand-off consumer: the Legion project token its subjects and
 // its hand-offs name (claim.ProjectToken of the intake's project), its stream and its consumer,
 // and the run each of its deliveries is settled on (consumerRun), which keeps its failures and its
-// give-ups where the intake keeps its own. sweepEvery is its failure sweep's period,
-// failureSweepEvery, which a test shortens.
+// give-ups where the intake keeps its own. Its failure sweep runs every failureSweepEvery.
 type Handoffs struct {
-	token      string
-	stream     jetstream.Stream
-	consumer   jetstream.Consumer
-	run        consumerRun
-	sweepEvery time.Duration
+	token    string
+	stream   jetstream.Stream
+	consumer jetstream.Consumer
+	run      consumerRun
 }
 
 // OpenHandoffs creates or updates the project's durable hand-off consumer on
@@ -224,9 +216,8 @@ func OpenHandoffs(ctx context.Context, js jetstream.JetStream, pool store.TxPool
 	if err != nil {
 		return nil, fmt.Errorf("open the hand-off durable consumer: %w", err)
 	}
-	run := consumerRun{spec: spec, pool: pool, maxAge: stream.CachedInfo().Config.MaxAge, names: &issueNames{}, remade: remade,
-		dropped: newDroppedSettlements()}
-	return &Handoffs{token: token, stream: stream, consumer: consumer, run: run, sweepEvery: failureSweepEvery}, nil
+	run := consumerRun{spec: spec, pool: pool, maxAge: stream.CachedInfo().Config.MaxAge, names: &issueNames{}, remade: remade}
+	return &Handoffs{token: token, stream: stream, consumer: consumer, run: run}, nil
 }
 
 // Run hands every hand-off to handle until ctx ends (consumeHandoff), and beside it sweeps the
@@ -236,7 +227,7 @@ func (h *Handoffs) Run(ctx context.Context, handle HandoffHandler) error {
 	group.Go(func() error { return h.consume(running, handle) })
 	group.Go(func() error {
 		sweep := &failureSweep{spec: h.run.spec, pool: h.run.pool, stream: h.stream, names: []string{handoffConsumerName(h.token)}}
-		return sweep.run(running, h.sweepEvery)
+		return sweep.run(running, failureSweepEvery)
 	})
 	return group.Wait()
 }
@@ -317,6 +308,8 @@ func handoffOn(subject, token string, data []byte) (Handoff, error) {
 	return handoff, nil
 }
 
-func handoffConsumerName(project string) string {
-	return "legion-go-" + project + "-answers"
+// handoffConsumerName is the name of the durable hand-off consumer of the Legion project whose
+// token is token (claim.ProjectToken), as its subjects name the project.
+func handoffConsumerName(token string) string {
+	return "legion-go-" + token + "-answers"
 }

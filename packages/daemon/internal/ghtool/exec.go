@@ -8,10 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -260,7 +260,7 @@ var guardNames = map[string]bool{
 // owner the bundle holds no directory for (an owner the role's App is not installed on), and one
 // naming a repository a configured rename moved to such an owner.
 func (a *Answer) route(ctx context.Context, argv []string) (ghroute.Target, string, string, error) {
-	env := a.env(ghconfig.Dir(a.owners, a.bundle.Default))
+	env := a.env(a.defaultDir)
 	vars := make(map[string]string, len(env))
 	for _, pair := range env {
 		name, value, _ := strings.Cut(pair, "=")
@@ -274,16 +274,36 @@ func (a *Answer) route(ctx context.Context, argv []string) (ghroute.Target, stri
 	}
 	dir := target.Dir
 	if dir == "" {
-		dir = ghconfig.Dir(a.owners, a.bundle.Default)
+		dir = a.defaultDir
 	}
 	return target, filepath.Base(dir), dir, nil
 }
 
 // help is the real gh's help of a command path, `gh <path> --help`, read under env as a pane's
 // `legion gh` reads it (ghroute.ReadHelp): bounded, its process group stopped past the bound or at
-// ctx's end, run under leakguard.RunByRealGhVar, and refused when gh answers it with an error.
+// ctx's end, run under leakguard.RunByRealGhVar, and refused when gh answers it with an error. A
+// help gh printed is kept for the rest of the answer (Answer.helps) and answers every later read
+// of its path, since every read of the answer runs the same gh under the same env, the bundle's
+// default directory's (Answer.route); a read gh refused, or that ctx's end or the bound stopped,
+// is never kept, and is read again at the next call, as cmd/legion's ghHelpKeep keeps a pane's.
 func (a *Answer) help(ctx context.Context, env []string) func(path []string) (string, error) {
-	return func(path []string) (string, error) { return ghroute.ReadHelp(ctx, a.host.GH, env, path) }
+	return func(path []string) (string, error) {
+		key := strconv.Itoa(len(path)) + "\x00" + strings.Join(path, "\x00")
+		a.helpsMu.Lock()
+		help, kept := a.helps[key]
+		a.helpsMu.Unlock()
+		if kept {
+			return help, nil
+		}
+		help, err := ghroute.ReadHelp(ctx, a.host.GH, env, path)
+		if err != nil {
+			return "", err
+		}
+		a.helpsMu.Lock()
+		a.helps[key] = help
+		a.helpsMu.Unlock()
+		return help, nil
+	}
 }
 
 // runGH runs gh with argv under the call's environment, configDir its GH_CONFIG_DIR, in the
@@ -337,14 +357,21 @@ func NewCappedOutput(limit int) *CappedOutput { return &CappedOutput{limit: limi
 var _ io.Writer = (*CappedOutput)(nil)
 
 func (c *CappedOutput) Write(p []byte) (int, error) {
-	for _, b := range p {
+	// What p adds to what is kept is a prefix of it: every byte up to the leading byte of the
+	// first character past the limit, and none where an earlier write passed it already.
+	keep := 0
+	if c.chars <= c.limit {
+		keep = len(p)
+	}
+	for i, b := range p {
 		if b&0xC0 != 0x80 {
 			c.chars++
-		}
-		if c.chars <= c.limit {
-			c.kept = append(c.kept, b)
+			if c.chars == c.limit+1 {
+				keep = i
+			}
 		}
 	}
+	c.kept = append(c.kept, p[:keep]...)
 	return len(p), nil
 }
 

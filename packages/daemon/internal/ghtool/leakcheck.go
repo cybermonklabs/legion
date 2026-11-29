@@ -75,9 +75,8 @@ func installLeakCheck(ctx context.Context, source LeakCheckSource, tag, manifest
 // LeakChecker is the shared public leak check a call's guard runs (Host.LeakCheck), asked at every
 // call: Check answers the path of the check the guard is handed (leakguard.Options.Check), so the
 // guard never resolves one of its own, or the *leakguard.SetupFailure that refuses the call, gh
-// never started. Each runtime has one (internal/daemon's answersTools): a Kubernetes daemon's
-// *LeakCheck, the copy it installs at its pin, and a tmux daemon's MachineLeakCheck, the
-// machine's own.
+// never started. The daemon picks one per runtime: a Kubernetes daemon's *LeakCheck, the copy it
+// installs at its pin, and a tmux daemon's MachineLeakCheck, the machine's own.
 type LeakChecker interface {
 	Check() (string, error)
 }
@@ -163,9 +162,9 @@ func (c *LeakCheck) Check() (string, error) {
 // The tmux runtime tells a pane the path of a broken setup, which its guard refuses every write
 // for, and tells it nothing where none is named, which its guard refuses a write for only under a
 // deployment that names a check. The gh tool refuses a call for either, under every deployment:
-// it runs no call without a check (internal/daemon's answersLeakCheck). Under a deployment that
-// names a check, the guard holds the check this answers to the deployment's manifest digest
-// (Host.LeakCheckManifestSHA256), as a pane's guard holds the pane's.
+// it runs no call without a check. Under a deployment that names a check, the guard holds the
+// check this answers to the deployment's manifest digest (Host.LeakCheckManifestSHA256), as a
+// pane's guard holds the pane's.
 type MachineLeakCheck struct {
 	Environ []string
 }

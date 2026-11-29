@@ -421,7 +421,7 @@ func (f *fixture) wantEnv(owner string) []string {
 // implementer, review for a reviewer) with its own installation lease, at the role's own
 // permissions, in a directory for every owner the App is installed on, the issue's owner's the
 // default, under a fresh 0700 <state_dir>/answers/<question>/gh, what an earlier run left there
-// gone; Close removes it.
+// gone; Close removes it, and the question's directory, which holds nothing else.
 func TestOpenWritesTheAgentsBundleAsAPanesAndCloseRemovesIt(t *testing.T) {
 	for _, tc := range []struct {
 		agent Agent
@@ -460,14 +460,17 @@ func TestOpenWritesTheAgentsBundleAsAPanesAndCloseRemovesIt(t *testing.T) {
 				t.Errorf("%s: %s's gh directory holds %q, %v; want %q", tc.app, owner, token, err, want)
 			}
 		}
-		if answer.bundle.Default != "acme" {
-			t.Errorf("%s: the bundle's default owner is %q, want the issue's owner acme", tc.app, answer.bundle.Default)
+		if want := filepath.Join(dir, "owners", "acme"); answer.defaultDir != want {
+			t.Errorf("%s: the bundle's default directory is %q, want the issue's owner's, %q", tc.app, answer.defaultDir, want)
 		}
 		if err := answer.Close(); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s: after Close %s = %v, want it gone", tc.app, dir, err)
+		}
+		if _, err := os.Stat(filepath.Dir(dir)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: after Close the question's directory %s = %v, want it gone", tc.app, filepath.Dir(dir), err)
 		}
 	}
 }
@@ -490,6 +493,146 @@ func TestOpenRefusesAHostThatNamesNoLeakCheck(t *testing.T) {
 	}
 	if _, err := os.Stat(state); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a refused Open made %s (%v), want nothing made", state, err)
+	}
+}
+
+// A setup that fails leaves nothing under the state directory's answers/, neither the tool's
+// directory nor the question's: an Open whose credential fails, once its directory is made, and
+// a MakeAnswerDir, which makes both tools' directories, that cannot make a directory below the
+// tool's once it has made another (a NUL byte names no file).
+func TestASetupThatFailsLeavesNothing(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "state")
+	host := Host{
+		GH: "/opt/gh/gh", Legion: "/opt/legion/legion", StateDir: state, LeakCheck: installedAt("/opt/legion/leak-check/public-leak-check.sh"),
+		Calls: newFakeRecorder(), Log: slog.New(slog.DiscardHandler), Now: time.Now,
+		Credential: func(context.Context, claim.Role, ghrepo.Repository) (ghconfig.Bundle, error) {
+			return ghconfig.Bundle{}, errors.New("no installation answered")
+		},
+	}
+	answers := filepath.Join(state, "answers")
+	left := func() []string {
+		entries, err := os.ReadDir(answers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		return names
+	}
+	if answer, err := Open(context.Background(), host, implementer, question); err == nil || !strings.Contains(err.Error(), "no installation answered") {
+		if answer != nil {
+			_ = answer.Close()
+		}
+		t.Fatalf("Open with a failing credential = %v; want its failure", err)
+	}
+	if names := left(); len(names) != 0 {
+		t.Errorf("an Open whose credential failed left %q under %s, want nothing", names, answers)
+	}
+	if dir, err := MakeAnswerDir(state, question, "dispatch", "home", "no\x00such"); err == nil {
+		t.Fatalf("MakeAnswerDir made %s with a directory no file can be named for", dir)
+	}
+	if names := left(); len(names) != 0 {
+		t.Errorf("a MakeAnswerDir that failed part way left %q under %s, want nothing", names, answers)
+	}
+}
+
+// gh's help of a command path is read once in an answer and answers every later read of it, so
+// the second call of a command starts gh for the call alone; a help gh refused is never kept, and
+// is read again (Answer.help).
+func TestAnAnswerReadsEachHelpOnce(t *testing.T) {
+	f := newFixture(t, implementer, behaviour{Stdout: "gh's answer\n"})
+	for seq := 1; seq <= 2; seq++ {
+		f.clearInvocations()
+		if got := f.run(seq, "pr", "view", "5", "-R", "acme/widgets"); !got.Ran {
+			t.Fatalf("call %d = %+v, want it run", seq, got)
+		}
+		if helps := len(f.invocations(true)) - len(f.invocations(false)); (helps > 0) != (seq == 1) {
+			t.Errorf("call %d read gh's help %d times; want it read by the first call alone", seq, helps)
+		}
+	}
+	read := f.answer.help(context.Background(), f.answer.env(f.answer.defaultDir))
+	for i := 1; i <= 2; i++ {
+		f.clearInvocations()
+		if help, err := read([]string{"no-such-command"}); err == nil {
+			t.Fatalf("the help of a command gh does not have read as %q", help)
+		}
+		if started := len(f.invocations(true)); started != 1 {
+			t.Errorf("read %d of a help gh refused started gh %d times, want once", i, started)
+		}
+	}
+}
+
+// A gh api endpoint is read as the path GitHub serves, whatever spelling the call gives it (as
+// leakguard's ghAPIEndpoint and ghroute's apiRESTEndpoint read it): its fragment and query cut,
+// its leading slash and host dropped, its percent-escapes decoded and its `.` and `..` segments
+// resolved, and `graphql` in any case. So each spelling of GraphQL's endpoint has a mutation
+// refused and a query read as no write, as `graphql` has; each spelling of a review's endpoint
+// is a review of the same pull request, held to the recorded head, given the footer the plain
+// spelling is given and read back where it is; and so is a comment's.
+func TestAnAPIEndpointIsReadAsThePathGitHubServes(t *testing.T) {
+	const mutation = "query=mutation { addComment(input: {subjectId: \"x\", body: \"y\"}) { clientMutationId } }"
+	foot := footer(reviewer, question, 1, roundHead)
+	type reading struct {
+		run        []string
+		refusal    string
+		pr         pullRequest
+		review     bool
+		reviewWhy  string
+		command    string
+		repository string
+		writes     bool
+		place      place
+		placeErr   error
+	}
+	read := func(endpoint string, fields []string) reading {
+		argv := append([]string{"api", endpoint}, fields...)
+		words := commandWords(argv)
+		var r reading
+		r.run, r.refusal = withFooter(argv, words, foot)
+		if r.run != nil {
+			r.run[1] = "<endpoint>"
+		}
+		r.pr, r.review, r.reviewWhy = reviewOf(argv, words, roundHead)
+		r.command, r.repository, r.writes = writeCommand(argv)
+		r.place, r.placeErr = (&Answer{}).placeOf(context.Background(), argv, 0)
+		return r
+	}
+	for _, tc := range []struct {
+		plain     string
+		fields    []string
+		spellings []string
+	}{
+		{"graphql", []string{"-f", mutation}, []string{"graphql#x", "GraphQL", "/graphql?x=1", "%67raphql", "repos/../graphql", "https://api.github.com/GRAPHQL"}},
+		{"graphql", []string{"-f", "query={ viewer { login } }"}, []string{"graphql#x", "GraphQL", "/graphql?x=1"}},
+		{"repos/acme/widgets/pulls/7/reviews", []string{"-f", "event=APPROVE"}, []string{
+			"repos/acme/widgets/pulls/7/reviews#x", "/repos/acme/widgets/pulls/7/reviews?x=1", "repos/acme/widgets/pulls/7%2Freviews",
+			"repos/acme/widgets/pulls/7/x/../reviews", "https://api.github.com/repos/acme/widgets/pulls/7/reviews#x",
+		}},
+		{"repos/acme/widgets/pulls/7/reviews/9", []string{"-X", "PUT", "-f", "body=Approved."}, []string{"repos/acme/widgets/pulls/7/reviews/9#x", "repos/acme/widgets/pulls/7/reviews/./9"}},
+		{"repos/acme/widgets/issues/5/comments", []string{"-f", "body=Done."}, []string{"repos/acme/widgets/issues/5/comments#x", "repos/acme/widgets/issues%2F5%2Fcomments"}},
+	} {
+		want := read(tc.plain, tc.fields)
+		for _, spelling := range tc.spellings {
+			if got := read(spelling, tc.fields); !reflect.DeepEqual(got, want) {
+				t.Errorf("gh api %s %q reads as %+v; want it read as %s is, %+v", spelling, tc.fields, got, tc.plain, want)
+			}
+		}
+	}
+	// The plain spellings themselves: what the spellings above are held to.
+	if r := read("graphql", []string{"-f", mutation}); !strings.Contains(r.refusal, "a GraphQL mutation cannot carry the agent's footer") {
+		t.Errorf("a GraphQL mutation is refused with %q, want the mutation's refusal", r.refusal)
+	}
+	if r := read("graphql", []string{"-f", "query={ viewer { login } }"}); r.writes {
+		t.Errorf("a GraphQL query reads as the write %q", r.command)
+	}
+	if r := read("repos/acme/widgets/pulls/7/reviews", []string{"-f", "event=APPROVE"}); !r.review || r.pr != (pullRequest{repo: "acme/widgets", number: "7"}) ||
+		!slices.Equal(r.run, []string{"api", "<endpoint>", "-f", "event=APPROVE", "-f", "body=" + foot}) || r.place != (place{endpoint: "repos/acme/widgets/pulls/7/reviews", list: true}) {
+		t.Errorf("a review reads as %+v; want a review of acme/widgets#7 with the footer as its body, read back from its reviews", r)
+	}
+	if r := read("repos/acme/widgets/issues/5/comments", []string{"-f", "body=Done."}); r.place != (place{endpoint: "repos/acme/widgets/issues/5/comments", list: true}) {
+		t.Errorf("a comment reads as %+v; want it read back from the issue's comments", r)
 	}
 }
 
@@ -2244,7 +2387,7 @@ func TestWritesNamesEveryCallThatWritesAndNoRead(t *testing.T) {
 // refuses. A read is none (a pr, run or issue read, a search, a gh api GET or HEAD, a GraphQL
 // query), and neither is a call asking for help, one naming no subcommand, nor one whose arguments
 // are no JSON array of strings, which the tool refuses before gh starts. The project's pause
-// refuses the calls that write and runs the rest (internal/answer's toolSet).
+// refuses the calls that write and runs the rest (internal/answer's run.startTool).
 func TestCallWritesIsWritesReadingOfTheModelsArguments(t *testing.T) {
 	for args, writes := range map[string]bool{
 		`["pr","merge","7","-R","acme/widgets","--squash"]`:                    true,

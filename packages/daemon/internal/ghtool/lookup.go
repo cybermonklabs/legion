@@ -1,7 +1,6 @@
 package ghtool
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +8,7 @@ import (
 	"math"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -85,22 +85,22 @@ type place struct {
 }
 
 // apiPlaces are the REST endpoints a gh api comment or review write posts to, each with the method
-// that posts, and where what it posted is read: $1 is the endpoint's repository path and number.
+// that posts, and where what it posted is read: the path's first group, the endpoint's repository
+// path and number.
 var apiPlaces = []struct {
 	method string
 	path   *regexp.Regexp
-	read   string
 	list   bool
 }{
-	{"POST", regexp.MustCompile(`^(repos/[^/]+/[^/]+/issues/[^/]+/comments)$`), "$1", true},
-	{"PATCH", regexp.MustCompile(`^(repos/[^/]+/[^/]+/issues/comments/[^/]+)$`), "$1", false},
-	{"POST", regexp.MustCompile(`^(repos/[^/]+/[^/]+/pulls/[^/]+/reviews)$`), "$1", true},
-	{"PUT", regexp.MustCompile(`^(repos/[^/]+/[^/]+/pulls/[^/]+/reviews/[^/]+)$`), "$1", false},
-	{"POST", regexp.MustCompile(`^(repos/[^/]+/[^/]+/pulls/[^/]+/reviews/[^/]+)/events$`), "$1", false},
-	{"POST", regexp.MustCompile(`^(repos/[^/]+/[^/]+/pulls/[^/]+/comments)(/[^/]+/replies)?$`), "$1", true},
-	{"PATCH", regexp.MustCompile(`^(repos/[^/]+/[^/]+/pulls/comments/[^/]+)$`), "$1", false},
-	{"POST", regexp.MustCompile(`^(repos/[^/]+/[^/]+/commits/[^/]+/comments)$`), "$1", true},
-	{"PATCH", regexp.MustCompile(`^(repos/[^/]+/[^/]+/comments/[^/]+)$`), "$1", false},
+	{"POST", regexp.MustCompile(`^(repos/[^/]+/[^/]+/issues/[^/]+/comments)$`), true},
+	{"PATCH", regexp.MustCompile(`^(repos/[^/]+/[^/]+/issues/comments/[^/]+)$`), false},
+	{"POST", regexp.MustCompile(`^(repos/[^/]+/[^/]+/pulls/[^/]+/reviews)$`), true},
+	{"PUT", regexp.MustCompile(`^(repos/[^/]+/[^/]+/pulls/[^/]+/reviews/[^/]+)$`), false},
+	{"POST", regexp.MustCompile(`^(repos/[^/]+/[^/]+/pulls/[^/]+/reviews/[^/]+)/events$`), false},
+	{"POST", regexp.MustCompile(`^(repos/[^/]+/[^/]+/pulls/[^/]+/comments)(/[^/]+/replies)?$`), true},
+	{"PATCH", regexp.MustCompile(`^(repos/[^/]+/[^/]+/pulls/comments/[^/]+)$`), false},
+	{"POST", regexp.MustCompile(`^(repos/[^/]+/[^/]+/commits/[^/]+/comments)$`), true},
+	{"PATCH", regexp.MustCompile(`^(repos/[^/]+/[^/]+/comments/[^/]+)$`), false},
 }
 
 // placeOf is where the call argv, as recorded, would have posted: for pr comment, issue comment
@@ -126,7 +126,7 @@ func (a *Answer) placeOf(ctx context.Context, argv []string, limit int) (place, 
 		method := apiMethod(parsed)
 		for _, p := range apiPlaces {
 			if m := p.path.FindStringSubmatchIndex(endpoint); m != nil && p.method == method {
-				return place{endpoint: string(p.path.ExpandString(nil, p.read, endpoint, m)), list: p.list}, nil
+				return place{endpoint: endpoint[m[2]:m[3]], list: p.list}, nil
 			}
 		}
 		return place{}, ErrNotAWrite
@@ -230,10 +230,11 @@ func readLimit(bounds config.AnswerBounds) int {
 
 // read runs a read of the daemon's own, argv, as a call runs (routed, the scrubbed environment,
 // the answer's empty working directory), and answers its whole stdout; a gh exiting non-zero is an
-// error naming its stderr, and a stdout of more than limit characters (readLimit) an error naming
-// the bound, of which no more than limit characters were kept. It records nothing: it is no call
-// of the model's, but a restart's lookup or the head a review is checked against
-// (Answer.headRefusal). It logs one line, line its message.
+// error naming its stderr, of which no more than limit characters are kept, and a stdout of more
+// than limit characters (readLimit) an error naming the bound, of which no more than limit
+// characters were kept. It records nothing: it is no call of the model's, but a restart's lookup
+// or the head a review is checked against (Answer.headRefusal). It logs one line, line its
+// message.
 func (a *Answer) read(ctx context.Context, line string, argv []string, limit int) ([]byte, error) {
 	_, owner, dir, err := a.route(ctx, argv)
 	if err != nil {
@@ -242,9 +243,8 @@ func (a *Answer) read(ctx context.Context, line string, argv []string, limit int
 	cmd := exec.CommandContext(ctx, a.host.GH, argv...)
 	cmd.Env, cmd.Dir = a.env(dir), a.cwd
 	procgroup.Configure(cmd)
-	stdout := NewCappedOutput(limit)
-	var stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = stdout, &stderr
+	stdout, stderr := NewCappedOutput(limit), NewCappedOutput(limit)
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err = cmd.Run()
 	exit := -1
 	if cmd.ProcessState != nil {
@@ -283,11 +283,7 @@ func decodeItems(out []byte, list bool) ([]item, error) {
 	if err := json.Unmarshal(out, &pages); err != nil {
 		return nil, fmt.Errorf("its answer is no list of comments or reviews: %w", err)
 	}
-	var items []item
-	for _, page := range pages {
-		items = append(items, page...)
-	}
-	return items, nil
+	return slices.Concat(pages...), nil
 }
 
 // answerKeys are the answer keys of every Legion footer in body.

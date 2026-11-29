@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -16,7 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -71,6 +76,13 @@ func (f *fakeRecorder) row(seq int) (store.AnswerToolCall, bool) {
 	defer f.mu.Unlock()
 	row, ok := f.rows[seq]
 	return row, ok
+}
+
+// AnswerToolCall reads a call back by its seq, which makes the recorder the gh tool's too
+// (ghtool.Recorder).
+func (f *fakeRecorder) AnswerToolCall(_ context.Context, _ string, seq int) (store.AnswerToolCall, bool, error) {
+	row, ok := f.row(seq)
+	return row, ok, nil
 }
 
 // fixture is one answer's dispatch tool over a stand-in dispatch: a shell script in a directory
@@ -439,6 +451,49 @@ func TestCloseRemovesTheAnswersDirectory(t *testing.T) {
 	}
 }
 
+// The question's directory holds one directory for each tool of its answer, and goes with the
+// last of them to close, whichever that is: the first to close leaves the other's directory where
+// it is, and the last removes the question's directory with its own, so an answered question
+// leaves no directory under answers/.
+func TestTheLastToolToCloseRemovesTheQuestionsDirectory(t *testing.T) {
+	f := newFixture(t, "")
+	questionDir := filepath.Join(f.host.StateDir, "answers", "dispatch:m-1")
+	ghHost := ghtool.Host{
+		GH: "/opt/gh/gh", Legion: "/opt/legion/legion", StateDir: f.host.StateDir, LeakCheck: ghtool.MachineLeakCheck{},
+		Calls: f.calls, Log: slog.New(slog.DiscardHandler), Now: time.Now,
+		Credential: func(context.Context, claim.Role, ghrepo.Repository) (ghconfig.Bundle, error) {
+			return ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{"acme": ghconfig.Render("ghs_x", "implement", time.Now().Add(time.Hour))}}, nil
+		},
+	}
+	agent := ghtool.Agent{Issue: "LEG-1", Role: claim.RoleImplementer, Session: session, Phase: "implement", Repository: ghrepo.MustParse("acme/widgets")}
+	for _, dispatchFirst := range []bool{true, false} {
+		gh, err := ghtool.Open(context.Background(), ghHost, agent, question)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dispatch, err := Open(f.host, session, question, Place{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, last, other := io.Closer(dispatch), io.Closer(gh), "gh"
+		if !dispatchFirst {
+			first, last, other = gh, dispatch, "dispatch"
+		}
+		if err := first.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if entries, err := os.ReadDir(questionDir); err != nil || len(entries) != 1 || entries[0].Name() != other {
+			t.Fatalf("the question's directory after the first Close = %v, %v; want it holding %s alone", entries, err, other)
+		}
+		if err := last.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(questionDir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the question's directory after both tools closed (dispatch first: %t) = %v, want it gone", dispatchFirst, err)
+		}
+	}
+}
+
 // Writes are the dispatch calls a question's record holds that ran, or may have, a write: every
 // command but the dispatch command's reads, one the daemon stopped during and one the tool does
 // not know among them, and no call it refused before dispatch started, no read, no write's help
@@ -468,7 +523,7 @@ func TestWritesAreTheDispatchCallsThatRanAWrite(t *testing.T) {
 // help nor a dry run, wherever its `--help` or `--dry-run` stands. Every read is none, and so is a
 // write's help or dry run, which posts nothing, a command the tool does not run and arguments
 // that are no JSON array of strings, which the tool refuses before dispatch starts. The project's
-// pause refuses the calls that write and runs the rest (internal/answer's toolSet).
+// pause refuses the calls that write and runs the rest (internal/answer's run.startTool).
 func TestCallWritesIsACallOfOneOfTheFourWrites(t *testing.T) {
 	for _, command := range WriteCommands {
 		if args := `["` + command + `","--issue","LEGION-9","--body","x"]`; !CallWrites(args) {
