@@ -2422,25 +2422,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	return supervisionOf, nil
 }
 
-// adoptionBackgroundStalled queues the existing architect notice without invoking silence repair:
-// the claim holding up adoption need not own the phase or be owed a prompt.
-func (p plan) adoptionBackgroundStalled(ctx context.Context, waiting supervise.Claim, stall supervise.AdoptionBackgroundStall) error {
-	if p.enqueue == nil {
-		return nil
-	}
-	work := "background work"
-	if len(stall.Kinds) > 0 {
-		work += " (" + strings.Join(stall.Kinds, ", ") + ")"
-	}
-	notice := record.Notice{
-		Kind: "worker-background-stalled", Role: waiting.Role, Phase: stall.Phase,
-		Reason: fmt.Sprintf("Phase task %s for %s has waited %s for %s's %s. The daemon holds adoption. End the job in the reporting session, or ask the controller to stop or retry that claim.",
-			stall.DeliveryID, waiting.Token, stall.HeldFor.Round(time.Second), stall.Holder, work),
-	}
-	_, err := p.enqueue(ctx, waiting.Issue, notice)
-	return err
-}
-
 // newSupervision is the supervision the boot builds over sup, whose machines hold claims: the
 // daemon's configuration, logger and plan, the runtime rt and its repository caches
 // (repositoryCachesOf), the supervisor, the claims and their sessions' stored capability reports

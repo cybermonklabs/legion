@@ -2187,22 +2187,21 @@ func (m *Machine) recordBusyTurn(ctx context.Context) error {
 // recordAgentTurn records a ready or idle claim working from the agent's word that it is in a
 // turn, logged with line, which says what told the daemon of it: a busy answer to a prompt of the
 // pending task (recordBusyTurn), or the agent's get_state answer, asked before a phase task's
-// adoption (adoptionHeld, sendPending). Either answer is the agent's own statement that its
-// session is in a prompt — the pinned Oh My Pi counts a session as streaming from a prompt's
-// admission through its turn, pre-turn work such as a memory recall included — so the claim is in
-// a turn this daemon has not seen begin, and sendPending's first guard holds the task for that
-// turn's end rather than sending or adopting again at every trigger. Left ready, the claim was
-// sent the task again at every sweep, hello and fenced acknowledgement, and answered busy each
-// time, about every 2.5 seconds for the length of the turn (dispatch://INFRA-3276 R4). A claim
+// adoption (adoptionHeld) or before a held prompt goes again (noTurn). Either answer is the agent's
+// own statement that its session is in a prompt — the pinned Oh My Pi counts a session as streaming
+// from a prompt's admission through its turn, pre-turn work such as a memory recall included — so
+// the claim is in a turn this daemon has not seen begin, and sendPending's first guard holds the
+// task for that turn's end rather than sending or adopting again at every trigger. Left ready, the
+// claim was sent the task again at every sweep, hello and fenced acknowledgement, and answered busy
+// each time, about every 2.5 seconds for the length of the turn (dispatch://INFRA-3276 R4). A claim
 // already working is in the turn the stream showed it, and nothing is recorded.
 //
 // The agent's word that comes while an earlier prompt of the task is still outstanding
 // (Machine.outstanding) is recorded the same way. The turn the agent is preparing or running is
-// that prompt's, so the task keeps its confirmation and its read mark for it (takeBackPending), or
-// keeps a held prompt outstanding until its send goes (noTurn, startSend), and no further adoption
-// or send of the task may go into it any more than into a turn of the agent's own; its start
-// confirms the task and its result settles it, as from a ready claim (turnStartedWhileBusy,
-// promptResulted).
+// that prompt's, so the task keeps its confirmation and its read mark for it (takeBackPending),
+// and no further adoption or send of the task may go into it any more than into a turn of the
+// agent's own; its start confirms the task and its result settles it, as from a ready claim
+// (turnStartedWhileBusy, promptResulted). noTurn decides when a held prompt counts as one.
 //
 // It is not answerAskFirstAfterDrop, which records the same state for a claim whose task was
 // dropped and refuses one that holds a delivery: every claim here holds the task it was recorded
@@ -2652,12 +2651,13 @@ func (m *Machine) afterTurn(ctx context.Context) error {
 // a turn in flight on this claim or another of its issue, so R6's fence stands); a task already
 // read, or no task at all, leaves nothing to do, as this event did before.
 //
-// A busy answer or a pre-adoption streaming answer no longer leaves a claim here holding its task:
-// each records the claim working (recordAgentTurn), so the end of the turn it names reaches
-// turnEnded. What still leaves a ready or idle claim holding a task no agent has read, while its
-// agent is in a turn whose start this daemon never read, is a send that has not reached the agent —
-// one waiting for the shim's hello, one held for another claim's turn on the issue, one lost on
-// the way — and this end is the first word that the agent can take it.
+// Neither a busy answer nor the agent's streaming answer asked before a phase task's adoption
+// leaves a claim here holding its task: each records the claim working (recordAgentTurn), so the
+// end of the turn it names reaches turnEnded. What still leaves a ready or idle claim holding a
+// task no agent has read, while its agent is in a turn whose start this daemon never read, is a
+// send that has not reached the agent — one waiting for the shim's hello, one held for another
+// claim's turn on the issue, one lost on the way — and this end is the first word that the agent
+// can take it.
 func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
 	p := m.claim.Pending
 	if p == nil || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
@@ -3014,12 +3014,19 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 // A held prompt is its own case, and the first (heldPrompt, keepHeldPrompt): the prompt of a send
 // the compaction held, whose frame was written and whose acknowledgement never came. Nothing says
 // Oh My Pi ever took it, so no prompt of the task came to nothing, and that is no outcome
-// question: the site names no outcome, asks the policy nothing and takes nothing back, and calls
-// sendPending to send the prompt again under its id. The held entry stays outstanding until
-// startSend actually commits that re-send, so an adoption hold or an agent that is already
-// streaming in the parked prompt's pre-turn work (adoptionHeld, recordAgentTurn) keeps the prompt
-// in flight for its own turn rather than losing its confirmation. A busy answer the wait kept goes
-// with that wait (answeredBusy), so the wait the re-send arms reads none.
+// question: the site names no outcome, asks the policy nothing and takes nothing back. A busy
+// answer the wait kept goes with that wait (answeredBusy), so the wait the re-send arms reads none.
+//
+// A phase task's agent is asked whether it is streaming here, before sendPending's adoption hold
+// can apply (adoptionHeld). At the pin a session streams from a prompt's admission, so one that
+// says it is has admitted the parked prompt and is in its pre-turn work: the held entry stays
+// outstanding and the claim is recorded working for that prompt's turn (recordAgentTurn), whose
+// start confirms the task and whose result settles it, and nothing is adopted under it. Otherwise
+// the prompt never arrived, or the agent cannot say: the held entry goes, so no turn that starts
+// while a hold keeps the task can confirm it (turnAnswers), and sendPending sends the task again
+// under its id once nothing holds it. The shim answers a prompt it has a record of from that
+// record, without a second turn (shimwire's dedupe), so a task that adopts nothing goes again
+// unasked: its re-send moves no edits.
 //
 // For an acknowledged prompt the site names OutcomeNoTurnStarted, which the policy charges, unless
 // the agent said within the wait that it is in a turn of its own (answeredBusy, a refusal of this
@@ -3039,16 +3046,16 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 // so one that never starts a turn and never answers still walks the budget to the retirement.
 func noTurn(m *Machine, ctx context.Context, _ Event) error {
 	if id, held := m.heldPrompt(); held {
-		// The prompt a send the compaction held left with no acknowledgement started no turn
-		// within the bound of the moment its turn could start (keepHeldPrompt): nothing says Oh My
-		// Pi ever took it, so it is the loss its send's wait first read, and it is charged nothing.
-		// The send goes again under the same id: the shim answers a prompt it has a record of
-		// from that record, without a second turn (shimwire's dedupe), so an acknowledgement then
-		// is the prompt Oh My Pi took, and a prompt it never had goes now. The held entry stays
-		// outstanding until startSend commits that re-send so an adoption hold or recordAgentTurn
-		// keeps the prompt in flight for its own turn.
 		m.answeredBusy = ""
-		m.log.Warn("supervise: the prompt the handoff held started no turn; it is sent again under its id, charged nothing",
+		if p := m.claim.Pending; p != nil && m.adopts(*p) {
+			if conn, ok := m.deps.Conns.Conn(m.claim.Token); ok {
+				if streaming, _ := m.streaming(ctx, conn); streaming {
+					return m.recordAgentTurn(ctx, adoptionOutstandingTurnLog)
+				}
+			}
+		}
+		m.answered(id)
+		m.log.Warn("supervise: the prompt the handoff held started no turn; its task goes again under its id once nothing holds it, charged nothing",
 			"delivery", id)
 		return m.sendPending(ctx)
 	}

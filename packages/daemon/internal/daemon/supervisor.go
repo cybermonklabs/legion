@@ -118,76 +118,66 @@ func (s *supervisor) claimInTurn(issue string, except claim.Token) (claim.Token,
 	return "", false
 }
 
-// claimBackgroundWork names a claim of issue, the asking claim's own included, that may still be
-// writing the working copy an issue's roles share after its turn ended, for the adoption a phase
-// task makes of that working copy (supervise's Deps.IssueBackgroundWork). A subagent or a job of a
-// role goes on writing there after the role's turn ended, and the asking claim's own counts as
-// much as another's: its agent's next turn is the task's, and the adoption before it would move
-// the job's edits off their commit.
+// claimBackgroundWork answers supervise's Deps.IssueBackgroundWork for issue, the asking claim
+// included. Each claim's report is read at the launch it runs now (Deps.ClaimActivity), where the
+// activity route writes it. A report of running work holds from when it was read until a later
+// report of the same launch says nothing runs, whatever turns came between: a pane sends nothing
+// while its jobs are unchanged. A claim whose process cannot run (RunsNothing, ProcessGone, or
+// DeathCharged, which a restart keeps) is passed over, though the store keeps its report until
+// its relaunch is written.
 //
-// Each claim's report is read from the record of the launch the claim runs now (Deps.ClaimActivity
-// at the view's Generation), since the activity route writes the store and posts nothing to the
-// machine. The store keeps a launch's newest report and clears it when the next launch is written
-// (store.PutClaimActivity, putClaim), so a report that names background work running stands until
-// a later report of the same launch says nothing runs, and it holds whatever turns the claim took
-// after it was read: an Oh My Pi pane sends nothing while its set of jobs is unchanged, and holds
-// back the report a turn's end sends until those jobs are idle. Nothing ends that hold but such a
-// report or the end of the process. A claim whose process cannot be running is read for nothing:
-// one that runs no process (Claim.RunsNothing), and one whose recorded process the runtime last
-// reported gone (Claim.ProcessGone, and Claim.DeathCharged, which a restart keeps), whose report
-// stands until its relaunch is written. A process the daemon has only lost its connection to is
-// none of these, and its report counts.
-//
-// A claim whose last turn, one of the launch it runs now, ended less than turnEndReportGrace ago
-// with no report read since that turn started (claim.ReadSessionWork's WorkUnreported) holds too:
-// a job that turn started in its last seconds is reported only by the pane's next reading, and a
-// Stop report Claude Code could not land within its bound is never sent. A claim that has taken no
-// turn since its launch's agent said it was ready holds nothing for having sent no report, so a
-// fresh worker's first task goes at once (awaitsTurnReport).
-//
-// A claim whose report names running work is named over one only that grace holds: the first such
-// claim is answered with the kinds its report names, and where there is none, the first claim the
-// grace holds is answered with no kinds, since it has reported none. The kinds do not tell the two
-// apart: a report of running work may name no kind the store keeps. Either hold is decided again
-// at the next trigger, the sweep's observation among them.
-func (s *supervisor) claimBackgroundWork(ctx context.Context, issue string) (claim.Token, []string, bool, error) {
+// With no running report, the first claim still owed its last turn's report (awaitsTurnReport)
+// holds from that turn's end, marked AwaitingReport.
+func (s *supervisor) claimBackgroundWork(ctx context.Context, issue string) (supervise.AdoptionBackgroundHold, error) {
+	var awaiting supervise.AdoptionBackgroundHold
 	if issue == "" || s.deps.ClaimActivity == nil {
-		return "", nil, false, nil
+		return awaiting, nil
 	}
-	var unreported claim.Token
+	now := s.deps.Clock.Now()
 	for _, machine := range s.supervised() {
-		view := machine.View()
-		if view.Issue != issue || view.RunsNothing() || view.ProcessGone || view.DeathCharged {
+		c := machine.Published()
+		if c.Issue != issue || c.RunsNothing() || c.ProcessGone || c.DeathCharged {
 			continue
 		}
-		report, held, err := s.deps.ClaimActivity(ctx, view.Token, view.Generation)
+		report, held, err := s.deps.ClaimActivity(ctx, c.Token, c.Generation)
 		if err != nil {
-			return "", nil, false, err
+			return supervise.AdoptionBackgroundHold{}, err
 		}
 		if held && report.Background {
-			return view.Token, report.Kinds, true, nil
+			return supervise.AdoptionBackgroundHold{Holder: c.Token, Kinds: report.Kinds, Since: report.At}, nil
 		}
-		if unreported == "" && claim.ReadSessionWork(report.At, view.LastTurnStart, report.Background) == claim.WorkUnreported &&
-			awaitsTurnReport(view.Claim, s.deps.Clock.Now()) {
-			unreported = view.Token
+		if awaiting.Holder == "" && awaitsTurnReport(&c, report.At, now) {
+			awaiting = supervise.AdoptionBackgroundHold{Holder: c.Token, Since: c.LastTurnEnd, AwaitingReport: true}
 		}
 	}
-	return unreported, nil, unreported != "", nil
+	return awaiting, nil
 }
 
-// turnEndReportGrace allows two 5 s Oh My Pi activity samples plus the 3 s allowance the
-// hosts give a turn-end report. It bounds the adoption wait for a missing report, not how
-// long a report can take. A running report, if one arrives, has no grace deadline.
-const turnEndReportGrace = 2*5*time.Second + 3*time.Second
+// turnEndReportBound is the allowance the hosts give a turn-end report: a report read this long
+// before the daemon dated the turn's end can still be that end's.
+const turnEndReportBound = 3 * time.Second
 
-// awaitsTurnReport is whether c's last turn is one of the launch it runs now, begun after its agent
-// last said it was ready (Claim.LastReady), that ended less than turnEndReportGrace before now, by
-// the machines' clock, which dated that end (Claim.LastTurnEnd). A turn still open is not, and
-// neither is a turn of an earlier launch: a death dates the end of the turn it cut off (supervise's
-// chargeDeath), and the process relaunched after it runs nothing the dead one began.
-func awaitsTurnReport(c supervise.Claim, now time.Time) bool {
+// turnEndReportGrace allows two 5 s Oh My Pi activity samples plus turnEndReportBound. It bounds
+// the adoption wait for a missing report, not how long a report can take. A running report, if
+// one arrives, has no grace deadline.
+const turnEndReportGrace = 2*5*time.Second + turnEndReportBound
+
+// awaitsTurnReport is whether c's last turn, begun after its agent last said it was ready
+// (Claim.LastReady) and closed less than turnEndReportGrace before now, has no report read at or
+// after its settle: its end less turnEndReportBound, but no earlier than its start. A report read
+// inside the turn before that says nothing of a job the turn started last. A turn still open is
+// not owed one, and neither is a turn of an earlier launch: a death dates the end of the turn it
+// cut off (supervise's chargeDeath), and the relaunched process runs nothing the dead one began.
+func awaitsTurnReport(c *supervise.Claim, reportedAt, now time.Time) bool {
 	start, open := c.OpenTurn()
-	return !open && start.After(c.LastReady) && now.Sub(c.LastTurnEnd) < turnEndReportGrace
+	if open || !start.After(c.LastReady) || now.Sub(c.LastTurnEnd) >= turnEndReportGrace {
+		return false
+	}
+	settle := c.LastTurnEnd.Add(-turnEndReportBound)
+	if settle.Before(start) {
+		settle = start
+	}
+	return claim.ReadSessionWork(reportedAt, settle, false) == claim.WorkUnreported
 }
 
 // wakeIssue tells the issue's other claims that token's turn has ended, once token's own machine

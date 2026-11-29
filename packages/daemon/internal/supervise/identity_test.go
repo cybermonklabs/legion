@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -275,13 +276,26 @@ func TestAPhaseTaskWaitsWhileAClaimOfItsIssueReportsBackgroundWork(t *testing.T)
 	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
 	running := true
 	var asked []string
-	h.deps.IssueBackgroundWork = func(_ context.Context, issue string) (claim.Token, []string, bool, error) {
+	const limit = 4 * time.Hour
+	since := h.clock.Now()
+	h.deps.IssueBackgroundWork = func(_ context.Context, issue string) (AdoptionBackgroundHold, error) {
 		asked = append(asked, issue)
 		if !running {
-			return "", nil, false, nil
+			return AdoptionBackgroundHold{}, nil
 		}
-		return testToken, []string{"subagent"}, true, nil
+		return AdoptionBackgroundHold{Holder: testToken, Kinds: []string{"subagent"}, Since: since}, nil
 	}
+	h.deps.AdoptionBackgroundLimit = limit
+	var notices []AdoptionBackgroundStall
+	h.deps.AdoptionBackgroundStalled = func(_ context.Context, waiting Claim, stall AdoptionBackgroundStall) (bool, error) {
+		if waiting.Token != testerToken {
+			t.Errorf("waiting token = %s, want %s", waiting.Token, testerToken)
+		}
+		notices = append(notices, stall)
+		return true, nil
+	}
+	// The fresh daemon first sees this report when it is already at the limit.
+	h.advance(limit)
 	h.restart()
 	h.reach(StateReady)
 
@@ -295,6 +309,16 @@ func TestAPhaseTaskWaitsWhileAClaimOfItsIssueReportsBackgroundWork(t *testing.T)
 	if len(asked) == 0 || asked[0] != testerClaim().Issue {
 		t.Fatalf("background work was read for issues %v, want the claim's issue %s", asked, testerClaim().Issue)
 	}
+	h.observe(runtime.Alive)
+	if len(notices) != 1 || notices[0].Holder != testToken || notices[0].Age != limit {
+		t.Fatalf("notices on first reading an old report = %+v, want one for %s at %v", notices, testToken, limit)
+	}
+	if lines := h.logs.lines(`notice="queued for architect"`); len(lines) != 1 {
+		t.Fatalf("queued notice logged %d times, want once", len(lines))
+	}
+	if lines := h.logs.lines("phase task waits rather than adopt the working copy", "background="+string(testToken)); len(lines) != 1 {
+		t.Fatalf("background hold logged %d times, want once", len(lines))
+	}
 
 	running = false
 	h.observe(runtime.Alive)
@@ -305,6 +329,33 @@ func TestAPhaseTaskWaitsWhileAClaimOfItsIssueReportsBackgroundWork(t *testing.T)
 	if adoptions := h.wantCalls("AdoptWorkingCopy", 1); adoptions[0].Identity != bot {
 		t.Fatalf("adoptions = %+v, want one for %v", adoptions, bot)
 	}
+}
+
+// A deployment with no outbox still diagnoses the hold without claiming it told the architect.
+func TestAnAdoptionHoldWithoutANoticeRouteSaysSo(t *testing.T) {
+	h := newHarnessOf(t, testerClaim())
+	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
+		return runtime.GitIdentity{Name: "tester", Email: "tester@example.com"}, nil
+	}
+	h.deps.AdoptionBackgroundLimit = time.Hour
+	since := h.clock.Now()
+	h.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
+		return AdoptionBackgroundHold{Holder: testToken, Since: since}, nil
+	}
+	h.deps.AdoptionBackgroundStalled = func(context.Context, Claim, AdoptionBackgroundStall) (bool, error) {
+		return false, nil
+	}
+	h.restart()
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: testerToken, Task: "test the branch", Phase: phase.Testing, Generation: 5})
+	h.advance(time.Hour)
+	h.observe(runtime.Alive)
+	h.observe(runtime.Alive)
+
+	if lines := h.logs.lines(`notice="not written"`); len(lines) != 1 {
+		t.Fatalf("unwritten notice logged %d times, want once", len(lines))
+	}
+	h.wantCalls("AdoptWorkingCopy", 0)
 }
 
 // An agent can be in a turn the daemon has not seen start: one an Envoy message started, whose
@@ -343,7 +394,7 @@ func TestAPhaseTaskWaitsForATurnOfItsAgentTheDaemonHasNotSeenStart(t *testing.T)
 }
 
 // When the agent says it is streaming while an earlier prompt of this same phase task is still
-// outstanding (noTurn rotated the pending id after the first prompt's turn started late), that
+// outstanding (noTurn rotated the pending id because the first prompt's turn had not started), that
 // turn is the earlier prompt's own rather than a foreign turn whose end sends the task again.
 // adoptionHeld records the claim working with the earlier-prompt line, adopts and prompts nothing
 // more, and the late agent_start confirms the task under the agent-reported turn line.
@@ -431,9 +482,9 @@ func TestAPhaseTaskHeldByAnotherClaimsTurnSkipsAdoptionProbes(t *testing.T) {
 		return testToken, true
 	}
 	bgReads := 0
-	h.deps.IssueBackgroundWork = func(context.Context, string) (claim.Token, []string, bool, error) {
+	h.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
 		bgReads++
-		return "", nil, false, nil
+		return AdoptionBackgroundHold{}, nil
 	}
 	h.restart()
 	h.reach(StateReady)
@@ -482,10 +533,10 @@ func TestAPhaseTaskWaitsForASendThatStartsDuringAdoptionChecks(t *testing.T) {
 	h.deps.IssueInTurn = func(string, claim.Token) (claim.Token, bool) {
 		return testToken, otherSending
 	}
-	h.deps.IssueBackgroundWork = func(context.Context, string) (claim.Token, []string, bool, error) {
+	h.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
 		// The implementer's send becomes visible while the tester reads activity reports.
 		otherSending = true
-		return "", nil, false, nil
+		return AdoptionBackgroundHold{}, nil
 	}
 	h.restart()
 	h.reach(StateReady)
@@ -551,9 +602,9 @@ func TestADeliveryThatIsNoPhaseTaskAdoptsNothingAndWaitsForNoTurn(t *testing.T) 
 		reads++
 		return testerToken, true
 	}
-	h.deps.IssueBackgroundWork = func(context.Context, string) (claim.Token, []string, bool, error) {
+	h.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
 		reads++
-		return testerToken, []string{"subagent"}, true, nil
+		return AdoptionBackgroundHold{Holder: testerToken, Kinds: []string{"subagent"}}, nil
 	}
 	h.restart()
 	h.reach(StateReady)

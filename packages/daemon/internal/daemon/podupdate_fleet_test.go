@@ -130,34 +130,30 @@ type fleetRig struct {
 // dependency set after the rig is built reaches none of its machines.
 type fleetWiring func(sup *supervisor)
 
-// adoptingAsTheDaemonDoes wires two of the three dependencies the daemon gives its supervisor for
-// the working copy an issue's roles share (daemon.go): an App identity per role, under which a
+// adoptingWithNoBackgroundRead wires two of the three dependencies the daemon gives its supervisor
+// for the working copy an issue's roles share (daemon.go): an App identity per role, under which a
 // phase task's send adopts that working copy first (supervise's adopts), and the daemon's own
 // answer to which claim of an issue is in a turn (claimInTurn), which holds such a send while
 // another role works there. The identity stands in for the one adoptIdentity mints, named for the
 // role's App, as newIssueRig's is.
 //
-// The third, the daemon's answer to which claim of an issue may still run background work
-// (claimBackgroundWork), is left out here because the agents of the rig this also serves
-// (adoption_builders_test.go's adoptionRig) send no activity report. In production a turn's end
-// sends one; without it a claim whose turn has just ended reads as unreported, which holds the next
-// phase task for the grace a turn's end gets (turnEndReportGrace), and nothing in that rig decides
-// the task again after the grace: its planner's turn would hold the implementer's phase task past
-// the test's wait. A rig that can read the reports its agents send takes all three
-// (adoptingAndReadingBackgroundAsTheDaemonDoes).
-func adoptingAsTheDaemonDoes(sup *supervisor) {
+// It leaves out the third, the background read (claimBackgroundWork), for a rig whose agents send
+// no activity report (adoption_builders_test.go's adoptionRig): there a claim whose turn has just
+// ended reads as owed its report, which holds the next phase task for the grace a turn's end gets
+// (turnEndReportGrace), and nothing in that rig decides the task again after the grace.
+func adoptingWithNoBackgroundRead(sup *supervisor) {
 	sup.deps.Identity = func(_ context.Context, role claim.Role, _ string) (runtime.GitIdentity, error) {
 		return runtime.GitIdentity{Name: "legion-" + string(role) + "[bot]", Email: string(role) + "@example.invalid"}, nil
 	}
 	sup.deps.IssueInTurn = sup.claimInTurn
 }
 
-// adoptingAndReadingBackgroundAsTheDaemonDoes is adoptingAsTheDaemonDoes with the third dependency
-// wired as daemon.go wires it: the background read (claimBackgroundWork), over each launch's report
-// in the store the supervisor was built over (Deps.ClaimActivity, store.Store.ClaimActivity). A
-// restart's wiring reads the store of the supervisor that restart builds.
-func adoptingAndReadingBackgroundAsTheDaemonDoes(sup *supervisor) {
-	adoptingAsTheDaemonDoes(sup)
+// adoptingAsTheDaemonDoes wires all three as daemon.go does: adoptingWithNoBackgroundRead's two,
+// and the background read (claimBackgroundWork) over each launch's report in the store the
+// supervisor was built over (Deps.ClaimActivity, store.Store.ClaimActivity). A restart's wiring
+// reads the store of the supervisor that restart builds.
+func adoptingAsTheDaemonDoes(sup *supervisor) {
+	adoptingWithNoBackgroundRead(sup)
 	sup.deps.ClaimActivity = sup.store.ClaimActivity
 	sup.deps.IssueBackgroundWork = sup.claimBackgroundWork
 }
@@ -878,15 +874,14 @@ func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 // every send and held none, which is the shape OSSV-343, OSSV-388, OSSV-400, BET-846 and
 // LINUX-1498 each recorded: a round opened while the implementer was mid-turn, and the other
 // roles' asks adopted the working copy under that turn (dispatch://INFRA-2695). The rig is wired
-// as the daemon wires its supervisor (adoptingAndReadingBackgroundAsTheDaemonDoes), so who is in a
-// turn is the daemon's own answer (claimInTurn), read from the machines the round posts to, and so
-// is which claim's background work holds a phase task (claimBackgroundWork), read from the rig's
-// store. No role has reported background work or taken a turn when the implementer's task goes, so
-// that read holds nothing, and no task follows the implementer's turn for the grace its end gets to
-// hold.
+// as the daemon wires its supervisor (adoptingAsTheDaemonDoes), so who is in a turn is the
+// daemon's own answer (claimInTurn), read from the machines the round posts to, and so is which
+// claim's background work holds a phase task (claimBackgroundWork), read from the rig's store. No
+// role has reported background work or taken a turn when the implementer's task goes, so that read
+// holds nothing, and no task follows the implementer's turn for the grace its end gets to hold.
 func TestPodUpdateTheRoundsAsksAdoptNothingWhileTheImplementerIsInATurn(t *testing.T) {
 	t.Parallel()
-	rig := newWiredFleetRig(t, adoptingAndReadingBackgroundAsTheDaemonDoes,
+	rig := newWiredFleetRig(t, adoptingAsTheDaemonDoes,
 		fleetIssue{key: fleetIssueA, phase: phase.Implementing, pod: fleetPodA,
 			roles: []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer}},
 	)

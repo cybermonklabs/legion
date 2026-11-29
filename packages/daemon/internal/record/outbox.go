@@ -430,6 +430,9 @@ func LongestPost(body string) string {
 // NoticeKind identifies one persisted notice delivery.
 type NoticeKind string
 
+// WorkerBackgroundStalledNotice tells the architect about a long activity hold on its issue.
+const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
+
 // Notice is a role-facing workflow observation. A phase-finished notice carries the finishing
 // worker's own summary and, beside it, the verdict it gave (the tester's pass or fail). A
 // review-stuck notice's summary names the fact that wrote it, and its topic is the reviewer's role
@@ -3774,12 +3777,10 @@ func designReview(decision DecisionKind) bool {
 // work to a claim behind it, or the phase's task again to a claim level with it (workflow's
 // repairSilence, workerSilentDid).
 //
-// `worker-background-stalled` is the worker the silence repair must leave alone: its own
-// session reports background work of its own running, which no bound can tell from a job that
-// hung, and that report has stood past `worker_background_hours` (workflow's
-// workerBackgroundStalled). It is that worker's issue's architect's to read, and it is a telling
-// and not a repair: it names the kinds the session reported and how long the report has stood,
-// and says that nothing was sent and nothing will be sent for it.
+// `worker-background-stalled` tells the issue's architect about a prolonged activity hold.
+// The worker may be waiting on its own background work, or a phase task may be waiting to
+// adopt the working copy. In the adoption case Role names the waiting role and Reason names
+// the holding claim. The notice does not release either hold.
 //
 // `merge-holds-changed` is an event of the project's merge holds document (MergeHoldsDocument):
 // the controller added, changed or deleted a hold. The daemon tells the architect of each issue in
@@ -3860,7 +3861,7 @@ func designReview(decision DecisionKind) bool {
 // decodes it, so a rollback deletes its unsent rows first (docs/kubernetes.md, "Rolling back the
 // release that names undelivered hook prompts on the issue").
 var validNoticeKinds = []NoticeKind{
-	"phase-finished", "worker-died", "worker-stalled", "worker-silent", "worker-background-stalled", "held",
+	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
 	"pr-blocked", "pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
 	"design-approved", "design-changes-requested", "carried-gate-opened",
 	"basis-ended", "basis-changes-requested", "resting-root",

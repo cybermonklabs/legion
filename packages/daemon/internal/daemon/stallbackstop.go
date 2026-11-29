@@ -227,6 +227,28 @@ func (s *supervision) enqueueStallNotice(ctx context.Context, c supervise.Claim,
 	return s.plan.enqueue(ctx, c.Issue, rows...)
 }
 
+// adoptionBackgroundStalled queues the architect notice for a blocked adoption.
+// The holding claim need not own the phase or be owed a prompt.
+func (p plan) adoptionBackgroundStalled(ctx context.Context, waiting supervise.Claim, stall supervise.AdoptionBackgroundStall) (bool, error) {
+	if p.enqueue == nil {
+		return false, nil
+	}
+	work := "has no recent activity report"
+	remedy := "Check whether the holder can report its activity."
+	if !stall.AwaitingReport {
+		work = "reports background work"
+		if len(stall.Kinds) > 0 {
+			work += " (" + strings.Join(stall.Kinds, ", ") + ")"
+		}
+		remedy = "End the job in the holding session, or ask the controller to stop or retry that claim."
+	}
+	return p.enqueue(ctx, waiting.Issue, record.Notice{
+		Kind: record.WorkerBackgroundStalledNotice, Role: waiting.Role, Phase: stall.Phase,
+		Reason: fmt.Sprintf("Phase task %s for %s cannot adopt: %s %s. The activity hold is based on a record %s old. %s",
+			stall.DeliveryID, waiting.Token, stall.Holder, work, stall.Age.Round(time.Second), remedy),
+	})
+}
+
 // stallBackstopNotice is the kind of the notice above (record's validNoticeKind), beside
 // `worker-died`, which is what the architect hears of a claim that died rather than stalled.
 const stallBackstopNotice = "worker-stalled"

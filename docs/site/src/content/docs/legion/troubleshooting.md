@@ -1461,8 +1461,11 @@ The daemon does not send a phase task while another claim of the same issue is i
 It sends the task when that turn ends, and the adoption runs then.
 It holds adoption while a live claim of the issue, including the waiting claim, reports background work running.
 A running report counts for the current launch until the session reports that its work ended or the runtime reports that its process stopped.
-After a recent turn, the daemon also waits briefly for a newer activity report.
-If the same claim holds the task for `worker_background_hours`, the daemon queues a `worker-background-stalled` notice for the issue's architect.
+After a turn ends, the daemon waits up to 13 seconds for an activity report read near the end of that turn.
+This wait does not protect against work the session never reports.
+For example, Claude Code may send no report after `StopFailure` or a `Stop` report timeout.
+When a running report reaches `worker_background_hours`, the daemon queues a `worker-background-stalled` notice for the issue's architect.
+It uses the stored report time, including after a daemon restart.
 The notice does not release the hold.
 End the job in the reporting session, or ask the controller to stop or retry that claim.
 Before the adoption, the daemon asks the agent whether it is in a turn, such as one that an Envoy message started.
@@ -1477,7 +1480,7 @@ Read the log of the daemon's pod under Kubernetes, or the output of `legion star
 kubectl -n <namespace> logs <the daemon's pod> > daemon.log
 grep -i '<KEY>-' daemon.log | grep -e 'adopted for the phase task' \
   -e 'rather than adopt the working copy' -e 'refused to adopt the working copy' \
-  -e 'lost to the transport'
+  -e 'lost to the transport' -e 'for an earlier prompt of this phase task'
 ```
 
 `kubectl logs` gives only the log file that the node keeps now, for the daemon's pod that runs now.
@@ -1495,11 +1498,14 @@ A search that finds no line for a time before the first line does not show that 
 
 - `supervise: a claim of this issue holds on background activity; the phase task waits rather than adopt the working copy they share` records the start of a background hold for a delivery and holder.
   `background` names the holding claim, and `kinds` names the work the session reported, if any.
+  `reason` distinguishes reported running work from a missing report near turn end.
   `supervise: background activity still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy` records the hold at its notice limit.
+  `notice` says whether the daemon queued a notice for the architect.
 
 - `supervise: the agent is in a turn the daemon has not seen start; its phase task waits for that turn's end rather than adopt the working copy under it` is a phase task that waits for a turn of its own agent.
-  If the turn belongs to an earlier prompt of this task, the log says that the earlier prompt's result settles the task.
-  A retry of a held prompt keeps its original ID so the daemon can still associate the turn with that prompt.
+- `supervise: the agent is in a turn the daemon has not seen start, for an earlier prompt of this phase task; nothing is adopted or sent, and that prompt's result settles the task` names a turn that belongs to the task.
+  Before retrying a held prompt, the daemon asks whether the agent is in that prompt's turn.
+  If not, the task stays unconfirmed and retries under its original ID.
 
 - `supervise: the shim refused to adopt the working copy; the prompt was never sent` is an adoption that failed, with the shim's own words.
   The task stays queued, and the refusal counts against the prompt budget of the claim.

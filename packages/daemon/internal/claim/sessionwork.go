@@ -37,13 +37,8 @@ const (
 //     supervise.Claim.LastTurnStart, which every turn moves, a turn started by an Envoy message or
 //     by a job's result included: such a turn moves no delivery, and it can start background
 //     work. It holds the round on WorkUnreported as on WorkRunning, until the round's own bound.
-//   - The adoption a phase task makes of the working copy an issue's roles share (internal/daemon's
-//     claimBackgroundWork) passes supervise.Claim.LastTurnStart too, but does not read a report
-//     that names running work through this test: such a report holds that adoption whatever its
-//     moment, until a later report of the same launch says nothing runs, since a session sends
-//     no new report while its jobs are unchanged and a later turn ends none of them. It holds on
-//     WorkUnreported only for a short grace (internal/daemon's turnEndReportGrace) after a turn of
-//     the launch running now ended, so a fresh worker that has sent no report holds nothing.
+//   - Working-copy adoption checks report freshness near the end of a turn. See
+//     internal/daemon's claimBackgroundWork for the adoption-specific rules.
 func ReadSessionWork(reportedAt, lastTurn time.Time, background bool) SessionWork {
 	switch {
 	case reportedAt.IsZero() || reportedAt.Before(lastTurn):
