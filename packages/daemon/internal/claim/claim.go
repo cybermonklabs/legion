@@ -23,6 +23,11 @@ const (
 	RoleMerger      Role = "merger"
 )
 
+// RoleSubOwner is the role of a task's sub-owner: the agent that writes the parts of a task whose
+// plan block names an `owner`. It is none of Roles, so no pod's role list holds it, and NewToken
+// never builds a token of it.
+const RoleSubOwner Role = "sub-owner"
+
 // RoleController is the project controller's role. Its claim holds no issue and no tree, so it is
 // none of Roles, and NewToken never builds a token of it; its one token is ControllerToken. The
 // daemon holds such a claim only when it launches the controller itself (`controller: daemon`).
