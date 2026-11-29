@@ -207,8 +207,8 @@ func TestAHeadUnderARenamedRepositorysOldNameIsItsOwnRepositorysHead(t *testing.
 	in := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, NewAttributor(renamesOf(t, ctx, pool)))
 
 	for range 2 {
-		if _, err := in.recordPullRequestHead(ctx, oldNameHeadEvent(issue, 530), 530); err != nil {
-			t.Fatalf("record the head of #530 from an envelope under %s: %v", gadgetsOldRepo, err)
+		if _, err := in.handlePullRequestEnvelope(ctx, nil, oldNameHeadEvent(issue, 530)); err != nil {
+			t.Fatalf("handle the event of #530 under %s: %v", gadgetsOldRepo, err)
 		}
 	}
 
@@ -355,6 +355,87 @@ func TestAnEventUnderAnOldNameAnotherRepositoryTookStoresNothing(t *testing.T) {
 			}
 			if tc.decided && reads.Load() != 1 {
 				t.Fatalf("the old name was read %d times, want once: the answer is what decides", reads.Load())
+			}
+		})
+	}
+}
+
+// TestAnEditUnderAnOldNameAnotherRepositoryTookForgetsNothing: an `edited` envelope of a merged
+// pull request marks the attribution inputs of its delivery row stale (ForgetAttributionInputs),
+// and an envelope under a renamed repository's old name reaches the renamed repository's row of
+// the same number, since both are keyed by the canonical name. Where GitHub answers the old name
+// with another repository, the edit is that repository's; where its answer cannot be read, or a
+// rate limit stops the read, nothing shows whose the edit is. In each case the renamed
+// repository's delivery row keeps its inputs unmarked and its updated_at, and no head row is
+// written: the old-name read comes before every write the event makes. The other repository's
+// edit is acknowledged, an unread answer is handed back (ErrHeadNotStored), and a rate limit is
+// acknowledged too, since a redelivery would spend the limit again.
+func TestAnEditUnderAnOldNameAnotherRepositoryTookForgetsNothing(t *testing.T) {
+	t.Parallel()
+	rateLimited := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
+	}
+	for _, tc := range []struct {
+		name   string
+		number int
+		old    func(t *testing.T) http.HandlerFunc
+		// handedBack is whether the envelope is handed back (ErrHeadNotStored) rather than
+		// acknowledged.
+		handedBack bool
+	}{
+		{"a new repository under the old name", 545,
+			func(t *testing.T) http.HandlerFunc { return repositoryAnswer(t, squatterRepoID, gadgetsOldRepo) },
+			false},
+		{"an answer for the old name that names no repository id", 546,
+			func(t *testing.T) http.HandlerFunc { return repositoryAnswer(t, 0, gadgetsOldRepo) },
+			true},
+		{"a rate limit on the read of the old name", 547,
+			func(*testing.T) http.HandlerFunc { return rateLimited },
+			false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issues := seedFirstSourceIssues(t, ctx, pool)
+			seedRenamedGadgets(t, ctx, pool)
+			fake := newFakeGitHub(t)
+			answerRepositoryReads(fake, repositoryAnswer(t, gadgetsRepoID, gadgetsRepo), tc.old(t))
+			pull := firstSourcePull{
+				title: "feat: the work", body: "Dispatch: " + issues.bystander, branch: "topic",
+				commits: []string{"Do the work"}, merged: true,
+			}
+			storeFirstSourceDelivery(t, ctx, pool, tc.number, pull, &issues.bystander)
+			stored := func() (stale bool, updated time.Time) {
+				t.Helper()
+				if err := pool.QueryRow(ctx, `select attribution_inputs_stale, updated_at from delivery_pull_requests where repo = $1 and number = $2`,
+					gadgetsRepo, tc.number).Scan(&stale, &updated); err != nil {
+					t.Fatalf("read the delivery row of %s#%d: %v", gadgetsRepo, tc.number, err)
+				}
+				return stale, updated
+			}
+			_, updatedBefore := stored()
+
+			pull.body, pull.updated = "Dispatch: "+issues.own, "2026-11-28T13:30:00Z"
+			payload := firstSourceEnvelope(t, tc.number, "edited", pull)
+			payload["repo"] = gadgetsOldRepo
+			in := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, NewAttributor(renamesOf(t, ctx, pool)))
+			_, err := in.handlePullRequestEnvelope(ctx, nil, payload)
+
+			if stale, updated := stored(); stale || !updated.Equal(updatedBefore) {
+				t.Errorf("%s#%d's delivery row after an edit of #%d under %s = stale %t, updated_at %s; want unmarked at %s: the edit is not shown to be its own",
+					gadgetsRepo, tc.number, tc.number, gadgetsOldRepo, stale, updated, updatedBefore)
+			}
+			if repos := headRepos(t, ctx, pool, tc.number); len(repos) != 0 {
+				t.Errorf("#%d's head rows after the edit under %s are under %v; want none", tc.number, gadgetsOldRepo, repos)
+			}
+			switch {
+			case tc.handedBack && !errors.Is(err, ErrHeadNotStored):
+				t.Fatalf("the edit of #%d under %s = %v; want it handed back (ErrHeadNotStored)", tc.number, gadgetsOldRepo, err)
+			case !tc.handedBack && errors.Is(err, ErrHeadNotStored):
+				t.Fatalf("the edit of #%d under %s = %v; want it acknowledged, not handed back", tc.number, gadgetsOldRepo, err)
 			}
 		})
 	}

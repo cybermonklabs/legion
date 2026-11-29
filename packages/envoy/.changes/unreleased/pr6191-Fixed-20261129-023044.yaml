@@ -21,15 +21,14 @@ body: |-
   to nobody. An event that names the old name as its repository is stored only while GitHub still
   answers the old name with the renamed repository's id: a new repository created under the old
   name ends GitHub's redirect, and its events then store none of their facts: no head row, no
-  merge's branch evidence and no delivery row. An event whose answer cannot be read stores none
-  of them either and is read again, except after a rate limit, when it is acknowledged and the
-  pull request's next event reads again. An event of another repository is acknowledged, so while
-  delivery settings are saved it moves the Delivery page's event freshness, which says GitHub's
-  events are arriving. Each answer
-  GitHub gives for an old name is kept for one
-  minute, and an answer that the old name is another repository wins over an earlier one that it
-  was not, whatever order the reads ran in. A head row already stored as a fork's this way is not
-  judged again by this change.
+  merge's branch evidence and no delivery row, and an edit of one marks no delivery row to be
+  read again. An event whose answer cannot be read stores and marks none of them either and is
+  read again, except after a rate limit, when it is acknowledged and the pull request's next event
+  reads again. An event of another repository is acknowledged, so while delivery settings are
+  saved it moves the Delivery page's event freshness, which says GitHub's events are arriving.
+  Each answer GitHub gives for an old name is kept for one minute, and an answer that the old name
+  is another repository wins over an earlier one that it was not, whatever order the reads ran
+  in. A head row already stored as a fork's this way is not judged again by this change.
 time: 2026-11-29T02:30:44Z
 custom:
     Issue: pr6191

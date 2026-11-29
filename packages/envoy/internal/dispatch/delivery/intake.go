@@ -69,7 +69,7 @@ type Intake struct {
 	attributor *Attributor
 	// oldNames is what GitHub last answered for each name a rename pair renames away, which an
 	// event under that name is held to only while it is still the renamed repository
-	// (recordPullRequestHead).
+	// (admitOldName).
 	oldNames *oldNameReads
 	// heldDurable is this intake's delivery from bus.DispatchDeliveryDurable under the durable's
 	// hold: the subscription, StopDelivering and the take-over.
@@ -598,12 +598,13 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 // envelope alone, incomplete and unstamped, and the reconcile's own pass reads it again.
 // The head write reads no setting, so it runs with no settings saved (settings nil) as well.
 //
-// An event under a renamed repository's old name that GitHub answers with another repository
-// stores none of its facts — no head row, no branch evidence a merge seeds, no delivery row — and
-// is acknowledged, and one whose answer for that name could not be read stores none of them either
-// and is handed back, unless a rate limit stopped the read (errOldNameIsAnotherRepository,
-// errOldNameUnread): the merge handling below never runs for either, so a failed read is no
-// licence to write a delivery row the head write refused. The acknowledged event of another
+// Before it writes anything — the forget below, the head write, the merge handling — it holds an
+// event under a renamed repository's old name to GitHub's answer for that name
+// (Intake.admitOldName). An event GitHub answers with another repository stores none of its
+// facts — no head row, no branch evidence a merge seeds, no delivery row — and marks no delivery
+// row's inputs stale, and is acknowledged; one whose answer for that name could not be read stores
+// and marks none of them either and is handed back, unless a rate limit stopped the read
+// (errOldNameIsAnotherRepository, errOldNameUnread). The acknowledged event of another
 // repository, like every pull request event routed without an error while settings are saved,
 // still moves the Delivery page's event freshness (route, RecordEventAt), which says that
 // GitHub's events are arriving, not that this one was stored.
@@ -633,6 +634,14 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 	if err != nil {
 		return false, fmt.Errorf("pull-request envelope: malformed number %q: %w", payload["number"], err)
 	}
+	switch err := in.admitOldName(ctx, payload["repo"], repoFull); {
+	case errors.Is(err, errOldNameIsAnotherRepository):
+		in.tuning.log.Info("dispatch delivery: an event names a renamed repository's old name, which GitHub answers with another repository; nothing is stored",
+			"repo", repoFull, "number", number, "error", err)
+		return false, nil
+	case err != nil:
+		return false, err
+	}
 	if payload["action"] == "edited" && payload["merged"] == "true" {
 		if err := ForgetAttributionInputs(ctx, in.pool, repoFull, number); err != nil {
 			return false, markHeadNotStored(err)
@@ -641,14 +650,7 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 	// The commit messages the head write read, when it needed them, so the merge below pages
 	// the same commits once rather than twice.
 	messages, headErr := in.recordPullRequestHead(ctx, payload, number)
-	switch {
-	case errors.Is(headErr, errOldNameIsAnotherRepository):
-		in.tuning.log.Info("dispatch delivery: an event names a renamed repository's old name, which GitHub answers with another repository; nothing is stored",
-			"repo", repoFull, "number", number, "error", headErr)
-		return false, nil
-	case errors.Is(headErr, errOldNameUnread):
-		return false, headErr
-	case headErr != nil:
+	if headErr != nil {
 		in.tuning.log.Warn("dispatch delivery: record a pull request's head",
 			"repo", repoFull, "number", number, "error", headErr)
 		if errors.Is(headErr, ErrHeadNotStored) {

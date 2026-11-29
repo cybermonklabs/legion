@@ -125,3 +125,47 @@ func repositoryID(ctx context.Context, client *githubapp.Client, token, owner, r
 	}
 	return answer.ID, nil
 }
+
+// admitOldName holds an event that names given as its pull request's repository to GitHub's
+// answer for that name, before handlePullRequestEnvelope writes anything of the event: the forget
+// of a merged pull request's delivery inputs, the head row (recordPullRequestHead) and the merge
+// handling. An event that names canonical itself is admitted with no read. One that names a rename
+// pair's old name is admitted only while GitHub still answers that name with the canonical
+// repository (oldNameReads.stillRenamed): a new repository created under the old name ends
+// GitHub's redirect and sends both of its names under the old name, as an event the renamed
+// repository sent before its rename does, so the names alone cannot tell the two apart.
+//
+// Where GitHub answers the old name with another repository, the answer is
+// errOldNameIsAnotherRepository. Where GitHub's answer cannot be read, it is errOldNameUnread,
+// marked as a head row not stored (markHeadNotStored), so the envelope is handed back and read
+// again: a failed read is no licence to write over the canonical repository's rows. A rate limit,
+// which this tests on the read's own error (githubapp.AsRateLimit), is returned unmarked: handing
+// the envelope back would spend the limit over again, and the pull request's next event reads the
+// old name again.
+func (in *Intake) admitOldName(ctx context.Context, given, canonical string) error {
+	if strings.EqualFold(given, canonical) {
+		return nil
+	}
+	renamed, err := in.oldNames.stillRenamed(ctx, in.github, given, canonical)
+	if err != nil {
+		unread := fmt.Errorf("%w: read whether GitHub still answers %s with %s: %w", errOldNameUnread, given, canonical, err)
+		if _, limited := githubapp.AsRateLimit(err); limited {
+			return unread
+		}
+		return markHeadNotStored(unread)
+	}
+	if !renamed {
+		return fmt.Errorf("%w: GitHub answers %s with a repository other than %s", errOldNameIsAnotherRepository, given, canonical)
+	}
+	return nil
+}
+
+// errOldNameIsAnotherRepository is admitOldName's answer for an event that names a renamed
+// repository's old name when GitHub answers that name with another repository: a new repository
+// took the name, and its event is stored as nothing of the renamed repository's.
+// handlePullRequestEnvelope acknowledges such an event, having written nothing.
+var errOldNameIsAnotherRepository = errors.New("the event names a renamed repository's old name, which GitHub answers with another repository")
+
+// errOldNameUnread is admitOldName's answer for an event that names a renamed repository's old
+// name when GitHub's answer for that name could not be read. Nothing is written.
+var errOldNameUnread = errors.New("the event names a renamed repository's old name, and GitHub's answer for that name was not read")
