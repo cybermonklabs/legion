@@ -1900,7 +1900,8 @@ These arrive as messages on the Dispatch issue:
   repository setting to `PR_BODY` or `BLANK`. A merge GitHub refuses is the merger's to decide
   on, quoting GitHub's own answer: wait for what GitHub waits for, merge again at the head it
   re-reads, fix in its merge of the base what the base's newer code breaks, send the issue back
-  for a change to the change's own logic, or tell the architect what only a person can change. A pull
+  only for a conflict it cannot resolve or a check the base requires that the change itself fails,
+  or tell the architect what only a person can change. A pull
   request a person already merged needs nothing: the daemon reads that merge and closes the
   issue — or, for a root whose tree still runs, once the last other issue of that tree is done or
   parked.
