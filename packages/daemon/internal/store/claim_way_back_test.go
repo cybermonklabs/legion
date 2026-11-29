@@ -88,6 +88,46 @@ func decodeAsTheReleaseBefore(payload []byte, shape any) error {
 	return decoder.Decode(reflect.New(reflect.StructOf(fields)).Interface())
 }
 
+// payloadAfterTheWayBack queues a row of kind with payload, runs the way back the migration's
+// header gives on st (headerWayBackOf) and returns the row's payload as the way back left it.
+func payloadAfterTheWayBack(t *testing.T, st *Store, kind, payload string) []byte {
+	t.Helper()
+	ctx := context.Background()
+	var id int64
+	if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+		values ($1, 'LEGION-208', $2, 0, now(), '', '') returning id`, kind, payload).Scan(&id); err != nil {
+		t.Fatalf("queue the %s row: %v", kind, err)
+	}
+
+	if _, err := st.Pool().Exec(ctx, headerWayBackOf(t, planStepAgentMigrationFile), pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("run the way back as one transaction: %v", err)
+	}
+
+	var after []byte
+	if err := st.Pool().QueryRow(ctx, `select payload from outbox where id = $1`, id).Scan(&after); err != nil {
+		t.Fatalf("read the %s row after the way back: %v", kind, err)
+	}
+	return after
+}
+
+// keptAllBut fails the test unless payload, what the way back left of a row queued with queued,
+// holds every key of queued but key, each with the value it was queued with. what names the row in
+// the failure.
+func keptAllBut(t *testing.T, what, queued string, payload []byte, key string) {
+	t.Helper()
+	var before, after map[string]any
+	if err := json.Unmarshal([]byte(queued), &before); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(payload, &after); err != nil {
+		t.Fatal(err)
+	}
+	delete(before, key)
+	if !maps.EqualFunc(before, after, func(a, b any) bool { return reflect.DeepEqual(a, b) }) {
+		t.Fatalf("%s after the way back = %v, want %v: %s taken off and every other key kept", what, after, before, key)
+	}
+}
+
 // A row this release queues can name the claim it acts on: a supervise request, a release's
 // workspace save, an update round's ask, a hook's prompt, a merge forward's message, the message
 // that tells a worker the admission pass stopped that its phase ended, and a provider-errors
@@ -147,17 +187,7 @@ func TestTheWayBackTakesTheClaimOffEachRowTheReleaseBeforeDecodes(t *testing.T) 
 		if err := decodeAsTheReleaseBefore(payload, row.shape); err != nil {
 			t.Fatalf("the release before decoding the %s row after the way back = %v, want it decoded: %s", row.kind, err, payload)
 		}
-		var before, after map[string]any
-		if err := json.Unmarshal([]byte(row.payload), &before); err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal(payload, &after); err != nil {
-			t.Fatal(err)
-		}
-		delete(before, "claim")
-		if !maps.EqualFunc(before, after, func(a, b any) bool { return reflect.DeepEqual(a, b) }) {
-			t.Fatalf("the %s row after the way back = %v, want %v: the claim taken off and every other key kept", row.kind, after, before)
-		}
+		keptAllBut(t, "the "+row.kind+" row", row.payload, payload, "claim")
 		decoded, err := record.DecodeOutboxPayload(record.OutboxRow{ID: ids[i], Kind: record.OutboxKind(row.kind), Payload: payload})
 		if err != nil {
 			t.Fatalf("this release decoding the %s row after the way back: %v", row.kind, err)
@@ -188,35 +218,13 @@ func TestTheWayBackTakesTheRefusedPodAndTheSessionToLeaveOffAQueuedStart(t *test
 			if err := decodeAsTheReleaseBefore([]byte(queued), record.SuperviseRequest{}); err == nil || !strings.Contains(err.Error(), `unknown field "`+key+`"`) {
 				t.Fatalf("the release before decoding a start that names %s = %v, want the strict decode's refusal of the key", key, err)
 			}
-			var id int64
-			if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
-				values ('supervise', 'LEGION-208', $1, 0, now(), '', '') returning id`, queued).Scan(&id); err != nil {
-				t.Fatalf("queue the start: %v", err)
-			}
 
-			if _, err := st.Pool().Exec(ctx, headerWayBackOf(t, planStepAgentMigrationFile), pgx.QueryExecModeSimpleProtocol); err != nil {
-				t.Fatalf("run the way back as one transaction: %v", err)
-			}
-
-			var payload []byte
-			if err := st.Pool().QueryRow(ctx, `select payload from outbox where id = $1`, id).Scan(&payload); err != nil {
-				t.Fatalf("read the start after the way back: %v", err)
-			}
+			payload := payloadAfterTheWayBack(t, st, "supervise", queued)
 			if err := decodeAsTheReleaseBefore(payload, record.SuperviseRequest{}); err != nil {
 				t.Fatalf("the release before decoding the start after the way back = %v, want it decoded: %s", err, payload)
 			}
-			var before, after map[string]any
-			if err := json.Unmarshal([]byte(queued), &before); err != nil {
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal(payload, &after); err != nil {
-				t.Fatal(err)
-			}
-			delete(before, key)
-			if !maps.EqualFunc(before, after, func(a, b any) bool { return reflect.DeepEqual(a, b) }) {
-				t.Fatalf("the start after the way back = %v, want %v: %s taken off and every other key kept", after, before, key)
-			}
-			decoded, err := record.DecodeOutboxPayload(record.OutboxRow{ID: id, Kind: record.OutboxKindSupervise, Payload: payload})
+			keptAllBut(t, "the start", queued, payload, key)
+			decoded, err := record.DecodeOutboxPayload(record.OutboxRow{Kind: record.OutboxKindSupervise, Payload: payload})
 			if err != nil {
 				t.Fatalf("this release decoding the start after the way back: %v", err)
 			}
@@ -245,35 +253,13 @@ func TestTheWayBackTakesTheOneAgentMarkOffAQueuedReview(t *testing.T) {
 	if err := decodeAsTheReleaseBefore([]byte(queued), record.MergeForwardMessage{}); err == nil || !strings.Contains(err.Error(), `unknown field "oneAgent"`) {
 		t.Fatalf("the release before decoding a review that names oneAgent = %v, want the strict decode's refusal of the key", err)
 	}
-	var id int64
-	if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
-		values ('merge_forward', 'LEGION-208', $1, 0, now(), '', '') returning id`, queued).Scan(&id); err != nil {
-		t.Fatalf("queue the review: %v", err)
-	}
 
-	if _, err := st.Pool().Exec(ctx, headerWayBackOf(t, planStepAgentMigrationFile), pgx.QueryExecModeSimpleProtocol); err != nil {
-		t.Fatalf("run the way back as one transaction: %v", err)
-	}
-
-	var payload []byte
-	if err := st.Pool().QueryRow(ctx, `select payload from outbox where id = $1`, id).Scan(&payload); err != nil {
-		t.Fatalf("read the review after the way back: %v", err)
-	}
+	payload := payloadAfterTheWayBack(t, st, "merge_forward", queued)
 	if err := decodeAsTheReleaseBefore(payload, record.MergeForwardMessage{}); err != nil {
 		t.Fatalf("the release before decoding the review after the way back = %v, want it decoded: %s", err, payload)
 	}
-	var before, after map[string]any
-	if err := json.Unmarshal([]byte(queued), &before); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(payload, &after); err != nil {
-		t.Fatal(err)
-	}
-	delete(before, "oneAgent")
-	if !maps.EqualFunc(before, after, func(a, b any) bool { return reflect.DeepEqual(a, b) }) {
-		t.Fatalf("the review after the way back = %v, want %v: oneAgent taken off and every other key kept", after, before)
-	}
-	decoded, err := record.DecodeOutboxPayload(record.OutboxRow{ID: id, Kind: record.OutboxKindMergeForward, Payload: payload})
+	keptAllBut(t, "the review", queued, payload, "oneAgent")
+	decoded, err := record.DecodeOutboxPayload(record.OutboxRow{Kind: record.OutboxKindMergeForward, Payload: payload})
 	if err != nil {
 		t.Fatalf("this release decoding the review after the way back: %v", err)
 	}
