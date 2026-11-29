@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -8,10 +9,28 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+const invalidProjectGroupName = "a@b.example"
+
+// invalidGroupQueryFault fails a query that receives the invalid group name.
+type invalidGroupQueryFault struct{}
+
+func (invalidGroupQueryFault) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if slices.Contains(data.Args, any(invalidProjectGroupName)) {
+		done, cancel := context.WithCancel(ctx)
+		cancel()
+		return done
+	}
+	return ctx
+}
+
+func (invalidGroupQueryFault) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func TestProjectAccessOwnerAndGroups(t *testing.T) {
 	const (
@@ -20,7 +39,7 @@ func TestProjectAccessOwnerAndGroups(t *testing.T) {
 		limited = "limited@example.com"
 		groups  = "/api/v1/access-groups"
 	)
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	handler, database, deps := newTestServer(t, testServerOptions{tracer: invalidGroupQueryFault{}})
 	seedPeople(t, database, owner, other, limited)
 	if _, err := database.Pool.Exec(t.Context(), `update people set member_kind = 'restricted' where email = $1`, limited); err != nil {
 		t.Fatal(err)
@@ -123,6 +142,11 @@ func TestProjectAccessOwnerAndGroups(t *testing.T) {
 			t.Fatal("person removal left no pending machine login revocation")
 		}
 		call(t, http.MethodDelete, groups+"/crew", nil, owner, http.StatusNoContent, "")
+	})
+
+	t.Run("invalid_group_removal_is_refused_before_reading_members", func(t *testing.T) {
+		path := project(t, "BADGROUP")
+		call(t, http.MethodDelete, path+"/groups/"+invalidProjectGroupName, nil, owner, http.StatusBadRequest, "PROJECT_ACCESS_INPUT")
 	})
 
 	t.Run("project_owner_transfer_requires_a_signed_in_full_member", func(t *testing.T) {

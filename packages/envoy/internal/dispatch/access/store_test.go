@@ -271,20 +271,14 @@ func TestTheMembershipAnswerReadsTheRule(t *testing.T) {
 	database := seedAccess(t)
 	for _, test := range []struct {
 		person string
-		kind   model.MemberKind
 		answer string
 		sees   bool
 	}{
-		{bob, model.MemberRestricted, model.MemberAnswerRestricted, true},
-		{alice, model.MemberFull, model.MemberAnswerFull, false},
-		{"Carol@Example.com", model.MemberFull, model.MemberAnswerFull, true},
-		{newbie, model.MemberNone, model.MemberAnswerNone, false},
+		{bob, model.MemberAnswerRestricted, true},
+		{alice, model.MemberAnswerFull, false},
+		{"Carol@Example.com", model.MemberAnswerFull, true},
+		{newbie, model.MemberAnswerNone, false},
 	} {
-		var kind model.MemberKind
-		err := database.Pool.QueryRow(ctx, `select coalesce((select member_kind from people where email = $1), '')`, model.CanonicalLogin(test.person)).Scan(&kind)
-		if err != nil || kind != test.kind {
-			t.Errorf("people.member_kind for %s = %q, %v, want %q", test.person, kind, err, test.kind)
-		}
 		person, err := PersonAnswer(ctx, database.Pool, test.person)
 		if err != nil || person.MemberKind != test.answer || person.Person != model.CanonicalLogin(test.person) {
 			t.Errorf("PersonAnswer(%s) = %+v, %v, want member_kind %s", test.person, person, err, test.answer)

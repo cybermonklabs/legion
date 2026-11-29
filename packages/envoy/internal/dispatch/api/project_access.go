@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -96,7 +95,7 @@ func (s *server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request
 }
 
 func (s *server) writeProjectAccessGroup(w http.ResponseWriter, r *http.Request) {
-	s.writeProjectPrincipal(w, r, access.PrincipalGroup, strings.TrimSpace(r.PathValue("name")))
+	s.writeProjectPrincipal(w, r, access.PrincipalGroup, r.PathValue("name"))
 }
 
 // writeProjectPrincipal tells the access lock which group or removed person the write names.
@@ -107,7 +106,12 @@ func (s *server) writeProjectPrincipal(w http.ResponseWriter, r *http.Request, k
 	}
 	var group, removed string
 	if kind == access.PrincipalGroup {
-		group = principal
+		name, err := access.GroupPrincipal(principal)
+		if err != nil {
+			s.writeAccessError(w, r, err)
+			return
+		}
+		group, principal = name, name
 	} else if r.Method == http.MethodDelete {
 		var err error
 		removed, err = access.PersonPrincipal(principal)
