@@ -16,6 +16,13 @@ body: |-
   The cache trimmer's deleter works in such a pod, and the memory guard's classifier no longer gives the launcher's own processes, or any other process outside every role, to a role.
   A role still cannot open another role's or the launcher's `/proc/<pid>/root`, `cwd`, `fd`, `environ` or `mem`, nor trace it, but it can signal every process of the pod and read every process's command line.
   gVisor pods are unchanged.
+
+  A microVM pod's guest has no Yama, so there the launcher's check of a role that uses the session writer token (`session_database.writer_audience`) takes an agent that is not dumpable in place of `ptrace_scope`: it admits the agent's connection only while the agent is not dumpable, and refuses it otherwise, naming the owners of `/proc/<pid>/status` and `/proc/<pid>`, which differ only for a process that is not dumpable.
+  The launcher names pi-legion's preload, `/opt/legion/pi-legion/preload/not-dumpable.ts`, to every generation it starts under role-init in a microVM pod (`LEGION_AGENT_PRELOAD`), and `legion worker-shim` starts the agent alone with `--preload=<that path>` added to `BUN_OPTIONS`, after any options already set, and its own pid in `LEGION_NOT_DUMPABLE_PARENT`.
+  Bun runs the preload in the agent before Oh My Pi's own code, which opens the session connection before it loads any plugin, and the preload makes the agent not dumpable, so no command the agent runs can trace it, read its memory or take its descriptors.
+  Every process that runs the preload drops its option and the variable from its environment, so the agent's commands find neither; a Bun child that Oh My Pi starts with no environment of its own still runs it, stays dumpable, and is raised to `oom_score_adj` 1000 as any command.
+  gVisor pods keep the Yama check and no preload.
+  An earlier release's launcher requires Yama in a microVM pod too, and refuses every such generation there.
 time: 2026-11-29T09:34:28Z
 custom:
   Issue: INFRA-5690

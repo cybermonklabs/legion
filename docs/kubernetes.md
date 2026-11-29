@@ -1514,13 +1514,14 @@ The generation's check admits two processes (`sessionPeer`, `internal/launcher/s
   The shim is the oldest direct child of the role-init that runs the launcher's own executable as `worker-shim` (`roleShim`, `internal/launcher/memoryguard.go`), the rule the memory guard uses too.
   The first connection that finds the Oh My Pi process pins its pid and its start time.
   Every later connection must come from that pid, with that start time, so a process that takes the pid after Oh My Pi ends is refused.
+  In a microVM pod the check also refuses the pinned Oh My Pi process at each connection while it is still dumpable (below).
 
 A Claude Code generation has no agent that connects, so its check admits the launcher alone.
 The proxy closes every other connection before any dial, writes nothing back, and logs one line, which the container's log shows behind the role's prefix:
 `sessionproxy: refused a connection to <instance> from pid <pid> (<command>): <reason>`.
 `<command>` is the process's `/proc/<pid>/comm`, quoted because the process chooses it, or `?` when it cannot be read.
 A connection whose peer cannot be read is closed in the same way, with the line `sessionproxy: refused a connection to <instance> from a process whose pid could not be read: <error>`.
-A process table that cannot be read, a missing role-init, shim or agent, and a peer that is not the pinned process each refuse the connection, and `<reason>` says which.
+A process table that cannot be read, a missing role-init, shim or agent, a peer that is not the pinned process, and in a microVM pod an agent that is still dumpable each refuse the connection, and `<reason>` says which.
 A refused connection costs no dial and no credential work, and its line holds no token.
 
 No other process of the role passes the check:
@@ -1541,14 +1542,35 @@ While that wrapper runs, the shim's child runs `/bin/sh`, so nothing is pinned u
 Under the member, the launcher refuses an Oh My Pi start whose `agentExecutable` is empty or not an absolute path (`newSessionPeer`).
 It resolves the path's links once, because `/proc/<pid>/exe` names the file the links lead to.
 
-The launcher also refuses a generation under the member unless `/proc/sys/kernel/yama/ptrace_scope` reads an integer of 1 or more (`requireTraceScope`, `sessionpeer.go`).
 The check admits Oh My Pi and none of its descendants.
 That holds only while no descendant can act as Oh My Pi: take its admitted connection (`pidfd_getfd`), read or write its memory (`/proc/<pid>/mem`, `process_vm_writev`), or trace it.
-Each of these needs ptrace attach access, and at a scope of 1 or more Yama refuses that access to a descendant.
+Each of these needs ptrace attach access to Oh My Pi, and the pod's sandbox decides how the role's processes are kept from it.
+
+In a gVisor pod the launcher refuses a generation under the member unless `/proc/sys/kernel/yama/ptrace_scope` reads an integer of 1 or more (`requireTraceScope`, `sessionpeer.go`), since at a scope of 1 or more Yama refuses that access to a descendant.
 A scope of 0, a file that cannot be read and text that is not an integer each refuse the start, and the start's error names the file and what it read:
 `generation <n>: the session writer token needs /proc/sys/kernel/yama/ptrace_scope to read 1 or more, and it reads "0": a process of the role could then trace the agent and use its connection to the session database`.
 A gVisor issue pod read 1 when this was measured, on 2026-11-19.
-Nobody has measured the kernel of a microVM pod's guest, so such a pod starts a generation under the member only where its guest kernel reads 1 or more, and its launcher refuses every such generation where it reads less.
+
+A microVM pod's guest kernel has no Yama: `/proc/sys/kernel/yama/ptrace_scope` was absent in each of three microVM pods read on 2026-11-29, and the guest kernel's command line names no `lsm=` or `security=`.
+So there the launcher reads no Yama (`startSession`, `launcher.go`), and Oh My Pi is made not dumpable instead.
+A process that is not dumpable refuses ptrace access to every process without `CAP_SYS_PTRACE` in its user namespace (`__ptrace_may_access`, Linux's `kernel/ptrace.c`).
+Oh My Pi's commands run as uid 1000 in the role's nested user namespace, where they hold no capability, so they are refused that access, while the launcher, which owns the role's namespaces, still reads every file the check reads of Oh My Pi.
+Neither the shim nor a plugin can make Oh My Pi so: an `exec` makes a process dumpable again, and Oh My Pi opens its session connection before it loads any plugin.
+So a microVM pod's launcher sets `LEGION_AGENT_PRELOAD` to `/opt/legion/pi-legion/preload/not-dumpable.ts`, pi-legion's preload module in the worker image, in the environment of every generation it starts under role-init, whether or not the database names a writer audience, and takes the variable out of every other generation's environment (`agentPreloadEnv`, `sessionpeer.go`).
+`legion worker-shim` starts the agent's process alone with `--preload=<that path>` appended to its `BUN_OPTIONS`, after any options the pod already sets there, and with `LEGION_NOT_DUMPABLE_PARENT` set to the shim's own pid; the shim's other children start without either (`PreloadedAgentEnv` in `internal/shimwire/agentpreload.go`, from `spawnOnce` in `internal/shim/shim.go`).
+Bun runs the module inside Oh My Pi's process before Oh My Pi's own code (`packages/pi-legion/preload/not-dumpable.ts`).
+The module makes its process not dumpable (`prctl(PR_SET_DUMPABLE, 0)`) only where that process's parent is the pid `LEGION_NOT_DUMPABLE_PARENT` names, which among the processes that carry the option only Oh My Pi's is.
+It then reads the flag back, and where the process is still dumpable it throws, naming what it read, so Oh My Pi fails to start rather than start and be refused at its first connection.
+Every process that runs the module removes the module's own `--preload` word from `BUN_OPTIONS`, keeping the other words, and removes `LEGION_NOT_DUMPABLE_PARENT`, from `process.env` and from the process's C environment alike, since Oh My Pi's shell starts each command from the C environment: no command Oh My Pi runs finds either.
+At each connection from Oh My Pi the check reads the owners of `/proc/<pid>/status` and of `/proc/<pid>`, and admits the connection only where the two differ (`requireNotDumpable`, `sessionpeer.go`).
+The kernel gives the per-process files of a process that is not dumpable to root and leaves its `/proc/<pid>` directory to the process's owner (`task_dump_owner`, Linux's `fs/proc/base.c`), and the check reads both at every connection because an `exec` would make Oh My Pi dumpable again under the same pid and start time.
+Its refusal is the `<reason>` of the proxy's line, and it names both paths and both owners:
+`the agent of generation <n>, pid <pid>, is still dumpable: /proc/<pid>/status is owned by uid <uid> and /proc/<pid> by uid <uid>, where a process that is not dumpable has its status owned by root: a process of the role could then act as the agent and use its connection to the session database`.
+
+Two of Oh My Pi's spawns pass the child no environment of their own (`exec/exec.ts` and its language server client's fallback, in the pinned build), and Bun hands such a child the environment Oh My Pi started with, which still names the option and the variable.
+A Bun child started so runs the module too: its parent is Oh My Pi and not the shim, so it stays dumpable, and it only removes the option and the variable from its own environment.
+It is left dumpable on purpose: the guest watch raises it to `oom_score_adj` 1000 as it raises any command of the role ("The score" in [Memory in a microVM pod](#memory-in-a-microvm-pod)), a write to a process that is not dumpable fails, and a child left at Oh My Pi's score would be ranked with Oh My Pi by its size alone, so the guest kernel could stop Oh My Pi in its place.
+A child that is not Bun ignores `BUN_OPTIONS`, though it carries both names in its environment, and a Bun process it starts runs the module as such a child does.
 
 What the operator supplies is the three required values of `session_database`, the pods' cloud identity and the login's rights in the database.
 The pods' cloud identity is the identity of the ServiceAccount that `runtime.kubernetes.pod.service_account` names.
@@ -6330,6 +6352,10 @@ The launcher then drops each report of a process the pod's kernel stopped, with 
 A daemon of a release before `microvm.keep_volume` refuses that key at load, and it replaces the Sandbox of each kept volume at the issue's next launch, which deletes the volume ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)).
 A daemon of a release before `microvm.runtime_class` and `microvm.default_memory` refuses each at load (`unknown key runtime.kubernetes.sandbox.microvm.runtime_class`, and likewise `default_memory`), so a rollback across that release removes both from `legion.yaml` before it pins the earlier release.
 Such a daemon runs every microVM pod under `microvm` with no Kata annotation and reads no guest memory in a pod's recorded shape, so a microVM pod under another class drifts, and one under `microvm` keeps its annotation until another drift replaces it.
+The worker image of a release before this one starts no role under role-init in a microVM pod on the guest kernel this release was measured on: its role-init mounts a `/proc` of its own, which that kernel refuses (`EPERM`), and puts the home overlay's upper and work directories on the volume, where they fail `EACCES`.
+Those are every role of a microVM issue pod, and a microVM controller pod's role where `session_database.writer_audience` is set ([Daemon-launched controller](#daemon-launched-controller)).
+Where that member is set, its launcher also refuses every generation under it in a microVM pod, since it requires Yama there, which the guest has none of ("Who may use the socket under `writer_audience`" in [What `cloudsql-iam` puts in a pod](#what-cloudsql-iam-puts-in-a-pod)).
+So a rollback across this release puts every issue in gVisor (`type: gvisor` and an empty `canary_issues`), and the controller too where `writer_audience` is set, in the `legion.yaml` it rolls back with.
 The release that runs the controller's pod in the project's sandbox is the one whose `packages/daemon/internal/api/version.go` carries the entry for `dispatch://INFRA-4567`.
 Its daemon API contract is 217.
 A daemon below it builds the controller's pod in gVisor whatever `type` says, and one of contract 151 or later reads the same `sandbox` block.
@@ -6493,6 +6519,8 @@ It reads the process's start time again before each write, so a pid that another
 The processes the classifier protects keep the starting score, which is the launcher's own `oom_score_adj` at its start:
 the launcher and the steps it runs itself, each `role-init` and shim, each agent, Oh My Pi's `__omp_worker_*` helpers, the Claude bridge's processes and the test database.
 The watch sets one of them that reads above the starting score back to it, so an agent that raises its own score in its in-process shell does not stay raised.
+Under role-init in a microVM pod, Oh My Pi is not dumpable from before its own code runs ("Who may use the socket under `writer_audience`" in [What `cloudsql-iam` puts in a pod](#what-cloudsql-iam-puts-in-a-pod)), so its `oom_score_adj` is root's: no process of the role can raise it, and the watch has no write to make to it.
+A Bun child of Oh My Pi that runs the same preload stays dumpable, and the watch raises it as any command.
 A process of no role that the classifier does not protect, such as a shell that `kubectl exec` started, keeps the score it reads.
 
 The kernel's out-of-memory killer stops the process with the highest badness.
@@ -7155,7 +7183,7 @@ The launcher holds role-init's user namespace from its start, and at the end of 
 What keeps a microVM role from another role's processes, and from the launcher's, is its user namespace: Linux opens a process's `/proc/<pid>/root`, `cwd`, `fd`, `environ` and `mem`, and lets a process attach to it with `ptrace`, only from inside its user namespace or with `CAP_SYS_PTRACE` there (`cap_ptrace_access_check` in Linux's `security/commoncap.c`), and the launcher, which owns every role's namespaces, still reads them all.
 What it does not keep is the cost of a role with no PID namespace of its own: every role and the launcher run as one uid outside their namespaces, so a role can signal every process of the pod, its `pkill`, `killall` or `kill -9 -1` reaches every other role and the launcher, and a SIGTERM to the launcher stops the whole pod.
 A role there also reads the `cmdline`, `stat` and `status` of every other role's processes, so a credential a role puts on a command line is readable by every other role of the pod.
-The session database's peer check under `writer_audience` holds there only where the guest kernel's Yama `ptrace_scope` reads 1 or more, which the launcher requires before it starts such a generation (`requireTraceScope`, "Who may use the socket under `writer_audience`", above).
+The guest kernel has no Yama, so pi-legion's preload makes each role's Oh My Pi not dumpable before Oh My Pi's own code runs, which refuses the role's other processes ptrace access to it, and the session database's peer check under `writer_audience` admits Oh My Pi's connection only while it is not dumpable, in Yama's place (`requireNotDumpable`, "Who may use the socket under `writer_audience`", above).
 The shim runs in role-init's own process group, so every orphan the role leaves in the shim's group (a `cmd &` whose shell exits) is reaped by role-init inside that group (`runRoleShim`, `roleinit_linux.go`).
 With the shim in a group of its own, the cluster's gVisor ended roles: it keeps, per process group, a count of the members whose parent is in another group of the session, takes one from it when such a member is reaped, and adds none when a member is reparented (`ancestors` in gVisor's `pkg/sentry/kernel/sessions.go`, and `task_exit.go` beside it).
 Each orphan role-init reaped from outside the shim's group lowered that count, until the group read as orphaned while the shim still ran, and a stopped member then brought SIGHUP and SIGCONT to the whole group, the shim and Oh My Pi among them.

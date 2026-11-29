@@ -57,8 +57,9 @@ The tarball also ships `preload/not-dumpable.ts`, which a microVM pod's `legion 
 in its agent's `BUN_OPTIONS` (`--preload=/opt/legion/pi-legion/preload/not-dumpable.ts`) beside
 its own pid in `LEGION_NOT_DUMPABLE_PARENT`: Bun runs it in Oh My Pi's process before Oh My Pi's
 own code, it makes that process alone not dumpable (`prctl(PR_SET_DUMPABLE, 0)`), and every
-process that loads it drops both from its environment. Its header says why;
-`test/not-dumpable-preload.test.ts` runs it, on the pinned Oh My Pi too.
+process that loads it drops its own `--preload` word from `BUN_OPTIONS`, keeping the others, and
+drops `LEGION_NOT_DUMPABLE_PARENT`, from `process.env` and the C environment alike. Its header
+says why; `test/not-dumpable-preload.test.ts` runs it, on the pinned Oh My Pi too.
 
 `scripts/pi-plugin-prepack.sh` at the repository root is both plugins' `prepack`: it builds the one
 entry, writes the notices, stages this package's partition of `skills/`, and takes group and other
