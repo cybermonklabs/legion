@@ -43,6 +43,7 @@ import type { TreeNode } from "../issue-tree";
 import type { Preset } from "../page-words";
 import { isFilter } from "../presets";
 import { nextTreeCursor, olderCommentsBefore } from "./comment-positions";
+import { holdIndexedDecisions } from "./indexed-refresh";
 import {
   blocksOfRole,
   compareCommentPositions,
@@ -1110,8 +1111,11 @@ function byRole<Value>(make: (role: TreeFilter) => Value): (role: TreeFilter) =>
  * next does. With the live feed down nothing tells of what the writes did, nor of an event lost
  * meanwhile, so that settle asks for the tree, every view and the decisions read besides; with the
  * feed up a write's event tells, and a write Dispatch refused, which changed nothing, reads
- * nothing. A surface's callback that runs once its write has landed (TanStack's `onSuccess`)
- * runs after the hold ended.
+ * nothing. A block index burst that ends during the hold asks for the tree, which the hold owes,
+ * and leaves the decisions read it held to the hold (`indexed-refresh.ts`'
+ * `holdIndexedDecisions`), which that settle asks for beside the tree, the feed up or down, unless
+ * the last write's landing refreshed every query, which read it already. A surface's callback
+ * that runs once its write has landed (TanStack's `onSuccess`) runs after the hold ended.
  *
  * A refused tree or view read, its retries spent, with or without an answer held, stays refused
  * until the reader's Retry, an event of the issue that names the tree's key (each one but those
@@ -1128,8 +1132,9 @@ function byRole<Value>(make: (role: TreeFilter) => Value): (role: TreeFilter) =>
  * (`owedOnRefusal`).
  *
  * It is one subscription for each client and issue, which outlives the stage that asks for it:
- * kept while a stage holds it, and after, for as long as the cache holds the issue's tree.
- * Answers the release of this stage's hold.
+ * kept while a stage holds it, and after, for as long as the cache holds the issue's tree. Where
+ * it ends while a write holds the tree, the decisions read a burst left to the hold is read as it
+ * ends, with no outline left to draw beside it. Answers the release of this stage's hold.
  */
 export function subscribeTreeFreshness(queryClient: QueryClient, key: string): () => void {
   let byKey = freshness.get(queryClient);
@@ -1287,19 +1292,29 @@ function watchTree(
   const unfeed = onLiveFeedBack(queryClient, (replayComplete) => {
     if (replayComplete) askRefused();
   });
-  // Holds the tree and each view of the issue (`heldByWrites`). With `oweReadsOut`, each read out
-  // now is owed one more read too (`owedReads`): a subscription that begins while a write of the
-  // issue is out finds the first load out, which the stage sends as it mounts, before it holds
-  // this subscription, and so sent while the write was out.
+  // The hold of the issue's decisions read at a block index burst's end
+  // (`indexed-refresh.ts`' `holdIndexedDecisions`), from the hold's beginning to its end: its
+  // release answers whether a burst's end owed the read to the hold.
+  let releaseDecisions: (() => boolean) | undefined;
+  // Holds the tree and each view of the issue (`heldByWrites`), and the decisions read a block
+  // index burst ends asking for (`releaseDecisions`). With `oweReadsOut`, each read out now is
+  // owed one more read too (`owedReads`): a subscription that begins while a write of the issue
+  // is out finds the first load out, which the stage sends as it mounts, before it holds this
+  // subscription, and so sent while the write was out.
   const holdReads = (oweReadsOut = false): void => {
+    releaseDecisions ??= holdIndexedDecisions(queryClient, key);
     for (const query of cache.findAll(treeQueries)) {
       heldByWrites.add(query);
       if (oweReadsOut && query.state.fetchStatus !== "idle") owedReads.add(query.queryHash);
     }
   };
-  // Lets the tree and each view of the issue go.
-  const releaseReads = (): void => {
+  // Lets the tree, each view and the decisions read of the issue go, and answers whether a block
+  // index burst's end owed the decisions read to the hold.
+  const releaseReads = (): boolean => {
     for (const query of cache.findAll(treeQueries)) heldByWrites.delete(query);
+    const decisionsOwed = releaseDecisions?.() === true;
+    releaseDecisions = undefined;
+    return decisionsOwed;
   };
   // A refused read from before this subscription began is marked valid as one refused since is,
   // and a subscription that begins while a write of the issue is out holds its reads at once.
@@ -1313,24 +1328,28 @@ function watchTree(
   // decisions read - the decisions not where the last write's landing refreshed every query,
   // which read them already; with it up, each tree and view read owed - sent or asked for while
   // a write was out (`owedReads`), or marked stale meanwhile - and nothing for a write that
-  // changed nothing.
+  // changed nothing, with the decisions read beside them where a block index burst ended during
+  // the hold and left it to the hold (`releaseReads`), again not where the landing read it.
   const settle = (): void => {
     if (!settling) return;
     settling = false;
     if (stopped) return;
-    releaseReads();
+    const decisionsOwed = releaseReads();
     const owed = !liveFeedUp(queryClient)
       ? [...outlines, ...(refreshedAll ? [] : [decisions]), ...views]
-      : treeAndViews
-          .flatMap((target) => cache.findAll(target))
-          .filter((query) => owedReads.has(query.queryHash) || query.state.isInvalidated)
-          .map((query): RefreshTarget => ({ exact: true, queryKey: query.queryKey }));
+      : [
+          ...treeAndViews
+            .flatMap((target) => cache.findAll(target))
+            .filter((query) => owedReads.has(query.queryHash) || query.state.isInvalidated)
+            .map((query): RefreshTarget => ({ exact: true, queryKey: query.queryKey })),
+          ...(decisionsOwed && !refreshedAll ? [decisions] : []),
+        ];
     owedReads.clear();
     if (owed.length > 0) refreshQueries(queryClient, owed);
   };
   // The hold, as the write store tells of the issue's writes: the first going out while none is
-  // begins it and holds the tree and its views (`heldByWrites`); the last landing, refused or let
-  // go ends it (`settle`).
+  // begins it and holds the tree, its views and the decisions read a burst's end asks for
+  // (`holdReads`); the last landing, refused or let go ends it (`settle`).
   const unwrite = writes.onIssueWrite(key, (phase, write, refreshed) => {
     if (phase === "out") {
       const begins = !holding();
@@ -1351,12 +1370,16 @@ function watchTree(
       if (stopped || watcher.holders > 0) return;
       if (outlines.some((outline) => cache.find(outline) !== undefined)) return;
       stopped = true;
-      releaseReads();
+      const decisionsOwed = releaseReads();
       unsubscribe();
       unfocus();
       unfeed();
       unwrite();
       byKey.delete(key);
+      // A decisions read a block index burst left to a hold that ends here, with the write still
+      // out and no outline of the issue cached, is read now, since no settle will come: asked for
+      // outside the cache's telling of the outline's removal, which may be what ends it.
+      if (decisionsOwed) queueMicrotask(() => refreshQueries(queryClient, [decisions]));
     },
   };
   byKey.set(key, watcher);

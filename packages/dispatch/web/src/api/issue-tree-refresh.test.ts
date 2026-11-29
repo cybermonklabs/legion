@@ -3,6 +3,7 @@ import { DISPATCH_EVENT_TYPES } from "@legion/contracts";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { realClock, settle, tick } from "../__tests__/fake-clock";
+import { installFakeLiveSockets } from "../__tests__/live-socket-harness";
 import {
   INDEX_REFRESH_QUIET_MS,
   INDEX_REFRESH_SPACING_MS,
@@ -20,6 +21,7 @@ import {
 } from "../features/issue-page/tree-read/tree-read";
 import { plainWrite, writesOf } from "../features/writes/write-store";
 import { eventRefreshTargets } from "./event-refresh";
+import { liveFeedUp, liveSocketFor } from "./live-socket";
 import { conversationTreeKey, issueTreeKey } from "./queries";
 import { refreshQueries, trackQueryFetches } from "./query-refresh";
 import type { DispatchEvent, IssueTreeParent } from "./types";
@@ -1539,23 +1541,62 @@ test("with a tree of the issue cached that nothing watches, a block index pass r
   }
 });
 
-// A write of the issue holds the new page's outline and open view from going out to settling and
-// leaves their observers: each stays watched with its reads disabled (`tree-read.ts`'
-// `mayReadNow`), so TanStack counts it no active query. A tree query the page watches holds back
-// the decisions read all the same (`indexed-refresh.ts`' `indexedDecisionsTarget`): a block index
-// pass during the write reads it at the end of the burst the pass opens, `INDEX_REFRESH_QUIET_MS`
-// after it, and not at once, which would draw the held tree's words with the newer read's author,
-// time, chips and Keep state.
-test("with the issue's outline watched and held by a write of the issue, a block index pass reads the decisions read at the end of the burst, not at once", async () => {
-  jest.useFakeTimers();
-  const client = new QueryClient();
-  trackQueryFetches(client);
-  // Conversation's outline, holding its answer, observed with the options the page reads it by
-  // (`outlineQuery`), and the subscription that holds it while a write of the issue is out.
+/** Holds `client`'s live feed up over a fake socket, as the shell's event feed holds it once
+ *  Dispatch has started it on the open socket (`liveFeedUp`); answers the feed's end, which puts
+ *  the real WebSocket back. */
+function liveFeedUpOver(client: QueryClient): () => void {
+  const sockets = installFakeLiveSockets();
+  const live = liveSocketFor(client);
+  const stop = live.subscribeEvents({
+    onEvent: () => undefined,
+    onStart: () => undefined,
+    since: () => null,
+  });
+  const socket = sockets.latest();
+  socket.open();
+  const { sub } = socket.subscribed("events");
+  socket.receive({ type: "events_start", sub, since: "30", replay_complete: false });
+  return () => {
+    stop();
+    live.close();
+    sockets.restore();
+  };
+}
+
+/** A write of CORE-1 out over its watched outline (`outlineHeldByAWrite`): when each read of the
+ *  outline and of the decisions read began, the write's landing, the page's leaving, and the end
+ *  of it all. */
+interface HeldOutline {
+  readonly decisions: readonly number[];
+  /** Lands the write with `answer`, and lets the hold's end, a microtask after, run. */
+  readonly land: (answer: unknown) => Promise<void>;
+  /** The page goes: its outline's observer and its stage's hold of the subscription let go, and
+   *  the outline leaves the cache, as TanStack's collection would take it. */
+  readonly leave: () => void;
+  readonly outline: readonly number[];
+  /** Ends each observer, the subscription and the feed, and lands the write where it is out. */
+  readonly stop: () => Promise<void>;
+}
+
+/** CORE-1's Conversation outline, holding its answer, observed with the options the page reads it
+ *  by (`outlineQuery`) but a read that notes when it began in place of the route's; the
+ *  subscription that holds it while a write of the issue is out (`subscribeTreeFreshness`); the
+ *  issue's decisions read, observed; and a write of the issue gone out, whose answer waits for
+ *  `land`; over the live feed up (`liveFeedUpOver`) or down. */
+function outlineHeldByAWrite(client: QueryClient, feed: "up" | "down"): HeldOutline {
+  const endFeed = feed === "up" ? liveFeedUpOver(client) : () => undefined;
   const read = outlineQuery("CORE-1", "conversation");
-  client.setQueryData(read.queryKey, treeAnswer([treeNode("CORE-1", "issue", null)]));
+  const answer = treeAnswer([treeNode("CORE-1", "issue", null)]);
+  client.setQueryData(read.queryKey, answer);
   const unsubscribe = subscribeTreeFreshness(client, "CORE-1");
-  const unobserve = new QueryObserver(client, read).subscribe(() => undefined);
+  const outline: number[] = [];
+  const unobserve = new QueryObserver(client, {
+    ...read,
+    queryFn: async () => {
+      outline.push(Date.now());
+      return answer;
+    },
+  }).subscribe(() => undefined);
   const decisions = observedReads(client, DECISIONS_KEY, NO_DECISIONS);
   const landing = Promise.withResolvers<unknown>();
   const write = writesOf(client).run({
@@ -1568,31 +1609,158 @@ test("with the issue's outline watched and held by a write of the issue, a block
     presentation: "indicator",
     write: () => landing.promise,
   });
+  return {
+    decisions: decisions.begun,
+    land: async (landed) => {
+      landing.resolve(landed);
+      await write;
+      await settle();
+    },
+    outline,
+    leave: () => {
+      unobserve();
+      unsubscribe();
+      client.removeQueries({ exact: true, queryKey: read.queryKey });
+    },
+    stop: async () => {
+      unobserve();
+      decisions.stop();
+      unsubscribe();
+      // The cache cleared ends the subscription, so a landing after it reads nothing.
+      client.clear();
+      landing.resolve({ id: "write" });
+      await write;
+      endFeed();
+    },
+  };
+}
+
+// A write of the issue holds the new page's outline and open view from going out to settling and
+// leaves their observers: each stays watched with its reads disabled (`tree-read.ts`'
+// `mayReadNow`), so TanStack counts it no active query. A tree query the page watches holds back
+// the decisions read all the same (`indexed-refresh.ts`' `indexedDecisionsTarget`): a block index
+// pass during the write reads it at the end of the burst the pass opens, `INDEX_REFRESH_QUIET_MS`
+// after it, beside the outline, and not at once, which would draw the held tree's words with the
+// newer read's author, time, chips and Keep state. Here the write settles a second after the pass,
+// over the live feed up, whose settle reads nothing the pass held, so the burst ends with no write
+// out; a burst that ends during the write is the next case's.
+test("with the issue's outline watched and held by a write of the issue, a block index pass reads the decisions read at the end of the burst, not at once", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const held = outlineHeldByAWrite(client, "up");
   try {
-    const outline = client.getQueryCache().find({ exact: true, queryKey: read.queryKey });
+    const outline = client
+      .getQueryCache()
+      .find({ exact: true, queryKey: outlineQuery("CORE-1", "conversation").queryKey });
     expect(
-      { active: outline?.isActive(), observers: outline?.getObserversCount() },
-      "the outline not watched with its reads held"
-    ).toEqual({ active: false, observers: 1 });
+      {
+        active: outline?.isActive(),
+        feedUp: liveFeedUp(client),
+        observers: outline?.getObserversCount(),
+      },
+      "the outline not watched with its reads held, over the live feed up"
+    ).toEqual({ active: false, feedUp: true, observers: 1 });
     const at = Date.now();
     const indexed = eventOf("artifact.indexed", { artifact_ids: ["artifact-1"] }, "CORE-1");
     refreshQueries(client, eventRefreshTargets(indexed, "alice"));
     await settle();
-    await advance(INDEX_REFRESH_QUIET_MS - 1);
-    const before = decisions.begun.length;
+    await advance(1_000);
+    await held.land({ id: "write" });
+    await advance(INDEX_REFRESH_QUIET_MS - 1_000 - 1);
+    const before = held.decisions.length;
     await advance(1);
-    expect({ before, decisions: decisions.begun.map((begun) => begun - at) }).toEqual({
+    expect({
+      before,
+      decisions: held.decisions.map((begun) => begun - at),
+      outline: held.outline.map((begun) => begun - at),
+    }).toEqual({
       before: 0,
       decisions: [INDEX_REFRESH_QUIET_MS],
+      outline: [INDEX_REFRESH_QUIET_MS],
     });
   } finally {
-    unobserve();
-    decisions.stop();
-    unsubscribe();
-    // The cache cleared ends the subscription, so the write's landing reads nothing.
-    client.clear();
-    landing.resolve({ id: "write" });
-    await write;
+    await held.stop();
+    realClock();
+  }
+});
+
+/** How the write of the case below settles: over the live feed up or down, with an answer a
+ *  surface awaits, or with none, on which the write store reads every query again as it lands. */
+interface WriteSettle {
+  readonly answer: unknown;
+  readonly feed: "up" | "down";
+  readonly name: string;
+}
+
+const WRITE_SETTLES: readonly WriteSettle[] = [
+  { answer: { id: "write" }, feed: "up", name: "over the live feed up" },
+  { answer: { id: "write" }, feed: "down", name: "over the live feed down" },
+  { answer: null, feed: "up", name: "landing with no answer, which reads every query again" },
+];
+
+// A block index burst that ends while a write of the issue still holds the outline asks for the
+// outline, which the hold sends nothing of and owes a read as the write settles, and leaves the
+// decisions read to the hold (`indexed-refresh.ts`' `holdIndexedDecisions`): read at the burst's
+// end, the page's decision rows would draw the held outline's words with the newer read's author,
+// time, chips and Keep state until the write settled. So the burst's end reads no decisions read,
+// and the write's settle reads it once, beside the outline: over the live feed up, whose settle
+// reads only what the hold owes, the decisions read among it; over the feed down, whose settle
+// reads the tree, every view and the decisions read besides; and where the write lands with no
+// answer, on which the write store reads every query again, the decisions read among them, a
+// microtask before the hold's end reads the outline.
+test.each(
+  WRITE_SETTLES.map((row) => [row.name, row] as const)
+)("with the issue's outline watched and held by a write of the issue, a block index burst that ends during the write reads the decisions read as the write settles, beside the outline, not at the burst's end, %s", async (_name, row) => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const held = outlineHeldByAWrite(client, row.feed);
+  try {
+    expect(liveFeedUp(client), "the live feed up").toBe(row.feed === "up");
+    const at = Date.now();
+    const indexed = eventOf("artifact.indexed", { artifact_ids: ["artifact-1"] }, "CORE-1");
+    refreshQueries(client, eventRefreshTargets(indexed, "alice"));
+    await settle();
+    // The burst ends with the write out, and the write lands a second after.
+    await advance(INDEX_REFRESH_QUIET_MS);
+    await advance(1_000);
+    const settled = INDEX_REFRESH_QUIET_MS + 1_000;
+    await held.land(row.answer);
+    // Past the scheduler's interval, so a read asked for once more would have begun.
+    await advance(INDEX_REFRESH_SPACING_MS);
+    expect({
+      decisions: held.decisions.map((begun) => begun - at),
+      outline: held.outline.map((begun) => begun - at),
+    }).toEqual({ decisions: [settled], outline: [settled] });
+  } finally {
+    await held.stop();
+    realClock();
+  }
+});
+
+// A hold whose subscription ends with the write still out - the page gone, and its outline taken
+// from the cache - ends with no settle to come and no outline left to draw beside the decisions
+// read a burst left to it, so it reads that read as it ends (`tree-read.ts`'
+// `subscribeTreeFreshness`), and no pass's decisions read is lost to the hold.
+test("with the issue's outline watched and held by a write of the issue, a block index burst that ends during the write leaves the decisions read to the hold, which reads it as the page and its outline go, the write still out", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const held = outlineHeldByAWrite(client, "up");
+  try {
+    const at = Date.now();
+    const indexed = eventOf("artifact.indexed", { artifact_ids: ["artifact-1"] }, "CORE-1");
+    refreshQueries(client, eventRefreshTargets(indexed, "alice"));
+    await settle();
+    // The burst ends with the write out, and the page goes a second after.
+    await advance(INDEX_REFRESH_QUIET_MS);
+    await advance(1_000);
+    held.leave();
+    await settle();
+    expect(held.decisions.map((begun) => begun - at)).toEqual([INDEX_REFRESH_QUIET_MS + 1_000]);
+  } finally {
+    await held.stop();
     realClock();
   }
 });
