@@ -98,8 +98,11 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // it at a launch would end every role's turn in it and delete the issue's disk with everything
 // unpushed on it (INFRA-484). A live pod built before this role, a role the deployment defined
 // since, is kept too, and this role is not started in it: the launch writes nothing and waits for
-// that pod's update round or its release (runtime.ErrAwaitsPodUpdate); such drift breaks
-// (runtime.DriftRoles), so the round opens at once. A launch into a drifted pod is therefore an
+// that pod's update round or its release (runtime.ErrAwaitsPodUpdate). Such drift drains
+// (runtime.DriftRoles): every role the pod was built with keeps working in it. A start waits on it
+// all the same, so where a start or a claim of this role waits, the round opens at once; it asks
+// each role to push first, and its read of the workspace keeps a pod that holds work that origin
+// lacks until that work is pushed. A launch into a drifted pod is therefore an
 // ordinary launch, the install of a stale-plugin pair (spec.Plugins, LEGION-164) included, which
 // brings this launch's agent onto the current plugin without a fresh pod. Its role is started as
 // the kept pod was built, from the volumes and mounts of that pod's own stored template (keptBy,

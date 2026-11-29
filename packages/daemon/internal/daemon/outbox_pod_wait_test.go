@@ -127,7 +127,8 @@ func outboxPodWaitHeld(t *testing.T, runner *outbox, issue string) []string {
 // pod built before a role, and where no claim records a process in that pod no update round opens
 // over it either: nothing ends the wait until an operator acts, so the controller is told, once
 // for each wait that finds no process in the pod.
-// Where a claim records a process there, the round asks each role to push and replaces the pod,
+// Where a claim records a process there, the round the wait opens asks each role to push and
+// replaces the pod once its read of the workspace is clean (TestARoundForAWaitingStartKeepsAPodThatHoldsWorkUntilAClaimTurns),
 // and the controller is told nothing; where the idle release is on, main's rule ends the wait.
 func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 	t.Parallel()

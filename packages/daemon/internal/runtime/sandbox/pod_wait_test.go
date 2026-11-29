@@ -79,28 +79,47 @@ func TestABuiltinRoleLaunchesIntoAPodBuiltBeforeADeploymentRole(t *testing.T) {
 	}
 }
 
-// A pod built before a role of the deployment drifts on its roles, whether or not its template
-// records the configuration it was built from, so the update round opens over it; a pod built
-// with that role names no such reason.
+// A pod built before a role of the deployment drifts on its roles only where it is read for that
+// role, whether or not its template records the configuration it was built from. Read for the
+// implementer's claim alone, a role it was built with, it drifts on no kind at all, so nothing
+// opens a round over it for the role the deployment added. Read for the implementer and a checker
+// by the issue (IssuePodDrift, as the daemon reads it for the roles of the issue's claims), it
+// drifts on its roles, of the kind a start waits on, which drains and opens a round at once, and
+// the phrase names the roles it was built with and the role it lacks. A pod built with that role
+// names no such reason.
 func TestAPodBuiltBeforeARoleDriftsOnItsRoles(t *testing.T) {
 	t.Parallel()
-	want := []string{"roles architect, planner, implementer, tester, reviewer, merger, now architect, planner, implementer, tester, reviewer, merger, checker"}
+	want := []string{"roles architect, planner, implementer, tester, reviewer, merger, without checker"}
+	readFor := []claim.Role{claim.RoleImplementer, "checker"}
 	g := newRig(t, nil)
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
 	restarted := secondRuntime(t, g, withChecker)()
-	if drifted := driftOf(t, g, restarted, loc); !slices.Equal(drifted, want) {
-		t.Errorf("PodDrift = %q, want %q", drifted, want)
-	}
-	forgetPodShape(t, g, restarted, loc.Sandbox.Name)
-	if drifted := driftOf(t, g, restarted, loc); !slices.Equal(drifted, want) {
-		t.Errorf("PodDrift of a pod written before the shape record = %q, want %q", drifted, want)
+	for _, pod := range []string{"a pod", "a pod written before the shape record"} {
+		if pod != "a pod" {
+			forgetPodShape(t, g, restarted, loc.Sandbox.Name)
+		}
+		if drifted := driftOf(t, g, restarted, loc); len(drifted) > 0 {
+			t.Errorf("PodDrift of %s read for the implementer = %q, want no reason: every role it is read for keeps working in it", pod, drifted)
+		}
+		drifted, err := restarted.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, readFor)
+		if err != nil {
+			t.Fatalf("IssuePodDrift of %s: %v", pod, err)
+		}
+		if !slices.Equal(drifted.Texts(), want) || !slices.Equal(drifted.Kinds(), []runtime.DriftKind{runtime.DriftRoles}) {
+			t.Errorf("IssuePodDrift of %s read for %v = %+v, want %q of the kind %q", pod, readFor, drifted, want, runtime.DriftRoles)
+		}
 	}
 
 	built := deploymentRig(t)
 	withRole := built.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
-	for _, reason := range driftOf(t, built, built.r, withRole) {
+	drifted := driftOf(t, built, built.r, withRole)
+	byIssue, err := built.r.IssuePodDrift(built.ctx, testTree, withRole.Sandbox.PodUID, readFor)
+	if err != nil {
+		t.Fatalf("IssuePodDrift of a pod built with every role: %v", err)
+	}
+	for _, reason := range append(drifted, byIssue.Texts()...) {
 		if strings.HasPrefix(reason, "roles ") {
-			t.Errorf("PodDrift of a pod built with every role names %q, want no roles reason", reason)
+			t.Errorf("the drift of a pod built with every role names %q, want no roles reason", reason)
 		}
 	}
 }

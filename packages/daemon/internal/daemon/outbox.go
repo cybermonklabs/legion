@@ -5366,7 +5366,10 @@ func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.I
 // pods.StartWaitsForPodPrefix and which is runtime.ErrAwaitsPodUpdate too, and the row tries
 // again on its own backoff; once the pod is gone — released, or replaced by its update round —
 // the start creates the claim, whose launch builds the new pod with every role. A runtime with no
-// pods answers nothing, and the start goes on as before.
+// pods answers nothing, and the start goes on as before. The wait is what opens that round: the
+// pod's other roles keep working in it, so the role the deployment added is no drift of the pod
+// until a start of it waits here, and the sweep then opens the round over the pod at once
+// (waitingStartDrift, runtime.DriftRoles).
 //
 // Under a deployment with no idle release (idleReleases false) main's rule never ends the wait,
 // and where no claim of the issue records a process in the pod (podRecorded) no update round
@@ -5374,11 +5377,14 @@ func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.I
 // controller once, as one pod-wait-held notice in a transaction of its own, and the wait's text
 // then begins with startWaitToldPrefix, so the row's last error is the one record that the
 // notice was written and its next try writes none. Where a claim records a process there, the
-// round asks each role to push and replaces the pod, and nothing is told; a later try that finds
-// that process ended before its round opened tells it then. A try that fails for another cause
-// between two waits replaces the last error, and the next wait that finds no process tells it
-// again. Where the release is on, main's rule ends the wait, and its pass tells an operator's
-// suspension that holds the pod (releaseUnownedPod).
+// round asks each role to push, and nothing is told: the round replaces the pod once its read of
+// the workspace finds nothing that origin does not hold, and keeps it while that read finds such
+// work or fails, until a role of the issue starts or runs a turn and the next round's read is
+// clean (keepPodForRound, podKeepStands). A later try that finds that process ended before its
+// round opened tells it then. A try that fails for another cause between two waits replaces the
+// last error, and the next wait that finds no process tells it again. Where the release is on,
+// main's rule ends the wait, and its pass tells an operator's suspension that holds the pod
+// (releaseUnownedPod).
 func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, role claim.Role) error {
 	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
 	if !ok {

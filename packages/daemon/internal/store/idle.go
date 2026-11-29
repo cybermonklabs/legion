@@ -630,9 +630,27 @@ func (s *Store) PodKeepOf(ctx context.Context, project, issue string) (PodKeep, 
 	return PodKeep{Phase: phase.Phase(issuePhase), StepRole: claim.Role(stepRole)}, nil
 }
 
+// IdleDeclineOf is the decline of issue's pod the store holds (idle_release_declines): the idle
+// release's own, or an update round's keep of the pod (DeclinePodReplacement), which is the same
+// row, and the zero pods.IdleDecline where none stands. The update-round sweep reads it by the idle
+// rule (pods.IdleDecline.Stands) before it opens a round that only a start waiting on the pod
+// would open (internal/daemon's podKeepStands).
+func (s *Store) IdleDeclineOf(ctx context.Context, project, issue string) (pods.IdleDecline, error) {
+	var declined pods.IdleDecline
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		declined, err = readIdleDecline(ctx, tx, project, issue)
+		return err
+	})
+	if err != nil {
+		return pods.IdleDecline{}, fmt.Errorf("read the declined release of %s: %w", issue, err)
+	}
+	return declined, nil
+}
+
 // readIdleDecline is the release the daemon last declined for issue (idle_release_declines), read
 // through tx, and the zero pods.IdleDecline where none stands: the idle view's read of that row
-// (readIdleView).
+// (readIdleView) and IdleDeclineOf's.
 func readIdleDecline(ctx context.Context, tx pgx.Tx, project, issue string) (pods.IdleDecline, error) {
 	var declined pods.IdleDecline
 	err := tx.QueryRow(ctx, `select declined_at, checked_at, reason, started_row, pod_uid, commits > 0 or changed

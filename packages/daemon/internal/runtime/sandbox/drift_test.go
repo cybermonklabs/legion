@@ -430,9 +430,9 @@ func TestPodDriftNamesEachConfigurationKeyThatMoved(t *testing.T) {
 
 // A Sandbox whose stored template records no shape was written before this release, so there is
 // nothing to say what its pod was built from: it is compared by image alone, exactly as a pod is,
-// and by the roles its launcher names, Legion's six where the deployment defines none (rolesDrift).
-// A moved reservation, operator volume or mount, or disk size on it is no drift — a guess there
-// would replace pods no operator changed — and a moved image is.
+// and by the roles its launcher names against the roles it is read for, here the tester's
+// (rolesDrift). A moved reservation, operator volume or mount, or disk size on it is no drift — a
+// guess there would replace pods no operator changed — and a moved image is.
 func TestPodDriftComparesASandboxWithoutAPodShapeByImageAlone(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {

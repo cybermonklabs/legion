@@ -213,10 +213,16 @@ func newPodUpdateRig(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 // openSupervision hands the daemon's pause service to its machines: the open pause's id, or
 // false while the project runs. It is set before the boot restores the first machine, as the
 // pacing is. nil is a project that is never paused.
+//
+// podLacks is each role the issue's live pod was built without, with that pod's uid, as the
+// runtime the sweep reads answers it (runtime.IssuePodRoles, podRolesRuntime): the pod of a role
+// the deployment defined since. It is set before the supervision is built, so no launch the boot
+// restores reads another runtime. nil is a pod built with every role.
 type podUpdateRigOptions struct {
 	beforeDecision func(claim.Token, supervise.Event)
 	wakePace       func(supervise.Clock) supervise.WakePace
 	paused         func() (int64, bool)
+	podLacks       map[claim.Role]string
 }
 
 // newPodUpdateRigWith is newPodUpdateRig with the machines built with opts.
@@ -290,6 +296,10 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	// is given of the workflow: the rows a sweep writes, the repository an issue's record holds
 	// now, and the facts the silence sweep applies.
 	w := podUpdateWorkflow(pool, records, clock, log)
+	var swept runtime.Runtime = rt
+	if opts.podLacks != nil {
+		swept = podRolesRuntime{Runtime: rt, lacks: opts.podLacks}
+	}
 	s := &supervision{
 		// The rig's claims run in an issue pod, so its configuration is a Kubernetes
 		// deployment's: that is what the Claude Code role's exemption from the stale-plugin
@@ -302,7 +312,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		// copies the plan (podUpdateRig.restart).
 		plan: plan{clock: clock, project: podUpdateProject, pluginRelaunchable: true, orphanSweep: orphanSweepInterval,
 			enqueue: w.enqueueOutbox, recordedRepository: recordedRepositoryOf(w.recordedIssue)},
-		runtime: rt, supervisor: sup,
+		runtime: swept, supervisor: sup,
 		applySweepFacts: w.applySweepFacts,
 		refreshGate:     supervise.NewRefreshGate(0),
 	}
