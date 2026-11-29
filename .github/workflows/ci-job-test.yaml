@@ -101,6 +101,9 @@ jobs:
     # less than the 325 s of setup dispatch://INFRA-1052 measured before the plain Go step
     # started, less the tool installs that went with those steps. Thirty minutes is about six
     # times that, which leaves a slow runner room and still fails a hung harness inside the hour.
+    # The one long harness is the daemon API contract merge-order one, which runs only when the
+    # entry scheme changes: six runs of internal/api's tests, a package that took 90.5 s in a
+    # daemon-go leg (run 45771729725), about ten minutes beside the others in the pool.
     timeout-minutes: 30
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -159,8 +162,9 @@ jobs:
       # prints each one's log. A
       # harness that needs an earlier step is queued after it: release-push.test.sh after
       # install-changie, disk_watch.test.sh after the user-namespace sysctl, check-ci-filters.test.sh,
-      # go-cache-working-set.test.sh, testcontainers_links.test.sh, go-legs.test.sh and
-      # check-go-work-sum.test.sh after setup-go.
+      # go-cache-working-set.test.sh, testcontainers_links.test.sh, go-legs.test.sh,
+      # check-go-work-sum.test.sh and daemon-contract-convert.test.sh after setup-go, and
+      # daemon-api-contract-merge-order.test.sh after setup-go and its own Postgres.
       - name: Test release scripts
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"release_push_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/release-push.test.sh .github/scripts/release-push.test.sh
@@ -285,6 +289,13 @@ jobs:
       - name: Test the daemon API contract number check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_daemon_api_contract_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-daemon-api-contract.test.sh .github/scripts/check-daemon-api-contract.test.sh
+
+      # The audit of the contract numbers the changelog fragments declare, a tool run by hand
+      # (check-fragment-contracts.sh), over a miniature upstream the harness builds and a blobless
+      # clone of it, so it reads no history of this checkout.
+      - name: Test the fragment contract number audit
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_fragment_contracts_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/check-fragment-contracts.test.sh .github/scripts/check-fragment-contracts.test.sh
 
       - name: Test the release credential check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_release_credentials_test"')
@@ -453,8 +464,10 @@ jobs:
       # testcontainers link check's go list over fixture modules, the Go legs harness's go list over
       # a scratch module, the go.work.sum check's download of the root workspace, its harness's
       # downloads over fixture workspaces from a file proxy and the build-tag lister, none of which
-      # that entry is filled for. The daemon's go.mod is still the one Go pin of this repository's
-      # three modules that a job without one of its own reads.
+      # that entry is filled for, and, when the daemon API's entry scheme changes, the two contract
+      # harnesses' builds of internal/api's tests and of ./cmd/legion in trees of their own. The
+      # daemon's go.mod is still the one Go pin of this repository's three modules that a job without
+      # one of its own reads.
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -556,6 +569,37 @@ jobs:
         run: |
           .github/scripts/harness-pool.sh start .github/scripts/check-legion-release-paths.test.sh .github/scripts/check-legion-release-paths.test.sh
           .github/scripts/harness-pool.sh start .github/scripts/release-build-legion.test.sh .github/scripts/release-build-legion.test.sh
+
+      # After setup-go, and on a Postgres of its own: the harness copies HEAD's tree into a scratch
+      # repository, writes a daemon API contract entry on each of two branches with
+      # scripts/daemon-contract-entry.sh, merges the two in both orders, and runs internal/api's
+      # tests six times, which clone their databases from the server LEGION_TEST_PG_DSN names, and
+      # the contract check and `legion version --contracts` over each merge. The Postgres is
+      # .github/actions/ci-postgres's, started behind the harness's own gate, so a run that does not
+      # select the harness starts none. The gate is the entry scheme alone, since only an edit of
+      # how an entry is written, ranked, registered or checked can make two entries' merge conflict
+      # or renumber, and daemon-go runs internal/api's tests on every other change of their closure.
+      - name: Start the Postgres of the contract merge-order harness
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"daemon_api_contract_merge_order_test"')
+        uses: ./.github/actions/ci-postgres
+      - name: Test two daemon API contract entries merging in either order (a scratch repository)
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"daemon_api_contract_merge_order_test"')
+        env:
+          LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+        run: .github/scripts/harness-pool.sh start .github/scripts/daemon-api-contract-merge-order.test.sh .github/scripts/daemon-api-contract-merge-order.test.sh
+
+      # After setup-go: the harness makes branches, in worktrees of this checkout, from 7b36efde, a
+      # commit of main from before dispatch://INFRA-1569's cutover that still declares `const
+      # DaemonAPIVersion` (the merge base it takes by default holds none since the cutover), converts
+      # them with scripts/daemon-contract-convert.sh against HEAD, and runs internal/api's goldens,
+      # entry fixtures and shape gate there by name, none of which opens a database. The checkout is
+      # one commit deep and the conversion merges HEAD into those branches, so the step first fetches
+      # HEAD's history, with no blob: a worktree's checkout fetches the blobs it reads.
+      - name: Test the conversion of a daemon contract branch made before the cutover (scratch worktrees)
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"daemon_contract_convert_test"')
+        run: |
+          git fetch --filter=blob:none --unshallow origin "$(git rev-parse HEAD)"
+          .github/scripts/harness-pool.sh start scripts/daemon-contract-convert.test.sh scripts/daemon-contract-convert.test.sh 7b36efde245ed7125aee3dd37da1624b05574b49
 
       # The label terms of ci.yaml's changes outputs, evaluated from ci.yaml itself: full-ci, the
       # lane labels and a label that names nothing. After the fetch above: the filter names are the

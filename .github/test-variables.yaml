@@ -112,6 +112,10 @@ variables:
     class: set
     jobs: [claude-envoy]
     why: The Claude Code binary install-claude-code puts in claude-envoy's environment.
+  LEGION_TEST_DRAIN_MEASURE:
+    class: set
+    jobs: [daemon-go]
+    why: Turns on the one-minute bound of internal/intake's backlog drain test, which daemon-go's plain leg 3 runs again by name with it set, without the race detector that changes the time.
   LEGION_TEST_NATS_URL:
     class: set
     jobs: [pi-envoy, pi-legion, pi-legion-build]
