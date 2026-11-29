@@ -304,7 +304,7 @@ func TestThePullRequestsByTaskWayBackKeepsTheRowOfEachIssuesMerge(t *testing.T) 
 		values ('LEGION-209', 1, 'x', 1, 'Build the gadget.', 'running')`)
 	pullRequest := `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, fix_attempts,
 		blocked_attempts, check_runs, generation, snapshot, head_counted)
-		values ($1, 'acme/widgets', $2, $3, 'head-' || $2, now(), '[]', 0, 0, '[]', 0, '', '')`
+		values ($1, 'acme/widgets', $2::integer, $3, 'head-' || $2::integer, now(), '[]', 0, 0, '[]', 0, '', '')`
 	exec(pullRequest, "LEGION-208", 41, "legion/LEGION-208")
 	exec(pullRequest, "LEGION-208", 42, "legion/LEGION-208.b")
 	exec(pullRequest, "LEGION-209", 43, "legion/LEGION-209")
