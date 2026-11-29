@@ -8,7 +8,7 @@ Stopping a task, a later version of a plan Legion runs and the reasons it gets f
 ## The task block
 
 You choose which steps each issue of your tree runs.
-An issue whose experiment's group is `default` or `owner-alone` is the exception ("What Legion refuses").
+An issue of the group `default` or `owner-alone` is the exception ("What Legion refuses").
 The plan is the issue's `plan.md` document (`dispatch artifact` on the issue).
 In this release it holds one `plan_task` block, the issue's task:
 
@@ -69,10 +69,9 @@ Fix each reason and give a new version; the next refusal names what is left.
 A reason that ends `This release of Legion does not carry it out yet.` names a plan a later release takes: write it again within the rules above.
 
 An issue whose experiment's group is `default` or `owner-alone` takes no plan: give it none.
-An issue of `default` runs the project's default steps.
-An issue of `owner-alone` runs one task, `default`, of one step, `implementer:owner`: you, its owner, do the whole issue yourself in that step, in your own session, and then you do its retro.
-Legion starts no planner, implementer, tester or reviewer for it; its merger merges it, as for any issue.
-Once the daemon records such an issue, `register_plan` and `stop_task` on it answer `409 PLAN_NOT_TAKEN`, which is no fault of the plan, and name the group.
+`default` runs the project's default steps.
+`owner-alone` runs the one step `implementer:owner`: you, its owner, do the whole issue in your own session, then its retro.
+Once the daemon records it, `register_plan` and `stop_task` answer `409 PLAN_NOT_TAKEN`: no fault of the plan.
 The one exception is a version that changes only the text of its running task `default`, which Legion takes as for any issue.
 `read_record` shows such an issue: one of its `assignments` has `plan` `default` or `owner-alone`.
 
