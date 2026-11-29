@@ -26,10 +26,12 @@ jobs:
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci.md#what-formal-models-runs
     # The pod took 5m22s for the airlock and 16s for the fixture simulator. A 25m budget leaves
-    # about 19m for cold installs, fixture replay and TLC. Deep adds 28m of fuzz and more TLC room.
-    timeout-minutes: ${{ inputs.depth == 'deep' && 90 || 25 }}
+    # about 19m for cold installs, fixture replay and TLC.
+    # Deep allows 350m for the sum of TLC and fuzz bounds (DEEP_JOB_TIMEOUT_MINUTES in
+    # tests/models/models.py), below GitHub's 6-hour limit for a GitHub-hosted job.
+    timeout-minutes: ${{ inputs.depth == 'deep' && 350 || 25 }}
     env:
-      JOB_TIMEOUT_MINUTES: ${{ inputs.depth == 'deep' && 90 || 25 }}
+      JOB_TIMEOUT_MINUTES: ${{ inputs.depth == 'deep' && 350 || 25 }}
     # The scheduled, standalone manual and router manual deep runs share one group.
     concurrency:
       group: ${{ inputs.depth == 'deep' && 'formal-models-deep' || format('formal-models-ci-{0}', github.run_id) }}

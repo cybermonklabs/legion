@@ -33,6 +33,7 @@ Paths are relative to the repository root unless stated otherwise.
 | `depths` | The two profiles, `ci` and `deep`. |
 | `depths.<depth>.simulate` | Optional Quint bounds: `seed` as a string, `samples`, `steps`, and optional `main` and `module` overrides. |
 | `depths.<depth>.exhaustive` | Optional Quint bounds: TLC `workers`, JVM `heap` (for example `2G`), and optional `main` and `module` overrides. |
+| `depths.<depth>.exhaustive.timeout` | Optional positive Go duration (for example `1800s` or `4h`) for each TLC run at `ci` or `deep`. The default is `1800s`. A run that reaches this limit gives `NORESULT`. See [the deep budget and Job deadline](#tlc-time-bounds). |
 | `depths.<depth>.fuzz` | The Go duration for a Lean model's fuzz stage. |
 | `inputs` | An array whose entries have a `path`, a `depth` of `ci` or `deep`, and a `use` of `quint-test` or `go-test-data`. |
 
@@ -50,6 +51,18 @@ The `deep` depth uses larger bounds, runs both sets of inputs and runs on main o
 A `quint-test` input adds a file for `quint test`.
 A `go-test-data` input adds its absolute path to `LEGION_MODEL_INPUTS`, one path per line.
 
+### TLC time bounds
+
+The timeout applies to the combined run, individual checks, reruns after a violation and planted fault runs.
+The validator rejects the manifest if the sum of the `deep` TLC and fuzz bounds exceeds 350 minutes.
+It adds each Lean model's `deep` fuzz time and each Quint model's timeout multiplied by its number of TLC runs.
+The count includes planted fault runs that simulation does not run. It excludes reruns after a violation.
+
+The Kubernetes Job and its pod use the same `activeDeadlineSeconds`.
+The deadline is 1,800 seconds for setup plus the TLC timeout multiplied by the number of exhaustive-only runs.
+The command rounds the deadline up to a whole second.
+This count includes all planted fault runs that TLC can check because the Job does not simulate.
+
 ## Command
 
 Use Python 3.10 or later and run these commands from the repository root.
@@ -65,7 +78,8 @@ python3 tests/models/models.py tools [--java]
 ```
 
 `validate` checks the manifest, including whether each fault applies to the current tree, without running a checker.
-`list` prints the models and their fields, and `--json` prints the manifest as JSON.
+`list` prints the models and their fields, including the effective timeout at each exhaustive depth.
+`list --json` prints the manifest as stored.
 `run` installs the tools and then runs the selected checks.
 The Quint stages are `typecheck`, `test`, `simulate`, `exhaustive` and `go-tests`.
 The Lean stages are `build`, `axioms`, `go-tests` and `fuzz`.

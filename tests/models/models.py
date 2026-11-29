@@ -6,6 +6,7 @@ from collections import defaultdict
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -32,6 +33,9 @@ IDENT = r'[A-Za-z_][A-Za-z0-9_]*'
 LEAN_THEOREM = r'\s*(?:private\s+)?theorem\s+([^\s\[({:]+)'
 DURATION_PART = r'(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|μs|ms|s|m|h)'
 CHECK_TIMEOUT = 600
+DEFAULT_TLC_TIMEOUT = '1800s'
+# Keep in sync with jobs.formal-models.timeout-minutes in .github/workflows/ci-job-formal-models.yaml.
+DEEP_JOB_TIMEOUT_MINUTES = 350
 JOB_IMAGE = ('docker.io/library/debian:bookworm-slim@sha256:'
              'e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e')
 
@@ -60,6 +64,45 @@ def duration_seconds(value):
         return 0
     seconds = sum(float(number) * scale[unit] for number, unit in re.findall(DURATION_PART, value))
     return seconds if seconds <= 9223372036.854775807 else 0
+
+
+def tlc_timeout(bounds):
+    return bounds.get('timeout', DEFAULT_TLC_TIMEOUT)
+
+
+def quint_stage_checks(props, stage, stages, depth):
+    """Yield each property's check, whether it is combined, and whether faults run here."""
+    if stage not in stages or stage not in depth:
+        return
+    tlc = stage == 'exhaustive'
+    sim_selected = 'simulate' in stages and bool(depth.get('simulate'))
+    for prop in props:
+        temporal = prop.get('temporal', False)
+        if 'go_test' in prop or (not tlc and temporal):
+            continue
+        combined = tlc and not temporal and prop['kind'] == 'hold'
+        fault_here = not tlc or not sim_selected or temporal
+        yield prop, combined, fault_here
+
+
+def tlc_run_count(model, depth, stages):
+    """Count the TLC runs when all unpatched checks pass."""
+    combined_run, singles, fault_targets = False, 0, set()
+    for prop, combined, fault_here in quint_stage_checks(model['properties'], 'exhaustive', stages, depth):
+        combined_run |= combined
+        singles += not combined
+        if fault_here:
+            fault_targets.add(prop['name'])
+    return combined_run + singles + sum(fault['violates'] in fault_targets for fault in model['faults'])
+
+
+def deep_check_seconds(model):
+    depth = model['depths']['deep']
+    if model['kind'] == 'lean':
+        return duration_seconds(depth['fuzz'])
+    if 'exhaustive' not in depth:
+        return 0
+    return tlc_run_count(model, depth, STAGES['quint']) * duration_seconds(tlc_timeout(depth['exhaustive']))
 
 
 def under(path, parent):
@@ -278,7 +321,9 @@ class Validator:
                     self.require(seed_ok(bounds['seed']), key + '.seed', 'expected a nonnegative integer string')
                     ints = ('samples', 'steps')
                 else:
-                    self.fields(bounds, key, 'workers heap', 'main module')
+                    self.fields(bounds, key, 'workers heap', 'main module timeout')
+                    self.require(duration_seconds(tlc_timeout(bounds)) > 0, key + '.timeout',
+                                 'expected a positive Go duration')
                     self.require(matches(r'[1-9][0-9]*[kKmMgG]', bounds['heap']), key + '.heap', 'expected a JVM heap size such as 2G')
                     ints = ('workers',)
                 for count in ints:
@@ -317,6 +362,10 @@ def load_manifest(root):
         validator.require(isinstance(model, dict), 'model', 'expected an object')
         validator.unique(model.get('id'), ids, 'id', r'[a-z][a-z0-9]*(-[a-z0-9]+)*')
         validator.model(model)
+    deep_seconds = math.fsum(deep_check_seconds(model) for model in data['models'])
+    budget = DEEP_JOB_TIMEOUT_MINUTES * 60
+    top.require(deep_seconds <= budget, 'depths.deep',
+                f'TLC and fuzz total {deep_seconds}s exceeds the {DEEP_JOB_TIMEOUT_MINUTES}-minute job limit ({budget}s)')
     return data
 
 
@@ -907,7 +956,9 @@ class Runner:
             if tlc:
                 apalache = self.tools.get('APALACHE_VERSION') or self.apalache_pin()
                 backend = f'TLC (Apalache {apalache}, {version})'
-                limits = f"workers={bounds['workers']} heap={bounds['heap']}"
+                timeout_value = tlc_timeout(bounds)
+                timeout = duration_seconds(timeout_value)
+                limits = f"workers={bounds['workers']} heap={bounds['heap']} timeout={timeout_value}"
                 seed = 'none'
                 if self.java:
                     config_path = self.work / 'tlc-config.json'
@@ -917,6 +968,7 @@ class Runner:
             else:
                 backend = rust
                 seed = bounds['seed']
+                timeout = CHECK_TIMEOUT
                 limits = f"samples={bounds['samples']} steps={bounds['steps']} threads=1"
                 opts = ['run', '--backend=rust', '--n-threads=1', f"--max-samples={bounds['samples']}",
                         f"--max-steps={bounds['steps']}", f'--seed={seed}', '--verbosity=3']
@@ -927,19 +979,17 @@ class Runner:
             def run_check(scratch, flags):
                 cwd = scratch / model['dir']
                 return capture([quint, *opts, str(cwd / main_file), '--main', module, *flags],
-                               cwd, self.env, timeout=1800 if tlc else CHECK_TIMEOUT)
+                               cwd, self.env, timeout=timeout)
 
+            checks = list(quint_stage_checks(props, stage, stages, depth))
             hold_verdicts = {}
             if tlc and self.java:
-                holds = [p for p in props if p['kind'] == 'hold' and not p.get('temporal') and 'go_test' not in p]
+                holds = [prop for prop, combined, _ in checks if combined]
                 if holds:
                     output = run_check(tree, ['--invariants', *(p['name'] for p in holds)])
                     hold_verdicts = quint_hold_verdicts(output, holds)
 
-            for prop in props:
-                if 'go_test' in prop or (not tlc and prop.get('temporal')):
-                    continue
-                fault_here = not tlc or not ('simulate' in stages and sim and not prop.get('temporal'))
+            for prop, _, fault_here in checks:
                 if tlc and not self.java:
                     verdict = self.exhaustive_notrun(model)
                     self.record(model, [prop], stage, verdict, backend, limits, seed)
@@ -1139,7 +1189,10 @@ def job_manifest(model, depth, image, sha, *, node_selector=None, runtime_class=
     Install PyYAML because the pinned tools installer reads its pins with it.
     The Job has no credentials or explicit service account.
     """
-    bounds = model['depths'][depth]['exhaustive']
+    depth_config = model['depths'][depth]
+    bounds = depth_config['exhaustive']
+    runs = tlc_run_count(model, depth_config, ('exhaustive',))
+    deadline = 1800 + math.ceil(runs * duration_seconds(tlc_timeout(bounds)))
     heap = bounds['heap'].lower()
     heap_mib = int(heap[:-1]) * {'g': 1024, 'm': 1, 'k': 1 / 1024}[heap[-1]]
     resources = {'cpu': str(bounds['workers']), 'memory': f'{int(heap_mib) + 2049}Mi'}
@@ -1161,7 +1214,7 @@ def job_manifest(model, depth, image, sha, *, node_selector=None, runtime_class=
                     'models'],
         'args': [sha, model['id'], depth],
     }
-    pod = {'activeDeadlineSeconds': 7200, 'restartPolicy': 'Never', 'automountServiceAccountToken': False,
+    pod = {'activeDeadlineSeconds': deadline, 'restartPolicy': 'Never', 'automountServiceAccountToken': False,
            'terminationGracePeriodSeconds': 30,
            'containers': [container], 'volumes': [{'name': 'scratch', 'emptyDir': {}}]}
     if node_selector:
@@ -1170,7 +1223,7 @@ def job_manifest(model, depth, image, sha, *, node_selector=None, runtime_class=
         pod['runtimeClassName'] = runtime_class
     pod_labels = {'app.kubernetes.io/name': 'formal-model', **(labels or {})}
     return {'apiVersion': 'batch/v1', 'kind': 'Job', 'metadata': {'generateName': f"model-{model['id'][:45]}-"},
-            'spec': {'backoffLimit': 0, 'activeDeadlineSeconds': 7200, 'ttlSecondsAfterFinished': 86400,
+            'spec': {'backoffLimit': 0, 'activeDeadlineSeconds': deadline, 'ttlSecondsAfterFinished': 86400,
                      'template': {'metadata': {'labels': pod_labels}, 'spec': pod}}}
 
 
@@ -1298,6 +1351,12 @@ def main(argv=None, root=ROOT):
                 for name, model in catalog.items():
                     print(f'{name} ({model["kind"]}): {model["dir"]}')
                     for key, value in model.items():
+                        if key == 'depths' and model['kind'] == 'quint':
+                            value = dict(value)
+                            for depth_name, depth in value.items():
+                                if 'exhaustive' in depth:
+                                    bounds = depth['exhaustive']
+                                    value[depth_name] = dict(depth, exhaustive=dict(bounds, timeout=tlc_timeout(bounds)))
                         print(f'  {key}: {json.dumps(value)}')
                     if 'go_tests' not in model:
                         print('  go_tests: []')

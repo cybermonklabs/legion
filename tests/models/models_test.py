@@ -2,6 +2,7 @@
 """Offline contract tests for models.py."""
 
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
+from copy import deepcopy
 import io
 import json
 from pathlib import Path
@@ -10,6 +11,8 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+
+import yaml
 
 import models
 
@@ -45,6 +48,44 @@ class ManifestTest(unittest.TestCase):
 
     def test_fixture_needs_no_go_tests(self):
         self.assertEqual(self.validate(), (0, ''))
+
+    def test_invalid_exhaustive_timeout_names_field(self):
+        bounds = self.model['depths']['deep']['exhaustive']
+        for value in ('tomorrow', '0s', '-1m', 1800, None):
+            with self.subTest(value=value):
+                bounds['timeout'] = value
+                self.assert_refused('depths.deep.exhaustive.timeout', 'expected a positive Go duration')
+
+    def test_deep_budget_sums_models_and_fuzz(self):
+        # With simulation enabled, each fixture has two TLC runs, not three.
+        self.model['depths']['deep']['exhaustive']['timeout'] = '80m'
+        second = deepcopy(self.model)
+        second['id'] = 'second'
+        (self.root / self.fixture / 'Proofs.lean').write_text('theorem verified : True := by trivial\n')
+        lean = {
+            'id': 'lean', 'kind': 'lean', 'dir': self.fixture, 'code': [],
+            'lean': {'exe': 'proof', 'proofs': 'Proofs.lean', 'axioms_script': self.fixture + '/fixture.qnt',
+                     'exe_env': 'PROOF'},
+            'properties': [{'name': 'verified', 'kind': 'hold', 'theorem': 'Proofs.verified'}],
+            'faults': [], 'inputs': [], 'depths': {'ci': {'fuzz': '1s'}, 'deep': {'fuzz': '30m'}},
+        }
+        self.data['models'] += [second, lean]
+        self.assertEqual(self.validate(), (0, ''))  # 160m + 160m + 30m is exactly the limit.
+        lean['depths']['deep']['fuzz'] = '30m1s'
+        status, stderr = self.validate()
+        self.assertEqual(status, 2)
+        self.assertEqual(stderr.splitlines(), [
+            'manifest: depths.deep: TLC and fuzz total 21001.0s exceeds the 350-minute job limit (21000s)',
+        ])
+
+    def test_text_listing_shows_default_and_custom_timeout(self):
+        self.model['depths']['deep']['exhaustive']['timeout'] = '1h'
+        self.manifest.write_text(json.dumps(self.data))
+        with redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(models.main(['list'], root=self.root), 0)
+        depths, = [json.loads(line.removeprefix('  depths: '))
+                   for line in stdout.getvalue().splitlines() if line.startswith('  depths: ')]
+        self.assertEqual([depths[d]['exhaustive']['timeout'] for d in ('ci', 'deep')], ['1800s', '1h'])
 
     def test_go_test_without_property_names_go_tests(self):
         module = self.root / self.fixture
@@ -82,6 +123,15 @@ class ManifestTest(unittest.TestCase):
         other.mkdir(parents=True)
         self.model['code'] = ['packages/second']
         self.assert_refused('code[0]', 'code must be under packages/first/')
+
+
+class WorkflowBudgetTest(unittest.TestCase):
+    def test_deep_timeout_matches_workflow(self):
+        path = models.ROOT / '.github/workflows/ci-job-formal-models.yaml'
+        job = yaml.safe_load(path.read_text())['jobs']['formal-models']
+        self.assertEqual(job['timeout-minutes'],
+                         f"${{{{ inputs.depth == 'deep' && {models.DEEP_JOB_TIMEOUT_MINUTES} || 25 }}}}")
+        self.assertEqual(job['env']['JOB_TIMEOUT_MINUTES'], job['timeout-minutes'])
 
 
 class QuintVerdictTest(unittest.TestCase):
@@ -186,13 +236,14 @@ class QuintExhaustiveTest(unittest.TestCase):
         self.violation = models.Output(QuintVerdictTest.tlc_bad, 1)
 
     def run_exhaustive(self, outputs):
-        depth = {'exhaustive': {'workers': 1, 'heap': '2G'}}
+        depth = {'exhaustive': {'workers': 1, 'heap': '2G', 'timeout': '1m30s'}}
         with patch.object(models, 'capture', side_effect=outputs) as capture, redirect_stdout(io.StringIO()) as stdout:
             self.runner.quint(self.model, self.props, ('exhaustive',), depth, self.runner.work)
         flags = []
         for call in capture.call_args_list:
             command = call.args[0]
             self.assertEqual(command[:3], ['/test/quint', 'verify', '--backend=tlc'])
+            self.assertEqual(call.kwargs['timeout'], 90)
             flags.append(command[command.index('--main') + 2:])
         return flags, stdout.getvalue().splitlines()
 
@@ -223,6 +274,21 @@ class QuintExhaustiveTest(unittest.TestCase):
                 self.assertEqual(flags, [['--invariants', 'first', 'second', 'third']])
                 self.assertEqual([r.verdict.status for r in self.runner.results], ['NORESULT'] * 3)
 
+    def test_tlc_timeout_is_noresult_even_with_success_output(self):
+        self.props.append({'kind': 'witness', 'name': 'reached'})
+        hold = models.Output(self.ok.text, problem='timed out after 90s')
+        witness = models.Output('Error: Invariant q_noObservation0 is violated.\n[observed] Observed reached\n',
+                                problem='timed out after 90s')
+        flags, lines = self.run_exhaustive([hold, witness])
+        self.assertEqual(flags, [['--invariants', 'first', 'second', 'third'],
+                                 ['--no-invariant', '--observation=reached']])
+        self.assertEqual([r.verdict.status for r in self.runner.results], ['NORESULT'] * 4)
+        verdict_lines = [line for line in lines if line.startswith('NORESULT ')]
+        self.assertEqual(verdict_lines, [r.line() for r in self.runner.results])
+        for line in verdict_lines:
+            self.assertIn('timed out after 90s', line)
+            self.assertIn('workers=1 heap=2G timeout=1m30s main=model.qnt module=example', line)
+
     def test_single_hold_violation_does_not_retry(self):
         self.props = self.props[:1]
         flags, _ = self.run_exhaustive([self.violation])
@@ -249,6 +315,29 @@ class QuintExhaustiveTest(unittest.TestCase):
                          [('first', '', 'PASS'), ('first', 'planted', 'PASS'), ('second', '', 'PASS'),
                           ('third', '', 'PASS'), ('temporal', '', 'PASS'), ('expected', '', 'PASS'),
                           ('reached', '', 'PASS')])
+
+
+class TlcRunCountTest(unittest.TestCase):
+    def test_fixture_run_count_depends_on_stages(self):
+        fixture = next(m for m in models.load_manifest(models.ROOT)['models'] if m['id'] == 'fixture')
+        for name in ('ci', 'deep'):
+            with self.subTest(depth=name):
+                depth = fixture['depths'][name]
+                self.assertEqual(models.tlc_run_count(fixture, depth, models.STAGES['quint']), 2)
+                self.assertEqual(models.tlc_run_count(fixture, depth, ('exhaustive',)), 3)
+                self.assertEqual(models.tlc_run_count(fixture, depth, ('simulate',)), 0)
+                self.assertEqual(models.tlc_run_count(fixture, {}, ('exhaustive',)), 0)
+
+    def test_simulation_does_not_displace_temporal_faults(self):
+        model = {
+            'properties': [{'kind': 'hold', 'name': 'always', 'temporal': True},
+                           {'kind': 'witness', 'name': 'reached'}],
+            'faults': [{'violates': 'always'}, {'violates': 'always'}, {'violates': 'reached'}],
+        }
+        depth = {'exhaustive': {'workers': 1, 'heap': '2G'},
+                 'simulate': {'steps': 12, 'samples': 10000, 'seed': '0x51a7'}}
+        self.assertEqual(models.tlc_run_count(model, depth, models.STAGES['quint']), 4)
+        self.assertEqual(models.tlc_run_count(model, depth, ('exhaustive',)), 5)
 
 
 class JobManifestTest(unittest.TestCase):
@@ -283,6 +372,15 @@ class JobManifestTest(unittest.TestCase):
         self.assertEqual(setup[:2], ['apt-get update',
                                      'apt-get install -y --no-install-recommends '
                                      'python3 python3-yaml git curl ca-certificates patch'])
+
+    def test_job_deadline_increases_with_timeout(self):
+        fixture = next(m for m in models.load_manifest(models.ROOT)['models'] if m['id'] == 'fixture')
+        for timeout, expected in (('1h', 12600), ('1h1ms', 12601)):
+            with self.subTest(timeout=timeout):
+                fixture['depths']['ci']['exhaustive']['timeout'] = timeout
+                spec = models.job_manifest(fixture, 'ci', models.JOB_IMAGE, '0' * 40)['spec']
+                self.assertEqual(spec['activeDeadlineSeconds'], expected)
+                self.assertEqual(spec['template']['spec']['activeDeadlineSeconds'], expected)
 
 
 class NativeVerdictTest(unittest.TestCase):
