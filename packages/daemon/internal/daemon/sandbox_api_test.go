@@ -45,7 +45,9 @@ const sandboxNamespace = "legion"
 // reference and labels the controller gives it; a Suspended Sandbox's pod is deleted; a Sandbox's
 // Service is made when it asks for one and removed with it. Each pod it reports Ready starts the
 // pod's processes through onPodReady — in this rig, a real `legion launcher` per slot, one slot for
-// each role name, the slot of the agent named for that role.
+// each role name, the slot of the agent named for that role. Each slot's Secret of a live pod is
+// projected into that pod's files through onSecret, when the pod is made and after each write of
+// the Secret, as the kubelet projects it.
 type issueSandboxAPI struct {
 	// url is the server a test served the API on (serve), empty until one did.
 	url     string
@@ -72,6 +74,14 @@ type issueSandboxAPI struct {
 	// pod it deleted. Both are the rig's.
 	onPodReady func(pod, uid string, roles map[string]string)
 	onPodGone  func(pod string)
+	// onSecret runs, off the API's lock, with the data of each slot's Secret of each pod the
+	// controller made: once for the pod, before onPodReady, and again after each write of that
+	// Secret while the pod lives. It is the kubelet's projection of a slot's Secret into the
+	// pod's files, which a launch into a pod it keeps waits for (internal/launcher's
+	// awaitGitHubCredential), and the rig's. projected is the resourceVersion of each Secret it
+	// last ran with, by the pod's uid and the Secret's name.
+	onSecret  func(pod, slot string, data map[string][]byte)
+	projected map[string]string
 	// hold, when set, holds each watch at the first event it picks until release is closed, and
 	// every event behind it with it (holdWatches): a watch the API server is slow to deliver, while
 	// the API already answers the write that event carries.
@@ -214,7 +224,8 @@ func (a *issueSandboxAPI) run(t *testing.T) {
 	})
 }
 
-// reconcile is one pass of the controller stand-in.
+// reconcile is one pass of the controller stand-in, and of the kubelet's projection of each slot's
+// Secret (onSecret).
 func (a *issueSandboxAPI) reconcile() {
 	type work struct {
 		pod   string
@@ -222,7 +233,12 @@ func (a *issueSandboxAPI) reconcile() {
 		roles map[string]string
 		gone  bool
 	}
+	type projection struct {
+		pod, slot string
+		data      map[string][]byte
+	}
 	var todo []work
+	var projections []projection
 	a.mu.Lock()
 	for name, object := range a.objects["sandboxes"] {
 		spec, _ := object["spec"].(map[string]any)
@@ -257,14 +273,43 @@ func (a *issueSandboxAPI) reconcile() {
 			todo = append(todo, work{pod: name, gone: true})
 		}
 	}
+	if a.onSecret != nil {
+		projected := map[string]string{}
+		for pod, object := range a.objects["pods"] {
+			meta, _ := object["metadata"].(map[string]any)
+			uid, _ := meta["uid"].(string)
+			for name, secret := range a.objects["secrets"] {
+				slot, ok := slotOfSecret(pod, name)
+				if !ok || !ownedBySandboxNamed(secret, pod) {
+					continue
+				}
+				secretMeta, _ := secret["metadata"].(map[string]any)
+				version, _ := secretMeta["resourceVersion"].(string)
+				key := uid + "/" + name
+				projected[key] = version
+				if a.projected[key] != version {
+					projections = append(projections, projection{pod: pod, slot: slot, data: secretData(secret)})
+				}
+			}
+		}
+		a.projected = projected
+	}
 	ready := a.onPodReady
 	gone := a.onPodGone
+	project := a.onSecret
 	a.mu.Unlock()
+	// As the kubelet does: a gone pod's containers end, and a made pod's volumes are projected
+	// before its containers start, as a live pod's are again once their Secret changes.
 	for _, w := range todo {
-		switch {
-		case w.gone && gone != nil:
+		if w.gone && gone != nil {
 			gone(w.pod)
-		case !w.gone && ready != nil:
+		}
+	}
+	for _, p := range projections {
+		project(p.pod, p.slot, p.data)
+	}
+	for _, w := range todo {
+		if !w.gone && ready != nil {
 			ready(w.pod, w.uid, w.roles)
 		}
 	}
@@ -276,27 +321,57 @@ func (a *issueSandboxAPI) reconcile() {
 func (a *issueSandboxAPI) launcherTokensLocked(pod string) map[string]string {
 	roles := map[string]string{}
 	for name, object := range a.objects["secrets"] {
-		role, ok := strings.CutPrefix(name, pod+"-")
+		role, ok := slotOfSecret(pod, name)
 		if !ok {
 			continue
 		}
-		// A slot's Secret is named <sandbox>-<slot>-boot (runtime/sandbox's roleSecretName).
-		role, ok = strings.CutSuffix(role, "-boot")
-		if !ok {
-			continue
-		}
-		data, _ := object["data"].(map[string]any)
-		encoded, _ := data["LAUNCHER_TOKEN"].(string)
-		if encoded == "" {
-			continue
-		}
-		token, err := base64.StdEncoding.DecodeString(encoded)
-		if err != nil {
+		token := secretData(object)["LAUNCHER_TOKEN"]
+		if len(token) == 0 {
 			continue
 		}
 		roles[role] = string(token)
 	}
 	return roles
+}
+
+// slotOfSecret is the slot of pod a Secret named name is for, and false for a Secret of no slot of
+// it: a slot's Secret is named <sandbox>-<slot>-boot (runtime/sandbox's roleSecretName).
+func slotOfSecret(pod, name string) (string, bool) {
+	slot, ok := strings.CutPrefix(name, pod+"-")
+	if !ok {
+		return "", false
+	}
+	return strings.CutSuffix(slot, "-boot")
+}
+
+// ownedBySandboxNamed is whether object names the Sandbox sandbox among its owners, as every
+// Secret the runtime writes for a slot of that Sandbox's pod does. It tells such a Secret from one
+// of another Sandbox whose name begins with sandbox's and a dash (`…-1` and `…-1-8`), whose
+// name slotOfSecret reads as a slot of sandbox's pod.
+func ownedBySandboxNamed(object map[string]any, sandbox string) bool {
+	meta, _ := object["metadata"].(map[string]any)
+	refs, _ := meta["ownerReferences"].([]any)
+	for _, ref := range refs {
+		owner, _ := ref.(map[string]any)
+		if owner["kind"] == "Sandbox" && owner["name"] == sandbox {
+			return true
+		}
+	}
+	return false
+}
+
+// secretData is a Secret's data with each value decoded from the base64 the API carries it in; a
+// value that does not decode is left out.
+func secretData(secret map[string]any) map[string][]byte {
+	encoded, _ := secret["data"].(map[string]any)
+	data := make(map[string][]byte, len(encoded))
+	for key, value := range encoded {
+		text, _ := value.(string)
+		if decoded, err := base64.StdEncoding.DecodeString(text); err == nil {
+			data[key] = decoded
+		}
+	}
+	return data
 }
 
 // createPodLocked makes the pod the Sandbox's podTemplate describes, Ready: the controller's own

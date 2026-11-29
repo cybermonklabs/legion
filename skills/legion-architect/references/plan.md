@@ -8,9 +8,9 @@ Stopping a task, a later version of a plan Legion runs and the reasons it gets f
 ## The task block
 
 You choose which steps each issue of your tree runs.
-An issue whose experiment's group runs the project's default steps is the exception ("What Legion refuses", below).
+An issue whose experiment's group runs the project's default steps is the exception ("What Legion refuses").
 The plan is the issue's `plan.md` document (`dispatch artifact` on the issue).
-In this release it holds one `plan_task` block, the issue's one task:
+In this release it holds one `plan_task` block, the issue's task:
 
 ```markdown
 :::plan_task{#a steps="implementer reviewer"}
@@ -22,17 +22,18 @@ writes it for them. For each step, a fresh agent or the agent of an earlier step
 - Give the block `serves` naming the spec's `requirement` blocks, as a planner's task does, so the issue's coverage counts it.
   A change of `serves` alone changes no task.
 
-- To have one agent work several steps, give each the same key after its role, as `steps="implementer:a tester:a reviewer"`.
-  Legion runs the steps of one key as one agent, in one claim and one session, whatever role each step is on; a step with no key is an agent of its own.
-  A key other than `owner` may stand on any role but `acceptance`, and `owner` on `acceptance` alone.
+- To have one agent work several steps, give each the same key after its role: `steps="planner:a implementer:a tester reviewer"`.
+  Legion runs the steps of one key as one agent, in one claim and one session, whatever their roles; a step with no key is its own agent.
+  A tester or reviewer step gets a key that no implementation step of its task holds: an agent passes no work it wrote.
+  Any key but `owner` may stand on any role but `acceptance`, and `owner` on `acceptance` alone.
 
 ## The roles and their order
 
 Name the steps in `steps` in the order they run.
 A step names one of Legion's roles in the table below, or a role this deployment defines: your `Legion addressing` line lists both ("The roles of this deployment"), each with the type of its step.
-A `planner` step may stand at any place, and `implementer` stands before each `tester`, `reviewer` and `acceptance:owner` step, since each of them reads the pull request the implementer opens: a plan that names one of them with no `implementer` step before it is refused with a reason that ends `This release of Legion does not carry it out yet.`
+A `planner` step may stand anywhere, and `implementer` stands before each `tester`, `reviewer` and `acceptance:owner` step, since each reads the pull request the implementer opens: a plan that names one of them with no `implementer` step before it is refused with a reason that ends `This release of Legion does not carry it out yet.`
 A role this deployment defines runs where its step stands in your plan, at the phase `step`, and reports pass or fail.
-It reads no pull request, so it may stand at any place too.
+It reads no pull request, so it may stand anywhere too.
 A role of the type implementation is the one exception: it stands before the `implementer` step, since Legion's retro is done by the implementer in this release.
 The table lists Legion's steps in the order of the default steps:
 
@@ -42,15 +43,15 @@ The table lists Legion's steps in the order of the default steps:
 | `implementer` | implementation | `implementing` | Required: it also works the retro, and a failed step that names no earlier one returns to the first step of the type implementation before it, the implementer or a role of this deployment of that type where one stands before the implementer. |
 | `tester` | testing | `testing` | Only the implementer records results against the checks, and no other step runs them again, except where a parent's pull request merged before its last round: you, or a subagent you dispatch, then run and record them (`skill://legion-architect/references/acceptance.md`, *The last round*). |
 | `reviewer` | review | `reviewing` | No reviewer step, so no approval of the reviewer's: on a base whose rules require an approving review, the merger waits and tells you. |
-| `acceptance:owner` | review | `accepting` | Your step. Without it the last step's pass starts the retro, or holds a parent before it while issues beneath it are in the workflow, and nothing waits for you to read the evidence. |
+| `acceptance:owner` | review | `accepting` | Your step: without it the last step's pass starts the retro, or holds a parent before it while issues beneath it are in the workflow, and nothing waits for you to read the evidence. |
 
-Without `acceptance:owner`, retro holds the checks (`skill://legion-retro`), and so does a reviewer step where the task has one.
+Without `acceptance:owner`, retro holds the checks (`skill://legion-retro`), and so does a reviewer step if the task has one.
 A reviewer step approves only once a pass stands for every `before_merge` check at the head.
 Retro's first step sends back a check with no pass at the head, with two exceptions.
 Do not send back a `ci_check` whose run has not concluded or cannot be read, whose derived result is a fail, or whose name no run answers (`absent`).
-Send a whole-suite `run` to the architect as a finding, not a move back, because the implementer runs no whole suite.
-Send an `absent` name as a finding too, unless GitHub is holding the job back until its label is on.
-On a task with no reviewer step and no `acceptance:owner`, such a check holds the merge only where it is among the checks the base branch requires.
+Send a whole-suite `run` to the architect as a finding, not a move back, since the implementer runs no whole suite.
+Send an `absent` name as a finding too, unless GitHub holds the job back until its label is on.
+On a task with no reviewer step and no `acceptance:owner`, such a check holds the merge only where the base branch requires it.
 A step of a role of this deployment runs and holds the checks only as its prompt file asks.
 
 ## What Legion refuses
@@ -70,7 +71,7 @@ The one exception is a version that changes only the text of its running task `d
 
 ## When to give it
 
-- **A root:** before `register_gate`, because the root's first step can start as soon as the gate opens.
+- **A root:** before `register_gate`, since its first step can start as soon as the gate opens.
 
 - **A child:** before `release_children` releases it.
   The daemon has not recorded the child yet, so Legion keeps the plan until the release;
@@ -80,8 +81,8 @@ The one exception is a version that changes only the text of its running task `d
   A child the daemon has not recorded is refused once its Dispatch status is none of `triage`, `backlog`, `icebox` and `todo` (`ISSUE_ALREADY_RELEASED`).
   The child's first step can start in the same admission pass as its release, so a plan given after it comes too late.
 
-After a stop of the task `default`, a `plan.md` that a planner of the default steps wrote holds that planner's task blocks.
-The version you give replaces them with your own one block: delete theirs, and put what the next steps still need from the planner's plan into your task's text.
+After a stop of the task `default`, a `plan.md` that a planner of the default steps wrote holds its task blocks.
+Your version replaces them with your one block: delete theirs, and put what the next steps still need from the planner's plan into your task's text.
 
 ## A root with no code of its own
 

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -290,7 +291,7 @@ func TestTheIdleReleaseTakesNoClaimOfARunningStep(t *testing.T) {
 			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester} {
 				v.Claims = append(v.Claims, liveOf(role, role == tc.due))
 			}
-			got := IdleRelease(v, idleNow, idlePeriod, true, false, idleContract)
+			got := IdleRelease(v, idleNow, idlePeriod, runtime.PodImageConfigured, false)
 			if got.Hold != tc.want || got.Release != (tc.want == IdleHoldNone) {
 				t.Fatalf("the idle release = %+v, want the hold %s (a release where none)", got, tc.want)
 			}

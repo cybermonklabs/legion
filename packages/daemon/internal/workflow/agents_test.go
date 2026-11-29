@@ -284,3 +284,56 @@ func TestTheDefaultStepsAfterAChangeOfOwnerLeaveTheSessionOfAKeysName(t *testing
 		})
 	}
 }
+
+// The start of the retro after a close carries the session its agent leaves, as every start of a
+// step's agent does. LEGION-209's first owner, the architect of LEGION-208, gave `implementer:k
+// reviewer:k`, key k named implementer, whose claim records key k's session. LEGION-209 is then
+// admitted as a root of its own, its first step passes over the earlier owner's plan, and it runs
+// the default steps, whose implementer step takes the name implementer all the same and so is
+// written to leave key k's session (record.PlanStep.LeaveSession). A person sets the issue done
+// while the planner's step runs, before the implementer's step starts: the close owes the run's
+// retro, whose agent is the agent of that implementer step (retroAgent), so the retro's start is
+// that agent's first start in the run. It names the claim and carries the session to leave
+// (record.SuperviseRequest.LeaveSession), so the claim starts in a session of its own rather than
+// resume key k's.
+func TestTheRetroAfterACloseLeavesTheSessionOfAKeysNameItsAgentTook(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	apply := applyFacts(t, pool, engine)
+	const key = "LEGION-209"
+	recordedAt(t, pool, key, "LEGION-208")
+	mustTake(t, "the first owner's version 1", apply(planID(key, 1, 1), ownersPlan(t, key, 1, 1, givenTask(t, "Build the widget.", "implementer:k", "reviewer:k"))))
+	named := claim.Token(token(t, key, claim.RoleImplementer))
+	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
+		values ($1, 'legion', $2, $2, 'reviewer', 1, 'ses-key-k', '/sessions/ses-key-k.jsonl', 'suspended', 0, 0, 0, 0, 'daemon')`,
+		string(named), key); err != nil {
+		t.Fatalf("seed key k's claim: %v", err)
+	}
+	recordedAt(t, pool, key, key)
+	seedTreeLifecycle(t, pool, key)
+
+	firstStep(t, pool, engine, key)
+
+	var implementer record.PlanStep
+	for _, step := range planStandingOf(t, pool, engine, key, 1).plan.Steps[defaultTask] {
+		if step.Role == string(claim.RoleImplementer) {
+			implementer = step
+		}
+	}
+	if implementer.Agent != "implementer" || implementer.LeaveSession != "ses-key-k" {
+		t.Fatalf("the default implementer step after the change of owner is %+v, want it named implementer, leaving key k's session ses-key-k", implementer)
+	}
+	issueStandsIn(t, pool, key, phase.Planning)
+
+	if result := apply(key+"-done", intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "done",
+		Title: key, Rank: "U"}); result.Refusal != nil {
+		t.Fatalf("a person's done on %s was refused: %+v", key, result.Refusal)
+	}
+
+	starts := retroStartsOf(superviseRowsOf(t, pool, key, "start"))
+	if len(starts) != 1 || starts[0].RetroRun != 1 || starts[0].Claim != named || starts[0].LeaveSession != "ses-key-k" {
+		t.Fatalf("the starts of %s's retro after its close are %+v, want one, of run 1, naming %s and carrying the session to leave, ses-key-k", key, starts, named)
+	}
+}

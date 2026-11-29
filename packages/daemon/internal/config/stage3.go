@@ -125,7 +125,7 @@ type Project struct {
 	// asks RunsByDefault, which resolves the unset field.
 	DefaultSteps []plan.Step
 	// place is the project's place among `projects` in the file's order, `[n]`, where its key holds
-	// a token's run in any case (tokenShapedInAnyCase), since the project key's grammar takes
+	// a token's run in any case (tokenShaped), since the project key's grammar takes
 	// capitals and a key such as DEADBEEF fits it; "" where a refusal names the project by its key.
 	// readProjects sets it, and every refusal names the project through projectField.
 	place string
@@ -227,7 +227,7 @@ func CheckProjectKey(project string) error {
 
 // readProjects is `projects`, and the warnings its projects raise (Config.Warnings), in file
 // order: a key a project still sets that the daemon no longer reads is warned about, never
-// refused. A project whose key holds a token's run in any case (tokenShapedInAnyCase) is named by
+// refused. A project whose key holds a token's run in any case (tokenShaped) is named by
 // its place among the projects (`projects[1]`, Project.place) in every refusal and warning of it,
 // and so is a channel two projects name that holds one, by the two entries' places.
 func readProjects(value *yaml.Node, key string) (map[string]Project, []string, error) {
@@ -253,7 +253,7 @@ func readProjects(value *yaml.Node, key string) (map[string]Project, []string, e
 			return nil, nil, fmt.Errorf(`%s key %q must match %s`, key, name, claim.ProjectKeyPattern)
 		}
 		place := ""
-		if tokenShapedInAnyCase(name) {
+		if tokenShaped(name) {
 			place = fmt.Sprintf("[%d]", index/2)
 		}
 		if earlier, exists := projects[name]; exists {
@@ -272,7 +272,7 @@ func readProjects(value *yaml.Node, key string) (map[string]Project, []string, e
 		for entry, channel := range project.SlackChannels {
 			owner, taken := channelOwner[channel]
 			switch {
-			case taken && tokenShapedInAnyCase(channel):
+			case taken && tokenShaped(channel):
 				return nil, nil, fmt.Errorf("%s.slack_channels entry %d names the channel %s.slack_channels entry %d names: a channel's mentions reach one project's controller",
 					field, entry+1, owner.field, owner.index+1)
 			case taken:
@@ -389,10 +389,12 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 // readDefaultSteps is a project's `default_steps`: a list of steps, each entry one step in the
 // plan's grammar (plan.ParseSteps), a role or role:key. An entry is split at white space as
 // plan.ParseSteps splits a plan's steps (strings.Fields), so white space around a step is no part
-// of it (`"implementer "` is the step implementer). It refuses an empty list, and by its place
-// alone (roleEntryAt) an entry that holds no step or more than one, or whose role or key is no
-// word of the role grammar (roleWordShape): a token pasted where a step goes is no word of the
-// grammar, and plan.ParseSteps' own refusal quotes the word, so the entry is never handed to it.
+// of it (`"implementer "` is the step implementer). A list that is no list of non-empty strings, or
+// that names no step, is refused naming the key (readStrings, then the empty list); an entry of
+// white space alone, one of more than one step, or one whose role or key is no word of the role
+// grammar (roleWordShape), is refused by its place alone (roleEntryAt): a token pasted where a step
+// goes is no word of the grammar, and plan.ParseSteps' own refusal quotes the word, so the entry
+// is never handed to it.
 // A step whose role and key fit the grammar fits the plan's word for each (plan's nameWord), so
 // the entry is the one step it names. It judges nothing else of the steps: the roles and types
 // they may name are the deployment's (`roles`, `role_types`), read in any order beside this key,
@@ -433,7 +435,7 @@ func readSlackChannels(value *yaml.Node, key string) ([]string, error) {
 			return nil, fmt.Errorf("%s is not a Slack channel id (C or G, then capital letters and digits, such as C0123ABCD)", entryNamed(key, index, channel))
 		}
 		if earlier := slices.Index(channels[:index], channel); earlier >= 0 {
-			if tokenShapedInAnyCase(channel) {
+			if tokenShaped(channel) {
 				return nil, fmt.Errorf("%s entry %d names the channel entry %d names: a channel is named once", key, index+1, earlier+1)
 			}
 			return nil, fmt.Errorf("%s names %q twice", key, channel)
@@ -691,11 +693,15 @@ func resolveGitHubApp(app GitHubApp, field string) (GitHubApp, error) {
 
 // executePrivateKeyCommand runs command and returns its trimmed stdout. Its stderr goes to the
 // daemon's own stderr a line at a time as it is written, so an operator sees what `agent-secrets`
-// prints while it waits for a person's grant (the request's id), and is kept for the failure's
-// message. Both print it by providerkeys.go's rule (keyCommandShown): a word of the command that
-// can be a secret's name, or the secret pasted in its place, stands as keyCommandWordShown, and a
+// prints while it waits for a person's grant (that a request waits, and whose grant it waits for;
+// of the request's id, a UUID, the 8-digit and 12-digit groups print as keyCommandRunShown and the
+// three 4-digit groups as written), and is kept for the failure's message. Both print it by
+// keyCommandShown: a URL's authority that holds an `@` stands as the URL rule's mark and its query
+// is taken out, a word of the command in either going with it; elsewhere a word of the command
+// that can be a secret's name, or the secret pasted in its place, stands as keyCommandWordShown; a
 // line, or the whole stderr in the refusal, that still holds part of one, or a PEM block's first
-// line, is not printed, its length printed instead.
+// line, is not printed, its length printed instead; and every token's run left in what is printed,
+// wherever it stands and in any case, stands as keyCommandRunShown.
 func executePrivateKeyCommand(command, field string) (string, error) {
 	keyCommand := exec.Command("sh", "-c", command)
 	keyCommand.Env = runtime.WithoutNATSSeeds(os.Environ())
@@ -722,11 +728,18 @@ func executePrivateKeyCommand(command, field string) (string, error) {
 // keyCommandWordShown stands for a word of private_key_command in what its stderr prints.
 const keyCommandWordShown = "[a word of the command]"
 
-// keyCommandWords are the words of command, the first included, of redact.HeldRun characters or
-// more, with any quote around them taken off, each shown as keyCommandWordShown: where an operator
-// names the secret the command reads (a secretsd key, a variable), where the key itself lands when
-// it is pasted into the command in its name's place, and the whole command when the key is pasted
-// in the command's place (`sh: 1: <key>: not found`).
+// keyCommandRunShown stands for a token's run in what private_key_command's stderr prints.
+const keyCommandRunShown = "[a token's run]"
+
+// keyCommandWords are the words of command of redact.HeldRun characters or more, the first
+// included, with any quote around them taken off, each shown as keyCommandWordShown: where an
+// operator names the secret the command reads (a secretsd key, a variable), where the key itself
+// lands when it is pasted into the command in its name's place, and the whole command when the key
+// is pasted in the command's place (`sh: 1: <key>: not found`). Such a word is replaced whether or
+// not it holds a token's run, and a text that holds part of one in another form (folded, wrapped,
+// cut short) is not printed at all (redact.Withheld). A shorter word is no word of these: one that
+// holds a token's run holds a run of 8 hex digits, which keyCommandRunsScrubbed replaces wherever
+// it stands.
 func keyCommandWords(command string) []redact.Word {
 	var words []redact.Word
 	for _, field := range strings.Fields(command) {
@@ -737,15 +750,38 @@ func keyCommandWords(command string) []redact.Word {
 	return words
 }
 
+// keyCommandRunsScrubbed is text with every token's run tokenShaped finds replaced by
+// keyCommandRunShown, wherever it stands and in any case (redact.TokenRunsShown): a run of 8 or
+// more hex digits, and a run of 10 or more letters and digits that holds a digit or is 16 long. The
+// text is read whole, never split into words first, so a run inside a longer word (`app/<run>`,
+// `--name=<run>`) is found as one written alone is; a run the program printed of its own, the
+// key's value or a part of it among them, is found as one the command wrote is.
+func keyCommandRunsScrubbed(text string) string {
+	return redact.TokenRunsShown(text, keyCommandRunShown)
+}
+
 // keyCommandShown is text, private_key_command's stderr or a line of it, as the daemon prints it:
-// redact.Withheld's rule over words, the rule stderrShown prints a `secrets` command's stderr by,
-// and ok false, nothing of it to be printed, when what is left still holds a run of a word or a PEM
-// block's first line, which is the private key itself.
+// the URL rule first (redact.URLCredentials), then redact.Withheld's rule over words, the rule
+// stderrShown prints a `secrets` command's stderr by, then every token's run left scrubbed
+// (keyCommandRunsScrubbed); and ok false, nothing of it to be printed, when what Withheld leaves
+// still holds a run of a word or the text holds a PEM block's first line, which is the private key
+// itself. The URL rule reads the text first because the two later rules write words that hold a
+// space (`[a word of the command]`, `[a token's run]`), and a space ends a URL for that rule: a
+// password after such a word in a URL's userinfo would no longer read as one, in this text or in
+// the URL rule the refusal is printed through again. So a word of the command in a URL's authority
+// that holds an `@`, or in its query, goes with the mark or with the query before Withheld reads
+// it; a word that is itself such a URL is then no longer whole, and what is left of it withholds
+// the text where it holds redact.HeldRun characters of the word in a row, and prints where it holds
+// fewer. A word in a URL's path or fragment, and every other word, is replaced whole by Withheld
+// where it stands whole, which Withheld reads before the scrub can cut a run out of a copy of it.
 func keyCommandShown(text string, words []redact.Word) (shown string, ok bool) {
 	if strings.Contains(text, "-----BEGIN") {
 		return "", false
 	}
-	return redact.Withheld(text, words)
+	if shown, ok = redact.Withheld(redact.URLCredentials(text), words); !ok {
+		return "", false
+	}
+	return keyCommandRunsScrubbed(shown), true
 }
 
 // keyCommandStderr is private_key_command's whole stderr as its refusal quotes it
@@ -1001,7 +1037,7 @@ func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
 		case len(cfg.NatsURLs) == 0:
 			return errors.New("nats_urls is required when dispatch_url is configured: the workflow's intake reads Envoy's notification stream")
 		case !ok:
-			if tokenShapedInAnyCase(cfg.Project) {
+			if tokenShaped(cfg.Project) {
 				return errors.New("projects must configure the project the key project names, the daemon's own")
 			}
 			return fmt.Errorf("projects must configure %s, the daemon's own project", cfg.Project)

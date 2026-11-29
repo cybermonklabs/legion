@@ -52,6 +52,8 @@
 --   where kind in ('supervise', 'issue_bundle', 'update_ask', 'hook_prompt', 'merge_forward', 'phase_ended', 'controller_notice') and payload ? 'claim';
 --   update outbox set payload = payload - 'refusedPod' - 'leaveSession' where kind = 'supervise' and (payload ? 'refusedPod' or payload ? 'leaveSession');
 --   update outbox set payload = payload - 'oneAgent' where kind = 'merge_forward' and payload ? 'oneAgent';
+--   update run_retros set agent = regexp_replace(agent, '^(legion-[^-]+-[^-]+-[0-9]+)-.+$', '\1-implementer')
+--   where opened_at is not null and ended_at is null and substring(agent from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$') <> 'implementer';
 --   update claims set role = substring(token from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$')
 --   where role <> substring(token from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$');
 --   alter table plan_steps drop column if exists agent;
@@ -103,6 +105,19 @@
 -- `claim`, so the update takes it off each queued merge-forward row that carries it. That release
 -- then delivers the review as it writes one, telling the worker of the phase beside the architect:
 -- with each claim back in the role its token names, that worker's claim is not the reviewer's.
+--
+-- The update of run_retros is owed to the release before as well. This release names the agent of
+-- a retro after a close by the claim of the retro's place on the run's walk (workflow's
+-- retroAgent): the agent of the task's last implementation step, which can be a key's agent whose
+-- token ends in another name than the implementer's. The release before runs the retro after a
+-- close too, and starts it only on the implementer's own token of the issue (claim.NewToken), which
+-- it compares with run_retros.agent, so a retro left open with a key's agent would never start
+-- under it and would end at its bound with no rating. The update names each open retro after a
+-- close (opened_at set, ended_at null) whose agent's name is not the implementer's by the
+-- implementer's own token of its issue: the agent's token with its last part, the name, replaced,
+-- read as the update of claims below reads a token (claim.Token.Cut). An ended retro starts nothing
+-- and keeps its agent. The release before then starts the retro on the implementer's own claim, in
+-- the session that claim records rather than the key's.
 --
 -- The update of claims is owed to the release before too. This release moves a claim to the role of
 -- the step its key works, or of the production check's look it is started for

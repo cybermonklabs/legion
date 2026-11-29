@@ -87,25 +87,29 @@ func TestTheOperatorGuidesAgreeOnEachPairAsTheCodeDoes(t *testing.T) {
 			}},
 		},
 		{
-			name: "a new overlay mount opens an update round on an issue pod",
+			name: "a new overlay mount opens no update round on an issue pod, and replaces the controller's",
 			texts: []text{
 				{
 					path: runningLegion,
 					want: []string{
-						"Adding the mount to a running deployment opens an update round on every affected issue pod after the restart.",
-						"The round asks each of its roles, named or not, to push its work and answer `ready_for_update`, and then replaces the pod.",
+						"Adding the mount to a running deployment opens no update round and replaces no issue pod: a role's overlays are drift that drains",
+						"and the issue's next pod, made after the pod's idle release, mounts the file.",
+						"The controller's pod, which no round covers, is replaced at the restart",
 					},
-					gone: []string{"replaces every affected issue pod at the restart: each of its running roles, named or not, loses its turn"},
+					gone: []string{
+						"replaces every affected issue pod at the restart: each of its running roles, named or not, loses its turn",
+						"opens an update round on every affected issue pod after the restart",
+					},
 				},
 				{
 					path: kubernetes,
 					want: []string{
-						"For an issue pod this is drift, not a moved address (`driftedInPod`, `internal/runtime/sandbox/addresses.go`): the boot's re-adoption reports no role of the pod stale, and every role in it runs on, whether or not `role_config_files` names it.",
-						"The controller's pod, which no round covers (`roundCovers`), holds a moved mount of one of its own `role_config_files` as a moved address instead (`movedInPod`): the boot's re-adoption reports the controller `StaleAddress`, and its relaunch replaces the pod",
+						"A role's overlays are drift that drains, so an issue pod opens no update round for it and no launch replaces it",
+						"The controller's pod, which no round covers, holds the mount as a moved address",
 					},
 					gone: []string{
 						"every role of an affected pod that is running is reported `StaleAddress` at the boot's re-adoption",
-						"and a role mid-turn at the boot's re-adoption is reported `StaleAddress` and relaunched at once",
+						"and opens an update round on the pod, which asks the issue's roles to push their work",
 					},
 				},
 			},

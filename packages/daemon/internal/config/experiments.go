@@ -493,8 +493,9 @@ func readMode(value *yaml.Node, key string) (ExperimentMode, error) {
 // PlanGroup are named as written only where they have a key's shape (keyShape), as an
 // experiment's name is (readExperiments), and by their place otherwise; a name the pattern takes
 // that holds a token's run (tokenShaped) is named by the variant's place (`variants[1]`,
-// Variant.place) in every refusal of it, a name given twice among them, and so is a weight below 1
-// whose digits hold one.
+// Variant.place) in every refusal of it, a name given twice among them. A weight below 1 is
+// refused with its number only where the number's text holds no such run; where it holds one the
+// number is left out, and the variant is named as every other refusal of it names it.
 func readVariants(value *yaml.Node, key string) ([]Variant, error) {
 	if value.Kind != yaml.SequenceNode {
 		return nil, fmt.Errorf("%s must be a sequence of variant blocks", key)

@@ -70,6 +70,8 @@ func TestWorkerBackendsRefusals(t *testing.T) {
 				"the architect's loop and the controller's are proven only on Oh My Pi, and Claude Code runs the phase workers, whose loops Legion's live proofs cover"},
 		{"the controller", "worker_backends: {controller: omp}",
 			`worker_backends names "controller", which is not an issue role (architect, planner, implementer, tester, reviewer, merger)`},
+		{"the sub-owner", "worker_backends: {sub-owner: omp}",
+			`worker_backends names "sub-owner", which is not an issue role (architect, planner, implementer, tester, reviewer, merger)`},
 		{"an unknown role", "worker_backends: {coder: claude}",
 			`worker_backends names "coder", which is not an issue role (architect, planner, implementer, tester, reviewer, merger)`},
 		{"an unknown backend", "worker_backends: {implementer: codex}",

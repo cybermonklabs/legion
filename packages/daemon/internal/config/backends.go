@@ -39,10 +39,11 @@ func (c Config) Backends() []runtime.Backend {
 
 // readWorkerBackends is `worker_backends`: a mapping of an issue role to the backend it runs on
 // (runtime.Backends). A role named twice, a name that is no role a claim can be on
-// (claim.IsRole), a backend there is no entry for, and a backend that does not run the role are
-// each refused naming the entry; a name that holds a token's run (tokenShaped) is refused by its
-// line, whatever grammar it fits, and so is a backend of no key's shape (shapelessWord), which no
-// backend's name lacks; a name that is neither one of Legion's roles nor a role of `roles` is
+// (claim.IsRole: the controller and the sub-owner among them), a backend there is no entry for,
+// and a backend that does not run the role are each refused naming the entry; a name that holds a
+// token's run (tokenShaped), or fits neither the key grammar nor the role grammar (nameShape), is
+// refused by its line, and so is a backend of no key's shape (shapelessWord), which no backend's
+// name lacks; a name that is neither one of Legion's roles nor a role of `roles` is
 // checkDeploymentRoleKeys', once both keys are read.
 func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Backend, error) {
 	if value.Tag == "!!null" {
@@ -57,7 +58,7 @@ func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Ba
 		roleNode, backendNode := value.Content[i], value.Content[i+1]
 		role := claim.Role(roleNode.Value)
 		if !roleName(role) {
-			if !keyShape(roleNode.Value) {
+			if !nameShape(roleNode.Value) {
 				return nil, fmt.Errorf("%s: it must be an issue role (%s)", unknownKeyAt(roleNode, key), runtime.JoinRoles(claim.Roles))
 			}
 			return nil, fmt.Errorf("%s names %q, which is not an issue role (%s)", key, roleNode.Value, runtime.JoinRoles(claim.Roles))

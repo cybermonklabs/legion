@@ -95,7 +95,8 @@ var runningStepsReaders = map[roleForSite]roleForReader{
 		"TestParentWaitsHoldsEveryPhaseStart", "TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole"}},
 	{file: "internal/workflow/stranded.go", fn: "strandedStep"}: {calls: 2, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestTheResumePathsGiveTheRunningDeploymentRoleItsWork"}},
-	{file: "internal/workflow/wake.go", fn: "Engine.wakeOnSettlement"}: {calls: 1, tests: []string{"TestEachResumePathReachesEachRunningStep"}},
+	{file: "internal/workflow/wake.go", fn: "Engine.settlementWaker"}: {calls: 1, tests: []string{
+		"TestEachResumePathReachesEachRunningStep", "TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt"}},
 	{file: "internal/workflow/wake.go", fn: "OpenStepsOf"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestAnArchitectGetsNoBackstop"}},
 	{file: "internal/workflow/wake.go", fn: "OpenWorkers"}: {calls: 1, tests: []string{

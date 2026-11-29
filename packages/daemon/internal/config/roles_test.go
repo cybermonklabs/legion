@@ -151,7 +151,7 @@ func TestTheDeploymentsRolesAreReadAndRefused(t *testing.T) {
 		{"a type named twice", "role_types: [security, security]\n",
 			"role_types names security twice"},
 	}
-	for _, name := range []string{"architect", "planner", "implementer", "tester", "reviewer", "merger", "controller", "acceptance"} {
+	for _, name := range []string{"architect", "planner", "implementer", "tester", "reviewer", "merger", "controller", "sub-owner", "acceptance"} {
 		refusals = append(refusals, struct{ name, body, want string }{"the Legion name " + name,
 			"roles: {" + name + ": {type: testing, prompt_file: checker.md}}\n",
 			"roles." + name + " names a role of Legion's own: a deployment defines roles of its own names"})

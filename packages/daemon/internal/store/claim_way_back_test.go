@@ -267,3 +267,57 @@ func TestTheWayBackTakesTheOneAgentMarkOffAQueuedReview(t *testing.T) {
 		t.Fatalf("this release reads the review after the way back as %+v, want a review that tells the tester beside the architect", decoded)
 	}
 }
+
+// A retro after a close is its agent's: the claim of the retro's place on the run's walk
+// (workflow's retroAgent), the agent of the task's last implementation step, which can be a key's
+// agent whose token ends in another name than the implementer's. The release before runs the
+// retro after a close too, and starts it only on the implementer's own token of its issue, which
+// it compares with run_retros.agent, so a retro left open with a key's agent would never start
+// under it and would end at its bound with no rating. The way back the migration's header gives
+// names each open retro after a close whose agent's name is not the implementer's by the
+// implementer's own token of its issue: key a's agent named planner, a role of the deployment
+// whose name holds a dash, and one whose name only ends in the implementer's. A retro already the
+// implementer's own, and an ended retro of a key's agent, keep their agent.
+func TestTheWayBackGivesEachOpenRetroAfterACloseToTheImplementersOwnToken(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := emptyStore(t)
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	retros := []struct {
+		issue, agent string
+		ended        bool
+		want         string
+	}{
+		{"LEGION-208", "legion-legion-legion-208-planner", false, "legion-legion-legion-208-implementer"},
+		{"LEGION-209", "legion-legion-legion-209-security-reviewer", false, "legion-legion-legion-209-implementer"},
+		{"LEGION-210", "legion-legion-legion-210-fast-implementer", false, "legion-legion-legion-210-implementer"},
+		{"LEGION-211", "legion-legion-legion-211-implementer", false, "legion-legion-legion-211-implementer"},
+		{"LEGION-212", "legion-legion-legion-212-planner", true, "legion-legion-legion-212-planner"},
+	}
+	for _, retro := range retros {
+		if _, err := st.Pool().Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent,
+			ended_at, outcome, ended_by)
+			values ($1, 1, $1, now(), now(), now(), now() + interval '1 day', $2,
+				case when $3 then now() end, case when $3 then 'stopped' else '' end, case when $3 then 'bound' else '' end)`,
+			retro.issue, retro.agent, retro.ended); err != nil {
+			t.Fatalf("seed the retro after the close of %s by %s: %v", retro.issue, retro.agent, err)
+		}
+	}
+
+	if _, err := st.Pool().Exec(ctx, headerWayBackOf(t, planStepAgentMigrationFile), pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("run the way back as one transaction: %v", err)
+	}
+
+	for _, retro := range retros {
+		var agent string
+		if err := st.Pool().QueryRow(ctx, `select agent from run_retros where issue = $1 and generation = 1`, retro.issue).Scan(&agent); err != nil {
+			t.Fatalf("read the agent of %s's retro after the way back: %v", retro.issue, err)
+		}
+		if agent != retro.want {
+			t.Fatalf("the retro after the close of %s (ended %t) held by %s is %s's after the way back, want %s's",
+				retro.issue, retro.ended, retro.agent, agent, retro.want)
+		}
+	}
+}

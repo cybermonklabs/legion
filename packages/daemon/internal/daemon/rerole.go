@@ -18,27 +18,31 @@ import (
 // readyClaimForStart makes machine's claim, which the start payload reaches, the claim that start
 // brings back: it takes the role of the work the start is for where it holds another
 // (reroleForStep), and it leaves the session a key's agent recorded where the start leaves one
-// (suspendToLeave). That work is a step's entry (stepStart) or a look of the issue's production
-// check (lookStart), and a start of either carries its standing (stepStands, lookStands). Each act
-// asks a claim that still runs a process to suspend and is a wait (wait.ErrWaiting) until it runs
-// nothing, each judges that standing again under the machine's lock, and work the record no longer
-// asks of the claim there is supervise.ErrStepLeft with nothing of the claim changed: the outbox's
-// start then finishes the row without acting, since the start of the step the issue stands in now
-// readies its claim in the same way, and a look that has ended is one its check has already
-// answered or names again (workflow's checkReported and checkLookEnded).
+// (suspendToLeave). That work is a step's entry (stepStart), a look of the issue's production
+// check (lookStart) or the retro Legion runs after the issue's close (retroAgentStart), and a start
+// of each carries its standing (stepStands, lookStands, retroStands). Each act asks a claim that
+// still runs a process to suspend and is a wait (wait.ErrWaiting) until it runs nothing, each
+// judges that standing again under the machine's lock, and work the record no longer asks of the
+// claim there is supervise.ErrStepLeft with nothing of the claim changed: the outbox's start then
+// finishes the row without acting, since the start of the step the issue stands in now readies its
+// claim in the same way, a look that has ended is one its check has already answered or names
+// again (workflow's checkReported and checkLookEnded), and a retro that has ended is one its report,
+// its bound or a todo ended.
 func (r *outbox) readyClaimForStart(ctx context.Context, machine *supervise.Machine, token claim.Token, row record.OutboxRow,
 	issue record.Issue, payload record.SuperviseRequest, work supervise.StartWork) error {
-	// The steps of one key are one claim, and its next step, or the look of the issue's production
-	// check after its close, may be of another role: the start gives the claim that role (R3 of
-	// dispatch://INFRA-4112/spec). A start of no entry and no look — a wake, a resume, a role
-	// admission brings back — starts the claim with the role it holds. Whether the start leaves a
-	// session is suspendToLeave's one test.
+	// The steps of one key are one claim, and its next step, the look of the issue's production
+	// check after its close, or the retro after that close, may be of another role: the start gives
+	// the claim that role (R3 of dispatch://INFRA-4112/spec). A start of no entry, no look and no
+	// retro — a wake, a resume, a role admission brings back — starts the claim with the role it
+	// holds. Whether the start leaves a session is suspendToLeave's one test.
 	var stands func(context.Context) (bool, error)
 	switch {
 	case stepStart(payload):
 		stands = func(ctx context.Context) (bool, error) { return r.stepStands(ctx, row, payload) }
 	case lookStart(payload):
 		stands = func(ctx context.Context) (bool, error) { return r.lookStands(ctx, row, payload, token) }
+	case retroAgentStart(payload):
+		stands = func(ctx context.Context) (bool, error) { return r.retroStands(ctx, row, payload, token) }
 	}
 	if stands != nil {
 		ctx = supervise.Standing(ctx, stands)
@@ -67,23 +71,31 @@ func lookStart(payload record.SuperviseRequest) bool {
 	return payload.CheckLook > 0
 }
 
-// reroleForStep gives machine's claim the role of the work its agent is started for, a step or a
-// look of the issue's production check (readyClaimForStart), and is a wait (wait.ErrWaiting) while
-// the claim still runs a process. That process runs the role it was started with, so the start asks
-// it to suspend, as the daemon and keeping its session, and the start waits on the row's backoff: a
-// claim in a turn holds the suspension for the turn's end and a launching one until its agent is
-// ready (supervise's suspend rows), as stopElsewhere's suspension is held, so the work before it is
-// not cut off mid-turn. Once the claim runs nothing it takes the role (supervise.Machine.Rerole),
-// and the start resumes it on its session with that role. This is the one place a claim's role
-// changes.
+// retroAgentStart is whether a start is of the agent of the retro Legion runs after its issue's
+// close (workflow's openRetroAfterClose, or a wake or a cancelled release's resume of that agent):
+// a start that carries the run (record.SuperviseRequest.RetroRun) and names no phase, whose role
+// is the one that works the retro.
+func retroAgentStart(payload record.SuperviseRequest) bool {
+	return payload.RetroRun > 0
+}
+
+// reroleForStep gives machine's claim the role of the work its agent is started for, a step, a look
+// of the issue's production check or the retro after its close (readyClaimForStart), and is a wait
+// (wait.ErrWaiting) while the claim still runs a process. That process runs the role it was started
+// with, so the start asks it to suspend, as the daemon and keeping its session, and the start waits
+// on the row's backoff: a claim in a turn holds the suspension for the turn's end and a launching
+// one until its agent is ready (supervise's suspend rows), as stopElsewhere's suspension is held, so
+// the work before it is not cut off mid-turn. Once the claim runs nothing it takes the role
+// (supervise.Machine.Rerole), and the start resumes it on its session with that role. This is the
+// one place a claim's role changes.
 //
 // The suspension and the re-role are asked with the start's standing (supervise.Standing,
-// stepStands, lookStands): each is judged under the machine's lock, the first of them to pass
-// commits the start, and a step the issue left, or a look that ended, before it is
-// supervise.ErrStepLeft, with nothing of the claim changed. A suspension the machine holds for the
-// turn's end lands at that end on the judgment it passed when it was asked: a move back in between
-// costs the claim that one suspension, and the move back's own start resumes it on its session in
-// the role it holds.
+// stepStands, lookStands, retroStands): each is judged under the machine's lock, the first of them
+// to pass commits the start, and a step the issue left, a look that ended, or a retro that ended,
+// before it is supervise.ErrStepLeft, with nothing of the claim changed. A suspension the machine
+// holds for the turn's end lands at that end on the judgment it passed when it was asked: a move
+// back in between costs the claim that one suspension, and the move back's own start resumes it on
+// its session in the role it holds.
 func reroleForStep(ctx context.Context, machine *supervise.Machine, token claim.Token, issue string, role claim.Role) error {
 	if held := machine.Claim(); !held.RunsNothing() {
 		err := suspendUntilIdle(ctx, machine, token, fmt.Sprintf("its agent's next work on %s is the %s's", issue, role), func(held supervise.Claim) error {
@@ -123,20 +135,10 @@ func suspendUntilIdle(ctx context.Context, machine *supervise.Machine, token cla
 // its claim judge it again under the machine's lock (supervise.Standing, reroleForStep), since a
 // move or a later entry can commit between the fences' read and that lock.
 func (r *outbox) stepStands(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (bool, error) {
-	stands := false
-	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := r.records.Issue(ctx, tx, row.Issue)
-		if err != nil || issue == nil {
-			return err
-		}
-		fence, err := startFenceOf(*issue, payload, func() ([]record.PhaseRow, error) { return r.records.Phases(ctx, tx, row.Issue) })
-		stands = err == nil && fence == fenceHolds
-		return err
+	return r.standsAgain(ctx, row, "step", func(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+		fence, err := startFenceOf(issue, payload, func() ([]record.PhaseRow, error) { return r.records.Phases(ctx, tx, row.Issue) })
+		return fence == fenceHolds, err
 	})
-	if err != nil {
-		return false, fmt.Errorf("read the step of start row %d of %s again: %w", row.ID, row.Issue, err)
-	}
-	return stands, nil
 }
 
 // lookStands says whether the look a production check's start (payload) is for is still work of
@@ -148,37 +150,76 @@ func (r *outbox) stepStands(ctx context.Context, row record.OutboxRow, payload r
 // (supervise.Standing, reroleForStep), since a report, the look's bound or a new run of the issue
 // can commit between the run's read and that lock.
 func (r *outbox) lookStands(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, token claim.Token) (bool, error) {
+	return r.standsAgain(ctx, row, "look", func(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+		check, err := r.records.ProductionCheck(ctx, tx, row.Issue)
+		if err != nil || lookEnded(issue, check, payload) != "" {
+			return false, err
+		}
+		worker, err := record.ReadWorkerClaim(ctx, r.records, tx, r.project, row.Issue, payload.Role)
+		return worker == token, err
+	})
+}
+
+// retroStands says whether the retro after a close a start of its agent (payload) is for is still
+// work of token, the claim the start reached, read from the record again: the run's record holds
+// that retro open, token is its agent, and the issue is out of the workflow (retroEnded, the one
+// judgment the outbox's run of the row makes in retroHolds). The suspension and the re-role the
+// start asks of its claim judge it again under the machine's lock (supervise.Standing,
+// reroleForStep), since the retro's report, its bound or a todo can commit between the run's read
+// and that lock.
+func (r *outbox) retroStands(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, token claim.Token) (bool, error) {
+	return r.standsAgain(ctx, row, "retro", func(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+		retro, err := r.records.RunRetro(ctx, tx, row.Issue, payload.RetroRun)
+		if err != nil {
+			return false, err
+		}
+		return retroEnded(issue, retro, token) == "", nil
+	})
+}
+
+// standsAgain is the one read of a start's standing (stepStands, lookStands, retroStands): judge,
+// asked of the issue of start row row as a read-only transaction reads the record again, holds
+// with no error. An issue the record no longer holds stands for nothing. An error of the read or
+// of judge stands for nothing either, and is answered wrapped with what the start is for (what: a
+// step, a look or a retro).
+func (r *outbox) standsAgain(ctx context.Context, row record.OutboxRow, what string,
+	judge func(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)) (bool, error) {
 	stands := false
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := r.records.Issue(ctx, tx, row.Issue)
 		if err != nil || issue == nil {
 			return err
 		}
-		check, err := r.records.ProductionCheck(ctx, tx, row.Issue)
-		if err != nil || lookEnded(*issue, check, payload) != "" {
-			return err
-		}
-		worker, err := record.ReadWorkerClaim(ctx, r.records, tx, r.project, row.Issue, payload.Role)
-		stands = err == nil && worker == token
+		ok, err := judge(ctx, tx, *issue)
+		stands = err == nil && ok
 		return err
 	})
 	if err != nil {
-		return false, fmt.Errorf("read the look of start row %d of %s again: %w", row.ID, row.Issue, err)
+		return false, fmt.Errorf("read the %s of start row %d of %s again: %w", what, row.ID, row.Issue, err)
 	}
 	return stands, nil
 }
 
-// reroleWaitsForCredential is the fence the start of an entry or a look that re-roles its claim,
-// token, carries where the claim's slot in the issue's live pod runs a launcher of an image before the
-// credential wait (runtime.IssuePodRoles' SlotWaitsForCredential): that launcher starts a child at
-// once, though the re-role has just written the new role's credential into the slot (the sandbox
-// runtime's writeLaunchCredential),
-// so the child would act as the App its gh files held, the earlier role's, until the next refresh
-// and the kubelet's sync. It answers a wait, whose text begins with pods.StartWaitsForPodPrefix and
-// which is runtime.ErrAwaitsPodUpdate too, as roleWaitsForItsPod's is, and the row tries again on
-// its own backoff; the pod's update round or its release replaces the pod with launchers that
-// wait. Where nothing ends the wait, the deployment's idle release off and no process recorded in
-// the pod, the controller is told once, as roleWaitsForItsPod tells it (podWaitPrefix). A runtime
+// launchersWaitedForCredential is what a pod whose launcher of a slot starts a child at once was
+// built before, in the words of the wait of a start that re-roles a claim in that slot
+// (reroleWaitsForCredential): its pod-wait-held notice, its row's last error, and the reason of
+// runtime.DriftCredentialWait that wait adds to the pod's round (credentialWaitReason).
+const launchersWaitedForCredential = "its launchers waited for a new role's credential"
+
+// reroleWaitsForCredential is the fence the start of an entry, a look or the retro after a close
+// that re-roles its claim, token, carries where the claim's slot in the issue's live pod runs a
+// launcher of an image before the credential wait (runtime.IssuePodRoles' SlotWaitsForCredential):
+// that launcher starts a child at once, though the re-role has just written the new role's
+// credential into the slot (the sandbox runtime's writeLaunchCredential), so the child would act as
+// the App its gh files held, the earlier role's, until the next refresh and the kubelet's sync. It
+// answers a wait, whose text begins with pods.StartWaitsForPodPrefix and which is
+// runtime.ErrAwaitsPodUpdate too, as roleWaitsForItsPod's is, and the row tries again on its own
+// backoff. The wait is what opens the pod's update round: the image of that launcher
+// drains, so the pod is no drift that opens a round until such a start waits here, and the sweep
+// then opens the round over the pod at once (waitingStartDrift, runtime.DriftCredentialWait), whose
+// replacement, or the pod's release, brings launchers that wait. Where nothing ends the wait, the
+// deployment's idle release off and no process recorded in the pod, so the sweep reads no drift of
+// it, the controller is told once, as roleWaitsForItsPod tells it (podWaitPrefix). A runtime
 // with no pods answers nothing, and a start that re-roles nothing never asks. A slot with no
 // launcher connected answers that it waits, which is what a daemon that has just restarted reads of
 // every slot: the launch then judges the launcher it reaches, and refuses a start of another App
@@ -202,10 +243,10 @@ func (r *outbox) reroleWaitsForCredential(ctx context.Context, row record.Outbox
 	if waits {
 		return nil
 	}
-	prefix, err := r.podWaitPrefix(ctx, row, issue.Key, pod, role, "its launchers waited for a new role's credential")
+	prefix, err := r.podWaitPrefix(ctx, row, issue.Key, pod, role, launchersWaitedForCredential)
 	if err != nil {
 		return err
 	}
-	return wait.Errorf("%s%s of %s: the pod %s was built before its launchers waited for a new role's credential; its update round or its release replaces it: %w",
-		prefix, role, issue.Key, pod, runtime.ErrAwaitsPodUpdate)
+	return wait.Errorf("%s%s of %s: the pod %s was built before %s; its update round or its release replaces it: %w",
+		prefix, role, issue.Key, pod, launchersWaitedForCredential, runtime.ErrAwaitsPodUpdate)
 }
