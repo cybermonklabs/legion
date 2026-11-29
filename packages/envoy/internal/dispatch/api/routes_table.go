@@ -298,10 +298,10 @@ type routeDecl struct {
 	// Read is the read class of a GET route: what it writes when it serves a request, the note
 	// that says so, and how it answers a read at a past time, its as_of kind (AsOf) with what it
 	// answers at a cut (AtACut) (readEntry, read_classes.go). A route a read-only credential may
-	// call is one whose class is readWritesNothing; every other route, and GET /ws/live beside
-	// them, answers such a caller 403 READ_ONLY_TOKEN before anything else the route does
-	// (refuseLimitedToken), so a route added later is closed to it until someone has read the
-	// handler and classed it here.
+	// call is one whose class is readWritesNothing; every other route, and GET /ws/live and
+	// GET /ws/doc/{room} beside them, answers such a caller 403 READ_ONLY_TOKEN before anything
+	// else the route does (refuseLimitedToken), so a route added later is closed to it until
+	// someone has read the handler and classed it here.
 	//
 	// Every GET route states a class and a kind, and no other route states either: a write is not
 	// a read whatever its handler does, and register refuses to mount a table that breaks either

@@ -52,7 +52,7 @@ package api
 // A credential that names one project writes every project's objects that a credential naming
 // none may write. The one exception is a private project that the credential does not name.
 // access.CredentialCovers holds that test. A results token is held narrower than both by that same
-// test: withinProjectScope builds its credential with Restricted, since the broker minted it for
+// test: projectCovers builds its credential with Restricted, since the broker minted it for
 // one CI run of one project, so it writes that project's results and nothing of any other
 // project, private or not (routeDecl.ResultsScope). The document socket's write decision asks the
 // same test of a socket's room (documentWritable), and both build the credential and run the test
@@ -393,12 +393,11 @@ func unaddressed(err error) bool {
 // For a caller whose credential names no project, a covered route costs one header read and
 // calls the handler. For one that names a project, the check resolves the target's project and
 // that project's visibility. A target of a project that access.CredentialCovers covers reaches
-// the handler, whichever project the credential names (projectCovers, the test the document
-// socket's write decision asks too). A results token's credential is read as restricted there,
-// so its one project narrows every project it reaches: it writes the results of that project
-// alone. A target that resolves to no project or to nothing is refused, so the check fails
-// closed, and an object of a private project that the credential does not name gets that same
-// refusal.
+// the handler, whichever project the credential names (projectCovers). A results token's
+// credential is read as restricted there, so its one project narrows every project it reaches:
+// it writes the results of that project alone. A target that resolves to no project or to
+// nothing is refused, so the check fails closed, and an object of a private project that the
+// credential does not name gets that same refusal.
 func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	switch route.Scope {
 	case scopeProject:

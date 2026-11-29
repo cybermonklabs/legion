@@ -2250,11 +2250,10 @@ func (r *dispatchBrokerRig) openDocument(name string, credential func(target str
 //     admission itself, and the control of every row after it: the document, the issue and the
 //     schema version are writable to a token that may write them, and the 101 names the process.
 //   - OtherProjectAccount's daemon token, of Q, on the same document: 101 and read-write. P is a
-//     public project, which the rig makes no other, and since cybermonklabs/legion#4682 the edits
-//     route takes a write of a public project's document from a token of another project (K4
-//     asserts the API's answer), so the socket follows the edits route and lets that token write
-//     there too. A socket that let a project's token write only its own project's documents
-//     answers readonly here.
+//     public project, which the rig makes no other, and the edits route takes a write of a public
+//     project's document from a token of another project (K4 asserts the API's answer), so the
+//     socket follows the edits route and lets that token write there too. A socket that let a
+//     project's token write only its own project's documents answers readonly here.
 //   - The shared bearer alone: 401 DOC_SOCKET_CREDENTIAL_REFUSED as JSON, naming the process the
 //     101 named. The door the shared bearer once opened stays shut, and says why.
 //   - No credential: 401 NO_IDENTITY as JSON, naming the same process.

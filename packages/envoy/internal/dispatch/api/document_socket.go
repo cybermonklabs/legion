@@ -179,14 +179,10 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 //
 //   - A DPoP presentation (ciphertoken.Presented) is decided by decideBrokerToken, outside this.
 //     The limited-token gate runs on this branch alone, with this route's name
-//     (documentSocketRoute) and the empty route (apiRoute{}), which classes nothing as a read and
-//     states neither ResultsScope nor ApproveOnly (refuseLimitedToken), so each limited broker
-//     token is answered as on GET /ws/live: 403 AS_OF_TOKEN_NOT_SERVED, naming this route and the
-//     cut, for a read-only token that carries a cut, 403 READ_ONLY_TOKEN for every other read-only
-//     token, 403 RESULTS_ONLY_TOKEN for a results token and 403 APPROVE_ONLY_TOKEN for an
-//     approve-only token. Mounted on every request, the gate would look a personal bearer up
-//     (resolvePersonalToken), which the socket never does. The decided caller is then read
-//     through optionalActor, and a refusal is written as the API writes it
+//     (documentSocketRoute) and the empty route (apiRoute{}), so each limited broker token is
+//     answered as on GET /ws/live (refuseLimitedToken). Mounted on every request, the gate would
+//     look a personal bearer up (resolvePersonalToken), which the socket never does. The decided
+//     caller is then read through optionalActor, and a refusal is written as the API writes it
 //     (writeAuthenticationError), each code, status and Retry-After its own. A cookie beside the
 //     token is not read: the token decides, as it does on the API.
 //   - Any other Authorization header that is not blank - the shared bearer, a personal token, a
@@ -309,10 +305,9 @@ func (s *server) decideDocumentSocketWrite(next http.HandlerFunc) http.HandlerFu
 //   - A token that names a project writes a document exactly where withinProjectScope lets it:
 //     the document belongs to a project, read with its visibility as the project check reads it
 //     (artifactProject), and the one cover test both judges call covers that project for the
-//     token (projectCovers, access.CredentialCovers). So a project-P token writes a document of
-//     every public project, of P, and of no private project it does not name. A document of no
-//     project, a room that is no artifact and a room Postgres will not read as a uuid resolve to
-//     no project, so the answer is no, as withinProjectScope fails closed.
+//     token (projectCovers, access.CredentialCovers). A document of no project, a room that is no
+//     artifact and a room Postgres will not read as a uuid resolve to no project, so the answer is
+//     no, as withinProjectScope fails closed.
 //   - The spec-writer rule passes (specWriterRefusesDocument): on an issue Legion runs, the
 //     issue's spec or Verification document is written only by a person's credential or by an
 //     architect session of the issue's chain. Its refusal is a no and writes no answer. A
