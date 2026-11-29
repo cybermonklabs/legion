@@ -42,6 +42,17 @@ func WithAfterCoreSendFlush(after func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.afterCoreSendFlush = after })
 }
 
+// WithSignalledRecordRead runs read after each read of the client's record of refused publishes
+// that a refusal's signal woke in a send waiting on it (refusedByRecord), outside every lock, with
+// what that read found: the refusal it took, or nil when the refusal was another send's. A test
+// learns from it that a waiting send has read the record since a refusal was recorded and what it
+// took there, and that a send's answer came from such a read and not from the read it makes once
+// its own wait ran out. It is compiled into the package's tests only; no production connect can
+// set it.
+func WithSignalledRecordRead(read func(found error)) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.signalledRecordRead = read })
+}
+
 // WithRequestExpiry has each Request's timeout fire when the channel expiry returns for it does,
 // in place of a timer at the request's deadline; a nil channel keeps that timer. The func expiry
 // returns beside it, when not nil, runs once the Request has settled a flush that returned before
