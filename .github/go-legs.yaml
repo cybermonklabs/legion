@@ -351,6 +351,7 @@ packages/envoy:
       - internal/dispatch/graphstore/graphstoretest
       - internal/dispatch/pmdoc/pmdoctest
       - internal/dispatch/pmdoc/schemanodes/schemanodestest
+      - internal/dispatch/processes/processestest
       - internal/dispatch/refs/refstest
       - internal/dispatch/textversions/textversionstest
     # Everything else: the NATS rig, the migrations both stores apply, the Postgres helpers, the

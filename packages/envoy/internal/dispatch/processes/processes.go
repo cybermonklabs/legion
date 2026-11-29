@@ -369,15 +369,7 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // admit is the registry's admission check, made in tx under registryLock, which its caller holds:
 // against every live process but id itself, it returns the refusal of the first whose key set does
 // not share instance's (keySetsShared) and writes nothing; when each shares, it writes id's row as
-// instance, or, where the row is there already (a lapsed heartbeat, Registration.renew), stamps its
-// heartbeat. The second result is a failure to reach a decision. The caller commits.
-//
-// The row names this build's owner lock protocol, store.OwnerLockProtocol, which no Instance
-// carries: the column's default, 0, is an earlier build's, whose insert takes the owner lock gate
-// and stamps the earlier build's mark (migration 20261115200014), which a registration of this
-// build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
-// column's default, 0, is an earlier build's, which legion's startBlocked reads
-// (EarlierLegionIntake).
+// instance (writeRow). The second result is a failure to reach a decision. The caller commits.
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -405,8 +397,14 @@ type execer interface {
 // past the database's now(), or, where the row is there already (a lapsed heartbeat,
 // Registration.renew), stamps its heartbeat alone, at that same moment. admit writes with ahead
 // 0, so its row's heartbeat is now(), the column's default (migration 0135), and a conflict
-// stamps now(); StandInForTest writes a stand-in's further on. The row names
-// store.OwnerLockProtocol and LegionStateIntake, which no Instance carries (admit says why).
+// stamps now(); StandInForTest writes a stand-in's further on.
+//
+// The row names this build's owner lock protocol, store.OwnerLockProtocol, which no Instance
+// carries: the column's default, 0, is an earlier build's, whose insert takes the owner lock gate
+// and stamps the earlier build's mark (migration 20261115200014), which a registration of this
+// build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
+// column's default, 0, is an earlier build's, which legion's startBlocked reads
+// (EarlierLegionIntake).
 func writeRow(ctx context.Context, db execer, id string, instance Instance, ahead time.Duration) error {
 	_, err := db.Exec(ctx, `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
@@ -425,27 +423,6 @@ func writeRow(ctx context.Context, db execer, id string, instance Instance, ahea
 func deleteRow(ctx context.Context, db execer, id string) error {
 	_, err := db.Exec(ctx, `delete from server_processes where instance = $1`, id)
 	return err
-}
-
-// StandInForTest writes instance's row in the registry under a new id, on pool, its heartbeat
-// stamped ahead past the database's now(), and answers leave, which deletes that row. It is for
-// tests alone, and no production code calls it: a test records with it a process it stands in for
-// and does not run, such as a process of another build serving the same database during a roll
-// (processestest.StandIn). The row is the one Register writes (writeRow), but no Registration
-// holds it: nothing checks its keys against the live processes, no heartbeat beats on it, and
-// no lock is taken. Live counts it until the database's now() passes its stamp by LiveWindow,
-// whatever the test's own clock does meanwhile.
-func StandInForTest(ctx context.Context, pool *store.Pool, instance Instance, ahead time.Duration) (leave func(context.Context) error, err error) {
-	id := uuid.NewString()
-	if err := writeRow(ctx, pool, id, instance, ahead); err != nil {
-		return nil, fmt.Errorf("write stand-in server process %s: %w", id, err)
-	}
-	return func(ctx context.Context) error {
-		if err := deleteRow(ctx, pool, id); err != nil {
-			return fmt.Errorf("delete stand-in server process %s: %w", id, err)
-		}
-		return nil
-	}, nil
 }
 
 // rotationAdvice is what every refusal tells the operator to do.
