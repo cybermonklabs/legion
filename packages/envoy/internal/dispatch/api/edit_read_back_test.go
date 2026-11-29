@@ -174,7 +174,7 @@ func TestDocumentEditReadBackStopsAtItsBound(t *testing.T) {
 // answer's echo of it stops at the bound. The line closing that echo says what the read-back
 // leaves unshown and that the document holds it, and nothing in the answer says the document,
 // the edit or the block was cut: an agent read `cut N characters in 1 blocks` as text its edit
-// lost, and reverted a correct edit over it (dispatch://INFRA-4749).
+// lost, and reverted a correct edit over it.
 func TestDocumentEditReadBackOfAGrownBlockSaysWhatItDoesNotShow(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

@@ -18,8 +18,7 @@ const listAnchorFixture = "- a\n  - x\n  - y\n- b\n\n" + askFixture
 // list content lands beside the block holding the anchor among the children of that block's own
 // parent - the innermost typed block, list item or blockquote holding it - or of the document
 // where none does, so a paragraph anchored on a nested item's text lands in that item, beside its
-// text, where it was written after the whole list, and one anchored on a block of a decision lands
-// in the decision, beside that block (dispatch://INFRA-3142).
+// text, and one anchored on a block of a decision lands in the decision, beside that block.
 func TestApplyOperationListContentJoinsTheAnchorsList(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

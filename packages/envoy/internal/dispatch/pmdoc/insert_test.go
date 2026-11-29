@@ -357,10 +357,10 @@ func TestListContentIsAFragmentOfListsAlone(t *testing.T) {
 // A splice that lands blocks after a list item's text writes them as they are, whether an insert
 // lands them beside one of the item's children (BlockBoundary) or a range replacement over the
 // item's text keeps some of it ahead of the range: the item holds what it kept and the blocks,
-// and no empty paragraph. The insert wrote one between the item's text and a first block that is
-// no paragraph, which renders as a line of indentation alone that a read of the markdown drops
-// (INFRA-341). The item's content rule, paragraph block*, asks for a paragraph ahead of a block
-// only where that block would open the item.
+// and no empty paragraph. An empty paragraph between the item's text and a first block that is no
+// paragraph would render as a line of indentation alone that a read of the markdown drops. The
+// item's content rule, paragraph block*, asks for a paragraph ahead of a block only where that
+// block would open the item.
 func TestASpliceAfterAListItemsTextWritesNoEmptyParagraph(t *testing.T) {
 	t.Parallel()
 	quote := func(text string) func(*testing.T, *Node) Range {

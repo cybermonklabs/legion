@@ -203,7 +203,7 @@ func (d ValidDocument) QuoteFinder() *QuoteFinder {
 // quote with one match inside one textblock resolves to it whatever spans it also has, and one
 // with two or more there is ErrTargetAmbiguous naming those alone. A quote whose only matches span
 // textblocks resolves to the first of them, which the edit refuses as spanning blocks. A comment's
-// or an ask's anchor keeps QuoteFinder's count, spans included (dispatch://INFRA-4345, R1).
+// or an ask's anchor keeps QuoteFinder's count, spans included.
 func (d ValidDocument) EditQuoteFinder() *QuoteFinder {
 	return &QuoteFinder{doc: d.doc, valid: true, inOneTextblock: true}
 }
@@ -453,9 +453,9 @@ func (f *QuoteFinder) withinTextblocks(matches []quoteMatch) []quoteMatch {
 	return matches
 }
 
-// insideOneTextblock reports whether r lies wholly inside one textblock, TargetSpansBlocks' answer
-// negated, read off the textblocks' content ranges rather than off a walk of the document for each
-// match: the walk that collects them runs once, at the finder's first such question.
+// insideOneTextblock reports whether r lies wholly inside one textblock, read off the textblocks'
+// content ranges rather than off a walk of the document for each match: the walk that collects them
+// runs once, at the finder's first such question.
 func (f *QuoteFinder) insideOneTextblock(r Range) bool {
 	if !f.textblocksDone {
 		f.textblocksDone = true
@@ -472,8 +472,9 @@ func (f *QuoteFinder) insideOneTextblock(r Range) bool {
 	return at >= 0 && r.To <= f.textblocks[at].To
 }
 
-// SpansBlocks is TargetSpansBlocks(doc, r) over the finder's document, read off its textblock
-// ranges (insideOneTextblock) rather than off another walk.
+// SpansBlocks reports whether r is not wholly contained by one textblock of the finder's document.
+// Inline code and links remain inside their containing textblock. It is read off the finder's
+// textblock ranges (insideOneTextblock), so no question after the first walks the document.
 func (f *QuoteFinder) SpansBlocks(r Range) bool { return !f.insideOneTextblock(r) }
 
 // prepare validates the finder's document and flattens its text at the first call, and answers
@@ -566,20 +567,6 @@ func listItemQuoteMatches(doc *Node, text flattenedText, item ListItemQuote) []q
 		}
 	}
 	return nil
-}
-
-// TargetSpansBlocks reports whether r is not wholly contained by one
-// textblock. Inline code and links remain inside their containing textblock.
-func TargetSpansBlocks(doc *Node, r Range) bool {
-	withinTextblock := false
-	walk(doc, func(node *Node, _ []int, pos, end int) bool {
-		if isTextblock(node.Type) && pos+1 <= r.From && r.To <= end-1 {
-			withinTextblock = true
-			return false
-		}
-		return true
-	})
-	return !withinTextblock
 }
 
 // FindHeading finds the heading whose text, as a read serves it (TextContent), equals title

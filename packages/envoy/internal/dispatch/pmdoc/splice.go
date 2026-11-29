@@ -837,8 +837,8 @@ func fitReplacement(parent, with, openingListItem *Node, kept []*Node) ([]*Node,
 		// A list item opens with its text, a paragraph, and holds any block after it (paragraph
 		// block*). Blocks that land after that text, which kept opens with, are written as they
 		// are: an empty paragraph ahead of them would stand between the text and them, written
-		// as a line of indentation alone that a read of the markdown drops (INFRA-341). Only blocks
-		// that open the item need a paragraph ahead of a first block that is none.
+		// as a line of indentation alone that a read of the markdown drops. Only blocks that open
+		// the item need a paragraph ahead of a first block that is none.
 		if len(source) == 0 || source[0].Type == "paragraph" || len(kept) > 0 && kept[0].Type == "paragraph" {
 			return source, true
 		}

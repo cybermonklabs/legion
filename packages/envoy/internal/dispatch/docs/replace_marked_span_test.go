@@ -12,34 +12,30 @@ import (
 )
 
 // A replace whose find lies inside a marked span writes its with inside that span, so the span
-// stays whole and the text around the find is written as it was. The report is
-// dispatch://INFRA-1387/comment/dc3980fd-1ce6-4196-8b5b-ab6cc569a612, with the repro in
-// dispatch://OSSV-690/artifact/ossv690-doc-edit-test-md: replaced inside a bold span, `said`
-// split the span and wrote its edge characters as entities (`**Sami&#32;**&#97;nswered…`), and
-// replaced over a bold span's whole text, `Sami bold` lost the bold. The rows after the repro's
-// are the same fault at a span's start and end, in a link, italic, strikethrough and code, and
-// the bounds of the rule: a with that writes the span's mark itself, and a find that spells the
-// span's markup, over its whole text or across its edge, which leaves the mark to the with. A
-// link's markup is spelled with its own URL and title: a titled link's find spelled with its
-// title, and one whose title holds a quote and a backslash, which the with writes back so the
-// stored markdown reads it as the renderer writes it and the parser reads it; and a find that is
-// one link alone, spelled with its own URL, and a titled one with its URL and title, each of
-// whose with writes a link to another URL, which is the one the document then holds. Since a with
-// that writes a link keeps its own, those two would read the same had the document's link been
-// kept, so the next row is the first find under a with of plain text, which then holds no link,
-// and the row after it a find inside a link spelled under the link's own URL, whose with is then
-// written outside the link. A bare URL and a bare www link are their own markup, so a find that
-// covers one whole across its edge spells it; and a find that is a bare link's own text alone,
-// matched as written, spells no markup, so its with is written inside the link. A find that
-// spells the span's markup over part of the text it covers (`a **b** c` over `**a b c**`) spells
-// it over that part alone, so the span keeps its mark. A find that runs past a span's edge
-// without spelling its markup, or spells with another URL or title a link its replace would
-// remove whole, is refused (TestReplaceAcrossAMarkedSpansEdgeIsRefused). Then a find that matched
-// the text as written, whose `*`, `_` or backtick is text the span holds and no markup: `*`, `_`
-// and a backtick inside a bold, an italic and a code span, the review's two finds (`2*3*4` in
-// italic, `2**3**4` in bold), and `snake_case_name`, whose underscores no reading takes for markup.
-// Each row writes one replace and reads it back three ways: the markdown the version stored, the
-// document a caller reads, and the text of the paragraph the replace wrote in.
+// stays whole and the text around the find is written as it was. The first two rows replace a find
+// over a bold span's whole text and one inside it, and the rows after them are the same at a span's
+// start and end, in a link, italic, strikethrough and code, and the bounds of the rule: a with that
+// writes the span's mark itself, and a find that spells the span's markup, over its whole text or
+// across its edge, which leaves the mark to the with. A link's markup is spelled with its own URL
+// and title: a titled link's find spelled with its title, and one whose title holds a quote and a
+// backslash, which the with writes back so the stored markdown reads it as the renderer writes it
+// and the parser reads it; and a find that is one link alone, spelled with its own URL, and a
+// titled one with its URL and title, each of whose with writes a link to another URL, which is the
+// one the document then holds. Since a with that writes a link keeps its own, those two would read
+// the same had the document's link been kept, so the next row is the first find under a with of
+// plain text, which then holds no link, and the row after it a find inside a link spelled under the
+// link's own URL, whose with is then written outside the link. A bare URL and a bare www link are
+// their own markup, so a find that covers one whole across its edge spells it; and a find that is a
+// bare link's own text alone, matched as written, spells no markup, so its with is written inside
+// the link. A find that spells the span's markup over part of the text it covers (`a **b** c` over
+// `**a b c**`) spells it over that part alone, so the span keeps its mark. A find that runs past a
+// span's edge without spelling its markup, or spells with another URL or title a link its replace
+// would remove whole, is refused (TestReplaceAcrossAMarkedSpansEdgeIsRefused). Then a find that
+// matched the text as written, whose `*`, `_` or backtick is text the span holds and no markup:
+// `*`, `_` and a backtick inside a bold, an italic and a code span, the review's two finds (`2*3*4`
+// in italic, `2**3**4` in bold), and `snake_case_name`, whose underscores no reading takes for
+// markup. Each row writes one replace and reads it back three ways: the markdown the version
+// stored, the document a caller reads, and the text of the paragraph the replace wrote in.
 func TestReplaceInsideAMarkedSpanKeepsTheSpanWhole(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown, find, with, want, text string }{

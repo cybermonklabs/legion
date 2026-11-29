@@ -6,12 +6,11 @@ import (
 	"testing"
 )
 
-// The edit route counts a quote's matches inside one block alone (dispatch://INFRA-4345, R1), on
-// the shapes of dispatch://INFRA-4015/artifact/plan-md its report names: at version 50 `v46). The`
-// is inside a paragraph once and runs across the join of two list items once, and the replace
-// applies to the paragraph, where it was 409 TARGET_AMBIGUOUS, "matches 2 places"; at version 51
-// its only match is that join, and it and `v46). The errors` are 400 TARGET_SPANS_BLOCKS as they
-// were; and `(the gate on v46).`, inside three blocks of each, is 409 TARGET_AMBIGUOUS naming three.
+// The edit route counts a quote's matches inside one block alone, on the shapes of a plan document:
+// at version 50 `v46). The` is inside a paragraph once and runs across the join of two list items
+// once, and the replace applies to the paragraph; at version 51 its only match is that join, and it
+// and `v46). The errors` are 400 TARGET_SPANS_BLOCKS as they were; and `(the gate on v46).`, inside
+// three blocks of each, is 409 TARGET_AMBIGUOUS naming three.
 func TestTheEditRouteCountsNoQuoteMatchThatSpansBlocks(t *testing.T) {
 	t.Parallel()
 	const lists = "- The first check passes (the gate on v46).\n- The errors are read last.\n"

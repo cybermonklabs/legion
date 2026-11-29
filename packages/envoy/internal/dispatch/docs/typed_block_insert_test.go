@@ -20,11 +20,10 @@ const typedInsertFixture = ":::requirement{#r1}\nThe read succeeds.\n:::\n\n" +
 
 // An insert anchored on a block inside a typed block lands beside that block, inside the typed
 // block, whether the anchor names the block or quotes its text, after it or before it: the
-// typed block's children are where the anchor names (dispatch://INFRA-3142). A list item is such
-// a parent too, so a paragraph anchored on the text of an item of a list in a callout lands in
-// that item, beside its text, where it was written after the whole list; list content anchored
-// on an ask's option joins the options. An anchor at the document's own level, or on a typed
-// block's own block, lands where it always did.
+// typed block's children are where the anchor names. A list item is such a parent too, so a
+// paragraph anchored on the text of an item of a list in a callout lands in that item, beside its
+// text; list content anchored on an ask's option joins the options. An anchor at the document's own
+// level, or on a typed block's own block, lands where it always did.
 func TestAnInsertLandsInsideTheTypedBlockHoldingItsAnchor(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -214,12 +213,11 @@ const listAndQuoteFixture = "- one\n- two\n\n> Quoted.\n\nAfter.\n"
 
 // An insert goes next to the block its anchor names, inside that block's own parent, and a list
 // item and a blockquote are parents as a typed block is: a paragraph anchored on an item's text
-// lands in that item, beside its text, and one anchored on a quote's paragraph lands in the quote,
-// where each was written after the whole list or the whole quote. An item holding a second block
-// is written with a blank line inside it, which reads back as a spread item, and the write stores
-// it so. List content anchored on an item's text still joins that item's list, as a sibling of the
-// item; anchored on a quote's paragraph, it lands in the quote, as a paragraph does, where it was
-// written after the quote.
+// lands in that item, beside its text, and one anchored on a quote's paragraph lands in the quote.
+// An item holding a second block is written with a blank line inside it, which reads back as a
+// spread item, and the write stores it so. List content anchored on an item's text still joins that
+// item's list, as a sibling of the item; anchored on a quote's paragraph, it lands in the quote, as
+// a paragraph does, where it was written after the quote.
 func TestAnInsertLandsInsideTheListItemOrQuoteHoldingItsAnchor(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -284,7 +282,7 @@ func TestAnInsertLandsInsideTheListItemOrQuoteHoldingItsAnchor(t *testing.T) {
 // of that text is refused: a list item's content rule, paragraph block*, opens with the item's
 // text, so a heading before it cannot stand there. The refusal names the list item, its rule and
 // what breaks it, and the anchor on the list item itself, which writes the markdown before the
-// whole list. Such an insert was written before the whole list.
+// whole list.
 func TestAnInsertAListItemCannotHoldIsRefused(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput(listAndQuoteFixture)
@@ -315,7 +313,7 @@ func TestAnInsertAListItemCannotHoldIsRefused(t *testing.T) {
 // paragraph lands there too and nothing else is written: the item holds its text and then that
 // block, with no empty paragraph between them. An empty paragraph renders as a line of
 // indentation alone, which a read of the stored markdown drops, so the stored text and the tree
-// it came from would disagree (INFRA-341, testing round 17, at 1808df5f).
+// it came from would disagree.
 func TestABlockInsertedAfterAListItemsTextWritesNoEmptyParagraph(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -391,7 +389,7 @@ const insertParentsFixture = ":::callout{#c1 kind=\"note\"}\nFirst.\n\nSecond.\n
 // markdown holds no line of indentation alone and reads back as itself. A block the parent's
 // content rule cannot hold there is refused as it was: anything but a paragraph in a
 // requirement, whose rule is paragraph+, and anything but a paragraph ahead of a list item's
-// text, whose rule is paragraph block* (INFRA-341).
+// text, whose rule is paragraph block*.
 func TestAnInsertIntoATypedBlockAListItemOrAQuoteWritesOnlyItsBlocks(t *testing.T) {
 	t.Parallel()
 	parents := []struct {

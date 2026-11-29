@@ -12,8 +12,7 @@ import {
 // Dispatch server of this checkout, on a database of its own. The server's own Go rows
 // (insert_in_typed_block_test.go) prove where the edit route writes such an insert; this row
 // proves the anchor the CLI sends lands the markdown inside the requirement, which the coverage
-// reading then finds holding it and served by its check, where it was written after the
-// requirement and no `serves` reached it (dispatch://INFRA-3142).
+// reading then finds holding it and served by its check.
 
 /** The person who owns the project, the issue and its Verification document. */
 const PERSON = "alice";

@@ -10,11 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The shapes of dispatch://INFRA-4015/artifact/plan-md that dispatch://INFRA-4345 reports, built
-// here rather than read: at version 50 `v46). The` is in one paragraph ("…(the gate on v46). The
-// workflows…") and runs across the join of two items of one bullet list, an item ending "(the gate
-// on v46)." and the next starting "The errors"; at version 51 the paragraph no longer holds it, so
-// its only match is that join. `(the gate on v46).` is inside three blocks of each.
+// The shapes of a plan document, built here rather than read: at version 50 `v46). The` is in one
+// paragraph ("…(the gate on v46). The workflows…") and runs across the join of two items of one
+// bullet list, an item ending "(the gate on v46)." and the next starting "The errors"; at version
+// 51 the paragraph no longer holds it, so its only match is that join. `(the gate on v46).` is
+// inside three blocks of each.
 const (
 	planAtVersion50 = "Release plan for the gate.\n\n" +
 		"The release waits on its check (the gate on v46). The workflows run after it.\n\n" +
@@ -31,8 +31,7 @@ const (
 // A quote-anchored edit - a replace's find, a delete's find, an insert's anchor - whose quote has
 // one match inside one block applies to that match, whatever matches it also has across two or
 // more blocks: no edit can take those, so they count toward neither the quote's matches nor its
-// ambiguity. At version 50 each was refused TARGET_AMBIGUOUS, `"v46). The" matches 2 places`,
-// the second place the join of the two list items (dispatch://INFRA-4345, R1).
+// ambiguity.
 func TestAQuoteWithOneMatchInsideABlockAppliesWhateverSpansItAlsoHas(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -129,13 +128,18 @@ func TestAQuoteWithSeveralMatchesInsideBlocksNamesThoseAlone(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			valid, err := pmdoc.ValidateDocument(tree, "FindQuote")
+			if err != nil {
+				t.Fatal(err)
+			}
 			_, err = applyOperations(tree, []model.EditOp{{Op: "replace", Find: test.quote, With: "x"}})
 			var ambiguous *ErrAnchorAmbiguous
 			if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != test.count {
 				t.Fatalf("replace of %q = %v, want TARGET_AMBIGUOUS naming %d places", test.quote, err, test.count)
 			}
+			finder := valid.EditQuoteFinder()
 			for _, candidate := range ambiguous.Candidates {
-				if pmdoc.TargetSpansBlocks(tree, candidate.Range) {
+				if finder.SpansBlocks(candidate.Range) {
 					t.Fatalf("candidate %v spans blocks: %q", candidate.Range, candidate.Context)
 				}
 			}

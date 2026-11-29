@@ -35,11 +35,9 @@ func insertAfter(t *testing.T, handler http.Handler, artifactID, text, markdown 
 }
 
 // An insert anchored on a block inside a typed block lands next to that block, inside the typed
-// block, where it was written at the document's own level after the typed block and refused
-// nothing (dispatch://INFRA-3142): a requirement's words landed outside every requirement, which
-// the `serves` of each check of it then did not reach. Each row reads the block back where its
-// anchor put it, and for the requirement and the check the coverage reading still finds the
-// requirement, holding the inserted words and served by its one check.
+// block. Each row reads the block back where its anchor put it, and for the requirement and the
+// check the coverage reading still finds the requirement, holding the inserted words and served by
+// its one check.
 func TestAnInsertAnchoredInsideATypedBlockLandsInsideIt(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -107,9 +105,8 @@ func TestAnInsertAnchoredInsideATypedBlockLandsInsideIt(t *testing.T) {
 // refused 400 INSERT_DOES_NOT_FIT, naming the block, its rule and what breaks it, and the
 // document keeps its text and its versions: a requirement holds paragraphs alone, and an ask
 // holds no paragraph after its options, which an insert anchored on the options list's own block
-// writes (one anchored on an option's text lands in that option's item, beside its text). Each
-// was written after the typed block at the document's own level. Nothing settles the spec while
-// the row runs, so its versions are the ones the row read.
+// writes (one anchored on an option's text lands in that option's item, beside its text). Nothing
+// settles the spec while the row runs, so its versions are the ones the row read.
 func TestAnInsertATypedBlockCannotHoldIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

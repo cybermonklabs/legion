@@ -1254,9 +1254,9 @@ func TestEditAskOfAnEmptyQuestionNamesTheStep(t *testing.T) {
 	// The paragraph a question would be written over holds no text, but it holds an image, which
 	// no question carries: writing the question would delete it unseen. The refusal quotes it and
 	// names the two places the question is written beside it, which keep it: a document edit
-	// inserting the question after that paragraph's block, which writes it into the decision
-	// (dispatch://INFRA-3142), and the document editor, where a person writes it. The insert it
-	// names then repairs the block, image and all.
+	// inserting the question after that paragraph's block, which writes it into the decision, and
+	// the document editor, where a person writes it. The insert it names then repairs the block,
+	// image and all.
 	t.Run("a paragraph the question would replace holds an image", func(t *testing.T) {
 		service, artifactID := seedIndexedShipAsk(t, "ask-lists")
 		editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {

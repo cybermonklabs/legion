@@ -468,11 +468,8 @@ func (e *ErrFindCrossesSpan) named(fix, ownWrites string) string {
 // the innermost typed block, list item or blockquote holding it (pmdoc.ValidDocument.BlockBoundary).
 // That parent's content rule decides what the insert may write there: a requirement holds
 // paragraphs alone, an ask no paragraph after its options, and a list item no block before its
-// text. Such an insert was written after the typed block, at the document's own level, or beside
-// the whole list, and refused nothing, which left a requirement's words outside every
-// requirement, where no check's serves reached them (dispatch://INFRA-3142). The fix is to write
-// what the rule holds there, or to anchor the insert on that parent itself, which writes the
-// markdown outside it.
+// text. The fix is to write what the rule holds there, or to anchor the insert on that parent
+// itself, which writes the markdown outside it.
 type ErrInsertDoesNotFit struct {
 	opIndex
 	// Field is the anchor's field, "after" or "before", and Anchor the anchor it names.
@@ -967,10 +964,9 @@ func readBlockTokens(ids []string, tokens map[string]string) []model.EditBlockPr
 // which the edit's answer names where the guard does not (requirePreconditionCoverage). An
 // operation must name the block it names or the block holding the text it matched, and a move the
 // block it moves and its anchor's block. One that removes a block holding others removes the whole
-// of it (INFRA-341): a delete what its removal takes (deletePreconditionBlocks), and a move the
-// list or quote its block's leaving empties (anchoredPreconditionBlocks). A replace removes no
-// block: it rewrites the typed block its with names under that block's own id
-// (rewrittenTypedBlock).
+// of it: a delete what its removal takes (deletePreconditionBlocks), and a move the list or quote
+// its block's leaving empties (anchoredPreconditionBlocks). A replace removes no block: it rewrites
+// the typed block its with names under that block's own id (rewrittenTypedBlock).
 func operationPreconditionBlocks(tree *batchTree, op model.EditOp) (required []string, removed []int, rewritten []string, err error) {
 	switch op.Op {
 	case "replace":
@@ -1533,12 +1529,11 @@ func boundedReadBack(entries []readBackEntry) string {
 
 // ReadBackCutLine closes a read-back that reached editReadBackBound. It names the read-back and
 // never the document: the read-back is only the answer's echo of what the edit wrote, so a line
-// saying the edit cut text read as text the edit lost, and an agent reverted a correct edit over
-// it (dispatch://INFRA-4749). characters and blocks count the markdown the read-back leaves
-// unshown - the rest of the block the bound falls in and every block after it - which the
-// document holds. lines counts the lines naming a block the edit removed, left empty or moved
-// that it leaves unshown, which it names apart: the document holds no removed block, and an
-// agent told it holds every block left unshown would read its delete as not done. It is exported
+// saying the edit cut text reads as text the edit lost. characters and blocks count the markdown
+// the read-back leaves unshown - the rest of the block the bound falls in and every block after
+// it - which the document holds. lines counts the lines naming a block the edit removed, left empty
+// or moved that it leaves unshown, which it names apart: the document holds no removed block, and
+// an agent told it holds every block left unshown would read its delete as not done. It is exported
 // so a caller's test reads the line this package writes rather than a copy of its wording.
 func ReadBackCutLine(characters, blocks, lines int) string {
 	// A part is left out where it counts nothing, and a count of one takes the singular - its
@@ -1638,9 +1633,7 @@ func (t *batchTree) validated(operation string) (pmdoc.ValidDocument, error) {
 // against one tree flattens that tree's text once. It is an edit's finder
 // (pmdoc.ValidDocument.EditQuoteFinder): a match that spans two or more textblocks is none an
 // edit can take, so it counts toward neither a quote's matches nor its ambiguity, and a quote with
-// one match inside one textblock resolves to it whatever spans it also has. A quote matched once
-// inside a paragraph and once across the join of two list items was refused TARGET_AMBIGUOUS,
-// "matches 2 places" (dispatch://INFRA-4345, R1).
+// one match inside one textblock resolves to it whatever spans it also has.
 func (t *batchTree) finder() (*pmdoc.QuoteFinder, error) {
 	if t.quotes == nil {
 		valid, err := t.validated("FindQuote")
@@ -1666,12 +1659,10 @@ func (t *batchTree) finder() (*pmdoc.QuoteFinder, error) {
 //
 // Each operation reads the document as the operations before it left it, and none removes or
 // changes a block it does not name: a delete of a block removes all it holds but the blocks an
-// earlier insert of the batch wrote into it, which stay where it stood (resolveDelete). An insert
-// of a list after a list's own block joined that list, and a delete of the list after it took the
-// inserted items with it (dispatch://INFRA-4517). An operation whose block an earlier `delete
-// {block:…}` removed, that block or one inside it, is refused naming that delete
-// (removedBlockError); one whose block, quote or heading is gone otherwise is refused as a target
-// the document does not hold.
+// earlier insert of the batch wrote into it, which stay where it stood (resolveDelete). An
+// operation whose block an earlier `delete {block:…}` removed, that block or one inside it, is
+// refused naming that delete (removedBlockError); one whose block, quote or heading is gone
+// otherwise is refused as a target the document does not hold.
 func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidator, before string) (editBatch, error) {
 	tree := start
 	beforeTree := start.node
@@ -2101,8 +2092,8 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget)
 		// An anchor on a block lands the insert beside that block among the children of its own
 		// parent - the innermost typed block, list item or blockquote holding it - or of the
 		// document where none does (pmdoc.ValidDocument.BlockBoundary), so markdown anchored on a
-		// requirement's paragraph is that requirement's, where it was written after the requirement
-		// (dispatch://INFRA-3142), and markdown anchored on a list item's text is that item's.
+		// requirement's paragraph is that requirement's, and markdown anchored on a list item's
+		// text is that item's.
 		var boundary pmdoc.Boundary
 		if anchor != "start" && anchor != "end" {
 			if boundary, err = valid.BlockBoundary(target, after); err != nil {
@@ -2299,15 +2290,14 @@ func deleteOperation(tree *batchTree, op model.EditOp) (deleteTarget, *pmdoc.Nod
 // (deleteOperation), the block guard (deletePreconditionBlocks) and the batch's record of removed
 // blocks (applyBatch) all take, so none of them can disagree with another on what goes. A find
 // whose list marker selected an item removes that item, as the marker selects it: all its text
-// and the items nested in it, where it deleted the words the find matched and left the rest of
-// the item (dispatch://INFRA-4517); so a link the find spells is weighed over all of the item's
-// text (findEditQuote, removedText). A block removes what it holds but the blocks an earlier insert
-// or move of the batch wrote inside it: list content an insert joined to the list it was anchored
-// on, a paragraph an insert wrote into a typed block, a block a move put there. A block a replace
-// wrote in place of text, or under the id of a typed block it rewrote, is no insert's, and goes
-// with the block holding it; so does everything inside a block an insert or a move wrote, which
-// is that block's own. A delete naming both a block and a find is read by its block; the write
-// refuses it first (deleteOperation).
+// and the items nested in it; so a link the find spells is weighed over all of the item's text
+// (findEditQuote, removedText). A block removes what it holds but the blocks an earlier insert or
+// move of the batch wrote inside it: list content an insert joined to the list it was anchored on,
+// a paragraph an insert wrote into a typed block, a block a move put there. A block a replace wrote
+// in place of text, or under the id of a typed block it rewrote, is no insert's, and goes with the
+// block holding it; so does everything inside a block an insert or a move wrote, which is that
+// block's own. A delete naming both a block and a find is read by its block; the write refuses it
+// first (deleteOperation).
 func resolveDelete(tree *batchTree, op model.EditOp) (deleteTarget, error) {
 	if op.Block != "" {
 		return heldDelete(tree, op, "block", op.Block)
@@ -2719,10 +2709,9 @@ func quoteSpansBlocks(tree *batchTree, field, quote string, r pmdoc.Range) error
 // spells over its match in spelled. A quote that opens with a list item's marker and matches no
 // text as written (pmdoc.QuoteFinder.FindWritten) selects the items of that kind of list whose
 // text starts with the rest (pmdoc.QuoteFinder.FindListItem), reporting that in byMarker, before
-// it is read as markdown: that reading takes the marker for list syntax and drops it, so a marker
-// before bold text matched the bold text wherever it stood, and a delete of it removed that text
-// alone and left the item (dispatch://INFRA-4517). The selection is a document edit's alone: a
-// comment's or an ask's quote is text the document held, so its marker is text.
+// it is read as markdown: that reading takes the marker for list syntax and drops it. The selection
+// is a document edit's alone: a comment's or an ask's quote is text the document held, so its
+// marker is text.
 func resolveEditQuote(tree *batchTree, field, quote string, occurrence *int) (r pmdoc.Range, spelled pmdoc.Spelling, byMarker bool, err error) {
 	finder, err := tree.finder()
 	if err != nil {

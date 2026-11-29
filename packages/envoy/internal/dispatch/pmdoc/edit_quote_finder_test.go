@@ -11,8 +11,7 @@ import (
 // (FindListItem). Each document holds the quote once inside a paragraph and once across the join of
 // two list items, which a comment's anchor still counts as a second place (Find); the edit's finder
 // resolves the quote to the paragraph's match. A list marker's selection is an item's first
-// paragraph from its start, so it never spans blocks and both finders count it the same
-// (dispatch://INFRA-4345, R1).
+// paragraph from its start, so it never spans blocks and both finders count it the same.
 func TestAnEditFinderCountsNoMatchThatSpansTextblocks(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -52,11 +51,12 @@ func TestAnEditFinderCountsNoMatchThatSpansTextblocks(t *testing.T) {
 			if _, err := test.find(NewQuoteFinder(doc), test.quote); !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
 				t.Fatalf("the anchor finder = %v, want the paragraph and the list's join as two places", err)
 			}
-			got, err := test.find(validOf(t, doc).EditQuoteFinder(), test.quote)
+			edit := validOf(t, doc).EditQuoteFinder()
+			got, err := test.find(edit, test.quote)
 			if err != nil {
 				t.Fatalf("the edit finder = %v, want the paragraph's one match", err)
 			}
-			if TargetSpansBlocks(doc, got) || got.To > Size(doc.Children[0]) {
+			if edit.SpansBlocks(got) || got.To > Size(doc.Children[0]) {
 				t.Fatalf("the edit finder resolved %v, want a range inside the first paragraph (size %d)", got, Size(doc.Children[0]))
 			}
 		})
@@ -82,7 +82,7 @@ func TestAnEditFinderResolvesAQuoteOfSpansAloneToTheFirst(t *testing.T) {
 		t.Fatalf("the anchor finder = %v, want both joins as two places", err)
 	}
 	first, err := finder.Find("v46). The", nil, nil)
-	if err != nil || !TargetSpansBlocks(doc, first) {
+	if err != nil || !finder.SpansBlocks(first) {
 		t.Fatalf("the edit finder = %v, %v; want the first join, which spans blocks", first, err)
 	}
 	occurrence := 1

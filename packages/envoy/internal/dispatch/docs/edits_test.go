@@ -4062,9 +4062,7 @@ func TestReplacementBrokePassesAPanicOnAsAnError(t *testing.T) {
 // A delete whose find opens with a list marker selects an item of that kind of list whose text
 // starts with the rest, as the edit's help says, and deletes that item whole: its text past the
 // find and the items nested in it go with it, and the last item of a list deleted so takes the
-// list with it, as a delete of the item's block does. It deleted only the words the find spelled
-// and left the item standing, `- &#32;(run between …`, for each of the 24 hours version 335 of
-// dispatch://INFRA/artifact/superfan-fans-log-md deleted this way (dispatch://INFRA-4517).
+// list with it, as a delete of the item's block does.
 func TestADeleteWhoseFindSelectsAListItemRemovesTheItem(t *testing.T) {
 	t.Parallel()
 	const kept = "- **2026-11-18, 16:00Z to 17:00Z** (run between the clock reads 2026-11-18T17:00:20Z and 17:11:38Z): kept.\n"
@@ -4154,12 +4152,10 @@ func newEntries(count int) string {
 
 // An insert anchored on a list or inside it joins that list (pmdoc.ValidDocument.ListBoundary), and
 // a later operation of the same edit that deletes the list deletes all the list holds but what the
-// insert wrote: the items the insert wrote stay, a list of their own where that list stood. Version
-// 336 of dispatch://INFRA/artifact/superfan-fans-log-md inserted a 16-item list after a list's own
-// block and then deleted that block, and lost both lists: the insert's items had become the list's
-// last items, and the delete took them with it (dispatch://INFRA-4517). A paragraph written into a
-// requirement stays where the requirement stood when a later operation deletes the requirement,
-// and a block such a delete keeps is no block it removed, so an operation after it may name it.
+// insert wrote: the items the insert wrote stay, a list of their own where that list stood. A
+// paragraph written into a requirement stays where the requirement stood when a later operation
+// deletes the requirement, and a block such a delete keeps is no block it removed, so an operation
+// after it may name it.
 func TestAnInsertBesideABlockALaterOperationDeletesKeepsItsBlocks(t *testing.T) {
 	t.Parallel()
 	inserted := newEntries(16)
@@ -4404,8 +4400,7 @@ func TestAnOperationWhoseTargetAnEarlierOperationRemovedIsRefused(t *testing.T) 
 			code: "TARGET_NOT_FOUND",
 			want: `operation 1: heading anchor "Plan" not found; the document has no headings`,
 		},
-		// Before dispatch://INFRA-4517 the first delete took only the item's text, and the second
-		// found its item; the first now takes the whole item, so the second quotes text no block holds.
+		// The first delete takes the whole item, so the second quotes text no block holds.
 		"an item an earlier delete removed with the item holding it": {
 			ops:  []model.EditOp{{Op: "delete", Find: "- Parent"}, {Op: "delete", Find: "- Child"}},
 			code: "TARGET_NOT_FOUND",
@@ -4436,7 +4431,7 @@ func TestAnOperationWhoseTargetAnEarlierOperationRemovedIsRefused(t *testing.T) 
 // deletes, a replace and a move over lists, typed blocks, paragraphs and headings, every block of
 // the document that no operation names is the same block, written byte for byte as it was and in
 // the order it was, and every block an insert wrote that no later operation names is in the
-// document the batch leaves (dispatch://INFRA-4517).
+// document the batch leaves.
 func TestABatchChangesNoBlockItsOperationsDoNotName(t *testing.T) {
 	t.Parallel()
 	const document = "# Plan\n\nIntro paragraph.\n\n- a one\n- a two\n\n" +
