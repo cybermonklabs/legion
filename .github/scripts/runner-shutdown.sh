@@ -12,7 +12,9 @@
 #   stopped, or a manually started runner is canceled.
 #   Process completed with exit code 143.
 #
-# 143 is 128 + SIGTERM, the status of a step the runner killed. The pair was read whole on
+# 143 is 128 + SIGTERM, the status of a step whose shell a TERM from outside the runner ended,
+# before the runner cancelled the step (a step the runner stops itself gets no exit status at
+# all). The pair was read whole on
 # example-org/deployment run 42466562410, job `services (legion)` 128687417206, on 2026-11-08
 # (dispatch://INFRA-49/comment/4083a833-8bb4-4dba-9d61-8f20757ca82c). The job's result is
 # `failure`, the same result a test of the change failing gives it, so the result alone cannot
@@ -66,8 +68,10 @@
 #
 # A check run whose failure annotations hold RUNNER_SHUTDOWN_RESTATED is passed over, as one with
 # no failure annotation is. Such a check run is a job that only restates other jobs' result: the
-# daemon-go and daemon-go-race jobs of .github/workflows/ci-job-daemon-go.yaml wait for their
-# legs and fail, writing that phrase in their error, when a leg did not pass. Their failure
+# daemon-go and daemon-go-race jobs of .github/workflows/ci-job-daemon-go.yaml, envoy-go of
+# .github/workflows/ci-job-envoy-go.yaml and envoy-go-race of
+# .github/workflows/ci-job-envoy-go-race.yaml wait for their legs and fail, writing that phrase in
+# their error, when a leg did not pass. Their failure
 # follows the leg's, so the leg's own check run is what says whether the platform killed it; read
 # as a fault of its own, the restating job's `exit code 1` would turn every leg's shutdown into a
 # failure of the change. A job whose every failing check run restates carries no failure of its

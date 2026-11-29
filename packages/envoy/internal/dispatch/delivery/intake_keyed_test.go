@@ -777,16 +777,19 @@ func TestAStoppedIntakeStaysStoppedAcrossAReconnectAndSubscribesAgain(t *testing
 // hand it back and be handed it again; the stop logs no failed drain, and the next process to bind
 // the durable handles the message.
 func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *testing.T) {
-	// The default logger, not the intake's: the row requires that no component logged a line
-	// about a drain, the bus client among them.
-	logs := captureLogs(t)
+	// The row requires that no component logged a line about a drain: the intakes, the duty leases
+	// and holds they take, and their NATS clients take the test's logger, and nothing else on the
+	// path (the store, GitHub's client) writes one. Serial: the one-second sleep after the publish,
+	// a quiet window in which the durable must deliver the stopping intake nothing, and the 5 s
+	// bound on the subscription's drop.
+	logs, logger := captureTestLogs(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	held := holdPullRequestOne(fake)
 	github := fake.newTestClient()
 	t.Cleanup(held.release)
-	natsClient := intakeTestClient(t)
+	natsClient := intakeTestClient(t, bus.WithLogger(logger))
 	hooked := make(chan struct{}, 8)
 	natsClient.AddReconnectHook(func(context.Context, *natsgo.Conn) error {
 		hooked <- struct{}{}
@@ -846,7 +849,7 @@ func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *test
 		}
 	}
 
-	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed()))
+	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t, bus.WithLogger(logger)), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed()))
 	awaitAcknowledged(t, natsClient)
 	if events, want := held.of("2"), []string{"start 2", "end 2"}; !slices.Equal(events, want) {
 		t.Fatalf("pull request 2's events = %q, want %q: the next process handles the message published during the stop", events, want)
@@ -909,6 +912,13 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 		{
 			name:    "the same workflow run under the repository's former name",
 			subject: "notifications.github.sjawhar.legion.workflow.deploy_yml.completed", payload: workflowPayload,
+		},
+		{
+			// A run of the default branch is published on its default-branch topic too, beside the
+			// workflow topic above, with the same payload and dedupe key: its fifth token is no
+			// subject the intake keys, so the run is handled once, under its workflow topic.
+			name:    "the default-branch copy of a workflow run",
+			subject: "notifications.github.cybermonklabs.legion.default_branch.workflow.deploy_yml.completed.push", payload: workflowPayload,
 		},
 		{
 			name:    "a repository name holding a dot, which the subject sanitizes",

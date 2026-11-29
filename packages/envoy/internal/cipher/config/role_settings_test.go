@@ -45,6 +45,7 @@ var settingRoles = map[string]settingRole{
 	"BROKER_ENVOY_TOKEN":          givesNone("a removed setting, refused when set"),
 	"BROKER_ENVOY_TOKEN_FILE":     givesNone("a removed setting, refused when set"),
 	"BROKER_AIRLOCK_RULES_FILE":   givesNone("a removed setting, refused when set"),
+	"BROKER_FAKE_SECRETS_FILE":    givesNone("a removed setting, refused when set"),
 
 	"BROKER_DATABASE_URL": givesNone("the database's URL"),
 	"BROKER_SIGNIN":       givesNone("the person sign-in's switch"),
@@ -53,17 +54,24 @@ var settingRoles = map[string]settingRole{
 	"BROKER_METRICS_LISTEN_ADDR":           givesNone("a listen address"),
 	"BROKER_PUBLIC_URL":                    givesNone("the broker's own URL"),
 	"BROKER_MACHINE_LOGIN_URL":             givesNone("a page's URL"),
+	"BROKER_DISPATCH_SIGNIN":               givesNone("the Dispatch sign-in's switch"),
 	"BROKER_EDGE_LISTEN_ADDR":              givesNone("a listen address"),
 	"BROKER_EDGE_URL":                      givesNone("the broker's own URL at its edge"),
 	"BROKER_EDGE_MACHINE_LOGIN_URL":        givesNone("a page's URL"),
 	"BROKER_SIGNIN_WORKSPACE_DOMAINS":      givesNone("the Workspace's domains"),
 	"BROKER_SECRETS_STORE":                 givesNone("a secret store"),
 	"BROKER_SECRETS_PREFIX":                givesNone("a secret-name prefix"),
+	"BROKER_SECRETS_SECOND_PREFIX":         givesNone("a secret-name prefix"),
 	"BROKER_PROFILES_FILE":                 givesNone("a file path"),
 	"BROKER_AIRLOCK_LISTEN_ADDR":           givesNone("a listen address"),
 	"BROKER_AIRLOCK_PROXY_URL":             givesNone("the airlock proxy's URL"),
 	"BROKER_AIRLOCK_CA_CERT_FILE":          givesNone("a file path"),
 	"BROKER_AIRLOCK_CA_KEY_FILE":           givesNone("a file path"),
+	"BROKER_PROXY_CA_POOL":                 givesNone("a pool's resource name"),
+	"BROKER_PROXY_RELEASE_ROOTS_FILE":      givesNone("a file path"),
+	"BROKER_PROXY_TEST_CA_URL":             givesNone("a test-only URL"),
+	"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE":  givesNone("a test-only file path"),
+	"BROKER_PROXY_TEST_RENEWAL_MARGIN":     givesNone("a test-only duration"),
 	"BROKER_AIRLOCK_TEST_GITHUB_API_BASE":  givesNone("a test-only URL"),
 	"BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL": givesNone("a test-only URL"),
 	"BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE": givesNone("a test-only file path"),
@@ -76,14 +84,18 @@ var settingRoles = map[string]settingRole{
 	"BROKER_JUDGE_DISPATCH_TOKEN_FILE":     givesNone("a file path"),
 	"BROKER_PROJECT_ACCESS_URL":            givesNone("a Dispatch's URL"),
 	"BROKER_PROJECT_ACCESS_TOKEN_FILE":     givesNone("a file path"),
+	"BROKER_HOLD_REQUIRES_DEADLINE":        givesNone("an on/off switch: it decides which of Dispatch's answers the hold gate serves, and names no account"),
 	"BROKER_AZURE_TOKEN_FILE":              givesNone("a file path"),
 	"BROKER_AZURE_LOGIN_SECRET":            givesNone("a secret's name"),
 	"BROKER_K8S_OIDC_ISSUER":               givesNone("an issuer"),
-	"BROKER_K8S_OIDC_AUDIENCE":             givesNone("an audience"),
+	"BROKER_K8S_OIDC_AUDIENCE":             givesNone("audiences"),
 	"BROKER_GOOGLE_OIDC_ISSUER":            givesNone("an issuer"),
 	"BROKER_GOOGLE_OIDC_AUDIENCE":          givesNone("an audience"),
 	"BROKER_ENVOY_URL":                     givesNone("an Envoy listener's URL"),
 	"BROKER_TRUSTED_PROXY_HEADER":          givesNone("a header name"),
+
+	"BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL": givesNone("a test-only URL"),
+	"BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL": givesNone("a test-only URL"),
 
 	"BROKER_AIRLOCK_TEST_DIAL_ALLOW":      givesNone("test-only addresses"),
 	"BROKER_AIRLOCK_TEST_RESOLVE":         givesNone("test-only addresses"),
@@ -91,9 +103,11 @@ var settingRoles = map[string]settingRole{
 	"BROKER_AIRLOCK_TEST_NO_KIND":         givesNone("a test-only switch"),
 	"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY": givesNone("a test-only host"),
 	"BROKER_JUDGE_TEST_SKIP_CHECKS":       givesNone("a test-only switch"),
+	"BROKER_RESULT_GRANT_TEST_SECONDS":    givesNone("a test-only lifetime"),
 
 	"BROKER_SECRETS_KMS_KEY_ARN":    givesNone("a KMS key"),
 	"BROKER_SECRETS_KMS_KEY_NAME":   givesNone("a KMS key"),
+	"BROKER_MEMORY_SECRETS_FILE":    givesNone("a file path"),
 	"BROKER_AIRLOCK_CLUSTER_RANGES": givesNone("address ranges"),
 	"BROKER_PROXY_PRIVATE_UPSTREAM": givesNone("a host and a URL"),
 
@@ -106,24 +120,28 @@ var settingRoles = map[string]settingRole{
 		"a BROKER_SESSION_ACCOUNT_PAIRS pair names it as the first account",
 		"a BROKER_SESSION_ACCOUNT_PAIRS pair names it as the second account",
 	),
-	"BROKER_SERVICE_ACCOUNT_SECRETS": givesNone("a Google account for each secret"),
-	"BROKER_DIRECTORY_URL":           givesNone("the Directory API's URL"),
-	"BROKER_DIRECTORY_ACCOUNT":       givesNone("a Google account the group read mints for"),
-	"BROKER_SIGNIN_DEVICE_AUDIENCE":  givesNone("an audience"),
-	"BROKER_VM_SERVICES":             givesARole("a BROKER_VM_SERVICES entry names its login service"),
-	"BROKER_VM_PROJECTS":             givesNone("a Google account's project"),
-	"BROKER_VM_INSTANCES":            givesNone("a Google account's instance names"),
-	"BROKER_VM_EXCHANGE_ACCOUNTS":    givesNone("a Google account's person and project"),
+	"BROKER_SERVICE_ACCOUNT_SECRETS":  givesNone("a Google account for each secret"),
+	"BROKER_DIRECTORY_URL":            givesNone("the Directory API's URL"),
+	"BROKER_DIRECTORY_ACCOUNT":        givesNone("a Google account the group read mints for"),
+	"BROKER_SIGNIN_DEVICE_AUDIENCE":   givesNone("an audience"),
+	"BROKER_VM_SERVICES":              givesARole("a BROKER_VM_SERVICES entry names its login service"),
+	"BROKER_VM_PROJECTS":              givesNone("a Google account's project"),
+	"BROKER_VM_INSTANCES":             givesNone("a Google account's instance names"),
+	"BROKER_VM_EXCHANGE_ACCOUNTS":     givesNone("a Google account's person and project"),
+	"BROKER_VM_EXCHANGE_JOB_ACCOUNTS": givesNone("a Google account's projects"),
 
-	"BROKER_API_ACCOUNTS":             givesARole("a BROKER_API_ACCOUNTS entry names it"),
-	"BROKER_EXCHANGE_GITHUB_ISSUER":   givesNone("an issuer"),
-	"BROKER_EXCHANGE_GITHUB_AUDIENCE": givesNone("an audience"),
-	"BROKER_EXCHANGE_K8S_AUDIENCE":    givesNone("an audience"),
-	"BROKER_EXCHANGE_ACCOUNTS":        givesARole("a BROKER_EXCHANGE_ACCOUNTS entry maps it to another person"),
-	"BROKER_EXCHANGE_READ_ACCOUNTS":   givesARole("a BROKER_EXCHANGE_READ_ACCOUNTS entry names it"),
-	"BROKER_EXCHANGE_WORKFLOWS":       givesNone("a GitHub workflow"),
-	"BROKER_PRIVATE_PROJECTS":         givesNone("project keys"),
-	"BROKER_ENVOY_ACCOUNT_TOKEN_FILE": givesNone("a file path"),
+	"BROKER_API_ACCOUNTS":              givesARole("a BROKER_API_ACCOUNTS entry names it"),
+	"BROKER_EXCHANGE_GITHUB_ISSUER":    givesNone("an issuer"),
+	"BROKER_EXCHANGE_GITHUB_AUDIENCE":  givesNone("an audience"),
+	"BROKER_EXCHANGE_K8S_AUDIENCE":     givesNone("an audience"),
+	"BROKER_EXCHANGE_ACCOUNTS":         givesARole("a BROKER_EXCHANGE_ACCOUNTS entry maps it to another person"),
+	"BROKER_EXCHANGE_READ_ACCOUNTS":    givesARole("a BROKER_EXCHANGE_READ_ACCOUNTS entry names it"),
+	"BROKER_EXCHANGE_JOB_ACCOUNTS":     givesARole("a BROKER_EXCHANGE_JOB_ACCOUNTS entry names it"),
+	"BROKER_EXCHANGE_WORKFLOWS":        givesNone("a GitHub workflow"),
+	"BROKER_EXCHANGE_JOB_WORKFLOWS":    givesNone("a GitHub workflow"),
+	"BROKER_EXCHANGE_RESULT_WORKFLOWS": givesNone("a GitHub workflow's results scope, not a Kubernetes account"),
+	"BROKER_PRIVATE_PROJECTS":          givesNone("project keys"),
+	"BROKER_ENVOY_ACCOUNT_TOKEN_FILE":  givesNone("a file path"),
 
 	// loadNATSCallout's.
 	"BROKER_NATS_SEED_FILE":        givesNone("a file path"),
@@ -179,10 +197,9 @@ var settingRoles = map[string]settingRole{
 // each setting every condition Load puts in front of a read, and together they make Load read every
 // name settingRoles holds. The test sees only names read through Load's getenv on those paths. A
 // setting read under a condition the two do not set, or read other than through getenv, is outside
-// it: cmd/cipherd's BROKER_FAKE_SECRETS_FILE, which main reads itself, and the PG* variables
-// pgconn.ParseConfig reads in databaseIAM are two today. For such a setting the class is a
-// convention rather than a rule, and a branch added later that reads a setting needs its condition
-// set in both configurations.
+// it: the PG* variables pgconn.ParseConfig reads in databaseIAM are one today. For such a setting
+// the class is a convention rather than a rule, and a branch added later that reads a setting
+// needs its condition set in both configurations.
 func TestEveryBrokerSettingLoadReadsIsMarked(t *testing.T) {
 	cases := mappedAccountRefusalCases(t)
 	read := settingsLoadReads(t)

@@ -70,6 +70,7 @@ func rulesLines(t *testing.T, log, named string) (none, anyNamed, exactly int) {
 // file, and the boot logs neither of its lines on the rules: the refusal is the boot's word on
 // them.
 func TestBootRefusesAPrivateNameRuleFileItCannotUse(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// content is the file's, and "" writes no file at all.
@@ -112,7 +113,7 @@ func TestBootRefusesAPrivateNameRuleFileItCannotUse(t *testing.T) {
 				if none, anyNamed, _ := rulesLines(t, logged.String(), ""); none != 0 || anyNamed != 0 {
 					t.Errorf("the refused boot logged the no-file line %d times and a file's line %d times, want neither; log:\n%s", none, anyNamed, logged.String())
 				}
-				if _, _, checked := CheckStart(cfg, lookup(nil)); checked == nil || checked.Error() != err.Error() {
+				if _, checked := CheckStart(cfg, lookup(nil)); checked == nil || checked.Error() != err.Error() {
 					t.Errorf("CheckStart = %v, want the boot's own refusal %q", checked, err)
 				}
 			})
@@ -125,6 +126,7 @@ func TestBootRefusesAPrivateNameRuleFileItCannotUse(t *testing.T) {
 // LEGION_PRIVATE_NAME_RULES_FILE pointer: its bytes exactly as the file holds them, whichever
 // setting named it. A deployment that names none hands no such secret.
 func TestThePrivateNameRulesAreALaunchSecretWhereTheDeploymentNamesAFile(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, named string
 	}{
@@ -159,6 +161,7 @@ func TestThePrivateNameRulesAreALaunchSecretWhereTheDeploymentNamesAFile(t *test
 // then fails on its port has logged it all the same; where it names one, the file, the sha256 of
 // its bytes and its number of rules, once boot has compiled it. Neither boot logs the other's line.
 func TestRunLogsThePrivateNameRulesLineAtBoot(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		named bool

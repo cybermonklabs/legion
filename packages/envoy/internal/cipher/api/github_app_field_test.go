@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // oldClientBody is what one released agent-secrets sent for one run, captured byte for byte by a
@@ -75,7 +76,9 @@ const (
 	readPermissions  = `{"actions": "read", "attestations": "read", "checks": "read", "contents": "read", "issues": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"}`
 	writePermissions = `{"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "read", "statuses": "write", "workflows": "write"}`
 	adaPermissions   = `{"contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "workflows": "write"}`
-	proxyBlock       = `"proxy": {"hosts": ["api.github.com", "github.com", "uploads.github.com"], "headers": ["Authorization"]}`
+	// proxyBlock puts a profile behind the github kind of policytest.Kinds (api.github.com,
+	// github.com and uploads.github.com, in Authorization) by its own proxy string.
+	proxyBlock = `"proxy": "github"`
 )
 
 // oldClientService is the service a Legion issue pod and a session pod enrol as, which the
@@ -96,7 +99,7 @@ const boxPerson = "ada@example.com"
 // and a person's GITHUB_APP_ADA, served to that person alone, and as GITHUB_APP_ADA_AGENT, a bare
 // token behind the airlock that every agent-tier caller may ask for, as a deployment serves a
 // person's App to the agents that act for them.
-var oldClientProfiles = policytest.ProfilesFile(
+var oldClientProfiles = policytest.KindsFile(
 	`{"name": "GITHUB_READ", "source": "LEGION_IMPLEMENT_APP", "tier": "agent", "github": {"accounts": ["acme", "ada", "cybermonklabs"], "permissions": `+readPermissions+`, "value": "token"}, `+proxyBlock+`}`,
 	`{"name": "GITHUB_WRITE", "source": "LEGION_IMPLEMENT_APP", "tier": "agent", "requesters": ["legion-daemon", "ada@example.com"], "github": {"accounts": ["acme", "ada", "cybermonklabs"], "permissions": `+writePermissions+`, "value": "token"}, `+proxyBlock+`}`,
 	`{"name": "LEGION_IMPLEMENT_APP", "requesters": ["ada@example.com"], "github": {"accounts": ["acme", "ada", "cybermonklabs"], "permissions": `+writePermissions+`, "value": "installations"}}`,
@@ -119,7 +122,7 @@ func newGitHubAppFieldServer(t *testing.T, off bool) *gitHubAppFieldServer {
 	t.Helper()
 	s := &gitHubAppFieldServer{}
 	s.testServer = newTestServerWith(t, func(d *api.Deps) {
-		local := d.Machine.Secrets.(secrets.AWS).Client.(*secrets.Local)
+		local := d.Machine.Secrets.(*memory.Store)
 		// The shared App's installations, which its profiles may name: the two of every github-app
 		// fixture and the account the approval-shadow pod's call asks for, since a profile naming
 		// an account its source's github-owners tag leaves out is refused profile-block-mismatch.
@@ -132,9 +135,8 @@ func newGitHubAppFieldServer(t *testing.T, off bool) *gitHubAppFieldServer {
 		cur := policytest.ProfiledCurrent(t, local, oldClientProfiles, oldClientService, otherService)
 		d.Policy, d.Machine.Policy, d.MachineLogin.Policy = cur, cur, cur
 		d.Machine.ServicesByAccount = map[string]string{workerAccount: oldClientService, otherAccount: otherService}
-		d.Machine.Airlock = policytest.Profiles(t, oldClientProfiles, oldClientService, otherService).ProxyRules()
 		d.Machine.AirlockProxyURL = "http://airlock.example:3128"
-		d.Machine.AirlockCACertificate = "the airlock's authority"
+		d.Machine.ProxyRoots = func() string { return "the airlock's authority" }
 		d.Machine.GitHubAppFieldOff = off
 		// BROKER_GITHUB_APP_FIELD_REQUESTERS: the deployment's own list, the service whose pods
 		// run a released client and the person whose box runs one. A caller it does not name is
@@ -848,7 +850,7 @@ func TestAnAppServedOnlyByOtherNamesWithAProjectTagIsAnswered(t *testing.T) {
 	)
 	s := &gitHubAppFieldServer{}
 	s.testServer = newTestServerWith(t, func(d *api.Deps) {
-		local := d.Machine.Secrets.(secrets.AWS).Client.(*secrets.Local)
+		local := d.Machine.Secrets.(*memory.Store)
 		app := policytest.TypeSecret("TAGGED_APP", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
 		app.Tags[policy.TagProject] = "PUB"
 		local.Put(app)
@@ -860,7 +862,7 @@ func TestAnAppServedOnlyByOtherNamesWithAProjectTagIsAnswered(t *testing.T) {
 			t.Fatalf("policy.NewCurrent: %v", err)
 		}
 		d.Policy, d.Machine.Policy, d.MachineLogin.Policy = current, current, current
-		d.Machine.Secrets, d.Machine.Projects = policytest.Store(local), access
+		d.Machine.Projects = access
 		d.Machine.ServicesByAccount = map[string]string{workerAccount: oldClientService}
 		d.Machine.GitHubAppFieldRequesters = oldClientService
 		d.Machine.GitHubAppFieldSecrets = "TAGGED_APP"

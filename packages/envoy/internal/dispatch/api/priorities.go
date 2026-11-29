@@ -4,7 +4,7 @@
 // file is the HTTP shape of those calls and the refusals they map to.
 //
 // A priority belongs to no project, so each of the three writes is classed scopeDeployment
-// (writeClasses, routes_table.go): a credential scoped to one project is refused
+// (each route's WriteClass): a credential scoped to one project is refused
 // PROJECT_SCOPE_DEPLOYMENT, and a machine's broker token naming a service and no person is
 // refused by writeNeedsASignedInPerson, as it is refused every write. No guard of this file's own
 // stands between an agent and a priority: a person signed in, a personal token, the shared token
@@ -13,14 +13,18 @@
 package api
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -50,14 +54,14 @@ const (
 	codeRankInput = "RANK_INPUT"
 )
 
-// priorityIDMax is the longest priority id, in bytes, which for the ASCII the grammar admits is
-// characters too. The id is a btree key of priority_nodes and of priority_tuples_inbound, and
-// Postgres refuses a btree entry over about 2,700 bytes, so an id with no bound reached the
-// insert inside prioritystore.Create and failed it as a 500. 200 is far under that bound with
-// every other column of the inbound entry beside it, and well over any name a person reads at a
-// glance. It is contracts.PriorityIDMax, so the refusal of an id the caller names
-// (priorityIDRefusal) and the cut of an id a create derives from a title (priorityIDFromTitle)
-// read one number.
+// priorityIDMax is the longest priority id, in characters (code points), which for the ASCII the
+// grammar admits are bytes too. The id is a btree key of priority_nodes and of
+// priority_tuples_inbound, and Postgres refuses a btree entry over about 2,700 bytes, so an id
+// with no bound reached the insert inside prioritystore.Create and failed it as a 500. 200 is far
+// under that bound with every other column of the inbound entry beside it, and well over any name
+// a person reads at a glance. It is contracts.PriorityIDMax, so the refusal of an id the caller
+// names (priorityIDRefusal) and the cut of an id a create derives from a title
+// (priorityIDFromTitle) read one number.
 const priorityIDMax = contracts.PriorityIDMax
 
 // priorityIDPattern is the grammar of a priority id: lowercase letters and digits in groups
@@ -80,9 +84,10 @@ var priorityIDPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 // its own page and row list the work the keyword reads, and no filter could ask for the work
 // under it.
 func priorityIDRefusal(id string) string {
+	characters := utf8.RuneCountInString(id)
 	switch {
-	case len(id) > priorityIDMax:
-		return fmt.Sprintf("an id is at most %d characters, and this one is %d", priorityIDMax, len(id))
+	case characters > priorityIDMax:
+		return fmt.Sprintf("an id is at most %d characters, and this one is %d", priorityIDMax, characters)
 	case !priorityIDPattern.MatchString(id):
 		return fmt.Sprintf("%q is no priority id: an id is lowercase letters and digits in groups joined by single hyphens", id)
 	case id == noAdvancesFilter:
@@ -303,22 +308,69 @@ type patchPriorityInput struct {
 	// (rankInput, issue_rank.go). A rank that names neither is a move to nowhere and is refused,
 	// because a priority already stands somewhere.
 	Rank *rankInput `json:"rank"`
-	// Expected is what the writer's edit started from, for the title and the description this
-	// same write writes: where the priority no longer stores it, somebody else wrote the
-	// attribute after the edit began, and the write is refused 409 PRIORITY_CHANGED rather than
-	// written over that change (priorityChangedRefusal). A write that leaves it out writes over
-	// whatever is stored. Owner and rank take none.
+	// Expected is what the writer's edit may write over, for the title and the description this
+	// same write writes: where the priority stores none of it, somebody else wrote the attribute
+	// after the edit began, and the write is refused 409 PRIORITY_CHANGED rather than written over
+	// that change (priorityChangedRefusal). A write that leaves it out writes over whatever is
+	// stored. Owner and rank take none.
 	Expected *patchPriorityExpected `json:"expected"`
 	Actor    *model.Actor           `json:"actor"`
 }
 
-// patchPriorityExpected is a patch's precondition: the value each attribute held when the
-// writer's edit of it began, as the writer read it. Each names an attribute the same patch
-// writes, or the patch is refused 400 PRIORITY_INPUT, since a value nothing is written over
-// guards nothing.
+// patchPriorityExpected is a patch's precondition: for each attribute, the value the writer's
+// edit of it began from, as the writer read it, or a list of the values the write may go over -
+// the one the edit began from and the writer's own earlier writes of it that may have landed
+// unseen, an answer lost or a write stopped while still out. The write lands where the stored
+// value is one of them. Each names an attribute the same patch writes, or the patch is refused
+// 400 PRIORITY_INPUT, since a value nothing is written over guards nothing. The bytes stay raw
+// because a value is a string or a list (expectedValues): a build before the list refuses a list
+// 400 INVALID_JSON rather than dropping it, which a member a build does not declare would be
+// (decodeJSON), so no write goes over another person's change unseen while two builds serve.
 type patchPriorityExpected struct {
-	Title       *string `json:"title"`
-	Description *string `json:"description"`
+	Title       json.RawMessage `json:"title"`
+	Description json.RawMessage `json:"description"`
+}
+
+// expectedValues reads one attribute of a patch's expected: nil where it is absent or null, the
+// one value of a string, and the values of a list of strings. It answers why it refuses anything
+// else - a list naming no value, a list holding anything but a string, or a value that is neither
+// a string nor a list - naming where, and formats that answer only where it refuses. The value's
+// first byte says which it is, so a string and a list are each decoded once. A list decodes into
+// pointers, and an element that is null, a nil pointer, is refused: decoding a list straight into
+// []string reads null as "", since taking null into a value that is no pointer is a no-op that
+// answers no error (encoding/json). A write naming [null] would then name "", the description of
+// a priority nobody has written, and go over it though its writer never read it. An element ""
+// stays "", which is what a writer who did read that empty description names.
+func expectedValues(name string, raw json.RawMessage) ([]string, string) {
+	const refuses = "expected.%s is the %s an edit started from, a string, or a list of the strings it may go over"
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, ""
+	}
+	switch trimmed[0] {
+	case '"':
+		var one string
+		if err := json.Unmarshal(trimmed, &one); err == nil {
+			return []string{one}, ""
+		}
+	case '[':
+		var elements []*string
+		if err := json.Unmarshal(trimmed, &elements); err != nil {
+			break
+		}
+		if len(elements) == 0 {
+			return nil, fmt.Sprintf("expected.%s names no %s: a list holds at least one value the write may go over", name, name)
+		}
+		values := make([]string, len(elements))
+		for i, element := range elements {
+			if element == nil {
+				return nil, fmt.Sprintf(refuses, name, name)
+			}
+			values[i] = *element
+		}
+		return values, ""
+	}
+	return nil, fmt.Sprintf(refuses, name, name)
 }
 
 // patchPriority is PATCH /api/v1/priorities/{id}: the attributes the body names, and the move
@@ -362,7 +414,8 @@ func (s *server) patchPriority(w http.ResponseWriter, r *http.Request) {
 	if input.Owner != nil {
 		values[prioritystore.AttributeOwner] = strings.TrimSpace(*input.Owner)
 	}
-	if refusal := patchExpectedUnwritten(input); refusal != "" {
+	expected, refusal := patchExpected(input)
+	if refusal != "" {
 		writeError(w, codePriorityInput, http.StatusBadRequest, refusal)
 		return
 	}
@@ -393,13 +446,13 @@ func (s *server) patchPriority(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(r.Context())
 	at := time.Now().UTC()
-	if expected := input.Expected; expected != nil && (expected.Title != nil || expected.Description != nil) {
+	if len(expected) > 0 {
 		stored, err := prioritystore.ReadForWrite(r.Context(), tx, id)
 		if err != nil {
 			s.refusePriorityWrite(w, id, err)
 			return
 		}
-		if refusal := priorityChangedRefusal(id, stored, *expected); refusal != "" {
+		if refusal := priorityChangedRefusal(id, stored, expected); refusal != "" {
 			writeError(w, codePriorityChanged, http.StatusConflict, refusal)
 			return
 		}
@@ -440,21 +493,37 @@ func (s *server) patchPriority(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// patchExpectedUnwritten answers why a patch's expected names an attribute the same patch does not
-// write, or "" when each value it names stands beside the attribute written over it.
-func patchExpectedUnwritten(input patchPriorityInput) string {
+// patchExpected reads a patch's expected: for each attribute it names, the values the write may
+// go over (expectedValues), keyed by the attribute's name in the store. It answers why it refuses
+// the expected instead - a value that is neither a string nor a list of strings, a list naming
+// none, or a value beside no write of its attribute - or "" when it takes it.
+func patchExpected(input patchPriorityInput) (map[string][]string, string) {
 	if input.Expected == nil {
-		return ""
+		return nil, ""
 	}
+	expected := map[string][]string{}
 	var refusals []string
-	if input.Expected.Title != nil && input.Title == nil {
-		refusals = append(refusals, "expected.title is the title an edit started from, and this write writes no title")
+	for _, attribute := range []struct {
+		name    string
+		raw     json.RawMessage
+		written bool
+	}{
+		{prioritystore.AttributeTitle, input.Expected.Title, input.Title != nil},
+		{prioritystore.AttributeDescription, input.Expected.Description, input.Description != nil},
+	} {
+		values, why := expectedValues(attribute.name, attribute.raw)
+		switch {
+		case why != "":
+			refusals = append(refusals, why)
+		case values == nil:
+		case !attribute.written:
+			refusals = append(refusals, fmt.Sprintf("expected.%s is the %s an edit started from, and this write writes no %s",
+				attribute.name, attribute.name, attribute.name))
+		default:
+			expected[attribute.name] = values
+		}
 	}
-	if input.Expected.Description != nil && input.Description == nil {
-		refusals = append(refusals,
-			"expected.description is the description an edit started from, and this write writes no description")
-	}
-	return strings.Join(refusals, "; ")
+	return expected, strings.Join(refusals, "; ")
 }
 
 // priorityChangedQuoteMax is the most characters of a stored value the 409 PRIORITY_CHANGED quotes:
@@ -462,26 +531,22 @@ func patchExpectedUnwritten(input patchPriorityInput) string {
 // carrying it whole.
 const priorityChangedQuoteMax = 200
 
-// priorityChangedRefusal answers why a patch's expected refuses it, or "" when each value expected
-// names is the one stored now. Each attribute that differs is named with its value now, quoted and
-// cut past priorityChangedQuoteMax characters with a trailing "…", so the writer reads what the
-// write would have gone over. The title is compared with the stored title exactly: the route
-// stores a title trimmed, and every read answers it as stored, so a writer sends the title it
-// read. The description is stored as written and compared exactly too.
-func priorityChangedRefusal(id string, stored prioritystore.Node, expected patchPriorityExpected) string {
+// priorityChangedRefusal answers why a patch's expected refuses it, or "" when the value stored
+// now of each attribute it names is one of the values it names. Each attribute stored as none of
+// them is named with its value now, quoted and cut past priorityChangedQuoteMax characters with a
+// trailing "…", so the writer reads what the write would have gone over. The title is compared
+// with the stored title exactly: the route stores a title trimmed, and every read answers it as
+// stored, so a writer sends the title it read. The description is stored as written and compared
+// exactly too.
+func priorityChangedRefusal(id string, stored prioritystore.Node, expected map[string][]string) string {
 	var changed []string
-	for _, attribute := range []struct {
-		name     string
-		expected *string
-	}{
-		{prioritystore.AttributeTitle, expected.Title},
-		{prioritystore.AttributeDescription, expected.Description},
-	} {
-		if attribute.expected == nil {
+	for _, name := range []string{prioritystore.AttributeTitle, prioritystore.AttributeDescription} {
+		values, named := expected[name]
+		if !named {
 			continue
 		}
-		if now, _ := stored.Attribute(attribute.name); now != *attribute.expected {
-			changed = append(changed, fmt.Sprintf("its %s is now %s", attribute.name, priorityChangedQuote(now)))
+		if now, _ := stored.Attribute(name); !slices.Contains(values, now) {
+			changed = append(changed, fmt.Sprintf("its %s is now %s", name, priorityChangedQuote(now)))
 		}
 	}
 	if len(changed) == 0 {
@@ -563,9 +628,9 @@ func priorityEvent(actor model.Actor, id, change string) model.Event {
 // each attribute the priority was written with and each `advances` relation an issue asserted or
 // retracted on it, with its writer and its moment — and no act of any other node.
 //
-// It is a read, so no write class stands on it (writeClasses, routes_table.go) and every
+// It is a read, so no write class stands on it (its declaration states no WriteClass) and every
 // authenticated caller makes it, as the listing is read: a priority belongs to no project, so a
-// credential held to one reads this as it reads the listing.
+// credential that names one project reads this as it reads the listing.
 //
 // An id no priority row carries is 404 PRIORITY_NOT_FOUND, in the wording the two writes of an
 // id answer (refusePriorityWrite). A priority somebody deleted still answers its history: the

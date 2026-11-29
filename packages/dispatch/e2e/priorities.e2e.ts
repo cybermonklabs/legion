@@ -28,7 +28,8 @@ import {
   patchIssue,
   patchPriority,
 } from "./api";
-import { actionBar } from "./editor";
+import { actionBar, placeCaretAtEnd } from "./editor";
+import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import { pendingWrites } from "./keyed-writes";
 import { pauseClock } from "./page-clock";
 import { settledValue } from "./settled";
@@ -305,14 +306,19 @@ function documentOverflow(page: Page): Promise<number> {
   return page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
 }
 
-/** The headers of a table whose words its column cuts: a header's sort control that holds more
- *  than its box shows. A header whose words wrap onto a second line shows them whole. */
+/** The headers of a table whose words its column cuts: a header's sort control, or the box inside
+ *  it that ends the name in an ellipsis (`DataTable`'s `TruncatedText`), that holds more than it
+ *  shows. A header whose words wrap onto a second line shows them whole. */
 function cutHeaders(table: Locator): Promise<string[]> {
   return table
     .locator('thead th button[title^="Sort"]')
     .evaluateAll((buttons) =>
       buttons
-        .filter((button) => button.scrollWidth > button.clientWidth)
+        .filter((button) =>
+          [button, ...button.querySelectorAll("*")].some(
+            (part) => part.scrollWidth > part.clientWidth
+          )
+        )
         .map((button) => button.textContent ?? "")
     );
 }
@@ -427,15 +433,16 @@ async function chooseTabAndReload(page: Page, tab: "none" | "backlog"): Promise<
   await expect(page.getByRole("tab", { name: TABS[tab] })).toHaveAttribute("aria-selected", "true");
 }
 
-/** The badge beside the rail's Priorities entry, which is its last span; an entry with no count
- *  draws two spans and no third. */
+/** The rail's Priorities entry: its name, the line under it, and, while any work is off the
+ *  list, the count beside them, which is the last span it draws. Neither the name nor the line
+ *  holds a digit, so an entry with no count is one whose text holds none. */
 const railEntry = (page: Page): Locator => page.getByRole("link", { name: /^Priorities/ });
 
-/** The priorities an issue advances in its header from a tablet's width up: the chips and the
- *  picker's "+", which stand in the header's state row, the row of the status, the P0-P3 tag and
- *  the assignee. On a phone they open the details row instead. */
+/** The priorities an issue advances in its header: the chips and the picker's "+", the value of
+ *  the Advances row of the header's Details at every width (dispatch://INFRA-5200). A caller
+ *  opens Details first (`openIssueDetails`). */
 const chipsLine = (page: Page): Locator =>
-  page.getByTestId("issue-header").getByTestId("issue-state-actions").getByTestId("issue-advances");
+  issueDetailsRow(page, "advances").getByTestId("issue-advances");
 
 // SLOW(>=2s): three projects, three priorities and ten issues, then the whole page read cell by
 // cell, on a desktop and on a phone, and two reloads.
@@ -905,7 +912,8 @@ test("with no priority the page reads the server's sentence, and writes the firs
     // The rail's entry carries no number: nothing is off a list that does not exist.
     await expect(page.getByText(NONE_LIVE, { exact: true })).toBeVisible();
     await expect(page.getByRole("table", { exact: true, name: "Priorities table" })).toHaveCount(0);
-    await expect(railEntry(page).locator("span")).toHaveCount(2);
+    await expect(railEntry(page)).toBeVisible();
+    await expect(railEntry(page)).not.toHaveText(/\d/);
 
     // The page with no priority is where the first is written, with the control the table's
     // toolbar carries once there is one.
@@ -1230,7 +1238,7 @@ test("the rail's Priorities count falls as work leaves flight and as a parent li
     for (const id of seed.ids) await endPriority(id);
     await page.reload();
     await expect(railEntry(page)).toBeVisible();
-    await expect(railEntry(page).locator("span")).toHaveCount(2);
+    await expect(railEntry(page)).not.toHaveText(/\d/);
   } finally {
     await context.close();
   }
@@ -2685,6 +2693,8 @@ test("no tab of the priorities page, no priority's page and no issue header uses
       // The archive's own page, whose header names #3 while the issue stands in the backlog.
       await page.goto(`/issues/${seed.archive}`);
       await expect(page.getByText("Ledger archive").first()).toBeVisible();
+      // The priorities the issue advances are drawn in Details, which the reader opens.
+      await openIssueDetails(page);
       soft(
         await settledValue(`${where}: the archive's page`, () => holding(page)),
         `${where}: an issue's header holds no line, title, label or address with the word`
@@ -2832,8 +2842,10 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
     await page.goto(`/priorities/${kept.id}`);
     const editor = page.getByRole("textbox", { exact: true, name: "Description" });
     await expect(editor).toBeVisible();
-    await editor.click();
-    await page.keyboard.press("ControlOrMeta+End");
+    // ProseMirror holds the caret at the end before the first key (`placeCaretAtEnd`). A click
+    // and ControlOrMeta+End typed the word where the click fell when ProseMirror's focus handler
+    // ran between the key's caret move and its read of that move.
+    await placeCaretAtEnd(editor);
     await page.keyboard.type(" Done.");
     await editor.blur();
     await expect.poll(() => stored(kept.id), { timeout: 15_000 }).not.toBe(plain);
@@ -3050,12 +3062,14 @@ test("an issue's header names the priorities it advances and links to each", asy
     const page = await context.newPage();
     await priorityPage(page);
     await page.goto(`/issues/${seed.rollout}`);
-    // Each priority is a chip of its place alone, in the header's state row directly after the
-    // P0-P3 tag, with its title in its name and its tooltip: no word of the header says
-    // "Advances", and no row of the header is the priorities'. The details row under it, which
-    // scrolls sideways, holds none of them.
+    // Each priority is a chip of its place alone, with its title in its name and its tooltip, in
+    // the Advances row of the header's Details: that row's name is the only "Advances", and the
+    // header's state row, which holds the issue's own status and P0-P3 tag, holds none of them
+    // (dispatch://INFRA-5200, which moves them from the state row #4316 placed them in).
+    await openIssueDetails(page);
     const header = page.getByTestId("issue-header");
     const stateRow = header.getByTestId("issue-state-actions");
+    const advancesRow = issueDetailsRow(page, "advances");
     const line = chipsLine(page);
     const link = line.getByRole("link", { name: `#1 ${seed.titles[0]}` });
     await expect(link).toBeVisible();
@@ -3063,24 +3077,11 @@ test("an issue's header names the priorities it advances and links to each", asy
     await expect(link).toHaveAttribute("title", seed.titles[0]);
     // An own chip is a filled badge with a solid border; an inherited one, below, is dashed.
     await expect(link.locator("span")).toHaveCSS("border-top-style", "solid");
-    await expect(header).not.toContainText("Advances");
-    const rail = header.getByTestId("issue-metadata-rail");
-    await expect(rail.getByTestId("issue-advances")).toHaveCount(0);
-    expect(
-      await line.evaluate(
-        (element) =>
-          element.previousElementSibling?.querySelector("select")?.getAttribute("aria-label") ??
-          null
-      )
-    ).toBe(`Priority of ${seed.rollout}`);
-    const tagBox = await stateRow.getByLabel(/^Priority of /).boundingBox();
-    const lineBox = await line.boundingBox();
-    expect(lineBox?.x ?? Number.NaN).toBeGreaterThan(tagBox?.x ?? Number.NaN);
-    expect(lineBox?.width ?? Number.POSITIVE_INFINITY).toBeLessThan(120);
-    // That row wraps rather than scrolls at 1440 by 900: nothing of it lies past its edge, and the
-    // chips stand inside it on the tag's line. Below 768 px the state row has no room left on its
-    // first line, so the chips stand first in the details row instead, which scrolls: the first
-    // item of that row, inside the viewport with the row unscrolled, and the state row holds none.
+    await expect(advancesRow).toContainText("Advances");
+    await expect(line).not.toContainText("Advances");
+    await expect(stateRow.getByTestId("issue-advances")).toHaveCount(0);
+    // At 1440 by 900 and on a phone the state row wraps rather than scrolls, and the chips stand
+    // inside their row of Details and inside the viewport.
     for (const size of [WIDE, PHONE]) {
       await page.setViewportSize(size);
       await expect
@@ -3095,42 +3096,37 @@ test("an issue's header names the priorities it advances and links to each", asy
           })
         )
         .toEqual({ overflow: "visible", past: 0, wrap: "wrap" });
-      if (size === PHONE) {
-        await expect(line).toHaveCount(0);
-        const inRail = rail.getByTestId("issue-advances");
-        await expect(inRail.getByRole("link", { name: `#1 ${seed.titles[0]}` })).toBeVisible();
-        expect(
-          await rail.evaluate(
-            (element) => element.firstElementChild?.getAttribute("data-testid") ?? null
-          )
-        ).toBe("issue-advances");
-        expect(await rail.evaluate((element) => element.scrollLeft)).toBe(0);
-        const railBox = await rail.boundingBox();
-        const inRailBox = await inRail.boundingBox();
-        const right = (inRailBox?.x ?? Number.NaN) + (inRailBox?.width ?? 0);
-        expect(inRailBox?.x ?? Number.NaN).toBeGreaterThanOrEqual(0);
-        expect(right).toBeLessThanOrEqual((railBox?.x ?? Number.NaN) + (railBox?.width ?? 0));
-        expect(right).toBeLessThanOrEqual(PHONE.width);
-      } else {
-        const rowBox = await stateRow.boundingBox();
-        const chipsBox = await line.boundingBox();
-        expect((chipsBox?.x ?? Number.NaN) + (chipsBox?.width ?? 0)).toBeLessThanOrEqual(
-          (rowBox?.x ?? Number.NaN) + (rowBox?.width ?? 0)
-        );
-        const statusBox = await stateRow.getByLabel("Status", { exact: true }).boundingBox();
-        const statusBottom = (statusBox?.y ?? Number.NaN) + (statusBox?.height ?? 0);
-        expect(chipsBox?.y ?? Number.NaN).toBeLessThan(statusBottom);
-      }
+      const rowBox = await advancesRow.boundingBox();
+      const chipsBox = await line.boundingBox();
+      const right = (chipsBox?.x ?? Number.NaN) + (chipsBox?.width ?? 0);
+      expect(chipsBox?.x ?? Number.NaN).toBeGreaterThanOrEqual(0);
+      expect(right).toBeLessThanOrEqual((rowBox?.x ?? Number.NaN) + (rowBox?.width ?? 0));
+      expect(right).toBeLessThanOrEqual(size.width);
       await expect.poll(() => documentOverflow(page)).toBeLessThanOrEqual(0);
+      if (size === PHONE) {
+        // On a phone the picker's square stands 8 px after the last chip's edge, though the
+        // chips sit inside their capped group's element (`PRIORITY_TRIGGER_AFTER_CHIP`).
+        const gap = await line.evaluate((element) => {
+          const chips = element.querySelectorAll('[data-layout-group="advances"] > a > span');
+          const chip = chips.item(chips.length - 1)?.getBoundingClientRect();
+          const square = element
+            .querySelector('button[aria-label="Edit priorities"] > span')
+            ?.getBoundingClientRect();
+          return chip === undefined || square === undefined ? null : square.left - chip.right;
+        });
+        expect(gap).not.toBeNull();
+        expect(Math.abs((gap ?? Number.NaN) - 8)).toBeLessThanOrEqual(1);
+      }
     }
     await priorityPage(page);
     await link.click();
     await expect(page).toHaveURL(`/priorities/${seed.ids[0]}`);
     await expect(titleHeading(page)).toHaveText(seed.titles[0]);
 
-    // An issue that advances none carries no line at all: no label, no name, only the trigger of
-    // the picker that places it under a priority.
+    // An issue that advances none carries no chip and no word of its own, only the trigger of the
+    // picker that places it under a priority.
     await page.goto(`/issues/${seed.clock}`);
+    await openIssueDetails(page);
     await expect(chipsLine(page).getByRole("link")).toHaveCount(0);
     await expect(chipsLine(page)).not.toContainText("Advances");
     await expect(page.getByRole("button", { name: "Edit priorities" })).toBeVisible();
@@ -3139,6 +3135,7 @@ test("an issue's header names the priorities it advances and links to each", asy
     // that relation is the ancestor's, and a relation on a child places nothing above it. The
     // row the child could add is read first, so the absence is read off a list that has loaded.
     await page.goto(`/issues/${seed.child}`);
+    await openIssueDetails(page);
     const inherited = chipsLine(page);
     const inheritedChip = inherited.getByRole("link", { name: `#3 ${seed.titles[2]}` });
     await expect(inheritedChip).toBeVisible();
@@ -3264,9 +3261,10 @@ test("a person places an issue under a priority from the issue and takes it off 
     const page = await context.newPage();
     await priorityPage(page);
     await page.goto(`/issues/${seed.clock}`);
+    await openIssueDetails(page);
 
-    // The picker after the chips in the header's state row, as the labels' is in the row under
-    // it: a tick stages the set and the close writes it.
+    // The picker after the chips in the Advances row of the header's Details, as the labels' is
+    // after theirs: a tick stages the set and the close writes it.
     const picker = chipsLine(page).getByRole("button", { name: "Edit priorities" });
     const option = page
       .getByRole("listbox", { name: "Priorities options" })
@@ -3291,6 +3289,7 @@ test("a person places an issue under a priority from the issue and takes it off 
 
     // Taken off from the same picker, and gone from both ends after a reload.
     await page.goto(`/issues/${seed.clock}`);
+    await openIssueDetails(page);
     await expect(named).toBeVisible();
     await picker.click();
     await expect(option).toHaveAttribute("aria-selected", "true");
@@ -3344,6 +3343,7 @@ test("another person's delete of a priority leaves an open issue page, whose nex
     await reader.evaluate(() => {
       document.documentElement.dataset.heldOpen = "yes";
     });
+    await openIssueDetails(reader);
     const line = reader.getByTestId("issue-advances");
     const kept = line.getByRole("link", { name: `#1 ${seed.titles[0]}` });
     const deleted = line.locator(`a[href="/priorities/${seed.ids[2]}"]`);
@@ -3464,7 +3464,9 @@ type TableField = "description" | "title";
 
 /** One write of the field the page sent, with its answer once it came. */
 interface LoggedWrite {
-  readonly expected: string | undefined;
+  /** The texts the write named as the ones it may go over: its `expected`, one string or a list
+   *  of them, as a list; empty where it named none. */
+  readonly expected: readonly string[];
   readonly text: string | undefined;
   /** Whether the reader's press of Use my text made it. */
   readonly use: boolean;
@@ -3526,9 +3528,9 @@ async function tableCell(page: Page, field: TableField, title: string): Promise<
     if (request.method() !== "PATCH" || !request.url().endsWith(`/api/v1/priorities/${made.id}`))
       return;
     const body = request.postDataJSON() as Record<string, unknown>;
-    const expected = (body.expected as Record<string, string> | undefined)?.[field];
+    const named = (body.expected as Record<string, string | string[]> | undefined)?.[field];
     const write: LoggedWrite = {
-      expected,
+      expected: named === undefined ? [] : typeof named === "string" ? [named] : named,
       text: body[field] as string | undefined,
       use: cell.using,
     };
@@ -3616,7 +3618,7 @@ async function useMyText(cell: TableCell): Promise<void> {
 }
 
 /** Rule 1 and rule 5 over every write the page sent: a write the server took that named another
- *  person's text as the one it replaced was Use my text's, or named a text the field had taken as
+ *  person's text as one it may replace was Use my text's, or named a text the field had taken as
  *  its start, and no write carries the escapes a reading written back as markdown leaves. */
 function checkWrites(cell: TableCell): void {
   const soft = expect.configure({ soft: true });
@@ -3624,9 +3626,7 @@ function checkWrites(cell: TableCell): void {
     (write) =>
       write.status === 200 &&
       !write.use &&
-      write.expected !== undefined &&
-      cell.others.includes(write.expected) &&
-      !cell.taken.includes(write.expected)
+      write.expected.some((text) => cell.others.includes(text) && !cell.taken.includes(text))
   );
   soft(overwrote, "no write of hers but Use my text replaced another person's text").toEqual([]);
   soft(
@@ -3777,22 +3777,26 @@ async function holdTableWrites(cell: TableCell) {
 
 /** Answers each write of the field 503, with a second's Retry-After, until `stop` presses the
  *  shell's Stop trying for it: the write ends with no answer. Where `reaches` is set, the first
- *  try reaches the server, which takes it, and only its answer is lost. Set before she types. */
+ *  try reaches the server, which takes it, and only its answer is lost. Set before she types. A
+ *  try is counted (`tried`) once its 503 is sent: `stop` goes on, and unroutes, only then. An
+ *  unroute while a try's handler still waits on the server's answer hands that route on
+ *  (Playwright continues a route in flight whose handler is removed), and the handler's
+ *  `route.fulfill` then throws "Route is already handled!". */
 async function refuseTableWrites(cell: TableCell, reaches: boolean) {
   let first = true;
   let tried = 0;
   await cell.page.route(`**/api/v1/priorities/${cell.id}`, async (route) => {
     if (route.request().method() !== "PATCH") return route.fallback();
-    tried += 1;
     if (first && reaches) {
       first = false;
       await route.fetch();
     }
-    return route.fulfill({
+    await route.fulfill({
       headers: { "Retry-After": "1" },
       json: { code: "DATABASE_BUSY", error: "the database is too busy to take this request" },
       status: 503,
     });
+    tried += 1;
   });
   return {
     stop: async () => {
@@ -3810,6 +3814,83 @@ async function lateThenStop(cell: TableCell, tried: () => number): Promise<void>
   const stop = pendingWrites(cell.page).getByRole("button", { exact: true, name: "Stop trying" });
   await expect(stop.first()).toBeVisible();
   await stop.first().click();
+}
+
+/** Holds each read of the priorities the page sends, `GET /api/v1/priorities` with no query,
+ *  from her first write of the field until her next one leaves after `stopped`: the first write
+ *  of the field the page sends once the row has said her write stopped. It stands for a live feed
+ *  slow to tell the page of her stopped write, so her next write goes before the page has read
+ *  what that write left on the server. A read with a query, as the rail's counts
+ *  (`?summary=true`), and a read of one priority's history go on unheld. The page closes at the
+ *  end of every row, failed or not, and its close lets the held reads go too, so a row that fails
+ *  leaves none held. Set before she types. */
+async function holdTableReads(cell: TableCell) {
+  let armed = false;
+  let stopped = false;
+  const release = Promise.withResolvers<void>();
+  await cell.page.route("**/api/v1/priorities", async (route) => {
+    if (armed && route.request().method() === "GET") await release.promise;
+    return route.fallback();
+  });
+  cell.page.on("request", (request) => {
+    if (request.method() !== "PATCH" || !request.url().endsWith(`/api/v1/priorities/${cell.id}`))
+      return;
+    if (stopped) release.resolve();
+    else armed = true;
+  });
+  cell.page.once("close", () => release.resolve());
+  return {
+    stopped: () => {
+      stopped = true;
+    },
+  };
+}
+
+/** Answers each write of the field that names a list of texts it may go over as a build of
+ *  Dispatch from before the list does, while a deploy rolls out: `400 INVALID_JSON`, writing
+ *  nothing (the answer is that build's own, read from it at main fe4c8f97). A write naming one
+ *  text goes on to the server. Matched by a predicate, so `refuseTableWrites`' unroute of the
+ *  field's path leaves it standing. Set before she types. */
+async function olderDispatch(cell: TableCell): Promise<void> {
+  await cell.page.route(
+    (url) => url.pathname === `/api/v1/priorities/${cell.id}`,
+    async (route) => {
+      if (route.request().method() !== "PATCH") return route.fallback();
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      const named = (body.expected as Record<string, unknown> | undefined)?.[cell.field];
+      if (!Array.isArray(named)) return route.fallback();
+      return route.fulfill({
+        json: {
+          code: "INVALID_JSON",
+          error: `invalid JSON body: json: cannot unmarshal array into Go struct field patchPriorityInput.expected.${cell.field} of type string`,
+        },
+        status: 400,
+      });
+    }
+  );
+}
+
+/** Presses each Retry the shell offers, newest line first, at most `most` times, waiting after
+ *  each press for that write's answer. */
+async function retryEach(cell: TableCell, most: number): Promise<void> {
+  const retry = pendingWrites(cell.page).getByRole("button", { exact: true, name: "Retry" });
+  for (let pressed = 0; pressed < most; pressed++) {
+    // Read once the shell's line has come to rest: right after a Stop, the stopped line may not
+    // show its Retry yet.
+    const offered = await settledValue("the Retries the shell offers", () => retry.count());
+    if (offered === 0) break;
+    const answered = cell.writes.filter((write) => write.status !== undefined).length;
+    await retry.last().click();
+    // The Retry's write is answered, or the shell lets it go and its line leaves.
+    await expect
+      .poll(
+        async () =>
+          cell.writes.filter((write) => write.status !== undefined).length > answered ||
+          (await retry.count()) < offered,
+        { message: "the Retry's write was answered or let go", timeout: 15_000 }
+      )
+      .toBe(true);
+  }
 }
 
 const tableCells: {
@@ -4094,6 +4175,26 @@ const tableCells: {
     },
   },
   {
+    field: "description",
+    name: "a write whose answer was lost stopped, she edits again before the page reads the priorities",
+    slow: true,
+    run: async (cell) => {
+      const busy = await refuseTableWrites(cell, true);
+      // The server takes her first write, and the page's reads of the priorities wait from then
+      // until her next write leaves, as they would behind a live feed slow to tell the page of
+      // the write: her next write goes before the page has read the text the stopped one left
+      // on the server. Had it named only the text the field last read, it would name the one
+      // from before her stopped write, which the server no longer holds, and be refused 409 as
+      // another person's change; it names her texts whose end is unknown too (rule 1), and lands.
+      const reads = await holdTableReads(cell);
+      await typeAndLeave(cell, " five-j");
+      await busy.stop();
+      reads.stopped();
+      await typeAndLeave(cell, " five-k");
+      await checkClean(cell, " five-j five-k");
+    },
+  },
+  {
     field: "title",
     name: "a title write that never reached the server stopped, she edits again",
     slow: true,
@@ -4350,6 +4451,96 @@ const tableCells: {
       await cell.page.unroute(`**/api/v1/priorities/${cell.id}`);
       await typeAndLeave(cell, " five-h");
       await checkClean(cell, " five-g five-h");
+    },
+  },
+  {
+    field: "description",
+    name: "a write stopped while out lands late, she edits again before the page reads the priorities",
+    slow: true,
+    run: async (cell) => {
+      const late = Promise.withResolvers<void>();
+      let tried = 0;
+      await cell.page.route(`**/api/v1/priorities/${cell.id}`, async (route) => {
+        if (route.request().method() !== "PATCH") return route.fallback();
+        tried += 1;
+        await late.promise;
+        // The page gave the write up; it reaches the server all the same, as a slow network's
+        // would, and its answer goes nowhere.
+        await route.fetch().catch(() => undefined);
+        await route.abort().catch(() => undefined);
+      });
+      // Her stopped write lands late, and the page's reads of the priorities wait from her first
+      // write until her next one leaves, as they would behind a live feed slow to tell the page
+      // of the landing: her next write goes before the page has read her late text. Had it named
+      // only the text the field last read, it would name the one from before her stopped write,
+      // which the server no longer holds, and be refused 409 as another person's change; it
+      // names her texts whose end is unknown too (rule 1), and lands.
+      const reads = await holdTableReads(cell);
+      await typeAndLeave(cell, " five-l");
+      await lateThenStop(cell, () => tried);
+      late.resolve();
+      await expect.poll(() => tableStored(cell), { timeout: 15_000 }).toContain(" five-l");
+      await cell.page.unroute(`**/api/v1/priorities/${cell.id}`);
+      reads.stopped();
+      await typeAndLeave(cell, " five-m");
+      await checkClean(cell, " five-l five-m");
+    },
+  },
+  // A rolling deploy (R5): an older Dispatch takes only one text. A write that names a list and
+  // stopped is sent again by its Retry, or by her Retry after a reload, and lands as a fresh write
+  // that names a list does: the older build's refusal of the list writes nothing, and the write
+  // goes once more naming one text.
+  {
+    field: "description",
+    name: "an older Dispatch serves: her second write names a list and stops, then she presses its Retry",
+    slow: true,
+    run: async (cell) => {
+      await olderDispatch(cell);
+      const first = await refuseTableWrites(cell, false);
+      await typeAndLeave(cell, " six-a");
+      await first.stop();
+      const second = await refuseTableWrites(cell, false);
+      await typeAndLeave(cell, " six-b");
+      await second.stop();
+      expect(
+        cell.writes.some(
+          (write) => write.expected.length > 1 && (write.text ?? "").includes(" six-b")
+        ),
+        "her second write named a list"
+      ).toBe(true);
+      await expect(
+        pendingWrites(cell.page).getByRole("button", { exact: true, name: "Retry" }).first(),
+        "the shell offers her stopped writes' Retry"
+      ).toBeVisible();
+      await retryEach(cell, 4);
+      await expect
+        .poll(() => tableStored(cell), { message: "her last text landed", timeout: 15_000 })
+        .toContain(" six-a six-b");
+      checkWrites(cell);
+    },
+  },
+  {
+    field: "description",
+    name: "an older Dispatch serves: her second write names a list and stops, she reloads and presses its Retry",
+    slow: true,
+    run: async (cell) => {
+      await olderDispatch(cell);
+      const first = await refuseTableWrites(cell, false);
+      await typeAndLeave(cell, " six-c");
+      await first.stop();
+      const second = await refuseTableWrites(cell, false);
+      await typeAndLeave(cell, " six-d");
+      await second.stop();
+      await cell.page.reload();
+      await expect(
+        pendingWrites(cell.page).getByRole("button", { exact: true, name: "Retry" }).first(),
+        "the shell offers her stopped writes' Retry after a reload"
+      ).toBeVisible();
+      await retryEach(cell, 4);
+      await expect
+        .poll(() => tableStored(cell), { message: "her last text landed", timeout: 15_000 })
+        .toContain(" six-c six-d");
+      checkWrites(cell);
     },
   },
 ];

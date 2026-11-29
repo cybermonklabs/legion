@@ -68,17 +68,6 @@ function namesCheck(args: Readonly<Record<string, unknown>>): boolean {
   return args["check_opened_at"] !== undefined;
 }
 
-/** The input gate effect of a successful call. A look's report leaves phase input open. */
-export function phaseInputAfter(
-  op: string,
-  args: { readonly check_opened_at?: unknown }
-): "phase-closed" | "update-answered" | undefined {
-  if (op === "ready_for_update") return "update-answered";
-  if (op === "request_backward_move" || (op === "handoff_complete" && !namesCheck(args)))
-    return "phase-closed";
-  return undefined;
-}
-
 /** A string field `op` requires: present, and not blank. The value is passed on as it was sent. */
 const requiredString = (op: PhaseOp, field: string) => {
   const message = `${op} requires ${field}`;
@@ -327,12 +316,12 @@ export const PHASE_OP_SENTENCES = {
     "read_record returns the record of `issue` from the daemon's record route for that issue, your own issue when you leave `issue` out. " +
     "A held issue names in `heldFrom` the phase the hold took it out of, and in `holdReason` why it is held when its hold has a reason: " +
     "`escalated` (its architect sent it to the controller), `task-stopped` (its owner stopped its task with stop_task) or `children` (it " +
-    "waits, before its retro, for the issues beneath it). A failed claim carries `failure`: the " +
+    "waits, before its retro, for the issues beneath it, the roots that rest on its approval or its open Dispatch children). A failed claim carries `failure`: the " +
     "`cause` word for what failed it, the `detail` sentence beside that word, `at`, when it failed, and " +
     "`attempts`, the four counts it failed with. A todo written on a held root releases the hold and starts " +
     "that phase again, as the architect's retry_or_escalate with retry does, but a root held `task-stopped` starts its task again at its " +
     "first step (a task that never started waits for its gate and its line, as any task does before its first step), and a root held " +
-    "`children` stays held until the issues beneath it close. ",
+    "`children` stays held until none of those holds it any longer. ",
   readReleaseRecords:
     "read_release_records returns this deployment's idle-release records from `since` (an RFC 3339 time) on, read with this session's own claim: " +
     "every release, resume and hold the daemon recorded, and over them the counts of releases, of the releases among them that suspended no " +
@@ -387,7 +376,7 @@ export function legionToolDescription(host: {
     "handoff_complete (phase workers alone: the daemon refuses an architect's completion, with ACCEPTANCE_IS_SIGN_OFF where nothing else refuses it first, since an architect accepts with sign_off; " +
     "the daemon accepts a completion only from the role working the issue's current phase, " +
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
-    "and the checking role's report naming its production check with `check_opened_at`) reports this phase complete: `summary` (two sentences for the " +
+    "and the checking role's report naming its production check with `check_opened_at`, or the report of the retro Legion runs after the close, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
     "architect), `verdict` pass|fail from the tester alone on a phase completion (the daemon refuses a verdict from " +
     "any other role there) and pass|pending|fail on a production check report (pending: production does not carry the merge " +
     "yet, or carries it with a requirement only the deploy can show still unobserved and a look still to follow; on the check's last look, only for an issue with no such requirement). " +
@@ -412,6 +401,8 @@ export function legionToolDescription(host: {
     `The completion that ends the retro carries \`plan_rating\` (${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST}) and \`plan_reason\`, as ` +
     "skill://legion-retro says, and the daemon refuses a completion that breaks that skill's rating rule " +
     "(PLAN_RATING_REQUIRED, PLAN_RATING_UNEXPECTED or PLAN_RATING_INPUT). " +
+    "The report of a retro that Legion runs after the issue's close carries `summary`, `plan_rating` and `plan_reason` and no `verdict`: " +
+    "it needs no handoff and no commit, and the daemon refuses it when that retro is not open (RETRO_NOT_OPEN) or is another agent's (RETRO_AGENT_MISMATCH). " +
     "The daemon refuses " +
     "HANDOFF_SESSION_MISMATCH (another session wrote the record), HANDOFF_NOT_NEW (the record is the one you named for your previous phase: " +
     "write this phase's handoff), " +
@@ -424,7 +415,10 @@ export function legionToolDescription(host: {
     "daemon takes your answer for that round alone. The reviewer creates no commit and pushes nothing, so each commit " +
     "and push this description names is not its own, and the merger pushes the merge of the base it made. Push every commit you want kept to the issue branch " +
     "first. Then let each subagent and each background job that you started finish, or stop it. Commit and push what it made " +
-    "before you answer. The daemon replaces the pod and its disk when the round ends. The round ends at the moment the message " +
+    "before you answer. The daemon replaces the pod and its disk when the round ends. A kept volume stays with its Sandbox " +
+    "through the round, but a reset or a change of its disk shape still deletes it, so push first there too. If the daemon " +
+    "finds work that origin does not hold, it keeps the pod and says so; push that work. A round over a drift that breaks the " +
+    "pod replaces the pod anyway. The round ends at the moment the message " +
     "names. It can end earlier, once every role has answered, no role is in a turn and each role's last report names no running " +
     "subagent or background job. No answer delays that moment, and the end of a turn is no answer. If a subagent or a background " +
     "job finishes after you answer, commit and push what it made. Then call ready_for_update again with the same round. " +
@@ -585,9 +579,13 @@ export async function readBuild(runtime: {
  * verdict, a phase call's pending or wake_at without check_opened_at, a named
  * report's return_to, the issue a completion or move names, or a refused handoff report.
  * A daemon refusal throws its code and sentence. Only check_opened_at selects a look report:
- * it goes straight to the daemon with no record or commit lookup. A step completion reads the
- * issue's phase to find its handoff, never to decide the call's meaning. The daemon decides
- * check state, role, served look and last-look wake rules; a plan rating is sent as given.
+ * it goes straight to the daemon with no record or commit lookup. Without it, the tool reads the
+ * issue's phase: on a `done` issue, a completion carrying a plan rating and no verdict is posted
+ * as the report of the retro Legion runs after the close with no handoff or commit lookup (the
+ * daemon decides from the claim's own assignment whether it serves that retro); every other call
+ * without check_opened_at follows the step completion path and reads the issue's phase to find
+ * its handoff, never to decide the call's meaning. The daemon decides check state, role, served
+ * look and last-look wake rules; a plan rating is sent as given.
  */
 export async function executePhaseOp(
   runtime: PhaseOpRuntime,
@@ -765,8 +763,8 @@ const percentile = (sorted: readonly number[], share: number): number | null =>
  * role to the first wake of its pod, and to `asOf` for one nothing has woken yet, since that pod
  * is gone now. A pod's roles wake one resume each, so the first of them ends the release. A
  * resume names the release it ended, except a wake a project pause held, which names none
- * (`release` 0, `PodRecords.TakePodWake` in `packages/daemon/internal/store/wake.go`). A held wake
- * therefore ends every release of its issue that came before it, where no resume that names the
+ * (`release` 0, `PodRecords.TakePodWake` in `packages/daemon/internal/store/wake_take.go`). A held
+ * wake therefore ends every release of its issue that came before it, where no resume that names the
  * release came sooner: a pod released before a pause and woken during it would otherwise be
  * charged to `asOf` at every read, for ever. The release ends at the wake's own moment, which is
  * when the pod was wanted again. The pod stays gone from there until the project runs again, and
@@ -928,9 +926,21 @@ async function completeHandoff(
       "handoff_complete's wake_at reports a production check. Send check_opened_at with the time from the look task or check.openedAt from read_record. A step's completion carries no wake."
     );
   }
+  const record = await recordFrom(daemon, claim.issue);
+  // A completion on a done issue carrying a rating of the plan and no verdict is the report of the
+  // retro Legion runs after the close: a retro after a close writes no handoff and pushes nothing,
+  // so no record or commit is looked up, and the daemon decides from the claim's own assignment
+  // whether it serves that retro.
+  if (record.phase === "done" && rating !== undefined && args.verdict === undefined) {
+    return daemon.handoffComplete({
+      grantId: await mintClaimGrant(daemon, claim),
+      summary: args.summary,
+      verdict: "",
+      ...rating,
+    });
+  }
   // The record and the commit are found before the grant is minted. The phase is the issue
   // record's, the role the claim's.
-  const record = await recordFrom(daemon, claim.issue);
   const report = await runtime.handoffReport(record.phase, claim.role);
   return daemon.handoffComplete({
     grantId: await mintClaimGrant(daemon, claim),

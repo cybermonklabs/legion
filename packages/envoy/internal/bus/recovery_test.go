@@ -28,14 +28,30 @@ func startNATS(t *testing.T) (*testnats.Server, string) {
 	return testnats.Start(t)
 }
 
-// waitFor waits for cond, asking it every 250 ms, and fails the test naming desc if it never holds.
-// The wait ends on cond, bounded only by the test binary's deadline (testwait.UntilPolling): each
-// caller waits for a connection, a delivery, a log line or a server's state that a loaded machine
-// delays without anything being wrong. A fixed span each caller passed ended about 90 calls in
-// this package early on a slow machine before.
+// waitFor waits for cond, asking it at the shared wait's pace, and fails the test naming desc if it
+// never holds. The wait ends on cond, bounded only by the test binary's deadline (testwait.Until):
+// each caller waits for a connection, a delivery, a log line or a server's state that a loaded
+// machine delays without anything being wrong. A fixed span each caller passed ended about 90 calls
+// in this package early on a slow machine before.
 func waitFor(t *testing.T, desc string, cond func() bool) {
 	t.Helper()
-	testwait.UntilPolling(t, 250*time.Millisecond, desc, func() (struct{}, bool) { return struct{}{}, cond() })
+	testwait.Until(t, desc, func() (struct{}, bool) { return struct{}{}, cond() })
+}
+
+// failIfReturned fails t at once when answered holds the answer of call, and prints that answer.
+// call runs on a goroutine of the test, and only while it runs does it make the fact the row waits
+// for (what). So a wait for that fact calls this before each reading: a call that has returned
+// makes no more of it, and a wait that read the fact alone would run on until testwait gives up
+// near the test binary's deadline, naming what and not the answer. An answer that is a struct
+// keeps its error in an exported field: fmt prints the text of an error it reaches through an
+// exported field, and only the address of one it reaches through an unexported field.
+func failIfReturned[A any](t *testing.T, call, what string, answered <-chan A) {
+	t.Helper()
+	select {
+	case answer := <-answered:
+		t.Fatalf("%s returned before %s, and answered %+v", call, what, answer)
+	default:
+	}
 }
 
 func subscribeAllNotifications(client *bus.Client, handler natsgo.MsgHandler, opts ...natsgo.SubOpt) (*natsgo.Subscription, error) {
@@ -98,16 +114,11 @@ func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
 				})
 			}()
 
-			select {
-			case err := <-result:
-				if err == nil {
-					t.Fatal("publish unexpectedly succeeded without NATS")
-				}
-				if elapsed := time.Since(started); elapsed > 6*time.Second {
-					t.Fatalf("publish returned after %s, want a bounded reconnect within 6s", elapsed)
-				}
-			case <-time.After(6 * time.Second):
-				t.Fatal("publish remained blocked after the reconnect deadline")
+			if err := testwait.Receive(t, "the publish without NATS to return", result); err == nil {
+				t.Fatal("publish unexpectedly succeeded without NATS")
+			}
+			if elapsed := time.Since(started); elapsed > 6*time.Second {
+				t.Fatalf("publish returned after %s, want a bounded reconnect within 6s", elapsed)
 			}
 		})
 	}
@@ -265,13 +276,8 @@ func TestReconnectHooksRunWhileTheDurableCannotBind(t *testing.T) {
 			if err := tc.reconnect(client); err != nil {
 				t.Fatalf("reconnect: %v", err)
 			}
-			select {
-			case conn := <-hooked:
-				if conn != client.Conn {
-					t.Fatal("the reconnect hook ran on a connection the client no longer has")
-				}
-			case <-time.After(15 * time.Second):
-				t.Fatal("the reconnect hook never ran while the durable refuses the bind")
+			if conn := testwait.Receive(t, "the reconnect hook to run while the durable refuses the bind", hooked); conn != client.Conn {
+				t.Fatal("the reconnect hook ran on a connection the client no longer has")
 			}
 			if client.SubOK() {
 				t.Fatal("SubOK reports the durable bound while another connection holds it")
@@ -331,19 +337,11 @@ func TestReconnectHooksRunOneAtATimeOnceForEachEventBetweenRuns(t *testing.T) {
 	})
 
 	client.Conn.Close()
-	select {
-	case <-ended:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the hooks never ran on the connection the recovery dialed")
-	}
+	testwait.Receive(t, "the hooks to run on the connection the recovery dialed", ended)
 	if err := client.Conn.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect the replacement in place: %v", err)
 	}
-	select {
-	case <-ended:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the hooks never ran for the in-place reconnect")
-	}
+	testwait.Receive(t, "the hooks to run for the in-place reconnect", ended)
 	// The recovery keeps retrying the refused restore, one attempt at a time, and each attempt asks
 	// rewatch for a run before it logs its failure. An attempt that begins after the reconnect's run
 	// has ended finds what every later attempt finds, both events covered and no event since, and the
@@ -394,16 +392,12 @@ func TestAFailedRunOfTheReconnectHooksRunsAgainWithoutAnotherConnectionEvent(t *
 	}
 	var recoveryGoroutine uint64
 	for run := 1; run <= 2; run++ {
-		select {
-		case got := <-ran:
-			if got.conn != client.Conn {
-				t.Fatalf("run %d of the reconnect hooks was on a connection the client no longer has", run)
-			}
-			if run == 2 {
-				recoveryGoroutine = got.goroutine
-			}
-		case <-time.After(15 * time.Second):
-			t.Fatalf("the reconnect hooks ran %d time(s) after an in-place reconnect whose first run failed; want them run again", run-1)
+		got := testwait.Receive(t, fmt.Sprintf("run %d of the reconnect hooks after an in-place reconnect whose first run failed", run), ran)
+		if got.conn != client.Conn {
+			t.Fatalf("run %d of the reconnect hooks was on a connection the client no longer has", run)
+		}
+		if run == 2 {
+			recoveryGoroutine = got.goroutine
 		}
 	}
 	if reconnects := client.Conn.Stats().Reconnects; reconnects != 1 {
@@ -445,12 +439,7 @@ func TestAConnectionThatClosesAsARecoveryEndsIsRecovered(t *testing.T) {
 	})
 
 	client.Conn.Close()
-	var dialed *natsgo.Conn
-	select {
-	case dialed = <-running:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the recovery never ran the hooks on the connection it dialed")
-	}
+	dialed := testwait.Receive(t, "the recovery to run the hooks on the connection it dialed", running)
 	dialed.Close()
 	// The closed callback runs on the connection's callback goroutine and starts its recovery at
 	// once; a second is ample for that recovery to find the first still running.
@@ -496,8 +485,8 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 	})
 	var delivered atomic.Int32
 	type bindResult struct {
-		err error
-		at  time.Time
+		Err error
+		At  time.Time
 	}
 	bound := make(chan bindResult, 1)
 
@@ -508,34 +497,28 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 			delivered.Add(1)
 			_ = msg.Ack()
 		}, natsgo.Bind(bus.Stream, consumer), natsgo.ManualAck())
-		bound <- bindResult{err: err, at: time.Now()}
+		bound <- bindResult{Err: err, At: time.Now()}
 	}()
-	select {
-	case <-proxy.swallowed:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the bind's consumer lookup never reached the link")
-	}
+	waitFor(t, "the bind's consumer lookup to reach the link", func() bool {
+		failIfReturned(t, "the bind", "its consumer lookup reached the link", bound)
+		select {
+		case <-proxy.swallowed:
+			return true
+		default:
+			return false
+		}
+	})
 	dropped := time.Now()
 	proxy.drop()
 
-	var hookedAt time.Time
-	select {
-	case hookedAt = <-hooked:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the reconnect hooks never ran")
-	}
-	var bind bindResult
-	select {
-	case bind = <-bound:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the bind whose lookup was lost never returned")
-	}
-	if bind.err == nil {
+	hookedAt := testwait.Receive(t, "the reconnect hooks to run", hooked)
+	bind := testwait.Receive(t, "the bind whose lookup was lost to return", bound)
+	if bind.Err == nil {
 		t.Fatal("the bind whose lookup the link lost succeeded, so nothing was in flight across the reconnect")
 	}
-	if !hookedAt.Before(bind.at) {
+	if !hookedAt.Before(bind.At) {
 		t.Fatalf("the reconnect hooks ran %s after the link dropped, %s after the bind in flight gave up (%v); want them run while it was still in flight",
-			hookedAt.Sub(dropped).Round(time.Millisecond), hookedAt.Sub(bind.at).Round(time.Millisecond), bind.err)
+			hookedAt.Sub(dropped).Round(time.Millisecond), hookedAt.Sub(bind.At).Round(time.Millisecond), bind.Err)
 	}
 
 	waitFor(t, "the recovery to bind the registration the lost bind left", client.SubOK)
@@ -854,13 +837,8 @@ func TestReconnectHookRunsAfterReconnect(t *testing.T) {
 	if err := client.Conn.ForceReconnect(); err != nil {
 		t.Fatalf("force reconnect: %v", err)
 	}
-	select {
-	case conn := <-hookRan:
-		if conn != client.Conn {
-			t.Fatal("reconnect hook received a stale connection")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("reconnect hook did not run")
+	if conn := testwait.Receive(t, "the reconnect hook to run", hookRan); conn != client.Conn {
+		t.Fatal("reconnect hook received a stale connection")
 	}
 }
 
@@ -886,13 +864,8 @@ func TestDisconnectHookRunsBeforeTheReconnectHook(t *testing.T) {
 		t.Fatalf("force reconnect: %v", err)
 	}
 	for _, want := range []string{"disconnected", "reconnected"} {
-		select {
-		case got := <-events:
-			if got != want {
-				t.Fatalf("hook ran %q, want %q next", got, want)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatalf("the %s hook did not run", want)
+		if got := testwait.Receive(t, "the "+want+" hook to run", events); got != want {
+			t.Fatalf("hook ran %q, want %q next", got, want)
 		}
 	}
 }
@@ -932,9 +905,12 @@ func TestJetStreamPublishDeduplicatesAStableEnvelopeDestination(t *testing.T) {
 	}
 }
 
-// The Go Legion daemon publishes its controller notices on notifications.legion.<project>.controller,
-// one name of the notifications.legion.<project>.<name> family, through the listener's publish route. That route publishes to JetStream, so the stream must carry
-// the subject; outside every stream subject JetStream has no responder and the route answers 500.
+// A Go Legion daemon of an earlier release publishes its controller notices on
+// notifications.legion.<project>.controller, one name of the notifications.legion.<project>.<name>
+// family, through the listener's publish route; a current daemon publishes them to the
+// controller's role topic, and its workflow notices to each architect's. That route publishes to
+// JetStream, so the stream must carry the subject; outside every stream subject JetStream has no
+// responder and the route answers 500.
 // The retained copy is not a replay for a pane: a pane subscribes over core NATS and gets only what
 // is published while it is subscribed.
 func TestJetStreamPublishRetainsLegionIssueNotices(t *testing.T) {
@@ -1025,10 +1001,10 @@ func closedConnectionIsReplacedOnce(t *testing.T, through func(uri string) []bus
 		return len(byName()[name])
 	}
 	// settle waits for the server to hold want of the client's connections, bounded only by the test
-	// binary's deadline (testwait.UntilPolling), and fails with the count it last read.
+	// binary's deadline (testwait.Until), and fails with the count it last read.
 	settle := func(want int, when string) {
 		t.Helper()
-		testwait.UntilPolling(t, 100*time.Millisecond, fmt.Sprintf("%d connection(s) open %s", want, when), func() (int, bool) {
+		testwait.Until(t, fmt.Sprintf("%d connection(s) open %s", want, when), func() (int, bool) {
 			open := connections()
 			return open, open == want
 		})
@@ -1138,15 +1114,8 @@ func TestARefusedStartLeavesNoConnectionOpen(t *testing.T) {
 	if got := logs.count(name, "envoy nats recovery attempt"); got != 0 {
 		t.Errorf("the recovery the refused start's close began made %d attempt(s), want none", got)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	testwait.UntilPolling(t, 10*time.Millisecond, "the server to hold no connection of the refused start (the last read is the ones it held)", func() ([]uint64, bool) {
 		open := connections()[name]
-		if len(open) == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the server holds connection(s) %v of the refused start, want none", open)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return open, len(open) == 0
+	})
 }

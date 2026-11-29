@@ -215,7 +215,9 @@ func pluginsSourceWords(source string) string {
 
 // pluginsLine is `legion config check`'s plugins line: the pair this daemon would install for a
 // stale-plugin relaunch and where it came from (pluginsSourceWords), or the gap when it knows
-// none. When worker_backends runs any role on Claude Code, the line gains one sentence naming
+// none. A source in URL form is printed as the state shows it (api.PluginSourceOf), without its
+// userinfo, query or fragment, where a private or pre-signed tarball URL carries its credential.
+// When worker_backends runs any role on Claude Code, the line gains one sentence naming
 // those roles: their plugin is the worker image's claude-envoy, which no relaunch installs (the
 // daemon package's stalePluginInstall refuses such a claim), so a plugin-contract change for one
 // of them is answered by a new image.
@@ -223,7 +225,7 @@ func pluginsLine(cfg config.Config) string {
 	line := "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract"
 	if pair, source := daemon.ResolvedPlugins(cfg); pair != nil {
 		line = fmt.Sprintf("plugins: @sjawhar/pi-legion %s @sjawhar/pi-envoy %s (from %s)",
-			pair.PiLegion, pair.PiEnvoy, pluginsSourceWords(source))
+			api.PluginSourceOf(pair.PiLegion), api.PluginSourceOf(pair.PiEnvoy), pluginsSourceWords(source))
 	}
 	// The roles Claude Code may run at all (runtime.Backends), in claim.Roles' order, the default
 	// steps' order: a role worker_backends puts on it is always one of them, since the loader refuses any
@@ -245,7 +247,7 @@ func pluginsLine(cfg config.Config) string {
 // boot makes, through the loader that runs neither GitHub App's private_key_command nor any
 // secretsd read, then every refusal boot makes from the configuration, the environment and the
 // files they name before it writes anything (daemon.CheckStart, the reads boot's own prepare
-// starts with, the daemon's own NATS nkey seed among them, then the store's refusals of a
+// starts with, the daemon's own NATS credential among them, then the store's refusals of a
 // postgres_dsn, which daemon.CheckStart lists), and nothing else: no store connection, no team, no
 // file written, and no process but `mise where <tool>` when a tmux configuration's omp_invocation
 // names a mise tool. Under dispatch_token_broker it reads the transition token's file where the
@@ -253,18 +255,22 @@ func pluginsLine(cfg config.Config) string {
 // (dispatch://INFRA-4425 R1). Each refusal is written to stderr through printRefusal, as `legion
 // start` writes its own, so a URL a refusal quotes loses its query and its userinfo in both
 // commands. The OK line names the design-gate steps the file resolved to, in the order it named
-// them (`design-gate-steps=`, `none` for a deployment that gates none), and each NATS nkey seed's
-// public key when there is one, never the seed.
+// them (`design-gate-steps=`, `none` for a deployment that gates none), each NATS nkey seed's
+// public key when there is one, never the seed, and the account the daemon's service token names
+// (`nats-daemon-service-account=`) when nats_daemon_service_token_file, or
+// NATS_DAEMON_SERVICE_TOKEN_FILE in its place, is set, never the token.
 // Right after it comes one line per loader warning (config.Config.Warnings) — a key the file
 // still sets that this daemon no longer reads, whether a project sets it or the file does at its
 // top level — in the words boot logs it with: what the key would have been refused for, and what
 // to change. A deprecation is the first thing an operator reads that way, and the exit stays 0,
 // since such a key is ignored and never refused.
-// Then two lines per project, in key order: one naming its `production_check` and what the word
+// Then per project, in key order: one line naming its `production_check` and what the word
 // decides (productionCheckLine), so an operator reads back which projects open a production
-// check at a merge, and one naming its `default_steps` (defaultStepsLine), so an operator reads
-// back the steps an issue runs when its owner gives no plan. After them, one line per configured
-// repository rename
+// check at a merge, one naming its `default_steps` (defaultStepsLine), so an operator reads back
+// the steps an issue runs when its owner gives no plan, and, for a project whose
+// `watched_workflows` names entries, one naming each entry with the events it resolved to
+// (watchedWorkflowsLine); a project that names none prints no such line. After them, one line per
+// configured repository rename
 // (`repository_renames`), so an operator reads back what the daemon will treat as one repository
 // before a transfer moves the events onto the new name; a file that configures none prints no
 // such line. Then one line per deployment capability the file alone leaves open, in the words
@@ -285,8 +291,13 @@ func pluginsLine(cfg config.Config) string {
 // `resources:` line names those pods as Burstable (capabilities.Deployment.BurstableLine);
 // a file that sets no lower request prints none, its pods all Guaranteed. Then, when the image
 // probe's attempt budget is derived above slow_command_timeout_seconds (daemon.ProbeBudget), one
-// plain line names the derived bound and why; then one names the repository cache each repository
-// a live record names gets, as the file settles it;
+// plain line names the derived bound and why; then, when the file names
+// runtime.kubernetes.pod.controller_service_account, one names the ServiceAccount the controller's
+// pod runs as beside the one every other pod runs as, and, while the repository cache's bucket is
+// set, the one a repository cache's pod runs as (controllerAccountLine); a file that names no
+// controller account prints no such line, its controller running as
+// runtime.kubernetes.pod.service_account; then one names the repository cache each repository a
+// live record names gets, as the file settles it;
 // then a last plain line names the plugin pair this daemon would install for a stale-plugin
 // relaunch — the file's or the binary's — or, with neither, the gap, and, when worker_backends
 // runs any role on Claude Code, one sentence more saying that such a role's plugin is the image's
@@ -298,20 +309,23 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	if err == nil {
 		applyLinkedPlugins(&cfg)
 	}
-	paneNatsUser, daemonNatsUser := "", ""
+	var checked daemon.CheckedNATS
 	if err == nil {
-		paneNatsUser, daemonNatsUser, err = daemon.CheckStart(cfg, os.LookupEnv)
+		checked, err = daemon.CheckStart(cfg, os.LookupEnv)
 	}
 	if err != nil {
 		printRefusal(stderr, "legion config check", err)
 		return 1
 	}
 	ok := "Config OK: project=" + cfg.Project + " design-gate-steps=" + designGateSteps(cfg.Gates.Steps())
-	if paneNatsUser != "" {
-		ok += " nats-nkey-user=" + paneNatsUser
+	if checked.PaneUser != "" {
+		ok += " nats-nkey-user=" + checked.PaneUser
 	}
-	if daemonNatsUser != "" {
-		ok += " nats-daemon-nkey-user=" + daemonNatsUser
+	if checked.DaemonUser != "" {
+		ok += " nats-daemon-nkey-user=" + checked.DaemonUser
+	}
+	if checked.DaemonServiceAccount != "" {
+		ok += " nats-daemon-service-account=" + checked.DaemonServiceAccount
 	}
 	fmt.Fprintln(stdout, ok)
 	for _, warning := range cfg.Warnings {
@@ -320,6 +334,9 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
 		fmt.Fprintln(stdout, productionCheckLine(key, cfg.Projects[key]))
 		fmt.Fprintln(stdout, defaultStepsLine(key, cfg.Projects[key]))
+		if line := watchedWorkflowsLine(key, cfg.Projects[key]); line != "" {
+			fmt.Fprintln(stdout, line)
+		}
 	}
 	for _, rename := range cfg.RepositoryRenames.Pairs() {
 		fmt.Fprintf(stdout, "repository rename: %s and %s are one repository wherever the daemon compares a name; keep the pair configured for as long as any record names %s\n",
@@ -341,6 +358,9 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 		}
 		if line, derived := daemon.ProbeBudgetLine(cfg); derived {
 			fmt.Fprintln(stdout, line)
+		}
+		if pod := cfg.Runtime.Kubernetes.Pod; pod.ControllerServiceAccount != "" {
+			fmt.Fprintln(stdout, controllerAccountLine(pod, cfg.Runtime.Kubernetes.RepositoryCache))
 		}
 		cache := cfg.Runtime.Kubernetes.RepositoryCache
 		fmt.Fprintf(stdout, "repository cache: a %s volume for each repository a live record names, fetched from GitHub every %d minutes, kept %d hours after no live record names it; its container reserves cpu %s, memory %s, ephemeral storage %s under %s\n",
@@ -374,6 +394,28 @@ func productionCheckLine(key string, project config.Project) string {
 		key, project.ProductionCheckWord(), effect)
 }
 
+// controllerAccountLine is `legion config check`'s line for runtime.kubernetes.pod.controller_service_account,
+// printed only when the file names one (which only `controller: daemon` may): the ServiceAccount the
+// controller's pod runs as, and the one every other pod runs as, the namespace's default when
+// service_account is unset, but a repository cache's pod while the cache's bucket is set, which runs as
+// the cache's own account (runtime.kubernetes.repository_cache.service_account) and is named last.
+// The accounts are named together because each is an identity of its own: a secrets broker that
+// grants the legion-daemon service's secrets by account grants them to the controller only when it
+// names the controller's account for that service too.
+func controllerAccountLine(pod config.PodConfig, cache config.RepositoryCacheConfig) string {
+	others := pod.ServiceAccount + " (runtime.kubernetes.pod.service_account)"
+	if pod.ServiceAccount == "" {
+		others = "the namespace's default (runtime.kubernetes.pod.service_account is unset)"
+	}
+	line := "controller service account: the controller's pod runs as " + pod.ControllerServiceAccount +
+		" (runtime.kubernetes.pod.controller_service_account); "
+	if cache.Bucket == "" {
+		return line + "every other pod runs as " + others
+	}
+	return line + "every other pod but a repository cache's runs as " + others +
+		"; a repository cache's pod runs as " + cache.ServiceAccount + " (runtime.kubernetes.repository_cache.service_account)"
+}
+
 // defaultStepsLine is `legion config check`'s line for one project's `default_steps`: the steps
 // the project runs by default (config.Project.RunsByDefault, today's line up to the owner's
 // acceptance for a project that names none), as the file would write the list (plan.Words), and
@@ -381,6 +423,22 @@ func productionCheckLine(key string, project config.Project) string {
 func defaultStepsLine(key string, project config.Project) string {
 	return fmt.Sprintf("projects.%s.default_steps: [%s] — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's retro and merge",
 		key, strings.Join(plan.Words(project.RunsByDefault()), ", "))
+}
+
+// watchedWorkflowsLine is `legion config check`'s line for one project's `watched_workflows`:
+// each entry with the events it resolved to (`schedule` for an entry that named none), quoted so
+// its commas stay inside it, and what they decide. A project that names none gets no line, so
+// every configuration without the key prints what it printed before.
+func watchedWorkflowsLine(key string, project config.Project) string {
+	if len(project.WatchedWorkflows) == 0 {
+		return ""
+	}
+	entries := make([]string, len(project.WatchedWorkflows))
+	for i, workflow := range project.WatchedWorkflows {
+		entries[i] = fmt.Sprintf("%q", workflow.String())
+	}
+	return fmt.Sprintf("projects.%s.watched_workflows: [%s] — the project's controller hears each workflow's completed runs on its repository's default branch, of the events after its @, and no run a pull request names",
+		key, strings.Join(entries, ", "))
 }
 
 // reservedUnder is a cpu or memory reservation as `legion config check` names it: the one quantity when
@@ -451,11 +509,8 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 	}
 	// The state directory is where the worker stream socket, the panes' secret files, and their
 	// home live; the registry refuses a second live legion on it, which only holds if every
-	// start names it the same way.
-	if cfg.StateDir, err = filepath.Abs(cfg.StateDir); err != nil {
-		printRefusal(stderr, "legion start: resolve state_dir", err)
-		return 1
-	}
+	// start names it the same way. The load makes it absolute (config's resolve), so every start
+	// names it so.
 	legions, err := registryPath()
 	if err != nil {
 		printRefusal(stderr, "legion start", err)
@@ -500,8 +555,8 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 // newline to stderr. Every command's stderr passes the rule already (newRoot) but the three that
 // hand it to a child, `legion claude-bridge` among them, which writes its refusals through here:
 // an error can wrap a *url.Error, which keeps the URL's query and its user name (Go's client masks
-// only a password), and pgx's ParseConfigError of a postgres_dsn it cannot parse quotes the DSN
-// with its user name and its query (pgx masks only the password).
+// only a password). A postgres_dsn pgx cannot parse is named by its key with none of pgx's text
+// (pgdsn.ConnectError).
 func printRefusal(stderr io.Writer, prefix string, err error) {
 	fmt.Fprintf(stderr, "%s: %s\n", prefix, redact.URLCredentials(err.Error()))
 }
@@ -550,10 +605,11 @@ func newStopCommand(stdout, stderr io.Writer) *cobra.Command {
 
 // stopLegion is `legion stop`: it stops the daemon registered for configPath's project.
 func stopLegion(configPath string, stdout, stderr io.Writer) int {
-	// The file names the team and nothing else here, so its App key commands do not run.
+	// The file names the team and nothing else here, so its App key commands do not run. A refusal
+	// is printed as `legion start`'s is (printRefusal), with URL userinfo cut from it.
 	cfg, err := config.LoadForValidation(configPath, nil)
 	if err != nil {
-		fmt.Fprintf(stderr, "legion stop: %v\n", err)
+		printRefusal(stderr, "legion stop", err)
 		return 1
 	}
 	entry, found, err := findLegion(cfg.Project)
@@ -614,6 +670,8 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	if !ok {
 		return 1
 	}
+	// The address is printed through redact.URL: LEGION_DAEMON_URL can carry userinfo, and get's
+	// refusals name it the same way.
 	address := op.base
 	body, err := get(ctx, address+"/legion/v1/state")
 	if err != nil {
@@ -631,15 +689,20 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 
 	var state api.State
 	if err := json.Unmarshal(body, &state); err != nil {
-		fmt.Fprintf(stderr, "legion state: read the state %s served: %v\n", address, err)
+		fmt.Fprintf(stderr, "legion state: read the state %s served: %v\n", redact.URL(address), err)
 		return 1
 	}
 	fmt.Fprintf(stdout, "legion %s on %s — schema %d, boot %d started %s (first boot %s)\n",
-		state.Daemon.Project, address, state.Daemon.SchemaVersion, state.Daemon.Boots,
+		state.Daemon.Project, redact.URL(address), state.Daemon.SchemaVersion, state.Daemon.Boots,
 		state.Daemon.StartedAt.Format(time.RFC3339), state.Daemon.FirstBootAt.Format(time.RFC3339))
 	fmt.Fprintf(stdout, "admission: %d issues hold a slot, cap %d, %d waiting; %d live trees; %d issues\n",
 		len(state.Admission.Active), state.Admission.Cap, len(state.Admission.Waiting),
 		len(state.Admission.Trees), len(state.Issues))
+	// The P0 issues, which hold their slots outside the cap, and the bound they hold them under
+	// (the P0 start's contract entry); a state served below that entry carries neither, and says nothing of them.
+	if line := p0AdmissionLine(state.Admission); line != "" {
+		fmt.Fprintln(stdout, line)
+	}
 	// The project's pause: a paused line while it stands, a last-pause line while the project runs
 	// after one has ended, and neither before any pause, as the state carries one key at most.
 	for _, line := range []string{pausedSummary(state.Paused), lastPauseSummary(state.LastPause)} {
@@ -1790,20 +1853,23 @@ func findLegion(team string) (registry.Entry, bool, error) {
 // long it took and the budget it passed — rather than in the transport's own
 // `context deadline exceeded`, which names none of the three and leaves the reader to guess
 // whether the daemon is slow, the body is large or the command gave up early. The caller's own
-// cancellation is not that case and keeps the error it has.
-func get(ctx context.Context, url string) ([]byte, error) {
+// cancellation is not that case and keeps the error it has. Every refusal names the route through
+// redact.URL, and the transport's error through the URL rule: the route can be LEGION_DAEMON_URL's,
+// userinfo and all, and Go's *url.Error quotes it with only the password masked.
+func get(ctx context.Context, route string) ([]byte, error) {
 	budget := programbound.Of(&requestTimeout)
 	timed, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	began := time.Now()
+	shown := redact.URL(route)
 	refuse := func(err error) error {
 		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 			return fmt.Errorf("read %s: no answer in %s, past the %s this command allows one read of a daemon's API",
-				url, time.Since(began).Round(time.Millisecond), budget)
+				shown, time.Since(began).Round(time.Millisecond), budget)
 		}
-		return fmt.Errorf("read %s: %w", url, err)
+		return fmt.Errorf("read %w", redact.RequestError(daemonServer, route, err))
 	}
-	request, err := http.NewRequestWithContext(timed, http.MethodGet, url, nil)
+	request, err := http.NewRequestWithContext(timed, http.MethodGet, route, nil)
 	if err != nil {
 		return nil, refuse(err)
 	}
@@ -1817,7 +1883,7 @@ func get(ctx context.Context, url string) ([]byte, error) {
 		return nil, refuse(err)
 	}
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s answered %d: %s", url, response.StatusCode, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("%s answered %d: %s", shown, response.StatusCode, strings.TrimSpace(string(body)))
 	}
 	return body, nil
 }

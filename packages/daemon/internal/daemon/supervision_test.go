@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	recordpkg "github.com/sjawhar/legion/daemon/internal/record"
@@ -65,7 +66,7 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 		}, "envoy_token_file names"},
 		{"a NATS nkey seed file that is not there", func(c *config.Config, _ *overrides) {
 			c.NatsNkeySeedFile = filepath.Join(c.StateDir, "absent")
-		}, "nats_nkey_seed_file names " + "{state}/absent, which could not be read"},
+		}, "nats_nkey_seed_file names a file that could not be read: it does not exist"},
 		{"a blank NATS nkey seed file", func(c *config.Config, _ *overrides) {
 			c.NatsNkeySeedFile = testnkeys.SeedFile(t, " \n")
 		}, "nats_nkey_seed_file names {seed}, which is empty"},
@@ -80,7 +81,7 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 		}, "NATS_NKEY_SEED_FILE is set but empty"},
 		{"NATS_NKEY_SEED_FILE naming a missing file", func(c *config.Config, o *overrides) {
 			o.environ = []string{"NATS_NKEY_SEED_FILE=" + filepath.Join(c.StateDir, "absent")}
-		}, "NATS_NKEY_SEED_FILE names {state}/absent, which could not be read"},
+		}, "NATS_NKEY_SEED_FILE names a file that could not be read: it does not exist"},
 		{"a provider key naming the NATS nkey seed beside the daemon's", func(c *config.Config, _ *overrides) {
 			c.NatsNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
 			c.ProviderKeys = []config.ProviderKey{{Env: "NATS_NKEY_SEED", Secret: "NATS_NKEY_SEED_TESTS"}}
@@ -91,7 +92,7 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 		{"a daemon NATS nkey seed file that is not there, beside a usable pane seed", func(c *config.Config, _ *overrides) {
 			c.NatsNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
 			c.NatsDaemonNkeySeedFile = filepath.Join(c.StateDir, "absent")
-		}, "nats_daemon_nkey_seed_file names {state}/absent, which could not be read"},
+		}, "nats_daemon_nkey_seed_file names a file that could not be read: it does not exist"},
 		{"a daemon NATS nkey seed file holding an account's seed", func(c *config.Config, _ *overrides) {
 			c.NatsDaemonNkeySeedFile = filepath.Join(c.StateDir, "daemon.seed")
 			if err := os.WriteFile(c.NatsDaemonNkeySeedFile, []byte(testnkeys.Account(t)), 0o600); err != nil {
@@ -104,6 +105,25 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 		{"NATS_DAEMON_NKEY_SEED holding no seed", func(_ *config.Config, o *overrides) {
 			o.environ = []string{"NATS_DAEMON_NKEY_SEED=hunter2"}
 		}, "NATS_DAEMON_NKEY_SEED does not hold a valid nkey seed"},
+		{"the service token beside a daemon NATS nkey seed file", func(c *config.Config, _ *overrides) {
+			c.NatsDaemonServiceTokenFile = tokenFile(t, testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour)))
+			c.NatsDaemonNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
+		}, "nats_daemon_service_token_file and nats_daemon_nkey_seed_file are both set; the daemon's own NATS connection presents one credential, so set one"},
+		{"the service token beside a daemon NATS nkey seed file, with a pane seed file that is not there", func(c *config.Config, _ *overrides) {
+			c.NatsDaemonServiceTokenFile = tokenFile(t, testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour)))
+			c.NatsDaemonNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
+			c.NatsNkeySeedFile = filepath.Join(c.StateDir, "absent")
+		}, "nats_daemon_service_token_file and nats_daemon_nkey_seed_file are both set; the daemon's own NATS connection presents one credential, so set one"},
+		{"NATS_DAEMON_SERVICE_TOKEN_FILE set but empty", func(_ *config.Config, o *overrides) {
+			o.environ = []string{"NATS_DAEMON_SERVICE_TOKEN_FILE="}
+		}, "NATS_DAEMON_SERVICE_TOKEN_FILE is set but empty"},
+		{"a service token file that is not there", func(c *config.Config, _ *overrides) {
+			c.NatsDaemonServiceTokenFile = filepath.Join(c.StateDir, "absent")
+		}, "nats_daemon_service_token_file names a service token file that could not be read: open: no such file or directory"},
+		{"the service token beside a NATS URL with userinfo", func(c *config.Config, _ *overrides) {
+			c.NatsDaemonServiceTokenFile = tokenFile(t, testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour)))
+			c.NatsURLs = []string{"nats://madeUpNatsUser@127.0.0.1:4222"}
+		}, "the NATS server URL 1 of 1 carries a user name, which the NATS client presents in place of user service and the service token nats_daemon_service_token_file names: write the URL with no user name or password"},
 		{"no omp_invocation and no LEGION_OMP_PATH", func(c *config.Config, o *overrides) {
 			c.OmpInvocation = ""
 			o.runtime = nil
@@ -112,7 +132,7 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 		{"a provider key that cannot be resolved", func(c *config.Config, o *overrides) {
 			c.ProviderKeys = []config.ProviderKey{{Env: "ABSENT_ENV", Secret: "ABSENT_KEY"}}
 			o.environ = []string{"PATH=" + t.TempDir()}
-		}, "provider_keys.ABSENT_ENV: the secrets command is not on PATH, so ABSENT_KEY cannot be read"},
+		}, "provider_keys.ABSENT_ENV: the secrets command is not on PATH, so the secretsd key it names cannot be read"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			cfg := testConfig(t)
@@ -346,7 +366,9 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 		return c.Pending != nil && c.Pending.DeliveredAt != nil
 	})
 	acknowledged := d.claim(token).Pending.ID
-	sh.send(shimwire.Response{ID: second.ID, Command: shimwire.TypePrompt, Success: false, Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."})
+	sh.send(shimwire.Response{ID: second.ID, Command: shimwire.TypePrompt, Success: false,
+		Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
+		Code:  shimwire.CodeSessionBusy})
 	testwait.Eventually(t, "the refused task to return to waiting", func() bool {
 		c := d.claim(token)
 		return c.Pending != nil && c.Pending.ID != acknowledged && c.Budgets.PromptFailures == 0
@@ -831,12 +853,19 @@ func TestRunWaitsToRelaunchAnUnfinishedClaimUntilOrphanReconciliationSucceeds(t 
 	thirdOverrides := fakeRuntime(third, &built{})
 	thirdOverrides.orphanSweep = 20 * time.Millisecond
 	final := startDaemon(t, cfg, thirdOverrides)
-	testwait.Eventually(t, "the third boot to launch after reconciliation succeeds", func() bool { return len(third.CallsOf("Spawn")) == 1 })
-	if spawned := third.CallsOf("Spawn")[0]; spawned.Spec.Generation != 2 {
-		t.Fatalf("the third boot spawned generation %d, want 2", spawned.Spec.Generation)
+	// The fake records Spawn as the call begins, and the machine records the process Spawn answers
+	// after the call returns, publishing the claim at the end of that decision (Machine.unlock): a
+	// read made once the call is recorded can come before the locator. So the wait is for the
+	// claim to hold its process, and the Spawn is read after it.
+	c := testwait.Until(t, "the third boot's launch after reconciliation succeeds to record its process", func() (api.OperatorClaim, bool) {
+		read := final.claim(token)
+		return read, read.Locator != nil
+	})
+	if c.State != string(supervise.StateLaunching) || c.Generation != 2 {
+		t.Fatalf("claim after successful reconciliation = %+v, want the one launching incarnation at generation 2", c)
 	}
-	if c := final.claim(token); c.State != string(supervise.StateLaunching) || c.Locator == nil {
-		t.Fatalf("claim after successful reconciliation = %+v, want the one launching incarnation", c)
+	if spawns := third.CallsOf("Spawn"); len(spawns) != 1 || spawns[0].Spec.Generation != 2 {
+		t.Fatalf("the third boot spawned %+v, want one launch at generation 2", spawns)
 	}
 }
 
@@ -1014,7 +1043,7 @@ func TestRunResolvesProviderKeysAtBootAndKeepsThemThroughThePrune(t *testing.T) 
 		"  AGENT_KEY:--no-request) echo '{\"key\":\"AGENT_KEY\",\"tier\":\"agent\"}' ;;\n" +
 		"  AGENT_KEY:--value) echo 'agent-value' ;;\n" +
 		"  *) exit 9 ;;\nesac\n"
-	if err := os.WriteFile(filepath.Join(bin, "secrets"), []byte(stub), 0o755); err != nil {
+	if err := execfile.Write(filepath.Join(bin, "secrets"), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	o := fakeRuntime(fake.NewRuntime(), &built{})
@@ -1257,12 +1286,26 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 			supervise.StreamToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0", End: true, ConnSequence: 4}},
 		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true},
 			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true}},
-		{stream.PromptResult{Claim: token, DeliveryID: "d1", Error: "no model"},
-			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", Error: "no model"}},
-		{stream.LateRefusal{Claim: token, DeliveryID: "d1", Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."},
-			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d1", Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."}},
-		{stream.LateRefusal{Claim: token, DeliveryID: "d2", Error: "Agent is already processing.", Replayed: true, ConnSequence: 3},
-			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d2", Error: "Agent is already processing.", Replayed: true, ConnSequence: 3}},
+		{stream.PromptResult{Claim: token, DeliveryID: "d1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun},
+			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun}},
+		// Every member of the error object the machine decides on, Oh My Pi's class of the
+		// failure among them: a cyber_policy code dropped here is a refusal the ladder re-sends.
+		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Error: "503 cyber_policy: synthetic refusal text",
+			HTTPStatus: 503, Provider: "openai", Model: "gpt-5.5", Code: "cyber_policy"},
+			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Error: "503 cyber_policy: synthetic refusal text",
+				HTTPStatus: 503, Provider: "openai", Model: "gpt-5.5", Code: "cyber_policy"}},
+		// The class and the outcome the stream minted from it travel together: a prompt that ran
+		// no turn because the agent was busy carries both, and neither is dropped for the other.
+		{stream.PromptResult{Claim: token, DeliveryID: "d1", Error: "Agent is busy", Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy},
+			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", Error: "Agent is busy", Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy}},
+		{stream.LateRefusal{Claim: token, DeliveryID: "d1", Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
+			Outcome: runtime.OutcomeAgentBusy},
+			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d1", Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
+				Outcome: runtime.OutcomeAgentBusy}},
+		{stream.LateRefusal{Claim: token, DeliveryID: "d2", Error: "Agent is already processing.", Outcome: runtime.OutcomeAgentBusy,
+			Replayed: true, ConnSequence: 3},
+			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d2", Error: "Agent is already processing.", Outcome: runtime.OutcomeAgentBusy,
+				Replayed: true, ConnSequence: 3}},
 		{stream.Closed{Claim: token}, supervise.StreamClosed{Claim: token}},
 		{stream.Answered{Claim: token, Provider: "second", Model: "second-model", Generation: 3},
 			supervise.StreamAnswered{Claim: token, Model: "second/second-model", Generation: 3}},
@@ -1277,9 +1320,11 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 			t.Errorf("superviseEvent(%#v) = %#v, %v; want %#v", testCase.in, got, err, testCase.want)
 		}
 	}
-	// A Drained is no agent fact: the pump puts it behind the claim's events itself (pump).
-	if sealed := streamEventTypes(t); len(sealed) != len(mapped)+1 || !slices.Contains(sealed, "Drained") {
-		t.Fatalf("internal/stream seals %d event types %v; this test maps %d and the pump keeps Drained — map the new one", len(sealed), sealed, len(mapped))
+	// The pump takes two events itself and maps neither (pump). A Drained is no agent fact, and the
+	// pump puts it behind the claim's events. A FinalTotals is what a launch counted, which no
+	// machine decides on.
+	if sealed := streamEventTypes(t); len(sealed) != len(mapped)+2 || !slices.Contains(sealed, "Drained") || !slices.Contains(sealed, "FinalTotals") {
+		t.Fatalf("internal/stream seals %d event types %v; this test maps %d and the pump keeps Drained and FinalTotals — map the new one", len(sealed), sealed, len(mapped))
 	}
 }
 

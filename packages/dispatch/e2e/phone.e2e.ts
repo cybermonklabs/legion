@@ -23,6 +23,8 @@ import {
   selectEditorText,
 } from "./editor";
 import { askCard, inboxList } from "./inbox-pane";
+import { openIssueDetails } from "./issue-details";
+import { distinctKeys, watchWrites } from "./keyed-writes";
 import { expectConsecutiveLinksClear } from "./layout";
 import { refPicker } from "./ref-picker";
 import { insertExternalLink } from "./seed";
@@ -123,7 +125,6 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
       await expect(reviewToggle).toBeVisible();
       await reviewToggle.click();
       const askCard = needsYouCards(page).getByTestId(`ask-${openAsk.id}`);
-      await askCard.getByRole("button", { name: "Add a note or answer in your own words" }).click();
       await askCard.getByLabel("Your answer").fill("Yes.");
       await askCard.getByRole("button", { exact: true, name: "Answer" }).click();
       await expect
@@ -197,7 +198,11 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
   }
 });
 
-test("a phone thread trap skips a held composer's disabled controls @phone", async ({
+// While the comment composer holds a send, Tab from the margin sheet's last control wraps inside
+// the sheet and never leaves it. The send holds the composer's controls by `aria-disabled` and
+// disables none of them, so each keeps its Tab stop: the held body and the held Send are in the
+// sheet's Tab cycle. Enter on the held Send sends nothing.
+test("a phone thread trap keeps Tab inside the sheet while the composer holds a send @phone", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -218,46 +223,73 @@ test("a phone thread trap skips a held composer's disabled controls @phone", asy
     const form = sheet.getByRole("form", { name: "Comment composer" });
     const body = form.getByLabel("Comment");
     const refuse = await refusePosts(page, "**/api/v1/issues/*/comments");
+    const sends = watchWrites(page, "POST", `/api/v1/issues/${issue.key}/comments`);
     await body.fill("Keep this draft");
     await form.getByRole("button", { exact: true, name: "Send" }).click();
+    // The send holds the composer's controls: each is `aria-disabled`, which `toBeDisabled`
+    // reads, and none matches `:disabled`.
+    const send = form.getByRole("button", { exact: true, name: "Sending…" });
     await expect(body).toBeDisabled();
+    await expect(body).toHaveAttribute("aria-disabled", "true");
+    await expect(send).toHaveAttribute("aria-disabled", "true");
+    await expect(form.locator(":disabled")).toHaveCount(0);
 
-    const focused = await sheet.evaluate((container) => {
+    // The composer's hold is awaited above, so the sheet's controls are settled, and one read
+    // finds the last of them and counts them.
+    const start = await sheet.evaluate((container) => {
       const controls = [
         ...container.querySelectorAll<HTMLElement>(
           'a[href], button, textarea, input, select, [tabindex]:not([tabindex="-1"])'
         ),
-      ];
-      const last = controls.filter((control) => !control.matches(":disabled")).at(-1);
-      if (last === undefined) throw new Error("expected an enabled focus target");
+      ].filter((control) => !control.matches(":disabled"));
+      const last = controls.at(-1);
+      if (last === undefined) throw new Error("expected a focus target");
       last.focus();
-      return {
-        focused: document.activeElement === last,
-        hasDisabledControlAfter: controls
-          .slice(controls.indexOf(last) + 1)
-          .some((control) => control.matches(":disabled")),
-      };
+      return { focused: document.activeElement === last, stops: controls.length };
     });
-    expect(focused).toEqual({ focused: true, hasDisabledControlAfter: true });
-    await page.keyboard.press("Tab");
-    expect(await activeElementInside(page, '[data-testid="margin-sheet"]')).toBe(true);
+    expect(start.focused, "the sheet's last control did not take the focus").toBe(true);
+    // One Tab more than the sheet has controls takes the focus from its last control round the
+    // whole sheet. Each press records where the focus is.
+    const reached: string[] = [];
+    for (let press = 0; press <= start.stops; press += 1) {
+      await page.keyboard.press("Tab");
+      reached.push(
+        await sheet.evaluate((container) => {
+          const active = document.activeElement;
+          if (!(active instanceof HTMLElement) || !container.contains(active)) {
+            return "outside the sheet";
+          }
+          return `${active.localName} ${active.getAttribute("aria-label") ?? active.textContent?.trim() ?? ""}`;
+        })
+      );
+    }
     expect(
-      await sheet.evaluate(
-        (container) =>
-          document.activeElement instanceof HTMLElement &&
-          container.contains(document.activeElement) &&
-          !document.activeElement.matches(":disabled")
-      )
-    ).toBe(true);
+      reached.filter((stop) => stop === "outside the sheet"),
+      `Tab left the sheet: ${reached.join("; ")}`
+    ).toEqual([]);
+    expect(
+      reached,
+      `Tab did not stop on the held body and the held Send: ${reached.join("; ")}`
+    ).toEqual(expect.arrayContaining(["textarea Comment", "button Sending…"]));
+
+    // Enter on the held Send sends nothing: once the send is refused, it is still the one send.
+    await send.focus();
+    await expect(send).toBeFocused();
+    await page.keyboard.press("Enter");
     refuse();
+    await expect(form.getByText(WRITE_REFUSED_TEXT)).toBeVisible();
+    expect(distinctKeys(sends), "Enter on the held Send sent the comment again").toEqual([
+      expect.any(String),
+    ]);
+    await expect(body).toHaveValue("Keep this draft");
   } finally {
     await alice.close();
   }
 });
 
-// The wrap's other end. Shift+Tab from the sheet's first control goes to its last enabled one,
-// past the held composer's disabled controls, which a trap that read the `disabled` attribute
-// counted as the last and could not focus, leaving focus where it was.
+// The wrap's other end. While the comment composer holds a send, Shift+Tab from the sheet's
+// first control wraps to its last control. The send holds the composer's controls by
+// `aria-disabled` and disables none of them, so each keeps its Tab stop in the sheet's cycle.
 test("a phone sheet trap wraps Shift+Tab from its first control past a held composer @phone", async ({
   browser,
 }) => {
@@ -309,6 +341,59 @@ test("a phone sheet trap wraps Shift+Tab from its first control past a held comp
     refuse();
     await expect(form.getByText(WRITE_REFUSED_TEXT)).toBeVisible();
     await expect(body).toHaveValue("Keep this draft");
+  } finally {
+    await alice.close();
+  }
+});
+
+/** The selection bar's bottom edge and the expanded sheet's top edge, in viewport px. */
+async function barAndSheetEdges(page: Page): Promise<{ barBottom: number; sheetTop: number }> {
+  // Each caller has seen the bar and the sheet drawn first, so one reading of each box is enough.
+  const bar = await actionBar(page).boundingBox();
+  // The sheet, which each caller has seen expanded, is read once by the same rule as the bar.
+  const sheet = await page.getByTestId("margin-sheet").boundingBox();
+  if (bar === null || sheet === null) throw new Error("expected the bar and the sheet on screen");
+  return { barBottom: bar.y + bar.height, sheetTop: sheet.y };
+}
+
+// With the review panel open, the selection bar docks above the sheet's top edge by the height
+// the sheet publishes (`MarginSheet.tsx`, `styles.css`). The sheet's height follows its content
+// with no render of the sheet - here a block that arrives in it, as a picture loading would - and
+// the bar follows it, so it never comes to cover the sheet's handle, its toggle or its tabs
+// (dispatch://INFRA-5200).
+test("on a phone the selection bar stays above an open review panel that grows @phone", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: initialMarkdown,
+    title: "A bar above a growing sheet",
+  });
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(`/issues/${issue.key}`);
+    const sheet = page.getByTestId("margin-sheet");
+    await sheet.getByRole("button", { name: /Open review panel/ }).click();
+    await expect(sheet).toHaveAttribute("data-expanded", "true");
+    await selectEditorText(page, "brown");
+    await expect(actionBar(page)).toBeVisible();
+    const before = await barAndSheetEdges(page);
+    expect(before.barBottom).toBeLessThanOrEqual(before.sheetTop + 0.5);
+
+    await sheet.evaluate((element) => {
+      const block = document.createElement("div");
+      block.style.height = "240px";
+      element.append(block);
+    });
+    await expect
+      .poll(async () => (await barAndSheetEdges(page)).sheetTop)
+      .toBeLessThan(before.sheetTop - 100);
+    const after = await barAndSheetEdges(page);
+    expect(after.barBottom).toBeLessThanOrEqual(after.sheetTop + 0.5);
   } finally {
     await alice.close();
   }
@@ -430,11 +515,12 @@ test("an inline link keeps its line and grows its hit box without covering its n
     { ask_id: ask.id, body: "Still measuring." },
     { actor: { id: "e2e-session", kind: "session" }, as: "agent" }
   );
-  // An open ask's question renders in full on the Inbox, so it is where a body with a wrapped
-  // link, two stacked links and two links on consecutive lines can be measured. A generous hit
-  // box would reach the words beside the first, the link below the stacked pair's upper one, and
-  // the text of the line above the last. A question reads a single newline as a space, so the
-  // last pair is split by a hard break.
+  // An open ask's question renders in full in the Inbox's card - on a phone, the card of the
+  // reading view its row opens - so it is where a body with a wrapped link, two stacked links and
+  // two links on consecutive lines can be measured. A generous hit box would reach the words
+  // beside the first, the link below the stacked pair's upper one, and the text of the line above
+  // the last. A question reads a single newline as a space, so the last pair is split by a hard
+  // break.
   const bodyAsk = await createAsk(
     issue.key,
     {
@@ -632,11 +718,13 @@ test("an inline link keeps its line and grows its hit box without covering its n
       .toBe("Upper line");
 
     await navigateInApp(page, "/");
-    const card = page.getByTestId(`ask-${bodyAsk.id}`);
+    // On a phone the Inbox lists short rows: the question's card is in the reading view its row
+    // opens, in place of the list, and the measurement reads the links there.
+    const card = await askCard(page, bodyAsk.id);
     await expect(card.getByRole("link", { name: "Second choice" })).toBeVisible();
 
-    const measured = await page.evaluate(() => {
-      const links = [...document.querySelectorAll("main a")];
+    const measured = await card.evaluate((cardElement) => {
+      const links = [...cardElement.querySelectorAll("a")];
       const named = (text: string) =>
         links.find((link) => (link.textContent ?? "").startsWith(text));
       const wrapped = named("handbook for the deployment gate");
@@ -733,13 +821,17 @@ async function expectEllipsis(link: Locator): Promise<void> {
         container === undefined || node.getBoundingClientRect().right > container.right + 0.5,
     };
   });
-  expect.soft(state.overflowsContainer).toBe(false);
-  expect.soft(state.clipperStyles.length).toBeGreaterThan(0);
+  // Each failure names what it read: this helper is called on a dozen links and controls, and a
+  // bare "0 clippers" says nothing about which.
+  const said = (await link.textContent())?.trim().slice(0, 60) ?? "";
+  expect.soft(state.overflowsContainer, `${said} stays inside its container`).toBe(false);
+  expect.soft(state.clipperStyles.length, `${said} is cut by something`).toBeGreaterThan(0);
   for (const style of state.clipperStyles) {
-    expect.soft(style).toMatch(/^((block|inline-block)\/ellipsis|clamp\/\d+)$/);
+    expect
+      .soft(style, `what cuts ${said} draws an ellipsis`)
+      .toMatch(/^((block|inline-block)\/ellipsis|clamp\/\d+)$/);
   }
 }
-
 /** A control whose lines are meant to stack: each child starts at the same left edge, below the
  *  one before it. Below 1280 px `styles.css` makes every link and button an inline-flex row,
  *  which puts a `block` control's lines side by side. */
@@ -771,7 +863,9 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
   const longQuestion =
     "Which checkpoint gates the sandbox tree before the daemon restarts mid-tree: the fence, the node release, or the linger close that follows both of them?";
   const longUrl = `https://docs.example.com/runbooks/legion/go-coordinator/stage-4b/${"sandbox-tree-".repeat(4)}checkpoints`;
-  const longRoute = "role:merge-queue-controller-for-legion";
+  // Long enough that it does not fit the Message route row of the header's Details at either
+  // width (dispatch://INFRA-5200), so the control still has a name to cut here.
+  const longRoute = "role:merge-queue-controller-for-legion-and-every-queued-fork-of-it";
   // A label's 40-character cap is still wider than the label picker's 256 px popover.
   const longLabel = "sandbox-tree-checkpoint-evidence-runbook";
   const longBroadcast =
@@ -857,9 +951,9 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
     await expect.soft(artifactLink.locator("[title]")).toHaveAttribute("title", longName);
 
     // The long name belongs to a project document, whose ask nobody holds: the cleared filter
-    // is where the Inbox lists it. From 1280 px the owner link is on the short row and again
-    // in the reading column's head (INFRA-575), so each is read where it belongs: the name on
-    // the row of the list, the author chip on the question's own card.
+    // is where the Inbox lists it. The owner link is on the short row and again in the head of
+    // the pane the row opens (INFRA-575, INFRA-5200), so each is read where it belongs: the
+    // name on the row of the list, the author chip on the question's own card.
     await navigateInApp(page, "/?assignee=everyone");
     const inboxOwner = inboxList(page).locator("[data-inbox-owner]", { hasText: longName });
     await expectEllipsis(inboxOwner);
@@ -877,6 +971,11 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
       .toHaveAttribute("title", `${longTitle} · e2e-long-title`);
 
     await navigateInApp(page, `/issues/${issue.key}`);
+    // The issue's links and its message route are rows of the header's Details, which the reader
+    // opens (dispatch://INFRA-5200); the decisions are drawn beside the document itself.
+    await openIssueDetails(page);
+    // In a row of Details the address is capped at the cell as well as at 32ch, so it ends in an
+    // ellipsis there rather than running past its row (dispatch://INFRA-5200).
     await expectEllipsis(page.getByRole("link", { name: longUrl }));
     await expectEllipsis(
       page

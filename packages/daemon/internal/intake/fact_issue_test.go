@@ -44,6 +44,8 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"CheckWakeDue":            CheckWakeDue{Issue: issue},
 		"CheckLookEnded":          CheckLookEnded{Issue: issue},
 		"CheckBound":              CheckBound{Issue: issue},
+		"RetroReport":             RetroReport{Issue: issue},
+		"RetroBoundEnded":         RetroBoundEnded{Issue: issue},
 		"PodBackstopDue":          PodBackstopDue{Issue: issue},
 		"WorkerSilent":            WorkerSilent{Issue: issue},
 		"WorkerBackgroundStalled": WorkerBackgroundStalled{Issue: issue},
@@ -55,6 +57,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"ControllerMemoryGuardKill":   ControllerMemoryGuardKill{},
 		"EntrySweep":                  EntrySweep{},
 		"ProjectResumed":              ProjectResumed{},
+		"P0BoundChanged":              P0BoundChanged{},
 		"PullRequestOpened":           PullRequestOpened{Branch: "legion/" + issue},
 		"PullRequestSynchronized":     PullRequestSynchronized{Branch: "legion/" + issue},
 		"PullRequestReview":           PullRequestReview{},
@@ -69,6 +72,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"BasePush":                    BasePush{},
 		"DaemonBooted":                DaemonBooted{},
 		"CutoverMergerRepair":         CutoverMergerRepair{},
+		"MergeHoldsChanged":           MergeHoldsChanged{},
 		"ListenerWake":                ListenerWake{},
 	}
 	for name, fact := range namesOne {

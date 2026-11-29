@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
@@ -232,6 +234,109 @@ func issueSecrets(sandbox string) []string {
 	return secrets
 }
 
+// A Sandbox under the issue's name whose labels name another project, issue or tree is not the
+// issue's to end. The close (SuspendIssue) and the release (ReleaseIssue) refuse it, and they do so
+// before they ask authorize. The daemon's authorize of a release commits the release where it acts
+// (store.Store.CommitIssueRelease), and a committed release is never cancelled. A refusal after
+// that commit would come on every attempt, and the release would never end. The refusal leaves the
+// Sandbox, its pod and its Secrets as the launch made them. The control is each end of the issue's
+// own Sandbox, whose labels name the issue and its tree: it asks authorize once, and where
+// authorize answers false it acts on nothing.
+func TestASandboxOfAnotherProjectIssueOrTreeIsRefusedBeforeAuthorize(t *testing.T) {
+	t.Parallel()
+	for _, end := range []struct {
+		name string
+		call func(*Runtime, context.Context, string, string, func(context.Context) (bool, error)) error
+	}{
+		{name: "the close", call: (*Runtime).SuspendIssue},
+		{name: "the release", call: func(r *Runtime, ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error)) error {
+			_, err := r.ReleaseIssue(ctx, issue, tree, authorize, nil)
+			return err
+		}},
+	} {
+		for _, other := range []struct {
+			name string
+			// tree is the tree the end names. labels are the labels the test sets on the
+			// launch's Sandbox.
+			tree   string
+			labels map[string]string
+		}{
+			{name: "another project", tree: testTree, labels: map[string]string{labelProject: "other"}},
+			{name: "another issue", tree: testTree, labels: map[string]string{labelIssue: labelValue("LEGION-210")}},
+			{name: "another tree", tree: "LEGION-210"},
+		} {
+			t.Run(end.name+" of a Sandbox of "+other.name, func(t *testing.T) {
+				g := newRig(t, nil)
+				loc := g.spawn(childSpec(t))
+				name := SandboxName(childToken)
+				if len(other.labels) > 0 {
+					object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name)
+					if err != nil {
+						t.Fatal(err)
+					}
+					relabelled := object.(*unstructured.Unstructured).DeepCopy()
+					labels := relabelled.GetLabels()
+					maps.Copy(labels, other.labels)
+					relabelled.SetLabels(labels)
+					if err := g.dyn.Tracker().Update(sandboxGVR, relabelled, testNamespace); err != nil {
+						t.Fatal(err)
+					}
+				}
+				g.clearActions()
+				var asked atomic.Int32
+				authorize := func(context.Context) (bool, error) {
+					asked.Add(1)
+					return true, nil
+				}
+
+				err := end.call(g.r, g.ctx, childIssue, other.tree, authorize)
+				if err == nil || !strings.Contains(err.Error(), "does not belong to this issue and tree") {
+					t.Fatalf("%s = %v, want the refusal of a Sandbox of %s", end.name, err, other.name)
+				}
+				if n := asked.Load(); n != 0 {
+					t.Fatalf("%s asked authorize %d times before its refusal, want none: a release commits where authorize answers that it acts", end.name, n)
+				}
+				if s := g.sandbox(name); s == nil || s.mode() != modeRunning {
+					t.Fatalf("after the refused %s the Sandbox is %+v, want it Running as the launch left it", end.name, s)
+				}
+				if pod := g.pod(name); pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
+					t.Fatalf("after the refused %s the pod is %+v, want the launch's %s", end.name, pod, loc.Sandbox.PodUID)
+				}
+				secrets := issueSecrets(name)
+				for _, w := range g.writes() {
+					if w.name == name || slices.Contains(secrets, w.name) {
+						t.Fatalf("the refused %s sent %s, want nothing written to the Sandbox or its Secrets", end.name, w)
+					}
+				}
+			})
+		}
+		t.Run("control: "+end.name+" of the issue's own Sandbox asks authorize once", func(t *testing.T) {
+			g := newRig(t, nil)
+			loc := g.spawn(childSpec(t))
+			name := SandboxName(childToken)
+			g.clearActions()
+			var asked atomic.Int32
+			refuse := func(context.Context) (bool, error) {
+				asked.Add(1)
+				return false, nil
+			}
+
+			if err := end.call(g.r, g.ctx, childIssue, testTree, refuse); err != nil {
+				t.Fatalf("%s of the issue's own Sandbox = %v, want no error: authorize answered that it does not act", end.name, err)
+			}
+			if n := asked.Load(); n != 1 {
+				t.Fatalf("%s asked authorize %d times, want once: the Sandbox is the issue's own", end.name, n)
+			}
+			if s := g.sandbox(name); s == nil || s.mode() != modeRunning {
+				t.Fatalf("after %s that authorize refused the Sandbox is %+v, want it Running as the launch left it", end.name, s)
+			}
+			if pod := g.pod(name); pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
+				t.Fatalf("after %s that authorize refused the pod is %+v, want the launch's %s", end.name, pod, loc.Sandbox.PodUID)
+			}
+		})
+	}
+}
+
 // An issue whose microVM pod keeps its volume (keptVolume) keeps one claim through every end of a
 // pod that leaves the issue in the workflow. The claim is the Sandbox's own, made by Agent Sandbox
 // from the one `issue` template, and each of those ends keeps the Sandbox and so the claim: an
@@ -341,7 +446,7 @@ func TestAKeptVolumeOutlivesItsPodsAndItsRelease(t *testing.T) {
 			if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: childToken, Locator: &loc}, stillDue); err != nil {
 				t.Fatalf("ReplacePod: %v", err)
 			}
-			g.hold.Store(true)
+			g.setHold(true)
 			var timedOut atomic.Bool
 			apply := k8stesting.ObjectReaction(g.dyn.Tracker())
 			g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
@@ -364,7 +469,7 @@ func TestAKeptVolumeOutlivesItsPodsAndItsRelease(t *testing.T) {
 			if s := g.sandbox(name); s == nil || s.UID != uid || s.mode() != modeSuspended {
 				t.Fatalf("after the failed launch the issue's Sandbox is %+v, want %s kept, Suspended", s, uid)
 			}
-			g.hold.Store(false)
+			g.setHold(false)
 			loc = g.relaunchOnNewPod(loc, &spec)
 			keeps(t, g, "a launch that failed after its Running patch", loc, uid, template)
 
@@ -460,6 +565,114 @@ func TestAKeptVolumeOutlivesItsPodsAndItsRelease(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A relaunch takes for its pod only a pod that the API server holds and is not deleting, whatever
+// its pod store still holds. After an eviction the controller makes the issue's pod again for the
+// Running Sandbox. A relaunch whose pod store has lost the evicted pod and has not yet seen the new
+// one finds no live pod, so it suspends the Sandbox, and the controller ends the new pod. When the
+// API server has deleted that pod before awaitPodGone's confirming read, the read finds no pod, and
+// the relaunch never learns the pod's uid. After the Running patch the pod store can then hold that
+// deleted pod without its deletion while the Sandbox store holds the patch. The relaunch took that
+// pod and returned it, and the controller then made the pod the patch asked for: in
+// TestAKeptVolumeOutlivesItsPodsAndItsRelease the issue's pod was uid-pod-14 and the relaunch's
+// uid-pod-13 (run 46159035396). This test forces that order. The pod store gets no event from the
+// new pod's creation on until the Running patch is applied, and then the creation alone until the
+// relaunch reads the pod from the API server. The answer to the suspension comes only once the
+// controller has deleted the new pod.
+func TestARelaunchTakesNoPodThatTheAPIServerDeletedAndThePodStoreStillHolds(t *testing.T) {
+	t.Parallel()
+	name := SandboxName(childToken)
+	var armed, picked, suspended, running, confirmed atomic.Bool
+	first, rest := make(chan struct{}), make(chan struct{})
+	var firstOnce, restOnce sync.Once
+	openFirst := func() { firstOnce.Do(func() { close(first) }) }
+	openRest := func() { restOnce.Do(func() { close(rest) }) }
+	t.Cleanup(func() { openFirst(); openRest() })
+	// gate holds the pod watch, once armed, at the first creation of the issue's pod until first
+	// opens, and every event of that pod after it until rest opens.
+	gate := func(event watch.Event) bool {
+		pod, ok := event.Object.(*corev1.Pod)
+		switch {
+		case !armed.Load() || !ok || pod.Name != name:
+		case !picked.Load():
+			if event.Type == watch.Added {
+				picked.Store(true)
+				<-first
+			}
+		default:
+			<-rest
+		}
+		return false
+	}
+	g := newRig(t, nil, withOptions(keptVolumes(SandboxGVisor, childIssue)), func(g *rig, _ *Options) {
+		g.kube.PrependWatchReactor("pods", func(a k8stesting.Action) (bool, watch.Interface, error) {
+			var opts metav1.ListOptions
+			if w, ok := a.(k8stesting.WatchActionImpl); ok {
+				opts = w.ListOptions
+			}
+			inner, err := g.kube.Tracker().Watch(podsGVR, a.GetNamespace(), opts)
+			if err != nil {
+				return true, nil, err
+			}
+			return true, holdEvents(inner, nil, gate), nil
+		})
+	})
+	spec := childSpec(t)
+	loc := g.spawn(spec)
+
+	apply := k8stesting.ObjectReaction(generationTracker{g.dyn.Tracker()})
+	bound := testwait.Remaining(t)
+	g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		patch := a.(k8stesting.PatchAction)
+		if !armed.Load() || patch.GetName() != name {
+			return false, nil, nil
+		}
+		switch body := string(patch.GetPatch()); {
+		case modePatched(t, body, modeSuspended) && suspended.CompareAndSwap(false, true):
+			handled, object, err := apply(a)
+			if !testwait.Holds(bound, testwait.Poll, func() bool { return g.pod(name) == nil }) {
+				t.Errorf("the controller stand-in did not delete the pod %s of the suspended Sandbox", name)
+			}
+			return handled, object, err
+		case modePatched(t, body, modeRunning) && running.CompareAndSwap(false, true):
+			handled, object, err := apply(a)
+			openFirst()
+			return handled, object, err
+		}
+		return false, nil, nil
+	})
+	g.kube.PrependReactor("get", "pods", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if running.Load() && a.GetSubresource() == "" && a.(k8stesting.GetAction).GetName() == name && confirmed.CompareAndSwap(false, true) {
+			openRest()
+			g.hold.Store(false)
+		}
+		return false, nil, nil
+	})
+
+	armed.Store(true)
+	if err := g.kube.Tracker().Delete(podsGVR, testNamespace, name); err != nil {
+		t.Fatal(err)
+	}
+	var recreated types.UID
+	g.eventually("the controller to make the evicted pod again while the pod store holds no pod", func() bool {
+		pod := g.pod(name)
+		if pod == nil || string(pod.UID) == loc.Sandbox.PodUID {
+			return false
+		}
+		recreated = pod.UID
+		return g.r.storedPod(name) == nil
+	})
+	g.setHold(true)
+	next := g.resumeNext(loc, &spec)
+	openRest()
+	g.hold.Store(false)
+	if next.Sandbox.PodUID == string(recreated) {
+		t.Fatalf("the relaunch took the pod %s, which the API server deleted before the relaunch's Running patch; want the pod that patch made", recreated)
+	}
+	if pod := g.pod(name); pod == nil || string(pod.UID) != next.Sandbox.PodUID {
+		t.Fatalf("after the relaunch the issue's pod is %+v, want the relaunch's %s", pod, next.Sandbox.PodUID)
 	}
 }
 

@@ -3,7 +3,6 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
-import { scrollFadeTrailingPx } from "../web/src/theme/classes";
 
 import {
   createAsk,
@@ -17,19 +16,18 @@ import {
   getArtifactText,
 } from "./api";
 import { countDocumentSockets, documentEditor, documentTransport, typeAtEnd } from "./editor";
+import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { navigateInApp } from "./sends";
 import { expandedState } from "./settled";
 import { expect, type Locator, type Page, type Request, type TestInfo, test } from "./test";
-
-const tinyPng =
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL0eAAAAABJRU5ErkJggg==";
+import { assertPageFits } from "./unclipped";
 
 // The files a row uploads are written in that row's own output directory, which Playwright gives
 // each row of each worker (`testInfo.outputPath`): two workers running these rows at once would
 // otherwise write one path in the checkout, and a run must leave no file changed under e2e/.
 async function diagramFile(testInfo: TestInfo): Promise<string> {
   const path = testInfo.outputPath("diagram.png");
-  await writeFile(path, Buffer.from(tinyPng, "base64"));
+  await writeFile(path, Buffer.from(ONE_PIXEL_PNG, "base64"));
   return path;
 }
 
@@ -62,6 +60,27 @@ async function confirmUpload(page: Page): Promise<void> {
   await page.getByRole("button", { exact: true, name: "Upload" }).click();
 }
 
+// Whole inside the window: no part of `control` left of the window's left edge or past its right
+// edge, where a phone reader can neither see nor press it. `name` is what a failure calls it. The
+// window is the width the browser was given, not `window.innerWidth`: a page wider than a phone's
+// window widens `innerWidth` to the page (`assertPageFits`, `unclipped.ts`), so a 480 px control
+// on a 390 px phone sits inside an `innerWidth` of 504. The failure names both.
+async function expectWithinWindow(page: Page, control: Locator, name: string): Promise<void> {
+  await expect(control).toBeVisible();
+  const [box, innerWidth] = await Promise.all([
+    control.boundingBox(),
+    page.evaluate(() => window.innerWidth),
+  ]);
+  const windowWidth = page.viewportSize()?.width;
+  if (box === null || windowWidth === undefined) {
+    throw new Error(`expected ${name} to have a box in a window of a set width`);
+  }
+  const right = box.x + box.width;
+  const where = `${name} spans ${box.x}px to ${right}px (${box.width}px wide) in a ${windowWidth}px window (innerWidth ${innerWidth}px)`;
+  expect(box.x, where).toBeGreaterThanOrEqual(0);
+  expect(right, where).toBeLessThanOrEqual(windowWidth);
+}
+
 // `page.request` sends the page's session cookie and no `Origin`, and the server refuses a
 // cookie-authenticated write whose `Origin` is not the dashboard's (enforceCookieOrigin).
 function postAsPage(page: Page, path: string, data?: object) {
@@ -88,10 +107,57 @@ test("artifacts upload, version, references, and phone layout @phone @pr", async
   await expect(documentEditor(page)).toContainText("The original document.");
   await expect.poll(sockets).toBe(1);
   await openArtifacts(page, testInfo.project.name === "iphone");
+  // The tab's own slot of the control row ran a staged upload off a 390 px window once (CI run
+  // 43204682061), and #3508 put the `New document` control in that same slot beside `Upload`. So
+  // on the phone each control there lies whole inside the window and takes a press, and the form
+  // `New document` opens fits too.
+  if (testInfo.project.name === "iphone") {
+    const newDocument = page.getByRole("button", { exact: true, name: "New document" });
+    const pickFile = page.getByRole("button", { exact: true, name: "Upload" });
+    await expectWithinWindow(page, newDocument, "New document");
+    await expectWithinWindow(page, pickFile, "Upload");
+    // Playwright holds the chooser the press opens, and it is left unanswered: nothing is staged.
+    const chooser = page.waitForEvent("filechooser");
+    await pickFile.click();
+    await chooser;
+    await newDocument.click();
+    const newDocumentForm = page.getByRole("form", { name: "New document" });
+    await expectWithinWindow(
+      page,
+      newDocumentForm.getByRole("textbox", { exact: true, name: "Title" }),
+      "the New document form's Title field"
+    );
+    await expectWithinWindow(
+      page,
+      newDocumentForm.getByRole("button", { exact: true, name: "Create" }),
+      "the New document form's Create"
+    );
+    await newDocumentForm.getByRole("button", { exact: true, name: "Cancel" }).click();
+    await expect(newDocumentForm).toHaveCount(0);
+  }
 
   const upload = page.getByLabel("Upload artifact");
   const diagramUpload = await diagramFile(testInfo);
   await upload.setInputFiles(diagramUpload);
+  // What run 43204682061 caught: the staged file takes the slot's line, and its Summary field and
+  // the two presses that store or discard it stay inside the window.
+  if (testInfo.project.name === "iphone") {
+    await expectWithinWindow(
+      page,
+      page.getByRole("textbox", { exact: true, name: "Summary (optional)" }),
+      "the staged upload's Summary field"
+    );
+    await expectWithinWindow(
+      page,
+      page.getByRole("button", { exact: true, name: "Upload" }),
+      "the staged upload's Upload"
+    );
+    await expectWithinWindow(
+      page,
+      page.getByRole("button", { exact: true, name: "Cancel" }),
+      "the staged upload's Cancel"
+    );
+  }
   await confirmUpload(page);
   const diagram = page.getByTestId("artifact-diagram-png");
   await expect(diagram).toContainText("diagram.png");
@@ -190,7 +256,8 @@ test("artifacts upload, version, references, and phone layout @phone @pr", async
 
   if (testInfo.project.name === "iphone") {
     await page.goto("/");
-    await expect(page.getByTestId(/ask-/).first()).toContainText("Can this ship?");
+    // A phone's Inbox lists short rows; the question reads on its row's first line.
+    await expect(page.locator("[data-inbox-row]").first()).toContainText("Can this ship?");
     await page.screenshot({ path: testInfo.outputPath("iphone-inbox.png"), fullPage: true });
 
     const openNavigation = page.getByRole("button", { name: "Open navigation" });
@@ -212,9 +279,9 @@ test("artifacts upload, version, references, and phone layout @phone @pr", async
     await openMargin.click();
     await expect(page.getByTestId("margin-sheet")).toHaveAttribute("data-expanded", "true");
     await page.screenshot({ path: testInfo.outputPath("iphone-margin-sheet.png"), fullPage: true });
-    expect(
-      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
-    ).toBe(true);
+    // `scrollWidth <= innerWidth` cannot fail on a phone, which widens `innerWidth` to a page
+    // wider than its window; `assertPageFits` holds `innerWidth` to the window as well.
+    await assertPageFits(page);
   }
 });
 
@@ -348,8 +415,12 @@ test("the version history compares two versions of a document with the change vi
   await page.goto(`/issues/${issue.key}/artifacts/notes-md`);
   const compare = page.getByRole("region", { name: "Compare versions for notes.md" });
   await compare.getByRole("button", { name: "Show comparison" }).click();
-  await compare.getByLabel("Compare notes.md from").selectOption("1");
-  await compare.getByLabel("Compare notes.md to").selectOption("2");
+  // Each side is a list, portalled out of the region, and the one open list's options are the
+  // ones pressed.
+  await compare.getByRole("button", { name: "Compare notes.md from" }).click();
+  await page.getByRole("option", { name: /^Version 1(?: — |$)/ }).click();
+  await compare.getByRole("button", { name: "Compare notes.md to" }).click();
+  await page.getByRole("option", { name: /^Version 2(?: — |$)/ }).click();
   const changed = compare.getByTestId("change-view").locator('[data-change="changed"]');
   await expect(changed).toHaveCount(1);
   await expect(changed.locator("del")).toHaveText(["three"]);
@@ -384,9 +455,9 @@ test("the artifacts tab filter narrows rows by name and kind", async ({ page }, 
   await expect(page.getByTestId("artifact-notes-md")).toBeVisible();
 });
 
-// SLOW(>=2s): a real upload the live feed counts into the tab, and the keyboard tour of ten
-// tabs with each tab's box and the tablist's fade measured, at 390 px and back, then the comment
-// margin hidden and shown again.
+// SLOW(>=2s): a real upload the live feed counts into the tab, and the keyboard tour of eleven
+// tabs with each tab's box measured, at 390 px and back, then the comment margin hidden and shown
+// again.
 test("an uploaded document is linked from the Activity tab and counted on its own tab", async ({
   page,
 }, testInfo) => {
@@ -406,47 +477,34 @@ test("an uploaded document is linked from the Activity tab and counted on its ow
   await expect(page.getByRole("tab", { exact: true, name: "Artifacts 2" })).toBeVisible();
   const tablist = page.getByRole("tablist", { name: "Issue detail" });
   const tabs = tablist.getByRole("tab");
-  await expect(tabs).toHaveCount(10);
-  const insideTablist = async (tab: Locator) => {
-    const [listBox, box] = await Promise.all([tablist.boundingBox(), tab.boundingBox()]);
-    expect(listBox).not.toBeNull();
-    expect(box).not.toBeNull();
-    expect(box?.height).toBeLessThanOrEqual(48);
-    expect(box?.x).toBeGreaterThanOrEqual(listBox?.x ?? 0);
-    expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(
-      (listBox?.x ?? 0) + (listBox?.width ?? 0) + 0.5
-    );
-  };
-  // Ten tabs, one of them counted, no longer fit a 390 px viewport: the tablist scrolls
-  // sideways there (as it already did at 360 px). No label is shortened to buy the room, every
-  // tab is reachable from the keyboard, each is scrolled fully into view as it takes focus, and
-  // each keeps its 44 px touch target. While tabs lie past its trailing edge the tablist wears
-  // the trailing fade, which says the cut is a scroll, and a tab taking focus stops clear of it;
-  // at the end of the scroll the fade is off, since it would hide the last tab. A tablist that
-  // narrows with no change of tab - a narrower window, the comment margin opening - brings the
-  // selected tab back whole and clear of the fade too.
-  const masked = () => tablist.evaluate((node) => getComputedStyle(node).maskImage !== "none");
-  // Polled: the reveal that answers a narrower tablist runs on the browser's next resize
-  // observation, after the change that narrowed it.
-  const wholeAndClearOfFade = (tab: Locator) =>
+  await expect(tabs).toHaveCount(11);
+  // Every tab lies whole inside the tablist, which never scrolls sideways: eleven tabs that do not
+  // fit its width wrap onto a further line (dispatch://INFRA-5200, the layout rule's 4). A tab is
+  // one line, at most 48 px tall: the tabs wrap between tabs, never inside one.
+  const wholeInTablist = (tab: Locator) =>
     expect
       .poll(async () => {
-        const [faded, listBox, box] = await Promise.all([
-          masked(),
+        const [listBox, box, scrolls] = await Promise.all([
           tablist.boundingBox(),
           tab.boundingBox(),
+          tablist.evaluate((node) => node.scrollWidth > node.clientWidth + 0.5),
         ]);
         const listLeft = listBox?.x ?? 0;
         const listRight = listLeft + (listBox?.width ?? 0);
         const left = box?.x ?? Number.NEGATIVE_INFINITY;
         const right = left + (box?.width ?? 0);
-        const visibleRight = faded ? listRight - scrollFadeTrailingPx + 1 : listRight + 0.5;
-        return left >= listLeft - 0.5 && right <= visibleRight;
+        return (
+          !scrolls &&
+          left >= listLeft - 0.5 &&
+          right <= listRight + 0.5 &&
+          (box?.height ?? Number.POSITIVE_INFINITY) <= 48
+        );
       })
       .toBe(true);
   const viewport = page.viewportSize();
   await page.setViewportSize({ height: viewport?.height ?? 800, width: 390 });
   await expect(tabs).toHaveText([
+    "Dashboard",
     "Spec",
     "Verification",
     "Plan",
@@ -458,13 +516,15 @@ test("an uploaded document is linked from the Activity tab and counted on its ow
     "Decisions",
     "Collaborators",
   ]);
-  expect(await tablist.evaluate((node) => node.scrollWidth > node.clientWidth + 0.5)).toBe(true);
-  // The row opened on Conversation, which the narrower window left cut off at the edge.
+  // At 390 px the eleven tabs take more than one line.
+  const tops = await tabs.evaluateAll((nodes) =>
+    nodes.map((node) => Math.round(node.getBoundingClientRect().top))
+  );
+  expect(new Set(tops).size).toBeGreaterThan(1);
   const conversationTab = page.getByRole("tab", { exact: true, name: "Conversation" });
   await expect(conversationTab).toHaveAttribute("aria-selected", "true");
-  await wholeAndClearOfFade(conversationTab);
+  await wholeInTablist(conversationTab);
   await page.getByRole("tab", { name: "Spec" }).focus();
-  await expect.poll(masked).toBe(true);
   for (const label of [
     "Verification",
     "Plan",
@@ -479,32 +539,29 @@ test("an uploaded document is linked from the Activity tab and counted on its ow
     await page.keyboard.press("ArrowRight");
     const tab = page.getByRole("tab", { exact: true, name: label });
     await expect(tab).toBeFocused();
-    await insideTablist(tab);
-    await wholeAndClearOfFade(tab);
+    await wholeInTablist(tab);
     expect((await tab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
   }
   await page.keyboard.press("Home");
-  const specTab = page.getByRole("tab", { name: "Spec" });
-  await expect(specTab).toBeFocused();
-  await insideTablist(specTab);
-  expect((await specTab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
-  await expect.poll(masked).toBe(true);
+  const dashboardTab = page.getByRole("tab", { exact: true, name: "Dashboard" });
+  await expect(dashboardTab).toBeFocused();
+  await wholeInTablist(dashboardTab);
+  expect((await dashboardTab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
   await page.keyboard.press("End");
   await expect(page.getByRole("tab", { exact: true, name: "Collaborators" })).toBeFocused();
-  await expect.poll(masked).toBe(false);
   await page.setViewportSize({ height: viewport?.height ?? 800, width: viewport?.width ?? 1280 });
-  // At 1280 px every tab fits beside the hidden margin, and Activity, chosen there, is whole. The
-  // margin coming back narrows the tablist with no change of tab, and Activity, which it left past
-  // the trailing edge, is brought back whole and clear of the fade.
+  // The comment margin coming back narrows the tablist with no change of tab, and Activity, chosen
+  // with the margin hidden, is still whole inside it.
   await page.getByRole("button", { name: "Hide margin" }).click();
   await expect(page.getByTestId("margin-rail")).toBeVisible();
   const activityTab = page.getByRole("tab", { name: "Activity" });
   await activityTab.click();
   await expect(activityTab).toHaveAttribute("aria-selected", "true");
-  await expect.poll(masked).toBe(false);
   await page.getByRole("button", { name: "Show margin" }).click();
-  await expect.poll(masked).toBe(true);
-  await wholeAndClearOfFade(activityTab);
+  // The count of eleven above settled the tabs, so one read lists them all.
+  for (const tab of await tabs.all()) {
+    await wholeInTablist(tab);
+  }
 
   const rows = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
   const added = rows.filter({ hasText: `added ${name}` });
@@ -536,62 +593,6 @@ test("an uploaded document is linked from the Activity tab and counted on its ow
   await added.getByRole("link", { name }).click();
   await expect(page).toHaveURL(`/issues/${issue.key}/artifacts/${upload.artifact.slug}`);
   await expect(page.getByTestId("artifact-header")).toContainText(name);
-});
-
-// The issue's tab strip rests where its last layout puts the selected tab: at the smallest scroll
-// that shows that tab whole and clear of the trailing fade. The tablist can be narrower for a
-// moment while the page lays out, and a reveal that only ever added the scroll it needed left the
-// strip where that moment put it once the tablist widened again: the visual row of this page then
-// read the strip at the end of its scroll, 212 px from where its baseline is shot. Here the
-// tablist is made 300 px wide for a moment, with the Artifacts tab selected, and released: it must
-// scroll for the narrow moment, and come back to the scroll its own layout gives it, not stay.
-test("the issue's tab strip rests where its last layout puts the selected tab, whatever narrower layout came first", async ({
-  page,
-}) => {
-  await createProject({ key: "OPS", name: "Ops" });
-  const issue = await createIssue({ project: "OPS", title: "A strip that settles" });
-  await page.goto(`/issues/${issue.key}/artifacts`);
-  const tablist = page.getByRole("tablist", { name: "Issue detail" });
-  await expect(page.getByRole("tab", { exact: true, name: "Artifacts 1" })).toHaveAttribute(
-    "aria-selected",
-    "true"
-  );
-  await expect(tablist.getByRole("tab")).toHaveCount(10);
-  // The comment margin loads after the first paint, and until it is drawn the tablist is wider
-  // and every tab fits: a resting point read then would be the start, and the strip moves again
-  // once the margin arrives. So the resting point is read only with the margin drawn.
-  await expect(page.getByTestId("desktop-margin-shell")).toBeVisible();
-  // Where the strip is, and where its layout alone puts the selected tab: its right edge in the
-  // strip's content, less what the fade leaves of the tablist. Sub-pixel layout rounds a scroll
-  // to a whole pixel, so the two are compared within one.
-  const place = () =>
-    tablist.evaluate((list, fade) => {
-      const tab = list.querySelector('[role="tab"][aria-selected="true"]');
-      const right = (tab?.getBoundingClientRect().right ?? 0) - list.getBoundingClientRect().left;
-      const target = Math.max(0, right + list.scrollLeft - (list.clientWidth - fade));
-      return {
-        offBy: Math.abs(list.scrollLeft - target),
-        overflow: list.scrollWidth - list.clientWidth,
-        scrollLeft: list.scrollLeft,
-      };
-    }, scrollFadeTrailingPx);
-  await expect.poll(async () => (await place()).offBy).toBeLessThanOrEqual(1);
-  const { overflow, scrollLeft: rested } = await place();
-  // The strip can scroll past where it rests, so a strip left at the end of its scroll is a
-  // different reading from the resting one, and the last assertion below can fail.
-  expect(overflow).toBeGreaterThan(rested + 1);
-
-  await tablist.evaluate((list) => {
-    list.style.width = "300px";
-  });
-  // The narrow moment moves the strip, or this row proves nothing.
-  await expect.poll(async () => (await place()).scrollLeft).toBeGreaterThan(rested + 50);
-  await tablist.evaluate((list) => {
-    list.style.width = "";
-  });
-  // Polled: the strip answers a layout change on the browser's next resize observation.
-  await expect.poll(async () => (await place()).offBy).toBeLessThanOrEqual(1);
-  expect(Math.abs((await place()).scrollLeft - rested)).toBeLessThanOrEqual(1);
 });
 
 test("the Artifacts badge counts the rows the tab lists, and a row's details are not truncated @phone", async ({

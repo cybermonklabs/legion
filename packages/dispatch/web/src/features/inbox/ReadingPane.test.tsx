@@ -311,6 +311,7 @@ function renderPane({
             <AskHandOnLiveContext value={(askId, live) => handOnLiveness.push([askId, live])}>
               <ReadingPane
                 onAnswered={(id) => answered.push(id)}
+                onAssignWrite={() => {}}
                 onSnoozeLive={(askId, live) => snoozeLiveness.push([askId, live])}
                 row={{ ask: row, kind: "ask" }}
                 viewer="alice"
@@ -1797,6 +1798,8 @@ function threadRow(overrides: Partial<MyReplyThreadRow>): MyReplyThreadRow {
     unread: true,
     unread_count: 1,
     version: 1,
+    priority_from: null,
+    resolved_priority: null,
     ...overrides,
   };
 }
@@ -1836,6 +1839,7 @@ function renderThread(
           <MarginProvider>
             <ReadingPane
               onAnswered={() => {}}
+              onAssignWrite={() => {}}
               onSnoozeLive={() => {}}
               row={{ kind: "thread", thread: row }}
               viewer="alice"

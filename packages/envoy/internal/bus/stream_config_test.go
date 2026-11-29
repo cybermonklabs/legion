@@ -125,9 +125,9 @@ func TestConnectWithContextBoundsMultipleUnresponsiveServers(t *testing.T) {
 		}
 	})
 
-	// The outer deadline is the one under test, and the dial it bounds reaches real sockets: the
-	// connect is given it as a real context, and the row asserts it ended with that deadline
-	// rather than with its ten attempts run out.
+	// The bound under test, not a wait: the connect must end at this outer deadline, given it as a
+	// real context over a dial that reaches real sockets, and not with its ten attempts run out,
+	// which the row asserts below.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	type ended struct {
@@ -180,11 +180,7 @@ func TestConnectWithContextDoesNotPoisonAutomaticReconnect(t *testing.T) {
 	if err := conn.ForceReconnect(); err != nil {
 		t.Fatalf("force reconnect: %v", err)
 	}
-	select {
-	case <-reconnected:
-	case <-time.After(10 * time.Second):
-		t.Fatal("connection did not automatically reconnect after its initial context expired")
-	}
+	testwait.Receive(t, "the connection to reconnect on its own after its initial context expired", reconnected)
 }
 
 func TestEnsureStreamWithConfig_updatesMaxAgeWhenExistingStreamDiffers(t *testing.T) {
@@ -343,7 +339,7 @@ func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart
 	// nats-server releases a push binding on the consumer's own goroutine, after the client's
 	// Close is answered, so only the consumer's own report tells this test that the durable may
 	// be bound again; Client.Subscribe does not retry a "consumer is already bound" refusal.
-	testwait.UntilPolling(t, 10*time.Millisecond, "the server to report the legacy durable consumer unbound after the legacy connection closed", func() (bool, bool) {
+	testwait.Until(t, "the server to report the legacy durable consumer unbound after the legacy connection closed", func() (bool, bool) {
 		consumer, err := client.JS().ConsumerInfo(Stream, "legacy-role-replay")
 		if err != nil {
 			t.Fatalf("read the legacy durable consumer: %v", err)

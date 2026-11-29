@@ -181,10 +181,14 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 // thing only, whether it presents the first:
 //
 //   - A DPoP presentation (ciphertoken.Presented) is decided by decideBrokerToken, outside this.
-//     The read-only gate runs on this branch alone, so a read-only broker token is refused 403
-//     READ_ONLY_TOKEN, as on GET /ws/live; mounted on every request, the gate would look a
-//     personal bearer up (resolvePersonalToken), which the socket never does. The decided caller
-//     is then read through optionalActor, and a refusal is written as the API writes it
+//     The limited-token gate runs on this branch alone, with the declaration that names GET
+//     /ws/doc/{room} (refuseLimitedToken), so each limited broker token is answered as on GET
+//     /ws/live: 403 AS_OF_TOKEN_NOT_SERVED for a read-only token that carries a cut, 403
+//     READ_ONLY_TOKEN for every other read-only token, 403 RESULTS_ONLY_TOKEN for a results token
+//     and 403 APPROVE_ONLY_TOKEN for an approve-only token, each refusal naming this route.
+//     Mounted on every request, the gate would look a personal bearer up
+//     (resolvePersonalToken), which the socket never does. The decided caller is then read
+//     through optionalActor, and a refusal is written as the API writes it
 //     (writeAuthenticationError), each code, status and Retry-After its own. A cookie beside the
 //     token is not read: the token decides, as it does on the API.
 //   - Any other Authorization header that is not blank - the shared bearer, a personal token, a
@@ -202,7 +206,7 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 // wherever the document service's own conditions let the socket write. A token's caller is handed
 // on by decideDocumentSocketWrite, which reads the room.
 func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.HandlerFunc {
-	token := s.refuseReadOnlyToken(http.MethodGet+" "+documentSocketPattern, readEntry{}, func(w http.ResponseWriter, r *http.Request) {
+	token := s.refuseLimitedToken(routeDecl{Method: http.MethodGet, Pattern: documentSocketPattern}, func(w http.ResponseWriter, r *http.Request) {
 		if s.requireAuthenticated(w, r) {
 			next(w, r)
 		}
@@ -302,10 +306,13 @@ func (s *server) decideDocumentSocketWrite(next http.HandlerFunc) http.HandlerFu
 // write the spec-writer rule holds and passes, that write, which the socket's heartbeat judges
 // again (documentSpecWrite; nil for every other answer):
 //
-//   - A token that names one project writes only a document of that project, read as the
-//     project check reads it (artifactProject). A document of no project, a room that is no
-//     artifact and a room Postgres will not read as a uuid resolve to no project, so the answer
-//     is no, as withinProjectScope fails closed.
+//   - A token that names a project writes a document exactly where withinProjectScope lets it:
+//     the document belongs to a project, read with its visibility as the project check reads it
+//     (artifactProject), and the one cover test both judges call covers that project for the
+//     token (projectCovers, access.CredentialCovers). So a project-P token writes a document of
+//     every public project, of P, and of no private project it does not name. A document of no
+//     project, a room that is no artifact and a room Postgres will not read as a uuid resolve to
+//     no project, so the answer is no, as withinProjectScope fails closed.
 //   - The spec-writer rule passes (specWriterRefusesDocument): on an issue Legion runs, the
 //     issue's spec or Verification document is written only by a person's credential or by an
 //     architect session of the issue's chain. Its refusal is a no and writes no answer. A
@@ -320,8 +327,8 @@ func (s *server) decideDocumentSocketWrite(next http.HandlerFunc) http.HandlerFu
 func (s *server) documentWritable(r *http.Request, recorded model.Actor) (bool, *documentSpecWrite, error) {
 	ctx, room, pool := r.Context(), r.PathValue("room"), s.deps.Store.Pool
 	if covers, scoped := s.callerProject(r); scoped {
-		project, err := artifactProject(ctx, pool, room)
-		if err != nil || project != covers {
+		project, private, err := artifactProject(ctx, pool, room)
+		if err != nil || !projectCovers(r, covers, project, private) {
 			return false, nil, err
 		}
 	}

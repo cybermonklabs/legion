@@ -1,12 +1,21 @@
 {
-  "commands": 43,
-  "refusals": 29,
+  "commands": 47,
+  "refusals": 34,
   "runs": [
     {
       "tool": "dispatch_answers",
       "call": "valid",
       "args": {},
       "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/whoami",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret"
+          },
+          "body": null
+        },
         {
           "method": "GET",
           "path": "/api/v1/agents/session-1/answers",
@@ -77,15 +86,6 @@
       },
       "requests": [
         {
-          "method": "GET",
-          "path": "/api/v1/issues/DSP-1/artifacts",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret"
-          },
-          "body": null
-        },
-        {
           "method": "POST",
           "path": "/api/v1/markdown/round-trip",
           "headers": {
@@ -94,8 +94,18 @@
             "Content-Type": "application/json"
           },
           "body": {
-            "markdown": "# Design\n"
+            "markdown": "# Design\n",
+            "new_document": true
           }
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1/artifacts",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret"
+          },
+          "body": null
         },
         {
           "method": "POST",
@@ -481,6 +491,57 @@
       ]
     },
     {
+      "tool": "dispatch_deploy",
+      "call": "valid",
+      "args": {
+        "commit": "1111111111111111111111111111111111111111",
+        "program": "worker",
+        "repo": "acme/widgets"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/v1/deploys",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "commit": "1111111111111111111111111111111111111111",
+            "program": "worker",
+            "repo": "acme/widgets"
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "worker: 1111111111111111111111111111111111111111 since 2026-01-02T03:04:05Z (source: route, recorded by session session-1)."
+      ]
+    },
+    {
+      "tool": "dispatch_deploys",
+      "call": "valid",
+      "args": {
+        "repo": "acme/widgets"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/deploys?repo=acme/widgets",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "worker: 1111111111111111111111111111111111111111 since 2026-01-02T03:04:05Z (source: route, recorded by session session-1)."
+      ]
+    },
+    {
       "tool": "dispatch_doc_edit",
       "call": "refusal: artifact beside a ref naming another document",
       "args": {
@@ -612,7 +673,7 @@
       "text": [
         "dispatch doc-read was not called: 1 problem",
         "- blocks lists the live document, the one dispatch doc-edit changes; name no version",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --version, --blocks, --no-blocks, --ref, --ref-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --version, --blocks, --no-blocks, --ref, --ref-file, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch doc-read --issue DSP-1"
       ]
     },
@@ -628,7 +689,7 @@
       "text": [
         "dispatch doc-read was not called: 1 problem",
         "- version 3 and ref dispatch://DSP-1/artifact/spec@v2 name two versions; name the version once",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --version, --blocks, --no-blocks, --ref, --ref-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --version, --blocks, --no-blocks, --ref, --ref-file, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch doc-read --issue DSP-1"
       ]
     },
@@ -639,6 +700,15 @@
         "issue": "DSP-1"
       },
       "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/whoami",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret"
+          },
+          "body": null
+        },
         {
           "method": "GET",
           "path": "/api/v1/issues/DSP-1",
@@ -837,7 +907,6 @@
       "tool": "dispatch_follow",
       "call": "refusal: ask that is not an ask reference",
       "args": {
-        "action": "follow",
         "ask": "dispatch://DSP-1/comment/<id>"
       },
       "requests": [],
@@ -845,15 +914,43 @@
       "text": [
         "dispatch follow was not called: 1 problem",
         "- ask must be a bare ask id or a dispatch://.../ask/<id> reference",
-        "- Allowed flags: --ask, --ask-file, --action, --action-file, --help, --dry-run",
-        "- Example: dispatch follow --ask 01234567-0000-4000-8000-000000000001 --action follow"
+        "- Allowed flags: --ask, --ask-file, --comment, --comment-file, --help, --dry-run",
+        "- Example: dispatch follow --ask 01234567-0000-4000-8000-000000000001"
+      ]
+    },
+    {
+      "tool": "dispatch_follow",
+      "call": "refusal: both an ask and a comment",
+      "args": {
+        "ask": "<id>",
+        "comment": "<id>"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch follow was not called: 1 problem",
+        "- Name exactly one of ask and comment: ask for an ask, comment for a comment thread.",
+        "- Allowed flags: --ask, --ask-file, --comment, --comment-file, --help, --dry-run",
+        "- Example: dispatch follow --ask 01234567-0000-4000-8000-000000000001"
+      ]
+    },
+    {
+      "tool": "dispatch_follow",
+      "call": "refusal: neither an ask nor a comment",
+      "args": {},
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch follow was not called: 1 problem",
+        "- Name exactly one of ask and comment: ask for an ask, comment for a comment thread.",
+        "- Allowed flags: --ask, --ask-file, --comment, --comment-file, --help, --dry-run",
+        "- Example: dispatch follow --ask 01234567-0000-4000-8000-000000000001"
       ]
     },
     {
       "tool": "dispatch_follow",
       "call": "valid",
       "args": {
-        "action": "follow",
         "ask": "<id>"
       },
       "requests": [
@@ -961,6 +1058,15 @@
       "requests": [
         {
           "method": "GET",
+          "path": "/api/v1/whoami",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
           "path": "/api/v1/credential-requests?approver=me",
           "headers": {
             "Accept": "application/json",
@@ -971,15 +1077,6 @@
         {
           "method": "GET",
           "path": "/api/v1/me/replies?kind=reply,agent",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret"
-          },
-          "body": null
-        },
-        {
-          "method": "GET",
-          "path": "/api/v1/whoami",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret"
@@ -1146,7 +1243,7 @@
       "outcome": "result",
       "text": [
         "1 issue in PROJ (showing 251-251 of 1)",
-        "DSP-1 [todo] P1 Native workspace ·  open asks"
+        "DSP-1 [todo] P1 Native workspace · labels infra ·  open asks"
       ]
     },
     {
@@ -1254,6 +1351,15 @@
       "requests": [
         {
           "method": "GET",
+          "path": "/api/v1/whoami",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
           "path": "/api/v1/asks/open?author_session=session-1",
           "headers": {
             "Accept": "application/json",
@@ -1342,7 +1448,7 @@
       "outcome": "result",
       "text": [
         "INFRA: 1 finished issues",
-        "INFRA-1 closed 2026-01-02T03:04:05Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 \"The plan fit the work.\" time 1h30m failed steps 1"
+        "INFRA-1 closed 2026-01-02T03:04:05Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 \"The plan fit the work.\" time 1h30m failed steps 1 on set model 3 off 1 unknown 2"
       ]
     },
     {
@@ -1477,7 +1583,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- ref dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001 names no document, so dispatch read would read it and drop artifact spec: drop --artifact to read the ref, or read the document with --issue DSP-1 --artifact spec",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -1494,7 +1600,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- --events and --all-events both say how many events the read lists: name one, --events N for the last N or --all-events for every one",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -1510,7 +1616,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- --events lists an issue's events, which dispatch read prints only for an issue or its dispatch://KEY/log, not for an ask: drop --events",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -1525,7 +1631,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- message must be a full message id (uuid) or a dispatch://KEY/message/<id> reference",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -1541,7 +1647,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- project CORE and ref dispatch://DSP-1 name two owners; --ref dispatch://DSP-1 alone acts on DSP-1, and --project CORE alone acts on that project document",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -1556,7 +1662,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- dispatch read prints the live document's summary, so the version ref dispatch://DSP-1/artifact/spec@v2 names would be dropped: read that version with dispatch doc-read --ref dispatch://DSP-1/artifact/spec@v2",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -1567,6 +1673,15 @@
         "issue": "DSP-1"
       },
       "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/whoami",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret"
+          },
+          "body": null
+        },
         {
           "method": "GET",
           "path": "/api/v1/issues/DSP-1/references?versions=latest",
@@ -1899,6 +2014,15 @@
       "requests": [
         {
           "method": "GET",
+          "path": "/api/v1/whoami",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
           "path": "/api/v1/issues/DSP-1/results",
           "headers": {
             "Accept": "application/json",
@@ -1962,6 +2086,15 @@
       "requests": [
         {
           "method": "GET",
+          "path": "/api/v1/whoami",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
           "path": "/api/v1/search?q=astrolabe",
           "headers": {
             "Accept": "application/json",
@@ -2004,6 +2137,38 @@
       ]
     },
     {
+      "tool": "dispatch_spec_form",
+      "call": "valid",
+      "args": {
+        "issue": "DSP-1"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/artifacts/01234567-0000-4000-8000-00000000000a/spec-form",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "spec.md version 1:",
+        "Dispatch read the form of 2 statements, 0 claims, 1 purpose and 0 definitions: no text breaks it."
+      ]
+    },
+    {
       "tool": "dispatch_steps",
       "call": "valid",
       "args": {
@@ -2023,8 +2188,8 @@
       "outcome": "result",
       "text": [
         "DSP-1: 2 steps in 1 tasks",
-        "default 2 step implementer implementation attempt 1 legion-dsp-dsp-1-implementer anthropic/claude-opus-5 2026-01-02T03:04:05Z 2026-01-02T03:04:05Z passed",
-        "default 3 step tester testing attempt 1 legion-dsp-dsp-1-tester - 2026-01-02T03:04:05Z running running"
+        "default 2 step implementer implementation attempt 1 legion-dsp-dsp-1-implementer anthropic/claude-opus-5 2026-01-02T03:04:05Z 2026-01-02T03:04:05Z passed set anthropic/claude-opus-5 answered anthropic/claude-opus-5=3(75%),anthropic/claude-sonnet-4-5=1(25%)",
+        "default 3 step tester testing attempt 1 legion-dsp-dsp-1-tester - 2026-01-02T03:04:05Z running running set - answered running"
       ]
     },
     {
@@ -2095,6 +2260,84 @@
       "outcome": "result",
       "text": [
         "Posted suggestion 01234567-0000-4000-8000-000000000001"
+      ]
+    },
+    {
+      "tool": "dispatch_unfollow",
+      "call": "refusal: both an ask and a comment",
+      "args": {
+        "ask": "<id>",
+        "comment": "<id>"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch unfollow was not called: 1 problem",
+        "- Name exactly one of ask and comment: ask for an ask, comment for a comment thread.",
+        "- Allowed flags: --ask, --ask-file, --comment, --comment-file, --help, --dry-run",
+        "- Example: dispatch unfollow --comment 01234567-0000-4000-8000-000000000001"
+      ]
+    },
+    {
+      "tool": "dispatch_unfollow",
+      "call": "refusal: comment that is not a comment reference",
+      "args": {
+        "comment": "dispatch://DSP-1/ask/<id>"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch unfollow was not called: 1 problem",
+        "- comment must be a bare comment id - a whole uuid, or a prefix of at least 8 hex characters - or a dispatch://.../comment/<id> reference",
+        "- Allowed flags: --ask, --ask-file, --comment, --comment-file, --help, --dry-run",
+        "- Example: dispatch unfollow --comment 01234567-0000-4000-8000-000000000001"
+      ]
+    },
+    {
+      "tool": "dispatch_unfollow",
+      "call": "refusal: neither an ask nor a comment",
+      "args": {},
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch unfollow was not called: 1 problem",
+        "- Name exactly one of ask and comment: ask for an ask, comment for a comment thread.",
+        "- Allowed flags: --ask, --ask-file, --comment, --comment-file, --help, --dry-run",
+        "- Example: dispatch unfollow --comment 01234567-0000-4000-8000-000000000001"
+      ]
+    },
+    {
+      "tool": "dispatch_unfollow",
+      "call": "valid",
+      "args": {
+        "comment": "<id>"
+      },
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/followers/session-1",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            }
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Left the thread of comment 01234567-0000-4000-8000-000000000001: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim keeps getting every reply until it releases the claim (dispatch claim --release), and a session the issue is routed to keeps getting them while the route names it."
       ]
     },
     {

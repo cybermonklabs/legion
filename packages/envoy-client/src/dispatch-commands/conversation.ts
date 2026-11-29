@@ -5,8 +5,8 @@ import {
   type MessageDelivery,
   type MessageDeliveryMode,
 } from "@legion/contracts";
-import { commandLine } from "../dispatch-command";
-import type { DispatchClient } from "../dispatch-http";
+import { commandLine, commandName } from "../dispatch-command";
+import type { AsOfRead, DispatchClient } from "../dispatch-http";
 import {
   dispatchChildRef,
   dispatchIssueRef,
@@ -14,8 +14,8 @@ import {
   parseDispatchRef,
 } from "../dispatch-owner";
 import { ToolInputError } from "../tool-input-errors";
-import { renderAdvice } from "./advice";
-import { movedApprovalLine, resolveReplyToAsk } from "./asks";
+import { legionRunsPostedIssue, renderAdvice } from "./advice";
+import { movedApprovalLine, resolveReplyToAsk, setAskFollow } from "./asks";
 import {
   type CommandContext,
   type DispatchToolResult,
@@ -36,6 +36,7 @@ import {
   messageArgumentId,
   messageArgumentProblem,
   messageInReplyTo,
+  normalizeUUID,
   refOwnerName,
   refuseItemOffRef,
   resolveIdPrefix,
@@ -104,14 +105,16 @@ export async function resolveCommentArgument(
  * the caller took the value from, which the refusal of a value naming no message names:
  * `argumentProblems` refuses a correction's `message` before the call, while a history read's
  * `ref` is checked there for its kind alone and reaches this refusal. `session` is the host
- * session the thread is read as, empty or undefined for a caller with none.
+ * session the thread is read as, empty or undefined for a caller with none. A history read at a
+ * cut resolves the message among the messages that stood at that cut (`read`).
  */
 export async function resolveMessageArgument(
   tool: string,
   argument: "message" | "ref",
   reference: string,
   client: DispatchClient,
-  session: string | undefined
+  session: string | undefined,
+  read: AsOfRead = {}
 ): Promise<string> {
   const named = messageArgumentId(reference);
   if (named === undefined) throw new ToolInputError(tool, [messageArgumentProblem(argument)]);
@@ -119,7 +122,7 @@ export async function resolveMessageArgument(
   if (ref === undefined) return named.id;
   const issueKey = ref.owner.issue;
   const id = await resolveIdPrefix(tool, "message", named.id, issueKey, async () =>
-    (await client.issueMessages(issueKey)).flatMap((thread) => [
+    (await client.issueMessages(issueKey, read)).flatMap((thread) => [
       thread.message,
       ...(thread.replies ?? []),
     ])
@@ -127,11 +130,11 @@ export async function resolveMessageArgument(
   // The thread the message belongs to, read by its id alone, names the issue it is really on:
   // the listing above resolves a prefix among this issue's messages, but a full uuid names a
   // message of any issue. A message is on an issue or on none, so no document is read for it.
-  const read = await client
-    .getMessageThread(id, session === "" ? undefined : session)
+  const thread = await client
+    .getMessageThread(id, session === "" ? undefined : session, read)
     .catch(async (error: unknown) => {
       throw await refuseMissingOfRef(error, "message", id, ref.owner, issueKey, () =>
-        client.getIssue(issueKey)
+        client.getIssue(issueKey, read)
       );
     });
   await refuseItemOffRef(
@@ -139,7 +142,7 @@ export async function resolveMessageArgument(
     "message",
     ref,
     reference,
-    { id, issue_key: read.message.issue_key },
+    { id, issue_key: thread.message.issue_key },
     async () => ""
   );
   return id;
@@ -163,6 +166,75 @@ export async function resolveCommentCommand(context: CommandContext): Promise<Di
   });
   const { label, details } = await commentOwnerResult(client, comment, document);
   return { text: `Resolved comment ${comment.id} on ${label}.`, details };
+}
+
+/**
+ * The full id of the comment `reference` names for a follow or a leave of its thread. A reference
+ * resolves as every comment argument does (`resolveCommentArgument`); a bare whole uuid is that
+ * comment; a bare 8+ hex prefix is read from Dispatch, whose prefix layer resolves it as the
+ * follower routes do, so the write names the comment's full id and the result can print it.
+ * `argumentProblems` refused a value that is none of these.
+ */
+async function threadCommentId(
+  tool: string,
+  reference: string,
+  client: DispatchClient
+): Promise<string> {
+  if (reference.startsWith("dispatch://")) {
+    return (await resolveCommentArgument(tool, reference, client)).id;
+  }
+  const whole = normalizeUUID(reference);
+  if (whole !== undefined) return whole;
+  const read = await client.getComment(reference).catch((error: unknown) => {
+    throw refuseMissingPost(error, { kind: "comment", id: reference });
+  });
+  return read.comment.id;
+}
+
+/**
+ * `dispatch follow` and `dispatch unfollow`: with `ask`, `setAskFollow`; with `comment`, have the
+ * later replies of the thread that comment is in reach this session, or stop them. Any comment of
+ * the thread names it, and Dispatch records the choice on the thread's root. After a leave, a
+ * reply that mentions the session still reaches it, the session's next comment in the thread
+ * rejoins it, the issue's claim holder keeps getting every reply until it releases the claim, and
+ * a session the issue is routed to keeps getting them while the route names it. The
+ * contract refused a call that names both or neither, and `argumentProblems` a comment value that
+ * is no comment id or comment reference.
+ */
+async function setFollow(context: CommandContext, follow: boolean): Promise<DispatchToolResult> {
+  const { args, client, actor, input } = context;
+  const sessionId = input.sessionId?.trim();
+  if (!sessionId) {
+    throw new Error(`host session id is required for dispatch ${commandName(input.tool)}`);
+  }
+  const reference = optionalString(args, "comment");
+  if (reference === undefined) return setAskFollow(context, sessionId, follow);
+  const id = await threadCommentId(input.tool, reference, client);
+  const missing = (error: unknown): never => {
+    throw refuseMissingPost(error, { kind: "comment", id });
+  };
+  if (!follow) {
+    await client.unfollowCommentThread(id, sessionId, actor).catch(missing);
+    return {
+      text: `Left the thread of comment ${id}: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim keeps getting every reply until it releases the claim (dispatch claim --release), and a session the issue is routed to keeps getting them while the route names it.`,
+      details: { comment: id },
+    };
+  }
+  await client.followCommentThread(id, sessionId, actor).catch(missing);
+  return {
+    text: `Following the thread of comment ${id}: its replies reach this session directly.`,
+    details: { comment: id },
+  };
+}
+
+/** `dispatch follow`: follow an ask or a comment thread (`setFollow`). */
+export function followCommand(context: CommandContext): Promise<DispatchToolResult> {
+  return setFollow(context, true);
+}
+
+/** `dispatch unfollow`: unfollow an ask or leave a comment thread (`setFollow`). */
+export function unfollowCommand(context: CommandContext): Promise<DispatchToolResult> {
+  return setFollow(context, false);
 }
 
 /** `dispatch edit-comment`: the author replaces the body of their own comment. */
@@ -344,11 +416,19 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
     resolved === undefined
       ? { issue: comment.issue_key, comment: comment.id }
       : writeResultDetails(resolved, { comment: comment.id });
+  const isAskReply = replyToAsk !== undefined;
   const adviceLines = renderAdvice(input.tool, commentOwner.label, comment.advice, {
-    isAskReply: replyToAsk !== undefined,
+    isAskReply,
     replyToOwnAsk:
       replyToAsk !== undefined &&
       (comment.advice?.your_open_asks?.some((ask) => ask.id === replyToAsk) ?? false),
+    legionRunsIssue: await legionRunsPostedIssue(
+      client,
+      input.tool,
+      comment.issue_key,
+      comment.advice,
+      isAskReply
+    ),
   });
   if (replyToAsk !== undefined) {
     // The server answers whom the ask waits on now that this comment is its newest reply. It
@@ -506,7 +586,9 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
     actor,
   });
   const messageRef = dispatchChildRef(dispatchIssueRef(issueKey), "message", message.id);
-  const adviceLines = renderAdvice(input.tool, issueKey, message.advice, {});
+  const adviceLines = renderAdvice(input.tool, issueKey, message.advice, {
+    legionRunsIssue: await legionRunsPostedIssue(client, input.tool, issueKey, message.advice),
+  });
   return {
     text: [
       `Posted message ${message.id} (${messageRef})${await notSubscribed(issueTopic(issueKey), input.subscriptions)}`,

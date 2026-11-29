@@ -2,12 +2,15 @@ kind: Changed
 body: |-
   Dispatch's document socket (`GET /ws/doc/{room}`) admits an access token that the secrets
   broker issued, presented under DPoP, beside a person's sign-in. The socket decides such a token
-  as the API decides it: each refusal is the API's own code (`BROKER_TOKEN_*`), and a read-only
-  token is `403 READ_ONLY_TOKEN`. The connection is the session that the token names. It may
-  write only where the same token may write the document through
-  `POST /api/v1/artifacts/{id}/edits`: the token names a person, a token scoped to one project
-  writes only that project's documents, and the check of who writes an issue's spec and
-  Verification document lets the token write. Every other token's connection is read-only.
+  as the API decides it: each refusal is the API's own code (`BROKER_TOKEN_*`), and each limited
+  token is answered as on `GET /ws/live`: a read-only token `403 READ_ONLY_TOKEN`, or
+  `403 AS_OF_TOKEN_NOT_SERVED` where it carries a cut, a results token `403 RESULTS_ONLY_TOKEN`
+  and an approve-only token `403 APPROVE_ONLY_TOKEN`. The connection is the session that the
+  token names. It may write only where the same token may write the document through
+  `POST /api/v1/artifacts/{id}/edits`: the token names a person, a token that names a project
+  writes a document of every public project and of each private project it names, and no
+  document of no project, and the check of who writes an issue's spec and Verification document
+  lets the token write. Every other token's connection is read-only.
 
   The socket still reads no bearer. It looks up no personal token, verifies no Kubernetes
   service-account token and compares no shared token. A request whose sign-in does not resolve,

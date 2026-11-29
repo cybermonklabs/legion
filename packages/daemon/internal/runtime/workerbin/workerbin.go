@@ -20,12 +20,15 @@
 package workerbin
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/sjawhar/envoy/programfile"
 
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -59,7 +62,8 @@ func LauncherDir(root string) string { return filepath.Join(root, "bin") }
 // the script of that name an earlier run wrote. Where path holds no git, or no jj, at all, Install
 // writes that script still, and it then fails when it runs, naming the program it lacks (exit
 // 127). Its two callers pass their own executable and their own PATH: a tmux daemon's boot
-// (internal/daemon) and `legion controller start` on the operator's machine (cmd/legion).
+// (internal/daemon) and `legion controller start` on the operator's machine (cmd/legion). A
+// test's boot of the daemon may pass another legion in place of its own (overrides.paneLegion).
 func Install(root, legionExecutable, path string) error {
 	if !filepath.IsAbs(legionExecutable) {
 		return fmt.Errorf("legion launcher target %q is not an absolute path", legionExecutable)
@@ -140,7 +144,9 @@ func Path(path, root string) string {
 	return strings.Join(entries, string(filepath.ListSeparator))
 }
 
-// installScript writes one 0700 script into a 0700 directory, replacing any earlier one atomically.
+// installScript writes one 0700 script into a 0700 directory, replacing any earlier one atomically:
+// it writes the script under a new hidden name beside it and renames it over the old one. An agent
+// runs the script by name off its PATH as soon as the rename lands, so programfile.Write writes it.
 func installScript(dir, name, contents string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", dir, err)
@@ -148,22 +154,10 @@ func installScript(dir, name, contents string) error {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return fmt.Errorf("chmod %s: %w", dir, err)
 	}
-	temporary, err := os.CreateTemp(dir, "."+name+"-")
-	if err != nil {
-		return fmt.Errorf("create %s script: %w", name, err)
-	}
-	temporaryPath := temporary.Name()
+	temporaryPath := filepath.Join(dir, "."+name+"-"+rand.Text())
 	defer func() { _ = os.Remove(temporaryPath) }()
-	if _, err := temporary.WriteString(contents); err != nil {
-		_ = temporary.Close()
+	if err := programfile.Write(temporaryPath, os.O_EXCL, 0o700, strings.NewReader(contents)); err != nil {
 		return fmt.Errorf("write %s script: %w", name, err)
-	}
-	if err := temporary.Chmod(0o700); err != nil {
-		_ = temporary.Close()
-		return fmt.Errorf("chmod %s script: %w", name, err)
-	}
-	if err := temporary.Close(); err != nil {
-		return fmt.Errorf("close %s script: %w", name, err)
 	}
 	if err := os.Rename(temporaryPath, filepath.Join(dir, name)); err != nil {
 		return fmt.Errorf("install %s script: %w", name, err)

@@ -13,6 +13,7 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -107,12 +108,14 @@ func credentialsIn(headers http.Header) []string {
 // ended, alone and with the shared bearer beside it; a cookie whose lapsed confirmation the
 // sign-in issuer cannot renew, alone and with the shared bearer beside it; the shared bearer, with
 // and without X-Dispatch-Actor; a personal token that writes and one that only reads; a
-// service-account token on a server that verifies them; a read-only token the broker issued,
-// which the socket does not serve; each broker-issued token the API refuses, and a broker-issued
-// token on a server with no broker. Each is refused before the upgrade: no socket opens, the
-// answer is the row's status with the row's code as JSON, it names the process that server's
-// document service named on the 101 it answered a signed-in person's cookie with (openedDoor), and
-// it repeats nothing of the credential. The empty bucket's refusal carries Retry-After too.
+// service-account token on a server that verifies them; each limited token the broker issued,
+// which the socket answers as GET /ws/live does: a read-only one, a read-only one that carries a
+// cut, a results token and an approve-only token; each broker-issued token the API refuses, and a
+// broker-issued token on a server with no broker. Each is refused before the upgrade: no socket
+// opens, the answer is the row's status with the row's code as JSON, it names the process that
+// server's document service named on the 101 it answered a signed-in person's cookie with
+// (openedDoor), and it repeats nothing of the credential. The empty bucket's refusal carries
+// Retry-After too.
 func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -209,6 +212,21 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 			broker.Says(token, readOnlyToken(caller.jkt))
 			return door.presenting(t, caller, token)
 		}, status: http.StatusForbidden, code: "READ_ONLY_TOKEN"},
+		{name: "a read-only broker token that carries a cut", door: door, headers: func(t *testing.T) http.Header {
+			const token = "a-cut-token-at-the-door"
+			broker.Says(token, cutTokenAnswer(t, caller.jkt, asof.CutAt(time.Now().Add(-time.Hour))))
+			return door.presenting(t, caller, token)
+		}, status: http.StatusForbidden, code: "AS_OF_TOKEN_NOT_SERVED"},
+		{name: "a results token", door: door, headers: func(t *testing.T) http.Header {
+			const token = "a-results-token-at-the-door"
+			broker.Says(token, resultsOnlyToken(caller.jkt, "TEST"))
+			return door.presenting(t, caller, token)
+		}, status: http.StatusForbidden, code: "RESULTS_ONLY_TOKEN"},
+		{name: "an approve-only token", door: door, headers: func(t *testing.T) http.Header {
+			const token = "an-approve-only-token-at-the-door"
+			broker.Says(token, approveOnlyAnswer(caller.jkt))
+			return door.presenting(t, caller, token)
+		}, status: http.StatusForbidden, code: "APPROVE_ONLY_TOKEN"},
 		{name: "a broker token that names no session", door: door, headers: func(t *testing.T) http.Header {
 			const token = "a-machine-logins-own-token-at-the-door"
 			broker.Says(token, machineLoginToken(caller.jkt))

@@ -28,7 +28,7 @@ name: Dispatch browser nightly
 on:
   schedule:
     # Nightly, hours from e2e.yaml's 04:41, the repository's other schedule: a full lane takes
-    # four shard machines, three alone machines and a two-process machine at once, and two
+    # its shard machines, three alone machines and a two-process machine at once, and two
     # nightlies starting together would queue behind each other for the account's runners.
     - cron: "17 2 * * *"
     # The re-record job below, at an hour of its own and away from the full lane's: the two
@@ -36,7 +36,7 @@ on:
     # full lane that can take half an hour, and the recordings would be read against a server
     # the night had already moved on from. 13:41 is the far side of the day from both schedules
     # of this repository (02:17 here and e2e.yaml's 04:41), and it needs one runner rather than
-    # eight, so it never competes with a nightly for the account's capacity.
+    # the full lane's, so it never competes with a nightly for the account's capacity.
     - cron: "41 13 * * *"
   workflow_dispatch:
 
@@ -100,7 +100,7 @@ jobs:
   # Both crons start both jobs, since a schedule starts a workflow and not a job, so the 13:41
   # run also runs the full lane. That is a second full lane a day on a repository whose nightly
   # is one, which is the price of keeping this job dispatchable before its own merge; it is the
-  # same eight runners for the same ten minutes, and `concurrency` keeps it from overlapping the
+  # same runners for the same ten minutes, and `concurrency` keeps it from overlapping the
   # 02:17 run.
   #
   # The budget, by the rule .github/ci-notes/dispatch-browser.md states for every job: a step's
@@ -108,12 +108,23 @@ jobs:
   # and a job's is the sum of its steps' budgets plus the measured maximum of every step with
   # none. The recording step runs every stubbed row once against one harness stack, measured at
   # 7 m 18 s for 132 rows in this issue's pod, so 438 x 1.15 = 504 s -> 9 min, doubled to 18
-  # for a runner slower than that pod and for the rows this layer will hold. The Chromium
-  # install keeps the 4 minutes the multiprocess job's own gives it. 18 + 4 = 22, and 200 s of
-  # unbudgeted steps round it to 26.
+  # for a runner slower than that pod and for the rows this layer will hold. The layout layer's
+  # 42 rows (e2e/layout-*.stub.e2e.ts) fit in it: in dispatch://INFRA-5200's pod the step took
+  # 3.3 min without them and 7.3 min with them (43 rows then; one control row of under a second
+  # was folded into another since), 240 s, and a layout reading costs 1.8 times on a shard what
+  # it costs in that pod (2.9 s, run 45301444362, against 1.6 s), so 432 s on the runner. With the
+  # other rows' 251 s there (nightly runs 45303170467 and 45159394267), the step's maximum is
+  # 683 s. The three fix pull requests of dispatch://INFRA-5200 add states to their routes'
+  # layout rows, read in that pod: the issue page's 90 readings and two header rows took 193 s
+  # (its recording run of 2026-11-24); the Inbox's 10 readings 17 s (24.2 and 25.6 s against
+  # 7.8 s without them); the other pages' 20 readings 32 s at 1.6 s a reading. That is 242 s in
+  # the pod and 436 s on the runner, so the step's maximum is 683 + 436 = 1119 s, and
+  # 1119 x 1.15 = 1287 s -> 22 min. This edit carries all three, so none of the others edits
+  # this line. The Chromium install keeps the 4 minutes the multiprocess job's own gives it.
+  # 22 + 4 = 26, and 200 s of unbudgeted steps round it to 30.
   re-record:
     runs-on: ubuntu-24.04
-    timeout-minutes: 26
+    timeout-minutes: 30
     # This job stays on the runner rather than in the browser image the shard and alone jobs
     # moved into, for the reason the multiprocess job stays: nothing can make it launch an
     # engine other than Chromium, so it keeps that one download, and it runs `go` through the
@@ -164,7 +175,7 @@ jobs:
         run: bunx playwright install chromium
         working-directory: packages/dispatch
       - name: Re-record every stubbed row against the real harness
-        timeout-minutes: 18
+        timeout-minutes: 22
         # Into a directory of its own, never over the committed set: a recording compared with
         # itself can never differ, so the committed recording that no row writes any more -
         # a row deleted, or one that stopped reading what it read - would be found by nobody.

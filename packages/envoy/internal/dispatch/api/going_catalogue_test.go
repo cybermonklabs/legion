@@ -75,6 +75,7 @@ var goingMutatingRoutesWithNoTool = []string{
 	// A result's dry run, which writes nothing: dispatch_result's record row is the write.
 	"POST /api/v1/issues/{key}/results/dry-run",
 	"POST /api/v1/machine-logins/{id}/revoke",
+	"POST /api/v1/markdown/file-round-trip",
 	"POST /api/v1/markdown/round-trip",
 	"POST /api/v1/me/agent-tokens",
 	"POST /api/v1/me/inbox/dismiss",
@@ -86,6 +87,9 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
 	"POST /api/v1/projects/{key}/artifacts/{slug}/versions",
 	"POST /api/v1/projects/{key}/related",
+	// Only a CI job's results token writes this row, and the going loop acts as an agent session,
+	// so no tool of the catalogue performs it.
+	"POST /api/v1/projects/{key}/results",
 	"POST /api/v1/signins/{id}/revoke",
 	"PUT /api/v1/asks/{id}/asked-of",
 	"PUT /api/v1/issues/{key}/design-gates",
@@ -396,7 +400,7 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 	t.Run("a row addressing the calling session takes it from the caller", func(t *testing.T) {
 		doer := &countingDoer{}
 		caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Session: "sess-7", Doer: doer}
-		arguments := map[string]any{"ask": "01234567-0000-4000-8000-000000000001", "action": "follow"}
+		arguments := map[string]any{"ask": "01234567-0000-4000-8000-000000000001"}
 		if _, err := caller.Do(context.Background(), "dispatch_follow", arguments); err != nil {
 			t.Fatalf("follow an ask: %v", err)
 		}
@@ -418,6 +422,66 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 			t.Fatalf("the caller sent %d request(s) for a call no row takes", len(doer.requests))
 		}
 	})
+
+	t.Run("a follow and an unfollow name an ask or a comment, and one naming both or neither is refused with no request", func(t *testing.T) {
+		const ask, comment = "01234567-0000-4000-8000-000000000001", "01234567-0000-4000-8000-000000000002"
+		for _, row := range []struct{ action, argument, id, method, path string }{
+			{"dispatch_follow", "ask", ask, http.MethodPut, "/api/v1/asks/" + ask + "/followers/sess-7"},
+			{"dispatch_unfollow", "ask", ask, http.MethodDelete, "/api/v1/asks/" + ask + "/followers/sess-7"},
+			{"dispatch_follow", "comment", comment, http.MethodPut, "/api/v1/comments/" + comment + "/followers/sess-7"},
+			{"dispatch_unfollow", "comment", comment, http.MethodDelete, "/api/v1/comments/" + comment + "/followers/sess-7"},
+		} {
+			doer := &countingDoer{}
+			caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Session: "sess-7", Doer: doer}
+			if _, err := caller.Do(context.Background(), row.action, map[string]any{row.argument: row.id}); err != nil {
+				t.Fatalf("%s an %s: %v", row.action, row.argument, err)
+			}
+			if sent := doer.requests[0]; sent.Method != row.method || sent.URL.Path != row.path {
+				t.Fatalf("%s an %s was sent as %s %s, want %s %s", row.action, row.argument, sent.Method, sent.URL.Path, row.method, row.path)
+			}
+		}
+		for _, action := range []string{"dispatch_follow", "dispatch_unfollow"} {
+			for name, arguments := range map[string]map[string]any{
+				"both":    {"ask": ask, "comment": comment},
+				"neither": {},
+			} {
+				doer := &countingDoer{}
+				caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Session: "sess-7", Doer: doer}
+				_, err := caller.Do(context.Background(), action, arguments)
+				var refused GoingArgumentError
+				if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "exactly one of ask and comment") {
+					t.Fatalf("%s naming %s answered %v, want the exactly-one refusal", action, name, err)
+				}
+				if len(doer.requests) != 0 {
+					t.Fatalf("%s naming %s sent %d request(s)", action, name, len(doer.requests))
+				}
+			}
+		}
+	})
+}
+
+// TestAGoingResultCallNamingAProjectFillsNoRoute: dispatch_result's project form is a CI job's
+// write with its own results token, which no session holds, so the catalogue gives it no row: a
+// call that names project and no issue fills neither row of dispatch_result, and the caller
+// refuses it before any request, naming what the issue row needs.
+func TestAGoingResultCallNamingAProjectFillsNoRoute(t *testing.T) {
+	catalogue, err := BuildGoingCatalogue()
+	if err != nil {
+		t.Fatalf("build the catalogue: %v", err)
+	}
+	doer := &countingDoer{}
+	caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+	_, err = caller.Do(context.Background(), "dispatch_result", map[string]any{
+		"project": "ACME", "check": "p-1", "verdict": "pass",
+		"commit": "1111111111111111111111111111111111111111",
+	})
+	var refused GoingArgumentError
+	if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "POST /api/v1/issues/{key}/results needs issue") {
+		t.Fatalf("the caller answered %v, want the project form refused naming what the issue row needs", err)
+	}
+	if len(doer.requests) != 0 {
+		t.Fatalf("the caller sent %d request(s) for a call no row takes", len(doer.requests))
+	}
 }
 
 // TestAGoingRelationOutsideBothEdgeFamiliesFails: a catalogue entry names the relations its
@@ -467,8 +531,14 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 		if action.Action != "dispatch_issue" {
 			continue
 		}
-		if !strings.HasPrefix(action.Description, "Create a native Dispatch issue") {
-			t.Fatalf("the issue create's description is %q, want the tool spec's own", action.Description)
+		want := ""
+		for _, tool := range contracts.DispatchTools {
+			if tool.Name == action.Action {
+				want = tool.Description
+			}
+		}
+		if want == "" || action.Description != want {
+			t.Fatalf("the issue create's description is %q, want the tool spec's own, %q", action.Description, want)
 		}
 		if len(action.Routes) != 1 || action.Routes[0].Method != http.MethodPost || action.Routes[0].Pattern != "/api/v1/issues" {
 			t.Fatalf("the issue create names the routes %v", action.Routes)

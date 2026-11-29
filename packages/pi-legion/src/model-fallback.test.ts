@@ -1,7 +1,20 @@
-import { beforeEach, describe, expect, test } from "bun:test";
-import type { FallbackCooldownState } from "@legion/pi-shared/fallback-cooldown";
+import { beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  type FallbackCooldownState,
+  LEGION_FALLBACK_ENTRY,
+  recordedFallbackCooldown,
+} from "@legion/pi-shared/fallback-cooldown";
 import type { HostModel } from "@legion/pi-shared/pi-types";
-import { createModelFallback, type ModelFallbackContext } from "./model-fallback";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { until } from "@legion/test-fixtures/wait";
+import {
+  createModelFallback,
+  FALLBACK_CLOCK_FILE,
+  fallbackClock,
+  type ModelFallbackContext,
+} from "./model-fallback";
 
 /**
  * The model fallback runner against fake deps and a fake session context: no Oh My Pi, no pane.
@@ -40,6 +53,7 @@ const BUN_LONGEST_TIMER_MS = 2_147_483_647;
 function fixture(startOn = OPUS, limits = { baseMs: HOUR, maxMs: 8 * HOUR }) {
   const branch: unknown[] = [];
   const setModelCalls: string[] = [];
+  const setThinkingLevelCalls: string[] = [];
   const saved: FallbackCooldownState[] = [];
   const warnings: string[] = [];
   /** The model below each selector in this deployment's chain. */
@@ -48,9 +62,25 @@ function fixture(startOn = OPUS, limits = { baseMs: HOUR, maxMs: 8 * HOUR }) {
   const suppressed = new Set<string>();
   /** Selectors this session can use no model for. */
   const unresolvable = new Set<string>();
+  /** Every model below a selector in this deployment's chain, in order, where a case names more
+   * than the one `chain` holds. */
+  const chainList = new Map<string, string[]>();
+  /** The family the host's catalog gives each selector; a selector absent here names none. */
+  const families = new Map<string, string>();
+  /** The default thinking level a selector's model names (`thinking.defaultLevel`); a selector
+   * absent here names none. */
+  const defaultLevels = new Map<string, string>();
+  const hostModel = (selector: string): HostModel => {
+    const family = families.get(selector);
+    return family === undefined
+      ? model(selector)
+      : { ...model(selector), identity: { class: family } };
+  };
   const live = {
     now: 1_000_000_000,
     current: startOn,
+    /** The session's thinking level, as the newest `thinking_level_change` names it. */
+    thinkingLevel: undefined as string | undefined,
     setModelAnswers: true,
     /** Whether the pane is on this session when a timer fires. */
     onPane: true,
@@ -91,14 +121,29 @@ function fixture(startOn = OPUS, limits = { baseMs: HOUR, maxMs: 8 * HOUR }) {
     return id;
   };
 
+  /** One `thinking_level_change` as the host appends it (`setThinkingLevel`,
+   * `session/model-controls.ts:576-626` at the pinned tag): the level a turn runs at, and the one
+   * the session chose, which is `auto` while the host picks the level each turn. */
+  const appendLevel = (level: string, configured = level): void => {
+    entries += 1;
+    branch.push({
+      type: "thinking_level_change",
+      id: `entry-${entries}`,
+      timestamp: new Date(live.now).toISOString(),
+      thinkingLevel: level,
+      configured,
+    });
+    live.thinkingLevel = configured;
+  };
+
   const ctx: ModelFallbackContext = {
     sessionManager: { getBranch: () => branch, getSessionId: () => live.sessionId },
     isIdle: () => live.idle,
     hasPendingMessages: () => live.pending,
     models: {
       list: () => [],
-      current: () => model(live.current),
-      resolve: (spec) => (unresolvable.has(spec) ? undefined : model(spec)),
+      current: () => hostModel(live.current),
+      resolve: (spec) => (unresolvable.has(spec) ? undefined : hostModel(spec)),
     },
     modelRegistry: {
       // The chain walk itself is the `nextModel` dep here, so the lookup is never consulted; it
@@ -118,14 +163,39 @@ function fixture(startOn = OPUS, limits = { baseMs: HOUR, maxMs: 8 * HOUR }) {
       // `pi.setModel` clears the active retry fallback and appends an ordinary `model_change`
       // (`session/model-controls.ts:327-331` at the pinned tag), never a fallback claim.
       append(`${next.provider}/${next.id}`, "default", false);
+      // It sets the level the model names as its default, and otherwise keeps the level the
+      // session runs at; it writes a `thinking_level_change` only for a level that changes
+      // (`session/model-controls.ts:347-349`).
+      const defaultLevel = defaultLevels.get(`${next.provider}/${next.id}`);
+      if (defaultLevel !== undefined && defaultLevel !== live.thinkingLevel)
+        appendLevel(defaultLevel);
       return true;
     },
-    saveState: (state) => void saved.push(state),
+    setThinkingLevel: (level) => {
+      setThinkingLevelCalls.push(level);
+      // The host writes an entry only for a level that changes (`model-controls.ts:613-620`).
+      if (level !== live.thinkingLevel) appendLevel(level);
+    },
+    // `pi.appendEntry` writes the record as a custom entry on the branch (`extensions/legion.ts`).
+    saveState: (state) => {
+      saved.push(state);
+      branch.push({
+        type: "custom",
+        id: `record-${saved.length}`,
+        customType: LEGION_FALLBACK_ENTRY,
+        data: recordedFallbackCooldown(state),
+      });
+    },
     now: () => live.now,
     limits,
     nextModel: async (_chain, current) => {
       const next = chain.get(`${current.provider}/${current.id}`);
       return next === undefined ? undefined : model(next);
+    },
+    fallbackModels: async (_chain, current) => {
+      const selector = `${current.provider}/${current.id}`;
+      const below = chainList.get(selector) ?? [chain.get(selector)].flatMap((next) => next ?? []);
+      return below.filter((next) => !unresolvable.has(next)).map(hostModel);
     },
     log: { warn: (message) => void warnings.push(message) },
     // The host's timer, which a test runs when it chooses (`fireTimers`), with no clock involved:
@@ -147,9 +217,13 @@ function fixture(startOn = OPUS, limits = { baseMs: HOUR, maxMs: 8 * HOUR }) {
   return {
     branch,
     setModelCalls,
+    setThinkingLevelCalls,
     saved,
     warnings,
     chain,
+    chainList,
+    families,
+    defaultLevels,
     suppressed,
     unresolvable,
     live,
@@ -159,6 +233,9 @@ function fixture(startOn = OPUS, limits = { baseMs: HOUR, maxMs: 8 * HOUR }) {
     hostFallback: (to: string) => append(to, "fallback", true),
     /** Any other model change: the operator's `/model`, the host's own restore. */
     modelChange: (to: string) => append(to, "default", false),
+    /** A change of the session's thinking level: the host's walk to a model whose selector names
+     * one, or the operator's `/thinking`. */
+    thinkingLevel: appendLevel,
     /** The state the last save recorded. */
     last: () => saved[saved.length - 1],
     timers,
@@ -200,8 +277,11 @@ describe("a fallback the host applied", () => {
     expect(pane.last()?.arming).toEqual({
       restoreTo: OPUS,
       entryId: entry,
+      armedAt: pane.live.now,
       dueAt: pane.live.now,
       cause: "other",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     // Nothing is refused yet, so no selector's wait has doubled.
     expect(pane.last()?.levels).toEqual({});
@@ -216,8 +296,11 @@ describe("a fallback the host applied", () => {
     expect(pane.last()?.arming).toEqual({
       restoreTo: OPUS,
       entryId: entry,
+      armedAt: pane.live.now,
       dueAt: pane.live.now + HOUR,
       cause: "refusal",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     // The level rises as it does for the plugin's own walk: the next refusal waits twice as long.
     expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
@@ -256,8 +339,11 @@ describe("a fallback the host applied", () => {
     expect(pane.last()?.arming).toEqual({
       restoreTo: OPUS,
       entryId: `entry-${entries}`,
+      armedAt: pane.live.now,
       dueAt: pane.live.now + 2 * HOUR,
       cause: "refusal",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     // The walk continued the host's own, so the level that rose is the one of the model the
     // session comes back to, and its wait had already doubled once.
@@ -277,8 +363,11 @@ describe("a fallback the host applied", () => {
     expect(pane.last()?.arming).toEqual({
       restoreTo: OPUS,
       entryId: entry,
+      armedAt: pane.live.now,
       dueAt: pane.live.now,
       cause: "other",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     expect(pane.last()?.levels).toEqual({});
   });
@@ -297,8 +386,11 @@ describe("a fallback the host applied", () => {
     expect(pane.last()?.arming).toEqual({
       restoreTo: OPUS,
       entryId: `entry-${entries}`,
+      armedAt: pane.live.now,
       dueAt: pane.live.now + HOUR,
       cause: "refusal",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
   });
@@ -316,8 +408,11 @@ describe("a fallback the host applied", () => {
     expect(pane.last()?.arming).toEqual({
       restoreTo: OPUS,
       entryId: entry,
+      armedAt: pane.live.now,
       dueAt: pane.live.now + HOUR,
       cause: "refusal",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     // The next refusal of that model waits twice as long.
     expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
@@ -334,8 +429,11 @@ describe("a fallback the host applied", () => {
     expect(pane.last()?.arming).toEqual({
       restoreTo: OPUS,
       entryId: second,
+      armedAt: pane.live.now,
       dueAt: pane.live.now,
       cause: "other",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
   });
 
@@ -367,8 +465,11 @@ describe("a refusal the host did not walk", () => {
     expect(pane.last()?.arming).toEqual({
       restoreTo: OPUS,
       entryId: `entry-${entries}`,
+      armedAt: pane.live.now,
       dueAt: pane.live.now + HOUR,
       cause: "refusal",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
   });
@@ -386,8 +487,11 @@ describe("a refusal the host did not walk", () => {
     expect(pane.last()?.arming).toEqual({
       restoreTo: OPUS,
       entryId: `entry-${entries}`,
+      armedAt: pane.live.now,
       dueAt: pane.live.now + 2 * HOUR,
       cause: "refusal",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     expect(pane.last()?.levels).toEqual({ [OPUS]: 3 });
   });
@@ -407,8 +511,11 @@ describe("a refusal the host did not walk", () => {
     expect(pane.last()?.arming).toEqual({
       restoreTo: GPT,
       entryId: `entry-${entries}`,
+      armedAt: pane.live.now,
       dueAt: pane.live.now + HOUR,
       cause: "refusal",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     expect(pane.last()?.levels).toEqual({ [OPUS]: 2, [GPT]: 2 });
   });
@@ -465,8 +572,11 @@ describe("a refusal the host did not walk", () => {
     expect(pane.last()?.arming).toEqual({
       restoreTo: OPUS,
       entryId: `entry-${entries}`,
+      armedAt: pane.live.now,
       dueAt: pane.live.now + HOUR,
       cause: "refusal",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
   });
@@ -857,6 +967,271 @@ describe("the return to the session's own model", () => {
   });
 });
 
+// `pi.setModel` keeps the level the session runs at for a model that names no default level of
+// its own, so a return that sets the model alone leaves the session at the fallback model's level.
+// LINUX-1916's implementer ran on GPT-6.2 Sol at `xhigh`, fell back to Kimi K3.1 Pro at `max`, and
+// ran 244 Sol turns at `max` after the return (dispatch://LINUX-12, comment f016da39).
+describe("the thinking level the return sets", () => {
+  const SOL = "openai/gpt-6.2-sol";
+  const KIMI = "model-gateway/kimi-k3.1-pro";
+  /** What the host names for Sol's 400 after a compaction (dispatch://INFRA-5778): no content
+   * filter, so the host suppresses Sol and the return waits for that to end. */
+  const SOL_400 = "Request failed: 400 Unknown parameter: 'input[12].created_by'";
+
+  test("is the level the session ran at before the host's walk, not the fallback model's", async () => {
+    const pane = fixture(SOL);
+    pane.modelChange(SOL);
+    pane.thinkingLevel("xhigh");
+    // The host's walk writes the fallback's `model_change`, then the level its selector names
+    // (`session/turn-recovery.ts:3153-3155` at the pinned tag).
+    pane.hostFallback(KIMI);
+    pane.thinkingLevel("max");
+    pane.suppressed.add(SOL);
+    pane.runner.armFromEvent(applied(SOL, KIMI, "default", SOL_400), pane.ctx);
+
+    pane.suppressed.delete(SOL);
+    await pane.runner.maybeRestore(pane.ctx);
+
+    expect(pane.setModelCalls).toEqual([SOL]);
+    expect(pane.live.thinkingLevel).toBe("xhigh");
+    expect(pane.setThinkingLevelCalls).toEqual(["xhigh"]);
+    expect(pane.last()?.arming).toBeUndefined();
+  });
+
+  // A session that starts on `auto` writes no level entry until a turn resolves it
+  // (`sdk.ts:5581-5585` at the pinned tag), and a session on any other level writes one at once.
+  test("is `auto` for a session that started on auto and wrote no level before the walk", async () => {
+    const pane = fixture(SOL);
+    pane.modelChange(SOL);
+    pane.hostFallback(KIMI);
+    pane.thinkingLevel("max");
+    pane.runner.armFromEvent(applied(SOL, KIMI, "default", REFUSAL_REASON), pane.ctx);
+    expect(pane.last()?.arming?.thinkingLevel).toBe("auto");
+
+    pane.live.now += HOUR;
+    await pane.runner.maybeRestore(pane.ctx);
+
+    expect(pane.setModelCalls).toEqual([SOL]);
+    expect(pane.setThinkingLevelCalls).toEqual(["auto"]);
+  });
+
+  test("is the level before the plugin's own walk, not the fallback model's default", async () => {
+    const pane = fixture(OPUS);
+    pane.thinkingLevel("high");
+    pane.chain.set(OPUS, SONNET);
+    // The fallback model names a default level, which `pi.setModel` sets with it.
+    pane.defaultLevels.set(SONNET, "low");
+    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    expect(pane.live.thinkingLevel).toBe("low");
+    expect(pane.last()?.arming?.thinkingLevel).toBe("high");
+
+    pane.live.now += HOUR;
+    await pane.runner.maybeRestore(pane.ctx);
+
+    expect(pane.setModelCalls).toEqual([SONNET, OPUS]);
+    expect(pane.live.thinkingLevel).toBe("high");
+  });
+
+  // The return undoes the fallback's own move and nothing after it: a level changed since the
+  // fallback's switch is not that move, as a model changed since is not.
+  test("leaves a level a person set during the fallback", async () => {
+    const pane = fixture(SOL);
+    pane.modelChange(SOL);
+    pane.thinkingLevel("xhigh");
+    pane.hostFallback(KIMI);
+    pane.thinkingLevel("max");
+    pane.runner.armFromEvent(applied(SOL, KIMI, "default", REFUSAL_REASON), pane.ctx);
+    // A person's `/thinking` on the fallback model.
+    pane.thinkingLevel("high");
+
+    pane.live.now += HOUR;
+    await pane.runner.maybeRestore(pane.ctx);
+
+    expect(pane.setModelCalls).toEqual([SOL]);
+    expect(pane.setThinkingLevelCalls).toEqual([]);
+    expect(pane.live.thinkingLevel).toBe("high");
+    expect(pane.last()?.arming).toBeUndefined();
+  });
+
+  // An entry between a switch's `model_change` and the level it sets changes nothing: the return
+  // compares levels, not entries.
+  test("is set when an entry no turn wrote stands between the fallback's switch and its level", async () => {
+    const pane = fixture(SOL);
+    pane.modelChange(SOL);
+    pane.thinkingLevel("xhigh");
+    pane.hostFallback(KIMI);
+    pane.branch.push({ type: "custom", id: "record-1", customType: "legion-model-fallback" });
+    pane.thinkingLevel("max");
+    pane.runner.armFromEvent(applied(SOL, KIMI, "default", REFUSAL_REASON), pane.ctx);
+
+    pane.live.now += HOUR;
+    await pane.runner.maybeRestore(pane.ctx);
+
+    expect(pane.setModelCalls).toEqual([SOL]);
+    expect(pane.live.thinkingLevel).toBe("xhigh");
+  });
+
+  test("leaves a level set after a turn on a fallback whose switch set none", async () => {
+    const pane = fixture(SOL);
+    pane.modelChange(SOL);
+    pane.thinkingLevel("xhigh");
+    // The fallback's selector names no level, so the switch keeps `xhigh` and writes no entry.
+    pane.hostFallback(KIMI);
+    pane.runner.armFromEvent(applied(SOL, KIMI, "default", REFUSAL_REASON), pane.ctx);
+    pane.branch.push({ type: "message", id: "turn-1", message: { role: "assistant" } });
+    // A person's `/thinking` after that turn: the first level entry after the switch, and no
+    // entry of the switch's own.
+    pane.thinkingLevel("high");
+
+    pane.live.now += HOUR;
+    await pane.runner.maybeRestore(pane.ctx);
+
+    expect(pane.setModelCalls).toEqual([SOL]);
+    expect(pane.setThinkingLevelCalls).toEqual([]);
+    expect(pane.live.thinkingLevel).toBe("high");
+  });
+
+  test("is kept when the turn's end makes a fallback with no reason a refusal's", async () => {
+    const pane = fixture();
+    pane.modelChange(OPUS);
+    pane.thinkingLevel("high");
+    pane.hostFallback(SONNET);
+    pane.thinkingLevel("max");
+    pane.chain.set(SONNET, GPT);
+    pane.runner.armFromEvent(applied(OPUS, SONNET), pane.ctx);
+    // The settled filter re-arms the same fallback as a refusal's (`settled`), level and all.
+    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    expect(pane.last()?.arming?.cause).toBe("refusal");
+    expect(pane.last()?.arming?.thinkingLevel).toBe("high");
+
+    pane.live.now += HOUR;
+    await pane.runner.maybeRestore(pane.ctx);
+
+    expect(pane.setModelCalls).toEqual([OPUS]);
+    expect(pane.live.thinkingLevel).toBe("high");
+  });
+
+  test("leaves a level a person set before any turn after the plugin's walk to a model with no default", async () => {
+    const pane = fixture(OPUS);
+    pane.thinkingLevel("high");
+    pane.chain.set(OPUS, SONNET);
+    // The switch keeps `high` and writes no level entry.
+    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    // A person's `/thinking` in the idle pane, before any turn on the fallback model.
+    pane.thinkingLevel("low");
+
+    pane.live.now += HOUR;
+    await pane.runner.maybeRestore(pane.ctx);
+
+    expect(pane.setModelCalls).toEqual([SONNET, OPUS]);
+    expect(pane.setThinkingLevelCalls).toEqual([]);
+    expect(pane.live.thinkingLevel).toBe("low");
+  });
+
+  test("stays the first arming's level when the plugin walks a second step itself", async () => {
+    const pane = fixture(OPUS);
+    pane.thinkingLevel("high");
+    pane.chain.set(OPUS, SONNET);
+    pane.chain.set(SONNET, GPT);
+    // The first step's model names a default level, so the branch before the second step names
+    // that level and not the one the walk started at.
+    pane.defaultLevels.set(SONNET, "low");
+    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    expect(pane.setModelCalls).toEqual([SONNET, GPT]);
+    expect(pane.last()?.arming?.thinkingLevel).toBe("high");
+
+    pane.live.now += 2 * HOUR;
+    await pane.runner.maybeRestore(pane.ctx);
+
+    expect(pane.live.thinkingLevel).toBe("high");
+  });
+
+  test("stays the level before the first step when a second step continues the walk", async () => {
+    const pane = fixture();
+    pane.modelChange(OPUS);
+    pane.thinkingLevel("high");
+    pane.chain.set(SONNET, GPT);
+    pane.hostFallback(SONNET);
+    pane.thinkingLevel("max");
+    pane.runner.armFromEvent(applied(OPUS, SONNET, "default", REFUSAL_REASON), pane.ctx);
+    // The fallback model refuses too, and the plugin walks one step further from it.
+    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    expect(pane.setModelCalls).toEqual([GPT]);
+    expect(pane.last()?.arming?.thinkingLevel).toBe("high");
+
+    pane.live.now += 2 * HOUR;
+    await pane.runner.maybeRestore(pane.ctx);
+
+    expect(pane.setModelCalls).toEqual([GPT, OPUS]);
+    expect(pane.live.thinkingLevel).toBe("high");
+  });
+
+  test("is read from the branch of a relaunched worker, and keeps `auto`", async () => {
+    const pane = fixture();
+    pane.modelChange(OPUS);
+    // A session on `auto`: each entry names the level one turn ran at and the `auto` it chose.
+    pane.thinkingLevel("medium", "auto");
+    pane.hostFallback(SONNET);
+    pane.thinkingLevel("max");
+
+    pane.runner.restore(undefined, pane.ctx);
+    expect(pane.last()?.arming?.thinkingLevel).toBe("auto");
+
+    pane.live.now += HOUR;
+    await pane.runner.maybeRestore(pane.ctx);
+
+    expect(pane.setModelCalls).toEqual([OPUS]);
+    expect(pane.setThinkingLevelCalls).toEqual(["auto"]);
+  });
+
+  test("comes back from the transcript's record, and a record with none sets the model alone", async () => {
+    /** A relaunched worker on the fallback model at its level, with the arming its record holds,
+     * due now. */
+    const relaunched = (thinkingLevel?: string) => {
+      const pane = fixture(SONNET);
+      const entryId = pane.hostFallback(SONNET);
+      pane.thinkingLevel("max");
+      const due = { restoreTo: OPUS, entryId, dueAt: pane.live.now, cause: "refusal" as const };
+      pane.runner.restore(
+        {
+          arming:
+            thinkingLevel === undefined ? due : { ...due, thinkingLevel, fallbackLevel: "max" },
+          levels: {},
+        },
+        pane.ctx
+      );
+      return pane;
+    };
+
+    const recorded = relaunched("xhigh");
+    await recorded.runner.maybeRestore(recorded.ctx);
+    expect(recorded.setModelCalls).toEqual([OPUS]);
+    expect(recorded.live.thinkingLevel).toBe("xhigh");
+
+    // A record an older build wrote names no level.
+    const older = relaunched();
+    await older.runner.maybeRestore(older.ctx);
+    expect(older.setModelCalls).toEqual([OPUS]);
+    expect(older.setThinkingLevelCalls).toEqual([]);
+  });
+
+  test("is not set when the model could not be set again", async () => {
+    const pane = fixture(OPUS);
+    pane.thinkingLevel("high");
+    pane.chain.set(OPUS, SONNET);
+    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    pane.live.setModelAnswers = false;
+
+    pane.live.now += HOUR;
+    await pane.runner.maybeRestore(pane.ctx);
+
+    expect(pane.setModelCalls).toEqual([SONNET, OPUS]);
+    expect(pane.setThinkingLevelCalls).toEqual([]);
+    expect(pane.last()?.arming?.thinkingLevel).toBe("high");
+  });
+});
+
 // A launch that names its model (`--model @default`) puts the session on that model and writes
 // no `model_change` entry, so the arming's own entry is still the newest one the branch holds. A
 // deployment that raised a role's model while the arming waited must keep the newer model: the
@@ -975,8 +1350,11 @@ describe("a session this runner finds already on a fallback", () => {
     expect(pane.last()?.arming).toEqual({
       restoreTo: OPUS,
       entryId: entry,
+      armedAt: walkedAt,
       dueAt: walkedAt + HOUR,
       cause: "refusal",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
 
@@ -1004,8 +1382,11 @@ describe("a session this runner finds already on a fallback", () => {
     expect(pane.last()?.arming).toEqual({
       restoreTo: OPUS,
       entryId: entry,
+      armedAt: walkedAt,
       dueAt: walkedAt + HOUR,
       cause: "refusal",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
 
@@ -1024,8 +1405,11 @@ describe("a session this runner finds already on a fallback", () => {
     expect(pane.last()?.arming).toEqual({
       restoreTo: OPUS,
       entryId: entry,
+      armedAt: pane.live.now,
       dueAt: pane.live.now + 4 * HOUR,
       cause: "refusal",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     expect(pane.last()?.levels).toEqual({ [OPUS]: 4 });
   });
@@ -1047,8 +1431,11 @@ describe("a session this runner finds already on a fallback", () => {
     expect(pane.last()?.arming).toEqual({
       restoreTo: OPUS,
       entryId: "entry-unstamped",
+      armedAt: pane.live.now,
       dueAt: pane.live.now + HOUR,
       cause: "refusal",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
   });
 
@@ -1104,5 +1491,157 @@ describe("a session this runner finds already on a fallback", () => {
     await pane.runner.maybeRestore(switched.ctx);
     expect(switched.setModelCalls).toEqual([]);
     expect(pane.setModelCalls).toEqual([]);
+  });
+});
+
+describe("the cyber_policy ladder's weaker model of the same family", () => {
+  const WEAKER_GPT = "openai/gpt-5.4-mini";
+
+  test("is the first model below in the chain whose family is the session model's own", async () => {
+    const pane = fixture(GPT);
+    pane.families.set(GPT, "openai");
+    pane.families.set(SONNET, "anthropic");
+    pane.families.set(WEAKER_GPT, "openai");
+    pane.chainList.set(GPT, [SONNET, WEAKER_GPT]);
+
+    // Sonnet is first in the chain and of another family: passed over.
+    expect(await pane.runner.sameFamilyFallback(pane.ctx)).toMatchObject(model(WEAKER_GPT));
+  });
+
+  test("is none when the chain holds only models of another family", async () => {
+    const pane = fixture(GPT);
+    pane.families.set(GPT, "openai");
+    pane.families.set(SONNET, "anthropic");
+    pane.chainList.set(GPT, [SONNET]);
+
+    expect(await pane.runner.sameFamilyFallback(pane.ctx)).toBeUndefined();
+  });
+
+  test("is none, with a warning, for a model whose family the catalog cannot tell", async () => {
+    const pane = fixture(GPT);
+    pane.families.set(GPT, "unknown");
+    pane.families.set(WEAKER_GPT, "unknown");
+    pane.chainList.set(GPT, [WEAKER_GPT]);
+
+    expect(await pane.runner.sameFamilyFallback(pane.ctx)).toBeUndefined();
+    expect(pane.warnings).toEqual([
+      "legion: the session's model names no family the catalog knows, so no weaker model of its family is chosen",
+    ]);
+  });
+
+  test("a step to it sets the model and arms the return to the model the walk left", async () => {
+    const pane = fixture(GPT);
+    pane.modelChange(GPT);
+
+    expect(await pane.runner.stepDownTo(pane.ctx, model(WEAKER_GPT))).toBe(true);
+
+    expect(pane.setModelCalls).toEqual([WEAKER_GPT]);
+    expect(pane.last()?.arming).toMatchObject({
+      restoreTo: GPT,
+      cause: "refusal",
+      dueAt: pane.live.now + HOUR,
+    });
+  });
+
+  test("a step the host refuses leaves the model and arms nothing", async () => {
+    const pane = fixture(GPT);
+    pane.modelChange(GPT);
+    pane.live.setModelAnswers = false;
+
+    expect(await pane.runner.stepDownTo(pane.ctx, model(WEAKER_GPT))).toBe(false);
+    expect(pane.saved).toEqual([]);
+  });
+});
+
+// The tests' clock of the return (`fallbackClock`), which the real-pane cases hold from outside
+// the pane's process: what they read of when a wait ended is the time this clock gave.
+describe("a clock a test holds (fallbackClock)", () => {
+  const directory = temporaryDirectory("fallback-clock");
+  /** Writes `at` as the clock's reading, a new file renamed over the old one, as a test does. */
+  const set = (file: string, at: number): void => {
+    writeFileSync(`${file}.next`, String(at));
+    renameSync(`${file}.next`, file);
+  };
+  /** A log that keeps each warning's message, as Oh My Pi's logger would write it. */
+  const warningsLog = () => {
+    const warnings: string[] = [];
+    return { warnings, log: { warn: (message: string) => void warnings.push(message) } };
+  };
+
+  test("is absent where no file is named, as in every deployment", () => {
+    const { warnings, log } = warningsLog();
+    expect(fallbackClock({}, log)).toBeUndefined();
+    expect(fallbackClock({ [FALLBACK_CLOCK_FILE]: "" }, log)).toBeUndefined();
+    expect(warnings).toEqual([]);
+  });
+
+  test("reads its file, runs a timer the reading has reached at once, and a later one at the write that reaches it", async () => {
+    const file = join(directory, "clock");
+    set(file, 1_000);
+    const { warnings, log } = warningsLog();
+    const clock = fallbackClock({ [FALLBACK_CLOCK_FILE]: file }, log);
+    if (clock === undefined) throw new Error("a named file gave no clock");
+    expect(clock.now()).toBe(1_000);
+    const ran: string[] = [];
+    clock.arm(() => ran.push(`now at ${clock.now()}`), 0);
+    expect(ran).toEqual(["now at 1000"]);
+
+    clock.arm(() => ran.push(`499 at ${clock.now()}`), 499);
+    clock.arm(() => ran.push(`500 at ${clock.now()}`), 500);
+    // One reading reaches the first timer and not the second: both are read in the same pass, so
+    // once the first has run the second's absence is decided.
+    set(file, 1_499);
+    await until("the timer the reading 1499 reaches to run", () => ran.length === 2);
+    expect(ran).toEqual(["now at 1000", "499 at 1499"]);
+    set(file, 1_500);
+    await until("the timer the reading 1500 reaches to run", () => ran.length === 3);
+    expect(ran).toEqual(["now at 1000", "499 at 1499", "500 at 1500"]);
+    expect(warnings).toEqual([]);
+  });
+
+  // A pane that inherited the variable from somewhere it does not hold, as no deployment sets it:
+  // the plugin still loads, and the fallback reads the wall clock and the host's timers.
+  test("names a file in a directory that does not exist: the plugin loads with no clock and one warning, so the return reads the wall clock", () => {
+    const { warnings, log } = warningsLog();
+    expect(
+      fallbackClock({ [FALLBACK_CLOCK_FILE]: join(directory, "missing", "clock") }, log)
+    ).toBeUndefined();
+    expect(warnings).toEqual([expect.stringContaining("cannot be watched")]);
+  });
+
+  // The wall clock here is the test's own (`setSystemTime`), so what the clock reads is a number
+  // this row set, not a reading of the machine's clock.
+  test("whose file can no longer be read reads the wall clock for good, with one warning, and runs its timers on the process's own", async () => {
+    const wallAt = 1_234_567;
+    setSystemTime(new Date(wallAt));
+    try {
+      const file = join(directory, "removed");
+      set(file, 1_000);
+      const { warnings, log } = warningsLog();
+      const clock = fallbackClock({ [FALLBACK_CLOCK_FILE]: file }, log);
+      if (clock === undefined) throw new Error("a named file gave no clock");
+      const ran: string[] = [];
+      clock.arm(() => ran.push("armed before"), 500);
+      expect(ran).toEqual([]);
+      rmSync(file);
+      expect(clock.now()).toBe(wallAt);
+      expect(clock.now()).toBe(wallAt);
+      expect(warnings).toEqual([expect.stringContaining("could not be read")]);
+      // The timer armed on the held clock was due at 1500, which the wall clock is past.
+      await until("the timer armed before the read failed to run", () => ran.length === 1);
+      clock.arm(() => ran.push("armed after"), 0);
+      await until("the timer armed on the wall clock to run", () => ran.length === 2);
+      expect(ran).toEqual(["armed before", "armed after"]);
+      expect(warnings).toHaveLength(1);
+
+      // A file that holds no reading is the same failure.
+      const garbled = join(directory, "garbled");
+      writeFileSync(garbled, "not a time");
+      const garbledLog = warningsLog();
+      expect(fallbackClock({ [FALLBACK_CLOCK_FILE]: garbled }, garbledLog.log)?.now()).toBe(wallAt);
+      expect(garbledLog.warnings).toEqual([expect.stringContaining("could not be read")]);
+    } finally {
+      setSystemTime();
+    }
   });
 });

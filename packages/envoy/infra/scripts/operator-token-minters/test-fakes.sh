@@ -4,9 +4,11 @@
 # operator-token-minters.test.sh puts first on PATH, each answering from the world directory a run
 # names. Sourced by the test, whose header says what each fake models.
 # fake writes the fake command $1 from the body on stdin, after the header every fake shares: the
-# world directory it reads, which each run names in OPERATOR_MINTERS_WORLD.
+# world directory it reads, which each run names in OPERATOR_MINTERS_WORLD. A fake starts the bash
+# this test runs under ($BASH) by its path: a run calls the fakes about 56 times, and an
+# `env bash` line would start env for each.
 fake() {
-  { printf '#!/usr/bin/env bash\nset -euo pipefail\nworld="${OPERATOR_MINTERS_WORLD:?the test names the world in OPERATOR_MINTERS_WORLD}"\n' && cat; } >"$fake_bin/$1"
+  { printf '#!%s\nset -euo pipefail\nworld="${OPERATOR_MINTERS_WORLD:?the test names the world in OPERATOR_MINTERS_WORLD}"\n' "$BASH" && cat; } >"$fake_bin/$1"
   chmod +x "$fake_bin/$1"
 }
 
@@ -29,13 +31,17 @@ case "${words[*]}" in
   "iam roles describe "*)
     role="${words[3]}"
     [ ! -e "$world/refuse-describe" ] || refuse iam.roles.describe "Permission 'iam.roles.get' denied on resource (or it may not exist)."
-    if ! jq -e --arg r "$role" 'has($r)' "$world/roles.json" >/dev/null; then
+    # One jq: the role's description when the role table holds it, else nothing (jq -e exits 4).
+    jq -e --arg r "$role" 'select(has($r)) | {name: $r, title: $r, stage: "GA", etag: "AA==", includedPermissions: .[$r]}' "$world/roles.json" || {
       echo "ERROR: (gcloud.iam.roles.describe) NOT_FOUND: The role named $role was not found." >&2
       exit 1
-    fi
-    jq --arg r "$role" '{name: $r, title: $r, stage: "GA", etag: "AA==", includedPermissions: .[$r]}' "$world/roles.json"
+    }
     ;;
   "projects describe $project")
+    # A world marked refuse-project-describe refuses it, so neither --project's number nor the pool
+    # project's (the same project by default) is read.
+    [ ! -e "$world/refuse-project-describe" ] ||
+      refuse projects.describe "Permission 'resourcemanager.projects.get' denied on resource '//cloudresourcemanager.googleapis.com/projects/$project' (or it may not exist)."
     jq -n --arg p "$project" --arg n "$number" \
       '{projectId: $p, projectNumber: $n, name: $p, lifecycleState: "ACTIVE", parent: {type: "organization", id: "100"}}'
     ;;
@@ -213,9 +219,10 @@ forbidden() {
 }
 # A world marked token-secret-data gives each token Secret data, as a real API server holds it;
 # every call then looks under the run's work directories ($TMPDIR/operator-token-minters.*) for
-# that data, and records where it finds it (row cp).
-secret_data_b64="$(printf '%s' SECRET-DATA-CANARY-7f3a | base64)"
+# that data, and records where it finds it (row cp). The data's base64 is worked out in that world
+# alone: every other call of this fake would start a base64 for nothing.
 if [ -e "$dir/token-secret-data" ]; then
+  secret_data_b64="$(printf '%s' SECRET-DATA-CANARY-7f3a | base64)"
   for work in "${TMPDIR:-/tmp}"/operator-token-minters.*/; do
     [ -d "$work" ] || continue
     found="$(grep -rlF -e "$secret_data_b64" -e SECRET-DATA-CANARY-7f3a "$work" 2>/dev/null || true)"
@@ -270,8 +277,13 @@ case "${args[*]}" in
     mark() { [ -e "$dir/$1" ] && echo on || echo off; }
     # A world marked review-refuse-holding or review-short-holding (a subject, as the record's
     # last field writes it) refuses, or answers one review short, the one call that asks about
-    # that subject, whichever batch that is (row cz's later-batch items).
-    holding() { [ -s "$dir/$1" ] && cut -f7 "$dir/review-requests-$calls.tsv" | grep -qxF -- "$(cat "$dir/$1")"; }
+    # that subject, whichever batch that is (row cz's later-batch items). The subjects reach grep
+    # through a process substitution, never `cut | grep -q`: this fake runs under pipefail, grep
+    # stops at its first match (the marked subject is its batch's first line), and cut's next write
+    # then fails the pipeline with SIGPIPE, so the call that holds the subject read as one that does
+    # not and answered in full (row cz's later-refused item's run so passed its step under load
+    # on 2026-11-26).
+    holding() { [ -s "$dir/$1" ] && grep -qxF -- "$(cat "$dir/$1")" < <(cut -f7 "$dir/review-requests-$calls.tsv"); }
     ! holding review-refuse-holding ||
       forbidden subjectaccessreviews.authorization.k8s.io 'create resource "subjectaccessreviews" in API group "authorization.k8s.io"' container.subjectAccessReviews.create
     short=off
@@ -308,16 +320,34 @@ case "${args[*]}" in
       | .[]' "$1"
     ;;
   "get serviceaccounts --all-namespaces -o json")
+    # Each ServiceAccount's uid is its world entry's uid (sa_uid), else uid-<namespace>-<name>.
     shaped_answer serviceaccounts
     [ ! -e "$dir/refuse-list" ] || forbidden serviceaccounts 'list resource "serviceaccounts" in API group ""' container.serviceAccounts.list
-    jq '{apiVersion: "v1", kind: "List", items: [.[] | {apiVersion: "v1", kind: "ServiceAccount", metadata: ({namespace: .namespace, name: .name, uid: "uid-\(.namespace)-\(.name)"} + (if .gsa then {annotations: {"iam.gke.io/gcp-service-account": .gsa}} else {} end))} + (if .secrets then {secrets: .secrets} else {} end)]}' "$dir/serviceaccounts.json"
+    jq '{apiVersion: "v1", kind: "List", items: [.[] | {apiVersion: "v1", kind: "ServiceAccount", metadata: ({namespace: .namespace, name: .name, uid: (.uid // "uid-\(.namespace)-\(.name)")} + (if .gsa then {annotations: {"iam.gke.io/gcp-service-account": .gsa}} else {} end))} + (if .secrets then {secrets: .secrets} else {} end)]}' "$dir/serviceaccounts.json"
+    ;;
+  "get serviceaccounts -n "*" --field-selector metadata.name="*" -o json")
+    # One namespace's ServiceAccounts of one name, as kubectl 1.35.9 answered this list on
+    # 2026-11-28: a List (its metadata an empty resourceVersion) of each match, its metadata
+    # creationTimestamp, name, namespace, resourceVersion and uid (the entry's uid, else
+    # uid-<namespace>-<name>, as above), with example values for the rest, and the Google service
+    # account annotation as above when the entry names one; no match, a missing namespace included,
+    # is an empty items. A world marked refuse-serviceaccount-read refuses it.
+    shaped_answer serviceaccount
+    [ ! -e "$dir/refuse-serviceaccount-read" ] || forbidden serviceaccounts 'list resource "serviceaccounts" in API group ""' container.serviceAccounts.list
+    jq --arg ns "${args[3]}" --arg n "${args[5]#metadata.name=}" '{apiVersion: "v1", kind: "List", metadata: {resourceVersion: ""},
+      items: [.[] | select(.namespace == $ns and .name == $n) | {apiVersion: "v1", kind: "ServiceAccount",
+        metadata: ({creationTimestamp: "2026-11-17T12:00:00Z", name: .name, namespace: .namespace, resourceVersion: "1001",
+                    uid: (.uid // "uid-\(.namespace)-\(.name)")}
+                   + (if .gsa then {annotations: {"iam.gke.io/gcp-service-account": .gsa}} else {} end))}]}' "$dir/serviceaccounts.json"
     ;;
   "get clusterrolebindings,rolebindings --all-namespaces -o json")
     # The built-in cluster-admin binding (unless the world drops it), the bootstrap RoleBinding
     # kube-system/system::extension-apiserver-authentication-reader, and one binding of each grant,
     # naming its subject: a RoleBinding when the grant names a namespace, to the grant's Role when
-    # it has role_kind Role. A world marked no-rolebindings answers the ClusterRoleBindings alone,
-    # as an answer whose RoleBinding half came back empty would (row cu).
+    # it has role_kind Role. A grant marked unlisted has no binding here, as an authorizer other than
+    # RBAC (a webhook) would allow it, though the reviews still allow it (row dc). A world marked
+    # no-rolebindings answers the ClusterRoleBindings alone, as an answer whose RoleBinding half came
+    # back empty would (row cu).
     shaped_answer bindings
     [ ! -e "$dir/refuse-bindings" ] || forbidden clusterrolebindings.rbac.authorization.k8s.io 'list resource "clusterrolebindings" in API group "rbac.authorization.k8s.io"' container.clusterRoleBindings.list
     jq --arg boot "$([ -e "$dir/no-bootstrap-binding" ] && echo off || echo on)" --arg rolebindings "$([ -e "$dir/no-rolebindings" ] && echo off || echo on)" '{apiVersion: "v1", kind: "List", items: (
@@ -330,7 +360,7 @@ case "${args[*]}" in
                      labels: {"kubernetes.io/bootstrapping": "rbac-defaults"}},
           roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: "Role", name: "extension-apiserver-authentication-reader"},
           subjects: [{apiGroup: "rbac.authorization.k8s.io", kind: "User", name: "system:kube-scheduler"}]}]
-      + [to_entries[] | .key as $i | .value as $g | {
+      + [to_entries[] | .key as $i | .value as $g | select($g.unlisted != true) | {
           apiVersion: "rbac.authorization.k8s.io/v1",
           kind: (if $g.namespace == null then "ClusterRoleBinding" else "RoleBinding" end),
           metadata: ({name: "planted-\($i)"} + (if $g.namespace == null then {} else {namespace: $g.namespace} end)),

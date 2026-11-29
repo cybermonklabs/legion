@@ -20,6 +20,7 @@ import {
 import type { Actor, GatedStep } from "../web/src/api/types";
 import { harnessPorts } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
+import { ONE_PIXEL_PNG } from "./one-pixel-png";
 
 /** The Dispatch server a process of `env`'s stack addresses: the deployed server `env` names,
  *  else the harness server of that stack, whose port e2e/global-setup.ts writes into the
@@ -417,6 +418,12 @@ export function getIssueDecisions(key: string, options: ApiOptions = {}) {
   return get("/api/v1/issues/{key}/decisions", { params: { key } }, options);
 }
 
+/** `GET /api/v1/issues/{key}/legion`: the issue's Legion state as the sampler recorded the daemon
+ *  of its project, which Dashboard's track and agents part draw from. */
+export function getIssueLegion(key: string, options: ApiOptions = {}) {
+  return get("/api/v1/issues/{key}/legion", { params: { key } }, options);
+}
+
 /** `GET /api/v1/issues/{key}/events`: the issue's events in the server's order.
  *
  *  The answer is typed `DispatchEvent[]`, not the document's `Event[]`: Go's `model.Event.Payload`
@@ -659,8 +666,14 @@ export function createAsk(
 }
 
 /** Every ask on the issue, whatever its state (the route's default `state=all`). */
-export function listIssueAsks(issue: string, options: ApiOptions = {}) {
-  return get("/api/v1/issues/{key}/asks", { params: { key: issue } }, options);
+export async function listIssueAsks(issue: string, options: ApiOptions = {}) {
+  const answered = await get("/api/v1/issues/{key}/asks", { params: { key: issue } }, options);
+  if (!Array.isArray(answered)) {
+    throw new Error(
+      "GET /api/v1/issues/{key}/asks answered a page where the whole list was asked for"
+    );
+  }
+  return answered;
 }
 
 export function createProjectDocument(
@@ -683,26 +696,59 @@ export function createIssueArtifact(
   return post("/api/v1/issues/{key}/artifacts", { body: input, params: { key: issue } }, options);
 }
 
-/** Uploads bytes as an issue artifact through the multipart form the file picker posts. The JSON
- *  body `createIssueArtifact` sends carries text only, so an image can only be seeded this way,
- *  and `request` sends JSON alone, so the form goes out as its own fetch. */
-export async function uploadIssueFile(
-  issue: string,
-  input: { bytes: Uint8Array<ArrayBuffer>; contentType: string; name: string },
-  login = "alice"
-): Promise<Result<"/api/v1/issues/{key}/artifacts", "post">> {
+/** A file as the dashboard's file picker and paste send it. */
+interface FileUpload {
+  bytes: Uint8Array<ArrayBuffer>;
+  contentType: string;
+  name: string;
+}
+
+/** Posts `input` to the route `pattern` names, as `login`, as the multipart form the dashboard
+ *  sends a file in. The route's path parameters and its answer are the generated document's, as
+ *  `post`'s are; `request` sends JSON alone, so the form goes out as its own fetch. */
+async function postFile<P extends PathsOf<"post">>(
+  pattern: P,
+  params: PathParams<Op<P, "post">> & object,
+  input: FileUpload,
+  login: string
+): Promise<Result<P, "post">> {
+  const address = routeUrl(pattern, params);
   const form = new FormData();
   form.append("name", input.name);
   form.append("file", new Blob([input.bytes], { type: input.contentType }), input.name);
-  const response = await fetch(
-    new URL(routeUrl("/api/v1/issues/{key}/artifacts", { key: issue }), baseUrl),
-    { body: form, headers: await userHeaders(login), method: "POST" }
-  );
+  const response = await fetch(new URL(address, baseUrl), {
+    body: form,
+    headers: await userHeaders(login),
+    method: "POST",
+  });
   if (!response.ok) {
     const text = await response.text();
-    throw new Error(`upload ${input.name} to ${issue} failed: ${response.status} ${text}`);
+    throw new Error(`upload ${input.name} to ${address} failed: ${response.status} ${text}`);
   }
-  return (await response.json()) as Result<"/api/v1/issues/{key}/artifacts", "post">;
+  return (await response.json()) as Result<P, "post">;
+}
+
+/** Uploads bytes as an issue artifact through the multipart form the file picker posts. The JSON
+ *  body `createIssueArtifact` sends carries text only, so an image can only be seeded this way. */
+export function uploadIssueFile(issue: string, input: FileUpload, login = "alice") {
+  return postFile("/api/v1/issues/{key}/artifacts", { key: issue }, input, login);
+}
+
+/** Uploads bytes to an agent session's conversation through the multipart form a paste on the
+ *  Agents page posts; answers the server's upload answer. */
+export function uploadAgentFile(sessionID: string, input: FileUpload, login = "alice") {
+  return postFile("/api/v1/agents/{session_id}/artifacts", { session_id: sessionID }, input, login);
+}
+
+/** Uploads `ONE_PIXEL_PNG` to an agent session's conversation as alice, named `name`, as a paste
+ *  on the Agents page does; answers its slug. */
+export async function uploadAgentPicture(sessionID: string, name: string): Promise<string> {
+  const uploaded = await uploadAgentFile(sessionID, {
+    bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
+    contentType: "image/png",
+    name,
+  });
+  return uploaded.artifact.slug;
 }
 
 /** `GET /api/v1/issues/{key}/artifacts`: every artifact the issue holds, as the Documents tab's
@@ -838,16 +884,22 @@ export function getCommentHistory(id: string, options: ApiOptions = {}) {
   return get("/api/v1/comments/{id}/history", { params: { id } }, options);
 }
 
-export function listComments(
+export async function listComments(
   issue: string,
   artifact: string | undefined = undefined,
   options: ApiOptions = {}
 ) {
-  return get(
+  const answered = await get(
     "/api/v1/issues/{key}/comments",
     { params: { key: issue }, query: { artifact } },
     options
   );
+  if (!Array.isArray(answered)) {
+    throw new Error(
+      "GET /api/v1/issues/{key}/comments answered a page where the whole list was asked for"
+    );
+  }
+  return answered;
 }
 
 /** One comment and its reply chain, as the server holds them now: its anchor's quote included. */
@@ -907,6 +959,16 @@ export async function documentBase(
     throw new Error(`document ${id} answers no document token`);
   }
   return { document: token };
+}
+
+/** `POST /api/v1/markdown/round-trip`: the markdown Dispatch would store for `input.markdown`,
+ *  asked as an agent asks it, the most permissive replacement's answer unless `new_document` asks
+ *  for a new document's refusals. It writes nothing. */
+export function markdownRoundTrip(
+  input: Body<"/api/v1/markdown/round-trip", "post">,
+  options: ApiOptions = { as: "agent" }
+) {
+  return post("/api/v1/markdown/round-trip", { body: input }, options);
 }
 
 /** The blocks of the document's current version, each with the span of markdown it covers. */
@@ -1070,8 +1132,14 @@ export function getBroadcast(id: string, options: ApiOptions = {}) {
 
 /** `GET /api/v1/issues/{key}/messages`: every root message of the issue, oldest first, each with
  *  its replies, as the Conversation reads them. */
-export function listIssueMessages(issue: string, options: ApiOptions = {}) {
-  return get("/api/v1/issues/{key}/messages", { params: { key: issue } }, options);
+export async function listIssueMessages(issue: string, options: ApiOptions = {}) {
+  const answered = await get("/api/v1/issues/{key}/messages", { params: { key: issue } }, options);
+  if (!Array.isArray(answered)) {
+    throw new Error(
+      "GET /api/v1/issues/{key}/messages answered a page where the whole list was asked for"
+    );
+  }
+  return answered;
 }
 
 export function getMessage(issue: string, messageID: string, options: ApiOptions = {}) {
@@ -1183,6 +1251,13 @@ export function createHandoff(
   );
 }
 
+/** The actor the Legion daemon of `issue`'s project writes as: the session
+ *  `legion-daemon:<PROJECT>`, `<PROJECT>` the key up to its first `-`, the server's own rule
+ *  (`legionDaemonSessionOf`, `packages/envoy/internal/dispatch/api/issue_role_holders.go`). */
+function legionDaemonOf(issue: string): Actor {
+  return { id: `legion-daemon:${issue.slice(0, issue.indexOf("-"))}`, kind: "session" };
+}
+
 /** The Legion daemon of `issue`'s project writes one run of a step, as its outbox does: under the
  *  agent bearer, naming the session `legion-daemon:<PROJECT>`, the one writer the route admits
  *  for that project's issues. A field the record already holds is kept, so a start and an end
@@ -1192,11 +1267,28 @@ export function putStep(
   id: string,
   input: Body<"/api/v1/issues/{key}/steps/{id}", "put">
 ) {
-  const project = issue.slice(0, issue.indexOf("-"));
   return put(
     "/api/v1/issues/{key}/steps/{id}",
     { body: input, params: { id, key: issue } },
-    { actor: { id: `legion-daemon:${project}`, kind: "session" }, as: "agent" }
+    { actor: legionDaemonOf(issue), as: "agent" }
+  );
+}
+
+/** `PUT /api/v1/issues/{key}/role-holders`: the session that holds each Legion role of `key`, the
+ *  issue's whole set, published as the Legion daemon of its project publishes it - over the agent
+ *  bearer, naming the session `legion-daemon:<PROJECT>`. The harness runs the server without
+ *  `DISPATCH_LEGION_STATUS_SCOPE`, so the shared bearer may name that session in the body, and a
+ *  project of the harness has `proven_sessions` off, so the session it names is taken at its word
+ *  (the route's comment in `issue_role_holders.go`). The server reads the set where a role decides
+ *  a write, such as the architect of a P0 issue filing a child under it with no p0. */
+export function putIssueRoleHolders(
+  key: string,
+  holders: NonNullable<Body<"/api/v1/issues/{key}/role-holders", "put">["holders"]>
+) {
+  return put(
+    "/api/v1/issues/{key}/role-holders",
+    { body: { holders }, params: { key } },
+    { actor: legionDaemonOf(key), as: "agent" }
   );
 }
 

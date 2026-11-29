@@ -370,7 +370,7 @@ func TestADocumentSocketsAccessLogNamesItsTokenCaller(t *testing.T) {
 // verifies the other, and both records show it.
 //
 // Control: the mount resolving a non-DPoP bearer, through optionalActor or through
-// refuseReadOnlyToken mounted on every request as on GET /ws/live, makes a statement that reads
+// refuseLimitedToken mounted on every request as on GET /ws/live, makes a statement that reads
 // agent_tokens and agent_read_tokens, and the row fails on that lookup (the read-only personal
 // token's socket is refused 403 READ_ONLY_TOKEN there too).
 func TestADocumentSocketNeverReadsABearerThatIsNotDPoP(t *testing.T) {
@@ -453,23 +453,44 @@ func TestADocumentSocketOpensReadOnlyForATokenThatNamesNoPerson(t *testing.T) {
 	}
 }
 
-// A token an operator's entry scoped to project BRK opens a read-only socket on a document of
-// another project, TEST, as the edits route refuses it that write: its token message is answered
-// readonly and its edit is neither taken nor stored.
+// A token an operator's entry scoped to project BRK writes a document of another project exactly
+// where the edits route takes its write (withinProjectScope, access.CredentialCovers): on a
+// document of the public project TEST its socket opens read-write and its edit is stored; on a
+// document of a private project it does not name, PRIV, made private in the row
+// (projects.visibility), its socket opens readonly and its edit is neither taken nor stored.
 //
-// Controls: every broker token's socket admitted writable, or the project check left out of the
-// write decision, fails the row, since the edit is stored.
-func TestADocumentSocketOpensReadOnlyForATokenOfAnotherProject(t *testing.T) {
+// Controls: the socket's own-project rule (the token writes only a document of the project it
+// names) answers the public case readonly where read-write is due; a cover test that ignores the
+// project's visibility answers the private case read-write, and its edit is stored.
+func TestADocumentSocketFollowsTheEditsRouteForATokenOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	rig := newDocumentSocketTokenRig(t, time.Hour, nil)
 	caller := newBrokerCaller(t)
 	const token = "a-token-of-another-project"
 	rig.tokens.broker.Says(token, liveNamedToken(caller.jkt))
-	peer := rig.openDocument(t, rig.artifactID, false, presentingAt(t, caller, rig.artifactID, token))
-	if scope := tokenMessageScope(t, peer); scope != "readonly" {
-		t.Fatalf("the socket is answered %q, want readonly: the token may write %s and the document is of TEST", scope, brokerTestProject)
-	}
-	requireEditDropped(t, rig.tokens.database, peer, rig.artifactID, "Typed under another project's token.")
+
+	t.Run("a document of the public project TEST", func(t *testing.T) {
+		peer := rig.openDocument(t, rig.artifactID, false, presentingAt(t, caller, rig.artifactID, token))
+		if scope := tokenMessageScope(t, peer); scope != "read-write" {
+			t.Fatalf("the socket is answered %q, want read-write: the token names %s, and the edits route takes its write of a document of the public project TEST", scope, brokerTestProject)
+		}
+		requireEditStored(t, rig.tokens.database, peer, rig.artifactID, "Typed under another project's token on a public project.")
+	})
+
+	t.Run("a document of a private project the token does not name", func(t *testing.T) {
+		if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]string{"key": privateTestProject, "name": "Private"}); created.Code != http.StatusCreated {
+			t.Fatalf("create project %s: status=%d body=%s", privateTestProject, created.Code, created.Body.String())
+		}
+		room := rig.issueSpec(t, privateTestProject, "Lighthouse lens polishing", "Fresnel rings bend the beam.")
+		if _, err := rig.tokens.database.Pool.Exec(context.Background(), `update projects set visibility = 'private' where key = $1`, privateTestProject); err != nil {
+			t.Fatalf("make %s private: %v", privateTestProject, err)
+		}
+		peer := rig.openDocument(t, room, false, presentingAt(t, caller, room, token))
+		if scope := tokenMessageScope(t, peer); scope != "readonly" {
+			t.Fatalf("the socket is answered %q, want readonly: the token names %s, and the edits route refuses its write of a document of the private project %s", scope, brokerTestProject, privateTestProject)
+		}
+		requireEditDropped(t, rig.tokens.database, peer, room, "Typed under another project's token on a private project.")
+	})
 }
 
 // A token scoped to project BRK opens a read-only socket on a document of no project, as the edits
