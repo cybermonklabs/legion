@@ -67,9 +67,10 @@ type projectStanding struct {
 // this loop exists to make rare.
 //
 // The mark names the build that made that whole read (R27). The rule that decides which issues
-// carry Legion phase work lives in the build: the six role names and the title shape of
-// legion/session_title.go, which legion.ParseSessionTitle reads, and legion.PhaseWorkKeys's
-// reading of handoffs. A release can therefore give an issue phase work or take it away while no
+// carry Legion phase work lives in the build: the title shape of legion/session_title.go, which
+// legion.ParseSessionTitle reads, with any role legionrole.IsRole takes (Legion's six and every
+// other name of the role grammar but the controller's), and legion.PhaseWorkKeys's reading of
+// handoffs. A release can therefore give an issue phase work or take it away while no
 // event, observation or delivery change names that issue: the issue that gains work holds no row
 // and writes no event of its own, and the issue that loses it holds a row nothing names. The
 // whole read under the new rule is the one pass that reaches both: it writes the row the one now

@@ -40,7 +40,7 @@ body: |-
   `held_children`, `held_person` or `held_idle`), why it waits (`ready`, `slot`, `blocked` or
   `person`, with a parent in `awaiting_children` waiting as `blocked` on its open children) with
   the time since and the issues a blocker link holds it on, and its place in the daemon's waiting
-  line. Both rules live beside the twelve columns rather than in the route, because the stored
+  line. Both rules live beside the thirteen columns rather than in the route, because the stored
   rows answer them too.
   A facts write logs one change of the new kind `issue_facts` for each row it changes, carrying
   the project, the issue and the issue's close before and after the write, which wakes the open

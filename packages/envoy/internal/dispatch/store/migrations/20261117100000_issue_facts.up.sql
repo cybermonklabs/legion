@@ -42,11 +42,13 @@
 --   started_at       the issue's first worker event, where its work time starts, null for an
 --                    issue with none; merged_at its pull request's merge, null where Dispatch
 --                    holds none.
---   bars             the issue's part of each of the seven bars of metric 2, keyed by role
---                    (architect, planner, implementer, tester, reviewer, merger, no_role), each
---                    {hours, holds_hours, segments} with the five segments waiting_on_person,
---                    in_a_turn, ci_wait, waiting_on_children and idle (metrics.BarPart). Every
---                    bar is present, so {} is a row no pass of the consumer has written.
+--   bars             the issue's part of each of its bars of metric 2, keyed by role: the
+--                    seven (architect, planner, implementer, tester, reviewer, merger, no_role)
+--                    and one for each role the deployment defines whose step the issue's
+--                    timeline holds (barsOf in legion/metrics), each {hours, holds_hours,
+--                    segments} with the five segments waiting_on_person, in_a_turn, ci_wait,
+--                    waiting_on_children and idle (metrics.BarPart). Each of the seven is
+--                    present, so {} is a row no pass of the consumer has written.
 --   idle_by_role     for each of the six roles, the hours of the issue's worked spans in which it
 --                    held its own slot, its observed phase was in that role's bar and the role's
 --                    newest claim state was not `working` (D3), every role present.

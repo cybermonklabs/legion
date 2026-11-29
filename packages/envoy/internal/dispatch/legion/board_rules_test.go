@@ -130,6 +130,8 @@ var slotUseRows = []slotUseRow{
 	{"a planner is in a turn", PhasePlanning, []string{"planner"}, underTheCap, false, SlotUseWorking},
 	{"nobody is in a turn in testing", PhaseTesting, nil, underTheCap, false, SlotUseBetweenTurns},
 	{"a reviewer is in a turn", PhaseReviewing, []string{"reviewer"}, underTheCap, false, SlotUseWorking},
+	{"a worker of a role the deployment defines is in a turn at its step", PhaseStep, []string{"linter"}, underTheCap, false, SlotUseWorking},
+	{"nobody is in a turn at a step", PhaseStep, nil, underTheCap, false, SlotUseBetweenTurns},
 	{"nobody is in a turn in retro", PhaseRetro, nil, underTheCap, false, SlotUseBetweenTurns},
 	{"a merger is in a turn", PhaseMerging, []string{"merger"}, underTheCap, false, SlotUseWorking},
 	{"a child of the tree works while the merge waits", PhaseAwaitingMerge, nil, underTheCap, true, SlotUseHeldChildren},
@@ -156,6 +158,20 @@ func TestSlotUseAnswersOneUsePerSlotState(t *testing.T) {
 		if use := SlotUse(want.phase, want.roles, want.slot, want.childWorks); use != want.use {
 			t.Errorf("%s: SlotUse(%s) = %q, want %q", want.name, want.phase, use, want.use)
 		}
+	}
+}
+
+// TestARootInAcceptingHoldsItsSlotForAChildAtAStep: a root in `accepting` with nobody of it in a
+// turn holds its slot for its children, and a child of its tree at a step of a role the
+// deployment defines works, so the slot is busy (held_children) rather than idle. The child's
+// phase reaches SlotUse through ChildWork, as the board route reads it for each card of the
+// root's tree but the root's own (placeCards in internal/dispatch/api/legion_board.go), so a
+// ChildWork that leaves the step out answers held_idle here.
+func TestARootInAcceptingHoldsItsSlotForAChildAtAStep(t *testing.T) {
+	t.Parallel()
+	childWorks := ChildWork[PhaseStep]
+	if use := SlotUse(PhaseAccepting, nil, underTheCap, childWorks); use != SlotUseHeldChildren {
+		t.Errorf("SlotUse(%s) with a child of its tree at %s = %q, want %q", PhaseAccepting, PhaseStep, use, SlotUseHeldChildren)
 	}
 }
 
@@ -249,6 +265,12 @@ var cardWaitingRows = []waitingRow{
 		in:     WaitingInput{Phase: PhaseReviewing, Column: ColumnReviewing, WaitingPlace: new(3), PhaseSince: &rulesEntered},
 		reason: WaitingSlot, since: rulesEntered,
 	},
+	{
+		name:   "it is at a step and waits for a slot to come back",
+		in:     WaitingInput{Phase: PhaseStep, Column: ColumnStep, WaitingPlace: new(2), PhaseSince: &rulesEntered},
+		reason: WaitingSlot, since: rulesEntered,
+	},
+	{name: "a worker of a role the deployment defines is at work in its slot", in: WaitingInput{Phase: PhaseStep, Column: ColumnStep, PhaseSince: &rulesEntered}},
 	{name: "a root holds its slot for its children", in: WaitingInput{Phase: PhaseAccepting, Column: ColumnAccepting, PhaseSince: &rulesEntered}},
 	{name: "a retro is at work", in: WaitingInput{Phase: PhaseRetro, Column: ColumnRetro, PhaseSince: &rulesEntered}},
 	{
@@ -335,6 +357,7 @@ var columnRows = []columnRow{
 	{"the line names an issue that planned", PhasePlanning, nil, QueuedYes, ColumnPlanning},
 	{"the line names nobody of an issue in testing", PhaseTesting, nil, QueuedNo, ColumnTesting},
 	{"the line names an issue under review", PhaseReviewing, nil, QueuedYes, ColumnReviewing},
+	{"the line names an issue at a step of a role the deployment defines", PhaseStep, nil, QueuedYes, ColumnStep},
 	{"the line names nobody of a root holding its slot in accepting", PhaseAccepting, underTheCap, QueuedNo, ColumnAccepting},
 	{"the line names an issue in retro", PhaseRetro, nil, QueuedYes, ColumnRetro},
 	{"no block was read of an issue merging", PhaseMerging, nil, QueuedUnread, ColumnMerging},

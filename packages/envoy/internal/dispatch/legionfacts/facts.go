@@ -60,10 +60,11 @@ type Querier interface {
 // the issue. WaitingReason is "" where the issue waits on nothing, which the column holds as
 // null, and Repo is "" where no repository resolves, which the column holds as null too.
 // WorkFirstAt and WorkLastAt are nil until the issue has measured work. Bars holds every one of
-// the seven bars and IdleByRole every one of the six roles. UpdatedAt is when the row was
-// written, never when it was read. PlanTuples is the count of the tuples of the issue's plan
-// nodes that the computation read (metrics.Issue.PlanTuples), which no reader of the facts reads:
-// the consumer compares it with the count now to find a plan write it never heard of
+// the seven bars and a bar for each role the deployment defines whose step the issue's timeline
+// holds (barsOf in legion/metrics), and IdleByRole every one of the six roles. UpdatedAt is when
+// the row was written, never when it was read. PlanTuples is the count of the tuples of the
+// issue's plan nodes that the computation read (metrics.Issue.PlanTuples), which no reader of the
+// facts reads: the consumer compares it with the count now to find a plan write it never heard of
 // (plansMoved).
 //
 // The facts are closed at AsOf, the newest input the issue's facts read: every part of the issue

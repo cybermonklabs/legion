@@ -218,10 +218,10 @@ var heldForChildren = map[string]bool{
 	PhaseAwaitingMerge: true,
 }
 
-// ChildWork are the phases of a child that keep its root's held slot busy: those in which a worker
-// works the child, a step of a role the deployment defines (PhaseStep) among them, since such a
-// step stands among the task's steps as testing and reviewing do. A reader of SlotUse answers its
-// childWorks from this set over the children of the tree it holds.
+// ChildWork are the phases of a child that keep its root's held slot busy: the phases in which
+// the child's change is being built or checked (implementing, testing, reviewing), and a step of
+// a role the deployment defines (PhaseStep). A reader of SlotUse answers its childWorks from this
+// set over the children of the tree it holds.
 var ChildWork = map[string]bool{
 	PhaseImplementing: true,
 	PhaseTesting:      true,
