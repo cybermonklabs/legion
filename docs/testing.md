@@ -791,7 +791,11 @@ counts, or pmdoc's schema manifest, display tree version or block ID generator
 (`pmdoc.UseManifestForTest`, `pmdoc.UseStagedBlockForTest`, `pmdoctest.UseBlockSchema`,
 `pmdoc.SetDisplayTreeVersionForTest`, `pmdoc.SetBlockIDGenerator`), or holds a wall-clock bound
 that missed under parallel load, or writes through another package's test hook. Its first line
-says which (the rule above).
+says which (the rule above). A docs test that reads the document service's lines gives each
+service it builds a logger of its own (`Deps.Logger`, which also reaches the store `New` builds,
+the service's ygo server and its duty loops), sets its own in the `logger` field of each store it
+builds itself, and runs beside the others; only a test of the default itself sets the default
+logger (`TestAServiceWithNoLoggerWritesWhereTheDefaultPointsAtEachLine`).
 
 A test that reads `pg_locks` or `pg_stat_activity` names its own database in the predicate
 (`database = (select oid from pg_database where datname = current_database())`, or
