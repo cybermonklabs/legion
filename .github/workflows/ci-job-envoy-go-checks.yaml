@@ -89,11 +89,6 @@ jobs:
       # and returns. Entries run beside each other in queue order, no more at once than the runner
       # has cores. "Wait for the script harnesses and judge them" is their verdict and prints
       # each one's log.
-      # The operator-token-minters check's harness is queued first: it is the longest, 706 s in its
-      # last whole run on a developer box (2026-11-25), so the shorter ones fill the other cores.
-      - name: Verdict test for infra/scripts/operator-token-minters.sh (fakes kubectl, gcloud and agent-secrets; no cluster or cloud)
-        run: ../../.github/scripts/harness-pool.sh start infra/scripts/operator-token-minters.test.sh bash infra/scripts/operator-token-minters.test.sh
-        working-directory: packages/envoy
       # Each cluster part runs in its own process with its own fakes (`cluster.test.sh --parts`
       # lists them), so the pool can run parts beside each other and beside the other harnesses.
       # The parts queue longest first by the medians below, so the shorter entries fill the
@@ -160,10 +155,11 @@ jobs:
       # as parts, in pull-request job 140965312130 (2026-11-28), each took 14.3 to 59.0 s, and all
       # fourteen 128.4 CPU-seconds; the parts are queued longest first by those walls. The pool counts
       # each entry as one slot however many cores it uses, so the block is queued right after the
-      # minters (about 2.2 cores) and the cluster parts, its parts taking each slot a cluster part frees,
-      # and the CPU-heavy daemon-release-gate (about 1.1 cores) and legacy-subjects-gate start after
-      # it. Queued longest first, all of these before the block, the job asked for more cores than the
-      # runner has: two parts took 97.0 and 64.7 s and the job 756 s (job 140971945901, 2026-11-28).
+      # cluster parts, its parts taking each slot a cluster part frees, and the minter parts, the
+      # CPU-heavy daemon-release-gate (about 1.1 cores) and legacy-subjects-gate start after it.
+      # Queued longest first, all of these before the block (the minters then one entry of about 2.2
+      # cores), the job asked for more cores than the runner has: two parts took 97.0 and 64.7 s and
+      # the job 756 s (job 140971945901, 2026-11-28).
       - name: Test loadtest/vm/vm.sh, part discard-seed-collect (fakes ssh, docker, curl, psql, nc and loadgen; no VMs)
         run: ../../.github/scripts/harness-pool.sh start 'loadtest/vm/vm.test.sh discard-seed-collect' bash loadtest/vm/vm.test.sh discard-seed-collect
         working-directory: packages/envoy
@@ -205,6 +201,22 @@ jobs:
         working-directory: packages/envoy
       - name: Test loadtest/vm/vm.sh, part up (fakes ssh, docker, curl, psql, nc and loadgen; no VMs)
         run: ../../.github/scripts/harness-pool.sh start 'loadtest/vm/vm.test.sh up' bash loadtest/vm/vm.test.sh up
+        working-directory: packages/envoy
+      # The operator-token-minters check's harness is queued after the cluster and vm parts above,
+      # one pool entry for each of its parts (its row files, which the harness lists with --parts):
+      # the pool admits entries in queue order, so the cluster parts start early enough for their
+      # 15 min bound to fall inside the job's 30 min, and the vm parts take each slot a cluster part
+      # frees, as their comments say. Each minter part is one pool entry under
+      # OPERATOR_MINTERS_TEST_SLOTS=1: one row file and one item at a time, so it keeps about one
+      # core busy (rows (cy) and (cz) pin their overlapping review calls to one CPU), and the pool's
+      # one slot for it is true.
+      - name: Verdict test for infra/scripts/operator-token-minters.sh (fakes kubectl, gcloud and agent-secrets; no cluster or cloud), one pool entry for each row file
+        run: |
+          parts=$(bash infra/scripts/operator-token-minters.test.sh --parts)
+          for part in $parts; do
+            ../../.github/scripts/harness-pool.sh start "infra/scripts/operator-token-minters.test.sh $part" \
+              env OPERATOR_MINTERS_TEST_SLOTS=1 bash infra/scripts/operator-token-minters.test.sh "$part"
+          done
         working-directory: packages/envoy
       - name: Verdict test for daemon-release-gate.sh (fakes gh and docker; no registry or GitHub)
         run: ../../.github/scripts/harness-pool.sh start scripts/daemon-release-gate.test.sh bash scripts/daemon-release-gate.test.sh

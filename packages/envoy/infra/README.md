@@ -830,17 +830,21 @@ resources each of those is, the sandbox and the public origin in the paragraph u
 | Three Deployments | The app at `replicas` pods, the front door at `frontDoorReplicas` (2 by default) and the listener at `listenerReplicas` (1 by default), each `Recreate` at one pod and `RollingUpdate` (`maxUnavailable: 0`, `maxSurge: 1`) above one, by its own count. With `replaceUnderHold: true`, the app and the listener are `Recreate` at any count, with no `rollingUpdate` block, and carry `pulumi.com/skipAwait: "true"`; the front door keeps its strategy ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)). Every pod carries required pod anti-affinity on `kubernetes.io/hostname` and a `topology.kubernetes.io/zone` spread with `minDomains: 2`, both over its own Deployment's pods, and every serving container a startup and a liveness probe ([The pods](#the-pods)). The app's pre-stop wait and termination grace period are `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 seconds by default, around the stop it is built for; the listener has a five-second pre-stop wait and a 40-second grace period for its own. The front door has 60 seconds, for its drain ([The front door](#the-front-door)). Every container has equal requests and limits. A pod template whose Deployment has no PodDisruptionBudget carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`; one whose Deployment has a budget does not. | Not built |
 | Up to three PodDisruptionBudgets | `<hostname>` with `appPdbMinAvailable`, `<hostname>-tailnet` with `frontDoorPdbMinAvailable` and `<hostname>-listener` with `listenerPdbMinAvailable`, each over its own Deployment's pods (`app=<name>`) alone, with that `minAvailable` and Kubernetes' default `unhealthyPodEvictionPolicy`, so a drain cannot take that workload below that many ready pods. | Not built |
 
-Three inputs change what the first four rows register:
+Four inputs change what the first four rows register:
 
 - With `existingCluster`, the component registers no Autopilot cluster.
 - With `existingDatabaseInstance`, it registers no Cloud SQL instance, database or user. It keeps
   the generated passwords.
 - With `regionalNetwork: false`, which only `existingCluster` allows, it registers no subnetwork,
   router or Cloud NAT.
+- With `callerOwnsNetworkAdmissionAndSeedIam`, it registers no router, Cloud NAT or private
+  services connection ([Network admission and the NATS seed's IAM that another program
+  owns](#network-admission-and-the-nats-seeds-iam-that-another-program-owns)).
 
-The VPC is registered in every mode. The private services access range and connection are
-registered in every mode but `clusterOnly`, which never had them. So the network stays when the
-component's own cluster goes, and the Cloud SQL instance keeps its private IP.
+The VPC is registered in every mode. The private services access range is registered in every
+mode but `clusterOnly`, which never had it, and so is its connection, but with
+`callerOwnsNetworkAdmissionAndSeedIam`. So the network stays when the component's own cluster
+goes, and the Cloud SQL instance keeps its private IP.
 
 The ordering among them is the component's own. The Tailscale Service and the front door's
 Deployment are registered after the Cloud SQL instance the component makes, since switching
@@ -1031,6 +1035,69 @@ rendered from the lookup, and `serviceAccountIssuer` is the cluster's issuer.
 reports, so a cluster in the same project gives the same principal. With
 `existingDatabaseInstance`, `databaseInstance` is that input's value once it resolves.
 
+### Network admission and the NATS seed's IAM that another program owns
+
+`callerOwnsNetworkAdmissionAndSeedIam`, `false` by default, is for a deployment whose other
+program owns what admits the component's network to the internet and to Google's services, and
+the NATS seed secret's IAM. With it the component registers none of these seven children, and
+every other one as it does without it, less any dependency on the seven:
+
+- the Router and the RouterNat `<hostname>`, the Cloud NAT that private nodes reach the internet
+  through;
+- the Connection `<hostname>-services`, the private services peering. The GlobalAddress
+  `<hostname>-services`, the range the peering reserves, stays the component's;
+- the NATS seed's grants by name, `<hostname>-nats-seed-accessor` and
+  `<hostname>-listener-nats-seed-accessor`;
+- the NATS seed's grants by uid, `<hostname>-nats-seed-uid-accessor` and
+  `<hostname>-listener-nats-seed-uid-accessor`, whatever `natsSeedGrantsByUid` says.
+
+Nothing the component registers then depends on any of the seven: its own Cloud SQL instance
+waits for no peering, and neither the app's nor the listener's Deployment waits for a seed grant.
+So the other program must hold them before the component needs them.
+
+The input is for a stack whose Network `<hostname>-network` exists already. The Router, the
+RouterNat and the Connection sit on that Network, which Pulumi names with a random suffix when it
+creates it and which no output gives, so the other program can put them there only once it
+exists. A new deployment applies once without the input, then hands the seven over as below. On
+a first apply with the input, nothing would give the component's own Cloud SQL instance a private
+services connection or its private nodes a NAT.
+
+The peering must exist before the component creates its own Cloud SQL instance, which takes its
+private IP through it; an instance that exists already keeps that IP. Each grant by name must
+exist before a pod mounts the seed; a pod that cannot mount restarts until it can. The two
+accounts are two members, each under `<pool>`, the cluster's Workload Identity pool as the
+`principal` output names it, which is that output without its `/subject/…` part:
+`principal://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<project id>.svc.id.goog`
+for the component's own cluster. By name, the app's is the `principal` output,
+`<pool>/subject/ns/<namespace>/sa/<hostname>`, and the listener's is
+`<pool>/subject/ns/<namespace>/sa/<hostname>-listener`, which no output gives, so build it from
+that known form, and grant each its own member: the app's alone leaves the listener unable to
+mount the seed. By uid, each is `<pool>/kubernetes.serviceaccount.uid/<uid>`, the app's with the
+`serviceAccountUid` output and the listener's with `listenerServiceAccountUid`. Like every output
+of the component, those two resolve only once every child has registered, the app's and the
+listener's Deployments' readiness waits included, and those waits need the seed mounted already,
+through the grants by name. So the other program holds both members' grants by name before the
+apply that sets the input, and its grants by uid follow at its next apply, once the component's
+apply has finished and the two outputs hold their uids. Grants that the other program keeps from
+an earlier apply need neither step.
+
+A stack that hands the seven to another program sets `retainOnDelete` on them first, through a
+transform, and applies that. Then it sets the input. Its next update drops the seven from the
+program and from its state and deletes none of them, and the other program imports each by its
+cloud id. Without `retainOnDelete`, that update deletes each one.
+
+`natsSeedGrantsByUid`, `true` by default, is the grants by uid alone. `false` registers neither,
+and each Deployment that mounts the seed waits for its account's grant by name alone, as before
+the grants by uid existed. Every other resource registers as it does with it `true`, less its
+dependency on the grants by uid. It changes
+nothing with `natsAudience`, where no seed is granted, or beside
+`callerOwnsNetworkAdmissionAndSeedIam`. A consumer on a release before the grants by uid sets it
+`false` to move to this release without creating them.
+
+Both are plain booleans, and `clusterOnly` refuses both by name. With both unset, the component
+registers what it registered before they existed: `gcp/testdata/production-render.golden`, which
+holds each request production's calls make, gains only the new output in each call's state.
+
 ### Inputs
 
 The schema requires `region` and `hostname` alone. Thirteen inputs that configure Dispatch itself
@@ -1111,7 +1178,9 @@ a hub with a session user admits as that user. The component reads neither the b
 nor the image's release. Add both entries to the broker, and let it roll out with them, before the
 update that sets `natsAudience` and unsets `natsSeedSecret`. That update rolls both Deployments onto
 the token, and Pulumi deletes the seed's SecretProviderClass and its four grants, which the
-component no longer registers. The component refuses `natsAudience` beside `natsSeedSecret`, with
+component no longer registers. With `callerOwnsNetworkAdmissionAndSeedIam` the component holds
+none of those grants, so that update deletes only the SecretProviderClass, and the other program
+drops its own grants of the seed. The component refuses `natsAudience` beside `natsSeedSecret`, with
 `clusterOnly`, holding whitespace or a control character, and equal to another audience the
 component renders or to `oidcIssuer` (below). The cluster's own issuer, the `serviceAccountIssuer`
 output, is known only once the cluster resolves, so the component does not compare `natsAudience`
@@ -1142,8 +1211,9 @@ configures Dispatch, which clusterOnly does not build: unset it, or unset cluste
 `existingCluster` and `existingDatabaseInstance` are among them, since this mode always makes its
 own cluster and uses no database. `clusterName`, `kubeconfig` and `serviceAccountIssuer` carry the
 cluster's own values; `url`, `databaseInstance`, `principal`, `agentToken`,
-`serviceAccountSubject` and `serviceAccountUid` are an explicit empty string, which is the same
-value in a preview and in an update. A stack already running Dispatch cannot turn it on: such a
+`serviceAccountSubject`, `serviceAccountUid` and `listenerServiceAccountUid` are an explicit empty
+string, which is the same value in a preview and in an update. A stack already running Dispatch
+cannot turn it on: such a
 stack sets the inputs the mode refuses, so the update is refused before anything it would no
 longer build is deleted.
 
@@ -1593,6 +1663,33 @@ component refuses, by name, a value outside 1-65535 and the two ports the app po
 its loopback, `envoy-dispatch`'s `8766` and the `cloud-sql-proxy` sidecar's `5432`. Setting or
 unsetting it replaces the app's pods as any change to its pod template does.
 
+`apiV1End`, unset by default, is the instant Dispatch's `/api/v1` ends: an RFC 3339 time, with
+its offset, such as `2027-01-01T00:00:00Z` or `2027-01-01T09:00:00+09:00`, as Go's `time.RFC3339`
+parses it. The component sets `DISPATCH_API_V1_END` to it, as written, on the `envoy-dispatch`
+container alone. While the instant is ahead, a `/api/v1` answer carries a `Sunset` header
+(RFC 8594) naming it; once it has passed, a path under `/api/v1` answers `410` with the code
+`API_V1_ENDED`, pointing to `GET /api/v2`, which lists every route. Dispatch reads the clock on
+each request, so the end takes effect at that instant with no restart. Before it registers a
+resource the component refuses, by name, a value that is not an RFC 3339 time, a date alone or a
+time with no offset among them, since Dispatch refuses such a value at boot. Unset, nothing is
+rendered and `/api/v1` has no end. Arming the end needs an `envoy-infra` release that carries the
+input and no Dispatch release, but it takes effect only on an `envoyImage` whose `envoy-dispatch`
+reads the setting, the first `legion-envoy` release that carries pull request #4274 or a later
+one, the release that first serves `/api/v2`: an older one ignores it, as it ignores every
+variable its settings table (`packages/envoy/cmd/dispatch/settings.go`) does not list. Whatever
+this input says, a `/api/v1` route's answer of such a release, and an unknown `/api/v1` path's,
+carries a `Deprecation` header and a
+`Link` header: a route's own answer names the `/api/v2` route that answers for it, or
+`GET /api/v2`, and an unknown path's answer, the cookie-origin guard's refusal and, once the end
+has passed, the `410` name
+`GET /api/v2`. Arm the end only once no client the deployment runs still calls `/api/v1`: at that
+release the web app, the `dispatch` command, the Oh My Pi, Claude Code and Codex plugins, the
+Legion daemon and the secrets broker still do. The web app
+sets no `User-Agent` of its own, so its requests carry its browser's and Dispatch's access log
+does not name it.
+Setting, changing or unsetting it replaces the app's pods as any change to its pod
+template does.
+
 `parentStatusRule`, `false` by default, turns on Dispatch's parent-status rule: `true` renders
 `DISPATCH_PARENT_STATUS_RULE=on` on the `envoy-dispatch` container alone, in every mode that runs
 Dispatch, right after `DISPATCH_SERVER_URL` and the variables that follow it:
@@ -1839,7 +1936,8 @@ entries are held to once IDNA lookup has made them ASCII; the domain renders tri
 namespaces, allowed namespaces, an `appCpu`, `appMemory`, `proxyCpu`, `proxyMemory`,
 `appEphemeralStorage` or `proxyEphemeralStorage` outside
 Autopilot's bounds for the app pod (above), a `pprofPort` outside 1-65535 or on a port the app pod
-already binds (above), a `replicas`, `frontDoorReplicas` or `listenerReplicas` below 1, a
+already binds (above), an `apiV1End` that is not an RFC 3339 time (above), a `replicas`,
+`frontDoorReplicas` or `listenerReplicas` below 1, a
 `natsReplicas` outside 1 to 5 or a `streamMaxBytes` below 1, a `senderMessagesPerMinute` outside
 1 to 60000, a `senderMessageBurst` below 1 or without `senderMessagesPerMinute`, a `consumerNames`
 other than `fixed` or `fresh`, a `priorityClassName` that is empty, not a DNS subdomain or a
@@ -1946,8 +2044,13 @@ on a change of `namespace`; a cluster the preview cannot reach; server-side appl
 beside them, so a running pod mounts the seed through either while a consumer moves; a later
 release drops the grants by name. With `natsAudience` none of these four seed grants is
 registered, by name or by uid, since no pod mounts the seed: neither account can read it, the
-listener's account holds no grant at all, and the listener's uid is not read. Without it, the app
-and the listener, which mount the seed, each wait for their own account's grants to be written, as
+listener's account holds no grant at all, and the listener's uid is not read. With
+`callerOwnsNetworkAdmissionAndSeedIam` none of the four is registered either, the consumer's other
+program granting the seed, and with `natsSeedGrantsByUid: false` neither grant by uid is
+([Network admission and the NATS seed's IAM that another program
+owns](#network-admission-and-the-nats-seeds-iam-that-another-program-owns)). Without
+`natsAudience`, the app and the listener, which mount the seed, each wait for their own account's
+grants that the component registers, as
 the app waits for the Azure key's and the chat token's. IAM can take minutes to apply
 a new binding (Google cites typically two, sometimes seven or more), and a pod restarts until it
 can mount. Each pod runs as an account of its own: the app as `<hostname>`, the listener as
@@ -1983,6 +2086,14 @@ need to become ready; `roles/cloudsql.client`, which that wait needs, stays on t
 known form, as above. In a preview that creates the account it is the uid the API server's dry
 run of the create answers, which the create replaces, or unknown where no dry run can be made.
 With `clusterOnly` it is `""`.
+
+The `listenerServiceAccountUid` output is the `metadata.uid` of the listener's ServiceAccount
+`<hostname>-listener`, read as `serviceAccountUid` is, where the listener's pods mount the NATS
+seed. A consumer that grants the seed itself names the listener's pods by it in the uid form above,
+once an apply has finished: like `serviceAccountUid`, it resolves only after the Deployments'
+readiness waits, which need the seed's grants by name already in place.
+With `natsAudience`, where no pod mounts the seed and nothing reads that uid, and with
+`clusterOnly`, it is `""`.
 
 ### The pods
 
@@ -5239,7 +5350,10 @@ value of the flag's form that is not so shaped is used, and may be printed, as g
 `ghp_abc` is. A file flag's file is named by the flag and its place (`--rbac-render entry 2`), never
 its path.
 `scripts/operator-token-minters.test.sh` runs every plant and control against a fake `kubectl`,
-`gcloud`, `curl` and `agent-secrets`.
+`gcloud`, `curl` and `agent-secrets`. It runs whole, or one part (one of its row files) given the
+part's name, and `--parts` lists the parts; CI runs each part as a pool entry of its own. It needs
+bash 5.1 or later (it waits with `wait -n -p`), and its rows (cy) and (cz) pin review's calls to
+one CPU with `taskset` and Linux's `/proc/self/status`, so without either those two rows fail.
 
 A plugin release builds the sets from Envoy's names at its own commit, so a listener built from a
 later commit that publishes or subscribes to a subject those names lacked needs a hub rendered by
