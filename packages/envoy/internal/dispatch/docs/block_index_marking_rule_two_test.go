@@ -306,3 +306,75 @@ func TestRule2MarksWhatRule1IndexedAndClearsOnlyItsOwnMarks(t *testing.T) {
 		}
 	})
 }
+
+// A version a build of rule 2 writes after a build of rule 1 wrote and indexed the version before
+// it, with no tick of rule 2 between the two, writes the node of that build's version in its own
+// transaction (refs.BlockIndexing.Corrects, indexRenderedVersion).
+//
+// A build of rule 1 indexes the version it writes itself and writes store_version and
+// document_indexed_versions at that version, as a pass of rule 2 does, but no version node and no
+// stated_version. So the next pass of rule 2 drains no mark, and the store's statement does not
+// read stale (blockStand.stale): store_version is the latest version any release indexed. Once
+// that pass commits, the document stands stated at its own version by rule 2, which the tick's
+// marking (refs.UnstatedBlockIndexSQL) passes over, so no later pass reaches the version of rule 1.
+//
+// The build of rule 2 creates the document and states it at version 1, and its tick reads every
+// event written so far. The stand-in for the build of rule 1 (markingRuleBuild) writes version 2
+// through the real version write, which indexes it in the request, and the test puts back what a
+// build of rule 1 leaves of it: no node of version 2, and the row's stated_version and stated_rule
+// as the pass of rule 2 left them, since a build of rule 1 writes neither. The build of rule 2 then
+// writes version 3 through the same path, before any tick of its own reads version 2's event.
+// Version 2 must hold its node once that write commits, and still after the next tick and drain of
+// rule 2.
+func TestAVersionWrittenAfterABuildOfRule1IndexedItsOwnWritesThatVersionsNode(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, two := blockIndexService(t)
+	one := markingRuleBuild(t, database, nextBuildCommit, markingRuleOne)
+	appendIssueEvent(t, database)
+	const slug = "beside"
+	document := createOwedDocument(t, database, one, "CORE-1", "", slug, nestedSpec(slug), "")
+	settle(t, database, document)
+	drainBlockIndex(t, two, "the build of rule 2")
+	refKey := refKeyOf(t, database, document)
+	if version, rule := statedBy(t, database, document); version != "1" || rule != "2" {
+		t.Fatalf("the build of rule 2 states %s at version %q by rule %q, want version 1 by rule 2: this test proves nothing", document, version, rule)
+	}
+	requirePresentVersionNode(t, database, refKey, 1, "after the build of rule 2 stated version 1")
+	// A tick of the build of rule 2 reads every event written so far, so its next tick reads the
+	// events of the two versions the test writes next.
+	awaitedBlockIndexTick(t, two)
+
+	ruleOne, _ := writeNextVersionAsThisBuild(t, one, document, nestedSpec(slug)+"\nA paragraph the build of rule 1 adds.\n")
+	if _, err := database.Pool.Exec(ctx, `
+		with tuples as (delete from graph_tuples where (from_kind = $1 and from_id = $2) or (to_kind = $1 and to_id = $2))
+		delete from graph_nodes where kind = $1 and id = $2
+	`, graphstore.KindVersion, graphstore.VersionID(refKey, ruleOne)); err != nil {
+		t.Fatalf("take the node of version %d of %s away, as a build of rule 1 writes none: %v", ruleOne, refKey, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		update document_block_versions set stated_version = 1, stated_rule = $2 where artifact_id = $1
+	`, document, markingRuleTwo); err != nil {
+		t.Fatalf("put back the pass of rule 2 the row of %s recorded, as a build of rule 1 writes no stated column: %v", document, err)
+	}
+	var latest int
+	if err := database.Pool.QueryRow(ctx, `
+		select max(version) from document_indexed_versions where artifact_id = $1
+	`, document).Scan(&latest); err != nil {
+		t.Fatalf("read the latest version of %s any release indexed: %v", document, err)
+	}
+	row := blockRowOf(t, database, document)
+	if version, rule := statedBy(t, database, document); !row.standsAt(ruleOne) || row.marked || latest != ruleOne || version != "1" || rule != "2" {
+		t.Fatalf("the build of rule 1 left %s at %s, indexed up to version %d and stated at version %q by rule %q; want it at version %d with no mark, indexed up to it, and stated at version 1 by rule 2: this test proves nothing",
+			document, row, latest, version, rule, ruleOne)
+	}
+	if _, stands, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindVersion, graphstore.VersionID(refKey, ruleOne)); err != nil || stands {
+		t.Fatalf("version %d of %s still holds its node (%t, %v) after the build of rule 1 left it: this test proves nothing", ruleOne, slug, stands, err)
+	}
+
+	writeNextVersionAsThisBuild(t, two, document, nestedSpec(slug)+"\nA paragraph the build of rule 1 adds.\n\nA paragraph the build of rule 2 adds.\n")
+	requirePresentVersionNode(t, database, refKey, ruleOne, "once the build of rule 2 wrote the next version, in that write's own transaction")
+	awaitedBlockIndexTick(t, two)
+	drainBlockIndex(t, two, "after the tick")
+	requirePresentVersionNode(t, database, refKey, ruleOne, "after the next tick and drain of the build of rule 2")
+}

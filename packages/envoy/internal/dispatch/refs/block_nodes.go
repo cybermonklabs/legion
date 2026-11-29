@@ -3228,11 +3228,12 @@ func standsInBand(held string, band byte) bool {
 // inserted after this build's mark was set or after the store last stated the document - takes
 // its node, its pair's own or else its block's, in a statement of its own wherever such a row may
 // be another release's (BlockIndexing.namesSurvivingRows): on the drain of this build's mark, and
-// where the pass reads the store's statement of the document as stale. It takes the one tuple that
-// row projects, dated, written and caused as the tuple of a pair the insert inserts. That
-// statement names only rows that name no node, so a surviving pair whose row names its node still
-// earns no tuple. Any other pass leaves such a row its nulls, which the old block_refs arm
-// answers, until the backfill names it and marks the document.
+// where the pass reads the store's statement of the document as stale or no pass of marking rule
+// 2 or a later one stated the latest version any release indexed (blockStand.textsStale). It takes
+// the one tuple that row projects, dated, written and caused as the tuple of a pair the insert
+// inserts. That statement names only rows that name no node, so a surviving pair whose row names
+// its node still earns no tuple. Any other pass leaves such a row its nulls, which the old
+// block_refs arm answers, until the backfill names it and marks the document.
 //
 // A surviving pair whose row names a node other than the one the pair hangs on now moves to that
 // node (rehome): a block retyped between an ask and a decision keeps its id and its tie, and an
@@ -3451,11 +3452,12 @@ func assertedLink(refKey string, link indexedLink, writer model.Actor) graphstor
 // it adds, which names a row's node - its pair's own, or else its block's - only where it inserts
 // the row, the move of each surviving row whose pair hangs on another node now (queueRehomed),
 // and, where the rows may be another release's (namesSurvivingRows: on the drain of this build's
-// mark and where the store's statement is stale), the naming of each surviving row that names
-// none. A pair inserted takes the version its block records as its created_version and that
-// version's time as its created_at (BlockIndexing.versionOf): the one version a pass over a
-// document indexes, and for an issue room the version of the block's own document, so a reader
-// keying a pair's version by the block's document (BlockDocumentSQL) finds that document's.
+// mark and where no pass of marking rule 2 or a later one stated the latest version any release
+// indexed, blockStand.textsStale), the naming of each surviving row that names none. A pair
+// inserted takes the version its block records as its created_version and that version's time as
+// its created_at (BlockIndexing.versionOf): the one version a pass over a document indexes, and
+// for an issue room the version of the block's own document, so a reader keying a pair's version
+// by the block's document (BlockDocumentSQL) finds that document's.
 func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 	pairs := b.pairs
 	blockIDs := make([]string, len(pairs))

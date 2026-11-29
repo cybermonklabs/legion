@@ -63,7 +63,9 @@ func (s blockStand) stale() bool {
 // and writes store_version and document_indexed_versions at that version as this build's pass
 // does, so stale reads nothing of it, but it states no text value and writes no stated_version. A
 // block whose text that version moved is then in no changed set of this build's next pass, and
-// its text value still says what a pass of this build last stated.
+// its text value still says what a pass of this build last stated. Nor does that build write a
+// version node, so the same test says which pass writes the nodes of the versions such a release
+// wrote (BlockIndexing.Corrects).
 func (s blockStand) textsStale() bool {
 	if s.stale() {
 		return true
