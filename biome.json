@@ -118,6 +118,7 @@
         "!packages/proof-editor/src/editor/schema/leaf-marks.ts",
         "!packages/proof-editor/src/nested-links.ts",
         "!packages/proof-editor/src/whole-addresses.ts",
+        "!packages/proof-editor/src/without-empty-texts.ts",
         "!packages/proof-editor/src/tests/block-ids-cost.test.ts",
         "!packages/proof-editor/src/tests/reference-links-import.test.ts",
         "packages/proof-editor/upstream/**"
