@@ -226,11 +226,21 @@ export function readProgram(root: string): Program {
   return program;
 }
 
-/** A `lazy(() => import("./x").then((module) => ({ default: module.Name })))` constant. */
+/** A `lazy(() => import("./x").then((module) => ({ default: module.Name })))` constant, or a
+ *  `lazy(loadX)` constant whose argument names a constant of the same module holding that import
+ *  (`app.tsx` names each route chunk's loader once, for the router and for the entry's
+ *  `preloadRouteChunk`). */
 function lazyTarget(program: Program, mod: Mod, decl: ts.Node): string | undefined {
   if (!ts.isVariableDeclaration(decl) || decl.initializer === undefined) return undefined;
   const init = decl.initializer;
   if (!ts.isCallExpression(init) || init.expression.getText() !== "lazy") return undefined;
+  const [loader] = init.arguments;
+  const named =
+    loader !== undefined && ts.isIdentifier(loader) ? mod.decls.get(loader.text) : undefined;
+  const source =
+    named !== undefined && ts.isVariableDeclaration(named) && named.initializer !== undefined
+      ? named.initializer
+      : init;
   let spec: string | undefined;
   const names: string[] = [];
   const visit = (node: ts.Node) => {
@@ -245,7 +255,7 @@ function lazyTarget(program: Program, mod: Mod, decl: ts.Node): string | undefin
     if (ts.isPropertyAccessExpression(node)) names.push(node.name.text);
     ts.forEachChild(node, visit);
   };
-  visit(init);
+  visit(source);
   const from = spec === undefined ? undefined : resolveSpec(program.mods, mod.rel, spec);
   const target = from === undefined ? undefined : program.mods.get(from);
   if (target === undefined) return undefined;
