@@ -35,17 +35,22 @@ const documentRebuiltCloseReason = "the document was rebuilt after this page loa
 // (liveWrite.reseatRebuilt).
 //
 // It is a rebuild, so it first takes what a person's rebuild takes (holdRoomForRebuild), with
-// roomHeld as its test of this process and every other process's answer required: a room
-// resident or loading here, one another process holds, resident or loading, a process that did
-// not answer, and a fork the write did not read cold each refuse it. A rebuild under an open room
-// would leave that room serving the replaced history, whose edits no store would then take.
-// Such a refusal is still the decode cap's, ErrDocumentTooLarge, and says what works next
-// (uploadRebuildRefused). holdRoomForRebuild names the one window it does not fence.
+// roomHeld as its test of this process and every live process required to answer: a room
+// resident or loading here, one another process holds, resident or loading, a live process it
+// could not ask or that did not answer, and a live process of another build each refuse it. A
+// rebuild under an open room would leave that room serving the replaced history, whose edits no
+// store would then take. Such a refusal is still the decode cap's, ErrDocumentTooLarge, and says
+// what works next (uploadRebuildRefused). holdRoomForRebuild names the cases it does not fence: a
+// room that starts to load elsewhere after its process answered, and a member that no longer
+// counts as live hiding a live process that is no member. A fork the write read warm is
+// refused first: a room stood when the write read, which roomHeld finds too unless it has closed
+// since, so the cold check is a second guard.
 //
-// The transaction also stores every client of the replaced history, and of any history replaced
-// before it, as the document's retired clients (doc_retired_clients), outside the document, where
-// no browser writes: a room reads them at its load, so a browser that held the document before the
-// rebuild and connects again after it cannot hand the old history back (refuseRetiredClients).
+// The transaction also stores every client of the replaced history as the document's retired
+// clients (doc_retired_clients), outside the document, where no browser writes; the clients of an
+// earlier rebuild's history stay there, since nothing but the document's delete removes a row. A
+// room reads them at its load, so a browser that held the document before a rebuild and connects
+// again after it cannot hand the old history back (refuseRetiredClients).
 //
 // A rebuild deletes the document's stored edit history, which on the rebuild route only a person
 // may ask for. An upload's rebuild needs no person: the history it deletes holds nothing the upload
@@ -57,20 +62,17 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	if !op.write.cold {
 		return nil, 0, uploadRebuildRefused(roomOpenHere)
 	}
-	where, err := s.holdRoomForRebuild(ctx, op.tx, artifactID, s.roomHeld, true)
+	cause, err := s.holdRoomForRebuild(ctx, op.tx, artifactID, s.roomHeld, true)
 	if errors.Is(err, ErrDocumentLive) {
 		return nil, 0, uploadRebuildRefused(roomRebuilding)
 	}
 	if err != nil {
 		return nil, 0, err
 	}
-	if where != "" {
-		return nil, 0, uploadRebuildRefused(where)
+	if cause != "" {
+		return nil, 0, uploadRebuildRefused(cause)
 	}
-	retired, err := historyClients(ctx, op.tx, artifactID, op.fork)
-	if err != nil {
-		return nil, 0, err
-	}
+	retired := historyClients(op.fork)
 	seed, err := encodeDocumentTreeHolding(tree, tree, op.fork.GetMap(marksMapName).Entries())
 	if err != nil {
 		return nil, 0, fmt.Errorf("seed rebuilt document tree: %w", err)
@@ -102,41 +104,38 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	op.fork = fork
 	slog.Info("dispatch: an upload past the decode cap rebuilt its document's history",
 		"room", artifactID, "removed_updates", report.RemovedUpdates, "removed_snapshots", report.RemovedSnapshots,
-		"head", report.Head, "retired_clients", len(retired))
+		"head", report.Head, "replaced_history_clients", len(retired))
 	return seed, persistence.Version(report.Head), nil
 }
 
 // uploadRebuildRefused is the refusal of an upload past the decode cap that could not rebuild its
-// document, for the cause where names (holdRoomForRebuild's, or rebuildUpload's own for a warm
-// fork), with the next step that cause asks for.
-func uploadRebuildRefused(where string) error {
+// document, for cause, with the next step that cause asks for: roomOpenHere (holdRoomForRebuild's,
+// or rebuildUpload's own for a fork read warm) and roomOpenElsewhere, close the document and upload
+// again after two minutes; roomUnanswered, upload again after two minutes; roomOtherBuild, upload
+// again once the deploy has ended; and roomRebuilding (rebuildUpload's for ErrDocumentLive), read
+// the document again and upload again.
+func uploadRebuildRefused(cause string) error {
 	next := closeThenUpload
-	switch where {
+	switch cause {
 	case roomUnanswered:
 		next = uploadAfterAnswer
+	case roomOtherBuild:
+		next = uploadAfterDeploy
 	case roomRebuilding:
 		next = readThenUpload
 	}
-	return fmt.Errorf("%w: this upload would leave the document's live state past the %d items ygo decodes in one update, because that state keeps every item the document's earlier versions deleted. An upload removes those items only while no Dispatch process holds a room of the document, and the document %s. %s",
-		ErrDocumentTooLarge, maxUpdateItems, where, next)
+	return fmt.Errorf("%w: this upload would leave the document's live state past the %d items ygo decodes in one update, because that state keeps every item the document's earlier versions deleted. An upload removes those items only while no Dispatch process may hold a room of the document, and the document %s. %s",
+		ErrDocumentTooLarge, maxUpdateItems, cause, next)
 }
 
-// historyClients is what an upload's rebuild of history, a history that decodes, retires: every
-// client its state vector names, and every client the document's earlier rebuilds retired
-// (readRetiredClients), read on tx, so a browser holding any history the document has had is
-// refused.
-func historyClients(ctx context.Context, tx Queryer, artifactID string, history *crdt.Doc) (map[crdt.ClientID]struct{}, error) {
-	retired, err := readRetiredClients(ctx, tx, artifactID)
-	if err != nil {
-		return nil, err
-	}
-	if retired == nil {
-		retired = make(map[crdt.ClientID]struct{})
-	}
+// historyClients is what an upload's rebuild of history retires: every client its state vector
+// names. The clients an earlier rebuild retired are stored already, and the insert keeps them.
+func historyClients(history *crdt.Doc) map[crdt.ClientID]struct{} {
+	clients := make(map[crdt.ClientID]struct{})
 	for client := range history.StateVector() {
-		retired[client] = struct{}{}
+		clients[client] = struct{}{}
 	}
-	return retired, nil
+	return clients
 }
 
 // readRetiredClients is the clients the document's rebuilds retired (doc_retired_clients), read

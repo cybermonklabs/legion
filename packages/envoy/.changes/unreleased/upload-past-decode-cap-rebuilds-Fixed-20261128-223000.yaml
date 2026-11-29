@@ -5,13 +5,15 @@ body: |-
   live state passed the 1,048,576 items ygo decodes in one update whatever the document's size,
   and every later upload was refused with `CAP_EXCEEDED` and told to shorten the change. Now such
   an upload rebuilds the document's stored history from its own text: one update that keeps every
-  block id, comment anchor and margin record the upload keeps, beside every saved version. The
-  rebuild runs only while no Dispatch process holds a room of the document, and every process must
-  answer that it holds none. Otherwise the upload is refused, and says what to do next: close the
-  document and upload again after two minutes, upload again after two minutes, or read the
-  document again and upload again. The clients of the replaced history are stored apart from the
-  document (`doc_retired_clients`), and a browser that held the document before the rebuild is
-  closed when it sends that history back, and loads the document again.
+  block id, comment anchor and margin record the upload keeps, beside every saved version.
+
+  The rebuild is refused where a room of the document may be open: a room in any Dispatch process,
+  a process that does not answer or whose listener is down, and a deploy that runs two builds side
+  by side. The refusal says what to do next. The check does not cover a room that another process
+  starts to load after it answered; an edit that room takes before its catch-up closes it is not
+  stored. The clients of the replaced history are stored apart from the document
+  (`doc_retired_clients`), and a browser that held the document before the rebuild is closed when
+  it sends that history back, and loads the document again.
 time: 2026-11-28T22:30:00Z
 custom:
     Issue: upload-past-decode-cap-rebuilds

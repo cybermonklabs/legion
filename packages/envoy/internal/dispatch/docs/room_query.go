@@ -182,13 +182,16 @@ func readRoomQueryMembers(ctx context.Context, q Queryer, room string, checkLock
 
 // ask sends a kind query about room to every other member, read through q, and returns the whole
 // answers that arrive within answerWait on the service's clock. asked says whether any other
-// member was there to ask. It is askMembers without the members that did not answer.
+// member was there to ask. It is askMembers without the members it read and those that did not
+// answer.
 func (r *roomQueries) ask(ctx context.Context, q Queryer, room, kind string) (answers []roomAnswer, asked bool, err error) {
-	answers, asked, _, err = r.askMembers(ctx, q, room, kind)
-	return answers, asked, err
+	answers, members, _, err := r.askMembers(ctx, q, room, kind)
+	self := r.service.processID
+	return answers, slices.ContainsFunc(members, func(member string) bool { return member != self }), err
 }
 
-// askMembers is ask, and also names each other member whose whole answer did not arrive
+// askMembers is ask, and also answers the members it read, this process among them while its
+// listener is connected, and names each other member whose whole answer did not arrive
 // (unanswered), for a caller that may not go on without every answer (holdRoomForRebuild).
 // A query this process could not send, or whose answers it could not hear - its own listener is
 // not connected, so it is no member - is logged and answered by nobody, so every other member is
@@ -199,30 +202,30 @@ func (r *roomQueries) ask(ctx context.Context, q Queryer, room, kind string) (an
 // waits for that lock, so no member could answer before the wait ran out. A caller that asks for a
 // flush holding it is a mistake in this package's lock order (see joinLiveWrite), logged at ERROR,
 // and the flush is skipped.
-func (r *roomQueries) askMembers(ctx context.Context, q Queryer, room, kind string) (answers []roomAnswer, asked bool, unanswered []string, err error) {
+func (r *roomQueries) askMembers(ctx context.Context, q Queryer, room, kind string) (answers []roomAnswer, members, unanswered []string, err error) {
 	self := r.service.processID
 	members, locked, err := readRoomQueryMembers(ctx, q, room, kind == roomQueryFlush)
 	if err != nil {
-		return nil, false, nil, err
+		return nil, nil, nil, err
 	}
 	others := slices.DeleteFunc(slices.Clone(members), func(member string) bool { return member == self })
 	if len(others) == 0 {
-		return nil, false, nil, nil
+		return nil, members, nil, nil
 	}
 	if locked {
 		slog.Error("dispatch: a document room flush was asked for while holding the document's advisory lock, which every other process's append waits on; the flush is skipped",
 			"room", room)
-		return nil, true, others, nil
+		return nil, members, others, nil
 	}
 	if !slices.Contains(members, self) {
 		slog.Warn("dispatch: this process's room-sync listener is not connected, so it cannot hear the other processes answer a document room query; it goes on without them",
 			"room", room, "kind", kind, "members", others)
-		return nil, true, others, nil
+		return nil, members, others, nil
 	}
 	query := roomQuery{ID: uuid.NewString(), Sender: self, Room: room, Kind: kind}
 	payload, err := json.Marshal(query)
 	if err != nil {
-		return nil, true, others, fmt.Errorf("encode a document room query: %w", err)
+		return nil, members, others, fmt.Errorf("encode a document room query: %w", err)
 	}
 	pending := &pendingRoomQuery{waiting: make(map[string]*roomAnswerParts, len(others)), done: make(chan struct{})}
 	for _, member := range others {
@@ -239,11 +242,11 @@ func (r *roomQueries) askMembers(ctx context.Context, q Queryer, room, kind stri
 	started := r.service.clock.Now()
 	if err := r.service.roomSyncSender.Notify(ctx, documentQueryChannel, string(payload)); err != nil {
 		if ctx.Err() != nil {
-			return nil, true, others, ctx.Err()
+			return nil, members, others, ctx.Err()
 		}
 		slog.Warn("dispatch: send a document room query to the other processes; going on without their answers",
 			"room", room, "kind", kind, "error", err)
-		return nil, true, others, nil
+		return nil, members, others, nil
 	}
 	timer := r.service.clock.NewTimer(r.answerWait())
 	defer timer.Stop()
@@ -251,7 +254,7 @@ func (r *roomQueries) askMembers(ctx context.Context, q Queryer, room, kind stri
 	case <-pending.done:
 	case <-timer.C():
 	case <-ctx.Done():
-		return nil, true, others, ctx.Err()
+		return nil, members, others, ctx.Err()
 	}
 	r.mu.Lock()
 	answers = pending.answers
@@ -268,7 +271,7 @@ func (r *roomQueries) askMembers(ctx context.Context, q Queryer, room, kind stri
 				"room", room, "process", answer.process, "limit_bytes", roomShareLimit)
 		}
 	}
-	return answers, true, missing, nil
+	return answers, members, missing, nil
 }
 
 // answer is documentAnswerChannel's handler, on room sync's answer lane: it files one part of a

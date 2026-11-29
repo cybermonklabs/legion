@@ -29,12 +29,12 @@ type rebuildArtifactInput struct {
 // upload (docs.Service.ReplaceText, rebuildUpload). Without it, a document rewritten many times
 // refuses its next version because of the items its earlier versions deleted, whatever its size.
 // That rebuild deletes no word the upload keeps, keeps every saved version, block id, anchor and
-// margin record, and runs only while no Dispatch process holds a room of the document. Whether it
-// may run without a person is an assumption, not a person's answer. Sami was asked on 2026-11-28
-// (dispatch://INFRA-6206/ask/375ce823-6ccd-473e-b23c-9aa842486c26) and declined to answer,
-// writing: "I don't know what this issue is about. ... If there's a bug here, that's just a
-// straightforward bug fix. You can just make it." A document that refuses its next version
-// because of its own history is taken as such a bug.
+// margin record, and is refused where a room of the document may be open in any Dispatch process
+// (holdRoomForRebuild says which cases it checks and the one it does not). Whether it may run
+// without a person is an assumption, not a person's answer: the project's owner was asked on
+// 2026-11-28 and declined to answer, writing "I don't know what this issue is about. ... If
+// there's a bug here, that's just a straightforward bug fix. You can just make it." A document
+// that refuses its next version because of its own history is taken as such a bug.
 func (s *server) rebuildArtifact(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {

@@ -98,8 +98,8 @@ type liveOperation struct {
 	// fork for whatever updates holds.
 	panicked bool
 	// upload is whether the operation replaces the whole document (ReplaceText, through
-	// applyUpload): the one write whose live state, refused at the decode cap, is stored as a
-	// fresh history instead (rebuildUpload).
+	// applyLiveOperation's upload): the one write whose live state, refused at the decode cap, is
+	// stored as a fresh history instead (rebuildUpload).
 	upload bool
 }
 
@@ -262,10 +262,10 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 //   - It weighs what the write leaves, and refuses one that would grow the document past what one
 //     upload may hold (refuseGrowth) or that leaves a live state ygo could not decode
 //     (refuseUndecodable), before anything is appended. An upload past the decode cap is the one
-//     exception: it is stored as a rebuilt history where no room of the document is open
-//     (applyUpload, rebuildUpload). applyLive takes every measure of the growth weigh; a margin
-//     record, which leaves the rendering and the anchor marks as they were, is weighed by the
-//     margin bound alone (applyMargin).
+//     exception: it is stored as a rebuilt history where no room of the document may be open
+//     (applyLiveOperation's upload, rebuildUpload). applyLive takes every measure of the growth
+//     weigh; a margin record, which leaves the rendering and the anchor marks as they were, is
+//     weighed by the margin bound alone (applyMargin).
 //   - applyLive refuses a write introducing a check block that breaks a rule of a check CI proves
 //     (refuseCICheckText, then refuseCICheckBlocks for the recorded result) or a block pointer at
 //     a block the attribute may not name — one no document holds, one of a type its targets do
@@ -301,21 +301,22 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 // attributes, and both trees render through pmdoc.RenderWithBlockOffsets - so either is the very
 // string the render would make. A fork no rendering is known for is rendered here.
 func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.Actor, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
-	return s.applyUpload(ctx, artifactID, actor, nil, mutate)
+	return s.applyLiveOperation(ctx, artifactID, actor, nil, mutate)
 }
 
-// applyUpload is applyLive for an upload (ReplaceText), the one write that renders the tree it is
-// about to write before it writes it: upload is that tree with the rendering the write made of it,
-// which this operation takes for the fork it leaves rather than rendering the same text over
-// again, and only where the fork reads back as that very tree, block ids and marks included
+// applyLiveOperation is applyLive's body, run by every write applyLive runs and by an upload
+// (ReplaceText), the one write that renders the tree it is about to write before it writes it:
+// upload is that tree with the rendering the write made of it, nil for every other write, which
+// this operation takes for the fork it leaves rather than rendering the same text over again, and
+// only where the fork reads back as that very tree, block ids and marks included
 // (writtenRendering). A warm operation hands the room's update observer the rendering it leaves
 // with the layout of the same render (publishedRendering), so such a write records its rendering's
 // layout too (renderTreeWithLayout). A write that put another tree in the fork - an upload that
 // marked its replacement with the anchors it carried over - renders the fork here, as every other
 // write does. Passing upload also lets the write rebuild the document's stored history, with no
 // person, when its live state would pass the decode cap (liveOperation.upload, rebuildUpload): only
-// a whole replacement of the document may. upload is nil for applyLive itself.
-func (s *Service) applyUpload(ctx context.Context, artifactID string, actor model.Actor, upload *renderedTree, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
+// a whole replacement of the document may.
+func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, actor model.Actor, upload *renderedTree, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
 	op, err := s.openLiveOperation(ctx, artifactID)
 	if err != nil {
 		return err
@@ -471,7 +472,7 @@ func (s *Service) applyUpload(ctx context.Context, artifactID string, actor mode
 
 // writtenRendering is the rendering of tree, the fork as an operation left it, with the
 // pmdoc.Layout a warm operation hands the room's update observer with it: the rendering the write
-// made of the tree it wrote (applyUpload's upload), where the fork reads back as that very
+// made of the tree it wrote (applyLiveOperation's upload), where the fork reads back as that very
 // tree - its content, its structure, its block ids, its attributes and its marks
 // (pmdoc.Node.EqualWithBlockIDs) - and a render of the fork otherwise. Rendering is deterministic
 // over one tree, so the write's rendering of an equal tree is the very string, the very offsets
@@ -838,7 +839,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	// its layout, which a warm operation hands the room's update observer with it
 	// (replicaRendering), so taking it costs the observer no render either.
 	var written renderedTree
-	err = s.applyUpload(ctx, artifactID, actor, &written, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err = s.applyLiveOperation(ctx, artifactID, actor, &written, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		valid, err := startTree(start, doc)
 		current := valid.Node()
@@ -2641,7 +2642,7 @@ type versionWriteResult struct {
 // IndexDocumentReferences checks is the version's markdown.
 //
 // layout is the pmdoc.Layout of that same render, recorded only by a write that hands its
-// rendering to the operation it writes through (applyUpload's upload), since a warm
+// rendering to the operation it writes through (applyLiveOperation's upload), since a warm
 // operation offers the room's update observer a rendering and its layout together
 // (replicaRendering); every other rendered tree leaves it nil.
 type renderedTree struct {

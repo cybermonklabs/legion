@@ -42,9 +42,10 @@ type roomInstance struct {
 	resident *residentLoad
 	// retired is the clients the document's rebuilds retired (doc_retired_clients), which the
 	// room's load read (readRetiredClients), nil for a document no rebuild retired a client of. Set
-	// once, where the instance is kept (keepInstance): a rebuild that retires more runs only while
-	// no room of the document is open (holdRoomForRebuild), so an instance reads the list after it.
-	// A browser update carrying any of their structs is refused (refuseRetiredClients).
+	// once, where the instance is kept (keepInstance). A rebuild that retires more is refused while
+	// this instance's room is resident or loading (holdRoomForRebuild); one that ran while the load
+	// started replaced the history the load read, and the room's catch-up closes it. A browser
+	// update carrying any of their structs is refused (refuseRetiredClients).
 	retired map[crdt.ClientID]struct{}
 
 	// issueCloseStarted is taken by the first refusal of this instance's updates the gate made

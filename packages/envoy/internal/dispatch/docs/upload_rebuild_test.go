@@ -5,17 +5,21 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // An upload over a document whose live state the items of its earlier versions took to the decode
@@ -200,12 +204,14 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 }
 
 // rebuildUpload refuses a rebuild wherever a room of the document may be open, as the decode cap's
-// refusal with the next step for that cause, and leaves the stored history as it was: a process
-// that does not answer whether it holds a room, another rebuild of the document, a room that loads
-// in this process after the write read the document cold, and a fork the write read warm from a
-// resident room. With none of those it stores the seed as the document's whole history and the
-// replaced history's clients as retired. Each attempt calls rebuildUpload on a small document
-// inside a joined write; it does not weigh the live state against the cap, its caller does.
+// refusal with the next step for that cause, and leaves the stored history as it was: a member
+// this process cannot hear, since its own listener is not connected, a live process that is no
+// member, a live process of another build, another rebuild of the document, and a room that starts
+// to load in this process after the write read the document cold. With none of those it stores the
+// seed as the document's whole history and the replaced history's clients as retired. Each attempt
+// calls rebuildUpload on a small document inside a joined write; it does not weigh the live state
+// against the cap, its caller does. A fork read warm is refused before these checks, as a second
+// guard: the room it was read from is resident, which roomHeld finds too.
 func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -213,54 +219,46 @@ func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, "Text.\n")
 	ctx := context.Background()
-	attempt := func(meanwhile func()) error {
+	history := historyCountOf(t, service, artifactID)
+	refused := func(name string, err error, cause, next string) {
 		t.Helper()
-		return joinedWrite(service, func(ctx context.Context) error {
-			op, err := service.openLiveOperation(ctx, artifactID)
-			if err != nil {
-				return err
-			}
-			defer op.abandon()
-			meanwhile()
-			valid, err := service.readForkTree(op.fork)
-			if err != nil {
-				return err
-			}
-			_, _, err = service.rebuildUpload(ctx, &op, valid.Node())
-			return err
-		})
-	}
-	refused := func(name string, err error, cause, next string, history historyCount) {
-		t.Helper()
-		if !errors.Is(err, ErrDocumentTooLarge) || !strings.Contains(err.Error(), cause) || !strings.Contains(err.Error(), next) {
-			t.Fatalf("%s: the rebuild answered %v, want the decode cap's refusal naming %q and %q", name, err, cause, next)
-		}
-		if after := historyCountOf(t, service, artifactID); after != history {
-			t.Fatalf("%s: the refused rebuild left the stored history %+v, want it as it was, %+v", name, after, history)
-		}
+		rebuildRefused(t, service, artifactID, name, err, cause, next, history)
 	}
 
-	history := historyCountOf(t, service, artifactID)
+	// The test service runs no room sync, so it is no member: it hears no answer.
 	leave := silentMember(t, service)
-	refused("a member that does not answer", attempt(func() {}), roomUnanswered, uploadAfterAnswer, history)
+	refused("a member this process cannot hear", attemptUploadRebuild(service, artifactID, func() {}), roomUnanswered, uploadAfterAnswer)
 	leave()
+
+	// With no member at all, a live process of this build outnumbers the members, and one of
+	// another build is refused for the deploy.
+	gone := liveProcess(t, service, service.buildCommit)
+	refused("a live process that is no member", attemptUploadRebuild(service, artifactID, func() {}), roomUnanswered, uploadAfterAnswer)
+	gone()
+	gone = liveProcess(t, service, service.buildCommit+"-next")
+	refused("a live process of another build", attemptUploadRebuild(service, artifactID, func() {}), roomOtherBuild, uploadAfterDeploy)
+	gone()
 
 	// A rebuild that starts after the write's read: one that starts before it refuses the read
 	// itself (refuseIfRebuilding).
-	refused("another rebuild of the document", attempt(func() { service.rebuilding.Store(artifactID, struct{}{}) }), roomRebuilding, readThenUpload, history)
+	refused("another rebuild of the document", attemptUploadRebuild(service, artifactID, func() { service.rebuilding.Store(artifactID, struct{}{}) }), roomRebuilding, readThenUpload)
 	service.rebuilding.Delete(artifactID)
 
-	refused("a room that loads after the cold read", attempt(func() {
-		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
-			t.Errorf("open the document's room: %v", err)
-		}
-	}), roomOpenHere, closeThenUpload, history)
-	refused("a warm fork", attempt(func() {}), roomOpenHere, closeThenUpload, history)
-
+	// The room is loading, not resident: its load is held at the start of its hook.
+	var let func()
+	var loaded <-chan error
+	refused("a room loading here after the cold read", attemptUploadRebuild(service, artifactID, func() {
+		let, loaded = holdRoomLoad(t, service, artifactID)
+	}), roomOpenHere, closeThenUpload)
+	let()
+	if err := testwait.Receive(t, "the room's load to return once its hook was let go", loaded); err != nil {
+		t.Fatalf("load the document's room: %v", err)
+	}
 	if err := service.Evict(ctx, artifactID); err != nil {
 		t.Fatalf("close the document's room: %v", err)
 	}
-	if err := attempt(func() {}); err != nil {
+
+	if err := attemptUploadRebuild(service, artifactID, func() {}); err != nil {
 		t.Fatalf("with no room anywhere the rebuild answered %v, want it stored", err)
 	}
 	if after := historyCountOf(t, service, artifactID); after.rows != 1 || after.head != history.head+1 {
@@ -273,6 +271,104 @@ func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 	if len(retired) == 0 {
 		t.Fatal("the rebuild stored no retired client, want the replaced history's")
 	}
+}
+
+// An upload's rebuild in one process asks every other process whether it holds a room of the
+// document, and is refused by a member whose room is still loading, which answers that it holds
+// it (roomHeld), not by its resident rooms alone. Task A rebuilds; task B's load is held at the
+// start of its hook. Both run room sync, so each is a member that hears the other.
+func TestAnUploadsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
+	t.Parallel()
+	pair := newSeededProcessPair(t, "Text.\n")
+	pair.runRoomSync(t)
+	history := historyCountOf(t, pair.taskA, pair.artifactID)
+
+	let, loaded := holdRoomLoad(t, pair.taskB, pair.artifactID)
+	rebuildRefused(t, pair.taskA, pair.artifactID, "a room loading in another process",
+		attemptUploadRebuild(pair.taskA, pair.artifactID, func() {}), roomOpenElsewhere, closeThenUpload, history)
+	let()
+	if err := testwait.Receive(t, "task B's load to return once its hook was let go", loaded); err != nil {
+		t.Fatalf("load task B's room: %v", err)
+	}
+}
+
+// A member that stays silent past the wait refuses an upload's rebuild: the asker hears the other
+// members and waits for every answer, and one that does not come is a room that may be open. The
+// service runs room sync, so it is a member that hears answers, and the refusal comes only after
+// the wait (askMembers' timer), where a process that cannot hear refuses at once.
+func TestAnUploadsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	// Production's wait, which the silent member costs.
+	service.roomQueries.wait = roomQueryWait
+	seedServiceText(t, service, artifactID, "Text.\n")
+	runRoomSync(t, newRoomSync(service))
+	history := historyCountOf(t, service, artifactID)
+	silentMember(t, service)
+
+	started := time.Now()
+	err := attemptUploadRebuild(service, artifactID, func() {})
+	if waited := time.Since(started); waited < roomQueryWait {
+		t.Fatalf("the rebuild answered after %v, want it to wait %v for the silent member's answer", waited, roomQueryWait)
+	}
+	rebuildRefused(t, service, artifactID, "a member silent past the wait", err, roomUnanswered, uploadAfterAnswer, history)
+}
+
+// attemptUploadRebuild calls rebuildUpload on artifactID's document inside a joined write of
+// service, after a cold read of it, and runs meanwhile between that read and the rebuild.
+func attemptUploadRebuild(service *Service, artifactID string, meanwhile func()) error {
+	return joinedWrite(service, func(ctx context.Context) error {
+		op, err := service.openLiveOperation(ctx, artifactID)
+		if err != nil {
+			return err
+		}
+		defer op.abandon()
+		meanwhile()
+		valid, err := service.readForkTree(op.fork)
+		if err != nil {
+			return err
+		}
+		_, _, err = service.rebuildUpload(ctx, &op, valid.Node())
+		return err
+	})
+}
+
+// rebuildRefused fails the test named name unless err is the decode cap's refusal naming cause and
+// next, and artifactID's stored history is still history.
+func rebuildRefused(t *testing.T, service *Service, artifactID, name string, err error, cause, next string, history historyCount) {
+	t.Helper()
+	if !errors.Is(err, ErrDocumentTooLarge) || !strings.Contains(err.Error(), cause) || !strings.Contains(err.Error(), next) {
+		t.Fatalf("%s: the rebuild answered %v, want the decode cap's refusal naming %q and %q", name, err, cause, next)
+	}
+	if after := historyCountOf(t, service, artifactID); after != history {
+		t.Fatalf("%s: the refused rebuild left the stored history %+v, want it as it was, %+v", name, after, history)
+	}
+}
+
+// holdRoomLoad starts a load of artifactID's room on service and returns once the load is held at
+// the start of its hook: ygo holds the room in its table and hands out no document of it, so the
+// room is loading (roomHeld) and not resident. let lets the load go, and loaded is what the load
+// returns.
+func holdRoomLoad(t *testing.T, service *Service, artifactID string) (let func(), loaded <-chan error) {
+	t.Helper()
+	load := service.srv.OnLoadDocument
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	let = sync.OnceFunc(func() { close(release) })
+	testcleanup.Add(t, let)
+	var holding atomic.Bool
+	service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
+		if room == artifactID && holding.CompareAndSwap(false, true) {
+			close(reached)
+			<-release
+		}
+		return load(ctx, room, doc)
+	}
+	result := make(chan error, 1)
+	go func() { result <- service.warmLiveDocument(context.Background(), artifactID) }()
+	testwait.Receive(t, "the room's load to reach its hook", reached)
+	return let, result
 }
 
 // A browser that held a document before its rebuild still holds the replaced history, and the
@@ -333,12 +429,7 @@ func TestARebuiltRoomRefusesTheHistoryItReplaced(t *testing.T) {
 // The returned func closes it; a test that fails first has it closed when it ends.
 func silentMember(t *testing.T, service *Service) func() {
 	t.Helper()
-	config, err := pgx.ParseConfig(service.store.Pool.Config().ConnString())
-	if err != nil {
-		t.Fatalf("read the test database's connection settings: %v", err)
-	}
-	config.RuntimeParams["application_name"] = ListenerApplicationPrefix + "silent-process"
-	member, err := pgx.ConnectConfig(context.Background(), config)
+	member, err := service.store.Pool.Dedicated(context.Background(), ListenerApplicationPrefix+uuid.NewString())
 	if err != nil {
 		t.Fatalf("connect as a member that answers no query: %v", err)
 	}
@@ -346,6 +437,26 @@ func silentMember(t *testing.T, service *Service) func() {
 	return func() {
 		if err := member.Close(context.Background()); err != nil {
 			t.Fatalf("close the member that answers no query: %v", err)
+		}
+	}
+}
+
+// liveProcess writes the registry row of a live server process of build commit, as
+// processes.Register does (this build's owner lock protocol and document schema, so it changes
+// nothing else a write reads), and answers the function that deletes it.
+func liveProcess(t *testing.T, service *Service, commit string) func() {
+	t.Helper()
+	var instance string
+	if err := service.store.Pool.QueryRow(context.Background(), `
+		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, owner_lock_protocol)
+		values (gen_random_uuid(), $1, '{fingerprint}', $2, $3, $4)
+		returning instance::text`,
+		commit, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol).Scan(&instance); err != nil {
+		t.Fatalf("add a live server process of build %q: %v", commit, err)
+	}
+	return func() {
+		if _, err := service.store.Pool.Exec(context.Background(), `delete from server_processes where instance = $1`, instance); err != nil {
+			t.Errorf("delete the live server process of build %q: %v", commit, err)
 		}
 	}
 }
