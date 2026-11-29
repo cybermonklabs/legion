@@ -51,7 +51,7 @@
       },
       "properties": [
         { "name": "attestedDone", "kind": "hold" },
-        { "name": "attestedMerge", "kind": "hold" },
+        { "name": "attestedMerge", "kind": "violate" },
         { "name": "noOwnPass", "kind": "hold" },
         { "name": "oneStepPerAgent", "kind": "hold" },
         { "name": "onlyAllowedStarts", "kind": "violate" },
@@ -69,6 +69,7 @@
         { "name": "completionOnFixtures", "kind": "hold" },
         { "name": "onlyAllowedStartsOnFixtures", "kind": "hold" },
         { "name": "oneRetroPerMergeOnFixtures", "kind": "hold" },
+        { "name": "attestedMergeOnFixtures", "kind": "hold" },
         { "name": "terminates", "kind": "hold", "temporal": true },
         { "name": "didMerge", "kind": "witness" },
         { "name": "didReturnAfterAttestation", "kind": "witness" },
@@ -173,7 +174,7 @@
         {
           "name": "early-inputs",
           "patch": "tests/models/plan-workflow/faults/early-inputs.patch",
-          "violates": "attestedMerge"
+          "violates": "attestedMergeOnFixtures"
         },
         {
           "name": "no-open-fix",
@@ -258,7 +259,7 @@
         {
           "name": "v-adopt-head",
           "patch": "tests/models/plan-workflow/faults/v-adopt-head.patch",
-          "violates": "attestedMerge"
+          "violates": "attestedMergeOnFixtures"
         },
         {
           "name": "v-targets-done",

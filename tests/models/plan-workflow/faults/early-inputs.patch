@@ -1,4 +1,4 @@
-# early-inputs (R24): a task that started early finishes only when each early input is attested at a head it holds. Dropping it breaks attestedMerge. Its runs start from the fixture early-chain.
+# early-inputs (R24): a task that started early finishes only when each early input is attested at a head it holds. Dropping it breaks attestedMergeOnFixtures. Its runs start from the fixture early-chain.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
 @@ -6,4 +6,4 @@

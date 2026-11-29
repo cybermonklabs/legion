@@ -105,6 +105,9 @@ module examples {
   // (fault no-open-fix).
   pure val sharedImplementer = example("shared-implementer", Map(0 -> td(Set()), 1 -> td(Set())),
     Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Review, 2), 2 -> sd(1, 0, Impl, 1), 3 -> sd(1, 1, Review, 3)))
+  // Finding 7 (README.md, "Findings"): two implementation tasks, and a task with one testing step
+  // that needs both and so attests both; multitarget's tasks and steps under the finding's name.
+  pure val doneTargetRestart = multitarget.with("name", "done-target-restart")
 
   pure val examplePlans = List(fiveTasks, fiveTasksSeparate, attestation, defaultPlan, nested, nestedRepair,
     afterAttester, bothAuthor, earlyMergeCycle, earlyPlan, independent, ineligible, joinedWrite, lateReturn,
@@ -116,6 +119,8 @@ module examples {
   pure val noBounds: Bounds = {
     k: 0, ciFails: 0, ciTasks: Set(), cleanups: 0, mergeRefusals: 0, stops: 0, versions: 0, defects: 0
   }
+  // One failed report per step, and one stop and one later version of the owner (finding 7).
+  pure val restartOnce: Bounds = noBounds.with("k", 1).with("stops", 1).with("versions", 1)
   // Each setup here runs as the fault tests of faults_test.qnt do: Legion's own actions run to
   // quiescence before an agent, the environment or the owner acts (workflow.qnt, `othersMayAct`).
   // Its name is what a fault's patch sets FOCUS to (drop.qnt, gen/faults.ts `fixture`).
@@ -127,7 +132,7 @@ module examples {
   // way out of a dead end. `twins` names the property whose twin (workflow.qnt, `onFixtures`) the
   // fault breaks on this setup; without a fault the setup keeps that property. The comment names
   // the faults of each setup; where random runs seldom break it with the test's bounds, the comment
-  // says what the setup adds.
+  // says what the setup adds. The setups at the end are no fault's: they hold finding 7.
   pure val FIXTURES: List[Setup] = [
     // start-needs, merge-needs
     fixture("early", earlyPlan, "approved", noBounds, Set()),
@@ -162,7 +167,7 @@ module examples {
     // all-attesters
     fixture("after-attester", afterAttester, "approved", noBounds, Set()),
     // early-inputs, separate-merge
-    fixture("early-chain", earlyChain, "approved", noBounds, Set()),
+    fixture("early-chain", earlyChain, "approved", noBounds, Set("attestedMerge")),
     // no-open-fix: the review's cleanup commit makes CI run again while the fix waits.
     fixture("shared-implementer", sharedImplementer, "approved",
       noBounds.with("ciFails", 1).with("ciTasks", Set(0)).with("cleanups", 1), Set()),
@@ -179,7 +184,7 @@ module examples {
     fixture("early-variant", earlyPlan, "variant", noBounds.with("ciFails", 1).with("ciTasks", Set(0)),
       Set("completion")),
     // v-adopt-head: a failed test of A keeps A unattested while Z finishes.
-    fixture("early-chain-variant", earlyChain, "variant", noBounds.with("k", 1), Set()),
+    fixture("early-chain-variant", earlyChain, "variant", noBounds.with("k", 1), Set("attestedMerge")),
     // v-targets-done
     fixture("after-attester-variant", afterAttester, "variant",
       noBounds.with("ciFails", 1).with("ciTasks", Set(0)), Set("completion")),
@@ -196,7 +201,15 @@ module examples {
     // refuse-merge-wait
     fixture("refused-merge", refusedMerge, "approved", noBounds, Set("completion")),
     // refuse-wait-cycle
-    fixture("merge-cycle-variant", mergeCycle, "variant", noBounds, Set("completion"))
+    fixture("merge-cycle-variant", mergeCycle, "variant", noBounds, Set("completion")),
+    // Finding 7 (README.md, "Findings"; workflow_test.qnt, doneTargetRestartFindingTest): the tester
+    // passes both, task 0 becomes done, the owner stops task 2 and a later version starts it again,
+    // the tester fails both, task 0 stays done and loses the tester's pass, task 1 returns and its
+    // implementer pushes, the tester passes task 1, task 2 merges and puts task 0's commit on main.
+    // The approved text breaks attestedMerge there. The variant keeps a done task's verdicts (F-C),
+    // and its setup names attestedMerge, whose twin checks that it holds.
+    fixture("done-target-restart", doneTargetRestart, "approved", restartOnce, Set()),
+    fixture("done-target-restart-variant", doneTargetRestart, "variant", restartOnce, Set("attestedMerge"))
   ]
 
   // late-return with one more step after the test: either later step can send the test back to run

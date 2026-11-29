@@ -1133,6 +1133,7 @@ module workflow {
   invariant completionOnFixtures = onFixtures("completion", completion)
   invariant onlyAllowedStartsOnFixtures = onFixtures("onlyAllowedStarts", onlyAllowedStarts)
   invariant oneRetroPerMergeOnFixtures = onFixtures("oneRetroPerMerge", oneRetroPerMerge)
+  invariant attestedMergeOnFixtures = onFixtures("attestedMerge", attestedMerge)
   // INFRA-6542 R2: Completion. Under fair scheduling every run reaches a state where
   // nothing is enabled: it fails on any reachable cycle of state-changing steps, and on
   // an action that stays enabled while it changes nothing. TLC checks it.

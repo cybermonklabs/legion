@@ -37,6 +37,7 @@ module plan_workflow {
   val completionOnFixtures = wf::completionOnFixtures
   val onlyAllowedStartsOnFixtures = wf::onlyAllowedStartsOnFixtures
   val oneRetroPerMergeOnFixtures = wf::oneRetroPerMergeOnFixtures
+  val attestedMergeOnFixtures = wf::attestedMergeOnFixtures
   temporal terminates = wf::terminates
 
   val didMerge = wf::didMerge

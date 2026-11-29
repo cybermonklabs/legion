@@ -188,7 +188,7 @@ export const FAULTS: Fault[] = [
     name: "early-inputs",
     cites: "R24",
     rule: "a task that started early finishes only when each early input is attested at a head it holds",
-    breaks: "attestedMerge",
+    breaks: "attestedMergeOnFixtures",
   },
   {
     name: "no-open-fix",
@@ -328,7 +328,7 @@ export const FAULTS: Fault[] = [
     name: "v-adopt-head",
     cites: "F-A, variant",
     rule: "a task that started early takes in each newly attested head of its inputs before it finishes",
-    breaks: "attestedMerge",
+    breaks: "attestedMergeOnFixtures",
   },
   {
     name: "v-targets-done",

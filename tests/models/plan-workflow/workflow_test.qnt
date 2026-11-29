@@ -243,6 +243,56 @@ module workflow_test {
     .expect(wr::didStopNoReturn and wr::state.passes == Set() and wr::state.defects == 0 and
       wr::doneStays and wr::viol == Set())
 
+  // Finding 7: a later version keeps a restarted attester's pass on a Done target (R16), until the
+  // attester fails that target again (R24); the target does not return (R7), and the attesting task
+  // merges its work with no current pass. Plan multitarget is done-target-restart (examples.qnt).
+  run doneTargetRestartFindingTest = w::initPlan(multitarget).then(w::startTask(0)).then(w::startTask(1))
+    .then(w::acquire(0)).then(w::acquire(1)).then(w::pass(0, true)).then(w::settle(0)).then(w::pass(1, true))
+    .then(w::settle(1)).then(w::startTask(2)).then(w::acquire(2)).then(w::pass(2, false)).then(w::settle(2))
+    .then(w::ciReport(0, "pass")).then(w::lastDone(0)).then(w::stop(2)).then(w::restart(2)).then(w::startTask(2))
+    .expect(w::state.passes.map(p => p.target) == Set(0))
+    .then(w::acquire(2)).then(w::reportFailure(2, Set(0, 1), -1)).then(w::settle(2))
+    .expect(w::state.passes == Set() and w::viol == Set())
+    .then(w::acquire(1)).then(w::pass(1, true)).then(w::settle(1)).then(w::rejoin(2)).then(w::acquire(2))
+    .then(w::pass(2, false)).then(w::settle(2)).then(w::tellAttested(1)).then(w::ciReport(1, "pass"))
+    .then(w::lastDone(1)).then(w::ciReport(2, "pass")).then(w::lastDone(2)).then(w::merge(2))
+    .expect(w::didMerge and not(w::attestedMerge) and w::viol == Set("attestedMerge"))
+  run doneTargetRestartReducedFindingTest = wr::initPlan(multitarget).then(wr::startTask(0)).then(wr::startTask(1))
+    .then(wr::acquire(0)).then(wr::acquire(1)).then(wr::pass(0, true)).then(wr::settle(0)).then(wr::pass(1, true))
+    .then(wr::settle(1)).then(wr::startTask(2)).then(wr::acquire(2)).then(wr::pass(2, false)).then(wr::settle(2))
+    .then(wr::ciReport(0, "pass")).then(wr::lastDone(0)).then(wr::stop(2)).then(wr::restart(2)).then(wr::startTask(2))
+    .expect(wr::state.passes.map(p => p.target) == Set(0))
+    .then(wr::acquire(2)).then(wr::reportFailure(2, Set(0, 1), -1)).then(wr::settle(2))
+    .expect(wr::state.passes == Set() and wr::viol == Set())
+    .then(wr::acquire(1)).then(wr::pass(1, true)).then(wr::settle(1)).then(wr::rejoin(2)).then(wr::acquire(2))
+    .then(wr::pass(2, false)).then(wr::settle(2)).then(wr::tellAttested(1)).then(wr::ciReport(1, "pass"))
+    .then(wr::lastDone(1)).then(wr::ciReport(2, "pass")).then(wr::lastDone(2)).then(wr::merge(2))
+    .expect(wr::didMerge and not(wr::attestedMerge) and wr::viol == Set("attestedMerge"))
+  // The same acts under the variant, with the notices of the new attested heads that Legion sends
+  // after the first pass: the failure of the Done target is a late defect and keeps its pass (F-C).
+  run variantDoneTargetRestartTest = v::initPlan(multitarget).then(v::startTask(0)).then(v::startTask(1))
+    .then(v::acquire(0)).then(v::acquire(1)).then(v::pass(0, true)).then(v::settle(0)).then(v::pass(1, true))
+    .then(v::settle(1)).then(v::startTask(2)).then(v::acquire(2)).then(v::pass(2, false)).then(v::settle(2))
+    .then(v::tellAttested(0)).then(v::tellAttested(1)).then(v::ciReport(0, "pass")).then(v::lastDone(0))
+    .then(v::stop(2)).then(v::restart(2)).then(v::startTask(2)).expect(v::state.passes.map(p => p.target) == Set(0))
+    .then(v::acquire(2)).then(v::reportFailure(2, Set(0, 1), -1)).then(v::settle(2))
+    .expect(v::state.passes.map(p => p.target) == Set(0) and v::didLateDefect and v::viol == Set())
+    .then(v::acquire(1)).then(v::pass(1, true)).then(v::settle(1)).then(v::rejoin(2)).then(v::acquire(2))
+    .then(v::pass(2, false)).then(v::settle(2)).then(v::tellAttested(1)).then(v::ciReport(1, "pass"))
+    .then(v::lastDone(1)).then(v::ciReport(2, "pass")).then(v::lastDone(2)).then(v::merge(2))
+    .expect(v::didMerge and v::attestedMerge and v::viol == Set())
+  run variantDoneTargetRestartReducedTest = vr::initPlan(multitarget).then(vr::startTask(0)).then(vr::startTask(1))
+    .then(vr::acquire(0)).then(vr::acquire(1)).then(vr::pass(0, true)).then(vr::settle(0)).then(vr::pass(1, true))
+    .then(vr::settle(1)).then(vr::startTask(2)).then(vr::acquire(2)).then(vr::pass(2, false)).then(vr::settle(2))
+    .then(vr::tellAttested(0)).then(vr::tellAttested(1)).then(vr::ciReport(0, "pass")).then(vr::lastDone(0))
+    .then(vr::stop(2)).then(vr::restart(2)).then(vr::startTask(2)).expect(vr::state.passes.map(p => p.target) == Set(0))
+    .then(vr::acquire(2)).then(vr::reportFailure(2, Set(0, 1), -1)).then(vr::settle(2))
+    .expect(vr::state.passes.map(p => p.target) == Set(0) and vr::didLateDefect and vr::viol == Set())
+    .then(vr::acquire(1)).then(vr::pass(1, true)).then(vr::settle(1)).then(vr::rejoin(2)).then(vr::acquire(2))
+    .then(vr::pass(2, false)).then(vr::settle(2)).then(vr::tellAttested(1)).then(vr::ciReport(1, "pass"))
+    .then(vr::lastDone(1)).then(vr::ciReport(2, "pass")).then(vr::lastDone(2)).then(vr::merge(2))
+    .expect(vr::didMerge and vr::attestedMerge and vr::viol == Set())
+
   // Each dead end below first spends the owner's one stop and one later version, which
   // could otherwise end it; the owner acts only while Legion is quiet.
   run mergeWaitCycleFindingTest = w::initPlan(mergeCycle).then(w::startTask(0)).then(w::startTask(1))
