@@ -225,7 +225,7 @@ while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
   fi
   echo "copy   $source -> $registry:$tag"
   # 300 s per attempt, twelve times the 25 s measured maximum of the ci-images job's image half
-  # (.github/workflows/ci-job-ci-images.yaml). Each image copy step is priced at a cold fill of
+  # (.github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy). Each image copy step is priced at a cold fill of
   # its part's rows (.github/ci-budgets.md, "The ci-images job's ceiling and the tool copy").
   retry_fetch "the copy of $source" 300 -- crane copy "$source" "$registry:$tag"
   have=$(retry_fetch "the digest of $registry:$tag" 60 -- crane digest "$registry:$tag")

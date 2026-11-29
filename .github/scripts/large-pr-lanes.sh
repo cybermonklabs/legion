@@ -82,9 +82,8 @@
 # the Retries note of .github/ci-budgets.md gives a `gh` read of the API, with sleeps of 10, 20,
 # 40 and 80 s between them, 5 x 30 + 150 = 300 s a call at most. gh_wait_reset waits out a spent
 # API budget only when the wait and one more ladder fit within those two limits, and fails by
-# name otherwise. The loop that stood in gh-read.sh, three attempts with no bound on any, was a
-# second ladder, which R2 refuses: one file holds the attempts for all of CI. What a mode's step
-# can wait for, which the workflow file derives that step's timeout-minutes from:
+# name otherwise. What a mode's step can wait for, which the workflow file derives that step's
+# timeout-minutes from:
 #   label  two calls, 600 s: the size, read only where the payload leaves it out, and one write.
 #   lead   earlier_runs once: the runs at the head, one call, and one job list for each earlier
 #          run of this workflow there, 32 at most. Every submitted review of the pull request at

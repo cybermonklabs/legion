@@ -110,6 +110,10 @@ Rounding the first sum alone need not leave the slowest retried step its whole l
 The steps before it count at their measured time, and a step the measured runs did not have, such as a retried step added after them, counts at its retry arithmetic, which is a bound.
 If a measured step before it runs longer than it was measured to, the job can still stop the slowest retried step before that step's own limit.
 So a job's ceiling stands above each of its steps' retry arithmetic, and above each retried step's own `timeout-minutes`, since the job holds that step and everything else it runs.
+A step that holds a build or other unretried work beside its calls counts that work in its own figure, the work plus its calls' ladders, as the step rule above gives it.
+Where such a step is a job's slowest, the first sum adds 1500 s to that step's figure once, for everything else the job runs, and never the work again: a measured term that held the work is not added on top of a figure that already holds it.
+That job's key is at least 1500 s plus its slowest step, at the next whole minute strictly above the sum, whatever its measured term, and the second sum still applies.
+A measured term that held the work may instead be added to that step's calls alone where that sum is the larger, since it too counts the work once, as .github/ci-notes/ci-caches.md#the-notices-jobs-budget does.
 Each job key is derived by hand from the arithmetic this note gives, and dispatch://INFRA-6158 adds the check that holds them to those two floors; the measured term is a figure a person derives and a reviewer reads.
 Twenty-two job keys stood below their own derivation while only the first of those two floors was checked (dispatch://INFRA-1545).
 Both terms are written beside every `timeout-minutes` below, with the step named.
@@ -162,7 +166,7 @@ Parts are contiguous chunks in the manifest's own order: with n rows and N parts
 Each helper refuses a part outside its range and a part whose chunk is empty, naming the part given and the range in a `::error::` line, so a step can never read nothing in silence.
 Each copy step is priced at a cold fill of its own part's rows at this head, and the job's ceiling is 1500 s plus its slowest step, under GitHub's 360-minute (21600 s) hosted-job limit.
 A change that adds a row prices again the step that takes it, and adds a part when a step would pass what the job's ceiling can hold (`1500 + step <= 21600 s`).
-Comments above the keys in `.github/workflows/ci-job-ci-images.yaml` cite this section rather than repeat it.
+The comments above the job's key and each copy step's key in `.github/workflows/ci-job-ci-images.yaml` cite this section with a `# why:` line and the one-line sum beside the key, rather than repeat it; the package read step's comment holds that step's own derivation, for the reason the last paragraph here gives.
 Each figure is derived by hand here, and dispatch://INFRA-6158 adds the check that holds them.
 
 THE IMAGE COPY (`.github/scripts/mirror-ci-images.sh`).
@@ -197,6 +201,7 @@ aarch64 part 2 takes 3 rows (mise-aarch64, jj-aarch64, elan-aarch64), `427 + 3 x
 
 THE JOB CEILING AND THE PACKAGE READ.
 The slowest retried step of the job is image copy part 2 at 15570 s (260 min), above image copy part 1 (15120 s), x86_64 tool copy part 1 (14959 s), the three three-row tool copy parts (11326 s each), image copy part 3 (10800 s), the package read step (7050 s), ci-ok-report (2460 s) and install-crane (1708 s).
+The job's 1500 s are the 25 minutes it carried once the tool copy joined the image copy, above the 25 s measured maximum of its image half alone.
 The first sum in .github/ci-budgets.md#the-budgets-note is `1500 + 15570 = 17070 s`, which rounds to the job's 285 minutes (`JOB_TIMEOUT_MINUTES: 285`), above every step's retry arithmetic and rounded limit.
 Several copy steps in one job is the case that rule answers: a run in which more than one part meets a registry that answers nothing is an outage of that registry, where failing at the job's ceiling is the right end, and a part that meets a transient fault spends its own ladder and no more.
 The package step's own budget is derived by hand in `.github/workflows/ci-job-ci-images.yaml`:
@@ -504,7 +509,7 @@ job 129874475871 made 65 fetches through the stand-in, and 29 of them were short
 The other 36 kept the pinned ladder: the kept case's own fetch at 63 s, which is that job's reading at the 60 s bound and reads 127 s at a bound above it, measured at the 120 s one (job 130417801504) and unchanged at 300 s, since a host that refuses at once makes its eight attempts either way, the probe's reserved control name, and the honest fetches of the package, npm, PyPI, get.pulumi.com and the local origin, none of which took more than a second (1), the bytes the installs and the twenty cases move, over npm, PyPI, get.pulumi.com, the package and loopback, the two 107 MB Bun tarballs among them (3), and the readings, the `ladder-report` step, the stop-fault step and the report (1).
 That is 18, three more than the 15 this list came to at the 120 s bound, because the kept case's own ladder moved from (5) to (8), and a job its own limit cuts off reports `cancelled`, which ci-ok fails, so the limit must stand above the sum rather than at it.
 The helm row adds seven steps to that sum and no minute, the head's own `install-helm` and the corrupt, install and report steps of cases 17 and 18, for the reason .github/ci-notes/ci-job-tool-fallback.md's "The job's budget, and the bound every install step carries" gives: its tarball's four reads, about 70 MB, are less than one Bun tarball of item (3), and its two fetches of get.helm.sh under the fault are shortened to about a second each.
-The gotestsum row, main's #5988, adds nine steps and no minute, for the reason that same section gives: the head's own `install-gotestsum`, its install with nowhere to go and the mark before it, and the corrupt, install and read steps of cases 19 and 20, whose reads of a 2,622,918-byte tarball come to about 10.5 MB and whose fetches under the fault are shortened to about a second each.
+The gotestsum row, main's #5988, adds nine steps and no minute, for the reason that same section gives: the head's own `install-gotestsum`, its install with nowhere to go and the mark before it, and the corrupt, install and read steps of cases 19 and 20, whose reads of a 2,622,918-byte tarball at 1.13.0 come to about 10.5 MB and whose fetches under the fault are shortened to about a second each.
 IT WAS NOT DERIVED FROM THAT SUM: 114 was the 104 this construction gives with ten minutes added, the same ten the 75 before it carried over 65, when what had to fit inside it was the staging step's 5124 s, 86 minutes.
 That step is now 14091 s, 235 minutes, whose derivation is beside it in `.github/workflows/ci-job-tool-fallback.yaml` - far above these 18 minutes of steps - and the same construction gives 235 + 18 = 253, and 263 with the ten.
 The key carried 115, one minute above that construction, so that it also cleared the Budgets note's first sum, then 143, one minute above the 142 the staging step's old 114 minutes gave, then 236, one minute above the 235 its 207 minutes gave, and it now carries 264, one minute above the 263, for the same reason; the paragraphs below add that sum up.

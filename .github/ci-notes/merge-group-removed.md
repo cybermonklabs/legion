@@ -105,8 +105,9 @@ The step's STEP_TIMEOUT_MINUTES is 216 with it, so gh-read.sh's wait for a spent
 within the step's limit as well as the job's.
 
 The job's key is 1500 s plus its slowest retried step alone, at the next whole minute, the rule
-review round 84 of dispatch://INFRA-1545 set for a job's key over the Budgets note's first term,
-which here is the 5 minutes main's #6266 wrote. 1500 + 12960 = 14460 s, itself a whole number of
+.github/ci-budgets.md#the-budgets-note gives a job whose slowest step holds unretried work beside
+its calls, rather than that note's first term with its measured duration, which here is the
+5 minutes main's #6266 wrote. 1500 + 12960 = 14460 s, itself a whole number of
 minutes, so the key is the minute above it, 242 min, as
 .github/ci-notes/ci.md#the-cancel-started-jobs-budget takes the minute above its own whole sum.
 The Budgets note's second sum, the checkout before the step plus the step's 12960 s, is the

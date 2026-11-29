@@ -26,8 +26,12 @@ fetch at every one of `leak_guard`'s six call sites, 6 x (5 x 60 + 150) = 2700 s
 step that runs release-push.sh carries it (.github/ci-notes/release.md#the-release-jobs-budgets).
 132 + 1050 + 2700 = 3882 s -> 65 min, under the job's 166.
 
-The step before it, `Check the legion release's version paths cover every package the binary
-links` (main's #5206), runs .github/scripts/check-legion-release-paths.sh, which runs
+## The version-path check and its two runs of release-push.sh
+
+The step before the notices step, `Check the legion release's version paths cover every package
+the binary links` (main's #5206), runs .github/scripts/check-legion-release-paths.sh, which runs
 release-push.sh twice, as `legion-targets` and as `version-paths`, so its arithmetic is
-2 x 2700 = 5400 s, the job's slowest retried step and the term its key counts. Its own limit is
-dispatch://INFRA-6158's, which the steps main added after the split went to.
+2 x 2700 = 5400 s, the job's slowest retried step and the term its key counts. The step carries
+91 minutes, the whole minute strictly above its 5400 s, which is itself a whole number of
+minutes, and its STEP_TIMEOUT_MINUTES is the same 91. The job key's second sum, which gives the
+key its 166, already counts the step at those 91 minutes, 5460 s.

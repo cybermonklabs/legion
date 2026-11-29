@@ -688,7 +688,9 @@ gh-read.sh's wait for a spent API budget stays within (check-workflow-files.sh h
 
 A step that runs release-push.sh once carries 46 minutes, the whole minute above 2700 s, which
 is itself a whole number of minutes; one that runs it twice carries 91, above 5400 s; the
-plugin-version step 181, above 10800 s. install-changie carries its one `ci_tools_fetch`,
+plugin-version step 181, above 10800 s; and `Build legion`, which runs it once beside its build
+and the go-licenses ladder, 70, above 4177 s (#the-legion-build-step-and-its-notices-script).
+install-changie carries its one `ci_tools_fetch`,
 1708 s -> 29 min, setup-bun its two, 3416 s -> 57 min, and the workspace install the 180 s bound
 every Bun install of this repository's CI carries (20.70 s cold on a pod, against at most 11 s
 over 180 observations in the 20 most recent successful ci.yaml push runs on main),
@@ -726,11 +728,16 @@ script installs go-licenses through .github/scripts/ci-retry.sh at the 180 s mod
 5 x 180 + 150 = 1050 s, and only where its `$tool` is not already executable; the tool's
 directory is named by the go-licenses version and the host's Go version, not by the GOOS or
 GOARCH the packages target, so every call after the first finds that build and fetches nothing,
-and the step waits for one ladder. The budget is derived by hand: the ladder beside the step's
+and the step waits for one ladder. Before it builds anything, release-build-legion.sh also runs
+`release-push.sh legion-targets` (main's #5206) for the list of targets, so the step carries that
+script's whole arithmetic, as .github/ci-budgets.md#the-budgets-note prices a step whose `run:`
+reaches a script: its leak-guard fetch at every one of `leak_guard`'s six call sites,
+6 x 450 = 2700 s, as every other step that runs release-push.sh carries it
+(#the-release-jobs-budgets). The budget is derived by hand: those two ladders beside the step's
 measured duration, which holds the cross-builds and the notices, 427 s at most over the 11 runs
 of the step in the 30 successful runs of this workflow
 created from 2026-11-20T12:23Z to 2026-11-21T08:25Z (job 136642681904 of run 44839077231; the
-other runs released no legion and skipped it). 427 + 1050 = 1477 s -> 25 min, under
+other runs released no legion and skipped it). 427 + 1050 + 2700 = 4177 s -> 70 min, under
 legion_build's 196, whose slowest retried step is still the plugin-version step's 10800 s.
 
 ## Why legion_build downloads its Go modules before the build

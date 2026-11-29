@@ -103,8 +103,8 @@ jobs:
     # .github/scripts/check-image-trigger-paths.sh admits this call-mode term.
     if: ${{ inputs.attest_digest == '' }}
     runs-on: ubuntu-24.04
-    # Budget (the Budgets note of .github/ci-budgets.md, in the form round 83 of
-    # dispatch://INFRA-1545 gives a job whose slowest step is a build that carries its own work):
+    # Budget (.github/ci-budgets.md#the-budgets-note, in the form that note gives a job whose
+    # slowest step is a build that carries its own work):
     # the larger of two sums. The 1800 s, the 30 minutes this job carried, hold its build, and the
     # build step's limit below is those 1800 s plus its Dockerfile's longest single ladder,
     # 1800 + 4650 = 6450 s, its slowest retried step, above the ci-ok report's 2460 s

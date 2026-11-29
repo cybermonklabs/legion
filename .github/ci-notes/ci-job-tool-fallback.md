@@ -83,8 +83,8 @@ second, as the other shortened fetches of that item do.
 
 THE GOTESTSUM ROW ADDS NINE STEPS TO THAT SUM AND NO MINUTE: the head's own
 `install-gotestsum` under the fault, its timed install with nowhere to go and the mark before it,
-and the corrupt, install and read steps of its two corrupted-payload cases. Its tarball is
-2,622,918 bytes: `stage`, the faulted install and the two corrupted cases move about 10.5 MB in
+and the corrupt, install and read steps of its two corrupted-payload cases. Its tarball at 1.13.0
+is 2,622,918 bytes: `stage`, the faulted install and the two corrupted cases move about 10.5 MB in
 all, less than the helm row's 70 MB.
 Its fetches under the fault are shortened like every fetch of a host FAULT_HOSTS holds, so each
 takes about a second, as the other shortened fetches of that item do.

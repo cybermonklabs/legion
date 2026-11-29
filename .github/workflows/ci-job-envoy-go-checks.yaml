@@ -79,10 +79,11 @@ jobs:
     # the one job it was split from was written with, plus its slowest retried step alone:
     # setup-bun's two `ci_tools_fetch` calls, 3416 s, above the ci-ok report's 2460 s,
     # install-helm's one `ci_tools_fetch` at 1708 s, the workspace install at 1050 s, and the
-    # harness that runs a script outside .github/scripts/, the cluster test's 1575 s, its bound in
-    # the harness pool, which the wait step waits for (render-nats.sh's one retried fetch, the helm
-    # install at 5 x 180 + 150 = 1050 s where the helm on PATH does not answer HELM's version,
-    # beside the 525 s it measured in the pool). 1800 + 3416 = 5216 s -> 87 min.
+    # harness that runs a script outside .github/scripts/, the cluster test's part `units`, whose
+    # bound in the harness pool, which the wait step waits for, is 33 minutes, the whole minute
+    # above 900 + 1050 = 1950 s: the 15 minutes main's #6104 gives each part of that harness, and
+    # render-nats.sh's one retried fetch, the helm install at 5 x 180 + 150 = 1050 s where the
+    # helm on PATH does not answer HELM's version. 1800 + 3416 = 5216 s -> 87 min.
     # The gate reads no script outside .github/scripts/, so it does not price that harness: its
     # figure is a reader's, derived in .github/ci-notes/ci-job-envoy-go-checks.md, and
     # dispatch://INFRA-2899 owns the reach that would make it the check's. The 3416 is the check's

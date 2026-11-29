@@ -62,10 +62,7 @@ jobs:
     # that step took 74 s in main's merge-group run 46174465045 (job 141071416539), 73 s less that
     # run's 1 s gotestsum install, and neither gotestsum's ladder nor this job's module download
     # step was in that run, so they count at their 1708 s and 1050 s; with that step's 71 minutes,
-    # 73 + 1708 + 1050 + 4260 = 7091 s -> 119 min. The key was the first sum's 104 minutes until
-    # the merge of main at b32d942f brought main's #5988's gotestsum install into this job, and
-    # 1200 + 4260 = 5460 s, 92 minutes, until main's #4518 put
-    # the unit step under the race detector and raised the measured term from 20 minutes to 32.
+    # 73 + 1708 + 1050 + 4260 = 7091 s -> 119 min.
     # The measured term (main's #4518) is the worst job measured plus half again. With no
     # go-envoy-infra entry, as after an eviction or for a pull request whose module files main has
     # not filled, everything compiles: that job took 996 s, of which the live tests took 390 s (run

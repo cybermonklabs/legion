@@ -119,10 +119,10 @@ the job carried before dispatch://INFRA-1545, and each line below names its slow
   first fetch that meets it: the `bun install`, the go-licenses install and the `go mod download`
   that Dockerfile runs, at 5 x 600 + 150 = 3150 s each. The smoke build's is
   234 + 3150 = 3384 s -> 57 min. The publish build after it reuses that build's layers from the
-  same builder, so its RUN lines fetch nothing again while the builder holds them; round 83 of
-  dispatch://INFRA-1545 prices each build step at its own work plus that ladder all the same, so
-  its limit is 25 + 3150 = 3175 s -> 53 min. setup-bun's 3416 s is above both, and above
-  `Check this job holds no credential (tripwire)` too, which runs
+  same builder, so its RUN lines fetch nothing again while the builder holds them;
+  .github/ci-budgets.md#the-budgets-note prices each build step at its own work plus that
+  ladder all the same, so its limit is 25 + 3150 = 3175 s -> 53 min. setup-bun's 3416 s is
+  above both, and above `Check this job holds no credential (tripwire)` too, which runs
   `.github/scripts/release-push.sh` and so holds that script's leak-guard fetch at every one of
   its call sites, 6 call sites of one 450 s fetch = 2700 s, and above the Go module download and
   the workspace install at 5 x 180 + 150 = 1050 s each. The first sum is 4800 + 3416 = 8216 s,
@@ -130,8 +130,9 @@ the job carried before dispatch://INFRA-1545, and each line below names its slow
   larger of two readings over the 5 runs above: the steps before setup-bun took at most 51 s
   (job 141213745688), plus its 57 minutes, 51 + 3420 = 3471 s; the steps before the smoke build,
   whose limit is the same 57 minutes, took at most 63 s in that job, 63 + 3420 = 3483 s. Both are
-  below the first sum, and so is 1500 + 3416 = 4916 s, the sum round 83 gives a job whose slowest
-  step is a build. 4800 + 3416 = 8216 s -> 137 min. The eight job keys a reviewer of
+  below the first sum, and so is 1500 + 3416 = 4916 s, the sum
+  .github/ci-budgets.md#the-budgets-note gives a job whose slowest step is a build.
+  4800 + 3416 = 8216 s -> 137 min. The eight job keys a reviewer of
   dispatch://INFRA-1545 raised by hand did not hold this one, and round 28 of that issue found it
   from the step arithmetic rather than from the figures a comment names.
 - `release_build`: 600 s, the measured 10 minutes this job carried, plus its slowest retried step

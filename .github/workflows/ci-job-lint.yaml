@@ -55,8 +55,8 @@ jobs:
     # Budget (ci-budgets.md's Budgets note): 1800 s, the 30 minutes this job carried, above its
     # 1050 s measured maximum, plus its slowest retried step alone — main's "Check the legion
     # release's version paths cover every package the binary links", whose
-    # .github/scripts/check-legion-release-paths.sh runs release-push.sh twice, 2 x 2700 = 5400 s
-    # (that step's own limit is dispatch://INFRA-6158's). That is above the notices step's
+    # .github/scripts/check-legion-release-paths.sh runs release-push.sh twice, 2 x 2700 = 5400 s.
+    # That is above the notices step's
     # 1050 + 2700 = 3750 s, setup-bun's two `ci_tools_fetch` calls, 3416 s, the Go module
     # download, whose three calls are 3 x (5 x 180 + 150) = 3150 s, the changelog fragment check's
     # one run of release-push.sh, 2700 s, the ci-ok report's 2460 s and the workspace install's,
@@ -359,6 +359,11 @@ jobs:
       # the notices step.
       - name: Check the legion release's version paths cover every package the binary links
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
+        # why: .github/ci-notes/ci-job-lint.md#the-version-path-check-and-its-two-runs-of-release-pushsh
+        # 2 x 2700 = 5400 s -> 91 min.
+        timeout-minutes: 91
+        env:
+          STEP_TIMEOUT_MINUTES: 91 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: .github/scripts/check-legion-release-paths.sh
 
       # Every Go archive a release ships carries THIRD_PARTY_NOTICES, written at build time with
