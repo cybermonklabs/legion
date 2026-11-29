@@ -10,8 +10,8 @@ export interface ShellNavigation {
   readonly open: boolean;
   readonly onOpen: () => void;
   /** Tells the shell that the page draws the control, for as long as the returned release is
-   *  not called. Only the Inbox on a phone reads it: there the shell keeps its own bar, with
-   *  Menu, until the Inbox has drawn its bar, so a load, a failed read or a fallback in the
+   *  not called. The shell reads it only on the Inbox on a phone: there it keeps its own bar,
+   *  with Menu, until the Inbox has drawn its bar, so a load, a failed read or a fallback in the
    *  page's place still leaves the navigation one tap away. */
   readonly hold: () => () => void;
 }

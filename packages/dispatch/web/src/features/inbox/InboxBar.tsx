@@ -107,8 +107,9 @@ export function InboxFilterTokens({
   assignees: readonly string[] | undefined;
   filters: InboxFilters;
   onAssigneesChange: (next: readonly string[] | undefined) => void;
-  /** Clears the agent, the five fields and the assignee in one change of the address: three
-   *  changes made one after another would each start from the address before the others. */
+  /** Clears the agent with its section, the filter fields and the assignee in one change of the
+   *  address: changes made one after another would each start from the address before the
+   *  others. */
   onClearAll: () => void;
   onFiltersChange: (next: InboxFilters) => void;
 }): ReactNode {

@@ -58,7 +58,8 @@ In a window narrower than 1280 px the Inbox page lists the same short rows, and 
 itself. Click a row, or focus it and press `Enter`, and what the right column would show takes the
 place of the list, full width: the same head with **Priority**, **Assign to me**, **Snooze** and
 the copy button, then the question's card, the document or the thread. A phone draws the list and
-the opened row in its own way, which [On a phone](#on-a-phone) describes.
+the opened row in its own way ([On a phone](#on-a-phone)): its strip's **←** stands for
+**← Inbox**, and the rest of this section holds there too.
 
 **← Inbox**, above the opened row, goes back to the list, at the row you opened, and so do the
 browser's **Back** and `Escape`; a screen reader names it "Back to the Inbox list". The opened row
