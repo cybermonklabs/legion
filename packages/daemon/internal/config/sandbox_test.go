@@ -37,6 +37,11 @@ func poolAudienceLines(member string) string {
 const computeClassRequired = "runtime.kubernetes.sandbox.microvm.compute_class is required while runtime.kubernetes.sandbox.type is microvm" +
 	" or runtime.kubernetes.sandbox.canary_issues names an issue: the ComputeClass whose nodes run the microVM pods"
 
+// runtimeClassNameRefusal is the refusal of a microvm block whose runtime_class is no RuntimeClass's
+// name, named by its key alone, since neither value the rows give has a key's shape (keyShape).
+const runtimeClassNameRefusal = "runtime.kubernetes.sandbox.microvm.runtime_class is no RuntimeClass's name: a RuntimeClass is named with lowercase letters," +
+	" digits, '-' and '.', starting and ending with a letter or digit, in at most 253 characters"
+
 // Each shape of `runtime.kubernetes.sandbox` the loader refuses, read the way
 // `legion config check` reads a whole file (LoadForValidation, cmd/legion's checkConfig), so each
 // refusal is what the operator reads there. Every message names the whole dotted key at fault, and
@@ -138,6 +143,18 @@ func TestTheSandboxBlockRefusesEachShapeNamingItsKey(t *testing.T) {
 		{
 			name: "a runtime class that is no string", block: "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, runtime_class: [legion-microvm-roomy]}}\n",
 			key: "runtime.kubernetes.sandbox.microvm.runtime_class", want: "runtime.kubernetes.sandbox.microvm.runtime_class must be a string",
+		},
+		// The API server names a RuntimeClass by a DNS-1123 subdomain and refuses a pod whose
+		// runtimeClassName is any other, so such a value would show only when the first microVM
+		// pod was refused, far from the key that wrote it, as serviceAccountName says of a
+		// ServiceAccount's name.
+		{
+			name: "a runtime class that is no RuntimeClass's name", block: "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, runtime_class: Legion_MicroVM}}\n",
+			key: "runtime.kubernetes.sandbox.microvm.runtime_class", want: runtimeClassNameRefusal,
+		},
+		{
+			name: "a runtime class written with spaces around it", block: "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, runtime_class: \" microvm \"}}\n",
+			key: "runtime.kubernetes.sandbox.microvm.runtime_class", want: runtimeClassNameRefusal,
 		},
 		{
 			name: "a default memory of zero", block: "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, default_memory: 0}}\n",
