@@ -823,10 +823,9 @@ func Host(machineID string) Permissions {
 // $KV.envoy_session_consumers.>) is accepted: nats-server checks only that the destination does not
 // loop into the stream itself (v2.15.1 stream.go:2479-2514, checkStreamCfgLocked; measured on
 // 2.15.1 and 2.10.29), so its publishes would become chosen self-keyed records and the bucket's
-// sentinel. No callout answer but the held operator's holds those calls, and a callout hub's
-// static users hold none of them, so after the cutover the held operator is their only holder;
-// ENVOY_MEASURE is the operator's to make (envoy-infra streams update). It subscribes only its own
-// inbox prefixes, never _INBOX.>, where the listener's and Dispatch's push consumer deliveries and
+// sentinel. Of this package's grants, only the held operator's creates ENVOY_MEASURE, and none
+// updates it: the operator makes it (envoy-infra streams update). It subscribes only its own inbox
+// prefixes, never _INBOX.>, where the listener's and Dispatch's push consumer deliveries and
 // request replies arrive, so no subscription of its own receives another client's replies or
 // deliveries; of the messages other clients store, it reads only the lease keys and the records of
 // KV_envoy_session_consumers. Its inbox prefixes are two while the job moves under ReplyRoot:
