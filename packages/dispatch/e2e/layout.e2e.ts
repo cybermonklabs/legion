@@ -155,3 +155,65 @@ test("the resize row that crosses 1280 px in both directions and reads every ani
     await context.close();
   }
 });
+
+// The shell's two halves read one breakpoint whatever the reader's default font size. The `xl:`
+// classes that now place the sidebar, its rail and the compact bar compile to
+// `@media (width >= 80rem)`, and a media query's rem is the browser's default font size, while
+// the compact bar with its Menu is drawn only while `COMPACT_VIEWPORT_QUERY` holds, which is
+// written in pixels (`web/src/features/shell/useDialog.ts`). On `main` the sidebar was drawn
+// whatever the width, so a reader who set a 20 px default font met it at 1300 and 1440 px, and a
+// reader at a 12 px font met the Menu at 1100 px. With the sidebar hidden until `xl:` and the bar
+// hidden from `xl:` on, a 20 px reader meets neither from 1280 to 1599 px, and a 12 px reader
+// neither from 960 to 1279 px: no way to the navigation is drawn at all. This row reads, at those
+// fonts inside those bands and at the browser's own 16 px either side of 1280 px, that the Menu,
+// the rail or the sidebar is drawn, on a fresh load held to its font size each time.
+// Chromium's `Page.setFontSizes` sets the reader's default font, so the row runs in Chromium.
+// SLOW(>=2s): five page loads, each at its own font size and width.
+test("a reader whose default font is 20 px or 12 px is drawn a way to the navigation at every width", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    const cdp = await context.newCDPSession(page);
+    const seen: string[] = [];
+    for (const [fontSize, width] of [
+      [20, 1440],
+      [20, 1300],
+      [12, 1100],
+      [16, 1440],
+      [16, 1100],
+    ] as const) {
+      const at = `at ${width} px with a ${fontSize} px default font`;
+      await cdp.send("Page.setFontSizes", { fontSizes: { fixed: 13, standard: fontSize } });
+      await page.setViewportSize({ height: 900, width });
+      await page.goto("/");
+      await expect(page.getByTestId("main-content"), `${at}: main`).toBeVisible();
+      // The page is drawn at the size the row says it reads, so a 16 px reading cannot pass for
+      // this one.
+      await expect
+        .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).fontSize), {
+          message: `${at}: the root's font size`,
+        })
+        .toBe(`${fontSize}px`);
+      const ways = await page.evaluate(() => {
+        const shown = (selector: string) =>
+          [...document.querySelectorAll<HTMLElement>(selector)].some(
+            (element) => element.checkVisibility() && element.getBoundingClientRect().width > 0
+          );
+        return {
+          menu: shown('button[aria-label="Open navigation"]'),
+          rail: shown('aside[aria-label="Collapsed sidebar"]'),
+          sidebar: shown('aside[aria-label="Navigation"]:not([aria-modal])'),
+        };
+      });
+      if (!(ways.menu || ways.rail || ways.sidebar)) seen.push(`${at}: ${JSON.stringify(ways)}`);
+    }
+    expect(
+      seen,
+      "the widths and fonts at which neither the Menu, the rail nor the sidebar is drawn"
+    ).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
