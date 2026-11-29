@@ -2,7 +2,6 @@ package record
 
 import (
 	"context"
-	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -51,9 +50,10 @@ func gatePublication(t *testing.T, st *store.Store, issue string) (OutboxRow, De
 //
 // The replacement keeps the row's attempts and its next time, because it is the same publish
 // waiting on the same lane and only the set it carries is newer: a set that changed while the row
-// backed off must not restart that backoff against a Dispatch that is down. It rotates the lease
-// of a row a lane already holds, because that worker read the older set and its finish would
-// delete the row carrying the newer one, leaving Dispatch holding what the record no longer says.
+// backed off must not restart that backoff against a Dispatch that is down. It marks the lease of
+// a row a lane already holds queued again, because that worker read the older set: its finish
+// frees the row carrying the newer one, due at once, rather than deleting it and leaving Dispatch
+// holding what the record no longer says (TestARowQueuedAgainWhileARunHoldsItIsFreedByThatRunsEndAndNoOther).
 // And a publication of the set the row already carries writes nothing at all, so a boot pass or a
 // re-registration over an unchanged set costs the waiting row neither its lease nor its place.
 func TestGatePublicationKeepsOnePendingRowPerIssue(t *testing.T) {
@@ -118,36 +118,32 @@ func TestGatePublicationKeepsOnePendingRowPerIssue(t *testing.T) {
 	}
 
 	// The lane claims the row and is inside the PUT, carrying the set it read, when a gate change
-	// writes a newer one. The replacement rotates the lease, so nothing that worker does lands:
-	// its finish would otherwise delete the row holding the set Dispatch has not been told.
+	// writes a newer one. The replacement marks the lease queued again, so that worker's finish
+	// frees the row rather than deleting it: the newer set waits for no lease to lapse, and is
+	// lost by no delete.
 	leased := claim(retried, time.Minute)
 	enqueue(spec, retried)
-	rotated, carried, rows := gatePublication(t, st, issue)
-	if rows != 1 || rotated.ID != id || !reflect.DeepEqual(carried.Gates, spec) {
+	marked, carried, rows := gatePublication(t, st, issue)
+	if rows != 1 || marked.ID != id || !reflect.DeepEqual(carried.Gates, spec) {
 		t.Fatalf("the leased row of %s after a gate change = %d rows (id %d) carrying %+v, want the one row %d carrying %+v",
-			issue, rows, rotated.ID, carried.Gates, id, spec)
+			issue, rows, marked.ID, carried.Gates, id, spec)
 	}
-	if rotated.LeaseToken == leased.LeaseToken || rotated.LeaseToken == "" {
-		t.Fatalf("the lease of %s's publication = %q, want a lease other than the running attempt's %q", issue, rotated.LeaseToken, leased.LeaseToken)
+	if marked.LeaseToken != leased.LeaseToken+queuedAgainMark {
+		t.Fatalf("the lease of %s's publication = %q, want the running attempt's %q marked queued again", issue, marked.LeaseToken, leased.LeaseToken)
 	}
-	var lost error
+	var freed error
 	inTx(t, st, func(tx pgx.Tx) {
-		lost = records.FinishLeasedOutbox(ctx, tx, id, leased.LeaseToken)
+		freed = records.FinishLeasedOutbox(ctx, tx, id, leased.LeaseToken)
 	})
-	if !errors.Is(lost, ErrOutboxLeaseLost) {
-		t.Fatalf("the running attempt's finish of %s = %v, want %v: the set it sent is no longer the set the row carries", issue, lost, ErrOutboxLeaseLost)
-	}
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.RetryOutbox(ctx, tx, id, leased.LeaseToken, retried.Add(time.Hour), "Dispatch is down"))
-	})
+	must(t, freed)
 	survived, carried, rows := gatePublication(t, st, issue)
 	if rows != 1 || survived.ID != id || !reflect.DeepEqual(carried.Gates, spec) {
 		t.Fatalf("the publication of %s after the running attempt ended = %d rows (id %d) carrying %+v, want the one row %d still carrying %+v",
 			issue, rows, survived.ID, carried.Gates, id, spec)
 	}
-	if survived.Attempts != rotated.Attempts || !survived.NextAt.Equal(rotated.NextAt) {
-		t.Fatalf("the running attempt's retry moved %s's row to %d attempts due at %s, want the %d attempts and the %s it held: its lease is no longer the row's",
-			issue, survived.Attempts, survived.NextAt, rotated.Attempts, rotated.NextAt)
+	if survived.LeaseToken != "" || survived.Attempts != 0 || !survived.NextAt.Equal(retried) {
+		t.Fatalf("the running attempt's finish left %s's row leased %q with %d attempts due at %s, want it unleased with no attempt, due at the %s it held",
+			issue, survived.LeaseToken, survived.Attempts, survived.NextAt, retried)
 	}
 
 	// A publication of the set the row already carries writes nothing at all: the lane that holds

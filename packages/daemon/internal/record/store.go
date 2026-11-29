@@ -3395,13 +3395,15 @@ func (s *Postgres) EnqueueGatedSteps(ctx context.Context, tx pgx.Tx, publish Gat
 // publish waiting on the same lane and only the set it carries is newer, and a payload that
 // already says this set is left alone.
 //
-// The lease rotation is what the project's gated-steps publish needs none of: that one is written
-// at boot, before any lane claims a row, while an issue's gates change under a running daemon,
-// whose board lane may hold this very row and be inside the PUT. That worker read the older set,
-// so its finish, its retry and its payload replacement, each matched on its lease token, must
-// touch nothing — a finish that deleted the row would leave Dispatch holding the older set until
-// something changed a gate again. The row decides again on the newer payload once the lease
-// expires. Enqueue's statement already carries readyMergeConflict's one `on conflict` clause and
+// The replacement marks the lease of a row a lane holds queued again (queueAgainLeaseSQL), which
+// the project's gated-steps publish needs none of: that one is written at boot, before any
+// lane claims a row, while an issue's gates change under a running daemon, whose board lane may
+// hold this very row and be inside the PUT. That worker read the older set, so its finish must
+// not delete the row, which would leave Dispatch holding the older set until something changed a
+// gate again. The mark makes its finish free the row instead, due at once, so the lane runs it
+// again with the newer payload as soon as the PUT in flight ends (finishLease); the lease stays
+// the worker's until then, so no other lane sends the newer set before the older one lands.
+// Enqueue's statement already carries readyMergeConflict's one `on conflict` clause and
 // PostgreSQL takes one per statement, so this is a statement of its own.
 func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish DesignGatesPublish, nextAt time.Time) error {
 	row, err := NewOutboxRow(publish.Issue, publish, nextAt)
@@ -3411,8 +3413,7 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		values ($1, $2, $3::jsonb, 0, $4, '')
 		on conflict (issue) where kind = 'design_gates_publish'
-		do update set payload = excluded.payload,
-			lease_token = case when outbox.lease_token = '' then '' else gen_random_uuid()::text end
+		do update set payload = excluded.payload, lease_token = `+queueAgainLeaseSQL+`
 		where outbox.payload is distinct from excluded.payload`,
 		string(row.Kind), row.Issue, string(row.Payload), row.NextAt); err != nil {
 		return fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
@@ -4115,13 +4116,14 @@ func LockCatchUps(ctx context.Context, tx pgx.Tx, issue string) error {
 }
 
 // RenewOutboxLease moves the lease on row id to until while leaseToken still holds it, so a lane
-// running a long row keeps it from the lapse that would let another claim it mid-run. renewed
+// running a long row keeps it from the lapse that would let another claim it mid-run. A lease an
+// enqueue marked queued again (queuedAgainMark) is still the run's, and is renewed. renewed
 // false is a lease no longer the caller's, and gone says whether that is because the row is
 // finished rather than leased by another. gone is read by a statement of its own, after the
 // update: an update that waited on the lock of a transaction finishing the row finds it deleted
 // once that commits, which only a later statement's snapshot shows.
 func (s *Postgres) RenewOutboxLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, until time.Time) (renewed, gone bool, err error) {
-	tag, err := tx.Exec(ctx, "update outbox set lease_until = $3 where id = $1 and lease_token = $2", id, leaseToken, until)
+	tag, err := tx.Exec(ctx, "update outbox set lease_until = $3 where id = $1 and "+heldUnder("$2"), id, leaseToken, until)
 	if err != nil {
 		return false, false, fmt.Errorf("renew the lease of outbox row %d: %w", id, err)
 	}
@@ -4458,9 +4460,11 @@ func CatchUpHeld(ctx context.Context, tx pgx.Tx, id int64) (bool, error) {
 	return held, nil
 }
 
+// OutboxLeased is whether leaseToken still holds row id, a lease an enqueue marked queued again
+// (queuedAgainMark) included.
 func (s *Postgres) OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error) {
 	var leased bool
-	if err := tx.QueryRow(ctx, "select exists(select 1 from outbox where id = $1 and lease_token = $2)", id, leaseToken).Scan(&leased); err != nil {
+	if err := tx.QueryRow(ctx, "select exists(select 1 from outbox where id = $1 and "+heldUnder("$2")+")", id, leaseToken).Scan(&leased); err != nil {
 		return false, fmt.Errorf("read the lease of outbox row %d: %w", id, err)
 	}
 	return leased, nil
@@ -4537,21 +4541,70 @@ func (s *Postgres) TreeCloses(ctx context.Context, tx pgx.Tx, tree string) ([]Ou
 // another worker reclaimed it after this lease expired, or it is already gone.
 var ErrOutboxLeaseLost = errors.New("outbox row lease is no longer held")
 
-func (s *Postgres) FinishOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error {
-	if _, err := tx.Exec(ctx, "delete from outbox where id = $1 and lease_token = $2", id, leaseToken); err != nil {
-		return fmt.Errorf("finish outbox row %d: %w", id, err)
-	}
-	return nil
+// queuedAgainMark is what an enqueue writes after the lease token of a row a lane holds when it
+// queues that row again (queueAgainLeaseSQL: EnqueueDesignGates, and store.EnqueueRoleHolders,
+// which writes the same mark): the row then says both which run holds it and that what the row
+// stands for changed after that run read it. The lease is still that run's: its renewal, its
+// retry and the read of its lease match the marked token as they match its own (heldUnder), so no
+// other lane claims the row while the run is on. Only its finish reads the mark: the run sent what
+// it read before the change, so the finish frees the row to run again at once rather than delete
+// it (finishLease), and the lane's next list runs it with what the change made. A token a claim
+// mints is hex (leaseToken), so no fresh lease ends with the mark, and a run whose lease lapsed
+// and which another lane has claimed since matches neither that lane's token nor its mark.
+const queuedAgainMark = "+queued-again"
+
+// queueAgainLeaseSQL is the lease_token an upsert writes over the row it queues again: an
+// unleased row stays unleased, and a leased one keeps its run's token with queuedAgainMark after
+// it, once, however many times the row is queued again while that run holds it.
+const queueAgainLeaseSQL = `case when outbox.lease_token = '' or outbox.lease_token like '%` + queuedAgainMark + `'
+			then outbox.lease_token else outbox.lease_token || '` + queuedAgainMark + `' end`
+
+// heldUnder is the SQL test that the row's lease is the one the text parameter p names: the token
+// as the run's claim minted it, or as an enqueue marked it queued again (queuedAgainMark).
+func heldUnder(p string) string {
+	return "(lease_token = " + p + "::text or lease_token = " + p + "::text || '" + queuedAgainMark + "')"
 }
 
-func (s *Postgres) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error {
-	var finished int64
-	err := tx.QueryRow(ctx, "delete from outbox where id = $1 and lease_token = $2 returning id", id, leaseToken).Scan(&finished)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("finish outbox row %d: %w", id, ErrOutboxLeaseLost)
-	}
+// finishLease ends the run of row id that leaseToken holds, and answers whether that lease held
+// it. A row the run still holds as it claimed it is deleted. A row an enqueue queued again while
+// the run held it (queuedAgainMark) is freed instead, as the row that enqueue would have inserted
+// after the delete: no lease, no attempt and no error, due at the next_at it holds, which is past,
+// so the lane's next list runs it again at once with what the change made. The delete is the first
+// statement, so an enqueue that marks the row while the delete waits on the row's lock leaves the
+// delete nothing, and the free, a later statement, reads the mark that enqueue committed; an
+// enqueue that waits on the delete's lock instead inserts a fresh row once the delete commits.
+func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error) {
+	tag, err := tx.Exec(ctx, "delete from outbox where id = $1 and lease_token = $2", id, leaseToken)
 	if err != nil {
-		return fmt.Errorf("finish outbox row %d: %w", id, err)
+		return false, fmt.Errorf("finish outbox row %d: %w", id, err)
+	}
+	if tag.RowsAffected() == 1 {
+		return true, nil
+	}
+	tag, err = tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = ''
+		where id = $1 and lease_token = $2::text || '`+queuedAgainMark+`'`, id, leaseToken)
+	if err != nil {
+		return false, fmt.Errorf("free outbox row %d, queued again while it ran: %w", id, err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// FinishOutbox ends the run of row id that leaseToken holds (finishLease), and does nothing where
+// that lease no longer holds the row.
+func (s *Postgres) FinishOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error {
+	_, err := finishLease(ctx, tx, id, leaseToken)
+	return err
+}
+
+// FinishLeasedOutbox is FinishOutbox that answers ErrOutboxLeaseLost where leaseToken no longer
+// holds the row, so the caller's transaction writes nothing beside a finish that did not happen.
+func (s *Postgres) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error {
+	finished, err := finishLease(ctx, tx, id, leaseToken)
+	if err != nil {
+		return err
+	}
+	if !finished {
+		return fmt.Errorf("finish outbox row %d: %w", id, ErrOutboxLeaseLost)
 	}
 	return nil
 }
@@ -4603,13 +4656,14 @@ func (s *Postgres) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, iss
 	return row.NextAt, false, nil
 }
 
-// RetryOutbox returns row id to the outbox, due again at nextAt, while leaseToken holds it: one
-// more attempt, its lease cleared, and lastErr as its last error. lastErr is a far side's error
-// text, so the row holds storetext.FarSideError of it, and the caller logs the whole text
-// (storetext.LogWhole).
+// RetryOutbox returns row id to the outbox, due again at nextAt, while leaseToken holds it, a lease
+// an enqueue marked queued again (queuedAgainMark) included: one more attempt, its lease cleared,
+// and lastErr as its last error. The run failed whatever it carried, so a row queued again waits
+// its backoff as any other. lastErr is a far side's error text, so the row holds
+// storetext.FarSideError of it, and the caller logs the whole text (storetext.LogWhole).
 func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error {
 	if _, err := tx.Exec(ctx, `update outbox set attempts = attempts + 1, next_at = $3, last_error = $4,
-		lease_token = '', lease_until = null where id = $1 and lease_token = $2`, id, leaseToken, nextAt, storetext.FarSideError(lastErr)); err != nil {
+		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, storetext.FarSideError(lastErr)); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", id, err)
 	}
 	return nil

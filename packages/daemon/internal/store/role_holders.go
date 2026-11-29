@@ -36,6 +36,14 @@ import (
 // every row this package queues back through record's decoder, which holds the two to one.
 const roleHoldersPublishKind = "role_holders_publish"
 
+// queueAgainLeaseSQL is record's queueAgainLeaseSQL, the lease_token an upsert writes over the row
+// it queues again: an unleased row stays unleased, and a leased one keeps its run's token with
+// record's queuedAgainMark after it, once. This package cannot import record, so the mark is written
+// here once, and record's outbox_queued_again_test.go holds the two to one by running record's
+// renewal, finish and retry over a row this package queued again.
+const queueAgainLeaseSQL = `case when outbox.lease_token = '' or outbox.lease_token like '%+queued-again'
+			then outbox.lease_token else outbox.lease_token || '+queued-again' end`
+
 // roleHoldersPublishPayload is the payload of that row, record.RoleHoldersPublish's shape: the
 // issue alone, since the executor reads the set when the row runs.
 type roleHoldersPublishPayload struct {
@@ -68,9 +76,12 @@ func roleHolder(state supervise.ClaimState, by supervise.SuspendSource, session 
 // table's rule.
 //
 // A lane that holds the row now may be inside the PUT with a set it read before the change that
-// queues this call. So the lease token is rotated, as record.Postgres.EnqueueDesignGates rotates
-// it: that worker's finish and its retry match nothing, and the row runs again, with the newer
-// set, once the lease expires.
+// queues this call. So the row's lease is marked queued again (queueAgainLeaseSQL, record's
+// queuedAgainMark): the lease stays that worker's, so no other lane runs the row beside it, and
+// its finish frees the row rather than delete it, so the lane runs it again, with the newer set,
+// as soon as that PUT ends. So a role that changes mid-publication reaches Dispatch one PUT later,
+// not once that lease lapses and a sweep finds the row; until it does, Dispatch refuses the
+// session's writes as that role's (DOCUMENT_WRITER_NOT_ARCHITECT for an architect's).
 //
 // project is the caller's own project, its Dispatch key or its claim token's spelling. An issue
 // of another project is refused (claim.KeyOfProject): it writes nothing, and answers false and no
@@ -90,8 +101,7 @@ func EnqueueRoleHolders(ctx context.Context, tx pgx.Tx, project, issue string, n
 	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		values ($1, $2, $3::jsonb, 0, $4, '')
 		on conflict (issue) where kind = 'role_holders_publish'
-		do update set next_at = least(outbox.next_at, excluded.next_at),
-			lease_token = case when outbox.lease_token = '' then '' else gen_random_uuid()::text end`,
+		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = `+queueAgainLeaseSQL,
 		roleHoldersPublishKind, issue, string(payload), nextAt); err != nil {
 		return false, fmt.Errorf("enqueue %s for %s: %w", roleHoldersPublishKind, issue, err)
 	}

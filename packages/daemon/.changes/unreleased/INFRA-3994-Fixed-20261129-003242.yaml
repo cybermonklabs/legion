@@ -1,0 +1,5 @@
+kind: Fixed
+body: A role that changes while its issue's role-holder publication is inside its PUT reaches Dispatch as soon as that PUT ends. Before, the change rotated the lease of the row the board lane held, so that run's finish deleted nothing and the row ran again only at the outbox's first sweep after the lease lapsed, up to about a minute later, and Dispatch refused the role's writes in that window (403 `DOCUMENT_WRITER_NOT_ARCHITECT` for an architect's create of a child). An enqueue of a `role_holders_publish` or `design_gates_publish` row that a lane holds now marks the lease queued again. The lease stays the run's and is renewed as before, so no other lane runs the row beside it, and the run's finish frees the row to run again at once with the newer set, where before it deleted nothing. No migration. A rollback needs no statement, since an earlier release matches no marked lease and such a row runs again once its lease lapses, as it did.
+time: 2026-11-29T00:32:42.616495479Z
+custom:
+    Issue: INFRA-3994
