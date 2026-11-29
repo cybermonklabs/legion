@@ -36,18 +36,17 @@ Where one covers it, the ask wakes nothing, because a pass that reads the issue 
 That pass is the one that the earlier ask woke, or, after a pass left the issue owed, the next pass.
 The refresher's backoff starts that next pass, unless a new ask wakes one sooner.
 `followRecorded` also runs over each issue whose correction the engine skipped because its record moved after the fact was prepared.
-It also runs over each issue whose fact has an empty `PreparedAgainst`, names a repository other than the record's, and carries neither a read of GitHub nor a refusal.
+When a fact that passes `record.Issue.Outdates` reaches `ApplyRepositoryChange` on a filled record, has an empty `PreparedAgainst`, names a repository that `sameRepository` does not match to the record's, and carries neither a read of GitHub nor a refusal, `followRecorded` runs over that issue too.
 Such a fact can be an event prepared while the issue had no record, or while its record held no repository, and applied after a listing recorded the issue or the refresher's backfill filled the record (`backfillLater`).
 The engine asks for each of these last two follows when the apply commits.
-Each correction is written from what the fact's own preparation read of GitHub for the repository it moves onto (`intake.DispatchIssue.RepositoryRead`: both role Apps' installations, GitHub's spelling and the default branch), never from a read the daemon kept.
-A fact whose preparation made no read of GitHub for that repository, or whose reads GitHub did not answer, writes no correction.
+Each correction is written from the GitHub read that its fact carries (`intake.DispatchIssue.RepositoryRead`: GitHub's spelling and the default branch), read fresh by `correctionReads` for that preparation or shared by `readCorrection` across one `followListing` pass (`followReads`), never from a read the daemon kept across passes.
 It applies the correction with one statement of the caller's transaction (`record.(*Postgres).CorrectIssueRepository`), which writes the new repository, its default branch and GitHub's spelling of it, keeps the repository the record held and the moment of the correction, and clears whatever change was waiting.
 A fact also carries the repository its record held at its preparation (`intake.DispatchIssue.PreparedAgainst`, `intake.Handover.PreparedAgainst`).
 Where that repository is set and the record now holds another repository, `ApplyRepositoryChange` writes nothing from the fact: two reads of Dispatch at one sequence cannot be ordered and a correction moves no sequence, so such a fact would put the record back on an older resolution.
 The engine asks for a follow of that issue on its transaction's commit instead (`workflow.Config.FollowIssue`, the daemon's `requestFollowOf`), and the next boot's listing covers a process that stopped between the commit and the ask.
 A repository a role App is not installed on is not written onto the record:
 the record keeps what it has, the issue is told once, and the change waits on the record (`record.Store.NoteIssueRepositoryChange`).
-The preparation of the issue's next event or of admission's hand-over of the issue reads GitHub again for the change, and so does the follow that the next boot's listing asks for, since that listing reads GitHub for no repository.
+The preparation of a later event (`prepareRecorded`) reads GitHub again for the change when the event carries a resolved repository that moves the record, admission's hand-over preparation (`prepareHandover`) does so when its Dispatch read moves the record and is not outdated by `record.Issue.Outdates`, and the follow that the next boot's listing asks for (`followRecorded`) reads it after boot, since that listing reads GitHub for no repository.
 Since dispatch://INFRA-4401 (#4493) the daemon reads no repository mapping, so a waiting change is applied only from one of those three passes, or from a follow that one of them asks for.
 The daemon matches no deploy run any more.
 The merge that opens a production check starts its first look.
@@ -88,7 +87,6 @@ A confirmed delivery's copy of the news its prompt carried (`pending_task_delive
 The write that records `carried_ran`, once the turn's result says the turn ran, folds the credit into the row (`store.settleDesignNews`).
 A take-back or a retirement writes nothing to the told rows: the delivery written without its copy, or deleted, ends its credit.
 `Engine.enter` writes a member's baseline at its first working entry (`record.Store.BaselineTold`), so a delivery retired before its turn ran leaves its news owed.
-`record.OwedNews` is the one rule over it.
 A member is owed news of a step only when all of these are true:
 
 - The tree is gated on the step.
@@ -107,7 +105,7 @@ For a told row whose items each name a pair that changed nothing of the work (de
 For each other told row owed news, it queues a news-only start (`record.SuperviseRequest.News`) for the claim that holds the row, where it can name that claim.
 It queues no start for a claim that already has a news-only start queued, holds a task that its worker did not take, or cannot take news now.
 A row with an item that the record cannot tell yet, such as a pair whose change set is not recorded, waits.
-`putGateTold` queues that row when an approved version rises or the standing gate opens, `Engine.queueMovedNews` when a move leaves its holder owed news, and the entry sweep's tick (`queueOwedDesignNews`) is the backstop.
+Four writers queue a `design_changes` row (`record.QueueDesignNews`): `putGateTold` when a gated step's approved version rises or the standing gate opens, `Engine.queueMovedNews` when a phase move, a release from `held` or the operator's restart of a phase (`restartPhase`) leaves its holder owed news, `designNews` when a send drops a carried item that a reconcile can still send (`readNewsAtSend`'s `dropped`, via `queueDesignNews`), and the entry sweep's tick (`queueOwedDesignNews`) as the backstop.
 Every start that delivers a phase entry's work, and every news-only start, carries the news its role is owed, which `workflow.RenderNews` renders at send from the record as it stands then.
 An item whose change set is not recorded yet stays owed, and a merger's start waits while its change set is not recorded (`mergerWaitsForTheDesignGate`).
 A start that names no entry and is not a news-only start, a resume among them, carries its own text alone.
