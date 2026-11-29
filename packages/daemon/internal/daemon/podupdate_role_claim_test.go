@@ -505,3 +505,33 @@ func TestAWaitIsMarkedToldOnlyOnceItsNoticeIsWritten(t *testing.T) {
 	rig.sweepsSettled(2)
 	rig.wantPodWaitToldOnce("the two sweeps after it", checkerRole)
 }
+
+// The claims of the issue record two pods (groupPod answers split): the checker's launch waits on
+// the pod built before the deployment defined it, while the implementer runs in the pod a
+// replacement in flight built. The walk decides nothing of such an issue (reconcileIssuePodUpdate
+// logs the split and returns) and the start's fence tells nothing (podlessWaitNotice), since
+// neither can say which pod the issue keeps: over two sweeps and a try of the checker's start, no
+// round opens and nobody is told. The replacement landing ends the wait: the checker's next try,
+// a minute on (startWaitsForPodRound), reads the pod the issue runs now, which runs every role,
+// and launches there, charged nothing, so the claims record one pod again.
+func TestAWaitWhileTheClaimsRecordTwoPodsEndsAtTheClaimsNextTry(t *testing.T) {
+	t.Parallel()
+	implementer := readyWorker(claim.RoleImplementer)
+	implementer.pod = podUpdateReplacementPod
+	rig := podBuiltBeforeChecker(t, implementer)
+	rig.wantCheckerWaitsUncharged("the operator's spawn", rig.operatorSpawns())
+	rig.startWaits(checkerRole, checkerWaits)
+	rig.noRoundOver("while the claims record two pods", claim.RoleImplementer, checkerRole)
+	if _, err := rig.fenceTry(rig.startRow(checkerRole), checkerRole, true); !errors.Is(err, runtime.ErrAwaitsPodUpdate) ||
+		strings.HasPrefix(err.Error(), startWaitToldPrefix) {
+		t.Fatalf("the try of the checker's start answered %v, want a wait for the pod that tells nobody", err)
+	}
+	rig.wantPodWaitToldNothing("the sweeps and the start's try while the claims record two pods")
+
+	rig.rt.OnSpawn, rig.rt.OnResume = nil, nil
+	rig.retryLaunch()
+	if c := rig.claimOf(checkerRole); c.Locator == nil || c.AwaitsPod != nil || c.Budgets.LaunchFailures != 0 {
+		t.Fatalf("after its next try the checker records process %+v, waits on %+v and has %d launch failures; want it launched, waiting on nothing, uncharged",
+			c.Locator, c.AwaitsPod, c.Budgets.LaunchFailures)
+	}
+}
