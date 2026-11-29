@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -66,15 +67,15 @@ func endlessTerm() *relayTerm {
 // term yet: it relays nothing, and no relay starts, until the test calls
 // rig.relays.setOwned(endlessTerm()). A test that must run the durable path before any relay
 // orders them this way rather than by timing.
-func newRelayRigUnowned(t *testing.T, first, max time.Duration) *relayRig {
+func newRelayRigUnowned(t *testing.T, first, max time.Duration, sessionOptions ...session.SessionRegistryOption) *relayRig {
 	t.Helper()
-	return newRelayRigUnownedAs(t, first, max, nil)
+	return newRelayRigUnownedAs(t, first, max, nil, sessionOptions...)
 }
 
 // newRelayRigUnownedAs is newRelayRigUnowned whose relay is an edge listener's when edge is set,
 // as main starts it in edge mode (listenerDeliveryHandlerConfig.edge): its receipts arrive under
 // its machine's receipt family (natsgrant.EdgeRelayReplyPrefix, under bus.RelayReplyPrefix).
-func newRelayRigUnownedAs(t *testing.T, first, max time.Duration, edge *edgeGrant) *relayRig {
+func newRelayRigUnownedAs(t *testing.T, first, max time.Duration, edge *edgeGrant, sessionOptions ...session.SessionRegistryOption) *relayRig {
 	t.Helper()
 	url := testnats.URL(t)
 	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
@@ -82,7 +83,7 @@ func newRelayRigUnownedAs(t *testing.T, first, max time.Duration, edge *edgeGran
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	return newRelayRigUnownedOnAs(t, client, url, first, max, edge)
+	return newRelayRigUnownedOnAs(t, client, url, first, max, edge, sessionOptions...)
 }
 
 // newRelayRigUnownedOn is newRelayRigUnowned over client, the listener's main connection, which
@@ -103,9 +104,9 @@ func newRelayRigUnownedOn(t *testing.T, client *bus.Client, url string, first, m
 
 // newRelayRigUnownedOnAs is newRelayRigUnownedOn whose relay is an edge listener's when edge is
 // set (newRelayRigUnownedAs).
-func newRelayRigUnownedOnAs(t *testing.T, client *bus.Client, url string, first, max time.Duration, edge *edgeGrant) *relayRig {
+func newRelayRigUnownedOnAs(t *testing.T, client *bus.Client, url string, first, max time.Duration, edge *edgeGrant, sessionOptions ...session.SessionRegistryOption) *relayRig {
 	t.Helper()
-	rig := newSessionConsumerRigOn(t, client, url)
+	rig := newSessionConsumerRigOn(t, client, url, sessionOptions...)
 	config := rig.harness.config
 	config.edge = edge
 	relays, err := startSessionRelays(rig.deps.consumers, config)
@@ -1231,6 +1232,132 @@ func TestARelayWhosePullFailedBeforeItLostTheSessionStillSaysItsHandOverFailed(t
 	}
 	if strings.Contains(logs, whole) {
 		t.Fatalf("the run reported a whole hand-over as well, having reached the server with nothing at all:\n%s", logs)
+	}
+}
+
+// A relay whose pull the close of its connection ended still says its hand-over when the run then
+// finds its session gone before the loop cancels it, naming the lookup's reason. The close is a
+// connection event, which ends the pull (bus.ErrSessionPullReconnected), so the run keeps that
+// pull and the frame it holds while its restart fails on the closed connection and it waits out
+// its retry. The session's record then lapses out of the cache: the registry judges it at a clock
+// the row moves past the record's age, which fires no watch event, so the loop's prune interval is
+// the only thing that would cancel the run and it does not reach it while the row runs. The run's
+// own lookup reads the session gone while its context is still live and hands the kept pull's frame
+// over at once, naming session_gone. A run that handed the kept pull nothing there wrote no
+// hand-over line, and nothing said that the message waited out bus.SessionConsumerAckWait (60 s).
+func TestARelayWhosePullFailedBeforeItFoundItsSessionGoneStillSaysItsHandOver(t *testing.T) {
+	t.Parallel()
+	// The registry judges the session's record at a clock the row moves, so the record lapses out
+	// of the cache without the row waiting its age out. The maximum age is far longer than the
+	// row, so the expiry timer, armed on that clock at the registration, does not fire while the
+	// row runs; only moving the clock past the age makes the lookup read the record gone.
+	clock := &stateClock{}
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax,
+		session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(clock.Now))
+	// The receipt wait is longer than the row, so the relay cannot pause, and so forget the frame
+	// it holds, before the row takes the session away. It is set before the relay starts.
+	rig.relays.receiptWait = 30 * time.Second
+	rig.relays.setOwned(endlessTerm())
+	sessionID := "ses_relay_failed_pull_gone_" + id.New()
+	// A nil answer leaves the stand-in silent, so the frame stays outstanding and its message
+	// stays delivered and unacked.
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	stored, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	requireFrames(t, standIn.collect(t, 1, 5*time.Second), stored)
+	awaitAckState(t, rig.consumers, sessionID, 1, 0)
+
+	// Closing the listener's own session-consumer connection ends the relay's pull, and leaves the
+	// hand-over nothing to reach the server with. The relay logs the pull's end before it
+	// restarts, so the record is lapsed only once that line names it; the restart then fails on the
+	// closed connection and the run keeps the pull and its frame.
+	rig.deps.consumers.close()
+	const pullLost = "session relay pull lost with its connection; restarting at the ack floor at once"
+	testwait.Eventually(t, "the relay of session "+sessionID+" to log "+pullLost, func() bool {
+		return len(linesIn(rig.harness.logs.String(), pullLost, map[string]any{"session_id": sessionID})) > 0
+	})
+	// Moving the clock past the record's age lapses it out of the cache with no watch event, so the
+	// run's own lookup reads the session gone while its context is still live and the loop has not
+	// cancelled it.
+	clock.advance(3 * session.GoneHorizon)
+
+	const failed = "session relay stopped; it could not give the server back every message it held, and the session has no record, so nothing relays it; the messages it held stand on the session's consumer, those it could not give back only once their ack wait passes, and nobody is delivered them where a stop or a reap deleted that consumer with the record"
+	awaitLogLine(t, rig, failed, 15*time.Second)
+	logs := rig.harness.logs.String()
+	// warnLinesNaming answers every WARN record naming the session, and a relay whose connection is
+	// closed writes others, so the hand-over's own line is picked out by its message.
+	var reports []map[string]any
+	for _, record := range warnLinesNaming(logs, sessionID) {
+		if record["msg"] == failed {
+			reports = append(reports, record)
+		}
+	}
+	if len(reports) != 1 {
+		t.Fatalf("%d WARN records report the session-gone hand-over of session %s, want exactly 1: the run's lookup read the session gone and handed the kept pull's frame over:\n%s", len(reports), sessionID, logs)
+	}
+	report := reports[0]
+	// The line names the reason the lookup gave, not the one a cancellation would carry.
+	if report["reason"] != "session_gone" {
+		t.Fatalf("the hand-over line of session %s names reason %#v, want session_gone:\n%v", sessionID, report["reason"], report)
+	}
+	// A number of a log record decodes from JSON as a float64, so the count reads as one here.
+	if returned, ok := report["returned"].(float64); !ok || returned != 0 {
+		t.Fatalf("the hand-over line of session %s counts returned %#v, want the number 0: it reached the server with nothing at all:\n%v", sessionID, report["returned"], report)
+	}
+}
+
+// A relay whose pull ended and then restarted hands over only what the new pull held, not the frame
+// the first pull held, which the restart forgot and stopped. A reconnect of the session-consumer
+// connection ends the pull (bus.ErrSessionPullReconnected) and the run keeps it; the relay restarts
+// at the ack floor on the connection that came back, which starts the next pull and forgets and
+// stops the kept one, and that pull delivers the held message again. Losing the session then hands
+// the new pull over alone: one hand-over line, which gives the message back once rather than a
+// second time. A run that kept the first pull across the restart handed it over as well, writing a
+// second hand-over line and naking its frame again.
+func TestARelayWhosePullEndedThenRestartedHandsOverOnlyWhatTheNewPullHeld(t *testing.T) {
+	t.Parallel()
+	// The receipt wait is longer than the row, so the relay cannot pause, and so forget the frame
+	// it holds, before the row takes the session away.
+	rig := newRelayRigReceipt(t, relayPauseFirst, relayPauseMax, 30*time.Second)
+	sessionID := "ses_relay_restart_handover_" + id.New()
+	// A nil answer leaves the stand-in silent, so the frame stays outstanding and its message
+	// stays delivered and unacked.
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	stored, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	requireFrames(t, standIn.collect(t, 1, 5*time.Second), stored)
+	awaitAckState(t, rig.consumers, sessionID, 1, 0)
+
+	// Reconnecting the session-consumer connection in place ends the relay's pull, which the run
+	// keeps, and the relay restarts at the ack floor on the connection that came back: the restart
+	// starts the next pull and forgets and stops the kept one, and the new pull delivers the held
+	// message again. The row waits for the pull's end to be logged and for that redelivery, so the
+	// new pull is the one the run holds when it loses its session.
+	if err := rig.deps.consumers.consumers.ForceReconnect(); err != nil {
+		t.Fatalf("reconnect the session-consumer connection in place: %v", err)
+	}
+	const pullLost = "session relay pull lost with its connection; restarting at the ack floor at once"
+	testwait.Eventually(t, "the relay of session "+sessionID+" to log "+pullLost, func() bool {
+		return len(linesIn(rig.harness.logs.String(), pullLost, map[string]any{"session_id": sessionID})) > 0
+	})
+	requireFrames(t, standIn.collect(t, 1, 30*time.Second), stored)
+	awaitAckState(t, rig.consumers, sessionID, 1, 0)
+
+	// The machine's receive term ending cancels the run, which hands over the pull it holds, the
+	// new one.
+	rig.relays.setOwned(nil)
+
+	const whole = "session relay stopped; it gave the server back the messages it held, so they are delivered again at once rather than after the consumer's ack wait"
+	awaitLogLine(t, rig, whole, 15*time.Second)
+	logs := rig.harness.logs.String()
+	reports := linesIn(logs, whole, map[string]any{"session_id": sessionID})
+	if len(reports) != 1 {
+		t.Fatalf("%d records report a hand-over of session %s, want exactly 1: the restart forgot the first pull's frame, so only the new pull is handed over:\n%s", len(reports), sessionID, logs)
+	}
+	// A number of a log record decodes from JSON as a float64, so the count reads as one here. Only
+	// the message the new pull held is given back; the first pull's frame is not naked a second time.
+	if returned, ok := reports[0]["returned"].(float64); !ok || returned != 1 {
+		t.Fatalf("the hand-over line of session %s counts returned %#v, want the number 1:\n%v", sessionID, reports[0]["returned"], reports[0])
 	}
 }
 
