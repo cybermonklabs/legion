@@ -2950,6 +2950,83 @@ test("a press past an atom that ends a statement's block puts the caret after it
 });
 
 /**
+ * Presses inside the inline HTML `<name>` that opens statement r1's words, `text`, drawn from the
+ * server's reading, and waits for the caret to stand before that atom, in the statement's
+ * paragraph in its editor: a ProseMirror view of the engine's schema drawing the first paragraph
+ * of the editor's own parse of `text` (`editorStateOf`), the atom `contenteditable="false"`. The
+ * browser answers the point with a place 2 characters into the atom's drawn text.
+ */
+async function pressInsideOpeningAtom(text: string): Promise<void> {
+  const user = userEvent.setup();
+  const { restore, view } = stageStatement({
+    block: null,
+    parsed: text,
+    text,
+    tree: displayTree(text),
+  });
+  try {
+    const row = rowOf(view, "spec#b-r1");
+    const drawn = await waitFor(() => {
+      const atom = row.querySelector('[data-node-words] [data-type="html"]');
+      if (atom === null) throw new Error("the statement draws no inline HTML");
+      expect(atom.textContent).toBe("<name>");
+      expect(atom.parentElement?.textContent).toStartWith("<name>");
+      return atom;
+    });
+    const point = mock(() => ({ offsetNode: drawn.firstChild, offset: 2 }));
+    const unstub = stubCaretPositionFromPoint(point);
+    try {
+      await user.pointer({ keys: "[MouseLeft]", target: drawn });
+      await waitFor(() => {
+        const paragraph = row.querySelector('[data-block-id="r1"] p');
+        const atom = paragraph?.querySelector('[data-type="html"]');
+        const anchor = window.getSelection()?.anchorNode;
+        if (paragraph == null || atom == null || anchor == null) {
+          throw new Error("the editor's paragraph holds no inline HTML, or the page no caret");
+        }
+        expect(
+          atom.previousSibling,
+          "the editor's paragraph does not open with the atom"
+        ).toBeNull();
+        expect(
+          paragraph.contains(anchor),
+          "the caret stands outside the statement's paragraph"
+        ).toBe(true);
+        const before = document.createRange();
+        before.setStart(paragraph, 0);
+        before.setEndBefore(atom);
+        expect(
+          before.comparePoint(anchor, window.getSelection()?.anchorOffset ?? 0),
+          "the caret stands after the atom"
+        ).toBe(0);
+      });
+      expect(point).toHaveBeenCalled();
+    } finally {
+      unstub();
+    }
+  } finally {
+    restore();
+  }
+}
+
+// Inline HTML that opens a statement's words holds no text, and nothing is counted before it, so
+// a press inside it counts as at the start of the words, with neither `next` nor `pastAtom`. The
+// caret goes before the atom, at the start of its paragraph, and not where the editor's first
+// text or hard break stands, after the atom: at the start of the text after it, or before the
+// break that follows it.
+test("a press inside an atom that opens a statement puts the caret before it", async () => {
+  await pressInsideOpeningAtom("<name> later");
+  await pressInsideOpeningAtom("<name>\\\nSecond line.");
+});
+
+// A statement whose words are inline HTML alone holds no text a caret can enter and no hard
+// break, so nothing is counted in its block. A press inside the atom puts the caret at the start
+// of the statement's paragraph, before the atom, and not on the block outside the paragraph.
+test("a press inside the one atom a statement holds puts the caret before it, in its paragraph", async () => {
+  await pressInsideOpeningAtom("<name>");
+});
+
+/**
  * Presses statement r1's words in the blank space past the end of the line that the element
  * `marked` finds in them ends, and waits for the caret to stand in the run of places `caret` sets
  * `between` to in the editor's first paragraph, which holds no text. The words are `text`, drawn
