@@ -31,11 +31,12 @@ import (
 // the round is over a drift the pod's roles can keep working under (its recorded reasons, which
 // reasons is, do not open on runtime.BreakingDrift: runtime.Breaks). That is so of a round the
 // project's controller asked for, and of a round the walk opened only for a start or a claim of a
-// role the pod was built without (runtime.DriftRoles, a kind that drains and that a start waits
-// on): every role the pod was built with keeps working in it, and only the waiting role cannot
-// start until the pod is replaced. A kept volume that the issue's next pod mounts is no exception:
-// R7 keeps such a pod as it keeps any other, since a replacement would stop the turn that runs at
-// the bound and its subagents although the volume keeps the files.
+// role the pod was built without (runtime.DriftRoles), or for a start that waits on a slot whose
+// launcher was built before the credential wait (runtime.DriftCredentialWait), each a kind that
+// drains and that a start waits on: every role the pod was built with keeps working in it, and only
+// the waiting start cannot run until the pod is replaced. A kept volume that the issue's next pod
+// mounts is no exception: R7 keeps such a pod as it keeps any other, since a replacement would stop
+// the turn that runs at the bound and its subagents although the volume keeps the files.
 // A round over a drift that breaks the pod (a reason of a kind runtime.DriftDeclarations declares
 // breaks, which the round records opening on runtime.BreakingDrift: the pod's service account, its
 // exchange identity where a launch into the pod is refused until its round replaces it, spec v23
@@ -237,7 +238,8 @@ func podKeptMessage(issue, pod, reasons string, work runtime.WorkspaceWork) stri
 // not be made (failed). It names the pod, what the read found or why it failed, the state of each
 // claim of the issue, what the round was opened for, that the daemon pushes and saves nothing, that
 // the daemon opens a round of its own over the pod for a drift that breaks it, and for a role that
-// must start and that the pod lacks only again after a role of the issue starts or runs a turn
+// must start and that the pod lacks, or whose slot's launcher was built before the credential wait,
+// only again after a role of the issue starts or runs a turn
 // (podKeepStands), that the project's controller can still ask for a round over the kept pod
 // (requestPodUpdate), which keeps the pod again where its read still finds work or fails, what the
 // idle release reads before it releases the pod, and how the work is pushed. The architect reads it
@@ -249,7 +251,7 @@ func roundKeptMessage(issue, pod, reasons string, claims store.ClaimStates, work
 		keptEnded("The pod and its disk stay, and the roles keep working in the pod on its old image and settings.", reasons),
 		"The daemon does not push this work and does not save it. "+
 			"The daemon opens an update round of its own over the pod for a change that stops each role from working in it. "+
-			"It also opens one for a role that must start in the pod but that the pod does not have. "+
+			"It also opens one for a role that must start in the pod but that the pod does not have, and for a role that must start in a slot whose launcher cannot change to that role. "+
 			"It opens that round again only after a role of the issue starts or runs a turn, and that round also keeps the pod if its read still finds work that origin does not hold, or if the read fails. "+
 			"The project's controller can still ask for a round. That round keeps the pod again if its read still finds work that origin does not hold, or if the read fails. "+
 			"After a role of the issue starts or runs a turn, the daemon reads the workspace again before it releases the idle pod.",

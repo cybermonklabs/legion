@@ -5682,7 +5682,7 @@ func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.I
 // on as before. The wait is what opens that round: the pod's other roles keep working in it, so a
 // slot or role the deployment added is no drift of the pod until a start that needs it waits
 // here, and the sweep then opens the round over the pod at once (waitingStartDrift, which reads
-// the slot of the claim the start's row names, runtime.DriftRoles).
+// the slot of the claim the start reaches, runtime.DriftRoles).
 //
 // Under a deployment with no idle release (idleReleases false) main's rule never ends the wait,
 // and where no claim of the issue records a process in the pod (podRecorded) no update round
@@ -5727,9 +5727,14 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 // it was or as this try tells it now, and pods.StartWaitsForPodPrefix otherwise. A try tells it
 // where nothing ends the wait: the deployment's idle release is off (idleReleases false), so main's
 // rule never releases the pod, and no claim of the issue records a process in it (podRecorded), so
-// no update round opens over it. The notice is one pod-wait-held notice in a transaction of its
-// own, which names what the pod was made before (before), and the row's last error is then the one
-// record that it was written, so the row's next try writes none.
+// the sweep reads no drift of that pod and no update round opens over it. Where a claim records a
+// process there, the waiting start opens the round itself (waitingStartDrift): the pod lacks the
+// slot or the role the start needs (roleWaitsForItsPod, runtime.DriftRoles), or the start's claim
+// runs in a slot whose launcher was built before the credential wait (reroleWaitsForCredential, and
+// a launch in the new role that pod refused; runtime.DriftCredentialWait). The notice is one
+// pod-wait-held notice in a transaction of its own, which names what the pod was made before
+// (before), and the row's last error is then the one record that it was written, so the row's next
+// try writes none.
 func (r *outbox) podWaitPrefix(ctx context.Context, row record.OutboxRow, issue, pod string, role claim.Role, before string) (string, error) {
 	if strings.HasPrefix(row.LastError, startWaitToldPrefix) {
 		return startWaitToldPrefix, nil
