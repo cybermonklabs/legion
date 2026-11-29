@@ -2631,14 +2631,16 @@ func (r *outbox) retireStoppedTask(ctx context.Context, row record.OutboxRow, pa
 // the issue's production check — a report of it, its bound, a hold its start met, a failed claim,
 // a close of the check, a re-entry or a re-admission of its issue (workflow's retireLook) — and the
 // task of that look goes from the claim the look's start reached (supervise.Machine.RetireLookTask):
-// the claim the row names, else the claim of the worker on the step of the check's role
-// (workerToken), as the start derives it, which can be a key's agent the start gave the check's
-// role. It goes in whatever state that claim stands, suspended and failed included. It stops
-// nothing and starts nothing. The machine's look fence alone decides: the claim's pending task goes
-// only when it is that look's and its look no longer holds (record.LookHolds), a task a turn has
-// taken is left to that turn's end, and every other task stays where it is. A Reported row also
-// counts the look served by the claim and starts its prompt budgets again, whatever the claim
-// holds.
+// the claim the row names (workerToken), which the workflow read in the transaction that ended the
+// look — the claim that reported it, else the claim of the worker on the step of the check's role,
+// which can be a key's agent the start gave the check's role — before a re-entry or a re-admission
+// cleared that step. A row an earlier daemon queued names none, and reaches the claim of that worker
+// as the record holds it now. It goes in whatever state that claim stands, suspended and failed
+// included. It stops nothing and starts nothing. The machine's look fence alone decides: the
+// claim's pending task goes only when it is that look's and its look no longer holds
+// (record.LookHolds), a task a turn has taken is left to that turn's end, and every other task
+// stays where it is. A Reported row also counts the look served by the claim and starts its prompt
+// budgets again, whatever the claim holds.
 //
 // A claim this daemon does not supervise holds no task to retire, and the row finishes. A task
 // on its way to the agent keeps the row (supervise.ErrTaskSending, a wait), which runs again once

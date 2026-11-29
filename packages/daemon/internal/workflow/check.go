@@ -298,8 +298,9 @@ func boundText(bound time.Duration) string {
 // no row to wake it. A report of any verdict ends the role's run of failed looks
 // (record.ProductionCheck.FailedLooks): the role came up, so a later failure of its claim is named
 // a look bound out again (failedLookRetry). The report ends the look's task too, as served: its
-// retirement is queued marked reported (retireLook), and a pass or a fail queues the close's own
-// beside it (markCheckClosed), which leaves the claim as the reported one does in either order.
+// retirement is queued marked reported, on the claim that reported it (retireLook, the fact's
+// Claim), and a pass or a fail queues the close's own beside it (markCheckClosed), which leaves the
+// claim as the reported one does in either order.
 //
 // How the current look ended does not matter: a report of it counts while the check is open,
 // however that look ended — its bound came due, a hold of the operator's or the controller's met
@@ -346,7 +347,7 @@ func (e *Engine) checkReported(ctx context.Context, tx pgx.Tx, fact intake.Check
 	if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.retireLook(ctx, tx, *check, true); err != nil {
+	if err := e.retireLook(ctx, tx, *check, true, fact.Claim); err != nil {
 		return intake.Result{}, err
 	}
 	e.logOnCommit(ctx, "workflow: production check look reported", "issue", check.Issue, "mergeCommit", check.MergeSHA, "look", check.Looks,
@@ -373,7 +374,7 @@ func (e *Engine) endLook(ctx context.Context, tx pgx.Tx, check *record.Productio
 		return err
 	}
 	if !check.Last {
-		if err := e.retireLook(ctx, tx, *check, false); err != nil {
+		if err := e.retireLook(ctx, tx, *check, false, ""); err != nil {
 			return err
 		}
 	}
@@ -643,7 +644,7 @@ func (e *Engine) markCheckClosed(ctx context.Context, tx pgx.Tx, check *record.P
 	if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 		return err
 	}
-	if err := e.retireLook(ctx, tx, *check, false); err != nil {
+	if err := e.retireLook(ctx, tx, *check, false, ""); err != nil {
 		return err
 	}
 	args := []any{"issue", check.Issue, "mergeCommit", check.MergeSHA, "outcome", outcome, "looks", check.Looks}
@@ -659,18 +660,37 @@ func (e *Engine) markCheckClosed(ctx context.Context, tx pgx.Tx, check *record.P
 // that task: a report of the look (checkReported, reported true), a look before the last that
 // ends with no report (endLook), a close of the check (markCheckClosed, the last look's end with
 // no report among them), and an issue that runs again with its check open (RetireOpenLook: a
-// child's re-entry and a root's re-admission). The outbox runs the row through the claim of the
-// check's role (supervise.Machine.RetireLookTask), whose look fence alone decides what goes: the
-// task of that look goes once its look no longer holds, and every other task stays. reported says
-// the look ended with the role's report, so the claim counts that look served and its prompt
-// budgets start again. The row names no generation, since an issue that runs again is at a later
-// one and its look's task must still end. A check that started no look holds no task to end, and
-// queues nothing.
-func (e *Engine) retireLook(ctx context.Context, tx pgx.Tx, check record.ProductionCheck, reported bool) error {
+// child's re-entry and a root's re-admission). The outbox runs the row through the claim it names
+// (supervise.Machine.RetireLookTask), whose look fence alone decides what goes: the task of that
+// look goes once its look no longer holds, and every other task stays. reported says the look
+// ended with the role's report, so the claim counts that look served and its prompt budgets start
+// again. The row names no generation, since an issue that runs again is at a later one and its
+// look's task must still end. A check that started no look holds no task to end, and queues
+// nothing.
+//
+// The row names its claim (record.SuperviseRequest.Claim): held, the claim that reported the look
+// (checkReported), where the caller holds one, and otherwise the claim of the worker on the step of
+// the check's role, which the look's start reached, read here (record.ReadWorkerClaim). That can be
+// a key's agent that took the check's role for the look. It is read in the transaction that ends
+// the look and before anything that transaction clears: a re-entry and a re-admission clear the
+// generation right after (ClearGeneration, ClearTreeGeneration), which takes the step off the
+// role's phases row, and a read when the row runs would then name the role's own token, whose
+// claim never held the look's task. A row an earlier daemon queued names no claim, and the outbox
+// reads that worker when it runs it.
+func (e *Engine) retireLook(ctx context.Context, tx pgx.Tx, check record.ProductionCheck, reported bool, held claim.Token) error {
 	if check.Looks <= 0 {
 		return nil
 	}
-	return e.enqueue(ctx, tx, check.Issue, record.SuperviseRequest{Op: "retire_look", Tree: check.Tree, Role: check.Role,
+	if held == "" {
+		project, err := claim.ProjectToken(check.Project)
+		if err != nil {
+			return err
+		}
+		if held, err = record.ReadWorkerClaim(ctx, e.store, tx, project, check.Issue, check.Role); err != nil {
+			return err
+		}
+	}
+	return e.enqueue(ctx, tx, check.Issue, record.SuperviseRequest{Op: "retire_look", Tree: check.Tree, Role: check.Role, Claim: held,
 		CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, Reported: reported})
 }
 
@@ -685,7 +705,7 @@ func (e *Engine) RetireOpenLook(ctx context.Context, tx pgx.Tx, key string) erro
 	if err != nil || check == nil || !check.Open() {
 		return err
 	}
-	return e.retireLook(ctx, tx, *check, false)
+	return e.retireLook(ctx, tx, *check, false, "")
 }
 
 // checkIssue is the check's issue and its tree root as recorded.
