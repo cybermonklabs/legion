@@ -86,6 +86,7 @@ import { findHighlightsPlugin } from 'proof-sdk-upstream/src/editor/plugins/find
 import { markdownLinkClickPlugin } from 'proof-sdk-upstream/src/editor/plugins/markdown-link-click';
 import { mermaidCodeBlockPlugin } from './mermaid-code-block-view';
 import type { MermaidDrawer } from './mermaid-svg';
+import { scrollerNamesPlugin, type ScrollerLabels } from './scroller-names';
 import { taskCheckboxesPlugin } from 'proof-sdk-upstream/src/editor/plugins/task-checkboxes';
 import { tableKeyboardPlugin } from 'proof-sdk-upstream/src/editor/plugins/table-keyboard';
 import { placeholderPlugin } from 'proof-sdk-upstream/src/editor/plugins/placeholder';
@@ -140,6 +141,7 @@ export type { BlockWidget, ChangeDecorations, TextDecoration } from './editor-ch
 export type { EditorReferences, OfferedReference, ReferenceCandidate, ReferenceTarget } from './reference-decorations';
 export type { EditorReferencePicker, ReferenceInsertion, ReferencePickerCaret } from './reference-picker';
 export type { BlockMark } from './editor-highlights';
+export type { ScrollerLabels } from './scroller-names';
 export type { DocumentJSON, DocumentMarkJSON } from './document-json';
 export type {
   BlockAttributeKind,
@@ -214,6 +216,9 @@ export interface CreateProofEditorOptions {
    *  mark the editor wrote: for a host whose text takes no comment, suggestion or ask - a field
    *  it saves as markdown. */
   proofMarks?: boolean;
+  /** Accessible names the host gives overflowing scroll boxes the editor draws (a wide table, a
+   *  wide Mermaid preview, or a wide code block). Without one, the editor leaves them unnamed. */
+  scrollerLabels?: ScrollerLabels;
 }
 
 /**
@@ -503,7 +508,8 @@ export async function createProofEditor(
   const editor = await builder
     .use(findHighlightsPlugin)
     .use(taskCheckboxesPlugin)
-    .use(mermaidCodeBlockPlugin(opts.drawMermaid))
+    .use(mermaidCodeBlockPlugin(opts.drawMermaid, opts.scrollerLabels))
+    .use(scrollerNamesPlugin(opts.scrollerLabels))
     .use(markdownLinkClickPlugin)
     // Register unified marks plugin
     .use(marksPlugins)

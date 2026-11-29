@@ -13,6 +13,7 @@ import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { type MermaidDrawer, type MermaidDrawing, showMermaidSvg } from "./mermaid-svg";
+import { overflows, type ScrollerLabels } from "./scroller-names";
 
 /** How long after the last edit of a mermaid block's source the view asks for a new drawing. */
 export const EDIT_REDRAW_DELAY_MS = 300;
@@ -51,11 +52,14 @@ class MermaidCodeBlockView implements NodeView {
   private currentSource = "";
   private cancelRequest: (() => void) | undefined;
   private redrawTimer: number | undefined;
+  private readonly sizes: ResizeObserver | undefined;
+  private observedSvg: Element | null = null;
 
   constructor(
     node: ProseMirrorNode,
     view: EditorView,
-    private readonly drawMermaid: MermaidDrawer | undefined
+    private readonly drawMermaid: MermaidDrawer | undefined,
+    private readonly scrollerLabels: ScrollerLabels | undefined
   ) {
     const document = view.dom.ownerDocument;
     this.dom = document.createElement("div");
@@ -88,6 +92,24 @@ class MermaidCodeBlockView implements NodeView {
     this.pre.appendChild(this.contentDOM);
     this.sourceDetails.append(this.sourceSummary);
     this.dom.append(this.pre);
+
+    if (
+      (this.scrollerLabels?.diagram !== undefined && this.scrollerLabels.diagram !== "") ||
+      (this.scrollerLabels?.code !== undefined && this.scrollerLabels.code !== "")
+    ) {
+      const win = document.defaultView as
+        | (Window & { ResizeObserver?: typeof ResizeObserver })
+        | null;
+      const ResizeObs =
+        win?.ResizeObserver ?? (typeof ResizeObserver === "undefined" ? undefined : ResizeObserver);
+      if (ResizeObs !== undefined) {
+        this.sizes = new ResizeObs(() => this.syncScrollerNames());
+        this.sizes.observe(this.dom);
+        this.sizes.observe(this.preview);
+        this.sizes.observe(this.pre);
+        this.sizes.observe(this.contentDOM);
+      }
+    }
 
     this.update(node);
   }
@@ -124,6 +146,7 @@ class MermaidCodeBlockView implements NodeView {
         this.requestDrawing();
       }, EDIT_REDRAW_DELAY_MS);
     }
+    this.syncScrollerNames();
     return true;
   }
 
@@ -140,6 +163,8 @@ class MermaidCodeBlockView implements NodeView {
    *  stays queued in the host for it. */
   destroy(): void {
     this.stopDrawing();
+    this.sizes?.disconnect();
+    this.observedSvg = null;
   }
 
   /** Preview and status (both hidden until an answer fills them) above the `pre` inside the open
@@ -161,10 +186,12 @@ class MermaidCodeBlockView implements NodeView {
   /** Empties the preview and the status line and hides both: what a block that has nothing to
    *  show above its source looks like, whether it left mermaid or no renderer could draw it. */
   private clearPreview(): void {
+    this.unobserveSvg();
     this.preview.shadowRoot?.replaceChildren();
     this.preview.hidden = true;
     this.status.hidden = true;
     this.status.textContent = "";
+    this.syncScrollerNames();
   }
 
   /** Cancels the earlier request and asks for the current source; the drawer may answer inside
@@ -191,31 +218,73 @@ class MermaidCodeBlockView implements NodeView {
    *  clears both when no renderer can draw the source, leaving the source shown. */
   private show(drawing: MermaidDrawing): void {
     if ("svg" in drawing) {
+      this.unobserveSvg();
       showMermaidSvg(this.preview, drawing.svg, EDITOR_SHEET);
       this.preview.hidden = false;
       this.status.hidden = true;
       this.status.textContent = "";
+      const svg = this.preview.shadowRoot?.querySelector("svg") ?? null;
+      if (svg !== null && this.sizes !== undefined) {
+        this.sizes.observe(svg);
+        this.observedSvg = svg;
+      }
+      this.syncScrollerNames();
     } else if ("error" in drawing) {
+      this.unobserveSvg();
       this.preview.shadowRoot?.replaceChildren();
       this.preview.hidden = true;
       this.status.textContent = drawing.error;
       this.status.hidden = false;
+      this.syncScrollerNames();
     } else {
       this.clearPreview();
+    }
+  }
+
+  private unobserveSvg(): void {
+    if (this.observedSvg !== null) {
+      this.sizes?.unobserve(this.observedSvg);
+      this.observedSvg = null;
+    }
+  }
+
+  /** Gives `this.preview` and `this.pre` `role="region"` and their host-supplied `aria-label`
+   *  only while visible and overflowing, and removes both once their content fits. */
+  private syncScrollerNames(): void {
+    this.syncScrollBoxName(this.preview, this.scrollerLabels?.diagram, !this.preview.hidden);
+    this.syncScrollBoxName(this.pre, this.scrollerLabels?.code, true);
+  }
+
+  private syncScrollBoxName(
+    element: HTMLElement,
+    label: string | undefined,
+    active: boolean
+  ): void {
+    if (label !== undefined && label !== "" && active && overflows(element)) {
+      if (element.getAttribute("aria-label") !== label) element.setAttribute("aria-label", label);
+      if (element.getAttribute("role") !== "region") element.setAttribute("role", "region");
+    } else {
+      element.removeAttribute("aria-label");
+      element.removeAttribute("role");
     }
   }
 }
 
 /** The editor's code-block view, its mermaid blocks drawn by `drawMermaid`; without one they
- *  show their source. */
-export function mermaidCodeBlockPlugin(drawMermaid: MermaidDrawer | undefined) {
+ *  show their source. When `scrollerLabels` gives names, overflowing previews and code blocks
+ *  carry `role="region"` and their label while they overflow. */
+export function mermaidCodeBlockPlugin(
+  drawMermaid: MermaidDrawer | undefined,
+  scrollerLabels?: ScrollerLabels
+) {
   return $prose(
     () =>
       new Plugin({
         key: mermaidCodeBlockKey,
         props: {
           nodeViews: {
-            code_block: (node, view) => new MermaidCodeBlockView(node, view, drawMermaid),
+            code_block: (node, view) =>
+              new MermaidCodeBlockView(node, view, drawMermaid, scrollerLabels),
           },
         },
       })

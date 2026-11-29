@@ -11,6 +11,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
+import { KEPT_SCROLLER, observeScrollers } from "../../components/scroll-box-names";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { TextAskCard } from "../refs/markdown-cards";
@@ -24,7 +25,6 @@ import { wordsOf } from "../refs/tree-fragment";
 import { joinSplitLinks } from "./joined-links";
 import { documentWord } from "./node-row-chip";
 import { authorText } from "./page-structure";
-import { CONTROL_LABELS } from "./page-words";
 import {
   knownIssueKeys,
   linkRowReferences,
@@ -351,65 +351,20 @@ const SERVER_ROOT = /^\/(?:api|v1|auth|ws|healthz|assets)(?:\/|$)/u;
 /** What takes the focus in a drawn text: every control a reading can hold. */
 export const FOCUSABLE = "a[href], area[href], button, input, select, textarea, iframe, [tabindex]";
 
-/** The class `mermaid-diagrams.ts`'s `drawBlock` gives a drawn diagram's preview, which scrolls
- *  sideways when the diagram is wider than the words (`styles.css`). */
-const DIAGRAM_PREVIEW = "dispatch-mermaid-preview";
-
-/** Every element in drawn words that can scroll its own content: the ones `styles.css` gives an
- *  `overflow-x: auto` - a code block's `pre` and a table (in a node's words, a document's reading,
- *  an ask block's footer), and a drawn diagram's preview (`DIAGRAM_PREVIEW`) - and one whose own
- *  `style` sets its overflow. A row's words hold hundreds of elements, and a style read for each
- *  of them cost seconds of a large issue's load, so `useOutOfTabOrder` reads the style only of
- *  these. */
-const SCROLLABLE = `pre, table, .${DIAGRAM_PREVIEW}, [style*="overflow"]`;
-
-/** Whether `element`'s overflow lets it scroll its own content, on either axis. Chromium makes
- *  such an element a tab stop of its own once its content runs past its box, while no control
- *  inside it is in the tab order: a wide code block's `pre`, a table's scrolling wrapper. */
-function scrolls(element: Element): boolean {
-  const { overflowX, overflowY } = getComputedStyle(element);
-  return [overflowX, overflowY].some((overflow) => overflow === "auto" || overflow === "scroll");
-}
-
-/** The mark a scroller carries while `useOutOfTabOrder` keeps its tab stop, so that a tree's keys
- *  can tell a kept scroller from the row's other controls. Its reader is part I's tree keys,
- *  which leave a key pressed on a kept scroller, or inside one, to the browser (decision 322);
- *  nothing in part G reads it. */
-const KEPT_SCROLLER = "data-kept-scroller";
-
-/** The name a scroller carries while it keeps its tab stop, by what it scrolls: a code block; a
- *  table, itself or the one its wrapper holds; a drawn diagram; and anything else by the page's
- *  word for content. */
-function scrollerName(scroller: HTMLElement): string {
-  if (scroller.localName === "pre") return CONTROL_LABELS.scrolls_code;
-  if (scroller.localName === "table" || scroller.querySelector(":scope > table") !== null) {
-    return CONTROL_LABELS.scrolls_table;
-  }
-  if (scroller.classList.contains(DIAGRAM_PREVIEW)) return CONTROL_LABELS.scrolls_diagram;
-  return CONTROL_LABELS.scrolls_content;
-}
-
 /**
  * Keeps every control inside `box` out of the tab order while `out` holds: the ones it is drawn
  * with, and the ones that arrive after - a reference's link once its target answers, a picture
  * once it loads - as they arrive. An element that scrolls its own content is one too, since
- * Chromium gives it a tab stop (`scrolls`). The outline is one tab stop and its keys reach a
- * row's controls (R9); a view that no tree's keys reach passes `out` false and leaves them where
- * they are.
+ * Firefox and Chromium give it a tab stop (`scrolls`). The outline is one tab stop and its keys
+ * reach a row's controls (R9); a view that no tree's keys reach passes `out` false, leaving every
+ * control's tab index untouched while still naming overflowing scrollers by the shared rule
+ * (`observeScrollers` in `components/scroll-box-names.ts`).
  *
  * `keepScrollers` keeps in the tab order every scroller whose content runs past its box, named
  * by what it scrolls (`scrollerName`), so a reader on the keyboard can scroll it sideways: the
- * focused row's (decision 317). A scroller whose content fits its box - a one-line code block, a
- * narrow table - has nowhere to scroll and Chromium gives it no tab stop, so it takes none here
- * either: it leaves the tab order, as every scroller does without `keepScrollers`. Whether a
- * scroller overflows is judged again whenever a scroller's size or the box's width changes (one
- * `ResizeObserver`), which changes no child of the box, so a block that starts to overflow when
- * the window narrows gains its tab stop, and one that stops loses it. A scroller other than a
- * table takes a name only with a role (`region`); a table has its own. When it leaves the tab
- * order again - its content fits, or `keepScrollers` turns off - the name and role it was given
- * go back to what they were.
- * While it keeps its tab stop, a scroller carries `data-kept-scroller` (`KEPT_SCROLLER`); it
- * loses the mark whenever it leaves the tab order or the hook lets it go.
+ * focused row's (decision 317). While it keeps its tab stop, a scroller carries
+ * `data-kept-scroller` (`KEPT_SCROLLER`); it loses the mark and gets back its own name and role
+ * whenever its content fits, `keepScrollers` turns off, or the hook lets it go.
  */
 export function useOutOfTabOrder(
   box: RefObject<HTMLElement | null>,
@@ -418,94 +373,25 @@ export function useOutOfTabOrder(
 ): void {
   useLayoutEffect(() => {
     const element = box.current;
-    if (!out || element === null) return;
-    // Each scroller this run named, with its own name and role as they stood before.
-    const named = new Map<HTMLElement, { label: string | null; role: string | null }>();
-    // Takes the mark off a scroller, and gives one this run named its own name and role back.
-    const giveBack = (scroller: HTMLElement): void => {
-      scroller.removeAttribute(KEPT_SCROLLER);
-      const before = named.get(scroller);
-      if (before === undefined) return;
-      named.delete(scroller);
-      for (const [attribute, value] of [
-        ["aria-label", before.label],
-        ["role", before.role],
-      ] as const) {
-        if (value === null) scroller.removeAttribute(attribute);
-        else scroller.setAttribute(attribute, value);
-      }
-    };
-    // With `keepScrollers` a scroller's tab stop rests on whether its content runs past its box,
-    // which a change of its size, or of the box's width, can turn either way with no change to the
-    // box's children: the pass runs again on either.
-    const sized = new Set<HTMLElement>();
-    const sizes =
-      keepScrollers && typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(() => untab())
-        : undefined;
-    const untab = (): void => {
-      // Every style and every size is read before any tab index is written, so the reads cost
-      // one style pass and one layout.
-      const scrollers = [...element.querySelectorAll<HTMLElement>(SCROLLABLE)].filter(scrolls);
-      const kept = new Map<HTMLElement, string>(
-        keepScrollers
-          ? scrollers
-              .filter(
-                (scroller) =>
-                  scroller.scrollWidth > scroller.clientWidth ||
-                  scroller.scrollHeight > scroller.clientHeight
-              )
-              .map((scroller) => [scroller, scrollerName(scroller)] as const)
-          : []
-      );
-      for (const control of element.querySelectorAll<HTMLElement>(FOCUSABLE)) {
-        if (!kept.has(control) && control.tabIndex !== -1) control.tabIndex = -1;
-      }
-      // An element that is no control reads `tabIndex` -1 with no `tabindex` of its own, and a
-      // scroller can too, so a scroller is read by its attribute.
-      for (const scroller of scrollers) {
-        const name = kept.get(scroller);
-        if (name === undefined) {
-          if (scroller.getAttribute("tabindex") !== "-1") scroller.tabIndex = -1;
-          giveBack(scroller);
-          continue;
+    if (element === null) return;
+    if (!out) {
+      return observeScrollers(element, { mode: "name-only" });
+    }
+    return observeScrollers(element, {
+      keepScrollers,
+      mode: "out-of-tab-order",
+      onControls: (kept) => {
+        for (const control of element.querySelectorAll<HTMLElement>(FOCUSABLE)) {
+          if (
+            !kept.has(control) &&
+            !control.hasAttribute(KEPT_SCROLLER) &&
+            control.tabIndex !== -1
+          ) {
+            control.tabIndex = -1;
+          }
         }
-        if (!named.has(scroller)) {
-          named.set(scroller, {
-            label: scroller.getAttribute("aria-label"),
-            role: scroller.getAttribute("role"),
-          });
-        }
-        if (scroller.getAttribute("tabindex") !== "0") scroller.tabIndex = 0;
-        if (!scroller.hasAttribute(KEPT_SCROLLER)) scroller.setAttribute(KEPT_SCROLLER, "");
-        if (scroller.getAttribute("aria-label") !== name) scroller.setAttribute("aria-label", name);
-        if (scroller.localName !== "table" && scroller.getAttribute("role") !== "region") {
-          scroller.setAttribute("role", "region");
-        }
-      }
-      // Watches each scroller of the box once, since watching one again reports it again, and
-      // lets go of one that has left the box.
-      if (sizes === undefined) return;
-      for (const scroller of sized) {
-        if (element.contains(scroller)) continue;
-        sizes.unobserve(scroller);
-        sized.delete(scroller);
-      }
-      for (const scroller of scrollers) {
-        if (sized.has(scroller)) continue;
-        sizes.observe(scroller);
-        sized.add(scroller);
-      }
-    };
-    sizes?.observe(element);
-    untab();
-    const watching = new MutationObserver(untab);
-    watching.observe(element, { childList: true, subtree: true });
-    return () => {
-      watching.disconnect();
-      sizes?.disconnect();
-      for (const scroller of named.keys()) giveBack(scroller);
-    };
+      },
+    });
   }, [box, keepScrollers, out]);
 }
 

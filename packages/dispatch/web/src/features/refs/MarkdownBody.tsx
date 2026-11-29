@@ -3,6 +3,7 @@ import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { type ReactNode, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
+import { useNamedScrollers } from "../../components/scroll-box-names";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
 import { RecordIssue } from "./role-holders";
@@ -374,6 +375,9 @@ function PaintedBody({
       softBreaks,
     }
   );
+  // Name every overflowing code block, table and Mermaid preview drawn in a block body, without
+  // writing any tabindex; yields to an enclosing `useOutOfTabOrder` where one manages the subtree.
+  useNamedScrollers(blockRoot, { enabled: !inline });
   // Each reference drawn in the body reads its role by the issue the record is on, and by no
   // issue for a text that is no record's (`RecordIssue`).
   const links = <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>;

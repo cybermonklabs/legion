@@ -35,9 +35,11 @@
  * - from `../refs/actor`, `ASK_RESOLUTION_WORDS`, the words a closed question is drawn in, and
  *   `isViewer`, whether an actor is the signed-in person;
  * - from `../refs/post-marks`, `POST_MARK_WORDS`, the words a deleted post's line and an edited
- *   post's mark say on every surface.
+ *   post's mark say on every surface;
+ * - from `../../components/scroller-labels`, `SCROLLER_LABELS`, the accessible names overflowing
+ *   scroll boxes carry across the app and editor.
  *
- * The last three are the module's links to files today's pages use.
+ * The last four are the module's links to files shared across the application.
  *
  * Each table here is joined with the words of each open part of the page. A part keeps its new
  * words in its own file, `page-words-<letter>.ts`. `joinWords` from `./page-words-parts` makes
@@ -68,6 +70,7 @@ import {
 } from "@legion/contracts";
 
 import type { Actor } from "../../api/types";
+import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
@@ -1098,10 +1101,10 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   /** The names a focused row's scrollers carry while each keeps its tab stop, so a reader on the
    *  keyboard can reach it and scroll it sideways (decision 317): a code block, a drawn diagram,
    *  a table, and content of any other kind. */
-  scrolls_code: "Code, scrolls sideways",
-  scrolls_content: "Content, scrolls sideways",
-  scrolls_diagram: "Diagram, scrolls sideways",
-  scrolls_table: "Table, scrolls sideways",
+  scrolls_code: SCROLLER_LABELS.code,
+  scrolls_content: SCROLLER_LABELS.content,
+  scrolls_diagram: SCROLLER_LABELS.diagram,
+  scrolls_table: SCROLLER_LABELS.table,
   /** Sends the change a reader wrote against a decision, named apart from the conversation's
    *  own Send so a page drawing both offers two controls a reader can tell apart (R7). */
   send_change: "Send change",

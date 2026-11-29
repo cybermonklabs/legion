@@ -90,7 +90,9 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 
 29. `src/lib-headless.ts`'s parse processor installs `remarkKeepAddressesWhole` from `./whole-addresses` right after `remarkGfm`, and `src/lib.ts` installs that module's `libraryRemarkKeepAddressesWholePlugin` right after `gfm`, each with a comment saying why, so a bare `dispatch://` address is read whole by the headless engine and by the live editor's paste and `setMarkdown`.
 
-30. Annotations, casts and assertions that make a file type-check, each of which erases before runtime.
+30. `src/lib.ts` takes `scrollerLabels` (`ScrollerLabels`, re-exported from `./scroller-names`), passes it to `mermaidCodeBlockPlugin`, and installs `scrollerNamesPlugin(opts.scrollerLabels)` so overflowing Mermaid previews, code blocks and tables carry the host's accessible names.
+
+31. Annotations, casts and assertions that make a file type-check, each of which erases before runtime.
 
 ## The two micromark copies
 

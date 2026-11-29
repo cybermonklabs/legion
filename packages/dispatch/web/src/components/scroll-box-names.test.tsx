@@ -1,0 +1,289 @@
+import { beforeAll, expect, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, waitFor } from "@testing-library/react";
+import { type ReactNode, useRef } from "react";
+import { MemoryRouter } from "react-router-dom";
+
+import { displayTree } from "../__tests__/display-trees";
+import { installResizeObserver } from "../__tests__/scroll-box";
+import { CONTROL_LABELS } from "../features/issue-page/page-words";
+import { RowText, useOutOfTabOrder } from "../features/issue-page/RowText";
+import { overflowing, wordsScrollSheet } from "../features/issue-page/words-scroll-fixtures";
+import { MarkdownBody } from "../features/refs/MarkdownBody";
+import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
+import { ReferenceNamesProvider } from "../features/refs/reference-names";
+import { SCROLLER_LABELS, useNamedScrollers } from "./scroll-box-names";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+function wrap(ui: ReactNode): ReactNode {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <ReferenceNamesProvider>{ui}</ReferenceNamesProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+}
+interface ScrollerReading {
+  readonly kept: boolean;
+  readonly label: string | null;
+  readonly role: string | null;
+  readonly tabIndex: string | null;
+}
+
+function readScroller(element: Element | null): ScrollerReading {
+  if (element === null) throw new Error("expected scroller element to exist");
+  return {
+    kept: element.hasAttribute("data-kept-scroller"),
+    label: element.getAttribute("aria-label"),
+    role: element.getAttribute("role"),
+    tabIndex: element.getAttribute("tabindex"),
+  };
+}
+
+function NamedBox({ enabled = true }: { readonly enabled?: boolean }): ReactNode {
+  const box = useRef<HTMLDivElement>(null);
+  useNamedScrollers(box, { enabled });
+  return (
+    <div ref={box}>
+      <pre data-code="" style={{ overflowX: "auto" }}>
+        long line of code
+      </pre>
+      <table data-table="" style={{ overflowX: "auto" }}>
+        <tbody>
+          <tr>
+            <td>cell</td>
+          </tr>
+        </tbody>
+      </table>
+      <div className="dispatch-mermaid-preview" data-diagram="" style={{ overflowX: "auto" }} />
+      <div data-other="" style={{ overflowX: "auto" }}>
+        other overflowing content
+      </div>
+    </div>
+  );
+}
+
+test("useNamedScrollers names overflowing scrollers without writing tabindex or data-kept-scroller, and restores on fit or resize", () => {
+  const sizes = installResizeObserver();
+  let restore = overflowing("[data-code], [data-table], [data-diagram], [data-other]");
+  try {
+    const view = render(<NamedBox />);
+    try {
+      expect(readScroller(view.container.querySelector("[data-code]"))).toEqual({
+        kept: false,
+        label: SCROLLER_LABELS.code,
+        role: "region",
+        tabIndex: null,
+      });
+      // A <table> keeps its native table role and takes only the name.
+      expect(readScroller(view.container.querySelector("[data-table]"))).toEqual({
+        kept: false,
+        label: SCROLLER_LABELS.table,
+        role: null,
+        tabIndex: null,
+      });
+      expect(readScroller(view.container.querySelector("[data-diagram]"))).toEqual({
+        kept: false,
+        label: SCROLLER_LABELS.diagram,
+        role: "region",
+        tabIndex: null,
+      });
+      expect(readScroller(view.container.querySelector("[data-other]"))).toEqual({
+        kept: false,
+        label: SCROLLER_LABELS.content,
+        role: "region",
+        tabIndex: null,
+      });
+
+      // Content comes to fit when resized: every name and role goes back.
+      restore();
+      restore = () => {};
+      const box = view.container.firstElementChild;
+      if (box === null) throw new Error("box missing");
+      sizes.resize(box);
+      for (const selector of ["[data-code]", "[data-table]", "[data-diagram]", "[data-other]"]) {
+        expect(readScroller(view.container.querySelector(selector)), selector).toEqual({
+          kept: false,
+          label: null,
+          role: null,
+          tabIndex: null,
+        });
+      }
+    } finally {
+      view.unmount();
+    }
+    expect(sizes.live()).toBe(0);
+  } finally {
+    restore();
+    sizes.restore();
+  }
+});
+
+test("useOutOfTabOrder with out=false names overflowing scrollers without moving any control's tabIndex", () => {
+  const restore = overflowing("[data-code], [data-table]");
+  function OpenBox(): ReactNode {
+    const box = useRef<HTMLDivElement>(null);
+    useOutOfTabOrder(box, false);
+    return (
+      <div ref={box}>
+        <a data-link="" href="/issues/CORE-1">
+          CORE-1
+        </a>
+        <pre data-code="" style={{ overflowX: "auto" }}>
+          wide code
+        </pre>
+        <table data-table="" style={{ overflowX: "auto" }}>
+          <tbody>
+            <tr>
+              <td>cell</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+  const view = render(<OpenBox />);
+  try {
+    expect(view.container.querySelector("[data-link]")?.hasAttribute("tabindex")).toBe(false);
+    expect(readScroller(view.container.querySelector("[data-code]"))).toEqual({
+      kept: false,
+      label: CONTROL_LABELS.scrolls_code,
+      role: "region",
+      tabIndex: null,
+    });
+    expect(readScroller(view.container.querySelector("[data-table]"))).toEqual({
+      kept: false,
+      label: CONTROL_LABELS.scrolls_table,
+      role: null,
+      tabIndex: null,
+    });
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("MarkdownBody yields to an enclosing useOutOfTabOrder so one owner manages each scroller", async () => {
+  const sheet = wordsScrollSheet();
+  document.head.append(sheet);
+  const restore = overflowing("[data-node-words] pre, [data-node-words] table");
+  const markdown = "```sh\nlong command\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |\n";
+  const tree = displayTree(markdown);
+  const view = render(
+    wrap(
+      <div data-node-words="">
+        <RowText focused={false} markdown={markdown} tabStops={false} tree={tree} />
+      </div>
+    )
+  );
+  try {
+    await waitFor(() => {
+      expect(view.container.querySelector("[data-node-words] pre")).not.toBeNull();
+    });
+    const pre = view.container.querySelector("[data-node-words] pre");
+    const table = view.container.querySelector("[data-node-words] table");
+    // Unfocused outline row: useOutOfTabOrder takes both out of tab order and leaves both unnamed;
+    // MarkdownBody must not override that with a name or role.
+    expect(readScroller(pre)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
+    expect(readScroller(table)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
+
+    // Focused outline row: useOutOfTabOrder keeps and names both with data-kept-scroller.
+    view.rerender(
+      wrap(
+        <div data-node-words="">
+          <RowText focused markdown={markdown} tabStops={false} tree={tree} />
+        </div>
+      )
+    );
+    expect(readScroller(pre)).toEqual({
+      kept: true,
+      label: SCROLLER_LABELS.code,
+      role: "region",
+      tabIndex: "0",
+    });
+    expect(readScroller(table)).toEqual({
+      kept: true,
+      label: SCROLLER_LABELS.table,
+      role: null,
+      tabIndex: "0",
+    });
+
+    // Losing focus restores unnamed + tabindex="-1".
+    view.rerender(
+      wrap(
+        <div data-node-words="">
+          <RowText focused={false} markdown={markdown} tabStops={false} tree={tree} />
+        </div>
+      )
+    );
+    expect(readScroller(pre)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
+    expect(readScroller(table)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
+  } finally {
+    view.unmount();
+    restore();
+    sheet.remove();
+  }
+});
+
+test("an outer watcher never touches ProseMirror DOM, while a MarkdownBody in an ask footer names its own scrollers", async () => {
+  const restore = overflowing("table, pre");
+  const markdown = "```text\nvery long answer command\n```\n";
+  const tree = displayTree(markdown);
+  function EditorShell(): ReactNode {
+    const outer = useRef<HTMLDivElement>(null);
+    useNamedScrollers(outer);
+    return (
+      <div ref={outer}>
+        <div className="ProseMirror">
+          <table data-pm-table="" style={{ overflowX: "auto" }}>
+            <tbody>
+              <tr>
+                <td>editor table</td>
+              </tr>
+            </tbody>
+          </table>
+          <div contentEditable={false} data-dispatch-ask-footer="">
+            <div data-node-words="">
+              <MarkdownBody markdown={markdown} surface="answered-ask" tree={tree} />
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+  const sheet = wordsScrollSheet();
+  document.head.append(sheet);
+  const view = render(wrap(<EditorShell />));
+  try {
+    await waitFor(() => {
+      expect(view.container.querySelector("[data-dispatch-ask-footer] pre")).not.toBeNull();
+    });
+    // The outer watcher must never write attributes into ProseMirror-managed DOM.
+    expect(readScroller(view.container.querySelector("[data-pm-table]"))).toEqual({
+      kept: false,
+      label: null,
+      role: null,
+      tabIndex: null,
+    });
+    // The MarkdownBody portaled into the ask footer names its own overflowing code block.
+    const footerPre = view.container.querySelector("[data-dispatch-ask-footer] pre");
+    act(() => {
+      // Ensure any pending microtask mutations settle.
+    });
+    expect(readScroller(footerPre)).toEqual({
+      kept: false,
+      label: SCROLLER_LABELS.code,
+      role: "region",
+      tabIndex: null,
+    });
+  } finally {
+    view.unmount();
+    restore();
+    sheet.remove();
+  }
+});

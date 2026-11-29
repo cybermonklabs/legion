@@ -2,6 +2,7 @@ import type { CreateProofEditorOptions, ProofEditorHandle, StoredMark } from "@l
 import type { Doc } from "yjs";
 
 import type { BlockSchema } from "../../api/types";
+import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import type { AnchoredBlock } from "./ask-block";
@@ -60,7 +61,11 @@ export const createEditor: CreateEditor = async (root, options) => {
       import("@legion/proof-editor/style.css"),
     ])
   );
-  const handle = await createProofEditor(root, { ...options, drawMermaid: requestMermaidDrawing });
+  const handle = await createProofEditor(root, {
+    scrollerLabels: SCROLLER_LABELS,
+    ...options,
+    drawMermaid: requestMermaidDrawing,
+  });
   for (const [name, value] of Object.entries(editorAttributes)) {
     handle.view.dom.setAttribute(name, value);
   }

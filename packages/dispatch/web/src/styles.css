@@ -914,8 +914,9 @@ html:has([data-issue-page])
    this build's schema is out of date for. The box's `:has()` is cheap: its subject is the one
    editor box the page draws, not `html`, so a change of what it matches recalculates the style of
    that box and what it holds alone, where an `html:has()` ancestor recalculated the whole
-   document's; and what it looks for, one class and one attribute of the article, changes only as
-   the issue closes or the document's admission does. */
+   document's; what it looks for, one class and one attribute of the article, changes only as the
+   issue closes or the document's admission does; and `:has(:focus)` matches only while a
+   descendant (the editor) holds the focus, not when the box itself takes it via `tabIndex={-1}`. */
 @media (hover: hover) {
   [data-issue-page] [data-node-row][data-editable]:hover,
   [data-issue-page] .dispatch-edit-cue:has(.dispatch-doc[data-read-only="false"]):hover {
@@ -928,7 +929,7 @@ html:has([data-issue-page])
   }
 }
 
-[data-issue-page] .dispatch-edit-cue:has(.dispatch-doc[data-read-only="false"]):focus-within {
+[data-issue-page] .dispatch-edit-cue:has(.dispatch-doc[data-read-only="false"]):has(:focus) {
   outline: 1px solid var(--color-page-ink);
   outline-offset: -1px;
 }

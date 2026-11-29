@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
 import { render, screen, within } from "@testing-library/react";
 
+import { installResizeObserver } from "../__tests__/scroll-box";
 import { TABLE_SHELL } from "../__tests__/table-shell";
+import { overflowing } from "../features/issue-page/words-scroll-fixtures";
+import { SCROLLER_LABELS } from "./scroll-box-names";
 import {
   TableBody,
   TableCell,
@@ -24,7 +27,8 @@ const SHELL_CSS =
   ".sticky{position:sticky}.py-3{padding-top:0.75rem;padding-bottom:0.75rem}" +
   ".py-1{padding-top:0.25rem;padding-bottom:0.25rem}" +
   ".py-0\\.5{padding-top:0.125rem;padding-bottom:0.125rem}" +
-  ".border{border-style:solid;border-width:1px}.rounded{border-radius:0.25rem}";
+  ".border{border-style:solid;border-width:1px}.rounded{border-radius:0.25rem}" +
+  ".overflow-x-auto{overflow-x:auto}";
 
 function withStylesheet(body: () => void): void {
   const style = document.createElement("style");
@@ -310,4 +314,44 @@ test("a box whose rows hold no control takes no tabindex at any density", () => 
       view.unmount();
     }
   }
+});
+
+// A table box that holds no control keeps the browser's default Tab stop and takes region +
+// SCROLLER_LABELS.table while it overflows; it drops both when it fits or when holdsControls turns
+// on (taking tabindex -1 instead).
+test("a box whose rows hold no control takes region and table label while overflowing, and drops them when it fits or holds controls", () => {
+  withStylesheet(() => {
+    const sizes = installResizeObserver();
+    let restore = overflowing(TABLE_SHELL);
+    try {
+      const view = render(<Removable rows={[]} />);
+      try {
+        expect(shell().hasAttribute("tabindex")).toBe(false);
+        expect(shell().getAttribute("role")).toBe("region");
+        expect(shell().getAttribute("aria-label")).toBe(SCROLLER_LABELS.table);
+
+        // Content fits after a resize: label and role go back.
+        restore();
+        restore = () => {};
+        sizes.resize(shell());
+        expect(shell().getAttribute("role")).toBeNull();
+        expect(shell().getAttribute("aria-label")).toBeNull();
+
+        // Overflows again, then rows with controls arrive: tabindex -1 and unnamed.
+        restore = overflowing(TABLE_SHELL);
+        sizes.resize(shell());
+        expect(shell().getAttribute("aria-label")).toBe(SCROLLER_LABELS.table);
+        view.rerender(<Removable rows={["CORE"]} />);
+        expect(shell().getAttribute("tabindex")).toBe("-1");
+        expect(shell().getAttribute("role")).toBeNull();
+        expect(shell().getAttribute("aria-label")).toBeNull();
+      } finally {
+        view.unmount();
+      }
+      expect(sizes.live()).toBe(0);
+    } finally {
+      restore();
+      sizes.restore();
+    }
+  });
 });

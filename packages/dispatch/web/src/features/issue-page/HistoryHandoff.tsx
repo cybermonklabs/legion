@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useRef, useState } from "react";
 
 import { api } from "../../api/client";
+import { useNamedScrollers } from "../../components/scroll-box-names";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import {
   pageInkText,
@@ -69,6 +70,7 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
     staleTime: Number.POSITIVE_INFINITY,
   });
   const failure = useRef<HTMLSpanElement>(null);
+  const fieldsList = useRef<HTMLDListElement>(null);
   // A focus on a line that goes - the Retry of the failure line once the read the reader's press
   // of it sent lands, or the loading line - goes on to what the reader's press asked for, where no
   // Enter undoes it: the Retry of a failure line drawn in its place, else what stands in the
@@ -90,6 +92,7 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
     () => (handoff.data === undefined ? undefined : fieldRows(handoff.data.body)),
     [handoff.data]
   );
+  useNamedScrollers(fieldsList, { enabled: fields !== undefined });
   // The failure line stands in the fields' place, and in place of the loading line, while the
   // read stands failed (`standsFailed`).
   if (standsFailed(handoff)) {
@@ -149,6 +152,7 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
     <dl
       className={`mt-1 flex flex-col gap-2 text-xs outline-none ${pageInkText}`}
       id={id}
+      ref={fieldsList}
       tabIndex={-1}
       {...authorText}
     >
