@@ -2568,3 +2568,40 @@ export async function counted(db: SQL): Promise<Counted[]> {
 export async function resetStatements(db: SQL): Promise<void> {
   await db.unsafe(`${OWN} select pg_stat_statements_reset()`);
 }
+
+/** How many statements a set's db_top lines name, and how many characters of each one's text
+ *  (dbTopLines). */
+const DB_TOP = 3;
+const DB_TOP_QUERY = 200;
+
+/** The `tab paint db_top` lines of one set of statements, `rows`, whose execution times sum to
+ *  `totalMs` (paint.ts's db_ms, or its narrowed_read_db_ms), each `head` (the case and the rate)
+ *  and `kind` (`first_paint` or `narrowed`): a line for each of the DB_TOP statements of most
+ *  execution time, fewer where the set holds fewer, by rank from 1, of more calls first where two
+ *  took the same time and then by queryid; each with its time, its calls, its share of `totalMs`
+ *  (three decimals; `none` where that is unread or 0), its queryid and its text, its whitespace
+ *  collapsed to one space and cut at DB_TOP_QUERY characters, as a JSON string. The lines name
+ *  statements of `rows` alone, so their times never sum past `totalMs`. */
+export function dbTopLines(
+  head: string,
+  kind: string,
+  rows: readonly Counted[],
+  totalMs: number | null
+): string[] {
+  return [...rows]
+    .sort(
+      (a, b) =>
+        b.ms - a.ms ||
+        b.calls - a.calls ||
+        (a.queryid < b.queryid ? -1 : a.queryid > b.queryid ? 1 : 0)
+    )
+    .slice(0, DB_TOP)
+    .map((one, place) => {
+      const text = [...one.query.replace(/\s+/g, " ").trim()].slice(0, DB_TOP_QUERY).join("");
+      const share = totalMs === null || totalMs === 0 ? "none" : (one.ms / totalMs).toFixed(3);
+      return (
+        `tab paint db_top ${head} kind=${kind} rank=${place + 1} ms=${ms(one.ms)} calls=${one.calls} ` +
+        `share=${share} queryid=${one.queryid} query=${JSON.stringify(text)}`
+      );
+    });
+}

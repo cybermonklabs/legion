@@ -12,7 +12,8 @@
 // CPU profile of the first paint, recorded through the DevTools protocol (startProfile,
 // stopProfile), each frame placed in its source through a source map (sourceMapLookup,
 // sourceFileName, sourceMapsOf), its samples within the window summed by function and by source
-// file (profileOf), and its lines (profileLines), over a profile written by hand.
+// file (profileOf), and its lines (profileLines), over a profile written by hand; and the
+// statements of most database time in a paint's reading (dbTopLines).
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,10 +25,12 @@ import {
   busyIn,
   type CallFrame,
   type CDPSession,
+  type Counted,
   type CpuProfile,
   chromiumAtLeast,
   codeCacheOf,
   cpuOf,
+  dbTopLines,
   inFirstScreen,
   judge,
   judgedByRule,
@@ -964,5 +967,56 @@ describe("the first paint's CPU profile", () => {
     expect(lines.filter((line) => line.includes(" kind=fn "))).toHaveLength(40);
     expect(lines.filter((line) => line.includes(" kind=file "))).toHaveLength(30);
     expect(lines.at(-1)).toContain(" sampled_ms=45.0 ");
+  });
+});
+
+describe("dbTopLines", () => {
+  const head = "case=84d-author rate=stated";
+  const statement = (queryid: string, ms: number, calls: number, query = `select ${queryid}`) => ({
+    queryid,
+    query,
+    calls,
+    ms,
+  });
+
+  test("the three statements of most time, ties by more calls and then by queryid, each with its share", () => {
+    const rows: Counted[] = [
+      statement("1", 20, 1),
+      statement("7", 20, 5),
+      statement("-5", 30, 2),
+      statement("3", 20, 5),
+    ];
+    const total = rows.reduce((n, one) => n + one.ms, 0);
+    const lines = dbTopLines(head, "first_paint", rows, total);
+    expect(lines).toEqual([
+      `tab paint db_top ${head} kind=first_paint rank=1 ms=30.0 calls=2 share=0.333 queryid=-5 query="select -5"`,
+      `tab paint db_top ${head} kind=first_paint rank=2 ms=20.0 calls=5 share=0.222 queryid=3 query="select 3"`,
+      `tab paint db_top ${head} kind=first_paint rank=3 ms=20.0 calls=5 share=0.222 queryid=7 query="select 7"`,
+    ]);
+    // The statement of one call is cut, so the lines name less than the set's whole time.
+    expect(30 + 20 + 20).toBeLessThan(total);
+  });
+
+  test("fewer than three statements give as many lines, none give none, and a total unread or 0 gives no share", () => {
+    expect(dbTopLines(head, "narrowed", [statement("9", 4, 1), statement("8", 6, 3)], 10)).toEqual([
+      `tab paint db_top ${head} kind=narrowed rank=1 ms=6.0 calls=3 share=0.600 queryid=8 query="select 8"`,
+      `tab paint db_top ${head} kind=narrowed rank=2 ms=4.0 calls=1 share=0.400 queryid=9 query="select 9"`,
+    ]);
+    expect(dbTopLines(head, "narrowed", [], null)).toEqual([]);
+    expect(dbTopLines(head, "narrowed", [statement("9", 0, 1)], 0)).toEqual([
+      `tab paint db_top ${head} kind=narrowed rank=1 ms=0.0 calls=1 share=none queryid=9 query="select 9"`,
+    ]);
+    expect(dbTopLines(head, "narrowed", [statement("9", 2, 1)], null)[0]).toContain(" share=none ");
+  });
+
+  test("a statement's text, its whitespace collapsed to one space, cut at 200 characters, a JSON string", () => {
+    const long = `\n  select "day",\n\t\tcount(*)  from eval_days where ${"x".repeat(300)}`;
+    const [line = ""] = dbTopLines(head, "first_paint", [statement("4", 1, 1, long)], 1);
+    const text = `select "day", count(*) from eval_days where ${"x".repeat(300)}`.slice(0, 200);
+    expect(text).toHaveLength(200);
+    expect(line).toBe(
+      `tab paint db_top ${head} kind=first_paint rank=1 ms=1.0 calls=1 share=1.000 queryid=4 query=${JSON.stringify(text)}`
+    );
+    expect(line).toContain('query="select \\"day\\", count(*) from');
   });
 });

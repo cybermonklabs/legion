@@ -173,6 +173,12 @@
 // delivery view's snapshot arrived and was parsed), the server's time for its read and its
 // snapshot's (its statements and the server's own work between them, from the snapshot's begin to
 // its commit), and when its snapshot arrived and was parsed (the ruling's item 3).
+// Beside every case's database line, plain and split alike, its `RESULT tab paint db_top
+// kind=first_paint` lines name the three statements of most execution time among those its db_ms
+// sums (the catalogue's set aside, the same reading), each with its calls, its share of db_ms, its
+// queryid and its text (lib.ts's dbTopLines); in the author case, where the narrowed read ran
+// within the paint's reading, wholly or in part, `kind=narrowed` lines name the three of the
+// narrowed read alone, each with its share of narrowed_read_db_ms.
 // Budgets (spec R4, R17; k4 and k19), each time the timed load's judged one: the first paint
 // within 400 ms of the navigation; every section drawn within 2 s of it, with no scroll; the
 // narrowed cards drawn within 2 s of it; no section's box a size other than the one it was first
@@ -187,7 +193,8 @@
 // machine type or CPU model fails nothing. A bundle load alone over 400 ms fails nothing: its line
 // goes to the architect with its numbers (ledger item 62). Each line is a RESULT, each missed budget
 // a FAIL, and the step exits 3 (lib.ts's MISSED_EXIT) when any FAIL was printed; the boot's, the
-// split's, the payload split's, the narrowed read's and the RECORD lines' fields judge nothing.
+// split's, the payload split's, the narrowed read's, the db_top and the RECORD lines' fields judge
+// nothing.
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -204,6 +211,7 @@ import {
   chromiumAtLeast,
   counted,
   database,
+  dbTopLines,
   deflateWire,
   exitStatus,
   type Frame,
@@ -1054,6 +1062,18 @@ result(
     `statements=${own(atPaint).length} catalogued_statements_set_aside=${atPaint.length - own(atPaint).length} ` +
     `api_requests=${apiRequests.length} eval_detail_reads=${detailReads.length}`
 );
+// The statements of most database time in the paint (the header): db_ms's own, and in the author
+// case, where the narrowed read ran within the paint's reading, the narrowed read alone's.
+for (const line of dbTopLines(`case=${which} rate=${rate}`, "first_paint", own(atPaint), dbMs))
+  result(line);
+if (chosen.narrowed && (narrowedInPaint === "whole" || narrowedInPaint === "part"))
+  for (const line of dbTopLines(
+    `case=${which} rate=${rate}`,
+    "narrowed",
+    alone ?? [],
+    narrowedReadDbMs
+  ))
+    result(line);
 for (const one of own(atPaint)
   .sort((a, b) => b.ms - a.ms)
   .slice(0, 12)) {
