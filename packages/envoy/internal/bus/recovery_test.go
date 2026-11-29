@@ -207,11 +207,12 @@ func TestSubOK_NoSubscription(t *testing.T) {
 
 // Publish bounds its wait for a replacement connection when NATS is gone by publishBound, and ends
 // at that bound rather than after the replacement dial's ten tries, whose waits after each refused
-// dial (connectRetryWait) add up to twice the bound. The bound and those waits run on the client's
-// clock (WithClock, and WithPublishAcknowledgementClock for the JetStream path's own bound), a fake
-// the row moves past each wait the dial arms before the bound, then to just before the bound, where
-// the publish is still waiting, and then to the bound, where it ends with the bound's error. The
-// recovery the close starts dials a replacement too, its waits on the same clock.
+// dial (connectRetryWait) add up to twice the bound. The bound runs on the client's clock
+// (WithClock, and WithPublishAcknowledgementClock for the JetStream path's own bound) and those
+// waits on its dial clock (WithDialClock), all three one fake, which the row moves past each wait
+// the dial arms before the bound, then to just before the bound, where the publish is still
+// waiting, and then to the bound, where it ends with the bound's error. The recovery the close
+// starts dials a replacement too, its waits on the same dial clock.
 func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
 	t.Parallel()
 	// Publish routes each topic to its transport (bus.Client.UsesCoreTransport), so both cases are
@@ -229,7 +230,7 @@ func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
 			srv, uri := startNATS(t)
 			start := time.Now()
 			clock := clocktest.New(start)
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithClock(clock), bus.WithPublishAcknowledgementClock(clock))
+			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithClock(clock), bus.WithPublishAcknowledgementClock(clock), bus.WithDialClock(clock))
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
