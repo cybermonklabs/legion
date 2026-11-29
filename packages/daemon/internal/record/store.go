@@ -3625,6 +3625,17 @@ func (s *Postgres) QueuedMergeForwardAsk(ctx context.Context, tx pgx.Tx, issue s
 	return queued, nil
 }
 
+// QueuedConflictNotice checks the outbox for the same issue, conflict, and recipient.
+func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue string, role claim.Token, conflict ConflictDelivery) (bool, error) {
+	var queued bool
+	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2
+		and payload->>'role' = $3 and payload->'conflict' = $4::jsonb)`,
+		string(OutboxKindRoleMessage), issue, string(role), conflict).Scan(&queued); err != nil {
+		return false, fmt.Errorf("read the queued conflict notices of %s: %w", issue, err)
+	}
+	return queued, nil
+}
+
 // outboxColumns is an outbox row as scanOutbox reads it. held_by_pause is read as 0 for the null
 // of a row no pause held (OutboxRow.HeldByPause), and the three state columns are null on every
 // row but a committed state row's (OutboxRow.StateSeq).

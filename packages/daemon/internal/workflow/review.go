@@ -366,21 +366,17 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	return intake.Result{}, err
 }
 
-// tellConfirmedConflict informs the role that owns the current step if no merge-forward message
-// already does. The mark and the outbox row commit together. The head, not the base tip or phase,
-// is the key, so another push to the base or a successful read between conflicts cannot repeat it.
+// tellConfirmedConflict assigns one informational notice to the current phase owner. The
+// assignment and its held row commit together. Only the outbox records delivery on a launch.
 func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
-	if !record.InWorkflow(issue) || pr.HeadSHA == "" {
+	if !conflictNoticeOwed(issue, pr) {
 		return nil
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	if _, asked := record.OwedMergeForward(*pr, record.StandsAt(issue)); asked {
-		return nil
-	}
-	id := fmt.Sprintf("%s:%s:%d:%s", issue.Key, pr.Repo, pr.Number, pr.HeadSHA)
-	fresh, err := e.store.MarkProcessed(ctx, tx, "pr-conflict-told", id)
+	notice := conflictNoticePayload(issue, pr)
+	fresh, err := e.store.MarkProcessed(ctx, tx, conflictNoticeQueued, conflictNoticeHead(issue.Key, notice))
 	if err != nil || !fresh {
 		return err
 	}
@@ -399,7 +395,10 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, issue rec
 	}
 	body := record.ConflictNotice(pr)
 	for _, to := range addressed {
-		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body}); err != nil {
+		if _, err := e.store.MarkProcessed(ctx, tx, conflictNoticeOwner, conflictNoticeAssignment(issue.Key, notice, to.token)); err != nil {
+			return err
+		}
+		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body, Conflict: &notice}); err != nil {
 			return err
 		}
 	}

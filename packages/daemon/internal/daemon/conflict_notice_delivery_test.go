@@ -1,0 +1,70 @@
+package daemon
+
+import (
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+func TestConflictNoticeWaitsForThePhaseOwner(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	publisher := &holderPublisher{}
+	runner, sup, pool, _ := mergeForwardRunner(t, publisher, nil)
+	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+	sup.OnDurableState((&workflowRuntime{pool: pool, records: runner.records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
+	topic := notify.RoleTopicPrefix + string(mustClaimToken(t, key, claim.RoleTester))
+	publisher.setAbsent(topic)
+	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
+		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
+		Rules: &record.BaseRules{Required: []string{"ci"}}, ReadAt: time.Now().Add(-2 * time.Minute)}
+	applyFact(t, pool, "github", "conflict-first", read, engine)
+	read.ReadAt = read.ReadAt.Add(time.Minute)
+	applyFact(t, pool, "github", "conflict-second", read, engine)
+	drainAt(t, runner, 0, "the conflict was confirmed before the tester started")
+	if _, delivered := publisher.snapshot(); len(delivered) != 0 {
+		t.Fatalf("published %+v before a session held the tester role", delivered)
+	}
+
+	token := launchedClaim(t, sup, key, key, claim.RoleTester)
+	machine, ok := sup.Machine(token)
+	if !ok {
+		t.Fatal("the tester has no claim")
+	}
+	publisher.setAbsent()
+	publisher.holdBy(func() string { return machine.Claim().Session })
+	drainAt(t, runner, 4*time.Minute, "the tester's launch holds the role")
+	read.ReadAt = read.ReadAt.Add(time.Minute)
+	applyFact(t, pool, "github", "conflict-repeat", read, engine)
+	drainAt(t, runner, 8*time.Minute, "another read of the same conflict")
+	_, delivered := publisher.snapshot()
+	want := record.ConflictNotice(&record.PullRequest{Repo: "acme/widgets", Number: 86, HeadSHA: "sha-1", Base: "main"})
+	if len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != want {
+		t.Fatalf("delivered %+v, want one conflict notice to the tester once its session holds the role", delivered)
+	}
+
+	if err := endedAndRetried(machine, true); err != nil {
+		t.Fatal(err)
+	}
+	drainAt(t, runner, 12*time.Minute, "a later tester launch holds the role")
+	drainAt(t, runner, 16*time.Minute, "the later launch has already been told")
+	if _, delivered := publisher.snapshot(); len(delivered) != 2 || delivered[1].topic != topic || delivered[1].message != want {
+		t.Fatalf("delivered %+v, want one notice at each of the two launches", delivered)
+	}
+
+	if err := endedAndRetried(machine, true); err != nil {
+		t.Fatal(err)
+	}
+	applyFact(t, pool, "github", "head-replaced", intake.PullRequestSynchronized{
+		Repo: read.Repo, Number: read.Number, Branch: "legion/" + key, Base: read.Base, HeadSHA: "sha-2", Before: read.HeadSHA,
+	}, engine)
+	drainAt(t, runner, 20*time.Minute, "the queued conflict no longer applies")
+	if _, delivered := publisher.snapshot(); len(delivered) != 2 {
+		t.Fatalf("delivered %+v after the head moved, want no stale notice", delivered)
+	}
+}

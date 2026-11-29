@@ -1865,12 +1865,24 @@ func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemov
 // exception is a row a project's pause held for a role a pause stopped: without the pause the role
 // would have had the message, so the row is published to the role after the resume, and that
 // publish wakes it (internal/daemon's outbox.roleMessage, R4 of dispatch://INFRA-3759).
+// A conflict notice describes an ongoing conflict, not a past event. Its row waits for
+// the recipient's session and is checked against the current issue and pull request.
 type RoleMessage struct {
-	Role string `json:"role"`
-	Body string `json:"body"`
+	Role     string            `json:"role"`
+	Body     string            `json:"body"`
+	Conflict *ConflictDelivery `json:"conflict,omitempty"`
 }
 
 func (RoleMessage) OutboxKind() OutboxKind { return OutboxKindRoleMessage }
+
+// ConflictDelivery identifies the conflict and phase a role message still applies to.
+type ConflictDelivery struct {
+	Generation uint64      `json:"generation"`
+	Phase      phase.Phase `json:"phase"`
+	Repo       string      `json:"repo"`
+	Number     int         `json:"number"`
+	Head       string      `json:"head"`
+}
 
 // GatedStepsPublish is the design-gate steps the deployment gates, written onto the Dispatch
 // project row so a person reading Dispatch sees what holds a tree's work without reading the
@@ -3481,6 +3493,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.Body == "" {
 			return fmt.Errorf("role message requires body")
+		}
+		if c := value.Conflict; c != nil {
+			if _, valid := claim.Token(value.Role).Role(); !valid || c.Generation == 0 ||
+				c.Phase == "" || c.Repo == "" || c.Number <= 0 || c.Head == "" {
+				return fmt.Errorf("conflict notice requires a role token, generation, phase, repository, pull request and head")
+			}
 		}
 	case GatedStepsPublish:
 		if value.Project == "" {

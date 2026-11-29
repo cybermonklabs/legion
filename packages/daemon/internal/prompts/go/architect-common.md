@@ -54,7 +54,9 @@ The issue keeps the phase the notice names.
 The reason is `merge-next` in `merging`, `base-rules-unread` when the rules could not be read, `base-requires-current` for a strict rule, or `required-check-not-green` when a required check lacks a green result.
 The daemon asks the implementer before `merging` and the merger in `merging`.
 An active testing or review round continues for all of these reasons.
-When no merge is requested, the daemon tells the phase owner once per head, including the owning architect when no worker owns the phase.
+When no merge is requested, the daemon waits for the phase owner's session and tells it once for that head.
+The owning architect receives the notice when no worker owns the phase.
+A later launch receives the notice only while the same conflict and phase still apply.
 If a reviewer completes its technical review but required CI cannot run on the conflicting head, the daemon can request the merge without advancing the issue.
 The technical review is not an approval.
 Do not accept code with failed required checks.
