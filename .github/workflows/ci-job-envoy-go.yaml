@@ -208,7 +208,7 @@ jobs:
       # why: docs/testing.md#which-tests-a-ci-job-ran
       - name: Check the job kept go test events
         if: always()
-        run: compgen -G "$RUNNER_TEMP/go-test-events/*.jsonl" >/dev/null || { echo "::error::this job kept no test2json events, as $RUNNER_TEMP/go-test-events holds no *.jsonl file"; exit 1; }
+        uses: ./.github/actions/go-test-events-check
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
@@ -366,7 +366,7 @@ jobs:
       # why: docs/testing.md#which-tests-a-ci-job-ran
       - name: Check the job kept go test events
         if: always()
-        run: compgen -G "$RUNNER_TEMP/go-test-events/*.jsonl" >/dev/null || { echo "::error::this job kept no test2json events, as $RUNNER_TEMP/go-test-events holds no *.jsonl file"; exit 1; }
+        uses: ./.github/actions/go-test-events-check
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
@@ -479,7 +479,7 @@ jobs:
       # why: docs/testing.md#which-tests-a-ci-job-ran
       - name: Check the job kept go test events
         if: always()
-        run: compgen -G "$RUNNER_TEMP/go-test-events/*.jsonl" >/dev/null || { echo "::error::this job kept no test2json events, as $RUNNER_TEMP/go-test-events holds no *.jsonl file"; exit 1; }
+        uses: ./.github/actions/go-test-events-check
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
@@ -627,7 +627,7 @@ jobs:
       # why: docs/testing.md#which-tests-a-ci-job-ran
       - name: Check the job kept go test events
         if: always()
-        run: compgen -G "$RUNNER_TEMP/go-test-events/*.jsonl" >/dev/null || { echo "::error::this job kept no test2json events, as $RUNNER_TEMP/go-test-events holds no *.jsonl file"; exit 1; }
+        uses: ./.github/actions/go-test-events-check
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
@@ -799,7 +799,7 @@ jobs:
       # why: docs/testing.md#which-tests-a-ci-job-ran
       - name: Check the job kept go test events
         if: always()
-        run: compgen -G "$RUNNER_TEMP/go-test-events/*.jsonl" >/dev/null || { echo "::error::this job kept no test2json events, as $RUNNER_TEMP/go-test-events holds no *.jsonl file"; exit 1; }
+        uses: ./.github/actions/go-test-events-check
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload

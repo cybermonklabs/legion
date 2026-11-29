@@ -264,7 +264,7 @@ CACHE_RESTORE_STEP = "Run actions/cache/restore"
 # The steps that are neither setup nor test: what runs after the tests to report and clean up.
 # Every other step is a test step; in envoy-go-checks those are the harness steps, which start
 # the pool's harnesses, and the pool's wait step, which waits for them.
-NOT_TEST_STEP_NAMES = ("Stop containers", "Complete job")
+NOT_TEST_STEP_NAMES = ("Check the job kept go test events", "Stop containers", "Complete job")
 NOT_TEST_STEP_PREFIXES = ("Post ", "Report ", "Upload ")
 
 NUMERIC = "numeric"
