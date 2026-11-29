@@ -29,6 +29,10 @@ const RequestDeadline = 45 * time.Second
 // waiting for the answer.
 const RequestWriteMargin = 15 * time.Second
 
+// HeaderApproverBrowser is set to "true" by Dispatch when it relays a lookup or decision from
+// a human caller. The broker accepts it only from a caller with the relaysDecisions power.
+const HeaderApproverBrowser = "Dispatch-Approver-Browser"
+
 // PendingEntry is one undecided record in GET /v1/pending's answer: one a decision may still
 // settle, or one whose deadline passed before anybody decided it.
 type PendingEntry struct {

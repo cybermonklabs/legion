@@ -116,11 +116,24 @@ type Token struct {
 	// CredentialExpiresAt is when that credential lapses (oauthwire.ExtraCredentialExpiresAt),
 	// zero where the answer carries none.
 	CredentialExpiresAt time.Time
+	// Scope is the space-separated OAuth scope the broker granted, empty if it granted none.
+	Scope string
+	// ApproveRequest is the box sign-in's approve request, nil if the answer carries none.
+	ApproveRequest *ApproveRequest
 	// renewsAt is when the client trades again for this token: renewalAt as of the moment it
 	// landed, set by read from the same now as Expiry. Token answers the token until then, Run
 	// sleeps until then, and RenewalAt answers it. It is the client's own reckoning, no member of
 	// the broker's answer, so testdata/wire.json names it nowhere.
 	renewsAt time.Time
+}
+
+// ApproveRequest is a box sign-in's request for approve. Code, ExpiresAt and VerificationURI
+// are set only on the trade that opens the request. Later trades carry State alone.
+type ApproveRequest struct {
+	State           string
+	Code            string
+	ExpiresAt       time.Time
+	VerificationURI string
 }
 
 // RefusedError is a trade the broker refused: a plain error naming what it said. Almost every
@@ -309,6 +322,9 @@ type Config struct {
 	// written. Empty sends no parameter. The broker refuses a cut beside any scope but
 	// oauthwire.ScopeRead.
 	AsOf string
+	// ApproveRequest sends approve=true to ask for approve on a new box sign-in. Leave it
+	// unset on the client that polls for the decision.
+	ApproveRequest bool
 	// HTTP is the client every call goes through; nil is http.DefaultClient. The DPoP proof is
 	// signed by a transport this client wraps around it, so a caller passing its own client
 	// keeps its timeout and its dialler.
@@ -335,13 +351,14 @@ type Client struct {
 	// noLauncherCredential is Config.NoLauncherCredential: this trade declines the credential.
 	noLauncherCredential bool
 	// scope and asOf are Config.Scope and Config.AsOf, each sent only when set.
-	scope       string
-	asOf        string
-	http        *http.Client
-	log         *slog.Logger
-	renewBefore time.Duration
-	now         func() time.Time
-	after       func(time.Duration) <-chan time.Time
+	scope          string
+	asOf           string
+	approveRequest bool
+	http           *http.Client
+	log            *slog.Logger
+	renewBefore    time.Duration
+	now            func() time.Time
+	after          func(time.Duration) <-chan time.Time
 	// wake carries a Wake to the renewal loop's sleep, one slot deep: the instruction is "trade
 	// now", which two of are one.
 	wake chan struct{}
@@ -391,6 +408,7 @@ func New(cfg Config) (*Client, error) {
 		noLauncherCredential: cfg.NoLauncherCredential,
 		scope:                cfg.Scope,
 		asOf:                 cfg.AsOf,
+		approveRequest:       cfg.ApproveRequest,
 		http:                 cfg.HTTP,
 		log:                  cfg.Log,
 		renewBefore:          cfg.RenewBefore,
@@ -735,6 +753,9 @@ func (c *Client) trade(ctx context.Context) (*Token, error) {
 	if c.asOf != "" {
 		form.Set(oauthwire.FormAsOf, c.asOf)
 	}
+	if c.approveRequest {
+		form.Set(oauthwire.FormApprove, "true")
+	}
 	if c.noLauncherCredential {
 		// Sent only to decline: an absent parameter asks, so a broker that has never heard of
 		// this parameter answers a client that does ask exactly as it always has.
@@ -772,8 +793,15 @@ type tokenAnswer struct {
 	RefreshToken        string      `json:"refresh_token"`
 	CredentialID        string      `json:"credential_id"`
 	CredentialExpiresAt string      `json:"credential_expires_at"`
-	Error               string      `json:"error"`
-	ErrorDescription    string      `json:"error_description"`
+	Scope               string      `json:"scope"`
+	ApproveRequest      *struct {
+		State           string          `json:"state"`
+		Code            string          `json:"code"`
+		ExpiresAt       json.RawMessage `json:"expires_at"`
+		VerificationURI string          `json:"verification_uri"`
+	} `json:"approve_request"`
+	Error            string `json:"error"`
+	ErrorDescription string `json:"error_description"`
 }
 
 // post sends one trade and reads the answer. A refusal the broker answered with an OAuth error
@@ -942,6 +970,7 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 		TokenType:    answer.TokenType,
 		Expiry:       now.Add(time.Duration(seconds) * time.Second),
 		CredentialID: answer.CredentialID,
+		Scope:        answer.Scope,
 	}
 	if answer.CredentialExpiresAt != "" {
 		expires, err := time.Parse(time.RFC3339, answer.CredentialExpiresAt)
@@ -949,6 +978,27 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 			return nil, fmt.Errorf("the broker at %s answered a %s that is no RFC 3339 time (%s)", shown, oauthwire.ExtraCredentialExpiresAt, quoted(answer.CredentialExpiresAt))
 		}
 		token.CredentialExpiresAt = expires.UTC()
+	}
+	if request := answer.ApproveRequest; request != nil {
+		switch request.State {
+		case oauthwire.ApproveRequestPending, oauthwire.ApproveRequestApproved,
+			oauthwire.ApproveRequestRefused, oauthwire.ApproveRequestExpired:
+		default:
+			return nil, fmt.Errorf("the broker at %s answered an invalid %s.state", shown, oauthwire.ExtraApproveRequest)
+		}
+		parsed := &ApproveRequest{State: request.State, Code: request.Code, VerificationURI: request.VerificationURI}
+		if request.ExpiresAt != nil {
+			var value string
+			if err := json.Unmarshal(request.ExpiresAt, &value); err != nil {
+				return nil, fmt.Errorf("the broker at %s answered a %s.expires_at that is no RFC 3339 time", shown, oauthwire.ExtraApproveRequest)
+			}
+			expires, err := time.Parse(time.RFC3339, value)
+			if err != nil {
+				return nil, fmt.Errorf("the broker at %s answered a %s.expires_at that is no RFC 3339 time", shown, oauthwire.ExtraApproveRequest)
+			}
+			parsed.ExpiresAt = expires.UTC()
+		}
+		token.ApproveRequest = parsed
 	}
 	// Worked out once the credential's expiry is read, which it reads too (renewalAt).
 	token.renewsAt = c.renewalAt(token, now)

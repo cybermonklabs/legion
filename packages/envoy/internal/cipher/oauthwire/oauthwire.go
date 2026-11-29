@@ -93,6 +93,17 @@ const (
 	// ExtraCredentialExpiresAt is the token answer's field holding that credential's expiry
 	// (RFC 3339).
 	ExtraCredentialExpiresAt = "credential_expires_at"
+	// ExtraApproveRequest carries the state of a box sign-in's approve request. Only the trade
+	// that opens the request receives its code, expiry and verification URI.
+	ExtraApproveRequest = "approve_request"
+	// ApproveRequestPending is a request that awaits the person's decision.
+	ApproveRequestPending = "pending"
+	// ApproveRequestApproved is a request the person confirmed.
+	ApproveRequestApproved = "approved"
+	// ApproveRequestRefused is a request the person denied.
+	ApproveRequestRefused = "refused"
+	// ApproveRequestExpired is a request whose deadline passed without a decision.
+	ApproveRequestExpired = "expired"
 	// ExtraDispatchScopes is the token answer's field holding a Dispatch sign-in's approved
 	// scopes, a JSON array of none or more of ConsentableScopes, on each answer of its device code
 	// grant and its refresh grant. A machine login's answers carry none. The login's session
@@ -143,6 +154,9 @@ const (
 	// the broker refuses any other cut invalid_request, naming this parameter. The token keeps the
 	// cut, and its introspection answer names it (Introspection.AsOf).
 	FormAsOf = "as_of"
+	// FormApprove asks to open an approve request on the first trade of a box sign-in.
+	// "true" is the only accepted value. This is not an OAuth scope parameter.
+	FormApprove = "approve"
 	// HeaderDPoPHolder is the request header of a read trade's second proof: a JWT of the DPoP
 	// shape (typ dpop+jwt, ES256, the P-256 key it is signed with embedded as jwk, htm, htu,
 	// iat and jti, and the server's nonce when it asks for one) over the same request as the
