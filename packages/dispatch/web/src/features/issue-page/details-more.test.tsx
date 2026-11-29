@@ -746,6 +746,79 @@ test("an Unsubscribe that goes with its agent hands the focus on only where the 
   }
 });
 
+// The Confirm dialog gives the focus back to the Unsubscribe the reader pressed, and the row hands
+// it on as that Unsubscribe goes with its agent. Here the reader moves on while the write is out,
+// to a control outside the row, and a live update takes that control away: the focus falls to the
+// page's body, a loss no press of the reader's caused. The row named the Unsubscribe as the control
+// the focus was last on and never forgot it as the focus left the row, so once the write landed
+// it took the focus off the body and gave it to the next agent's Unsubscribe.
+test("an Unsubscribe whose write lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
+  const tester: Subscriber = { ...SUBSCRIBER, session_id: "tester", title: "Tester" };
+  const reviewer: Subscriber = { ...SUBSCRIBER, session_id: "reviewer", title: "Reviewer" };
+  let subscribed = [SUBSCRIBER, tester, reviewer];
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
+    async () => subscribed
+  );
+  // The write is held until the case lets it land.
+  const written = Promise.withResolvers<void>();
+  const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(
+    async (_key, session) => {
+      await written.promise;
+      subscribed = subscribed.filter((one) => one.session_id !== session);
+    }
+  );
+  const view = renderPeople();
+  // A control outside the Subscribers row, which the reader moves to and a live update takes away.
+  const elsewhere = document.body.appendChild(document.createElement("button"));
+  elsewhere.textContent = "Elsewhere";
+  try {
+    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
+    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:3`));
+    await userEvent.click(subscribers);
+    const [, testerOff, reviewerOff] = screen.getAllByRole("button", { name: "Unsubscribe" });
+    if (testerOff === undefined || reviewerOff === undefined) {
+      throw new Error("the tester's and the reviewer's Unsubscribe are not drawn");
+    }
+    await userEvent.click(testerOff);
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" })
+    );
+    await waitFor(() =>
+      expect(unsubscribeIssueSession).toHaveBeenLastCalledWith(KEY, "tester", keyedAttempt)
+    );
+    expect(
+      document.activeElement,
+      "the Confirm dialog did not give the focus back to the tester's Unsubscribe"
+    ).toBe(testerOff);
+
+    act(() => elsewhere.focus());
+    act(() => elsewhere.remove());
+    expect(
+      document.activeElement,
+      "the control the reader moved to went, and the focus did not fall to the page's body"
+    ).toBe(document.body);
+
+    await act(async () => {
+      written.resolve();
+      await written.promise;
+    });
+    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:2`));
+    expect(testerOff.isConnected, "the tester's Unsubscribe stayed").toBe(false);
+    expect(reviewerOff.isConnected, "the reviewer's Unsubscribe left the page").toBe(true);
+    await nextFrame();
+    expect(
+      document.activeElement,
+      "the tester's Unsubscribe went after a live update had taken away the control the reader moved to, and the focus left the page's body"
+    ).toBe(document.body);
+  } finally {
+    written.resolve();
+    elsewhere.remove();
+    view.unmount();
+    getIssueSubscribers.mockRestore();
+    unsubscribeIssueSession.mockRestore();
+  }
+});
+
 /** `count` agents subscribed to the issue, numbered from `from` + 1. */
 function subscribedAgents(count: number, from = 0): Subscriber[] {
   return Array.from({ length: count }, (_, index) => ({

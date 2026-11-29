@@ -1820,6 +1820,62 @@ test("Show more pressed by keyboard keeps the focus while its page is read, then
   }
 });
 
+// Show more keeps the focus while its page is read, and hands it on once the page lands where the
+// focus is still on it, or where the press took it to the page's body. Here the reader moves on
+// while the page is out, to a control outside the history, and a live update takes that control
+// away: the focus falls to the page's body, a loss the press did not cause. The history took any
+// focus on the body as the page landed for the press's own, and handed it to the first entry the
+// press drew.
+test("Show more whose page lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
+  const firstPage = pageOf(PAGE_SIZE + 1, 600);
+  const secondPage = Array.from({ length: 200 }, (_, index) => claimAgo(400 - index, index + 201));
+  // The next page is held out until the case lets it land.
+  const older = Promise.withResolvers<DispatchEvent[]>();
+  const reads = [
+    spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
+      options?.before === undefined ? [...firstPage] : older.promise
+    ),
+    spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "listIssueMessages").mockResolvedValue([]),
+    spyOn(api, "listIssueAsks").mockResolvedValue([]),
+  ];
+  // A control outside the history, which the reader moves to and a live update takes away.
+  const elsewhere = document.body.appendChild(document.createElement("button"));
+  elsewhere.textContent = "Elsewhere";
+  let unmount: (() => void) | undefined;
+
+  try {
+    const drawn = drawHistory(undefined);
+    unmount = drawn.unmount;
+    const fetchStatus = () => drawn.queryClient.getQueryState(HISTORY_LOG)?.fetchStatus;
+    const more = await screen.findByRole("button", { name: SHOW_MORE });
+    act(() => more.focus());
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(fetchStatus()).toBe("fetching"));
+    expect(document.activeElement, "Show more lost the focus while its page was read").toBe(more);
+
+    act(() => elsewhere.focus());
+    act(() => elsewhere.remove());
+    expect(
+      document.activeElement,
+      "the control the reader moved to went, and the focus did not fall to the page's body"
+    ).toBe(document.body);
+
+    await act(async () => older.resolve([...secondPage]));
+    await waitFor(() => expect(fetchStatus()).toBe("idle"));
+    await waitFor(() => expect(drawnEntries()).toHaveLength(2 * PAGE_SIZE));
+    expect(
+      document.activeElement,
+      "Show more's page landed after a live update had taken away the control the reader moved to, and the focus left the page's body"
+    ).toBe(document.body);
+  } finally {
+    older.resolve([]);
+    elsewhere.remove();
+    unmount?.();
+    for (const read of reads) read.mockRestore();
+  }
+});
+
 // A second press of a history Retry or of Show more made before React draws the read the first
 // one sent finds the render's `isFetching` still false, so it read again: a read of the next page
 // of a log that holds pages ends the request that is out and sends another. A press while the
@@ -2602,47 +2658,76 @@ test("the control a keyboard press of Show more focused grows wholly below Detai
 // that control is kept in Details' view as the focused one was. Here the first control of the
 // entry the press drew, its author's link, stands for that reference. happy-dom leaves the focus
 // on an element that loses its `href`, so the case's `blur()` stands for Chromium's move: the
-// same `focusout`, after the change. A removed link is handed on the same way: Chromium sends it
-// a `focusout` as it goes, and happy-dom, as a browser may, sends none and puts the focus on the
-// body, so that case proves the path of a removal heard only by the mutation observer. The browser
-// row of `e2e/issue-page-m.e2e.ts` proves Chromium's own.
-for (const [change, take] of [
-  [
-    "turns into plain words",
-    (link: HTMLElement) => {
-      link.removeAttribute("href");
-      link.blur();
-    },
-  ],
-  ["leaves the entry", (link: HTMLElement) => link.remove()],
-] as const) {
-  test(`a keyboard press of Show more whose focused link then ${change} moves the focus to the entry's next control and keeps it in Details' view`, async () => {
-    const { box, entry, focused, resize, restore } = await pressedToFoot();
+// same `focusout`, after the change. The browser row of `e2e/issue-page-m.e2e.ts` proves
+// Chromium's own.
+test("a keyboard press of Show more whose focused link then turns into plain words moves the focus to the entry's next control and keeps it in Details' view", async () => {
+  const { box, entry, focused, resize, restore } = await pressedToFoot();
 
-    try {
-      const row = focused.closest<HTMLElement>("[data-history-entry]");
-      const next = row?.querySelectorAll<HTMLElement>("a[href], button:not(:disabled)")[1];
-      if (!(focused instanceof HTMLAnchorElement) || next === undefined) {
-        throw new Error("the press did not focus a link of an entry with a control after it");
-      }
-      await act(async () => {
-        take(focused);
-      });
-      expect(
-        document.activeElement,
-        "the focus fell to the page's body when the focused link left the entry"
-      ).toBe(next);
-      const before = box.scrollTop;
-      resize(entry, ROW_HEIGHT + 36);
-      expect(
-        box.scrollTop - before,
-        "the control the focus went on to grew 36 px below Details' view, and Details did not follow it"
-      ).toBe(36);
-    } finally {
-      restore();
+  try {
+    const row = focused.closest<HTMLElement>("[data-history-entry]");
+    const next = row?.querySelectorAll<HTMLElement>("a[href], button:not(:disabled)")[1];
+    if (!(focused instanceof HTMLAnchorElement) || next === undefined) {
+      throw new Error("the press did not focus a link of an entry with a control after it");
     }
-  });
-}
+    await act(async () => {
+      focused.removeAttribute("href");
+      focused.blur();
+    });
+    expect(
+      document.activeElement,
+      "the focus fell to the page's body when the focused link turned into plain words"
+    ).toBe(next);
+    const before = box.scrollTop;
+    resize(entry, ROW_HEIGHT + 36);
+    expect(
+      box.scrollTop - before,
+      "the control the focus went on to grew 36 px below Details' view, and Details did not follow it"
+    ).toBe(36);
+  } finally {
+    restore();
+  }
+});
+
+// A link a press of Show more focused can also leave the page with its entry still standing: a
+// live update draws the words it stands in again, and the renderer puts new elements in place of
+// the old ones (`useRenderedMarkdown`), or draws the entry anew. Chromium sends the link a
+// `focusout` that names no next element as it goes, and the focus falls to the page's body: a
+// change the reader did not make took it there, and it stays there, with Details where it stood.
+// The history found the entry again by its id and handed the focus to its first control left,
+// bringing that control into Details' view and keeping it there as it grew. Here the first
+// control of the entry the press drew, its author's link, stands for a link in the words, and the
+// case sends it Chromium's `focusout` as it takes it out of the page.
+test("a keyboard press of Show more whose focused link then leaves the page with its entry standing leaves the focus on the body", async () => {
+  const { box, entry, focused, resize, restore } = await pressedToFoot();
+
+  try {
+    const row = focused.closest<HTMLElement>("[data-history-entry]");
+    const next = row?.querySelectorAll<HTMLElement>("a[href], button:not(:disabled)")[1];
+    if (!(focused instanceof HTMLAnchorElement) || next === undefined) {
+      throw new Error("the press did not focus a link of an entry with a control after it");
+    }
+    const before = { box: box.scrollTop, window: window.scrollY };
+    await act(async () => {
+      focused.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+      focused.remove();
+    });
+    expect(row?.isConnected, "the entry left the page with the link").toBe(true);
+    expect(
+      document.activeElement,
+      "the focused link left the page with its entry standing, and the focus left the page's body"
+    ).toBe(document.body);
+    resize(entry, ROW_HEIGHT + 36);
+    expect(document.activeElement, "the focus left the page's body as the entry grew").toBe(
+      document.body
+    );
+    expect(
+      { box: box.scrollTop, window: window.scrollY },
+      "Details or the page scrolled after the focused link left the page"
+    ).toEqual(before);
+  } finally {
+    restore();
+  }
+});
 
 // The press reads the log's next page, which adds ten files to the run of uploads drawn last, in
 // view above Show more, and draws the next entries under that run. The run grows to 440 px, so

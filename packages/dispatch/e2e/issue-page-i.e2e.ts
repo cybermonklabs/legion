@@ -47,7 +47,7 @@ import {
   patchIssue,
   resolveComment,
 } from "./api";
-import { countDocumentSockets, cursorLabel } from "./editor";
+import { countDocumentSockets, cursorLabel, holdFirstRequest } from "./editor";
 import { nextFrames } from "./frames";
 import {
   seedNoChildren,
@@ -101,8 +101,10 @@ import {
   childRows,
   childrenSection,
   drawnItems,
+  FALLBACK_LINES,
   focusedNodeId,
   focusInside,
+  GONE_COMMENT,
   gapKinds,
   identityBlockBottom,
   idsOf,
@@ -128,6 +130,7 @@ import {
 } from "./issue-page-i";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
+import { onBody } from "./keyboard-issue";
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
@@ -4179,6 +4182,105 @@ test("a comment's address followed from a link while the reader is zoomed elsewh
     ).toHaveCount(0);
     await expectFocusedRowOnScreen(page, "the following", "left the comment's row off screen");
   });
+});
+
+// An address that names an item the outline holds no node of draws the line that says so in the
+// outline's place once the item's read answers (`slots/body.tsx`'s `ItemFallback`). Before the
+// reader's first act since they followed the address the line takes the focus, as the landing on
+// a row does; after it, only where the reader's own Retry took the focus off the page with the
+// failure the line replaces. Here the page opens on the issue's one child's row while the item's
+// read is held, the reader presses a key, and another session then takes the child out of the
+// issue: the page reads the issue again through its live feed, the row goes, and the focus falls
+// to the body, where the line drawn once the read answers leaves it, scrolling nothing. On main
+// the line took any focus on the body for the outline's own loss, wherever the focus had been on
+// the body's box, and moved it to the line's heading. The body is read again two frames later, so
+// a late move fails the row too.
+// SLOW(>=2s): two issues written, one load of an item's address with the item's read held open
+// across a write made in Dispatch, which the page reads through its live feed, and the read then
+// asked again before the page says the item is missing.
+test("a line drawn in the outline's place after a live update took away the row the reader was on leaves the focus on the body", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: PROJECT, name: "Outline" });
+      const issue = await createIssue({ project: PROJECT, title: "An address of a gone comment" });
+      const child = await createIssue({
+        parent: issue.key,
+        project: PROJECT,
+        title: "The child the reader is on",
+      });
+      return { child: child.key, key: issue.key };
+    },
+    async (page, { child, key }) => {
+      // The item's own read is held, as a slow server would hold it; the page asks it again
+      // before it says the item is missing, and those reads go through.
+      const itemRead = await holdFirstRequest(
+        page,
+        new RegExp(`/api/v1/comments/${GONE_COMMENT}(\\?|$)`),
+        { method: "GET" }
+      );
+      await gotoIssue(page, `/issues/${key}/comments/${GONE_COMMENT}`);
+      const held = await itemRead.held;
+      await expectOpeningLanded(page);
+      await expect
+        .poll(() => focusedNodeId(page), { message: "the page opened on no row of the child" })
+        .toBe(child);
+      // The reader's first act since they followed the address: a key that moves nothing.
+      await page.keyboard.press("Shift");
+      expect(await focusedNodeId(page), "the key moved the focus off the child's row").toBe(child);
+
+      // Another session takes the child out of the issue.
+      await patchIssue(child, { parent: null });
+      await expect(childRow(page, child)).toHaveCount(0);
+      await expect
+        .poll(() => onBody(page), "the child's row went and the focus did not fall to the body")
+        .toBe(true);
+      await nextFrames(page);
+      // Every box that scrolls - its scroll size past its client size on an axis whose overflow
+      // is not visible - held as it stands now, so its offsets are read again from the same
+      // element.
+      const boxes = await page.evaluateHandle(() =>
+        Array.from(document.querySelectorAll("*")).filter((element) => {
+          const style = getComputedStyle(element);
+          return (
+            (element.scrollHeight > element.clientHeight && style.overflowY !== "visible") ||
+            (element.scrollWidth > element.clientWidth && style.overflowX !== "visible")
+          );
+        })
+      );
+      const offsets = () =>
+        page.evaluate(
+          (scrolling) => ({
+            boxes: scrolling.map((box) => [box.scrollTop, box.scrollLeft]),
+            window: [window.scrollX, window.scrollY],
+          }),
+          boxes
+        );
+      const before = await offsets();
+
+      await held.continue();
+      const words = FALLBACK_LINES.comment(key);
+      await expect(
+        issuePage(page).getByRole("heading", { exact: true, name: words.heading }),
+        `the address drew no "${words.heading}" in the outline's place`
+      ).toBeVisible();
+      await expect(tree(page), "the outline stayed beside the line").toHaveCount(0);
+      await expect
+        .poll(() => onBody(page), "the focus stayed on the page's body as the line was drawn")
+        .toBe(true);
+      await nextFrames(page);
+      expect(
+        await onBody(page),
+        "the focus left the page's body a frame after the line was drawn"
+      ).toBe(true);
+      expect(await offsets(), "the page or a box in it scrolled as the line was drawn").toEqual(
+        before
+      );
+    }
+  );
 });
 
 // Editing in a node. Enter on a row whose node is a block of one of the issue's documents puts

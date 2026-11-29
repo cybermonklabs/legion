@@ -18,6 +18,7 @@ import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
+import { focusOnDocument, watchFocusLeaving } from "../shell/roving";
 import { overlaps, ViewportAnchor } from "../shell/ViewportAnchor";
 import { issueAsks } from "./agents-only";
 import { DetailsErrorLine, retryRead } from "./details-error";
@@ -513,9 +514,15 @@ export function IssueHistory({
   // press's hold, the controls drawn before it with it, so the press that joins changes nothing of
   // the hand-on; then a focus left on the page moves, and so does one still on that control once
   // what it asked for is drawn, while a read that failed leaves it there, beside the line that
-  // says so. A reader who has put the focus elsewhere by then keeps it there. From the press until
-  // its reads settle, Details keeps the place of the entry next to the pressed control
-  // (`keepEntryBeside`), so the entries drawn under it leave that entry where the reader saw it.
+  // says so. A reader who has put the focus elsewhere by then keeps it there, and so does one
+  // whose focus a change they did not make took to the page: a focus on the page's body says
+  // only that a control went, not which, and a live update can take away a control the reader
+  // moved to while the read was out, where a removal sends no event to tell the two apart. So a
+  // press watches the reader's focus from the press on (`holdPress`): a focus that comes into
+  // anything but the pressed control, or a press on anything else, drops the press, and what it
+  // asked for is then drawn with no hand-on. From the press until its reads settle, Details keeps
+  // the place of the entry next to the pressed control (`keepEntryBeside`), so the entries drawn
+  // under it leave that entry where the reader saw it.
   // The one move of Details a hand-on makes is to bring the element it gives the focus to into
   // Details' view, by the least scroll (`handTo`), and keep it wholly there as it grows
   // (`keepFocusedInView`): the first entry a press draws can stand below the view, as under a new
@@ -533,6 +540,25 @@ export function IssueHistory({
       }
     | { readonly control: Element; readonly kind: "retry" }
   >(undefined);
+  // What ends the watch of the press `pressed` holds (`holdPress`) while it is live.
+  const pressWatch = useRef<(() => void) | null>(null);
+  /** Holds `press` until what it asked for is drawn (`pressed`), and watches the reader's focus
+   *  from the press on (`watchFocusLeaving`): the pressed control keeps the focus while its read
+   *  is out, so a focus that comes into anything else, or a press elsewhere, is the reader moving
+   *  on, and drops the press. The hand-on ends the watch, and so does a press held after it. */
+  const holdPress = (press: NonNullable<typeof pressed.current>) => {
+    pressWatch.current?.();
+    pressed.current = press;
+    pressWatch.current = watchFocusLeaving(
+      (node) => press.control.contains(node),
+      () => {
+        pressWatch.current = null;
+        pressed.current = undefined;
+      }
+    );
+  };
+  // Leaving the page, the history leaves nothing watching the reader's focus.
+  useEffect(() => () => pressWatch.current?.(), []);
   const more = useRef<HTMLButtonElement>(null);
   const failure = useRef<HTMLDivElement>(null);
   const controlsOfList = () => [
@@ -607,6 +633,8 @@ export function IssueHistory({
     const reads = press?.kind === "retry" || press?.reads === true;
     if (press === undefined || (reads && (log.isFetching || pressWaits))) return;
     pressed.current = undefined;
+    pressWatch.current?.();
+    pressWatch.current = null;
     const active = document.activeElement;
     const onPage = active === null || active === document.body;
     const onPressedAfterRead = active === press.control && !(reads && readFailed);
@@ -705,9 +733,11 @@ export function IssueHistory({
             failure.current?.contains(active) === true &&
             pressed.current?.control !== active
           ) {
-            pressed.current = nextPageFailed
-              ? { before: heldParts(), control: active, kind: "more", reads: true }
-              : { control: active, kind: "retry" };
+            holdPress(
+              nextPageFailed
+                ? { before: heldParts(), control: active, kind: "more", reads: true }
+                : { control: active, kind: "retry" }
+            );
           }
           keepEntryBeside(nextPageFailed ? "under" : "above");
           if (nextPageFailed) {
@@ -793,7 +823,7 @@ export function IssueHistory({
             // has ended, and else reads older pages first until it can (`pressReads`, `short`).
             const control = event.currentTarget;
             if (document.activeElement === control && pressed.current?.control !== control) {
-              pressed.current = { before: heldParts(), control, kind: "more", reads: pressReads };
+              holdPress({ before: heldParts(), control, kind: "more", reads: pressReads });
             }
             keepEntryBeside("under");
             if (pressReads) {
@@ -858,16 +888,19 @@ interface HeldParts {
  * (`ViewportAnchor`'s `contentResized`), and this then brings the element's foot into the view.
  * The keeping ends as the focus leaves the element and at the reader's first act, a key, a press,
  * a wheel or a touch (`abortOnReaderAct`; the press that made the hand-on came before it).
- * Where the element stops being a control before the reader acts and the focus falls to nothing
- * with it, the focus goes to the first control left in the entry the element stood in, given by
- * `handOn`, which keeps that control in view the same way. A reference link does so once its
- * target answers that it is missing: its renderer takes its `href` away and leaves its words as
- * plain text (`RefLink`), and Chromium then moves the focus off it to the body, with a `focusout`
- * that names no next element. The entry is found again by its id, as React can draw it anew. A
- * focus that moved to another element, or off an element that is still a control, is the
- * reader's or the page's, and stays there. Chromium sends a removed element a `focusout` too, a
- * browser may send it none, so a removal is also heard from a mutation observer of Details' box;
- * the `focusout` is read once the change that sent it is done.
+ * Where the element stops being a control before the reader acts, still standing in its entry,
+ * and the focus falls to nothing with it, the focus goes to the first control left in that entry,
+ * given by `handOn`, which keeps that control in view the same way: the element's own change is
+ * the end of what the reader's press drew. A reference link does so once its target answers that
+ * it is missing: its renderer takes its `href` away and leaves its words as plain text in the
+ * same element (`RefLink`), and Chromium then moves the focus off it to the body, with a
+ * `focusout` that names no next element, read once the change that sent it is done. An element
+ * that left the page went with a change the reader did not make - a live update that drew its
+ * entry anew or took it away, or painted again the words it stood in (`useRenderedMarkdown`) -
+ * and the focus stays on the page's body, as `components/focus-place.ts` states. A focus that
+ * moved to another element, or off an element that is still a control, is the reader's or the
+ * page's, and stays there too. Where a browser sends a removed element no `focusout`, the next
+ * change of size, the reader's next act or the next hand-on ends the keeping.
  * Returns the keeping, which aborting ends sooner, as the next hand-on does.
  */
 function keepFocusedInView(
@@ -878,18 +911,13 @@ function keepFocusedInView(
 ): AbortController {
   const kept = abortOnReaderAct();
   const entry = element.closest<HTMLElement>(`[${HISTORY_ENTRY_ATTRIBUTE}]`);
-  const entryId = entry?.getAttribute(HISTORY_ENTRY_ATTRIBUTE);
   // The focus has left the element: the keeping ends, and the focus goes on where the element
-  // stopped being a control and took the focus to nothing with it.
+  // stands in its entry but stopped being a control, and took the focus to nothing with it.
   const left = () => {
     if (kept.signal.aborted) return;
     kept.abort();
-    const active = document.activeElement;
-    const stands = element.isConnected && element.matches(ENTRY_CONTROLS);
-    if (entryId == null || stands || (active !== null && active !== document.body)) return;
-    const control = box
-      .querySelector(`[${HISTORY_ENTRY_ATTRIBUTE}="${CSS.escape(entryId)}"]`)
-      ?.querySelector<HTMLElement>(ENTRY_CONTROLS);
+    if (!element.isConnected || element.matches(ENTRY_CONTROLS) || !focusOnDocument()) return;
+    const control = entry?.querySelector<HTMLElement>(ENTRY_CONTROLS);
     if (control != null) handOn(control);
   };
   const sizes = new ResizeObserver(() => {
@@ -903,15 +931,8 @@ function keepFocusedInView(
     const by = nearestScroll(at, view);
     if (by !== 0) scrollBy(by);
   });
-  const removals = new MutationObserver(() => {
-    if (!element.isConnected) left();
-  });
-  kept.signal.addEventListener("abort", () => {
-    sizes.disconnect();
-    removals.disconnect();
-  });
+  kept.signal.addEventListener("abort", () => sizes.disconnect());
   sizes.observe(entry ?? element);
-  if (entryId != null) removals.observe(box, { childList: true, subtree: true });
   element.addEventListener("focusout", () => queueMicrotask(left), { signal: kept.signal });
   return kept;
 }
