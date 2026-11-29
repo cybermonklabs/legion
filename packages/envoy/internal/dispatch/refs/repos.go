@@ -39,9 +39,9 @@ import (
 // head to the repository the same event or GitHub answer names the pull request in, both as given.
 // A fork whose name is a pair's old name would otherwise be the repository's own head, and after
 // an owner-to-owner transfer the former owner's fork has exactly that name. An event whose own
-// repository is the old name is held to it only while GitHub answers the old name with the renamed
+// repository is the old name is stored only while GitHub answers the old name with the renamed
 // repository's id (delivery's oldNameReads), since a new repository at the old name sends both
-// names under it too.
+// names under it too, and its event writes nothing.
 //
 // Every write of a stored repository name or GitHub URL puts it through the same rule first
 // (Canonical, CanonicalURL), so no write stores an old name: an issue's own repository and its

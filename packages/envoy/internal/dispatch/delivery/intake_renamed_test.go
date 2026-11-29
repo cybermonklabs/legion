@@ -3,10 +3,12 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -222,24 +224,48 @@ func TestAHeadUnderARenamedRepositorysOldNameIsItsOwnRepositorysHead(t *testing.
 	}
 }
 
-// TestAHeadUnderAnOldNameAnotherRepositoryTookIsAFork: GitHub stops redirecting a renamed
+// headFacts is every fact a `pull_request` event writes on the head row of acme/gadgets#number, as
+// one line, and the number of branch_commits rows that hold sha, whatever their repository.
+func headFacts(t *testing.T, ctx context.Context, pool *store.Pool, number int, sha string) (string, int) {
+	t.Helper()
+	var facts string
+	if err := pool.QueryRow(ctx, `
+		select concat_ws(' | ', head_sha, head_ref, base_ref, state, url, coalesce(merge_commit_sha, ''),
+			coalesce(merged_at::text, ''), coalesce(issue_key, ''), attribution_source, coalesce(event_at::text, ''))
+		from pull_request_heads where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&facts); err != nil {
+		t.Fatalf("read the head row of %s#%d: %v", gadgetsRepo, number, err)
+	}
+	var commits int
+	if err := pool.QueryRow(ctx, `select count(*) from branch_commits where sha = $1`, sha).Scan(&commits); err != nil {
+		t.Fatalf("count the branch_commits rows of %s: %v", sha, err)
+	}
+	return facts, commits
+}
+
+// TestAnEventUnderAnOldNameAnotherRepositoryTookStoresNothing: GitHub stops redirecting a renamed
 // repository's old name once a new repository is created under it, and the new repository's
 // pull request events name `repo` and `head_repo` both under the old name, as an event the renamed
 // repository sent before its rename does. Where GitHub answers the old name with another
 // repository, or answers it unreadable, which a redirect to the renamed repository would not be,
-// the head is held to the canonical name, so it is a fork's and its title credits nobody. Where
-// GitHub's answers cannot be read, or name no repository id, nothing says which repository the
-// event is: the head is credited to nobody and the write is incomplete, so it deletes no stored
-// attribution and leaves the row unstamped for the reconcile's read.
-func TestAHeadUnderAnOldNameAnotherRepositoryTookIsAFork(t *testing.T) {
+// the event is the other repository's and is stored nowhere: the renamed repository's row of the
+// same number keeps every fact its own event wrote, and the other repository's merge seeds no
+// branch evidence. Where GitHub's answers cannot be read, or name no repository id, nothing says
+// which repository the event is, so nothing is written either, and the envelope is handed back
+// (ErrHeadNotStored).
+func TestAnEventUnderAnOldNameAnotherRepositoryTookStoresNothing(t *testing.T) {
 	t.Parallel()
+	const (
+		ownHead     = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+		foreignHead = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+		foreignSHA  = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+	)
 	for _, tc := range []struct {
 		name           string
 		number         int
 		canonical, old func(t *testing.T) http.HandlerFunc
-		// stamped is whether the write stamps the row read, which it does only when GitHub's
-		// answers decided which repository the event is.
-		stamped bool
+		// decided is whether GitHub's answers decided which repository the event is: the event
+		// is then acknowledged, and handed back otherwise.
+		decided bool
 	}{
 		{"a new repository under the old name", 541,
 			func(t *testing.T) http.HandlerFunc { return repositoryAnswer(t, gadgetsRepoID, gadgetsRepo) },
@@ -273,20 +299,115 @@ func TestAHeadUnderAnOldNameAnotherRepositoryTookIsAFork(t *testing.T) {
 			fake := renamedGadgetsFake(t)
 			reads := answerRepositoryReads(fake, tc.canonical(t), tc.old(t))
 			in := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, NewAttributor(renamesOf(t, ctx, pool)))
+			number := strconv.Itoa(tc.number)
 
-			if _, err := in.recordPullRequestHead(ctx, oldNameHeadEvent(issue, tc.number), tc.number); err != nil {
-				t.Fatalf("record the head of #%d from an envelope under %s: %v", tc.number, gadgetsOldRepo, err)
+			if _, err := in.handlePullRequestEnvelope(ctx, nil, map[string]string{
+				"kind": "pr", "action": "opened", "repo": gadgetsRepo, "number": number, "state": "open",
+				"title": issue + ": the work", "head_sha": ownHead, "head_ref": "legion/work", "head_repo": gadgetsRepo,
+				"base_ref": "main", "url": "https://github.com/acme/gadgets/pull/" + number, "updated_at": "2026-11-28T10:00:00Z",
+			}); err != nil {
+				t.Fatalf("record %s#%d from its own event: %v", gadgetsRepo, tc.number, err)
 			}
+			before, _ := headFacts(t, ctx, pool, tc.number, foreignSHA)
 
-			row := readHead(t, ctx, pool, gadgetsRepo, tc.number)
-			if row.IssueKey != nil || row.AttributionSource != string(sourceNone) || (row.CheckedAt != nil) != tc.stamped {
-				t.Fatalf("#%d, under %s, which GitHub no longer answers with %s, = %+v; want a fork's head credited to nobody, stamped read %t",
-					tc.number, gadgetsOldRepo, gadgetsRepo, row, tc.stamped)
+			_, err := in.handlePullRequestEnvelope(ctx, nil, map[string]string{
+				"kind": "pr", "action": "closed", "merged": "true", "repo": gadgetsOldRepo, "number": number, "state": "closed",
+				"title": issue + ": the other repository's work", "head_sha": foreignHead, "head_ref": "other/work",
+				"head_repo": gadgetsOldRepo, "base_ref": "main", "url": "https://github.com/oldco/gadgets/pull/" + number,
+				"updated_at": "2026-11-28T11:00:00Z", "merge_commit_sha": foreignSHA, "merged_at": "2026-11-28T11:00:00Z",
+			})
+
+			after, commits := headFacts(t, ctx, pool, tc.number, foreignSHA)
+			if after != before {
+				t.Errorf("%s#%d after the merge of #%d under %s = %q; want it as its own event wrote it, %q", gadgetsRepo, tc.number, tc.number, gadgetsOldRepo, after, before)
 			}
-			if tc.stamped && reads.Load() != 1 {
+			if commits != 0 {
+				t.Errorf("the merge commit %s of #%d under %s is in %d branch_commits rows; want none", foreignSHA, tc.number, gadgetsOldRepo, commits)
+			}
+			if tc.decided && err != nil {
+				t.Fatalf("the other repository's merge of #%d = %v; want it acknowledged, with nothing stored", tc.number, err)
+			}
+			if !tc.decided && !errors.Is(err, ErrHeadNotStored) {
+				t.Fatalf("the merge of #%d under %s, whose answer could not be read, = %v; want it handed back (ErrHeadNotStored)", tc.number, gadgetsOldRepo, err)
+			}
+			if tc.decided && reads.Load() != 1 {
 				t.Fatalf("the old name was read %d times, want once: the answer is what decides", reads.Load())
 			}
 		})
+	}
+}
+
+// TestTheOldNameAnswerOfTheReadThatStartedLastStands: reads of one old name overlap, and a read
+// that started before a repository took the name can answer true after a read that started later
+// answered false. The later read's false stands, a minute from its own start: the earlier read
+// answers it too and keeps nothing, and the next event within that minute reads nothing.
+func TestTheOldNameAnswerOfTheReadThatStartedLastStands(t *testing.T) {
+	t.Parallel()
+	fake := renamedGadgetsFake(t)
+	var taken atomic.Bool
+	arrived, release := make(chan struct{}), make(chan struct{})
+	var released sync.Once
+	releaseSlow := func() { released.Do(func() { close(release) }) }
+	t.Cleanup(releaseSlow)
+	reads := answerRepositoryReads(fake, repositoryAnswer(t, gadgetsRepoID, gadgetsRepo), func(w http.ResponseWriter, r *http.Request) {
+		if taken.Load() {
+			repositoryAnswer(t, squatterRepoID, gadgetsOldRepo)(w, r)
+			return
+		}
+		close(arrived)
+		<-release
+		repositoryAnswer(t, gadgetsRepoID, gadgetsRepo)(w, r)
+	})
+	client := fake.newTestClient()
+	clock := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	advance := func(by time.Duration) {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		clock = clock.Add(by)
+	}
+	reader := newOldNameReads()
+	reader.now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return clock
+	}
+	ctx := context.Background()
+
+	type answer struct {
+		renamed bool
+		err     error
+	}
+	slow := make(chan answer, 1)
+	go func() {
+		renamed, err := reader.stillRenamed(ctx, client, gadgetsOldRepo, gadgetsRepo)
+		slow <- answer{renamed, err}
+	}()
+	<-arrived
+	taken.Store(true)
+	advance(10 * time.Second)
+	fast, err := reader.stillRenamed(ctx, client, gadgetsOldRepo, gadgetsRepo)
+	if err != nil || fast {
+		t.Fatalf("the read that started second, after a repository took %s, = %t, %v; want false", gadgetsOldRepo, fast, err)
+	}
+	releaseSlow()
+	if got := <-slow; got.err != nil || got.renamed {
+		t.Fatalf("the read that started first and finished last = %t, %v; want false, the answer of the read that started after it", got.renamed, got.err)
+	}
+
+	advance(oldNameAnswerLife - time.Second)
+	if renamed, err := reader.stillRenamed(ctx, client, gadgetsOldRepo, gadgetsRepo); err != nil || renamed {
+		t.Fatalf("an event %s after the second read started = %t, %v; want false, kept", oldNameAnswerLife-time.Second, renamed, err)
+	}
+	if got := reads.Load(); got != 2 {
+		t.Fatalf("the old name was read %d times, want 2: the second read's answer stands its minute", got)
+	}
+	advance(2 * time.Second)
+	if _, err := reader.stillRenamed(ctx, client, gadgetsOldRepo, gadgetsRepo); err != nil {
+		t.Fatalf("an event past the minute: %v", err)
+	}
+	if got := reads.Load(); got != 3 {
+		t.Fatalf("the old name was read %d times, want 3: past its minute the answer is read again", got)
 	}
 }
 

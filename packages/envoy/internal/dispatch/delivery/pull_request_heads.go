@@ -145,6 +145,12 @@ func envelopeHeadState(payload map[string]string) (state string, stated bool) {
 // read). A head row lost because Postgres refused that read is as lost as one lost at the
 // insert, so recordPullRequestHead marks both (markHeadNotStored).
 //
+// The one read of GitHub on that path before the write is marked too: whether GitHub still
+// answers a renamed repository's old name with the renamed repository, for an event that names
+// the old name (oldNameReads.stillRenamed). Until that is answered nothing may be written, since
+// a new repository at the old name sends the same names, so a failed read leaves the row
+// unwritten and a later delivery reads it again (errOldNameUnread).
+//
 // One failure of that path is deliberately left unmarked, because no redelivery mends it. A
 // read of GitHub the App refused is answered by the reconcile's own next pass, and handing
 // every rate-limited envelope back would spend the whole limit over again — the rate limit is
@@ -1828,13 +1834,16 @@ func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) boo
 // both under the old name and its head is this repository's, while a pull request from a fork
 // whose name is the old name names `repo` under the new name and stays a fork's.
 //
-// A new repository created under the old name sends both names under the old name too. So an
-// event whose `repo` is an old name holds its head to that name only while GitHub still answers
-// the old name with the canonical repository (oldNameReads.stillRenamed): the redirect ends when a
-// new repository takes the name. Otherwise the head is held to the canonical name, so an old-name
-// head is a fork's, credited to nobody. Where the read fails, the write is incomplete as well: it
-// deletes no attribution the row holds and leaves the row unstamped, for the reconcile's read of
-// GitHub under the canonical name.
+// A new repository created under the old name sends both names under the old name too, and its
+// event is no event of the renamed repository at all. So an event whose `repo` is an old name is
+// stored only while GitHub still answers the old name with the canonical repository
+// (oldNameReads.stillRenamed): the redirect ends when a new repository takes the name. When GitHub
+// answers it with another repository, nothing is written, neither the head row nor the branch
+// evidence a merge seeds, and errOldNameIsAnotherRepository says so. When that answer cannot be
+// read, nothing is written either: a failed read is no licence to write over the canonical row.
+// That failure is marked as a head row not stored (markHeadNotStored), so the envelope is
+// handed back and read again, except for a rate limit, which is answered at the next event of
+// the pull request.
 //
 // The split, the attribution and the write can fail here, and each failure is marked, or left
 // bare, by what a redelivery of the envelope would do with it (markHeadNotStored,
@@ -1852,29 +1861,24 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	if err != nil {
 		return nil, err
 	}
-	url := in.attributor.canonicalURL(payload["url"])
-	heldTo, oldNameUnread := given, false
 	if !strings.EqualFold(given, repoFull) {
 		renamed, readErr := in.oldNames.stillRenamed(ctx, in.github, given, repoFull)
 		if readErr != nil {
-			in.tuning.log.Warn("dispatch delivery: an event names a repository's old name and GitHub's answer for that name was not read; its head is held to the new name",
-				"repo", given, "canonical", repoFull, "number", number, "error", readErr)
+			return nil, markHeadNotStored(fmt.Errorf("%w: read whether GitHub still answers %s with %s: %w", errOldNameUnread, given, repoFull, readErr))
 		}
 		if !renamed {
-			heldTo, oldNameUnread = repoFull, readErr != nil
+			return nil, fmt.Errorf("%w: GitHub answers %s with a repository other than %s", errOldNameIsAnotherRepository, given, repoFull)
 		}
 	}
+	url := in.attributor.canonicalURL(payload["url"])
 	attributed, err := in.attributor.attributeHead(ctx, in.tuning.log, in.pool, in.github,
 		func() (string, error) { return in.github.RepositoryToken(ctx, owner, repo) },
 		attributionFacts{
 			Repo: repoFull, URL: url, Title: payload["title"], Body: payload["body"],
 			HeadRef: payload["head_ref"],
-		}, heldTo, payload["head_repo"], number)
+		}, given, payload["head_repo"], number)
 	if err != nil {
 		return nil, markHeadNotStored(err)
-	}
-	if oldNameUnread {
-		attributed.complete = false
 	}
 	// The envelope is itself a fresh read of the head, so the row is stamped read and the
 	// reconcile does not spend three GitHub calls re-reading what the event just delivered —
@@ -1910,3 +1914,15 @@ func envelopeTime(value string) *time.Time {
 	}
 	return &at
 }
+
+// errOldNameIsAnotherRepository is recordPullRequestHead's answer for an event that names a
+// renamed repository's old name when GitHub answers that name with another repository: a new
+// repository took the name, and its event is stored as nothing of the renamed repository's.
+// handlePullRequestEnvelope acknowledges such an event, having written nothing.
+var errOldNameIsAnotherRepository = errors.New("the event names a renamed repository's old name, which GitHub answers with another repository")
+
+// errOldNameUnread is recordPullRequestHead's answer for an event that names a renamed
+// repository's old name when GitHub's answer for that name could not be read. Nothing is
+// written; the error is marked a head row not stored unless it is a rate limit
+// (markHeadNotStored), so the envelope is handed back and read again.
+var errOldNameUnread = errors.New("the event names a renamed repository's old name, and GitHub's answer for that name was not read")
