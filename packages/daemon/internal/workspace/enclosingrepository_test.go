@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
 // Provisioning leaves the repository it happens to stand inside alone, and refuses outright to
@@ -237,7 +236,7 @@ func TestTheRunnerRefusesACommandWithNoAbsoluteWorkingDirectory(t *testing.T) {
 				command.Dir = dir
 			}
 
-			_, err := NewRunner(procgroup.NoReaper, testTimeout, map[string]string{"git": stub}).Run(context.Background(), command)
+			_, err := NewRunner(testTimeout, map[string]string{"git": stub}).Run(context.Background(), command)
 			_, ran := os.Stat(marker)
 			switch {
 			case tc.own:
