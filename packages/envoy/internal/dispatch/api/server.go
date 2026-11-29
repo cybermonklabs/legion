@@ -232,11 +232,12 @@ type Deps struct {
 	ListenerRosterUncached bool
 	// OutboxPublishes is that an outbox publishes this deployment's events: cmd/dispatch sets it
 	// unless NATS is disabled (DISPATCH_NATS_DISABLED=1). A mention's send then goes only once no
-	// earlier event of its comment's owner still owes a send its session may take
+	// earlier event of its comment's owner still owes a send its recipient may take
 	// (model.MentionCopyHolderSQL, deliverResolvedCommentMention), the order the outbox keeps for its
-	// own sends. With no outbox no event is ever sent, so there is no order to keep with them and
-	// the wait would never end: the send goes at once, as it does in every test of this package
-	// that runs no outbox.
+	// own sends; the recipient is the session the send goes to, or the role whose first holder it is
+	// kept for (mentionCopyRecipientOf). With no outbox no event is ever sent, so there is no order
+	// to keep with them and the wait would never end: the send goes at once, as it does in every
+	// test of this package that runs no outbox.
 	OutboxPublishes bool
 	// Metrics is the process's registry, which register adds the gauges of the mention sends held
 	// behind an earlier event to (registerHeldGauges); nil adds none, as this package's tests run.

@@ -63,14 +63,17 @@ function counts(key: string, value: string): string {
   return input.counts.replace(new RegExp(`^${key}\t.*$`, "m"), `${key}\t${value}`);
 }
 
-/** The fixtures with the reply's one pair made a mention of ROLE whose newest attempt is queued,
- *  the mention resolved to `sessionId`, or to no session where it is empty, and its receipts.tsv
- *  row made that role's. */
-function queuedRoleMention(sessionId: string): ReportInput {
-  const comments = input.comments.replace(
-    `${CLAIMANT},claimant,false,,,,,,,`,
-    `${ROLE},mention,false,${sessionId},01a1eeee-1111-7222-8333-000000000002,,steer,queued,,`
-  );
+/** The fixtures with the reply's one pair made a mention of ROLE whose newest attempt is queued:
+ *  the mention resolved to `resolved` when the comment was created, and its newest attempt names
+ *  `attempt`, each no session where it is empty. Its receipts.tsv row is made that role's. */
+function queuedRoleMention(resolved: string, attempt: string): ReportInput {
+  const comments = input.comments
+    .replace(
+      `${CLAIMANT},claimant,false,,,,,,,`,
+      `${ROLE},mention,false,${resolved},01a1eeee-1111-7222-8333-000000000002,,steer,queued,,`
+    )
+    // mention_attempt_session_id is the row's last column, empty in the fixture.
+    .replace(new RegExp(`^${REPLY},.*,$`, "m"), (line) => `${line}${attempt}`);
   const receipts = input.receipts.replace(
     `${REPLY}\t1002\t${CLAIMANT}\t`,
     `${REPLY}\t1002\t${ROLE}\t`
@@ -272,14 +275,15 @@ describe("the pairs and the comments", () => {
   });
 
   // Dispatch keeps a mention of a role that no live session holds for the role's first holder:
-  // its attempt is queued and the mention resolved to no session. The listener kept it on the
-  // role's kept lane, so it is no mention stored for a session that was not running.
-  test("a queued mention of a role that resolved to no session is kept for the role, not stored for a session", () => {
-    const kept = judge(queuedRoleMention(""));
+  // its newest attempt is queued and names no session. The listener kept it on the role's kept
+  // lane, so it is no mention stored for a session that was not running.
+  test("a queued mention of a role whose newest attempt names no session is kept for the role, not stored for a session", () => {
+    const kept = judge(queuedRoleMention("", ""));
     const reply = judged(kept, REPLY);
     expect(reply.pairs[0]?.pair).toMatchObject({
       target: ROLE,
       mentionSessionId: "",
+      mentionAttemptSessionId: "",
       mentionState: "queued",
     });
     expect(reply.pairs[0]?.verdict).toEqual({ class: "not-delivered", cause: "mention-kept" });
@@ -287,14 +291,36 @@ describe("the pairs and the comments", () => {
     expect(kept.commentCounts.causes.get("mention-kept")).toBe(1);
     expect(kept.commentCounts.causes.get("mention-queued")).toBe(0);
     expect(describeCause("mention-kept").meaning).toContain("kept lane");
-    // The same mention resolved to a session: the listener stored it for that session.
-    const stored = judge(queuedRoleMention(SESSION_A));
+    // The same mention's newest attempt names a session: the listener stored it for that session.
+    const stored = judge(queuedRoleMention(SESSION_A, SESSION_A));
     expect(judged(stored, REPLY).verdict).toEqual({
       class: "not-delivered",
       cause: "mention-queued",
     });
     expect(stored.commentCounts.causes.get("mention-queued")).toBe(1);
     expect(stored.commentCounts.causes.get("mention-kept")).toBe(0);
+  });
+
+  // mention_session_id is the mention's resolution when the comment was created, and
+  // mention_state is the newest attempt's, so the newest attempt's own session says whether the
+  // listener stored it for a session or kept it for the role. A role nobody held when the comment
+  // was created can have a holder by a later attempt, and its holder then can have left by one.
+  test("a queued role mention that resolved to no session at creation and whose newest attempt names one is stored for that session", () => {
+    const laterHolder = judged(judge(queuedRoleMention("", SESSION_A)), REPLY);
+    expect(laterHolder.pairs[0]?.pair).toMatchObject({
+      mentionSessionId: "",
+      mentionAttemptSessionId: SESSION_A,
+    });
+    expect(laterHolder.verdict).toEqual({ class: "not-delivered", cause: "mention-queued" });
+  });
+
+  test("a queued role mention that resolved to a session at creation and whose newest attempt names none is kept for the role", () => {
+    const holderLeft = judged(judge(queuedRoleMention(SESSION_A, "")), REPLY);
+    expect(holderLeft.pairs[0]?.pair).toMatchObject({
+      mentionSessionId: SESSION_A,
+      mentionAttemptSessionId: "",
+    });
+    expect(holderLeft.verdict).toEqual({ class: "not-delivered", cause: "mention-kept" });
   });
 
   test("not-running reads the checked session's start too, and an end left empty means still running", () => {
@@ -421,12 +447,12 @@ describe("the document", () => {
   });
 
   test("names a kept role mention's class among the classes and counts it under its own cause", async () => {
-    const run = await cli(queuedRoleMention(""));
+    const run = await cli(queuedRoleMention("", ""));
     expect(run.code).toBe(0);
     expect(run.stderr).toBe("");
     expect(run.stdout).toContain(
-      "   - `mention-kept`: the newest attempt of a mention to the pair is queued, the pair is a " +
-        "role, and the mention resolved to no session."
+      "   - `mention-kept`: the newest attempt of a mention to the pair is queued and names no " +
+        "session, and the pair is a role."
     );
     expect(run.stdout).toContain("mention-queued 0, mention-kept 1, ");
     expect(run.stdout).toMatch(

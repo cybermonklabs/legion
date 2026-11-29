@@ -187,7 +187,7 @@ func (m mentionSend) lane() laneKey {
 // sender's). That is what keeps a held lane in order: however long a recipient's first send
 // takes, the comments queued behind it are not owed to the delivery sweep, which would otherwise
 // send them past it (resumeOwedDeliveries). The outbox counts each of them live for the first
-// model.DeliveryClaimLapse of its attempt's life, holding the mentioned session's copy back; past
+// model.DeliveryClaimLapse of its attempt's life, holding the recipient's copy back; past
 // that lease it counts the attempt resumed (model.MentionResumedSQL) and keeps that copy as a
 // comment_fallback_copies row, which the outbox's fallback pass settles with nothing published
 // once the lane's send lands, and publishes should that send fail (publishFallbackCopies in
@@ -267,8 +267,8 @@ type mentionSender struct {
 	// served, waiting in ready or parked - no goroutine on it, its timer to run (park, unpark) -
 	// even once its last send has started.
 	lanes map[laneKey][]mentionSend
-	// waits is, for each held lane (heldLane), what its sends wait behind: the session and the
-	// earlier event its head send last found the session must take first (park). It goes with the
+	// waits is, for each held lane (heldLane), what its sends wait behind: the recipient and the
+	// earlier event its head send last found the recipient must take first (park). It goes with the
 	// lane (next); the held gauges count its lanes' sends (heldSamples), and each send's WARN names
 	// it (warnHeld).
 	waits map[laneKey]heldWait
@@ -689,7 +689,7 @@ func (s *server) sendCommentMention(ctx context.Context, item mentionSend) (ment
 		by, err := s.mentionCopyHolderFor(ctx, item.created, item.heldFor)
 		switch {
 		case err != nil:
-			slog.Error("dispatch: read whether a comment mention's session must take an earlier event first; the send waits",
+			slog.Error("dispatch: read whether a comment mention's recipient must take an earlier event first; the send waits",
 				"comment", item.comment.ID, "target", item.mention.Target, "attempt", item.attempt, "error", err)
 			item.unread = true
 			return item, true

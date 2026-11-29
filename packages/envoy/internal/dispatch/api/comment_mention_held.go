@@ -83,7 +83,7 @@ func (s *server) registerHeldGauges(registry *metrics.Registry) {
 	}
 	sender := s.mentions
 	registry.NewGaugeFunc("envoy_dispatch_mention_sends_held",
-		"Comment mention sends that wait behind an earlier event of their owner the outbox still owes a send their session may take",
+		"Comment mention sends that wait behind an earlier event of their owner the outbox still owes a send their recipient may take",
 		func() int64 { count, _ := sender.heldSamples(time.Now()); return count })
 	registry.NewGaugeFunc("envoy_dispatch_mention_send_held_oldest_seconds",
 		"How long the oldest comment mention send has waited behind an earlier event of its owner, in whole seconds",

@@ -127,6 +127,65 @@ test("a project's default assignee names the person it moved to; a retained clea
   ).toEqual(["cleared the default assignee of CORE"]);
 });
 
+// A comment written on the issue itself, on a document with no words of it chosen, or on a
+// document's words. An issue comment's payload names no document: `artifact_name` is "".
+function commented(document?: { name: string; quote?: string }): DispatchEvent {
+  const author = { id: "alice", kind: "user" } as const;
+  return {
+    actor: author,
+    created_at: "2026-10-25T00:00:00Z",
+    id: 3,
+    issue_key: "CORE-1",
+    notify: true,
+    payload: {
+      anchor:
+        document?.quote === undefined
+          ? null
+          : {
+              artifact_id: "artifact-1",
+              block_id: "block-1",
+              mark_id: "mark-1",
+              orphaned: false,
+              quote: document.quote,
+              version: 1,
+            },
+      artifact_id: document === undefined ? null : "artifact-1",
+      artifact_name: document?.name ?? "",
+      ask_id: null,
+      author,
+      body: "Looks right.",
+      created_at: "2026-10-25T00:00:00Z",
+      edited_at: null,
+      id: "comment-1",
+      issue_key: "CORE-1",
+      reply_to: null,
+      resolved: false,
+      resolved_at: null,
+      resolved_by: null,
+      turn: null,
+    },
+    seq: 3,
+    type: "comment.created",
+  };
+}
+
+// A comment on the issue names no document and quotes nothing, rather than "commented on : “”".
+test("a comment on the issue says it commented, naming no document", () => {
+  expect(activityDescription(commented())).toEqual(["commented"]);
+});
+
+// A comment on a document that chose none of its words names the document and draws no empty
+// quote marks.
+test("a comment on a document with no quote names the document alone", () => {
+  expect(activityDescription(commented({ name: "Spec" }))).toEqual(["commented on Spec"]);
+});
+
+test("a comment on a document's words names the document and quotes those words", () => {
+  expect(activityDescription(commented({ name: "Spec", quote: "Step one." }))).toEqual([
+    "commented on Spec: “Step one.”",
+  ]);
+});
+
 function commentDelivery(receipt: {
   state: SettledDeliveryState;
   duplicate?: boolean;

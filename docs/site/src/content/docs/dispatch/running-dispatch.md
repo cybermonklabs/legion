@@ -588,9 +588,13 @@ here rather than with the failures above, and its event's back-off is logged at 
 (`dispatch outbox: event waits for its role's holder`). An event that reaches the dead-letter
 threshold logs at ERROR however it was held.
 
-A copy of a comment's mention waits until every earlier event of its issue that a session may
-take first has been published, so the session takes them in order. The wait has no limit, so it
-shows. `envoy_dispatch_mention_sends_held` counts the mention sends that wait, and
+A copy of a comment's mention waits until every earlier event of its issue that its recipient may
+take first has been published, so the recipient takes them in order. The recipient is the
+mentioned session, or, for a mention Dispatch keeps for a role's first holder, that role: such a
+copy waits behind an earlier event the outbox still owes the issue's topics, any session, or the
+role itself, and the first session that holds the role live takes the role's kept copies in the
+order they were kept. The wait has no limit, so it shows. `envoy_dispatch_mention_sends_held`
+counts the mention sends that wait, and
 `envoy_dispatch_mention_send_held_oldest_seconds` is how long the oldest of them has waited.
 `envoy_dispatch_outbox_fallback_copies_held` and
 `envoy_dispatch_outbox_fallback_copy_held_oldest_seconds` are the same for the copies the outbox

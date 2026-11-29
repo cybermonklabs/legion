@@ -43,7 +43,7 @@ var commentColumns = []string{
 	"comment_id", "event_id", "owner", "created_at", "published_at", "author", "shape", "reopened",
 	"target", "owed_reasons", "addressed", "mention_session_id", "mention_envelope_ids",
 	"mention_btw_reply_id", "mention_modes", "mention_state", "mention_error",
-	"route_used", "claim_used", "route_source",
+	"route_used", "claim_used", "route_source", "mention_attempt_session_id",
 }
 
 // recorder is the outbox's NATS boundary: it accepts every envelope, a role forward's included, and
@@ -535,6 +535,7 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 			"owed_reasons": "claimant", "route_used": "", "claim_used": "session:s-claimant",
 			"route_source": threadClaim, "mention_state": "", "mention_error": "",
 			"mention_session_id": "", "mention_envelope_ids": "", "mention_btw_reply_id": "", "mention_modes": "",
+			"mention_attempt_session_id": "",
 		})
 		if row["event_id"] == "" || row["published_at"] == "" {
 			t.Errorf("the reply's row names no published event: %v", row)
@@ -555,7 +556,7 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 		expect(t, row, map[string]string{
 			"shape": "conversation", "owed_reasons": "mention", "mention_session_id": "s-mention",
 			"mention_state": "failed", "mention_modes": "steer,btw", "mention_envelope_ids": ",",
-			"mention_btw_reply_id": "", "claim_used": "", "route_used": "",
+			"mention_btw_reply_id": "", "claim_used": "", "route_used": "", "mention_attempt_session_id": "s-mention",
 		})
 		if row["mention_error"] == "" {
 			t.Errorf("the failed mention's row carries no error: %v", row)
@@ -568,7 +569,7 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 		expect(t, row, map[string]string{
 			"shape": "ask_thread", "owed_reasons": "mention", "mention_session_id": "s-heard",
 			"mention_state": "sent", "mention_error": "", "mention_modes": "btw",
-			"mention_envelope_ids": heardEnvelope,
+			"mention_envelope_ids": heardEnvelope, "mention_attempt_session_id": "s-heard",
 		})
 		_, recorded := r.query(t, `
 			select envelope_id, delivery, reply_id::text as reply_id from comment_deliveries
@@ -580,7 +581,7 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 		asker := targetRow(t, rows, heardReply, agent("s-heard-asker"))
 		expect(t, asker, map[string]string{
 			"owed_reasons": "asker;follower", "mention_state": "", "mention_session_id": "",
-			"mention_envelope_ids": "", "mention_btw_reply_id": "", "mention_modes": "",
+			"mention_envelope_ids": "", "mention_btw_reply_id": "", "mention_modes": "", "mention_attempt_session_id": "",
 		})
 	})
 
@@ -593,6 +594,7 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 		expect(t, row, map[string]string{
 			"owed_reasons": "mention", "mention_session_id": "s-heard", "mention_state": "sent",
 			"mention_envelope_ids": heardEnvelope, "mention_modes": "steer", "mention_btw_reply_id": "",
+			"mention_attempt_session_id": "s-heard",
 		})
 		r.expectAddressedAsRecorded(t, row)
 	})
@@ -606,6 +608,7 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 		expect(t, row, map[string]string{
 			"owed_reasons": "claimant;mention", "claim_used": "session:s-heard", "mention_session_id": "s-heard",
 			"mention_state": "sent", "mention_envelope_ids": heardEnvelope, "mention_modes": "steer",
+			"mention_attempt_session_id": "s-heard",
 		})
 		r.expectAddressedAsRecorded(t, row)
 	})

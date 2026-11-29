@@ -290,10 +290,11 @@ export function describeCause(cause: string): CauseEntry {
 /** One pair, judged alone from its receipts.tsv status. A not_received pair gets the first cause
  *  that applies: never-published; not-addressed, when it was owed, the outbox did not send it,
  *  and no mention attempt was sent, queued or failed; mention-failed; mention-queued, when the
- *  listener stored the newest attempt for a session that was not running; mention-kept, when the
- *  newest attempt is queued, the pair is a role and the mention resolved to no session, so the
- *  listener kept it for the role's first holder; not-running, when published_at is outside the
- *  checked session's times; else running-no-row. */
+ *  listener stored the queued newest attempt for a session that was not running, the pair being
+ *  a session or that attempt naming one; mention-kept, when the newest attempt is queued, the
+ *  pair is a role and that attempt names no session, so the listener kept it for the role's
+ *  first holder; not-running, when published_at is outside the checked session's times; else
+ *  running-no-row. */
 function judgePair(comment: Comment, pair: Pair): Verdict {
   const { receipt } = pair;
   if (receipt.status === "received") return { ...DELIVERED, evidence: receipt.evidence };
@@ -311,12 +312,13 @@ function judgePair(comment: Comment, pair: Pair): Verdict {
   if (pair.mentionState === "failed") {
     return notDelivered(`mention-failed:${mentionErrorClass(pair.mentionError)}`);
   }
-  // A queued attempt of a role mention that resolved to no session (an empty mention_session_id,
-  // as comments.sql writes one) names no session: Dispatch published it on the role's topic, and
-  // the listener kept it for the role's first holder. Any other queued attempt was stored for its
-  // session.
+  // A queued newest attempt of a role mention that names no session (an empty
+  // mention_attempt_session_id, as comments.sql writes one) was published on the role's topic,
+  // and the listener kept it for the role's first holder. Any other queued newest attempt was
+  // stored for its session. The session the mention resolved to when the comment was created
+  // (mention_session_id) does not say: a later attempt can name another session, or none.
   if (pair.mentionState === "queued") {
-    const kept = pair.target.startsWith("role:") && pair.mentionSessionId === "";
+    const kept = pair.target.startsWith("role:") && pair.mentionAttemptSessionId === "";
     return notDelivered(kept ? "mention-kept" : "mention-queued");
   }
   const at = comment.publishedUs ?? 0;

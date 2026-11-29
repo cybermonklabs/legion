@@ -1142,7 +1142,7 @@ func (s *server) deliverResolvedCommentMention(
 	// sends in the mode that resolution names (mentionResolutionFor).
 	wanted := commentExpectsReply(stored)
 	var outcome sendOutcome
-	// heldBy is the earlier event a try found the session must take first, which it made no try
+	// heldBy is the earlier event a try found the recipient must take first, which it made no try
 	// behind; orderErr is a read of that rule that failed. Either ends the tries: the answer is no
 	// take-over's (retryableDeliveryFailure).
 	var heldBy *model.MentionCopyHolder
@@ -1205,10 +1205,10 @@ func (s *server) deliverResolvedCommentMention(
 		return settled, nil, err
 	}
 	if orderErr != nil {
-		// Nothing was sent, and whether the session must take an earlier event first is not
+		// Nothing was sent, and whether the recipient must take an earlier event first is not
 		// known: the send waits as one that waited behind an event does, under the claim this call
 		// renewed, behind no event, and its lane parks it (park).
-		slog.Error("dispatch: read whether a comment mention's session must take an earlier event first; the send waits",
+		slog.Error("dispatch: read whether a comment mention's recipient must take an earlier event first; the send waits",
 			"comment", stored.ID, "target", target.Target, "attempt", recorded.Attempt, "error", orderErr)
 		return recorded, &mentionHeldForOrder{comment: stored, target: target, claim: held, unread: true}, nil
 	}
