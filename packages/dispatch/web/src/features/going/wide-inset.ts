@@ -31,8 +31,9 @@ const BESIDE_SIDEBAR: WideInset = { left: "20rem", top: "0px" };
 /** Beside the 3.5 rem of the rail the sidebar folds to and of the new issue page's icon rail. */
 const BESIDE_RAIL: WideInset = { left: "3.5rem", top: "0px" };
 
-/** Under the compact navigation bar, across the whole width. The shell header or the issue's
- *  own navigation row publishes its bottom edge through `useShellBarBottom`. */
+/** Under the compact navigation bar, across the whole width. The shell header, the issue's own
+ *  navigation row or the Inbox's own bar on a phone publishes its bottom edge through
+ *  `useShellBarBottom`. */
 const BELOW_BAR: WideInset = { left: "0px", top: `var(${SHELL_BAR_BOTTOM_PROPERTY}, 0px)` };
 
 /**
@@ -43,8 +44,9 @@ const BELOW_BAR: WideInset = { left: "0px", top: `var(${SHELL_BAR_BOTTOM_PROPERT
  *   at any width from `md`, else, from `xl`, the sidebar, or the rail it folds to;
  * - below `xl` with no rail, where the navigation is a header and a drawer above the page, across
  *   the whole width under the shell's top bar, or, on the new issue page below `md`, under the
- *   issue's own row that holds Open navigation, which is the window's top once the page has
- *   scrolled past that bar (`WideInset`);
+ *   issue's own row that holds Open navigation, or, on the Inbox page on a phone, under the
+ *   Inbox's own bar, which is the window's top once the page has scrolled past that bar
+ *   (`WideInset`);
  * - nowhere below `sm`.
  */
 export function wideInsetOf({

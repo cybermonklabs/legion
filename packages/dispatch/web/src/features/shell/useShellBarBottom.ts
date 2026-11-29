@@ -1,9 +1,9 @@
 import { type RefCallback, useCallback } from "react";
 
-/** Where the compact navigation bar ends - the shell's top bar, or on the new issue page below
- *  `md` the issue's own row that holds Open navigation - in pixels from the top of the window, as
- *  a custom property on the document element: the widened side panel starts there
- *  (`wideInsetOf`). Unset wherever no such bar is drawn. */
+/** Where the compact navigation bar ends - the shell's top bar, on the new issue page below `md`
+ *  the issue's own row that holds Open navigation, or on the Inbox page on a phone the Inbox's
+ *  own bar - in pixels from the top of the window, as a custom property on the document element:
+ *  the widened side panel starts there (`wideInsetOf`). Unset wherever no such bar is drawn. */
 export const SHELL_BAR_BOTTOM_PROPERTY = "--shell-bar-bottom";
 
 /**
