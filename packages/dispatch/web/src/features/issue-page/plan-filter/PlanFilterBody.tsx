@@ -26,7 +26,6 @@ import {
   pageMutedText,
   pagePaperBg,
   pageQuietText,
-  textMutedOnCanvas,
 } from "../../../theme/classes";
 import {
   type KnownReferences,
@@ -362,7 +361,8 @@ export function PlanFilterBody({
             tabIndex={-1}
           />
           {saysEmpty ? (
-            <p className={`py-1 text-sm ${textMutedOnCanvas}`} id={emptyLineId} {...pageChrome}>
+            // In the page's muted grey, as the outline's own empty line is (part N's R13).
+            <p className={`py-1 text-sm ${pageMutedText}`} id={emptyLineId} {...pageChrome}>
               {emptyLine}
             </p>
           ) : null}
@@ -935,10 +935,12 @@ function PlanChart({
       {/* Decoration over the rows: the words on each row say what a step needs. The lines of
           the step the reader is on are drawn heavier in the step's colour, as the prototype's
           are, and the rest in the quiet grey: the prototype's ink marks its longest path, which
-          today's model holds no sizes to find. */}
+          today's model holds no sizes to find. Each line names its own colour; the layer itself
+          is in the page's ink, since an `svg` computes the colour of its text, which it would
+          otherwise take from the app around the page (part N's R13). */}
       <svg
         aria-hidden="true"
-        className="pointer-events-none absolute top-0 left-0 overflow-visible max-[761px]:hidden"
+        className={`pointer-events-none absolute top-0 left-0 overflow-visible max-[761px]:hidden ${pageInkText}`}
         data-plan-links=""
         height={links.height}
         width={links.width}

@@ -18,7 +18,6 @@ import {
   pageInkText,
   pageMutedText,
   pageQuietText,
-  textMutedOnCanvas,
 } from "../../../theme/classes";
 import { useAgentText } from "../../refs/AgentName";
 import {
@@ -921,13 +920,14 @@ export function DecisionsFilterBody({
           reads that say which questions and decisions there are hold their answers
           (`decisions-entries.ts`), a list with nothing in it may be one whose entries have not
           arrived, or whose read was refused and says so in its own line, so no line says the
-          issue holds nothing, as the outline draws none then (`slots/body.tsx`). */}
+          issue holds nothing, as the outline draws none then (`slots/body.tsx`). The line is in
+          the page's muted grey, as the Spec view's is (part N's R13). */}
       {readsHeld &&
       parts.open_questions.length === 0 &&
       parts.review.length === 0 &&
       parts.yours.length === 0 &&
       parts.agents.length === 0 ? (
-        <p className={`py-1 text-sm ${textMutedOnCanvas}`} {...pageChrome}>
+        <p className={`py-1 text-sm ${pageMutedText}`} {...pageChrome}>
           {emptyLine}
         </p>
       ) : null}

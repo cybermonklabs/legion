@@ -25,6 +25,7 @@ import type {
   IssueReferences,
   Version,
 } from "../../api/types";
+import { pageInkText } from "../../theme/classes";
 import { KEY } from "../decision-card/decision-fixture";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -424,6 +425,20 @@ test("an opened document's Correct title and Remove are marked as the page's own
         wordsIn(control.textContent ?? "").filter((word) => !DECLARED_WORDS.includes(word))
       ).toEqual([]);
     }
+  } finally {
+    view.unmount();
+  }
+});
+
+// Part N's R13: the page draws only its own colours. The opened document's region is in the
+// page's ink, so each line in it that names no colour of its own - the editor's text, a
+// version's - takes the ink, and not the slate of the app around the page.
+test("an opened document's region is in the page's ink", () => {
+  const view = renderOpened();
+  try {
+    const region = screen.getByTestId("opened-artifact");
+    expect(region).toHaveClass(pageInkText);
+    expect(region.className).not.toMatch(/\bslate-/u);
   } finally {
     view.unmount();
   }

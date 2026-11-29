@@ -5,11 +5,11 @@ import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import {
-  borderDefault,
-  linkHoverText,
-  linkText,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  pageQuietText,
+  pageRowAct,
 } from "../../theme/classes";
 import { AgentName } from "../refs/AgentName";
 import {
@@ -98,24 +98,26 @@ export function IssueReferenceClosure({ issueKey }: { issueKey: string }): React
   }
 
   return (
+    // Drawn in the page's colours (part N's R13), as the versions and what references the
+    // document are beside it (`DocumentVersions.tsx`, `document-references.tsx`).
     <section
       aria-label={REFERENCE_CLOSURE_WORDS.heading}
-      className={`space-y-2 rounded-lg border p-3 ${borderDefault}`}
+      className={`space-y-2 rounded-lg border p-3 ${pageLineBorder}`}
     >
-      <h3 className={`text-sm font-semibold ${textSecondaryOnSurface}`} {...pageChrome}>
+      <h3 className={`text-sm font-semibold ${pageMutedText}`} {...pageChrome}>
         {REFERENCE_CLOSURE_WORDS.heading} (<span {...authorText}>{members.length}</span>)
       </h3>
       <ul className="space-y-2" ref={pages.list}>
         {members.slice(0, pages.drawn).map(({ artifact, depth }) => (
-          <li className={`rounded-lg border p-3 text-sm ${borderDefault}`} key={artifact.id}>
+          <li className={`rounded-lg border p-3 text-sm ${pageLineBorder}`} key={artifact.id}>
             <Link
-              className={`font-medium underline ${linkText} ${linkHoverText}`}
+              className={`font-medium underline ${pageInkText} ${pageRowAct}`}
               to={artifactPath(artifact)}
               {...authorText}
             >
               {artifact.name}
             </Link>
-            <p className={textMutedOnSurface} {...pageChrome}>
+            <p className={pageQuietText} {...pageChrome}>
               <ArtifactOwner artifact={artifact} /> · <Distance depth={depth} />
             </p>
           </li>
@@ -123,7 +125,7 @@ export function IssueReferenceClosure({ issueKey }: { issueKey: string }): React
       </ul>
       {pages.more(members.length)}
       {references.data?.truncated === true ? (
-        <p className={`text-sm ${textMutedOnSurface}`} {...pageChrome}>
+        <p className={`text-sm ${pageQuietText}`} {...pageChrome}>
           {REFERENCE_CLOSURE_WORDS.truncated}
         </p>
       ) : null}

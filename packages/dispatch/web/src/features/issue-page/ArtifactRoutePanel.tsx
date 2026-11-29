@@ -1,7 +1,7 @@
 import { type ReactNode, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { Artifact, Version } from "../../api/types";
-import { dangerText, pageQuietText } from "../../theme/classes";
+import { pageFailedText, pageInkText, pageQuietText } from "../../theme/classes";
 import { ArtifactBlobView, ArtifactHeader, versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import type { DispatchRoute } from "../refs/routes";
 import { DocumentVersions, VersionWords } from "./DocumentVersions";
@@ -96,8 +96,8 @@ export function ArtifactRoutePanel({
     [versions, artifact?.versions]
   );
   // A slug the issue does not hold is said in the page's own line: not the slug, which is an
-  // identifier, and not the word the old tab used (part N's R2). The region is named by the
-  // same line, so the opened place is still a landmark.
+  // identifier, and not the word the old tab used (part N's R2), in the page's failed red (part
+  // N's R13). The region is named by the same line, so the opened place is still a landmark.
   if (artifact === undefined) {
     return (
       <section
@@ -105,7 +105,7 @@ export function ArtifactRoutePanel({
         className="space-y-3"
         data-testid="opened-artifact-missing"
       >
-        <p className={dangerText} {...pageChrome}>
+        <p className={pageFailedText} {...pageChrome}>
           {EMPTY_STATE_LINES.document_missing}
         </p>
       </section>
@@ -117,10 +117,13 @@ export function ArtifactRoutePanel({
     artifactRoute.version === undefined
       ? listed[0]
       : listed.find((one) => one.number === artifactRoute.version);
+  // The region's own words are the page's ink (part N's R13): every line in it that names no
+  // colour of its own - the editor's text, a version's, a line its editor draws - takes it, and
+  // not the app's slate around the page.
   return (
     <section
       aria-label={artifact.name}
-      className="space-y-4"
+      className={`space-y-4 ${pageInkText}`}
       data-testid="opened-artifact"
       ref={region}
     >

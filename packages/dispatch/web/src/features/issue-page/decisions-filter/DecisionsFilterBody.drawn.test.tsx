@@ -21,8 +21,10 @@ import type {
 import {
   pageFocusedRow,
   pageInkText,
+  pageMutedText,
   pageOwnWordsRule,
   pageStateText,
+  textMutedOnCanvas,
 } from "../../../theme/classes";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { actorLabelText } from "../../refs/AgentName";
@@ -672,6 +674,20 @@ function footControlOf(drawn: RenderResult): HTMLElement | null {
 test("the foot's heading agrees with how many decisions it holds", () => {
   const view = renderBody(FOOT_ONLY);
   expect(words(footControlOf(view))).toBe(`1 ${DECISIONS_WORDS.agents_one}`);
+});
+
+// Part N's R13: the page draws only its own colours, so the line that says the issue holds no
+// ask and no decision is in the page's muted grey, as the Spec view's is, and not in today's
+// slate.
+test("the line for an issue that holds no ask and no decision is in the page's muted grey", () => {
+  const view = renderBody({ children: [statement("s1")] });
+  try {
+    const line = view.getByText(EMPTY_LINE);
+    expect(line).toHaveClass(pageMutedText);
+    for (const today of textMutedOnCanvas.split(" ")) expect(line).not.toHaveClass(today);
+  } finally {
+    view.unmount();
+  }
 });
 
 // R2: a part that holds nothing is not drawn, and an issue that holds no ask and no decision

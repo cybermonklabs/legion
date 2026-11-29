@@ -15,7 +15,12 @@ import {
   whoAmIQuery,
 } from "../../../api/queries";
 import type { Artifact, ArtifactBlock, IssueDetails } from "../../../api/types";
-import { pageFocusedRow } from "../../../theme/classes";
+import {
+  pageFocusedRow,
+  pageInkText,
+  pageMutedText,
+  textMutedOnCanvas,
+} from "../../../theme/classes";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { MarginProvider } from "../../margin/margin-context";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -1951,6 +1956,30 @@ test("a plan with no tasks says so in the one line the page has for it, and draw
     expect(held.container.querySelector("[data-plan-body]")?.textContent).toBe(LOADING_PLAN);
   } finally {
     held.unmount();
+  }
+});
+
+// Part N's R13: the page draws only its own colours. The layer that holds the chart's lines is
+// in the page's ink, since an `svg` computes the colour of its text, which it would otherwise take
+// from the app around the page; and a plan with no task says so in the page's muted grey, not in
+// today's slate.
+test("the chart's lines and the line for a plan with no tasks are in the page's colours", () => {
+  setViewport(1440);
+  const view = renderBody(issue([task("t1"), task("t2", { needs: ["t1"] })]));
+  try {
+    const links = view.container.querySelector("svg[data-plan-links]");
+    expect(links).toHaveClass(pageInkText);
+    expect(links?.getAttribute("class")).not.toMatch(/\bslate-/u);
+  } finally {
+    view.unmount();
+  }
+  const empty = renderBody(issue([]));
+  try {
+    const line = empty.getByText(EMPTY_STATE_LINES.plan);
+    expect(line).toHaveClass(pageMutedText);
+    for (const today of textMutedOnCanvas.split(" ")) expect(line).not.toHaveClass(today);
+  } finally {
+    empty.unmount();
   }
 });
 

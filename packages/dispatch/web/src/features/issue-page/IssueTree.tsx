@@ -10,7 +10,7 @@ import {
 import { useNavigate } from "react-router-dom";
 
 import type { Artifact, DisplayTree } from "../../api/types";
-import { textMutedOnCanvas } from "../../theme/classes";
+import { pageMutedText } from "../../theme/classes";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
 import { PublishedReferenceNames, type PublishedReferences } from "../refs/reference-names";
@@ -1317,9 +1317,11 @@ export function IssueTree({
           ))}
         </div>
       )}
+      {/* The crumbs and the line that says the issue holds nothing are in the page's muted
+          grey, as the Spec view's own empty line is (part N's R13). */}
       {breadcrumb.length === 0 ? null : (
         <p
-          className={`flex min-w-0 flex-wrap items-baseline gap-1 text-xs ${textMutedOnCanvas}`}
+          className={`flex min-w-0 flex-wrap items-baseline gap-1 text-xs ${pageMutedText}`}
           ref={crumbLine}
         >
           {breadcrumb.map((above) => (
@@ -1435,7 +1437,7 @@ export function IssueTree({
         </ChangeDraftsProvider>
       </div>
       {root.children.length === 0 && readsHeld && emptyLine !== undefined ? (
-        <p className={`py-1 text-sm ${textMutedOnCanvas}`} {...pageChrome}>
+        <p className={`py-1 text-sm ${pageMutedText}`} {...pageChrome}>
           {emptyLine}
         </p>
       ) : null}

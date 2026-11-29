@@ -5,12 +5,12 @@ import { api } from "../../api/client";
 import type { Artifact, Version } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
 import {
-  dangerText,
   focusVisibleRing,
+  pageFailedText,
   pageField,
   pageHeaderControl,
   pageQuietText,
-  successText,
+  pageStateText,
 } from "../../theme/classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { ConnectionDot } from "../doc/ConnectionDot";
@@ -161,9 +161,10 @@ export function VersionControl({
           >
             {CONTROL_LABELS.copy_link}
           </button>
+          {/* Said in the page's passed green or failed red (part N's R13). */}
           {copyFeedback === undefined ? null : (
             <span
-              className={`text-xs font-medium ${copyFeedback === "copied" ? successText : dangerText}`}
+              className={`text-xs font-medium ${copyFeedback === "copied" ? pageStateText.passed : pageFailedText}`}
               role="status"
               {...pageChrome}
             >

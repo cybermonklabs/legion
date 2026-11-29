@@ -9,6 +9,7 @@ import { openList, pick, pickNamed, rows } from "../../__tests__/list-picks";
 import { api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, Version } from "../../api/types";
+import { dangerText, pageFailedText, pageStateText, successText } from "../../theme/classes";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { parseIssuePath } from "../refs/routes";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
@@ -72,6 +73,26 @@ test("the version control reports whether copying a document link succeeded", as
     try {
       await user.click(screen.getByRole("button", { name: "Copy link to block" }));
       expect((await screen.findByText(message)).textContent).toBe(message);
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+// Part N's R13: the page draws only its own colours, so the line a copy leaves is in the page's
+// passed green or its failed red, and not in today's emerald or rose.
+test("the version control says what became of a copy in the page's colours", async () => {
+  const user = userEvent.setup();
+  for (const [copied, message, colour, today] of [
+    [true, "Copied", pageStateText.passed, successText],
+    [false, "Copy failed - select the text", pageFailedText, dangerText],
+  ] as const) {
+    const view = renderControl(copied);
+    try {
+      await user.click(screen.getByRole("button", { name: "Copy link to block" }));
+      const line = await screen.findByText(message);
+      expect(line).toHaveClass(colour);
+      for (const name of today.split(" ")) expect(line).not.toHaveClass(name);
     } finally {
       view.unmount();
     }

@@ -46,7 +46,7 @@ import type {
   IssueDetails,
   MessageRead,
 } from "../../api/types";
-import { pageFocusedRow } from "../../theme/classes";
+import { pageFocusedRow, pageMutedText, textMutedOnCanvas } from "../../theme/classes";
 import { bindRemoteMarks, createEditor, type EditorHandle } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
 import { writePin } from "../issue/pin-write";
@@ -9495,6 +9495,37 @@ test("a tree given no empty line draws none for an issue that holds nothing", ()
     none.getByRole("tree").nextElementSibling,
     "a tree given no empty line drew one with no words"
   ).toBeNull();
+});
+
+// Part N's R13: the page draws only its own colours, so the line that says the issue holds
+// nothing and the crumbs of a zoom are in the page's muted grey, as the Spec view's own empty line
+// is, and not in today's slate.
+test("the empty line and the zoom's crumbs are in the page's muted grey", async () => {
+  setViewport(1440);
+  const empty = renderTree(node({ id: KEY, type: "issue" }), { emptyLine: "Nothing here." });
+  try {
+    const line = empty.getByText("Nothing here.");
+    expect(line).toHaveClass(pageMutedText);
+    for (const today of textMutedOnCanvas.split(" ")) expect(line).not.toHaveClass(today);
+  } finally {
+    empty.unmount();
+  }
+  setViewport(390);
+  const user = userEvent.setup();
+  const view = renderTree(twoCommentsTree());
+  try {
+    await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
+    await user.keyboard(".");
+    const crumbs = await waitFor(() => {
+      const line = view.container.querySelector(`[data-crumb="${KEY}"]`)?.closest("p");
+      if (line === null || line === undefined) throw new Error("the zoom drew no crumbs");
+      return line;
+    });
+    expect(crumbs).toHaveClass(pageMutedText);
+    for (const today of textMutedOnCanvas.split(" ")) expect(crumbs).not.toHaveClass(today);
+  } finally {
+    view.unmount();
+  }
 });
 
 // The page's stage mounts the outline's slot again on every press of a view, and under the app's

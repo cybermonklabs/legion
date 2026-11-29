@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type { Artifact, IssueReferences } from "../../api/types";
+import { pageInkText, pageLineBorder, pageMutedText, pageQuietText } from "../../theme/classes";
 import { IssueReferenceClosure } from "./IssueReferenceClosure";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import { DECLARED_WORDS, REFERENCE_CLOSURE_WORDS, wordsIn } from "./page-words";
@@ -68,6 +69,38 @@ test("the closure lists its members with their owner and how far each is, names 
     expect(references).toHaveTextContent("CORE · referenced directly");
     expect(references).toHaveTextContent("more references beyond 8 hops");
     expect(within(references).queryByRole("button", { name: SHOW_MORE })).toBeNull();
+  } finally {
+    view.unmount();
+    getIssueReferences.mockRestore();
+  }
+});
+
+// Part N's R13: the page draws only its own colours. The closure is drawn as the versions and what
+// references the document are beside it: its frames in the page's line grey, its heading in the
+// muted grey, each member's name in the ink, and what owns it and how far it is in the quiet grey,
+// as the line under a read that stopped short is; none of it in today's slate or link blue.
+test("the closure is drawn in the page's colours", async () => {
+  const { getIssueReferences, view } = renderClosure({
+    linked_from: [],
+    links: [],
+    members: [{ artifact: notes, depth: 1, via: { id: "comment-1", kind: "comment" } }],
+    truncated: true,
+  });
+  try {
+    const references = await screen.findByRole("region", { name: "References" });
+    const member = within(references).getByRole("listitem");
+    expect(references).toHaveClass(pageLineBorder);
+    expect(member).toHaveClass(pageLineBorder);
+    expect(within(references).getByRole("heading")).toHaveClass(pageMutedText);
+    expect(within(member).getByRole("link", { name: "Design notes" })).toHaveClass(pageInkText);
+    expect(member.querySelector("p")).toHaveClass(pageQuietText);
+    expect(within(references).getByText(REFERENCE_CLOSURE_WORDS.truncated)).toHaveClass(
+      pageQuietText
+    );
+    const classes = [references, ...references.querySelectorAll("*")].flatMap((one) => [
+      ...one.classList,
+    ]);
+    expect(classes.filter((name) => /\b(?:slate|sky)-/u.test(name))).toEqual([]);
   } finally {
     view.unmount();
     getIssueReferences.mockRestore();

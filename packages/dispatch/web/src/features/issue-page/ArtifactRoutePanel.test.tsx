@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { render } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import { dangerText, pageFailedText } from "../../theme/classes";
 import { ArtifactRoutePanel } from "./ArtifactRoutePanel";
 import { EMPTY_STATE_LINES } from "./page-words";
 
@@ -30,6 +31,29 @@ test("an opened artifact the issue does not hold draws the page's line, not its 
     expect(view.container.textContent).not.toMatch(/\bartifact/iu);
     expect(view.queryAllByRole("region", { name: "Artifacts" })).toHaveLength(0);
     expect(view.queryAllByRole("tabpanel")).toHaveLength(0);
+  } finally {
+    view.unmount();
+  }
+});
+
+// Part N's R13: the page draws only its own colours, so the line for a slug the issue does not
+// hold is in the page's failed red, and not in today's rose.
+test("the line for an artifact the issue does not hold is in the page's failed red", () => {
+  const view = render(
+    <MemoryRouter>
+      <ArtifactRoutePanel
+        artifact={undefined}
+        artifactRoute={{ key: "CORE-1", kind: "artifact", slug: "notes-md" }}
+        isClosed={false}
+      >
+        {null}
+      </ArtifactRoutePanel>
+    </MemoryRouter>
+  );
+  try {
+    const line = view.getByText(EMPTY_STATE_LINES.document_missing);
+    expect(line).toHaveClass(pageFailedText);
+    for (const today of dangerText.split(" ")) expect(line).not.toHaveClass(today);
   } finally {
     view.unmount();
   }
