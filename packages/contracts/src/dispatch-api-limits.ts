@@ -592,9 +592,9 @@ export const ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS = 20 * 60 * 1000;
  * as `contracts.DeliveryDuplicateWindow`, which `bus/stream.go` uses for both the stream's
  * duplicate window and its retention.
  *
- * It also bounds webhook redelivery dedupe: a GitHub, Slack or Ghost Wispr envelope is stored
- * under a MsgId of its delivery id, and GitHub redelivers deliveries up to three days old, so a
- * window shorter than that lets a GitHub redelivery be stored, and handed to a host, twice.
+ * It also bounds webhook redelivery dedupe: a GitHub or Slack envelope is stored under a MsgId
+ * of its delivery id, and GitHub redelivers deliveries up to three days old, so a window shorter
+ * than that lets a GitHub redelivery be stored, and handed to a host, twice.
  *
  * This window bounds a *delivery* retry, not a repeated *write*: a write's `Idempotency-Key`
  * (`IDEMPOTENCY_KEY_HEADER`) is recognised for `IDEMPOTENCY_KEY_TTL_MS`, however late within

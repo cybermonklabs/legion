@@ -240,34 +240,6 @@ const dispatch: ShotSet<DispatchWorkspace> = {
       },
     },
     {
-      id: "inbox-phone",
-      alt: "The Inbox on a phone in dark mode: one question open full width, under the Inbox control that goes back to the list.",
-      route: "/",
-      viewport: "phone",
-      theme: "dark",
-      ready: async (page) => {
-        await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
-        await expect(page.getByTestId("inbox-list")).toBeVisible();
-        await expect(page.getByTestId("inbox-pane")).toHaveCount(0);
-      },
-      // On a phone the Inbox lists short rows, and the row the reader opens is read in their
-      // place: this shot opens the blocking question. The age is the part of a short row that is
-      // neither the owner link nor a control (`e2e/inbox-pane.ts`'s `selectRow`).
-      steps: async (page) => {
-        await page
-          .locator("[data-inbox-row]")
-          .filter({ has: page.getByText("Blocking", { exact: true }) })
-          .locator("time")
-          .first()
-          .click();
-        const view = page.getByTestId("inbox-reading-view");
-        await expect(view.getByRole("article", { name: "Urgency: Blocking" })).toBeVisible();
-        await expect(
-          view.getByRole("button", { exact: true, name: "Back to the Inbox list" })
-        ).toBeVisible();
-      },
-    },
-    {
       id: "evals-cards",
       alt: "A project's Evals tab: the target cards, each eval's number over the window judged against its target.",
       route: `/projects/ACME/evals?${EVALS_WINDOW}`,

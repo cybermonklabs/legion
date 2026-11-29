@@ -424,9 +424,9 @@ func TestAttributionTakesALinkOverTheTitle(t *testing.T) {
 // GitHub spells the repository (`Acme/Widgets`) and lowercased, as Dispatch stores a GitHub link,
 // and the link source compares both lowercased. So every reader of the ranked list — one pull
 // request's pick (resolveStoredIssueKey), the stored rows' pick (AttributePullRequests) and the
-// list the evals' owner keys are made of (ResolvedCandidates) — answers alike for two pull requests
-// whose links were stored in opposite orders, as two databases holding the same links may hold
-// them.
+// first naming source's list the evals' owner keys are made of (ResolvedCandidates) — answers
+// alike for two pull requests whose links were stored in opposite orders, as two databases
+// holding the same links may hold them.
 func TestTwoIssuesLinkingOnePullRequestRankByKeyWhateverOrderTheirLinksWereStoredIn(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -560,7 +560,8 @@ func TestReconcileBackfillsAttributionInputsOnce(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `
 		update delivery_pull_requests
-		set attribution_title_keys = '{}', attribution_cited_issues = '{}', attribution_branch_keys = '{}', attribution_commit_keys = '{}'
+		set attribution_title_keys = '{}', attribution_cited_issues = '{}', attribution_branch_keys = '{}', attribution_commit_keys = '{}',
+			attribution_body_trailer_keys = '{}', attribution_commit_trailer_keys = '{}'
 		where number = 162`); err != nil {
 		t.Fatalf("store #162's inputs: %v", err)
 	}
