@@ -656,22 +656,23 @@ func classify(node *yaml.Node) error {
 var keyGrammar = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
 
 // keyShape reports whether name has a key's shape: keyGrammar's, holding no token's run
-// (redact.TokenRun). No key of the configuration holds a run of 8 hex digits, which a lower-case
+// (redact.TokenShaped). No key of the configuration holds a run of 8 hex digits, which a lower-case
 // hex token that fits keyGrammar does (an API key of 32 hex digits, a legacy GitHub token of 40),
-// and none holds a run of 10 letters and digits that holds a digit, as a lower-case base36 token
-// does: its words are joined by "_", and none of 10 letters holds a digit. An unknown key of that
-// shape is named as written, so a typo keeps its help (`unknown key dispach_url`); any other name,
-// one holding an upper-case letter, a "-", a ":", a "/", an "@", a space, a run of hex digits or a
-// long run of letters and digits, as a token (`sk-ant-…`, `ghp_…`, a hex key, a base36 token) or a
-// URL does, is named by its line alone (unknownKeyAt). A typo holding a "-" or an upper-case letter
-// is named by its line too; a short token of the grammar's letters (`abc_0123456`) is still named
-// as written.
+// a run of 10 letters and digits that holds a digit, as a lower-case base36 token does, or a run
+// of 16 letters and digits: its words are joined by "_", none of 10 letters holds a digit, and
+// none is 16 letters long. It decides only how a refusal names a name the loader refuses anyway:
+// an unknown key of that shape is named as written, so a typo keeps its help (`unknown key
+// dispach_url`); any other name, one holding an upper-case letter, a "-", a ":", a "/", an "@", a
+// space, a run of hex digits or a long run of letters and digits, as a token (`sk-ant-…`, `ghp_…`,
+// a hex key, a base36 token) or a URL does, is named by its line alone (unknownKeyAt). A typo
+// holding a "-" or an upper-case letter is named by its line too; a short token of the grammar's
+// letters (`abc_0123456`) is still named as written.
 func keyShape(name string) bool {
-	return keyGrammar.MatchString(name) && !redact.TokenRun(name)
+	return keyGrammar.MatchString(name) && !redact.TokenShaped(name)
 }
 
 // keyShapeWords is keyShape as a refusal says it.
-const keyShapeWords = "lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits and no run of 10 letters and digits that holds a digit"
+const keyShapeWords = "lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits"
 
 // unknownKeyAt is the refusal of an unknown key whose name has no key's shape (keyShape), under the
 // mapping under names ("" at the file's root): its line, never its text. Such a name is no typo of
