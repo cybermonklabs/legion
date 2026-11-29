@@ -166,3 +166,26 @@ func TestACombinedOrYieldedReplacementKeepsThePauseHoldOfItsPodAct(t *testing.T)
 		})
 	}
 }
+
+func TestRecordingAReplacementDoesNotWaitForTheReleasesIssueLock(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	other, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Rollback(ctx) }()
+	// A release can hold this lock while waiting for the runtime's pod turn.
+	// The runtime already holds that turn when its launch records a replacement.
+	if err := LockIssueForPause(ctx, other, rootIssue); err != nil {
+		t.Fatal(err)
+	}
+	limited, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	err = st.RecordPodReplacement(limited, "legion", PodReplacement{Operation: "under-runtime-turn", Issue: rootIssue,
+		PodUID: "pod-a", Act: runtime.PodAct("pod-a"), Record: []byte(`{}`)})
+	if err != nil {
+		t.Fatalf("record under the runtime pod turn waited for the release's issue lock: %v", err)
+	}
+}

@@ -54,14 +54,14 @@ func (r PodReplacement) Targets() []runtime.RecordedAct {
 // RecordPodReplacement writes r, the record of a replacement of one of project's issue pods, with
 // the moment of this write. A row of r's operation that stands already is kept as it is: no record
 // is written over another; only a yield moves a read onto a standing record (FinishPodReplacement).
+// Snapshot the hold without the issue lock: a launch can hold the runtime's pod
+// turn while a release owns that lock and waits for the turn. Finish checks the
+// captured hold identity under the issue lock before it ends anything.
 func (s *Store) RecordPodReplacement(ctx context.Context, project string, r PodReplacement) error {
 	if project == "" || r.Operation == "" || r.Issue == "" || r.Act.Takes == "" || r.Act.Target == "" || len(r.Record) == 0 {
 		return errors.New("the record of a pod's replacement needs its project, its operation, its issue, what it takes, its target and the record")
 	}
 	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := LockIssueForPause(ctx, tx, r.Issue); err != nil {
-			return err
-		}
 		_, err := tx.Exec(ctx, `insert into pod_replacements (project, operation, issue, pod_uid, takes, target_uid, with_pod, record, written_at)
 			values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb || coalesce((select jsonb_build_object('pauseHoldId', id)
 				from project_pause_pod_holds where lower(project) = $1 and issue = $3 and ended_at is null), '{}'::jsonb), now())
