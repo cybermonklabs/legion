@@ -11,8 +11,8 @@ import { harnessApplicationName, sql } from "./psql";
 // scenarios with nobody writing it down here.
 //
 // Nothing has to be named here for the reset to reach a table, and the control that holds this
-// is `e2e/reset-unnamed-table.e2e.ts`: one of its rows writes into a table nothing here names,
-// and the row after it reads that table back empty.
+// is `e2e/reset-unnamed-table.e2e.ts`: its row writes into a table nothing here names, runs the
+// reset, and reads that table back empty.
 
 /** The tables the reset must not empty, each beside the reason it stays.
  *

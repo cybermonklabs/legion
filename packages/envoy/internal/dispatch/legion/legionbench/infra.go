@@ -116,9 +116,8 @@ func helperActor(n int) string {
 // Dispatch learns the session by: every reader of the phase-work rule resolves a session's newest
 // title (delivery.ResolveSessionTitles) from the session's own events, whose insert records it
 // (migration 20261117100015's trigger), so the title belongs on the actor of each event. It is
-// the shape legionseed.SessionActor writes, held here because a file of this package that is not a
-// test imports no seeder of the test rigs (internal/textcheck's
-// TestOnlyTestFilesImportTheDeliveryAndLegionSeeders).
+// the shape legionseed.SessionActor writes, held here because this package's loader writes its
+// history with code of its own (the package doc).
 func sessionActor(role, issue string) string {
 	return fmt.Sprintf(`{"kind":"session","id":"s-%s-%s","origin":{"session_title":%q}}`,
 		role, issue, "Legion "+role+" · "+issue)
