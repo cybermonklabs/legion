@@ -8,12 +8,12 @@ description: >-
   OCI layout tar (type=oci) with its layers uncompressed, whose index.json names the image's one
   manifest; the digest of that manifest goes to worker-image.tar.zst.digest, zstd compresses the
   tar whole into worker-image.tar.zst, and each leg of the kind job downloads both as the artifact
-  kind-image-worker-image. A kind leg imports the archive onto its kind node by that digest
-  (packages/daemon/internal/kindtest reads the two files by LEGION_TEST_KIND_IMAGE_ARCHIVE and the
-  digest file beside it), so no registry holds the image and no node pulls it; the leak-guard leg
-  loads it into the runner's Docker. The kind job runs on a merge group and on a dispatch that asks
-  for it, never on a pull request, so no run of it has a worker-image build of its own head to take
-  the image from.
+  kind-image-worker-image. A kind leg's set-up imports the archive onto its kind node by that
+  digest (.github/actions/kind/cluster.sh), and its pods name the image by the digest file
+  packages/daemon/internal/kindtest reads beside LEGION_TEST_KIND_IMAGE_ARCHIVE, so no registry
+  holds the image and no node pulls it; the leak-guard leg loads it into the runner's Docker. The
+  kind job runs on a merge group and on a dispatch that asks for it, never on a pull request, so
+  no run of it has a worker-image build of its own head to take the image from.
 # why: .github/ci-notes/ci.md#the-kind-image-job
 runs:
   using: composite

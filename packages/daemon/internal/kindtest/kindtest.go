@@ -8,8 +8,9 @@
 // which a test mounts over the files that hold a pod's trust (TrustFiles, TrustEnv) with the
 // settings a deployment has, and a pod that takes no operator mount reaches the fake GitHub at
 // GitHubURL. Start brings it up from the test process on an amd64 Linux host with Docker, which
-// the kind job of ci.yaml is, and tears it down when the test ends, keeping the cluster's state
-// when the test failed (LogDirEnv).
+// the kind job of ci.yaml is, or adopts the cluster the kind job brought up in a set-up step
+// before the test process started (PreparedEnv), and tears it down when the test ends, keeping
+// the cluster's state when the test failed (LogDirEnv).
 //
 // The cluster's pieces are scripts/e2e/lib/kind-sandbox.sh's, the one place the rig's pins are
 // written; each runs in a bash of its own here. The test process reaches the cluster as the host
@@ -17,8 +18,9 @@
 // pods reach the test process at the kind network's gateway on this host (Gateway), which is where
 // the fake GitHub listens.
 //
-// Every piece Start runs, and every piece a test times with Measure, is logged by name with how
-// long it took, and Report logs them together: the measurements a test of the rig is read for.
+// Every piece Start runs, every piece of the kind job's set-up it adopts, and every piece a test
+// times with Measure, is logged by name with how long it took, and Report logs them together: the
+// measurements a test of the rig is read for.
 package kindtest
 
 //ci:reads scripts/e2e/lib/kind-sandbox.sh Start runs each piece of the rig from it, found under RepositoryRoot
@@ -49,6 +51,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,22 +68,32 @@ import (
 // the kind job's image step writes it once (BuildKit's type=oci): one zstd file wrapping the OCI
 // layout tar, whose index.json names the image's one manifest, and beside it, at the archive's
 // path with ".digest" appended (DigestFileSuffix), a file holding that manifest's digest,
-// sha256:<64 hex>, on one line. Start imports the archive onto the node and every pod names the
-// image by that digest (Rig.Image). LogDirEnv names the directory each test's evidence goes to,
-// which the job uploads: on every run the TLS stand-ins' requests and each node's containerd
-// journal, and a failed test's cluster state. FetchedEnv names the directory kind_sandbox_fetch
-// filled in a set-up step (the pinned kind, gVisor's release) after pulling the node image, so
-// Start fetches nothing: the kind job runs its tests in a cgroup whose outbound connections reach
-// loopback and the kind network's bridge alone (.github/scripts/test-fence.sh). Where it is unset,
-// Start runs kind_sandbox_fetch itself, into the test's own directory.
+// sha256:<64 hex>, on one line. Start, or the set-up whose cluster it adopts (PreparedEnv),
+// imports the archive onto the node, and every pod names the image by that digest (Rig.Image).
+// LogDirEnv names the directory each test's evidence goes to, which the job uploads: on every run
+// the TLS stand-ins' requests and each node's containerd journal, and a failed test's cluster
+// state. FetchedEnv names the directory kind_sandbox_fetch filled in a set-up step (the pinned
+// kind, gVisor's release) after pulling the node image, so Start fetches nothing: the kind job
+// runs its tests in a cgroup whose outbound connections reach loopback and the kind network's
+// bridge alone (.github/scripts/test-fence.sh). Where it is unset, Start runs kind_sandbox_fetch
+// itself, into the test's own directory. PreparedEnv names the directory of a cluster the kind
+// job brought up before the test process started, beside the leg's other set-up, with gVisor,
+// Agent Sandbox and the image under test on it (.github/actions/kind/cluster.sh, which says what
+// it leaves there): the first Start of a process adopts it, and every other Start brings a
+// cluster of its own up.
 const (
 	ImageArchiveEnv = "LEGION_TEST_KIND_IMAGE_ARCHIVE"
 	LogDirEnv       = "LEGION_TEST_KIND_LOG_DIR"
 	FetchedEnv      = "LEGION_TEST_KIND_FETCHED"
+	PreparedEnv     = "LEGION_TEST_KIND_PREPARED"
 	// DigestFileSuffix is what follows the archive's path in the name of the file that holds the
 	// image's manifest digest: <ImageArchiveEnv>.digest.
 	DigestFileSuffix = ".digest"
 )
+
+// preparedTaken says whether a Start of this process has taken the cluster PreparedEnv names: one
+// test adopts it and tears it down, so every later Start brings a cluster of its own up.
+var preparedTaken atomic.Bool
 
 // ImageRepository is the name the node's containerd holds the imported worker image under, by
 // digest: a registry name no registry serves, so a pull of it would be sent to kind_no_registry and
@@ -162,16 +175,20 @@ type Rig struct {
 	// own logs there for the same upload.
 	Evidence string
 
-	lib, work, kind, fetched, archive string
-	measured                          []measurement
+	// prepared is the directory of the kind job's set-up whose cluster this rig adopted
+	// (PreparedEnv), or empty where Start brought the cluster up itself.
+	lib, work, kind, fetched, archive, prepared string
+	measured                                    []measurement
 }
 
 type measurement struct {
 	piece string
 	// took is the piece's own time, and wall how long Start waited on it: all of took for a piece
-	// run alone, and for image-import, which runs beside the pieces after gvisor, what was left of
-	// it when they ended.
+	// run alone, for image-import, which runs beside the pieces after gvisor, what was left of it
+	// when they ended, and none for a piece of the kind job's set-up (setUp), which ran before the
+	// test process started.
 	took, wall time.Duration
+	setUp      bool
 }
 
 // Start brings the rig up for t and tears it down when t ends, failing t at the first piece that
@@ -186,25 +203,35 @@ type measurement struct {
 // returns, which is before any pod names the image. It starts after gvisor, not right after the
 // cluster: kind_sandbox_install_gvisor restarts the node's containerd, which would cut an import
 // running beside it.
+//
+// Where Start adopts the kind job's cluster (PreparedEnv), the set-up ran fetch, cluster, gvisor,
+// agent-sandbox and image-import before the test process started, and Start logs each as the
+// set-up's timing file gives it, checks the cluster and the image (adopt), and brings up only what
+// needs the test process: stand-ins and dns-check.
 func Start(t testing.TB) *Rig {
 	t.Helper()
 	r := prepare(t)
-	r.Measure(t, "fetch", func() {
-		if r.fetched = os.Getenv(FetchedEnv); r.fetched == "" {
-			r.fetched = filepath.Join(r.work, "fetched")
-			r.shell(t, "kind_sandbox_fetch", r.fetched)
-		}
-		r.kind = filepath.Join(r.fetched, "kind")
-	})
-	r.Measure(t, "cluster", func() {
-		port := freePort(t)
-		r.shell(t, "kind_sandbox_create", r.Name, r.work, strconv.Itoa(port))
-		r.Issuer = "https://127.0.0.1:" + strconv.Itoa(port)
-		r.checkIssuer(t)
-	})
-	r.Measure(t, "gvisor", func() { r.shell(t, "kind_sandbox_install_gvisor", r.fetched, r.work) })
-	imported := r.startImageImport(t)
-	r.Measure(t, "agent-sandbox", func() { r.shell(t, "kind_sandbox_install_agent_sandbox") })
+	var imported *imageImport
+	if r.prepared != "" {
+		r.adopt(t)
+	} else {
+		r.Measure(t, "fetch", func() {
+			if r.fetched = os.Getenv(FetchedEnv); r.fetched == "" {
+				r.fetched = filepath.Join(r.work, "fetched")
+				r.shell(t, "kind_sandbox_fetch", r.fetched)
+			}
+			r.kind = filepath.Join(r.fetched, "kind")
+		})
+		r.Measure(t, "cluster", func() {
+			port := freePort(t)
+			r.shell(t, "kind_sandbox_create", r.Name, r.work, strconv.Itoa(port))
+			r.Issuer = "https://127.0.0.1:" + strconv.Itoa(port)
+			r.checkIssuer(t)
+		})
+		r.Measure(t, "gvisor", func() { r.shell(t, "kind_sandbox_install_gvisor", r.fetched, r.work) })
+		imported = r.startImageImport(t)
+		r.Measure(t, "agent-sandbox", func() { r.shell(t, "kind_sandbox_install_agent_sandbox") })
+	}
 	r.Measure(t, "stand-ins", func() {
 		r.Gateway = gateway(t)
 		r.GitHub = fakegithub.Start(t, fakegithub.Options{Listen: net.JoinHostPort(r.Gateway, "0"), PlainHTTP: true})
@@ -221,8 +248,40 @@ func Start(t testing.TB) *Rig {
 		r.writeTrust(t)
 	})
 	r.Measure(t, "dns-check", func() { r.shell(t, "kind_sandbox_check_public_dns") })
-	imported.join(t)
+	if imported != nil {
+		imported.join(t)
+	}
 	return r
+}
+
+// adopt takes the cluster prepare found the kind job's set-up brought up (readPrepared) as this
+// rig's: it logs each piece the set-up ran, as long as the set-up's own timing file says it took,
+// then checks, as pieces of its own, that this process reads the API server's issuer
+// (issuer-check) and that the node's containerd holds the image under test by its digest
+// (image-check).
+func (r *Rig) adopt(t testing.TB) {
+	t.Helper()
+	pieces := filepath.Join(r.prepared, "pieces")
+	read, err := os.ReadFile(pieces)
+	if err != nil {
+		t.Fatalf("read how long each piece of the kind job's set-up took: %v", err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(read)), "\n") {
+		piece, seconds, _ := strings.Cut(line, " ")
+		took, err := strconv.ParseFloat(seconds, 64)
+		if piece == "" || err != nil || took < 0 {
+			t.Fatalf("%s holds %q, where each line is a piece of the set-up and the seconds it took", pieces, line)
+		}
+		r.recordSetUp(t, piece, time.Duration(took*float64(time.Second)))
+	}
+	r.Measure(t, "issuer-check", func() { r.checkIssuer(t) })
+	r.Measure(t, "image-check", func() {
+		held := r.docker(t, "exec", r.Node, "ctr", "-n", "k8s.io", "images", "ls", "-q")
+		if !slices.Contains(strings.Fields(held), r.Image) {
+			t.Fatalf("the node %s holds no %s, which the kind job's set-up imported; its containerd holds:\n%s", r.Node, r.Image, held)
+		}
+		t.Logf("the node %s holds the image under test, %s", r.Node, r.Image)
+	})
 }
 
 // imageImport is Start's image-import piece, which runs kind_sandbox_import_image on a goroutine of
@@ -294,7 +353,8 @@ func imageDigest(archive string) (string, error) {
 }
 
 // prepare holds the machine to what the rig needs, names the cluster, its files and the image, and
-// registers the teardown, which runs after every cleanup a test registers later.
+// registers the teardown, which runs after every cleanup a test registers later. The cluster is
+// the kind job's (readPrepared) for the first Start of a process where PreparedEnv names one.
 func prepare(t testing.TB) *Rig {
 	t.Helper()
 	testprereq.Require(t, runtime.GOOS == "linux" && runtime.GOARCH == "amd64", job,
@@ -312,14 +372,48 @@ func prepare(t testing.TB) *Rig {
 	testprereq.Require(t, err == nil, job, "the kind rig's trust store leads with this host's roots, %s: %v", runnerTrustStore, err)
 	r := &Rig{
 		lib:  filepath.Join(RepositoryRoot(t), "scripts", "e2e", "lib", "kind-sandbox.sh"),
-		work: t.TempDir(), kind: "kind", archive: archive,
-		Name:  fmt.Sprintf("legion-rig-%d", os.Getpid()),
+		kind: "kind", archive: archive,
 		Image: ImageRepository + "@" + digest,
+	}
+	if dir := os.Getenv(PreparedEnv); dir != "" && preparedTaken.CompareAndSwap(false, true) {
+		r.readPrepared(t, dir)
+	} else {
+		r.work, r.Name = t.TempDir(), fmt.Sprintf("legion-rig-%d", os.Getpid())
 	}
 	r.Kubeconfig, r.Context, r.Node = filepath.Join(r.work, "kubeconfig"), "kind-"+r.Name, r.Name+"-control-plane"
 	r.Evidence = evidenceDir(t)
 	t.Cleanup(func() { r.teardown(t) })
 	return r
+}
+
+// readPrepared names r after the cluster the kind job's set-up brought up in dir (PreparedEnv):
+// its name, its files in dir, its API server's issuer, and the kind the set-up fetched into
+// dir/fetched. A set-up that has not ended, one that failed, and one that imported another image
+// than r's are each a missing prerequisite, named so (testprereq.Require); it fails t before the
+// teardown is registered, so no teardown deletes a cluster whose set-up may still run.
+func (r *Rig) readPrepared(t testing.TB, dir string) {
+	t.Helper()
+	read := func(file string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, file))
+		testprereq.Require(t, err == nil, job,
+			"the kind rig adopts the cluster the kind job's set-up brought up in %s (%s), and it cannot read that set-up's %s: %v", dir, PreparedEnv, file, err)
+		return strings.TrimSpace(string(data))
+	}
+	status := read("status")
+	testprereq.Require(t, status == "0", job,
+		"the kind rig adopts the cluster the kind job's set-up brought up in %s (%s), and that set-up exited %s, as %s says", dir, PreparedEnv, status, filepath.Join(dir, "log"))
+	imported := read("image")
+	testprereq.Require(t, imported == r.Image, job,
+		"the kind rig's pods start %s, and the kind job's set-up in %s (%s) imported %s onto the node", r.Image, dir, PreparedEnv, imported)
+	name, port := read("name"), read("port")
+	if number, err := strconv.Atoi(port); name == "" || err != nil || number < 1 || number > 65535 {
+		t.Fatalf("the kind job's set-up in %s names the cluster %q and its API server's port %q, not a cluster and a port of 127.0.0.1", dir, name, port)
+	}
+	r.prepared, r.work, r.Name = dir, dir, name
+	r.Issuer = "https://127.0.0.1:" + port
+	r.fetched = filepath.Join(dir, "fetched")
+	r.kind = filepath.Join(r.fetched, "kind")
 }
 
 // writeTrust writes the rig's trust (TrustConfigMap) into the legion namespace: this host's store
@@ -389,15 +483,28 @@ func (r *Rig) record(t testing.TB, piece string, took, wall time.Duration) {
 	t.Logf("kind rig: %s took %s beside the pieces before it, %s of it after they ended", piece, took, wall)
 }
 
+// recordSetUp keeps and logs the measurement of piece, which the kind job's set-up ran before the
+// test process started (adopt) and which took took there: Start waited none of it.
+func (r *Rig) recordSetUp(t testing.TB, piece string, took time.Duration) {
+	t.Helper()
+	took = took.Round(100 * time.Millisecond)
+	r.measured = append(r.measured, measurement{piece: piece, took: took, setUp: true})
+	t.Logf("kind rig: %s took %s in the kind job's set-up, before the test", piece, took)
+}
+
 // Report logs every piece measured so far, in order, and how long they kept the rig waiting: their
-// sum, with only what was left of a piece run beside others when those ended.
+// sum, with only what was left of a piece run beside others when those ended, and none of a piece
+// of the kind job's set-up.
 func (r *Rig) Report(t testing.TB) {
 	t.Helper()
 	var lines strings.Builder
 	var total time.Duration
 	for _, m := range r.measured {
 		fmt.Fprintf(&lines, "  %-16s %8.1fs", m.piece, m.took.Seconds())
-		if m.wall != m.took {
+		switch {
+		case m.setUp:
+			lines.WriteString(" (in the kind job's set-up, before the test)")
+		case m.wall != m.took:
 			fmt.Fprintf(&lines, " (beside the pieces before it, %.1fs of it after they ended)", m.wall.Seconds())
 		}
 		lines.WriteByte('\n')

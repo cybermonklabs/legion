@@ -3866,12 +3866,13 @@ type=gha,scope=worker-image`, read and never written), the Dockerfile's final pr
 It publishes nothing. BuildKit writes the image once, as an OCI layout tar (`type=oci`) whose
 layers it leaves uncompressed; the job writes the digest of the one manifest the layout's
 index.json names to worker-image.tar.zst.digest, compresses the tar whole into
-worker-image.tar.zst, and uploads both as the artifact kind-image-worker-image. Each rig leg
-imports the archive onto its kind node by that digest (packages/daemon/internal/kindtest, through
-`ctr -n k8s.io images import --base-name kind.local/legion-worker --digests`), so no registry holds
-the image and no node pulls it, and the leak-guard leg loads it into the runner's Docker. The kind
-job never runs on a pull request, so no run of it has a worker-image build of its head to take
-the image from, and main builds no worker image in a merge group: this is the one built there.
+worker-image.tar.zst, and uploads both as the artifact kind-image-worker-image. Each rig leg's
+set-up imports the archive onto its kind node by that digest (.github/actions/kind/cluster.sh,
+through `ctr -n k8s.io images import --base-name kind.local/legion-worker --digests`), so no
+registry holds the image and no node pulls it, and the leak-guard leg loads it into the runner's
+Docker. The kind job never runs on a pull request, so no run of it has a worker-image build of
+its head to take the image from, and main builds no worker image in a merge group: this is the
+one built there.
 
 It needs `changes` alone. Its builder runs BuildKit's row of .github/ci-images.yaml by digest,
 which the package holds already, and it reads no output of ci-images, so it does not wait for that
@@ -3936,20 +3937,41 @@ test step, one run of its root test at its slowest and 3 minutes, in CI runs 448
 checkout. A failed leg leaves its logs: each leg uploads its gotestsum jsonfiles
 (.github/actions/go-test-upload) and the rig's evidence, kind-<leg>-logs, on every run.
 
-Each rig leg fetches what the rig runs first (kind's release, gVisor's release, the node image,
-the kind network, the Go modules) and then runs its test step in a cgroup of its own, as the
-runner's user, whose outbound connections, and those of every process it starts, reach loopback
-and the kind network's bridge alone (.github/scripts/test-fence.sh, an iptables and an ip6tables
-rule matched with `-m cgroup --path`); the step after it prints the rule, its match and counters in
-both families, the connections it refused and Docker's image events since it began, and fails on a
-missing match, a refusal or a pull, since Docker pulls as root, outside the rule. The node's
-containerd pulls from ghcr.io alone, and CoreDNS answers NXDOMAIN for every name outside
-cluster.local and the rig's stand-ins; the rig's teardown names the refused names and each image
-the nodes pulled (scripts/e2e/lib/kind-sandbox.sh), and the leg uploads each node's containerd
-journal and the stand-ins' requests. The leak-guard leg brings up no rig, no fence and no cluster:
-it loads the archive into the runner's Docker and runs scripts/e2e/leak-guard-image-probe.sh in
-the image, as a leg of its own so that kind-image, which every other leg waits on, ends at its
-upload.
+Each rig leg starts the long parts of its set-up right after the checkout and runs the rest beside
+them (.github/actions/kind/build). The first step starts the leg's cluster in the background, as
+the runner's user and before the fence (.github/actions/kind/cluster.sh): the fetches of kind's
+release, gVisor's release and the node image and the kind network (kind_sandbox_fetch), the
+cluster, gVisor, then Agent Sandbox beside the worker image's import onto the node, which waits
+for the download to end. The build steps follow: setup-go, the restore of the go-daemon cache
+family (`~/go/pkg/mod` and `~/.cache/go-build`, keyed on the runner's OS and architecture and the
+Go version with the family's prefix as restore-keys, which ci-caches.yaml's daemon job fills on
+ubuntu-24.04 with every package's test binary of packages/daemon), and, in the background, the
+download of every module through go.work and the build of the leg's test binary with its test
+step's tags, which writes no binary. The image's download, gotestsum, Bun and the workspace
+install run beside those two. Before the fence one step waits up to 10 minutes for the build and
+one up to 15 for the cluster; each prints what its part printed and fails the leg where that part
+failed. The test then adopts that cluster (packages/daemon/internal/kindtest's PreparedEnv,
+LEGION_TEST_KIND_PREPARED, which names the set-up's directory: the cluster's name, its API
+server's port, the image it imported and each piece's time). It checks the issuer and the image
+on the node, and brings up only what needs the test process: the fake GitHub and the TLS
+stand-ins with their routes and trust, and the NXDOMAIN check. A second rig in one process brings
+a cluster of its own up in the test step, as runtime-roles' image group does after its roles
+group. Each read of the network by that set-up which no action retries itself runs through
+kind_retry (scripts/e2e/lib/kind-sandbox.sh): kind's and gVisor's releases, the node image and
+the module download, each tried three times, 10 s apart, with each failed try printed.
+
+Each rig leg runs its test step in a cgroup of its own, as the runner's user, whose outbound
+connections, and those of every process it starts, reach loopback and the kind network's bridge
+alone (.github/scripts/test-fence.sh, an iptables and an ip6tables rule matched with
+`-m cgroup --path`); the step after it prints the rule, its match and counters in both families,
+the connections it refused and Docker's image events since it began, and fails on a missing
+match, a refusal or a pull, since Docker pulls as root, outside the rule. The node's containerd
+pulls from ghcr.io alone, and CoreDNS answers NXDOMAIN for every name outside cluster.local and
+the rig's stand-ins; the rig's teardown names the refused names and each image the nodes pulled
+(scripts/e2e/lib/kind-sandbox.sh), and the leg uploads each node's containerd journal and the
+stand-ins' requests. The leak-guard leg brings up no rig, no fence and no cluster: it loads the
+archive into the runner's Docker and runs scripts/e2e/leak-guard-image-probe.sh in the image, as
+a leg of its own so that kind-image, which every other leg waits on, ends at its upload.
 
 ## The pr-title job: what it checks, and why it posts nothing
 

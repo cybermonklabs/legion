@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
@@ -128,5 +128,86 @@ describe("kind_sandbox_teardown", () => {
     const passed = teardown(0);
     expect({ code: passed.code, out: passed.out }).toMatchObject({ code: 3 });
     expect(passed.out).not.toContain("no second failure");
+  });
+});
+
+// kind_retry, through which each network read of the kind job's set-up runs (kind's and gVisor's
+// releases, the node image, `go mod download`). The step is bash under errexit and pipefail, as a
+// GitHub `run:` step's shell is, and the read is a stand-in command that fails its first tries
+// with status 7, counting each try in a file; the pause is set to 0 s. A read that fails once and
+// then passes leaves the step passing, one that fails on every try fails the step after the
+// library's three tries with the last try's status, and a copy of the library that tries once,
+// the control, fails the step on the read that fails once.
+const retryScratch = temporaryDirectories("kind-sandbox-retry");
+
+/** A step that sources `lib` and runs, through kind_retry, a read that fails its first `failures`
+ *  tries: its exit status, what it printed, and how many tries ran. */
+function retried(lib: string, failures: number): { code: number; out: string; tries: number } {
+  const dir = retryScratch("read");
+  const tries = join(dir, "tries");
+  const read = join(dir, "read");
+  writeFileSync(
+    read,
+    `#!/usr/bin/env bash
+try=$(( $(cat "$1" 2>/dev/null || echo 0) + 1 ))
+echo "$try" >"$1"
+if [ "$try" -le ${failures} ]; then echo "the read was refused on try $try" >&2; exit 7; fi
+echo "the read passed on try $try"
+`
+  );
+  chmodSync(read, 0o755);
+  const step = `set -eo pipefail
+note() { printf '   %s\\n' "$*"; }
+. "$1"
+kind_retry_pause=0
+kind_retry "$2" "$3"
+echo "the step went on"`;
+  const run = Bun.spawnSync(["bash", "-c", step, "kind-retry", lib, read, tries], {
+    stderr: "pipe",
+    stdout: "pipe",
+  });
+  return {
+    code: run.exitCode,
+    out: `${run.stdout}${run.stderr}`,
+    tries: Number(readFileSync(tries, "utf8").trim()),
+  };
+}
+
+describe("kind_retry", () => {
+  test("a read that fails once and then passes leaves the step passing", () => {
+    const once = retried(library, 1);
+    expect({ code: once.code, tries: once.tries, out: once.out }).toMatchObject({
+      code: 0,
+      tries: 2,
+    });
+    expect(once.out).toContain("try 1 of 3 failed (status 7), the next in 0 s:");
+    expect(once.out).toContain("the read passed on try 2");
+    expect(once.out).toContain("the step went on");
+  });
+
+  test("a read that fails on every try fails the step after three tries, with its status", () => {
+    const always = retried(library, 99);
+    expect({ code: always.code, tries: always.tries, out: always.out }).toMatchObject({
+      code: 7,
+      tries: 3,
+    });
+    expect(always.out).toContain("try 1 of 3 failed (status 7), the next in 0 s:");
+    expect(always.out).toContain("try 2 of 3 failed (status 7), the next in 0 s:");
+    expect(always.out).toContain("try 3 of 3 failed (status 7), the last one:");
+    expect(always.out).not.toContain("the step went on");
+  });
+
+  test("the control: a copy of the library that tries once fails the step on a read that fails once", () => {
+    const text = readFileSync(library, "utf8");
+    expect(text).toContain("\nkind_retry_tries=3\n");
+    const copy = join(retryScratch("once"), "kind-sandbox.sh");
+    writeFileSync(copy, text.replace("\nkind_retry_tries=3\n", "\nkind_retry_tries=1\n"));
+    const once = retried(copy, 1);
+    expect({ code: once.code, tries: once.tries, out: once.out }).toMatchObject({
+      code: 7,
+      tries: 1,
+    });
+    expect(once.out).toContain("try 1 of 1 failed (status 7), the last one:");
+    expect(once.out).not.toContain("the step went on");
   });
 });

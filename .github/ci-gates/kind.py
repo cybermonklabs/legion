@@ -1,21 +1,24 @@
 # The kind filter's gate on the kind job, the legs `kind / <leg>`: what the job reads. Its steps
-# are ci.yaml's own (a checkout, the worker image's download, .github/actions/kind and the
-# report), so the gate names ci.yaml as the file they are in and reads it itself. Each leg runs one
-# go test step of .github/actions/kind, and rule 4 of check-ci-filters.sh reads no go command of a
-# composite action, so each is a Run pinned to its line there (script_run), with the packages,
-# tags and mode that line runs: a runtime leg one group of TestStage4aSandboxRuntimeLive in
-# internal/runtime/sandbox, a tree leg one Stage 4b test of internal/daemon under -tags e2e. What
-# the tests read outside their packages is declared where they are, in the //ci: lines of
-# internal/kindtest, internal/runtime/sandbox and internal/daemon. The go builds the rig starts
-# from packages/envoy that no //ci: line declares are Runs of the lines that start them: natsd and
-# the Envoy listener the tree rig runs, and the agent-secrets a runtime group's setup builds;
-# Dispatch is internal/daemon's own //ci:builds line. The rest is what the leg's steps read: the
-# action, its Go and gotestsum, the Bun install the runtime groups pack the plugins over, the rig's
-# library, the fence, the leak guard's test and the image rows the rig names. The worker image the
-# legs test is kind-image's build, whose inputs are the other gate of this filter
-# (.github/ci-gates/kind-image.py).
+# are ci.yaml's own (a checkout, .github/actions/kind/build, the worker image's download,
+# .github/actions/kind and the report), so the gate names ci.yaml as the file they are in and
+# reads it itself. Each leg runs one go test step of .github/actions/kind, and rule 4 of
+# check-ci-filters.sh reads no go command of a composite action, so each is a Run pinned to its
+# line there (script_run), with the packages, tags and mode that line runs: a runtime leg one
+# group of TestStage4aSandboxRuntimeLive in internal/runtime/sandbox, a tree leg one Stage 4b test
+# of internal/daemon under -tags e2e. The go test -c of .github/actions/kind/build compiles that
+# line's package with its tags, a closure those Runs hold already. What the tests read outside
+# their packages is declared where they are, in the //ci: lines of internal/kindtest,
+# internal/runtime/sandbox and internal/daemon. The go builds the rig starts from packages/envoy
+# that no //ci: line declares are Runs of the lines that start them: natsd and the Envoy listener
+# the tree rig runs, and the agent-secrets a runtime group's setup builds; Dispatch is
+# internal/daemon's own //ci:builds line. The rest is what the leg's steps read: the two actions,
+# the cluster's set-up script, Go and gotestsum, the Bun install the runtime groups pack the
+# plugins over, the rig's library, the fence, the leak guard's test and the image rows the rig
+# names. The worker image the legs test is kind-image's build, whose inputs are the other gate of
+# this filter (.github/ci-gates/kind-image.py).
 KIND_ACTION = ".github/actions/kind/action.yml"
 KIND_LEG = at("kind", "./.github/actions/kind", CI)
+KIND_BUILD = at("kind", "./.github/actions/kind/build", CI)
 KIND_INSTALL = "`.github/actions/kind/action.yml#bun install --frozen-lockfile`"
 KIND_RUNTIME = "./internal/runtime/sandbox/"
 KIND_TREE = "./internal/daemon/"
@@ -44,7 +47,10 @@ GATE = gate("kind", "kind", workflow=CI, runs=[
                ["./cmd/cipher"], mode="build"),
 ], reads=reads(
     (KIND_ACTION, KIND_LEG),
-    (f"{DAEMON}/go.mod", f"{KIND_LEG}: its actions/setup-go step's go-version-file"),
+    (".github/actions/kind/build/**", KIND_BUILD),
+    (".github/actions/kind/cluster.sh", f"{KIND_BUILD}: its first step runs it in the background to bring the leg's "
+                                        f"cluster up, and {KIND_LEG} waits for it before the fence"),
+    (f"{DAEMON}/go.mod", f"{KIND_BUILD}: its actions/setup-go step's go-version-file"),
     (".github/actions/install-gotestsum/**", f"{KIND_LEG}: it installs gotestsum through this action"),
     (".github/ci-tools.yaml", "`.github/actions/install-gotestsum/action.yml#ci_tools_fetch` installs the tarball of the "
                               "gotestsum row, and `.github/actions/setup-bun/action.yml#bun-second-source` chooses the bun "
@@ -85,7 +91,8 @@ GATE = gate("kind", "kind", workflow=CI, runs=[
     ("deploy/kubernetes/operator-route/*.yml", "`packages/daemon/internal/runtime/sandbox/live_test.go#newKindLiveEnv` "
                                                "reads the operator route's models.yml, overlay.yml and pod.yml under "
                                                "the repository root"),
-    ("scripts/e2e/lib/kind-sandbox.sh", f"{KIND_LEG}: its fetch step sources it and runs kind_sandbox_fetch"),
+    ("scripts/e2e/lib/kind-sandbox.sh", f"{KIND_BUILD}: .github/actions/kind/cluster.sh sources it for each piece of the "
+                                        "cluster's set-up, and the build step sources it for kind_retry"),
     (".github/scripts/test-fence.sh", f"{KIND_LEG}: its fence step runs it, its test steps run under the shell it "
                                       "installs, legion-test-shell, and its report step runs it again"),
     ("scripts/e2e/leak-guard-image-probe.sh", f"{KIND_LEG}: the leak-guard leg runs it in the image the kind-image job "

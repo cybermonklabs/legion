@@ -14,13 +14,18 @@
 # from the release); and gVisor's dated release by sha512.
 #
 # The rig's fetches are kind_sandbox_fetch's alone, so a caller that runs it in a set-up step
-# leaves the process that runs the rest nothing to fetch: the kind job runs it before its rule,
-# and its tests in a cgroup whose outbound connections reach loopback and the kind network's
-# bridge alone (.github/scripts/test-fence.sh). The worker image under test is imported onto the
+# leaves the process that runs the rest nothing to fetch: the kind job runs it, and brings the
+# cluster up, before its rule (.github/actions/kind/cluster.sh), and runs its tests in a cgroup
+# whose outbound connections reach loopback and the kind network's bridge alone
+# (.github/scripts/test-fence.sh). The worker image under test is imported onto the
 # node from the kind job's archive (kind_sandbox_import_image), never pulled; the cluster pulls
 # from ghcr.io alone (kind_sandbox_create), and its pods resolve no name outside cluster.local and
 # the rig's stand-ins (kind_sandbox_route_stand_ins, kind_sandbox_check_public_dns).
 #
+# kind_retry COMMAND... runs COMMAND, a read of the network, up to kind_retry_tries times,
+# kind_retry_pause seconds apart: it prints each try that failed, with its status, on standard
+# error, and returns the last try's status when every try failed. Each fetch below goes through
+# it, and so does the kind job's `go mod download` (.github/actions/kind/build).
 # kind_sandbox_install_kind DIR downloads the pinned kind into DIR, held to its sha256, and makes
 # it kind_bin.
 # kind_sandbox_fetch DIR fetches what the rig runs: the pinned kind into DIR/kind
@@ -122,8 +127,28 @@ kind_public_name=example.com
 
 kind_k() { kubectl --kubeconfig "$kind_kubeconfig" --context "$kind_context" "$@"; }
 
+# Three tries, 10 s apart: a read that fails on every try fails its step after 20 s of pauses.
+kind_retry_tries=3
+kind_retry_pause=10
+
+kind_retry() {
+  local try=1 status
+  while :; do
+    status=0
+    "$@" || status=$?
+    [ "$status" -ne 0 ] || return 0
+    if [ "$try" -ge "$kind_retry_tries" ]; then
+      note "try $try of $kind_retry_tries failed (status $status), the last one: $*" >&2
+      return "$status"
+    fi
+    note "try $try of $kind_retry_tries failed (status $status), the next in $kind_retry_pause s: $*" >&2
+    sleep "$kind_retry_pause"
+    try=$((try + 1))
+  done
+}
+
 kind_sandbox_install_kind() {
-  curl -fsSLo "$1/kind" "$kind_release_url"
+  kind_retry curl -fsSLo "$1/kind" "$kind_release_url"
   echo "$kind_release_sha256  $1/kind" | sha256sum -c -
   chmod +x "$1/kind"
   kind_bin=$1/kind
@@ -134,9 +159,9 @@ kind_sandbox_fetch() {
   local dir=$1 mtu
   mkdir -p "$dir"
   kind_sandbox_install_kind "$dir"
-  curl -fsSLo "$dir/gvisor.tar.zstd" "$kind_gvisor_url"
+  kind_retry curl -fsSLo "$dir/gvisor.tar.zstd" "$kind_gvisor_url"
   echo "$kind_gvisor_sha512  $dir/gvisor.tar.zstd" | sha512sum -c -
-  docker pull --quiet "$kind_node_image" >/dev/null
+  kind_retry docker pull --quiet "$kind_node_image"
   note "pulled the node image $kind_node_image"
   if ! docker network inspect "$kind_network" >/dev/null 2>&1; then
     mtu=$(docker network inspect bridge --format '{{index .Options "com.docker.network.driver.mtu"}}' 2>/dev/null || true)
