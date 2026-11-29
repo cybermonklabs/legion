@@ -21,12 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The one-hop fixture is the graph of INFRA-1098's shape that the references read is held to
+// The one-hop fixture is the graph of a real issue's shape that the references read is held to
 // (newOneHopFixture), and planCounts is what TestTheReferencesReadReadsOnlyTheIssuesOwnLinks reads
 // of the plans of the statements the read sends over it.
 
-// oneHopLayers is the number of documents at each depth of INFRA-1098's closure on 2026-11-20 at
-// 01:32Z, depth 1 first: the closure the walk this read replaces held the database with.
+// oneHopLayers is the number of documents at each depth of a real issue's closure, depth 1 first:
+// the closure the walk this read replaces held the database with.
 var oneHopLayers = []int{25, 97, 112, 391, 1307, 2108, 1808, 1264}
 
 // oneHopMinimumRows is the fewest rows each table a recorded statement reads holds, so that the
@@ -139,7 +139,7 @@ func relatedSummary(kind, id, name string, kinds []string, via model.ReferenceVi
 	return fmt.Sprintf("%s %s %q [%s] via %s %s", kind, id, name, strings.Join(kinds, ","), via.Kind, via.ID)
 }
 
-// oneHopFixture is the graph of INFRA-1098's shape that the references read is held to.
+// oneHopFixture is the graph of a real issue's shape that the references read is held to.
 type oneHopFixture struct {
 	database *store.Store
 	issue    string
@@ -158,8 +158,7 @@ type oneHopFixture struct {
 	namedKinds int
 }
 
-// newOneHopFixture writes in bulk (loadFixture) the graph of INFRA-1098's closure on 2026-11-20
-// at 01:32Z.
+// newOneHopFixture writes in bulk (loadFixture) the graph of a real issue's closure.
 //
 // Its out side is eight layers of documents of the sizes of oneHopLayers. Document j of layer k+1
 // is cited by document (j mod the size of layer k) of layer k, and every document cites three

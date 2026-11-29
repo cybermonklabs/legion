@@ -309,13 +309,12 @@ func checkGraphRead(t *testing.T, read graphRead, declared []string) {
 	t.Logf("the %s read binds %d predicate of the registry's and makes %d test of `visibility` over %d statements",
 		read.call, marks, tests, len(read.statements))
 	// Equal counts alone prove nothing: a read that binds no visibility rule at all makes
-	// zero of each, and zero equals zero, which is how such a read passed this check on
-	// 2026-11-12. Every read of the graph answers only what the acting person may see, so
-	// every read binds at least one predicate. The rule is the read's and not each
-	// statement's, because a read may filter one statement's rows by another's:
-	// BlockLinks lists its links out of block_refs with no predicate and keeps only those
-	// whose two blocks the block loader, which binds the block predicate, resolves for the
-	// viewer.
+	// zero of each, and zero equals zero. Every read of the graph answers only what the
+	// acting person may see, so every read binds at least one predicate. The rule is the
+	// read's and not each statement's, because a read may filter one statement's rows by
+	// another's: BlockLinks lists its links out of block_refs with no predicate and keeps
+	// only those whose two blocks the block loader, which binds the block predicate,
+	// resolves for the viewer.
 	if marks == 0 || tests == 0 {
 		t.Errorf("the %s read binds %d predicate of the registry's and makes %d test of `visibility` in all of its %d statements: a read of the graph that binds no visibility rule answers every node to everyone\n%s",
 			read.call, marks, tests, len(read.statements), strings.Join(read.statements, "\n----\n"))

@@ -95,9 +95,7 @@ const mainClosureQuery = `
 // depth 1 (requireTheCutAgrees).
 //
 // The cut is what makes the comparisons cheap: main's walk follows each document to its ninth
-// hop. In a pod shared with other work, over the one-hop fixture, it answered 7,112 rows in
-// 1.13-1.30 s against the cut's 25 in 26-30 ms; on the dev box, over an idle Postgres and one
-// database holding all 200 random graphs, it read each graph in about 20 ms against 7 ms.
+// hop.
 func mainDepthOneQuery(t testing.TB) string {
 	t.Helper()
 	const bound, cut = "c.depth < 9", "c.depth < 1"
@@ -288,8 +286,7 @@ func (s recordedStatement) head() string {
 }
 
 // oneHopBound is the bound the references route reads an issue's references under
-// (api.referencesClosureBound, cybermonklabs/legion#4554), written as `set local statement_timeout`
-// takes it.
+// (api.referencesClosureBound), written as `set local statement_timeout` takes it.
 const oneHopBound = "2s"
 
 // untimedAnalyze is the explain options the plans of TestTheReferencesReadReadsOnlyTheIssuesOwnLinks
@@ -385,7 +382,7 @@ func writeOutsideStoreNodes(t *testing.T, pool *store.Pool, n int) {
 }
 
 // The references read reads one hop in each direction, keyed by the issue and its own content,
-// however large the graph beyond them. On a graph of the size and shape of INFRA-1098's closure
+// however large the graph beyond them. On a graph of the size and shape of a real issue's closure
 // (newOneHopFixture), Closure answers under the route's 2 s bound: its links hold the 25
 // documents of the first layer, the other project's issue and its ask, each once with the kinds
 // of its links and the lowest of its near ends as via, the parent's document by its pointer's kind
@@ -901,11 +898,10 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 	// are the issue's, each document with up to six links to documents of its graph, a block its
 	// document holds or a block none holds, and a comment of the issue citing one to four of them,
 	// the first a document that is not the issue's, which main answers at depth 1
-	// (loadRandomGraphs). The 200 seeds run as 20 parallel subtests of 10 consecutive seeds each,
-	// named by their seeds, each on a database of its own that holds only the RAND project and its
-	// own graphs, so its reads run over the rows of 10 graphs, not 200. On the first graph of each,
-	// the cut of main's statement the comparisons read is first held to main's whole walk
-	// (requireTheCutAgrees).
+	// (loadRandomGraphs). Each chunk of consecutive seeds runs on a database of its own that holds
+	// only the RAND project and its chunk's graphs, so a cut reads the refs of that chunk's graphs
+	// alone. On the first graph of each chunk, the cut of main's statement the comparisons read is
+	// first held to main's whole walk (requireTheCutAgrees).
 	t.Run("200 random graphs", func(t *testing.T) {
 		const seeds, chunk = 200, 10
 		for first := 0; first < seeds; first += chunk {

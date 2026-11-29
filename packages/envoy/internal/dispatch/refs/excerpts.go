@@ -452,8 +452,8 @@ func ClearExcerpts(b *store.WriteBatch, fromID string) {
 // version, and returns how many it marked. Every version write stores its own mentions' excerpts,
 // so only a version a binary predating migration 0092 wrote leaves one behind, and StoredExcerpts
 // serves that older excerpt until this marks it. No index supports it: it reads every artifact
-// mention holding an excerpt (7,537 rows on the 2026-10-10 production dump, 26 ms), so the
-// reconciliation runs it once per process, in its first pass.
+// mention holding an excerpt (7,537 rows, 26 ms), so the reconciliation runs it once per process,
+// in its first pass.
 func MarkStaleExcerpts(ctx context.Context, q Execer) (int64, error) {
 	tag, err := q.Exec(ctx, `
 		update refs r set excerpt_version = null

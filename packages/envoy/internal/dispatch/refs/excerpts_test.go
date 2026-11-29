@@ -251,7 +251,7 @@ func TestTheNextRetryDropsTheBackoffOfADocumentThatOwesNothing(t *testing.T) {
 }
 
 // NextExcerptRetry, the form the reconciliation reads in production (docs'
-// reconcileReferenceExcerpts), counts no backoff row of a version older than the document's
+// reconcileExcerptPass), counts no backoff row of a version older than the document's
 // latest: that document is listed now, so it sets no retry. NextExcerptRetryAt holds the same
 // rule in a copy of the query of its own, so each form is held to it. No clock decides the
 // verdict: the row is the document's own until version 2 is written, and an older version's after.
