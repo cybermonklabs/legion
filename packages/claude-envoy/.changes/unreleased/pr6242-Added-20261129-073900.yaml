@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The plugin ships `claude-envoy:owner-proxy`, the skill for a session that acts as a project
+  owner's proxy: it decides, or only records what it would decide, the owner's Dispatch approval
+  requests and questions, GitHub code-owner reviews and deployment approvals, as the owner's config
+  file sets for each kind.
+time: 2026-11-29T07:39:00Z
+custom:
+    Issue: pr6242

@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `dispatch_review` addresses a project's document too: `issue` is optional beside a new `project`,
+  exactly one of the two is required, and `artifact` is required with `project`. Its validation
+  names the owner rule and the reason rule, each only where a call breaks it. The OpenAPI
+  description of `GET /api/v1/going/catalogue` names `dispatch_answer` among the tool specs the
+  catalogue leaves out.
+time: 2026-11-29T07:39:00Z
+custom:
+    Issue: pr6242

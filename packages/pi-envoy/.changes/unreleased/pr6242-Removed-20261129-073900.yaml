@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The plugin no longer ships the `approval-review` skill; the `owner-proxy` skill takes its place.
+time: 2026-11-29T07:39:00Z
+custom:
+    Issue: pr6242
