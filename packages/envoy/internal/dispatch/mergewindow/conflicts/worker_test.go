@@ -367,9 +367,9 @@ func TestWorkerRecoversAClonePartlyMade(t *testing.T) {
 }
 
 // TestAnswersStayWithinTheirBounds: a Head that conflicts with Base in 5,000 files with
-// 190-byte names answers with the first 100 files and their count, and 64 such questions are read
-// as one response; a Head that conflicts in 10 files with 2 KiB paths answers with the first of
-// them within 8 KiB of names, and their count.
+// 190-byte names answers with the first of them within 8 KiB of names (43 of them) and their
+// count, and 64 such questions are read as one response; a Head that conflicts in 10 files with
+// 2 KiB paths answers with the first of them within 8 KiB of names, and their count.
 func TestAnswersStayWithinTheirBounds(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
@@ -533,8 +533,14 @@ func TestWorkerKeepsNoErrorOfTheMergeStep(t *testing.T) {
 	base, head, protected := o.SHA("main"), o.SHA("m_conflict"), o.SHA("p11")
 	// A forward-merge question fetches the commits, their history and their trees, and reads no
 	// file contents.
-	if _, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: []conflicts.ForwardMergePair{{From: head, To: head}, {From: protected, To: protected}}}); err != nil {
+	fetched, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: []conflicts.ForwardMergePair{{From: head, To: head}, {From: protected, To: protected}}})
+	if err != nil {
 		t.Fatal(err)
+	}
+	for _, a := range fetched.Answers {
+		if a.Error != "" {
+			t.Fatalf("the forward-merge call that fetches the commits: %+v", a)
+		}
 	}
 	req := conflicts.Request{Repo: "o/r", Base: base, Questions: []conflicts.Question{{Head: head, Protected: protected}}}
 	moveOriginAway(t, o)
@@ -552,6 +558,30 @@ func TestWorkerKeepsNoErrorOfTheMergeStep(t *testing.T) {
 	}
 	if a := r.Answers[0]; a.Verdict != conflicts.VerdictConflict || !slices.Equal(a.Files, []string{"s.txt"}) {
 		t.Fatalf("the same question once the origin serves its files: %+v, want conflict [s.txt]", a)
+	}
+}
+
+// TestOneUnservedCommitFailsOnlyItsQuestion: one request asks a question whose commits the origin
+// serves and one whose head it does not. The request's one fetch fails, each question then fetches
+// its own commits, and the first is judged while the second answers its fetch error.
+func TestOneUnservedCommitFailsOnlyItsQuestion(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 2))
+	defer server.Close()
+	unserved := strings.Repeat("1", 40)
+	r, err := conflicts.NewClient(server.URL, server.Client()).Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
+		{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")},
+		{Head: unserved, Protected: o.SHA("p11")},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := r.Answers[0]; a.Verdict != conflicts.VerdictConflict || !slices.Equal(a.Files, []string{"s.txt"}) {
+		t.Fatalf("the question whose commits the origin serves: %+v, want conflict [s.txt]", a)
+	}
+	if a := r.Answers[1]; a.Verdict != conflicts.VerdictError || !strings.Contains(a.Error, unserved) {
+		t.Fatalf("the question whose head the origin does not serve: %+v, want the fetch error naming %s", a, unserved)
 	}
 }
 
