@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -664,15 +665,15 @@ func TestIdentityWithoutSourceAsksNothing(t *testing.T) {
 				p := identityPaths(t, mode)
 				broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
 				t.Setenv("AGENT_SECRETS_URL", broker.URL())
-				metadata := startMetadataServer(t, "machine@example.iam.gserviceaccount.com")
+				metadata := gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
 				tc.setup(t, p)
 
 				var stdout, stderr bytes.Buffer
 				if code := cmdIdentity(nil, &stdout, &stderr); code != tc.exit {
 					t.Fatalf("exit %d, want %d (stderr %q)", code, tc.exit, stderr.String())
 				}
-				if broker.callCount() != 0 || metadata.totalRequests() != 0 {
-					t.Fatalf("identity asked the broker %d times and the metadata server %d times; it asks neither", broker.callCount(), metadata.totalRequests())
+				if broker.callCount() != 0 || metadata.TotalRequests() != 0 {
+					t.Fatalf("identity asked the broker %d times and the metadata server %d times; it asks neither", broker.callCount(), metadata.TotalRequests())
 				}
 			})
 		}

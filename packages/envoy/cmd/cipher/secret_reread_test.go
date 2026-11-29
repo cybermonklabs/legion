@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -453,7 +454,7 @@ func TestASecretWriteWithNoIdentityTradesNothingAndWaitsOnNothing(t *testing.T) 
 				settings.GoogleExchangeAudience = "agent-secrets-vm"
 				startSecretBrokerWith(t, settings, rig.answer)
 				withNoBrokerIdentity(t)
-				metadata := startMetadataServer(t, "machine@example.iam.gserviceaccount.com")
+				metadata := gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
 				if row == "a launcher still enrolling" {
 					marker := filepath.Join(os.Getenv("AGENT_SECRETS_KEY_DIR"), pendingMarker)
 					if err := os.WriteFile(marker, nil, 0o600); err != nil {
@@ -492,7 +493,7 @@ func TestASecretWriteWithNoIdentityTradesNothingAndWaitsOnNothing(t *testing.T) 
 				if want := []string{"GET /v1/settings", "POST /v1/secrets/NEW_KEY/reread"}; !slices.Equal(calls(), want) {
 					t.Fatalf("the broker was asked %v; want %v and nothing else: no token trade, no enrollment", calls(), want)
 				}
-				if n := metadata.totalRequests(); n != 0 {
+				if n := metadata.TotalRequests(); n != 0 {
 					t.Fatalf("the metadata server was asked %d times; want never", n)
 				}
 			})

@@ -31,6 +31,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
@@ -249,7 +250,7 @@ func forceMetadataMachine(t *testing.T) {
 	t.Helper()
 	t.Setenv(cipherclient.IdentityVar, cipherclient.IdentityMetadata)
 	t.Setenv(cipherclient.MachineAudienceVar, "agent-secrets-vm")
-	startMetadataServer(t, "machine@example.iam.gserviceaccount.com")
+	gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
 }
 
 // TestLoginTradesUnderThePersonsOwnSessionName: login's first trade is the one the broker binds
@@ -602,7 +603,7 @@ func TestLoginFindsTheMachineWithNoSetting(t *testing.T) {
 			broker := newLoginBroker(t)
 			broker.settings = storeSettings("gcp", row.audience)
 			issuer := loginIssuer(t, "ada@example.com")
-			metadata := startMetadataServer(t, "machine@example.iam.gserviceaccount.com")
+			metadata := gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
 
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv(cipherclient.SignInDirVar, filepath.Join(t.TempDir(), "signins"))
@@ -625,7 +626,7 @@ func TestLoginFindsTheMachineWithNoSetting(t *testing.T) {
 				if !strings.Contains(stderr.buf.String(), "names no exchange audience") || len(forms) != 0 {
 					t.Fatalf("stderr %q, %d trades; want the refusal naming the broker's missing exchange audience, and no trade", stderr.buf.String(), len(forms))
 				}
-				if n := metadata.totalRequests(); n != 0 {
+				if n := metadata.TotalRequests(); n != 0 {
 					t.Fatalf("the metadata server saw %d requests; a broker naming no audience asks it nothing", n)
 				}
 				return

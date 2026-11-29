@@ -1,7 +1,7 @@
 // What the GCP writer's writes leave that a form then reads - the deletion moment a delete sets,
 // with no separate earliest purge - how a refused tag write reads, and the store's kind and place
-// a form's lines name. The agent-secrets CLI's own tests (cmd/cipher secret_gcp_test.go) check the
-// same through its forms; these check the writer's and the backend's own answers.
+// a form's lines name. The agent-secrets CLI's tests (cmd/cipher secret_gcp_test.go) check the
+// lines its forms print of these; these check the writer's and the backend's own answers.
 
 package gcp_test
 

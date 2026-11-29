@@ -1,8 +1,9 @@
 // The order of the GCP writer's credential sources, through the sources gcptest arms: which one
 // signs every Secret Manager call (fake.CalledUnder), whether gcloud runs beside it
 // (GcloudStub.Commands), and the refusal where none is present or the one present cannot be
-// loaded. The agent-secrets CLI's own tests (cmd/cipher secret_gcp_test.go) check the same through
-// its forms; these open the writer as the CLI does and check what it does.
+// loaded. The agent-secrets CLI's tests (cmd/cipher secret_gcp_test.go) check only what the CLI
+// adds to these: its exit codes, the lines it prints and the broker's rereads; these open the
+// writer as the CLI does and check what it does.
 
 package gcp_test
 

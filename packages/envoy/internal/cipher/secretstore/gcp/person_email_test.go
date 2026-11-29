@@ -1,7 +1,8 @@
 // The person a sign-in is, for --owner me (PersonEmail): the email Google's userinfo endpoint
 // names for the token the writer signs in with, lowercased, and the refusal of a token it names
-// no person for. The agent-secrets CLI's own tests (cmd/cipher secret_gcp_test.go) check the same
-// through its forms; these check the writer's own answers.
+// no person for. The agent-secrets CLI's tests (cmd/cipher secret_gcp_test.go) check only what the
+// CLI does with these answers: the owner it writes, and the refusal it prints with its exit code;
+// these check the writer's own answers.
 
 package gcp_test
 

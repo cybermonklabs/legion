@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 )
 
@@ -98,6 +99,20 @@ func NewFake(secrets map[string]Stored) *FakeSecretManager {
 		f.Secrets[name] = s.Secret(name)
 	}
 	return f
+}
+
+// HoldScratchTest puts scratch-test under SettingsPrefix in f, owned by ada@example.com at tier
+// agent, with one enabled version, as an earlier write left it, and answers its resource name.
+func HoldScratchTest(f *FakeSecretManager) string {
+	id := SettingsPrefix + "scratch-test"
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	f.Secrets[id] = &FakeSecret{
+		Secret:      &secretmanagerpb.Secret{Name: id, Annotations: map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent}, Etag: "1"},
+		Versions:    []*secretmanagerpb.SecretVersion{{Name: id + "/versions/1", State: secretmanagerpb.SecretVersion_ENABLED}},
+		EtagCounter: 1,
+	}
+	return id
 }
 
 // Start serves f over TLS on a loopback port and answers the broker's own Secret Manager client

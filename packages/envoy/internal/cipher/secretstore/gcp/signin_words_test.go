@@ -1,8 +1,9 @@
 // How the GCP writer names the credential it signed in with (Identity), through the sources
 // gcptest arms: the source and the account each source can name, or that the principal is
-// unknown, learned with no userinfo call. The agent-secrets CLI's own tests (cmd/cipher
-// secret_gcp_test.go) check the same in the refusal a form prints; these check the writer's own
-// words. signin_sources_test.go checks the words of the sources Google's own loaders read.
+// unknown, learned with no userinfo call. The agent-secrets CLI's tests (cmd/cipher
+// secret_gcp_test.go) check only that a form prints these words, in its using line and in the
+// refusal of a store; these check the words themselves. signin_sources_test.go checks the words of
+// the sources Google's own loaders read.
 
 package gcp_test
 

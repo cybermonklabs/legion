@@ -1,8 +1,9 @@
 // The GCP writer's gcloud sources, through a stub gcloud alone on PATH: which login gcloud lends
 // the token of, what each gcloud run's environment and token command hold, the prefix a command
 // printed for running again carries, and the reads of gcloud's logins and settings that fail or
-// never answer. The agent-secrets CLI's own tests (cmd/cipher secret_gcp_test.go) check the same
-// through its forms; these open the writer as the CLI does and check what it does.
+// never answer. The agent-secrets CLI's tests (cmd/cipher secret_gcp_test.go) check only what the
+// CLI adds to these: its exit codes and the lines it prints; these open the writer as the CLI does
+// and check what it does.
 
 package gcp_test
 
@@ -10,8 +11,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -21,66 +20,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
-	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testexec"
 )
-
-// requireRunUnder fails t unless every Secret Manager call so far, and at least one, carried the
-// token the stub gcloud lends account, and gcloud lent tokens for account alone.
-func requireRunUnder(t *testing.T, fake *gcptest.FakeSecretManager, gcloud gcptest.GcloudStub, account string) {
-	t.Helper()
-	if got, calls := fake.CalledUnder(); got != "Bearer "+gcptest.StubTokenPrefix+account || calls == 0 {
-		t.Fatalf("Secret Manager calls ran under %q (%d calls), want only %s's gcloud token", got, calls, account)
-	}
-	lent := gcloud.Lent(t)
-	if len(lent) == 0 || slices.ContainsFunc(lent, func(a string) bool { return a != account }) {
-		t.Fatalf("gcloud lent tokens for %v, want %s's alone", lent, account)
-	}
-}
-
-// useGcloudThatAnswers puts a stub gcloud alone on PATH for the rest of t that holds one login,
-// account, answers `auth print-access-token` with gcptest.StubTokenPrefix + account, and answers
-// `auth list` (account, active) and `config list` (no auth property) as authList and configList
-// say: "" answers, "fail" fails as gcloud does, naming the failure on its standard error, and
-// "hang" answers nothing for 30 s. It first clears every other source (gcptest.UseNoADC), and o
-// finds gcloud on PATH (gcptest.UsePathGcloud).
-func useGcloudThatAnswers(t *testing.T, o *gcp.Options, account, authList, configList string) {
-	t.Helper()
-	sleep, err := exec.LookPath("sleep")
-	if err != nil {
-		t.Fatal(err)
-	}
-	gcptest.UseNoADC(t, o)
-	behave := func(command, answer, mode string) string {
-		switch mode {
-		case "fail":
-			return `echo 'ERROR: (gcloud.` + command + `) the test fails it' >&2; exit 1`
-		case "hang":
-			return "exec " + shellword.Word(sleep) + " 30"
-		}
-		return "printf '%s\\n' " + shellword.Word(answer)
-	}
-	script := strings.Join([]string{
-		"#!/bin/sh",
-		`case "$1 $2" in`,
-		`"auth list") ` + behave("auth.list", `[{"account":"`+account+`","status":"ACTIVE"}]`, authList) + ` ;;`,
-		`"config list") ` + behave("config.list", `{"auth":{}}`, configList) + ` ;;`,
-		`"auth print-access-token") printf '%s\n' ` + shellword.Word(gcptest.StubTokenPrefix+account) + ` ;;`,
-		`*) printf 'stub gcloud: unexpected command: %s\n' "$*" >&2; exit 2 ;;`,
-		"esac",
-		"",
-	}, "\n")
-	dir := t.TempDir()
-	if err := testexec.WriteFile(filepath.Join(dir, "gcloud"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir)
-	gcptest.UsePathGcloud(o)
-	t.Setenv("CLOUDSDK_CORE_ACCOUNT", "")
-}
 
 // TestTheGcloudLoginIsTheOneGcloudUses: with no Application Default Credentials, every call of a
 // create runs under the login gcloud itself would use, whatever kind of account it is - a service
@@ -116,7 +58,7 @@ func TestTheGcloudLoginIsTheOneGcloudUses(t *testing.T) {
 				t.Fatalf("OpenWriter: %v", err)
 			}
 			gcptest.Create(t, w, gcptest.SettingsPrefix+"scratch-test", "shh", map[string]string{policy.TagOwner: policy.OwnerShared, policy.TagTier: policy.TierHuman})
-			requireRunUnder(t, fake, gcloud, row.want)
+			gcptest.RequireRunUnder(t, fake, gcloud, row.want)
 		})
 	}
 }
@@ -258,14 +200,14 @@ func TestRerunPrefixKeepsTheGcloudAccountChoice(t *testing.T) {
 // against that deadline where the read hangs, and against no deadline where it fails, less
 // the time this process was held up (testwait.OnTimeWithin).
 func TestGcloudSettingsReadIsBestEffort(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (useGcloudThatAnswers' t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (testwait.OnTimeWithin).
+	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudThatAnswers' t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (testwait.OnTimeWithin).
 	const settingsDeadline = time.Second
 	for _, mode := range []string{"fail", "hang"} {
 		t.Run(mode, func(t *testing.T) {
 			fake := gcptest.NewFakeSecretManager()
 			opts := gcptest.Failing(t)
 			gcptest.UseFake(t, &opts, fake)
-			useGcloudThatAnswers(t, &opts, "ada@example.com", "", mode)
+			gcptest.UseGcloudThatAnswers(t, &opts, "ada@example.com", "", mode)
 			opts.GcloudSettingsDeadline = settingsDeadline
 			waits := time.Duration(0)
 			if mode == "hang" {
@@ -296,11 +238,11 @@ func TestGcloudSettingsReadIsBestEffort(t *testing.T) {
 // answers stops the sign-in at that deadline, naming it, before any Secret Manager call, timed
 // against that deadline less the time this process was held up (testwait.OnTimeWithin).
 func TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (useGcloudThatAnswers' t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (testwait.OnTimeWithin).
+	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudThatAnswers' t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (testwait.OnTimeWithin).
 	fake := gcptest.NewFakeSecretManager()
 	opts := gcptest.Failing(t)
 	gcptest.UseFake(t, &opts, fake)
-	useGcloudThatAnswers(t, &opts, "ada@example.com", "hang", "")
+	gcptest.UseGcloudThatAnswers(t, &opts, "ada@example.com", "hang", "")
 	meter := testwait.StartStallMeter(t)
 	started := time.Now()
 	_, err := gcptest.OpenWriterWithin(t, opts, secretstore.CallDeadline(300*time.Millisecond))
@@ -332,9 +274,9 @@ func TestWithNoApplicationDefaultCredentialsEveryCallRunsUnderTheGcloudLogin(t *
 	if _, err := w.List(context.Background(), gcptest.SettingsPrefix, secretstore.ReadOptions{IncludeDeleted: true}); err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	requireRunUnder(t, fake, gcloud, "ada@example.com")
+	gcptest.RequireRunUnder(t, fake, gcloud, "ada@example.com")
 	gcptest.Create(t, w, gcptest.SettingsPrefix+"scratch-test", "shh", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent})
-	requireRunUnder(t, fake, gcloud, "ada@example.com")
+	gcptest.RequireRunUnder(t, fake, gcloud, "ada@example.com")
 }
 
 // TestAReadUnderTheGcloudLoginMakesNoUserinfoCall: a sign-in and a list make no userinfo call, so a
@@ -360,7 +302,7 @@ func TestAReadUnderTheGcloudLoginMakesNoUserinfoCall(t *testing.T) {
 	if _, err := w.List(context.Background(), gcptest.SettingsPrefix, secretstore.ReadOptions{IncludeDeleted: true}); err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	requireRunUnder(t, fake, gcloud, "ada@example.com")
+	gcptest.RequireRunUnder(t, fake, gcloud, "ada@example.com")
 	if userinfoCalls != 0 {
 		t.Fatalf("the sign-in and the list made %d userinfo calls, want none", userinfoCalls)
 	}

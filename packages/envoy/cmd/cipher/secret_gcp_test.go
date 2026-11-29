@@ -6,17 +6,14 @@
 // for its identity, a stub gcloud alone on PATH (gcptest.UseGcloud) where a form can reach for a
 // gcloud login, and the shared fake broker (secretBroker, secret_test.go) answering GET
 // /v1/settings with the GCP store's shape and the reread.
-// secret_gcp_order_test.go runs the order of those sources through the real ones instead.
+// Which source signs a call, and the words of a sign-in's or a store's refusal, are the writer's,
+// and internal/cipher/secretstore/gcp tests them; these test what a form adds: its exit code, the
+// lines it prints, the broker's rereads, the value it reads or refuses to, and --owner me.
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
-	"fmt"
-	"maps"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -31,9 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
-	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testexec"
 )
 
 const (
@@ -89,18 +84,6 @@ func gcpServedBy(f *gcptest.FakeSecretManager, settings Settings) func(name stri
 // machineEmail is the service account a machine's own Application Default Credentials and its
 // own gcloud login name.
 const machineEmail = "robot@acme-deployment.iam.gserviceaccount.com"
-
-// machineADCKinds are the Application Default Credentials that are a machine's own identity, as
-// useGCPIdentity takes them: a service account key file, a workload identity federation credential
-// (a dev box's), and the metadata server's identity, which carries no JSON.
-var machineADCKinds = []string{"service_account", "external_account", ""}
-
-// Federation logins as `gcloud auth list` names them after `gcloud auth login --cred-file`: by the
-// principal identifier token introspection answers, a workforce one ending in the person's email.
-const (
-	workloadPrincipal  = "principal://iam.googleapis.com/projects/100000000001/locations/global/workloadIdentityPools/acme-pool/subject/robot"
-	workforcePrincipal = "principal://iam.googleapis.com/locations/global/workforcePools/acme-staff/subject/ada@example.com"
-)
 
 // refuseValueReads makes reading a secret's value fail t for the rest of it (failingStdin): no
 // value may be asked for before the sign-in is settled.
@@ -212,148 +195,74 @@ func requireNothingWritten(t *testing.T, fake *gcptest.FakeSecretManager, broker
 	}
 }
 
-// requireRunUnder fails t unless every Secret Manager call so far, and at least one, carried the
-// token the stub gcloud lends account, and gcloud lent tokens for account alone.
-func requireRunUnder(t *testing.T, fake *gcptest.FakeSecretManager, gcloud gcptest.GcloudStub, account string) {
-	t.Helper()
-	if got, calls := fake.CalledUnder(); got != "Bearer "+gcptest.StubTokenPrefix+account || calls == 0 {
-		t.Fatalf("Secret Manager calls ran under %q (%d calls), want only %s's gcloud token", got, calls, account)
-	}
-	lent := gcloud.Lent(t)
-	if len(lent) == 0 || slices.ContainsFunc(lent, func(a string) bool { return a != account }) {
-		t.Fatalf("gcloud lent tokens for %v, want %s's alone", lent, account)
-	}
-}
-
-// holdScratchTest puts SCRATCH_TEST in f, owned by ada@example.com at tier agent, with one
-// enabled version, as an earlier write left it, and answers its resource name.
-func holdScratchTest(f *gcptest.FakeSecretManager) string {
-	id := testGCPPrefix + "scratch-test"
-	f.Mu.Lock()
-	defer f.Mu.Unlock()
-	f.Secrets[id] = &gcptest.FakeSecret{
-		Secret:      &secretmanagerpb.Secret{Name: id, Annotations: map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent}, Etag: "1"},
-		Versions:    []*secretmanagerpb.SecretVersion{{Name: id + "/versions/1", State: secretmanagerpb.SecretVersion_ENABLED}},
-		EtagCounter: 1,
-	}
-	return id
-}
-
-// TestGCPSecretWriteUnderAMachineIdentityRunsUnderIt: every write runs under a machine's own
-// credentials file whatever identity it is - a service account key or a workload identity
-// federation credential (a dev box's own) - and never under the gcloud login gcloud also holds:
-// create, set, retag, delete and restore each write, every Secret Manager call carrying the
-// credentials' own token, with gcloud never run. The metadata server's identity comes after the
-// active gcloud account in R1's order, so where gcloud holds a login the same writes run under
-// that login. Where the store's IAM refuses the identity (PermissionDenied), the refusal (exit 1)
-// names its source and principal, and nothing changes.
+// TestGCPSecretWriteUnderAMachineIdentityRunsUnderIt: under a machine's own credentials file - a
+// service account key GOOGLE_APPLICATION_CREDENTIALS names, beside a login gcloud also holds -
+// create, set, retag, delete and restore each exit 0, and the broker is asked to reread each.
+// Where the store's IAM then refuses the identity (PermissionDenied), a retag exits 1, its refusal
+// naming the source and the principal the store refused.
 func TestGCPSecretWriteUnderAMachineIdentityRunsUnderIt(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloud, t.Setenv at use.go:302); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:387).
-	for _, kind := range machineADCKinds {
-		t.Run(cmp.Or(kind, "metadata server"), func(t *testing.T) {
-			fake := gcptest.NewFakeSecretManager()
-			stores := newTestStores(t)
-			gcptest.UseFake(t, &stores.gcp, fake)
-			gcloud := gcptest.UseGcloud(t, &stores.gcp, "ada@example.com")
-			gcptest.UseIdentity(t, &stores.gcp, kind, machineEmail)
-			bearer := "Bearer fake"
-			identity := "the credentials file GOOGLE_APPLICATION_CREDENTIALS names: " + machineEmail
-			if kind == "" {
-				bearer = "Bearer " + gcptest.StubTokenPrefix + "ada@example.com"
-				identity = "the active gcloud account (gcloud configuration default): ada@example.com"
-			}
-			broker := startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-			for _, step := range []struct {
-				stdin string
-				args  []string
-			}{
-				{"first", []string{"create", "SCRATCH_TEST", "--owner", "ada@example.com", "--tier", "agent"}},
-				{"second", []string{"set", "SCRATCH_TEST"}},
-				{"", []string{"retag", "SCRATCH_TEST", "--tier", "human"}},
-				{"", []string{"delete", "SCRATCH_TEST"}},
-				{"", []string{"restore", "SCRATCH_TEST"}},
-			} {
-				useStdin(t, step.stdin)
-				if _, stderr, code := runSecretOn(t, stores, step.args...); code != 0 {
-					t.Fatalf("%v: exit %d, stderr %q; want 0", step.args, code, stderr)
-				}
-			}
-			id := testGCPPrefix + "scratch-test"
-			fake.Mu.Lock()
-			annotations, expire, versions := maps.Clone(fake.Secrets[id].Secret.GetAnnotations()), fake.Secrets[id].Secret.GetExpireTime(), len(fake.Secrets[id].Versions)
-			fake.Mu.Unlock()
-			if annotations[policy.TagTier] != policy.TierHuman || expire != nil || versions != 2 {
-				t.Fatalf("after the writes: annotations %v, expire_time %v, %d versions; want tier human, none, 2", annotations, expire, versions)
-			}
-			if got, calls := fake.CalledUnder(); got != bearer || calls == 0 {
-				t.Fatalf("Secret Manager calls ran under %q (%d calls), want only %s", got, calls, bearer)
-			}
-			if commands := gcloud.Commands(t); kind != "" && len(commands) != 0 {
-				t.Fatalf("gcloud ran %q, want nothing", commands)
-			}
-			if rereads, _ := broker.recorded(); len(rereads) != 5 {
-				t.Fatalf("rereads = %v, want one after each of the five writes", rereads)
-			}
+	fake := gcptest.NewFakeSecretManager()
+	stores := newTestStores(t)
+	gcptest.UseFake(t, &stores.gcp, fake)
+	gcptest.UseGcloud(t, &stores.gcp, "ada@example.com")
+	gcptest.UseIdentity(t, &stores.gcp, "service_account", machineEmail)
+	broker := startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
+	for _, step := range []struct {
+		stdin string
+		args  []string
+	}{
+		{"first", []string{"create", "SCRATCH_TEST", "--owner", "ada@example.com", "--tier", "agent"}},
+		{"second", []string{"set", "SCRATCH_TEST"}},
+		{"", []string{"retag", "SCRATCH_TEST", "--tier", "human"}},
+		{"", []string{"delete", "SCRATCH_TEST"}},
+		{"", []string{"restore", "SCRATCH_TEST"}},
+	} {
+		useStdin(t, step.stdin)
+		if _, stderr, code := runSecretOn(t, stores, step.args...); code != 0 {
+			t.Fatalf("%v: exit %d, stderr %q; want 0", step.args, code, stderr)
+		}
+	}
+	if rereads, _ := broker.recorded(); len(rereads) != 5 {
+		t.Fatalf("rereads = %v, want one after each of the five writes", rereads)
+	}
 
-			fake.Mu.Lock()
-			fake.Refuse = bearer
-			fake.Mu.Unlock()
-			_, stderr, code := runSecretOn(t, stores, "retag", "SCRATCH_TEST", "--tier", "agent")
-			if code != 1 || !strings.Contains(stderr, "PermissionDenied") || !strings.Contains(stderr, "the store refused "+identity) {
-				t.Fatalf("a refused retag: exit %d, stderr %q; want 1 naming the store's refusal of %s", code, stderr, identity)
-			}
-			fake.Mu.Lock()
-			tier := fake.Secrets[id].Secret.GetAnnotations()[policy.TagTier]
-			fake.Mu.Unlock()
-			if tier != policy.TierHuman {
-				t.Fatalf("tier = %q after a refused retag, want human", tier)
-			}
-		})
+	fake.Mu.Lock()
+	fake.Refuse = "Bearer fake"
+	fake.Mu.Unlock()
+	_, stderr, code := runSecretOn(t, stores, "retag", "SCRATCH_TEST", "--tier", "agent")
+	if want := "the store refused the credentials file GOOGLE_APPLICATION_CREDENTIALS names: " + machineEmail; code != 1 || !strings.Contains(stderr, want) {
+		t.Fatalf("a refused retag: exit %d, stderr %q; want 1 saying %q", code, stderr, want)
 	}
 }
 
 // TestGCPSecretWritesUnderALentTokenWithoutAnEmailScope: an access token lent in
 // CLOUDSDK_AUTH_ACCESS_TOKEN and minted for the cloud-platform scope alone, whose account Google's
 // userinfo endpoint refuses to name, writes an existing secret all the same: set, retag, and
-// delete then restore each write, every Secret Manager call carrying the lent token, and the
-// broker is asked to reread each.
+// delete then restore each exit 0, and the broker is asked to reread each.
 func TestGCPSecretWritesUnderALentTokenWithoutAnEmailScope(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseCloudPlatformToken, t.Setenv at use.go:211); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:387).
 	for _, row := range []struct {
 		name  string
 		stdin string
 		forms [][]string
-		wrote func(entry *gcptest.FakeSecret) bool
 	}{
-		{"set", "second", [][]string{{"set", "SCRATCH_TEST"}}, func(e *gcptest.FakeSecret) bool { return len(e.Versions) == 2 }},
-		{"retag", "", [][]string{{"retag", "SCRATCH_TEST", "--tier", "human"}}, func(e *gcptest.FakeSecret) bool {
-			return e.Secret.GetAnnotations()[policy.TagTier] == policy.TierHuman
-		}},
-		{"delete and restore", "", [][]string{{"delete", "SCRATCH_TEST"}, {"restore", "SCRATCH_TEST"}}, func(e *gcptest.FakeSecret) bool {
-			return e.Secret.GetExpireTime() == nil && e.EtagCounter == 3
-		}},
+		{"set", "second", [][]string{{"set", "SCRATCH_TEST"}}},
+		{"retag", "", [][]string{{"retag", "SCRATCH_TEST", "--tier", "human"}}},
+		{"delete and restore", "", [][]string{{"delete", "SCRATCH_TEST"}, {"restore", "SCRATCH_TEST"}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := gcptest.NewFakeSecretManager()
 			stores := newTestStores(t)
 			gcptest.UseFake(t, &stores.gcp, fake)
 			gcptest.UseCloudPlatformToken(t, &stores.gcp)
-			id := holdScratchTest(fake)
+			gcptest.HoldScratchTest(fake)
 			broker := startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 			useStdin(t, row.stdin)
 			for _, args := range row.forms {
 				if _, stderr, code := runSecretOn(t, stores, args...); code != 0 {
 					t.Fatalf("%v: exit %d, stderr %q; want 0", args, code, stderr)
 				}
-			}
-			fake.Mu.Lock()
-			wrote := row.wrote(fake.Secrets[id])
-			fake.Mu.Unlock()
-			if !wrote {
-				t.Fatalf("%s left SCRATCH_TEST as it was", row.name)
-			}
-			if got, calls := fake.CalledUnder(); got != "Bearer "+gcptest.CloudPlatformToken || calls == 0 {
-				t.Fatalf("Secret Manager calls ran under %q (%d calls), want only the lent token", got, calls)
 			}
 			if rereads, _ := broker.recorded(); len(rereads) != len(row.forms) {
 				t.Fatalf("rereads = %v, want one after each write", rereads)
@@ -364,8 +273,8 @@ func TestGCPSecretWritesUnderALentTokenWithoutAnEmailScope(t *testing.T) {
 
 // TestGCPSecretOwnerMeUnderALentTokenWithoutAnEmailScopeIsRefused: --owner me is the email of the
 // person the sign-in is, which Google's userinfo endpoint does not answer for a token without an
-// email scope, so create and retag refuse it (exit 2), naming the lent token and --owner <email>,
-// before the value is read and with nothing written.
+// email scope, so create and retag refuse it (exit 2), naming --owner <email>, before the value is
+// read and with nothing written or reread.
 func TestGCPSecretOwnerMeUnderALentTokenWithoutAnEmailScopeIsRefused(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseCloudPlatformToken, t.Setenv at use.go:211); it sets a package variable the package's other tests read (main.refuseValueReads, secretStdin set at secret_gcp_test.go:110).
 	for _, args := range [][]string{{"create", "NEW_TEST", "--owner", "me", "--tier", "agent"}, {"retag", "SCRATCH_TEST", "--owner", "me"}} {
@@ -374,13 +283,13 @@ func TestGCPSecretOwnerMeUnderALentTokenWithoutAnEmailScopeIsRefused(t *testing.
 			stores := newTestStores(t)
 			gcptest.UseFake(t, &stores.gcp, fake)
 			gcptest.UseCloudPlatformToken(t, &stores.gcp)
-			holdScratchTest(fake)
+			gcptest.HoldScratchTest(fake)
 			broker := startSecretBrokerWith(t, gcpTestSettings(), alwaysServed)
 			refuseValueReads(t)
 
 			_, stderr, code := runSecretOn(t, stores, args...)
-			if code != exitUsageError || !strings.Contains(stderr, "--owner <email>") || !strings.Contains(stderr, "CLOUDSDK_AUTH_ACCESS_TOKEN") {
-				t.Fatalf("exit %d, stderr %q; want %d naming the lent token and --owner <email>", code, stderr, exitUsageError)
+			if code != exitUsageError || !strings.Contains(stderr, "--owner <email>") {
+				t.Fatalf("exit %d, stderr %q; want %d naming --owner <email>", code, stderr, exitUsageError)
 			}
 			if n := fake.Written(); n != 1 {
 				t.Fatalf("Secret Manager holds %d secrets after a refused write, want SCRATCH_TEST alone", n)
@@ -397,8 +306,8 @@ func TestGCPSecretOwnerMeUnderALentTokenWithoutAnEmailScopeIsRefused(t *testing.
 
 // TestGCPSecretOwnerNamedByEmail: --owner names the owning person by email outright, lowercased,
 // on create and on retag, so a sign-in whose person Google cannot name - here a lent token without
-// an email scope - creates a secret for its person and gives one to another, every call under the
-// lent token.
+// an email scope - creates a secret for its person and gives one to another, and the broker is
+// asked to reread each.
 func TestGCPSecretOwnerNamedByEmail(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseCloudPlatformToken, t.Setenv at use.go:211); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:387).
 	fake := gcptest.NewFakeSecretManager()
@@ -421,351 +330,95 @@ func TestGCPSecretOwnerNamedByEmail(t *testing.T) {
 	if owner := fakeOwnerOf(fake, "scratch-test"); owner != "grace@example.com" {
 		t.Fatalf("owner annotation %q after the retag, want grace@example.com", owner)
 	}
-	if got, calls := fake.CalledUnder(); got != "Bearer "+gcptest.CloudPlatformToken || calls == 0 {
-		t.Fatalf("Secret Manager calls ran under %q (%d calls), want only the lent token", got, calls)
-	}
 	if rereads, _ := broker.recorded(); !slices.Equal(rereads, []string{"SCRATCH_TEST", "SCRATCH_TEST"}) {
 		t.Fatalf("rereads = %v, want one after each write", rereads)
 	}
 }
 
-// TestGCPSecretALentTokenOutranksEveryOtherCredential: CLOUDSDK_AUTH_ACCESS_TOKEN is the caller's
-// own choice, so every form signs in with it, a read and a write alike, beside any other
-// credential - Application Default Credentials GOOGLE_APPLICATION_CREDENTIALS names, a person's
-// own Application Default Credentials, or, with none, a gcloud login - with gcloud never run.
-func TestGCPSecretALentTokenOutranksEveryOtherCredential(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloud, t.Setenv at use.go:302); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:387).
-	for _, row := range []struct {
-		name string
-		use  func(t *testing.T, o *gcp.Options)
-	}{
-		{"over credentials GOOGLE_APPLICATION_CREDENTIALS names", func(t *testing.T, o *gcp.Options) {
-			gcptest.UseIdentity(t, o, "service_account", machineEmail)
-		}},
-		{"over a person's own Application Default Credentials", func(t *testing.T, o *gcp.Options) { gcptest.UseIdentity(t, o, "authorized_user", "grace@example.com") }},
-		{"over a gcloud login", gcptest.UseNoADC},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			fake := gcptest.NewFakeSecretManager()
-			stores := newTestStores(t)
-			gcptest.UseFake(t, &stores.gcp, fake)
-			gcloud := gcptest.UseGcloud(t, &stores.gcp, "grace@example.com")
-			row.use(t, &stores.gcp)
-			gcptest.UseLentAccessToken(t, &stores.gcp, "lent-ada-token", "ada@example.com")
-			startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-			useStdin(t, "shh")
-
-			if _, stderr, code := runSecretOn(t, stores, "create", "SCRATCH_TEST", "--owner", "me", "--tier", "agent"); code != 0 {
-				t.Fatalf("create: exit %d, stderr %q", code, stderr)
-			}
-			if _, stderr, code := runSecretOn(t, stores, "list"); code != 0 {
-				t.Fatalf("list: exit %d, stderr %q", code, stderr)
-			}
-			if owner := fakeOwnerOf(fake, "scratch-test"); owner != "ada@example.com" {
-				t.Fatalf("owner annotation %q, want the lent token's ada@example.com", owner)
-			}
-			if got, calls := fake.CalledUnder(); got != "Bearer lent-ada-token" || calls == 0 {
-				t.Fatalf("Secret Manager calls ran under %q (%d calls), want only the lent token", got, calls)
-			}
-			if commands := gcloud.Commands(t); len(commands) != 0 {
-				t.Fatalf("gcloud ran %q, want nothing", commands)
-			}
-		})
-	}
-}
-
-// TestGCPSecretGcloudLoginIsTheOneGcloudUses: with no Application Default Credentials, every form
-// runs under the login gcloud itself would use, whatever kind of account it is - a service
-// account's, a workload or workforce identity federation login's, or a person's: the one
-// CLOUDSDK_CORE_ACCOUNT names, else the active one. Where CLOUDSDK_CORE_ACCOUNT names a login
-// gcloud does not hold, a form is refused (exit 1), naming that account and each login gcloud
-// holds, with no token lent and no Secret Manager call - never run as another login, though gcloud
-// holds only one.
-func TestGCPSecretGcloudLoginIsTheOneGcloudUses(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:503); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:387).
-	several := []string{machineEmail, "ada@example.com", "grace@example.com"}
-	for _, row := range []struct {
-		name, named, want string
-		accounts          []string
-	}{
-		{"a service account's login alone", "", machineEmail, []string{machineEmail}},
-		{"a workload identity federation login alone", "", workloadPrincipal, []string{workloadPrincipal}},
-		{"a workforce identity federation login alone", "", workforcePrincipal, []string{workforcePrincipal}},
-		{"the active one of several", "", machineEmail, several},
-		{"the one CLOUDSDK_CORE_ACCOUNT names", "grace@example.com", "grace@example.com", several},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			fake := gcptest.NewFakeSecretManager()
-			stores := newTestStores(t)
-			gcptest.UseFake(t, &stores.gcp, fake)
-			gcptest.UseNoADC(t, &stores.gcp)
-			gcloud := gcptest.UseGcloud(t, &stores.gcp, row.accounts...)
-			t.Setenv("CLOUDSDK_CORE_ACCOUNT", row.named)
-			startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-			useStdin(t, "shh")
-
-			if _, stderr, code := runSecretOn(t, stores, "create", "SCRATCH_TEST", "--owner", "shared", "--tier", "human"); code != 0 {
-				t.Fatalf("exit %d, stderr %q", code, stderr)
-			}
-			requireRunUnder(t, fake, gcloud, row.want)
-		})
-	}
-	for _, accounts := range [][]string{{machineEmail}, several} {
-		t.Run(fmt.Sprintf("a named login gcloud does not hold, beside %d", len(accounts)), func(t *testing.T) {
-			fake := gcptest.NewFakeSecretManager()
-			stores := newTestStores(t)
-			gcptest.UseFake(t, &stores.gcp, fake)
-			gcptest.UseNoADC(t, &stores.gcp)
-			gcloud := gcptest.UseGcloud(t, &stores.gcp, accounts...)
-			t.Setenv("CLOUDSDK_CORE_ACCOUNT", "linus@example.com")
-			startSecretBrokerWith(t, gcpTestSettings(), alwaysServed)
-
-			_, stderr, code := runSecretOn(t, stores, "list")
-			if code != 1 || !strings.Contains(stderr, "CLOUDSDK_CORE_ACCOUNT names an account gcloud holds no login for (not printed;") || strings.Contains(stderr, "linus@example.com") {
-				t.Fatalf("exit %d, stderr %q; want 1 naming CLOUDSDK_CORE_ACCOUNT, never the account it names", code, stderr)
-			}
-			for _, account := range accounts {
-				if !strings.Contains(stderr, account) {
-					t.Fatalf("stderr %q does not name the login %s gcloud holds", stderr, account)
-				}
-			}
-			if _, calls := fake.CalledUnder(); calls != 0 {
-				t.Fatalf("Secret Manager got %d calls, want none", calls)
-			}
-			if lent := gcloud.Lent(t); len(lent) != 0 {
-				t.Fatalf("gcloud lent tokens for %v, want none", lent)
-			}
-		})
-	}
-}
-
-// TestGCPSecretGcloudRunsWithItsOwnSettingsAndNoLogs: gcloud runs with the caller's own gcloud
-// settings - here impersonation, which the token it lends then acts as, and which the "using"
-// line names - and always with file logging, HTTP logging and prompts off, though this command's
-// environment turns file logging and HTTP logging on and their token redaction off; its token
-// command prints the token in the private format, which bypasses gcloud's log file, and clears
-// none of gcloud's own auth properties.
-func TestGCPSecretGcloudRunsWithItsOwnSettingsAndNoLogs(t *testing.T) {
+// TestGCPSecretUsingLineNamesTheAccountGcloudImpersonates: a form signed in with a gcloud login
+// whose caller's own gcloud settings impersonate a service account
+// (CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT) exits 0, and its using line names the login and the
+// account it impersonates.
+func TestGCPSecretUsingLineNamesTheAccountGcloudImpersonates(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:556); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:387).
-	t.Run("the caller's settings, and no logs", func(t *testing.T) {
-		fake := gcptest.NewFakeSecretManager()
-		stores := newTestStores(t)
-		gcptest.UseFake(t, &stores.gcp, fake)
-		gcptest.UseNoADC(t, &stores.gcp)
-		gcloud := gcptest.UseGcloud(t, &stores.gcp, "ada@example.com")
-		t.Setenv("CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT", "robot@example.iam.gserviceaccount.com")
-		t.Setenv("CLOUDSDK_CORE_DISABLE_FILE_LOGGING", "false")
-		t.Setenv("CLOUDSDK_CORE_LOG_HTTP", "true")
-		t.Setenv("CLOUDSDK_CORE_LOG_HTTP_REDACT_TOKEN", "false")
-		startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-		useStdin(t, "shh")
+	fake := gcptest.NewFakeSecretManager()
+	stores := newTestStores(t)
+	gcptest.UseFake(t, &stores.gcp, fake)
+	gcptest.UseNoADC(t, &stores.gcp)
+	gcptest.UseGcloud(t, &stores.gcp, "ada@example.com")
+	t.Setenv("CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT", "robot@example.iam.gserviceaccount.com")
+	startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
+	useStdin(t, "shh")
 
-		_, stderr, code := runSecretOn(t, stores, "create", "SCRATCH_TEST", "--owner", "shared", "--tier", "agent")
-		if code != 0 {
-			t.Fatalf("exit %d, stderr %q", code, stderr)
-		}
-		if !strings.Contains(stderr, "agent-secrets secret create: using the active gcloud account (gcloud configuration default): ada@example.com impersonating robot@example.iam.gserviceaccount.com\n") {
-			t.Fatalf("stderr %q does not name the login and the account it impersonates", stderr)
-		}
-		requireGcloudRuns(t, gcloud, map[string]string{
-			"CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT": "robot@example.iam.gserviceaccount.com",
-			"CLOUDSDK_CORE_DISABLE_FILE_LOGGING":        "1",
-			"CLOUDSDK_CORE_DISABLE_PROMPTS":             "1",
-			"CLOUDSDK_CORE_LOG_HTTP":                    "false",
-		}, "")
-		var token []string
-		for _, command := range gcloud.Commands(t) {
-			if words := strings.Fields(command); len(words) > 1 && words[1] == "print-access-token" {
-				token = words
-			}
-		}
-		if !slices.Contains(token, "--format=value[private](token)") {
-			t.Errorf("gcloud's token command %q lacks --format=value[private](token)", token)
-		}
-		for _, word := range token {
-			for _, cleared := range []string{"--impersonate-service-account=", "--access-token-file=", "--credential-file-override="} {
-				if strings.HasPrefix(word, cleared) {
-					t.Errorf("gcloud's token command %q carries %s, which overrides gcloud's own setting", token, word)
-				}
-			}
-		}
-		if len(token) == 0 || token[len(token)-1] != "ada@example.com" {
-			t.Errorf("gcloud's token command %q does not end with the account", token)
-		}
-	})
-}
-
-// requireGcloudRuns fails t unless gcloud ran, every run's environment held each variable of want
-// at its value ("unset" for one it must not hold), and, where flag is not empty, every command
-// line carried flag.
-func requireGcloudRuns(t *testing.T, gcloud gcptest.GcloudStub, want map[string]string, flag string) {
-	t.Helper()
-	runs, commands := gcloud.Environments(t), gcloud.Commands(t)
-	if len(runs) == 0 {
-		t.Fatal("gcloud never ran")
+	_, stderr, code := runSecretOn(t, stores, "create", "SCRATCH_TEST", "--owner", "shared", "--tier", "agent")
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
 	}
-	for i, run := range runs {
-		for name, value := range want {
-			if run[name] != value {
-				t.Errorf("gcloud run %d (%s): %s=%q, want %q", i, commands[i], name, run[name], value)
-			}
-		}
-		if flag != "" && !slices.Contains(strings.Fields(commands[i]), flag) {
-			t.Errorf("gcloud run %d (%s) lacks %s", i, commands[i], flag)
-		}
+	if !strings.Contains(stderr, "agent-secrets secret create: using the active gcloud account (gcloud configuration default): ada@example.com impersonating robot@example.iam.gserviceaccount.com\n") {
+		t.Fatalf("stderr %q does not name the login and the account it impersonates", stderr)
 	}
 }
 
 // TestGCPSecretPipeCommandKeepsTheGcloudAccountChoice: the command a write prints for piping a
-// value in, after refusing a value of more than one line at the prompt, starts with the
-// CLOUDSDK_CORE_ACCOUNT that chose the gcloud login, shell-quoted, so running it picks the same
-// login among several; with a single login it chose none, and the command carries none.
+// value in, after refusing a value of more than one line at the prompt (exit 2), starts with the
+// sign-in's prefix for running again (RerunPrefix), here the CLOUDSDK_CORE_ACCOUNT that chose the
+// gcloud login among several, so running it picks the same login; the refused create leaves
+// nothing.
 func TestGCPSecretPipeCommandKeepsTheGcloudAccountChoice(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:644); it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (readHidden set at secret_gcp_test.go:647).
-	for _, row := range []struct {
-		name     string
-		accounts []string
-		named    string
-		want     string
-	}{
-		{"several logins, one named", []string{machineEmail, "ada@example.com", "grace@example.com"}, "grace@example.com",
-			"CLOUDSDK_CORE_ACCOUNT=grace@example.com agent-secrets secret create SCRATCH_TEST --owner me --tier agent < FILE"},
-		{"a named login that needs quoting", []string{"ada@example.com", "grace+ops@example.com"}, "grace+ops@example.com",
-			"CLOUDSDK_CORE_ACCOUNT='grace+ops@example.com' agent-secrets secret create SCRATCH_TEST --owner me --tier agent < FILE"},
-		{"one login, none named", []string{"ada@example.com"}, "",
-			": agent-secrets secret create SCRATCH_TEST --owner me --tier agent < FILE"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			fake := gcptest.NewFakeSecretManager()
-			stores := newTestStores(t)
-			gcptest.UseFake(t, &stores.gcp, fake)
-			gcptest.UseNoADC(t, &stores.gcp)
-			gcptest.UseGcloud(t, &stores.gcp, row.accounts...)
-			t.Setenv("CLOUDSDK_CORE_ACCOUNT", row.named)
-			broker := startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-			useTerminal(t)
-			readHidden = func(int, time.Time, func(), func(error)) ([]byte, error) { return nil, errMoreThanOneLine }
+	fake := gcptest.NewFakeSecretManager()
+	stores := newTestStores(t)
+	gcptest.UseFake(t, &stores.gcp, fake)
+	gcptest.UseNoADC(t, &stores.gcp)
+	gcptest.UseGcloud(t, &stores.gcp, machineEmail, "ada@example.com", "grace@example.com")
+	t.Setenv("CLOUDSDK_CORE_ACCOUNT", "grace@example.com")
+	broker := startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
+	useTerminal(t)
+	readHidden = func(int, time.Time, func(), func(error)) ([]byte, error) { return nil, errMoreThanOneLine }
 
-			_, stderr, code := runSecretOn(t, stores, "create", "SCRATCH_TEST", "--owner", "me", "--tier", "agent")
-			if code != exitUsageError || !strings.Contains(stderr, row.want) {
-				t.Fatalf("exit %d, stderr %q; want %d naming %q", code, stderr, exitUsageError, row.want)
-			}
-			requireNothingLeft(t, fake, broker, "SCRATCH_TEST")
-		})
+	_, stderr, code := runSecretOn(t, stores, "create", "SCRATCH_TEST", "--owner", "me", "--tier", "agent")
+	const want = "CLOUDSDK_CORE_ACCOUNT=grace@example.com agent-secrets secret create SCRATCH_TEST --owner me --tier agent < FILE"
+	if code != exitUsageError || !strings.Contains(stderr, want) {
+		t.Fatalf("exit %d, stderr %q; want %d naming %q", code, stderr, exitUsageError, want)
 	}
-}
-
-// useGcloudThatAnswers puts a stub gcloud alone on PATH for the rest of t that holds one login,
-// account, answers `auth print-access-token` with stubTokenPrefix + account, and answers
-// `auth list` (account, active) and `config list` (no auth property) as authList and configList
-// say: "" answers, "fail" fails as gcloud does, naming the failure on its standard error, and
-// "hang" answers nothing for 30 s. It first clears every other source, as useNoADC does, and o
-// finds gcloud on PATH (gcptest.UsePathGcloud).
-func useGcloudThatAnswers(t *testing.T, o *gcp.Options, account, authList, configList string) {
-	t.Helper()
-	sleep, err := exec.LookPath("sleep")
-	if err != nil {
-		t.Fatal(err)
-	}
-	gcptest.UseNoADC(t, o)
-	behave := func(command, answer, mode string) string {
-		switch mode {
-		case "fail":
-			return `echo 'ERROR: (gcloud.` + command + `) the test fails it' >&2; exit 1`
-		case "hang":
-			return "exec " + shellword.Word(sleep) + " 30"
-		}
-		return "printf '%s\\n' " + shellword.Word(answer)
-	}
-	script := strings.Join([]string{
-		"#!/bin/sh",
-		`case "$1 $2" in`,
-		`"auth list") ` + behave("auth.list", `[{"account":"`+account+`","status":"ACTIVE"}]`, authList) + ` ;;`,
-		`"config list") ` + behave("config.list", `{"auth":{}}`, configList) + ` ;;`,
-		`"auth print-access-token") printf '%s\n' ` + shellword.Word(gcptest.StubTokenPrefix+account) + ` ;;`,
-		`*) printf 'stub gcloud: unexpected command: %s\n' "$*" >&2; exit 2 ;;`,
-		"esac",
-		"",
-	}, "\n")
-	dir := t.TempDir()
-	if err := testexec.WriteFile(filepath.Join(dir, "gcloud"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir)
-	gcptest.UsePathGcloud(o)
-	t.Setenv("CLOUDSDK_CORE_ACCOUNT", "")
+	requireNothingLeft(t, fake, broker, "SCRATCH_TEST")
 }
 
 // TestGCPSecretGcloudSettingsReadIsBestEffort: the gcloud source reads gcloud's auth settings only
-// to name whom its token acts as (R2), so a `gcloud config list` that fails, or that does not
-// answer within gcp.DefaultGcloudSettingsDeadline, never stops the command: the form runs under the
-// login's token, and the using line names the login with the principal unknown. The form is timed
-// against gcp.DefaultGcloudSettingsDeadline where the read hangs, and against no deadline where it fails,
-// less the time this process was held up (requireOnTime).
+// to name whom its token acts as (R2), so a `gcloud config list` that does not answer within
+// gcp.DefaultGcloudSettingsDeadline, the deadline of a form's writer, never stops the form: it
+// exits 0, and its using line names the login with the principal unknown. The form is timed
+// against gcp.DefaultGcloudSettingsDeadline, less the time this process was held up
+// (requireOnTime).
 func TestGCPSecretGcloudSettingsReadIsBestEffort(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.startSecretBrokerWith, t.Setenv at secret_test.go:314); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:64).
-	for _, mode := range []string{"fail", "hang"} {
-		t.Run(mode, func(t *testing.T) {
-			fake := gcptest.NewFakeSecretManager()
-			stores := newTestStores(t)
-			gcptest.UseFake(t, &stores.gcp, fake)
-			useGcloudThatAnswers(t, &stores.gcp, "ada@example.com", "", mode)
-			startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-			waits := time.Duration(0)
-			if mode == "hang" {
-				waits = gcp.DefaultGcloudSettingsDeadline
-			}
-			meter := testwait.StartStallMeter(t)
-			started := time.Now()
-			_, stderr, code := runSecretOn(t, stores, "list")
-			took := requireOnTime(t, meter, "the form whose gcloud settings read "+mode+"s", started, waits)
-			if code != 0 {
-				t.Fatalf("exit %d after %s, stderr %q; want 0", code, took, stderr)
-			}
-			if want := "agent-secrets secret list: using the active gcloud account (gcloud configuration default): ada@example.com (principal unknown: gcloud's auth settings could not be read)\n"; !strings.Contains(stderr, want) {
-				t.Fatalf("stderr %q does not say %q", stderr, want)
-			}
-			if got, calls := fake.CalledUnder(); got != "Bearer "+gcptest.StubTokenPrefix+"ada@example.com" || calls == 0 {
-				t.Fatalf("Secret Manager calls ran under %q (%d calls), want only ada@example.com's gcloud token", got, calls)
-			}
-		})
-	}
-}
-
-// TestGCPSecretGcloudLoginListThatNeverAnswersEndsAtTheStoreDeadline: `gcloud auth list`, which
-// decides whether the gcloud source is present, runs under the writer's call deadline as the token's
-// refresh does, so a gcloud that never answers stops the command at the deadline, naming it,
-// before any Secret Manager call, timed against that deadline (requireOnTime).
-func TestGCPSecretGcloudLoginListThatNeverAnswersEndsAtTheStoreDeadline(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.startSecretBrokerWith, t.Setenv at secret_test.go:314); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:64).
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
-	stores.callDeadline = secretstore.CallDeadline(300 * time.Millisecond)
 	gcptest.UseFake(t, &stores.gcp, fake)
-	useGcloudThatAnswers(t, &stores.gcp, "ada@example.com", "hang", "")
+	gcptest.UseGcloudThatAnswers(t, &stores.gcp, "ada@example.com", "", "hang")
 	startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 	meter := testwait.StartStallMeter(t)
 	started := time.Now()
 	_, stderr, code := runSecretOn(t, stores, "list")
-	took := requireOnTime(t, meter, "the form whose `gcloud auth list` never answers", started, 300*time.Millisecond)
-	if code != 1 || !strings.Contains(stderr, "`gcloud auth list` did not answer within 300ms") {
-		t.Fatalf("exit %d after %s, stderr %q; want 1 naming the 300ms deadline", code, took, stderr)
+	took := requireOnTime(t, meter, "the form whose gcloud settings read hangs", started, gcp.DefaultGcloudSettingsDeadline)
+	if code != 0 {
+		t.Fatalf("exit %d after %s, stderr %q; want 0", code, took, stderr)
 	}
-	if _, calls := fake.CalledUnder(); calls != 0 {
-		t.Fatalf("Secret Manager saw %d calls, want none", calls)
+	if want := "agent-secrets secret list: using the active gcloud account (gcloud configuration default): ada@example.com (principal unknown: gcloud's auth settings could not be read)\n"; !strings.Contains(stderr, want) {
+		t.Fatalf("stderr %q does not say %q", stderr, want)
 	}
 }
 
 // TestGCPSecretWithNoApplicationDefaultCredentialsUsesTheGcloudLogin: where there are no
-// Application Default Credentials and GOOGLE_APPLICATION_CREDENTIALS is unset, every form, a read
-// included, runs under the gcloud login.
+// Application Default Credentials and GOOGLE_APPLICATION_CREDENTIALS is unset, a list lists what
+// Secret Manager holds, and a create's --owner me is the email of the gcloud login.
 func TestGCPSecretWithNoApplicationDefaultCredentialsUsesTheGcloudLogin(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloud, t.Setenv at use.go:302); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:387).
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
 	gcptest.UseNoADC(t, &stores.gcp)
-	gcloud := gcptest.UseGcloud(t, &stores.gcp, "ada@example.com", machineEmail)
+	gcptest.UseGcloud(t, &stores.gcp, "ada@example.com", machineEmail)
 	startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 	held, err := fake.CreateSecret(context.Background(), &secretmanagerpb.CreateSecretRequest{
 		Parent: "projects/" + testGCPProject, SecretId: "agent-secrets-demo-deploy-token",
@@ -785,7 +438,6 @@ func TestGCPSecretWithNoApplicationDefaultCredentialsUsesTheGcloudLogin(t *testi
 	if !strings.Contains(stdout, "DEMO_DEPLOY_TOKEN") {
 		t.Fatalf("list stdout: %q", stdout)
 	}
-	requireRunUnder(t, fake, gcloud, "ada@example.com")
 
 	useStdin(t, "shh")
 	if _, stderr, code := runSecretOn(t, stores, "create", "SCRATCH_TEST", "--owner", "me", "--tier", "agent"); code != 0 {
@@ -793,38 +445,6 @@ func TestGCPSecretWithNoApplicationDefaultCredentialsUsesTheGcloudLogin(t *testi
 	}
 	if owner := fakeOwnerOf(fake, "scratch-test"); owner != "ada@example.com" {
 		t.Fatalf("owner annotation %q, want ada@example.com", owner)
-	}
-	requireRunUnder(t, fake, gcloud, "ada@example.com")
-}
-
-// TestGCPSecretWithNoCredentialAtAllIsRefused: with no CLOUDSDK_AUTH_ACCESS_TOKEN, no Application
-// Default Credentials, and no gcloud login either, a read is refused (exit 1), naming the sources
-// it tried, before any Secret Manager call.
-func TestGCPSecretWithNoCredentialAtAllIsRefused(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloud, t.Setenv at use.go:302).
-	for _, row := range []struct {
-		name   string
-		gcloud func(t *testing.T, o *gcp.Options)
-	}{
-		{"gcloud holds no login", func(t *testing.T, o *gcp.Options) { gcptest.UseGcloud(t, o) }},
-		{"no gcloud on PATH", gcptest.UseNoGcloud},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			fake := gcptest.NewFakeSecretManager()
-			stores := newTestStores(t)
-			gcptest.UseFake(t, &stores.gcp, fake)
-			gcptest.UseNoADC(t, &stores.gcp)
-			row.gcloud(t, &stores.gcp)
-			startSecretBrokerWith(t, gcpTestSettings(), alwaysServed)
-
-			_, stderr, code := runSecretOn(t, stores, "list")
-			if code != 1 || !strings.Contains(stderr, "CLOUDSDK_AUTH_ACCESS_TOKEN") || !strings.Contains(stderr, "gcloud") {
-				t.Fatalf("exit %d, stderr %q; want 1 naming each source it tried", code, stderr)
-			}
-			if _, calls := fake.CalledUnder(); calls != 0 {
-				t.Fatalf("Secret Manager got %d calls, want none", calls)
-			}
-		})
 	}
 }
 
@@ -848,154 +468,17 @@ func TestGCPSecretCreateWithLentPersonsAccessToken(t *testing.T) {
 	if owner := fakeOwnerOf(fake, "scratch-test"); owner != "ada@example.com" {
 		t.Fatalf("owner annotation %q, want ada@example.com", owner)
 	}
-	if got, calls := fake.CalledUnder(); got != "Bearer lent-ada-token" || calls == 0 {
-		t.Fatalf("Secret Manager calls ran under %q (%d calls), want the lent token", got, calls)
-	}
 }
 
-// TestGCPSecretOwnerMeUnderAServiceAccountIsRefused: --owner me under a sign-in Google's userinfo
-// endpoint names as a service account - here a lent token beside a service account's Application
-// Default Credentials, the lent token being the one userinfo is asked about - is refused (exit 2),
-// naming the account and --owner <email>, before the value is read and with nothing written: a
-// service account names no person.
-func TestGCPSecretOwnerMeUnderAServiceAccountIsRefused(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:869); it sets a package variable the package's other tests read (main.refuseValueReads, secretStdin set at secret_gcp_test.go:110).
-	fake := gcptest.NewFakeSecretManager()
-	stores := newTestStores(t)
-	gcptest.UseFake(t, &stores.gcp, fake)
-	// UseNoGcloud clears GOOGLE_APPLICATION_CREDENTIALS, so it comes before the file that names.
-	gcptest.UseNoGcloud(t, &stores.gcp)
-	gcptest.UseIdentity(t, &stores.gcp, "service_account", machineEmail)
-	t.Setenv("CLOUDSDK_AUTH_ACCESS_TOKEN", "lent-service-token")
-	var inspected string
-	stores.gcp.Userinfo = func(_ context.Context, creds *google.Credentials) (string, error) {
-		token, err := creds.TokenSource.Token()
-		if err != nil {
-			return "", err
-		}
-		inspected = token.AccessToken
-		return machineEmail, nil
-	}
-	broker := startSecretBrokerWith(t, gcpTestSettings(), alwaysServed)
-	refuseValueReads(t)
-
-	_, stderr, code := runSecretOn(t, stores, "create", "SCRATCH_TEST", "--owner", "me", "--tier", "agent")
-	if code != exitUsageError || !strings.Contains(stderr, "--owner <email>") || !strings.Contains(stderr, machineEmail) {
-		t.Fatalf("exit %d, stderr %q; want %d naming the service account and --owner <email>", code, stderr, exitUsageError)
-	}
-	if inspected != "lent-service-token" {
-		t.Fatalf("userinfo inspected token %q, want the lent token", inspected)
-	}
-	requireNothingWritten(t, fake, broker)
-}
-
-// TestGCPSecretLentTokenWithNoUserinfoEmailIsRefused: no empty userinfo email can become an
-// owner: --owner me is refused (exit 2), naming --owner <email>, before a value is read or
-// anything is written.
-func TestGCPSecretLentTokenWithNoUserinfoEmailIsRefused(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:902); it sets a package variable the package's other tests read (main.refuseValueReads, secretStdin set at secret_gcp_test.go:110).
-	fake := gcptest.NewFakeSecretManager()
-	stores := newTestStores(t)
-	gcptest.UseFake(t, &stores.gcp, fake)
-	gcptest.UseNoADC(t, &stores.gcp)
-	gcptest.UseNoGcloud(t, &stores.gcp)
-	t.Setenv("CLOUDSDK_AUTH_ACCESS_TOKEN", "lent-unknown-token")
-	broker := startSecretBrokerWith(t, gcpTestSettings(), alwaysServed)
-	refuseValueReads(t)
-
-	_, stderr, code := runSecretOn(t, stores, "create", "SCRATCH_TEST", "--owner", "me", "--tier", "agent")
-	if code != exitUsageError || !strings.Contains(stderr, "names no email") || !strings.Contains(stderr, "--owner <email>") {
-		t.Fatalf("exit %d, stderr %q; want the empty-userinfo refusal naming --owner <email>", code, stderr)
-	}
-	requireNothingWritten(t, fake, broker)
-}
-
-// TestGCPSecretUnderGoogleApplicationCredentialsNeverAsksGcloud: GOOGLE_APPLICATION_CREDENTIALS
-// names the credentials every form uses, so the gcloud login never stands in for them, though
-// gcloud holds a person's login: a file there that cannot be loaded is refused before any Secret
-// Manager call, and a write runs under a machine's credentials named there, with gcloud never run.
-func TestGCPSecretUnderGoogleApplicationCredentialsNeverAsksGcloud(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:926); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:387).
-	t.Run("a file that cannot be loaded", func(t *testing.T) {
-		fake := gcptest.NewFakeSecretManager()
-		stores := newTestStores(t)
-		gcptest.UseCredentialsFileLoading(&stores.gcp)
-		gcptest.UseFake(t, &stores.gcp, fake)
-		gcptest.UseNoADC(t, &stores.gcp)
-		gcloud := gcptest.UseGcloud(t, &stores.gcp, "ada@example.com")
-		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "absent.json"))
-		startSecretBrokerWith(t, gcpTestSettings(), alwaysServed)
-
-		_, stderr, code := runSecretOn(t, stores, "list")
-		if code != 1 {
-			t.Fatalf("exit %d, stderr %q", code, stderr)
-		}
-		if _, calls := fake.CalledUnder(); calls != 0 {
-			t.Fatalf("Secret Manager got %d calls, want none", calls)
-		}
-		if commands := gcloud.Commands(t); len(commands) != 0 {
-			t.Fatalf("gcloud ran %q, want nothing", commands)
-		}
-	})
-	t.Run("a machine's credentials, for a write", func(t *testing.T) {
-		fake := gcptest.NewFakeSecretManager()
-		stores := newTestStores(t)
-		gcptest.UseCredentialsFileLoading(&stores.gcp)
-		gcptest.UseFake(t, &stores.gcp, fake)
-		gcloud := gcptest.UseGcloud(t, &stores.gcp, "ada@example.com")
-		gcptest.UseIdentity(t, &stores.gcp, "service_account", machineEmail)
-		startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-		useStdin(t, "shh")
-
-		if _, stderr, code := runSecretOn(t, stores, "create", "SCRATCH_TEST", "--owner", "shared", "--tier", "human"); code != 0 {
-			t.Fatalf("exit %d, stderr %q", code, stderr)
-		}
-		if got, calls := fake.CalledUnder(); got != "Bearer fake" || calls == 0 {
-			t.Fatalf("Secret Manager calls ran under %q (%d calls), want only the named credentials", got, calls)
-		}
-		if commands := gcloud.Commands(t); len(commands) != 0 {
-			t.Fatalf("gcloud ran %q, want nothing", commands)
-		}
-	})
-}
-
-// TestGCPSecretWriteUnderAPersonsADCNeverAsksGcloud: a person's own Application Default
-// Credentials (a laptop's) write as they always have, every call under them, with gcloud never
-// run, though it holds another person's login.
-func TestGCPSecretWriteUnderAPersonsADCNeverAsksGcloud(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloud, t.Setenv at use.go:302); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:387).
-	fake := gcptest.NewFakeSecretManager()
-	stores := newTestStores(t)
-	gcptest.UseFake(t, &stores.gcp, fake)
-	gcloud := gcptest.UseGcloud(t, &stores.gcp, "grace@example.com")
-	gcptest.UseIdentity(t, &stores.gcp, "authorized_user", "ada@example.com")
-	startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-	useStdin(t, "shh")
-
-	if _, stderr, code := runSecretOn(t, stores, "create", "SCRATCH_TEST", "--owner", "me", "--tier", "agent"); code != 0 {
-		t.Fatalf("exit %d, stderr %q", code, stderr)
-	}
-	if owner := fakeOwnerOf(fake, "scratch-test"); owner != "ada@example.com" {
-		t.Fatalf("owner annotation %q, want ada@example.com", owner)
-	}
-	if got, calls := fake.CalledUnder(); got != "Bearer fake" || calls == 0 {
-		t.Fatalf("Secret Manager calls ran under %q (%d calls), want only the person's own ADC", got, calls)
-	}
-	if commands := gcloud.Commands(t); len(commands) != 0 {
-		t.Fatalf("gcloud ran %q, want nothing", commands)
-	}
-}
-
-// TestGCPSecretListSucceedsWithoutUserinfoScope: a read makes no userinfo call, so it succeeds
-// even under a token that lacks the scope that call needs. On a machine whose gcloud holds a login
-// beside the machine's own identity, it runs under that login, the active gcloud account, which
-// R1 puts before the metadata server.
+// TestGCPSecretListSucceedsWithoutUserinfoScope: a list asks Google's userinfo endpoint nothing,
+// so it succeeds even under a sign-in whose token lacks the scope that call needs: here a gcloud
+// login beside the machine's own identity, with a userinfo read that fails and counts each call.
 func TestGCPSecretListSucceedsWithoutUserinfoScope(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloud, t.Setenv at use.go:302).
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
-	gcloud := gcptest.UseGcloud(t, &stores.gcp, "ada@example.com")
+	gcptest.UseGcloud(t, &stores.gcp, "ada@example.com")
 	gcptest.UseIdentity(t, &stores.gcp, "", machineEmail)
 	var userinfoCalls int
 	stores.gcp.Userinfo = func(context.Context, *google.Credentials) (string, error) {
@@ -1008,7 +491,6 @@ func TestGCPSecretListSucceedsWithoutUserinfoScope(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, stderr)
 	}
-	requireRunUnder(t, fake, gcloud, "ada@example.com")
 	if userinfoCalls != 0 {
 		t.Fatalf("a read made %d userinfo calls, want none", userinfoCalls)
 	}
@@ -1046,24 +528,6 @@ func TestGCPSecretRetagKeepsUnrelatedAnnotations(t *testing.T) {
 	}
 }
 
-// TestGCPSecretOwnerMeIsTheSignInEmailLowercased: --owner me is the userinfo email, lowercased.
-func TestGCPSecretOwnerMeIsTheSignInEmailLowercased(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:120); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:387).
-	stores := newTestStores(t)
-	gcptest.UseFake(t, &stores.gcp, gcptest.NewFakeSecretManager())
-	gcptest.UseIdentity(t, &stores.gcp, "authorized_user", "Ada@Example.com")
-	startSecretBrokerWith(t, gcpTestSettings(), alwaysServed)
-	useStdin(t, "shh")
-
-	stdout, stderr, code := runSecretOn(t, stores, "create", "SCRATCH_TEST", "--owner", "me", "--tier", "agent")
-	if code != 0 {
-		t.Fatalf("exit %d, stderr %q", code, stderr)
-	}
-	if !strings.Contains(stdout, "owner=ada@example.com") {
-		t.Fatalf("stdout: %q", stdout)
-	}
-}
-
 // TestGCPSecretRetagOnlyNamedFieldReplacesHeldOne: retag with only --tier keeps the held owner,
 // sending both as one UpdateSecret call (the annotations map is written whole).
 func TestGCPSecretRetagOnlyNamedFieldReplacesHeldOne(t *testing.T) {
@@ -1087,8 +551,7 @@ func TestGCPSecretRetagOnlyNamedFieldReplacesHeldOne(t *testing.T) {
 }
 
 // TestGCPSecretRetagOfASharedSecretSaysAnAdministratorChangesIt: IAM (PermissionDenied) refuses a
-// person's change to a shared secret's annotations; the CLI prints GCP's refusal and says whose
-// change it is.
+// person's change to a shared secret's annotations; the retag exits 1 and says whose change it is.
 func TestGCPSecretRetagOfASharedSecretSaysAnAdministratorChangesIt(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:120); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:387).
 	fake := gcptest.NewFakeSecretManager()
@@ -1108,9 +571,6 @@ func TestGCPSecretRetagOfASharedSecretSaysAnAdministratorChangesIt(t *testing.T)
 	_, stderr, code := runSecretOn(t, stores, "retag", "SCRATCH_TEST", "--tier", "human")
 	if code != 1 {
 		t.Fatalf("exit %d, stderr %q", code, stderr)
-	}
-	if !strings.Contains(stderr, "PermissionDenied") {
-		t.Fatalf("stderr does not show GCP's refusal: %q", stderr)
 	}
 	if !strings.Contains(stderr, "a shared secret's owner and tier are an administrator's to change") {
 		t.Fatalf("stderr does not say whose change it is: %q", stderr)
@@ -1142,199 +602,38 @@ func TestGCPSecretListShowsOwnerTierAndValue(t *testing.T) {
 	}
 }
 
-// TestGCPSecretReadsRefuseBadSettings: an invalid kms_key_name is refused before any GCP call.
-// TestCheckSettingsKMSKeyName covers the other checkSettingsKMSKeyName refusals directly.
-func TestGCPSecretReadsRefuseBadSettings(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:120).
-	stores := newTestStores(t)
-	gcptest.UseFake(t, &stores.gcp, gcptest.NewFakeSecretManager())
-	gcptest.UseIdentity(t, &stores.gcp, "authorized_user", "ada@example.com")
-	startSecretBrokerWith(t, Settings{
-		Store:         gcp.Name,
-		SecretsPrefix: testGCPPrefix,
-		Fields:        map[string]string{"gcp_project": testGCPProject, "kms_key_name": "not-a-key-name"},
-	}, alwaysServed)
-
-	_, stderr, code := runSecretOn(t, stores, "list")
-	if code != 1 {
-		t.Fatalf("exit %d, stderr %q", code, stderr)
-	}
-	if !strings.Contains(stderr, "invalid KMS key name") {
-		t.Fatalf("stderr: %q", stderr)
-	}
-}
-
-// TestGCPSecretChosenConfigurationNamesAGcloudLogin: CLOUDSDK_ACTIVE_CONFIG_NAME names a gcloud
-// configuration, and a form runs under that configuration's login, though another is active.
-func TestGCPSecretChosenConfigurationNamesAGcloudLogin(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:1175).
-	fake := gcptest.NewFakeSecretManager()
-	stores := newTestStores(t)
-	gcptest.UseFake(t, &stores.gcp, fake)
-	useGcloudConfigurations(t, &stores.gcp, "box", orderConfigurations)
-	t.Setenv("CLOUDSDK_ACTIVE_CONFIG_NAME", "person")
-	startSecretBrokerWith(t, gcpTestSettings(), alwaysServed)
-	_, stderr, code := runSecretOn(t, stores, "list")
-	if code != 0 {
-		t.Fatalf("exit %d, stderr %q; want 0", code, stderr)
-	}
-	if got, calls := fake.CalledUnder(); got != "Bearer gcloud-not-a-secret-for-grace@example.com" || calls == 0 {
-		t.Fatalf("Secret Manager calls ran under %q (%d calls), want only the person configuration's grace@example.com", got, calls)
-	}
-}
-
-// TestGCPSecretRefusalNamesTheSourceAndTheChoice: a store refusal names the source the
-// credential came from and whom it acts as - or that the principal is unknown, with no userinfo
-// call to learn it - and how to choose another, built from that source: a lent token outranks
-// every other source, so only unsetting it chooses another; a credentials file outranks the gcloud
-// variables, so they choose only once it is unset; under every later source the gcloud variables
-// and GOOGLE_APPLICATION_CREDENTIALS choose, with the gcloud configurations here. Where
-// CLOUDSDK_CORE_ACCOUNT is set, it outranks a configuration's account, so a configuration chooses
-// only once it is unset, and the advice says so. A create that IAM lets make the secret but not
-// add its value says the same.
+// TestGCPSecretRefusalNamesTheSourceAndTheChoice: a create the store refuses (PermissionDenied)
+// exits 1, and its refusal names the sign-in the store refused - its source and whom it acts as -
+// and how to choose another, in the writer's words (Identity, ChooseAnother), with no userinfo call
+// to learn either. The sign-in is the active gcloud configuration's login, on a Google VM whose
+// metadata server and a person's gcloud configuration are there too.
 func TestGCPSecretRefusalNamesTheSourceAndTheChoice(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:1207); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:387).
 	const (
-		later       = "choose another with a gcloud configuration in CLOUDSDK_ACTIVE_CONFIG_NAME, an account in CLOUDSDK_CORE_ACCOUNT, or a credentials file in GOOGLE_APPLICATION_CREDENTIALS (gcloud configurations here: box, person)"
-		lent        = "choose another by unsetting CLOUDSDK_AUTH_ACCESS_TOKEN, which outranks every other source, or by lending another token in it"
-		file        = "choose another by naming another credentials file in GOOGLE_APPLICATION_CREDENTIALS, or by unsetting it, which outranks every gcloud source, to choose a gcloud configuration in CLOUDSDK_ACTIVE_CONFIG_NAME or an account in CLOUDSDK_CORE_ACCOUNT (gcloud configurations here: box, person)"
-		account     = "choose another with an account in CLOUDSDK_CORE_ACCOUNT, which outranks a configuration's account, or a credentials file in GOOGLE_APPLICATION_CREDENTIALS, or by unsetting CLOUDSDK_CORE_ACCOUNT to choose a gcloud configuration in CLOUDSDK_ACTIVE_CONFIG_NAME (gcloud configurations here: box, person)"
-		fileAccount = "choose another by naming another credentials file in GOOGLE_APPLICATION_CREDENTIALS, or by unsetting it, which outranks every gcloud source, to choose an account in CLOUDSDK_CORE_ACCOUNT, which outranks a configuration's account, or, with CLOUDSDK_CORE_ACCOUNT unset too, a gcloud configuration in CLOUDSDK_ACTIVE_CONFIG_NAME (gcloud configurations here: box, person)"
+		refused = "the active gcloud account (gcloud configuration box): box@example.iam.gserviceaccount.com"
+		choice  = "choose another with a gcloud configuration in CLOUDSDK_ACTIVE_CONFIG_NAME, an account in CLOUDSDK_CORE_ACCOUNT, or a credentials file in GOOGLE_APPLICATION_CREDENTIALS (gcloud configurations here: box, person)"
 	)
-	useCredentialsFile := func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "credentials.json")
-		writeServiceAccountFile(t, path, "gac@example.iam.gserviceaccount.com", startGoogleTokenServer(t))
-		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", path)
+	fake := gcptest.NewFakeSecretManager()
+	fake.RefuseMethods = map[string]codes.Code{"CreateSecret": codes.PermissionDenied}
+	stores := newTestStores(t)
+	gcptest.UseMetadataServer(&stores.gcp)
+	gcptest.UseCredentialsFileLoading(&stores.gcp)
+	gcptest.UseFake(t, &stores.gcp, fake)
+	gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
+	gcptest.UseGcloudConfigurations(t, &stores.gcp, "box", gcptest.VMConfigurations)
+	var userinfoCalls int
+	stores.gcp.Userinfo = func(context.Context, *google.Credentials) (string, error) {
+		userinfoCalls++
+		return "", errors.New("the test answers no userinfo")
 	}
-	for _, row := range []struct {
-		name, refused, choice string
-		use                   func(t *testing.T)
-	}{
-		{"metadata alone", "the metadata server: machine@example.iam.gserviceaccount.com", later, func(t *testing.T) { t.Setenv("PATH", t.TempDir()) }},
-		{"active gcloud", "the active gcloud account (gcloud configuration box): box@example.iam.gserviceaccount.com", later, func(*testing.T) {}},
-		{"chosen configuration", "the gcloud configuration person (CLOUDSDK_ACTIVE_CONFIG_NAME): grace@example.com", later, func(t *testing.T) { t.Setenv("CLOUDSDK_ACTIVE_CONFIG_NAME", "person") }},
-		{"chosen account, a configuration chosen too", "the gcloud account (CLOUDSDK_CORE_ACCOUNT): grace@example.com", account, func(t *testing.T) {
-			t.Setenv("CLOUDSDK_ACTIVE_CONFIG_NAME", "box")
-			t.Setenv("CLOUDSDK_CORE_ACCOUNT", "grace@example.com")
-		}},
-		{"lent token", "the access token in CLOUDSDK_AUTH_ACCESS_TOKEN: principal unknown", lent, func(t *testing.T) { t.Setenv("CLOUDSDK_AUTH_ACCESS_TOKEN", "lent-token") }},
-		{"credentials file", "the credentials file GOOGLE_APPLICATION_CREDENTIALS names: gac@example.iam.gserviceaccount.com", file, useCredentialsFile},
-		{"credentials file, an account exported", "the credentials file GOOGLE_APPLICATION_CREDENTIALS names: gac@example.iam.gserviceaccount.com", fileAccount, func(t *testing.T) {
-			useCredentialsFile(t)
-			t.Setenv("CLOUDSDK_CORE_ACCOUNT", "grace@example.com")
-		}},
-	} {
-		for _, refusal := range []struct {
-			name, says string
-			setUp      func(fake *gcptest.FakeSecretManager)
-		}{
-			{"the store refuses the create", "PermissionDenied", func(fake *gcptest.FakeSecretManager) {
-				fake.RefuseMethods = map[string]codes.Code{"CreateSecret": codes.PermissionDenied}
-			}},
-			{"IAM grants the create and not the add", "may create " + testGCPPrefix + "new-test but not add its value", func(fake *gcptest.FakeSecretManager) {
-				fake.Withheld = []string{"secretmanager.versions.add"}
-			}},
-		} {
-			t.Run(row.name+", "+refusal.name, func(t *testing.T) {
-				fake := gcptest.NewFakeSecretManager()
-				refusal.setUp(fake)
-				stores := newTestStores(t)
-				gcptest.UseMetadataServer(&stores.gcp)
-				gcptest.UseCredentialsFileLoading(&stores.gcp)
-				gcptest.UseFake(t, &stores.gcp, fake)
-				startMetadataServer(t, "machine@example.iam.gserviceaccount.com")
-				useGcloudConfigurations(t, &stores.gcp, "box", orderConfigurations)
-				row.use(t)
-				var userinfoCalls int
-				stores.gcp.Userinfo = func(context.Context, *google.Credentials) (string, error) {
-					userinfoCalls++
-					return "", errors.New("the test answers no userinfo")
-				}
-				startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-				useStdin(t, "")
+	startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
+	useStdin(t, "")
 
-				_, stderr, code := runSecretOn(t, stores, "create", "NEW_TEST", "--owner", "shared", "--tier", "agent")
-				if code != 1 || !strings.Contains(stderr, refusal.says) {
-					t.Fatalf("exit %d, stderr %q; want 1 saying %q", code, stderr, refusal.says)
-				}
-				for _, said := range []string{row.refused, row.choice} {
-					if !strings.Contains(stderr, said) {
-						t.Fatalf("stderr %q does not say %q", stderr, said)
-					}
-				}
-				for _, other := range []string{later, lent, file, account, fileAccount} {
-					if other != row.choice && strings.Contains(stderr, other) {
-						t.Fatalf("stderr %q gives advice for another source than %s: %q", stderr, row.name, other)
-					}
-				}
-				if userinfoCalls != 0 {
-					t.Fatalf("the refusal made %d userinfo calls, want none", userinfoCalls)
-				}
-			})
-		}
+	_, stderr, code := runSecretOn(t, stores, "create", "NEW_TEST", "--owner", "shared", "--tier", "agent")
+	if want := "the store refused " + refused + "; " + choice; code != 1 || !strings.Contains(stderr, want) {
+		t.Fatalf("exit %d, stderr %q; want 1 saying %q", code, stderr, want)
 	}
-}
-
-// TestGCPSecretRefusalNamesThePrincipalOfEachSource proves R2's per-source naming: a store refusal
-// names the account the credential acts as for each source that can name one - the metadata server
-// (its email), a service-account key file (its client_email), a gcloud login (its account); names
-// "principal unknown" for an authorized_user file that holds no email; and, when the metadata
-// server's email read does not answer, still signs in under its token and names the generic
-// identity. No source makes a userinfo call to learn a principal, and every row reaches a store
-// call, which is what signing in proves.
-func TestGCPSecretRefusalNamesThePrincipalOfEachSource(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:1297); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:387).
-	const (
-		dev   = "dev-box@acme.iam.gserviceaccount.com"
-		robot = "robot@acme.iam.gserviceaccount.com"
-		ada   = "ada@example.com"
-	)
-	for _, row := range []struct {
-		name    string
-		setUp   func(t *testing.T, o *gcp.Options)
-		refused string
-	}{
-		{"metadata names the account", func(t *testing.T, o *gcp.Options) { gcptest.UseIdentity(t, o, "", dev); t.Setenv("PATH", t.TempDir()) }, "the metadata server: " + dev},
-		{"metadata email read does not answer, generic wording", func(t *testing.T, o *gcp.Options) {
-			gcptest.UseIdentity(t, o, "", dev)
-			t.Setenv("PATH", t.TempDir())
-			o.MetadataPrincipal = func(context.Context) string { return "" }
-		}, "the metadata server: this machine's or this pod's identity"},
-		{"service-account key file names client_email", func(t *testing.T, o *gcp.Options) { gcptest.UseIdentity(t, o, "service_account", robot) }, ": " + robot},
-		{"authorized_user file cannot name", func(t *testing.T, o *gcp.Options) { gcptest.UseIdentity(t, o, "authorized_user", ada) }, ": principal unknown"},
-		{"gcloud login names the account", func(t *testing.T, o *gcp.Options) {
-			gcptest.UseNoADC(t, o)
-			gcptest.UseGcloud(t, o, ada)
-		}, "the active gcloud account (gcloud configuration default): " + ada},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			fake := gcptest.NewFakeSecretManager()
-			fake.RefuseMethods = map[string]codes.Code{"CreateSecret": codes.PermissionDenied}
-			stores := newTestStores(t)
-			gcptest.UsePathGcloud(&stores.gcp)
-			gcptest.UseFake(t, &stores.gcp, fake)
-			row.setUp(t, &stores.gcp)
-			var userinfoCalls int
-			stores.gcp.Userinfo = func(context.Context, *google.Credentials) (string, error) {
-				userinfoCalls++
-				return "", errors.New("the test answers no userinfo")
-			}
-			startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-			useStdin(t, "")
-
-			_, stderr, code := runSecretOn(t, stores, "create", "NEW_TEST", "--owner", "shared", "--tier", "agent")
-			if code != 1 || !strings.Contains(stderr, "PermissionDenied") {
-				t.Fatalf("exit %d, stderr %q; want 1 with the store's PermissionDenied", code, stderr)
-			}
-			if !strings.Contains(stderr, "the store refused ") || !strings.Contains(stderr, row.refused) {
-				t.Fatalf("stderr %q does not name the refused principal %q", stderr, row.refused)
-			}
-			if _, calls := fake.CalledUnder(); calls == 0 {
-				t.Fatalf("no store call was made, so the credential never signed in")
-			}
-			if userinfoCalls != 0 {
-				t.Fatalf("the refusal made %d userinfo calls, want none", userinfoCalls)
-			}
-		})
+	if userinfoCalls != 0 {
+		t.Fatalf("the create and its refusal made %d userinfo calls, want none", userinfoCalls)
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -34,7 +35,7 @@ func TestSelfPrintsNoPartOfTheBrokerURLCredential(t *testing.T) {
 	} {
 		t.Run(form, func(t *testing.T) {
 			tmp := t.TempDir()
-			startMetadataServer(t, "machine@example.iam.gserviceaccount.com")
+			gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
 			t.Setenv("HOME", tmp)
 			t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "run"))
 			t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))

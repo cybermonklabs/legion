@@ -767,7 +767,7 @@ func TestGCPSecretCreateRecoveryCommandsSignInAsTheCreateDid(t *testing.T) {
 			return "CLOUDSDK_CORE_ACCOUNT=grace@example.com ", "CLOUDSDK_CORE_ACCOUNT=grace@example.com "
 		}},
 		{"a gcloud configuration CLOUDSDK_ACTIVE_CONFIG_NAME names", func(t *testing.T, o *gcp.Options) {
-			useGcloudConfigurations(t, o, "box", orderConfigurations)
+			gcptest.UseGcloudConfigurations(t, o, "box", gcptest.VMConfigurations)
 			t.Setenv("CLOUDSDK_ACTIVE_CONFIG_NAME", "person")
 		}, func() (string, string) {
 			return "CLOUDSDK_ACTIVE_CONFIG_NAME=person ", "CLOUDSDK_ACTIVE_CONFIG_NAME=person "

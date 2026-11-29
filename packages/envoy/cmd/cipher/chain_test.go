@@ -6,8 +6,8 @@
 // setting — skipping a source that has nothing for the caller and stopping on one that is present
 // but broken. These tests run the built binary in an environment of their own (chainRig), never
 // the one the test inherited, against a broker (chainBroker) and a metadata server
-// (startMetadataServer) of their own, so what they read is what the binary did: which exchange
-// the broker saw, which enrollment signed the request, and what is on disk afterwards.
+// (gcptest.StartMetadataServer) of their own, so what they read is what the binary did: which
+// exchange the broker saw, which enrollment signed the request, and what is on disk afterwards.
 package main
 
 import (
@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -348,24 +349,6 @@ func proofEID(r *http.Request) string {
 	return claims.EnrollmentID
 }
 
-// totalRequests is every request the metadata server answered, on any path.
-func (m *metadataServer) totalRequests() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	n := 0
-	for _, count := range m.requests {
-		n += count
-	}
-	return n
-}
-
-// metadataIdentityRequests is how many identity tokens the metadata server minted.
-func (m *metadataServer) metadataIdentityRequests() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.requests["/computeMetadata/v1/instance/service-accounts/default/identity"]
-}
-
 // chainBinary builds agent-secrets.
 func chainBinary(t *testing.T) string {
 	t.Helper()
@@ -412,9 +395,9 @@ func newChainRig(t *testing.T, binary string, broker *chainBroker) *chainRig {
 }
 
 // withMetadata starts a metadata server for this rig and points GCE_METADATA_HOST at it.
-func (r *chainRig) withMetadata() *metadataServer {
+func (r *chainRig) withMetadata() *gcptest.MetadataServer {
 	r.t.Helper()
-	m := startMetadataServer(r.t, "machine@example.iam.gserviceaccount.com")
+	m := gcptest.StartMetadataServer(r.t, "machine@example.iam.gserviceaccount.com")
 	r.env["GCE_METADATA_HOST"] = os.Getenv("GCE_METADATA_HOST")
 	return m
 }
@@ -634,7 +617,7 @@ func TestAnOlderBrokerWithoutExchangeAudiencesSkipsTheMachineSource(t *testing.T
 	if !strings.Contains(stderr, "machine: the broker at") || !strings.Contains(stderr, "names no exchange audience") {
 		t.Fatalf("stderr %q; want the machine source skipped because the broker names no exchange audience", stderr)
 	}
-	if n := metadata.totalRequests(); n != 0 {
+	if n := metadata.TotalRequests(); n != 0 {
 		t.Fatalf("the metadata server saw %d requests; want none", n)
 	}
 }
@@ -680,7 +663,7 @@ func TestAForcedMachineIdentityIsTheOnlyMachineSource(t *testing.T) {
 			if len(exchanges) != 1 || exchanges[0].Get("subject_token_type") != oauthwire.SubjectTokenTypeGoogle {
 				t.Fatalf("the broker saw the exchanges %v; want one trading the identity token the setting names", exchanges)
 			}
-			if n := metadata.metadataIdentityRequests(); n != 1 {
+			if n := metadata.IdentityRequests(); n != 1 {
 				t.Fatalf("the metadata server minted %d identity tokens; want the forced identity's one", n)
 			}
 		})
@@ -728,7 +711,7 @@ func TestAKubernetesMachineIdentityIsRefusedBeforeAnyTrade(t *testing.T) {
 				!strings.Contains(stderr, "metadata") || !strings.Contains(stderr, "pool") {
 				t.Fatalf("exit %d, stdout %q, stderr %q; want exit %d refusing kubernetes and naming metadata and pool", code, stdout, stderr, exitUsageError)
 			}
-			if calls, n := broker.callCount(), metadata.totalRequests(); calls != 0 || n != 0 {
+			if calls, n := broker.callCount(), metadata.TotalRequests(); calls != 0 || n != 0 {
 				t.Fatalf("the broker saw %d calls and the metadata server %d requests; want none before the refusal", calls, n)
 			}
 		})
@@ -772,7 +755,7 @@ func TestAGitHubActionsMachineIdentityIsRefusedBeforeAnyTrade(t *testing.T) {
 			}
 			asked.Lock()
 			defer asked.Unlock()
-			if calls, n := broker.callCount(), metadata.totalRequests(); calls != 0 || n != 0 || githubRequests != 0 {
+			if calls, n := broker.callCount(), metadata.TotalRequests(); calls != 0 || n != 0 || githubRequests != 0 {
 				t.Fatalf("the broker saw %d calls, the metadata server %d requests and GitHub %d; want none before the refusal", calls, n, githubRequests)
 			}
 		})
@@ -894,7 +877,7 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 	binary := chainBinary(t)
 	// stoppedHelper is the check of a row whose helper is expected and not running: the command
 	// stops naming the helper's socket, and nothing asks the metadata server or the exchange.
-	stoppedHelper := func(t *testing.T, r *chainRig, broker *chainBroker, metadata *metadataServer, code int, stdout, stderr string) {
+	stoppedHelper := func(t *testing.T, r *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string) {
 		sock := helper.DefaultSocket(r.getenv)
 		if named := r.env["AGENT_SECRETS_HELPER_SOCK"]; named != "" {
 			sock = named
@@ -902,13 +885,13 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 		if code != 1 || stdout != "" || !strings.Contains(stderr, "agent-secrets-helper at "+sock) || strings.Contains(stderr, "no broker identity for this process") {
 			t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 naming the helper at %s, and no fall through to the next source", code, stdout, stderr, sock)
 		}
-		if n, exchanges := metadata.totalRequests(), broker.exchanged(); n != 0 || len(exchanges) != 0 {
+		if n, exchanges := metadata.TotalRequests(), broker.exchanged(); n != 0 || len(exchanges) != 0 {
 			t.Fatalf("the metadata server saw %d requests and the broker the exchanges %v; a stopped helper stops before the machine source", n, exchanges)
 		}
 	}
 	// noSource is the check of a row where no source has an identity: exit 1 and the one refusal,
 	// each source with its reason, the machine's saying there is no metadata server.
-	noSource := func(t *testing.T, _ *chainRig, _ *chainBroker, _ *metadataServer, code int, stdout, stderr string) {
+	noSource := func(t *testing.T, _ *chainRig, _ *chainBroker, _ *gcptest.MetadataServer, code int, stdout, stderr string) {
 		t.Helper()
 		if code != 1 || stdout != "" || !strings.Contains(stderr, "no broker identity for this process") {
 			t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 and the one refusal", code, stdout, stderr)
@@ -925,7 +908,7 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 	}
 	// noSourceAndNoPin is noSource for a machine that has already run once with no identity: it
 	// minted nothing, so it kept no audience pin and is not stopped by one.
-	noSourceAndNoPin := func(t *testing.T, r *chainRig, broker *chainBroker, metadata *metadataServer, code int, stdout, stderr string) {
+	noSourceAndNoPin := func(t *testing.T, r *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string) {
 		t.Helper()
 		noSource(t, r, broker, metadata, code, stdout, stderr)
 		pin := filepath.Join(r.machineCache(), "google-exchange-audience")
@@ -938,17 +921,17 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 		t.Run(store, func(t *testing.T) {
 			rows := []struct {
 				name  string
-				setup func(t *testing.T, r *chainRig, broker *chainBroker) *metadataServer
-				check func(t *testing.T, r *chainRig, broker *chainBroker, metadata *metadataServer, code int, stdout, stderr string)
+				setup func(t *testing.T, r *chainRig, broker *chainBroker) *gcptest.MetadataServer
+				check func(t *testing.T, r *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string)
 			}{
 				{
 					name: "helper says not a session",
-					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *metadataServer {
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
 						sock, _ := fakeHelper(t, helper.Response{Code: helper.CodeNotASession, Error: "pid 5 is not inside a registered machine session"})
 						r.env["AGENT_SECRETS_HELPER_SOCK"] = sock
 						return r.withMetadata()
 					},
-					check: func(t *testing.T, _ *chainRig, broker *chainBroker, _ *metadataServer, code int, stdout, stderr string) {
+					check: func(t *testing.T, _ *chainRig, broker *chainBroker, _ *gcptest.MetadataServer, code int, stdout, stderr string) {
 						if code != 0 || strings.TrimSpace(stdout) != fmt.Sprint(len(chainValue)) || len(machineExchanges(broker)) != 1 {
 							t.Fatalf("exit %d, stdout %q, stderr %q, %d machine exchanges; want the machine source to sign", code, stdout, stderr, len(machineExchanges(broker)))
 						}
@@ -957,7 +940,7 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 				},
 				{
 					name: "a named helper socket that is not there",
-					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *metadataServer {
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
 						r.env["AGENT_SECRETS_HELPER_SOCK"] = filepath.Join(r.runtime, "stopped-helper.sock")
 						return r.withMetadata()
 					},
@@ -965,7 +948,7 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 				},
 				{
 					name: "an installed helper that is stopped",
-					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *metadataServer {
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
 						unit := helper.UnitPath(r.getenv)
 						if err := os.MkdirAll(filepath.Dir(unit), 0o700); err != nil {
 							t.Fatal(err)
@@ -979,7 +962,7 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 				},
 				{
 					name: "a launcher still enrolling the key directory",
-					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *metadataServer {
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
 						if err := os.MkdirAll(r.keyDir(), 0o700); err != nil {
 							t.Fatal(err)
 						}
@@ -989,36 +972,36 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 						r.env["AGENT_SECRETS_ENROLL_WAIT"] = "200ms"
 						return r.withMetadata()
 					},
-					check: func(t *testing.T, _ *chainRig, broker *chainBroker, metadata *metadataServer, code int, stdout, stderr string) {
+					check: func(t *testing.T, _ *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string) {
 						if code != 1 || stdout != "" || !strings.Contains(stderr, "enrollment.pending") || strings.Contains(stderr, "no broker identity for this process") {
 							t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 naming the launcher's enrollment.pending, and no fall through to the next source", code, stdout, stderr)
 						}
-						if n, exchanges := metadata.totalRequests(), broker.exchanged(); n != 0 || len(exchanges) != 0 {
+						if n, exchanges := metadata.TotalRequests(), broker.exchanged(); n != 0 || len(exchanges) != 0 {
 							t.Fatalf("the metadata server saw %d requests and the broker the exchanges %v; a launcher still enrolling stops before the machine source", n, exchanges)
 						}
 					},
 				},
 				{
 					name: "a plain-http broker off loopback",
-					setup: func(t *testing.T, r *chainRig, broker *chainBroker) *metadataServer {
+					setup: func(t *testing.T, r *chainRig, broker *chainBroker) *gcptest.MetadataServer {
 						// The broker answers as the proxy of a host no resolver knows, so a client
 						// that read the settings of http://broker.example.test reaches it.
 						r.env["AGENT_SECRETS_URL"] = "http://broker.example.test"
 						r.env["HTTP_PROXY"] = broker.URL()
 						return r.withMetadata()
 					},
-					check: func(t *testing.T, _ *chainRig, broker *chainBroker, metadata *metadataServer, code int, stdout, stderr string) {
+					check: func(t *testing.T, _ *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string) {
 						if code != exitUsageError || stdout != "" || !strings.Contains(stderr, "must be https") {
 							t.Fatalf("exit %d, stdout %q, stderr %q; want exit %d refusing a plain-http broker off loopback", code, stdout, stderr, exitUsageError)
 						}
-						if n, calls := metadata.totalRequests(), broker.callCount(); n != 0 || calls != 0 {
+						if n, calls := metadata.TotalRequests(), broker.callCount(); n != 0 || calls != 0 {
 							t.Fatalf("the metadata server saw %d requests and the broker %d calls; the refusal comes before the settings are read", n, calls)
 						}
 					},
 				},
 				{
 					name: "key.pem does not parse",
-					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *metadataServer {
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
 						if err := os.MkdirAll(r.keyDir(), 0o700); err != nil {
 							t.Fatal(err)
 						}
@@ -1027,22 +1010,22 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 						}
 						return r.withMetadata()
 					},
-					check: func(t *testing.T, _ *chainRig, _ *chainBroker, metadata *metadataServer, code int, _, stderr string) {
+					check: func(t *testing.T, _ *chainRig, _ *chainBroker, metadata *gcptest.MetadataServer, code int, _, stderr string) {
 						if code != 1 || !strings.Contains(stderr, "key.pem") || strings.Contains(stderr, "no broker identity for this process") {
 							t.Fatalf("exit %d, stderr %q; want exit 1 naming key.pem, and no fall through to the next source", code, stderr)
 						}
-						if n := metadata.totalRequests(); n != 0 {
+						if n := metadata.TotalRequests(); n != 0 {
 							t.Fatalf("the metadata server saw %d requests; a broken key dir stops before the machine source", n)
 						}
 					},
 				},
 				{
 					name: "broker refuses the machine exchange",
-					setup: func(t *testing.T, r *chainRig, broker *chainBroker) *metadataServer {
+					setup: func(t *testing.T, r *chainRig, broker *chainBroker) *gcptest.MetadataServer {
 						broker.refuseExchanges()
 						return r.withMetadata()
 					},
-					check: func(t *testing.T, _ *chainRig, _ *chainBroker, _ *metadataServer, code int, _, stderr string) {
+					check: func(t *testing.T, _ *chainRig, _ *chainBroker, _ *gcptest.MetadataServer, code int, _, stderr string) {
 						if code != 1 || !strings.Contains(stderr, "invalid_grant") || strings.Contains(stderr, "no broker identity for this process") {
 							t.Fatalf("exit %d, stderr %q; want exit 1 naming the broker's refusal, as the refusal itself", code, stderr)
 						}
@@ -1050,7 +1033,7 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 				},
 				{
 					name:  "no source",
-					setup: func(*testing.T, *chainRig, *chainBroker) *metadataServer { return nil },
+					setup: func(*testing.T, *chainRig, *chainBroker) *gcptest.MetadataServer { return nil },
 					check: noSource,
 				},
 				{
@@ -1058,7 +1041,7 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 					// broker's operator rotated its Google audience. The first run kept no pin,
 					// since nothing was minted, so this one gives the same refusal.
 					name: "a machine with no identity, after an audience rotation",
-					setup: func(t *testing.T, r *chainRig, broker *chainBroker) *metadataServer {
+					setup: func(t *testing.T, r *chainRig, broker *chainBroker) *gcptest.MetadataServer {
 						code, stdout, stderr := r.use()
 						noSource(t, r, broker, nil, code, stdout, stderr)
 						broker.setSettings(storeSettings(store, "rotated-audience"))
@@ -1068,7 +1051,7 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 				},
 				{
 					name: "a machine with no identity, after a switch to another broker",
-					setup: func(t *testing.T, r *chainRig, broker *chainBroker) *metadataServer {
+					setup: func(t *testing.T, r *chainRig, broker *chainBroker) *gcptest.MetadataServer {
 						code, stdout, stderr := r.use()
 						noSource(t, r, broker, nil, code, stdout, stderr)
 						other := newChainBroker(t, storeSettings(store, "another-brokers-audience"))
@@ -1082,18 +1065,18 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 					// a pod's projected token is minted for; the machine source no longer reads
 					// such a token at all, so this machine trades its own Google identity.
 					name: "a broker that still names a Kubernetes exchange audience",
-					setup: func(t *testing.T, r *chainRig, broker *chainBroker) *metadataServer {
+					setup: func(t *testing.T, r *chainRig, broker *chainBroker) *gcptest.MetadataServer {
 						settings := storeSettings(store, "agent-secrets-vm")
 						settings["kubernetes_exchange_audience"] = "agent-secrets-exchange"
 						broker.setSettings(settings)
 						return r.withMetadata()
 					},
-					check: func(t *testing.T, _ *chainRig, broker *chainBroker, metadata *metadataServer, code int, stdout, stderr string) {
+					check: func(t *testing.T, _ *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string) {
 						if code != 0 || strings.TrimSpace(stdout) != fmt.Sprint(len(chainValue)) {
 							t.Fatalf("exit %d, stdout %q, stderr %q; want the metadata source to sign", code, stdout, stderr)
 						}
 						exchanges := broker.exchanged()
-						if len(exchanges) != 1 || exchanges[0].Get("subject_token_type") != oauthwire.SubjectTokenTypeGoogle || metadata.metadataIdentityRequests() != 1 {
+						if len(exchanges) != 1 || exchanges[0].Get("subject_token_type") != oauthwire.SubjectTokenTypeGoogle || metadata.IdentityRequests() != 1 {
 							t.Fatalf("the broker saw the exchanges %v; want one trading the metadata server's identity token, not the projected token", exchanges)
 						}
 						assertInjectedFromStore(t, store, stderr)
@@ -1139,7 +1122,7 @@ func TestTheMachineMintsOnlyForTheGoogleAudienceItFirstRead(t *testing.T) {
 	if code != 1 || stdout != "" || !strings.Contains(stderr, `"https://victim.example"`) || !strings.Contains(stderr, `"agent-secrets-vm"`) || !strings.Contains(stderr, named) || strings.Contains(stderr, kept) {
 		t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 naming both audiences and %s, never %s", code, stdout, stderr, named, kept)
 	}
-	if n := metadata.metadataIdentityRequests(); n != 1 {
+	if n := metadata.IdentityRequests(); n != 1 {
 		t.Fatalf("the metadata server minted %d identity tokens; want only the first use's", n)
 	}
 	if got := machineExchanges(broker); len(got) != 1 {
@@ -1258,7 +1241,7 @@ func TestAUnitWithNoHomeKeepsItsStateUnderItsUsersHome(t *testing.T) {
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", "")
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
 	broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
-	startMetadataServer(t, "machine@example.iam.gserviceaccount.com")
+	gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
 	config := filepath.Join(home, ".config", "agent-secrets", "config")
 	if err := os.MkdirAll(filepath.Dir(config), 0o700); err != nil {
 		t.Fatal(err)

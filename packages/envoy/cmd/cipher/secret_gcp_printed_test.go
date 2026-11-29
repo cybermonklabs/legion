@@ -210,9 +210,9 @@ func TestGCPCredentialsFilePrintsItsVariableNeverItsPathOrContent(t *testing.T) 
 			stores := newTestStores(t)
 			gcptest.UseCredentialsFileLoading(&stores.gcp)
 			gcptest.UseFake(t, &stores.gcp, fake)
-			holdScratchTest(fake)
-			startMetadataServer(t, "machine@example.iam.gserviceaccount.com")
-			dir := useGcloudConfigurations(t, &stores.gcp, "box", orderConfigurations)
+			gcptest.HoldScratchTest(fake)
+			gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
+			dir := gcptest.UseGcloudConfigurations(t, &stores.gcp, "box", gcptest.VMConfigurations)
 			row.use(t, dir)
 			startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 
@@ -232,11 +232,11 @@ func TestGCPCredentialsFilePrintsItsVariableNeverItsPathOrContent(t *testing.T) 
 		stores := newTestStores(t)
 		gcptest.UseCredentialsFileLoading(&stores.gcp)
 		gcptest.UseFake(t, &stores.gcp, fake)
-		holdScratchTest(fake)
-		startMetadataServer(t, "machine@example.iam.gserviceaccount.com")
-		useGcloudConfigurations(t, &stores.gcp, "box", orderConfigurations)
+		gcptest.HoldScratchTest(fake)
+		gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
+		gcptest.UseGcloudConfigurations(t, &stores.gcp, "box", gcptest.VMConfigurations)
 		path := filepath.Join(t.TempDir(), secret, "credentials.json")
-		writeServiceAccountFile(t, path, gac, startGoogleTokenServer(t))
+		gcptest.WriteServiceAccountFile(t, path, gac, gcptest.StartGoogleTokenServer(t))
 		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", path)
 		startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 
@@ -272,14 +272,14 @@ func TestGCPPrintedCommandsCarryTheCredentialsFileItSignedInWith(t *testing.T) {
 		absent []string
 	}{
 		{"a key file named by a relative path", func(t *testing.T, o *gcp.Options) (string, string) {
-			useGcloudConfigurations(t, o, "box", orderConfigurations)
+			gcptest.UseGcloudConfigurations(t, o, "box", gcptest.VMConfigurations)
 			tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(`{"access_token":"` + secret + `","expires_in":3600,"token_type":"Bearer"}`))
 			}))
 			t.Cleanup(tokens.Close)
 			dir := filepath.Join(t.TempDir(), "keys dir")
-			writeServiceAccountFile(t, filepath.Join(dir, "credentials.json"), "gac@example.iam.gserviceaccount.com", tokens.URL)
+			gcptest.WriteServiceAccountFile(t, filepath.Join(dir, "credentials.json"), "gac@example.iam.gserviceaccount.com", tokens.URL)
 			t.Chdir(dir)
 			t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "credentials.json")
 			quoted := "'" + filepath.Join(dir, "credentials.json") + "'"
@@ -396,13 +396,13 @@ func TestGCPStoreCallUnderARefusedTokenRefreshPrintsItsClass(t *testing.T) {
 			if row.production {
 				useProductionShapedDial(t, &stores.gcp, fake)
 			}
-			holdScratchTest(fake)
-			dir := useGcloudConfigurations(t, &stores.gcp, "box", orderConfigurations)
+			gcptest.HoldScratchTest(fake)
+			dir := gcptest.UseGcloudConfigurations(t, &stores.gcp, "box", gcptest.VMConfigurations)
 			path := filepath.Join(t.TempDir(), "credentials.json")
 			if row.wellKnown {
 				path = filepath.Join(dir, "application_default_credentials.json")
 			}
-			writeServiceAccountFile(t, path, "gac@example.iam.gserviceaccount.com", refusing(t))
+			gcptest.WriteServiceAccountFile(t, path, "gac@example.iam.gserviceaccount.com", refusing(t))
 			if !row.wellKnown {
 				t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", path)
 			}
@@ -421,10 +421,10 @@ func TestGCPStoreCallUnderARefusedTokenRefreshPrintsItsClass(t *testing.T) {
 		gcptest.UseCredentialsFileLoading(&stores.gcp)
 		gcptest.UseFake(t, &stores.gcp, fake)
 		useProductionShapedDial(t, &stores.gcp, fake)
-		holdScratchTest(fake)
-		useGcloudConfigurations(t, &stores.gcp, "box", orderConfigurations)
+		gcptest.HoldScratchTest(fake)
+		gcptest.UseGcloudConfigurations(t, &stores.gcp, "box", gcptest.VMConfigurations)
 		path := filepath.Join(t.TempDir(), "credentials.json")
-		writeServiceAccountFile(t, path, "gac@example.iam.gserviceaccount.com", startGoogleTokenServer(t))
+		gcptest.WriteServiceAccountFile(t, path, "gac@example.iam.gserviceaccount.com", gcptest.StartGoogleTokenServer(t))
 		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", path)
 		startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 
@@ -477,9 +477,9 @@ func TestARefusedGcloudSelectorIsNotPrinted(t *testing.T) {
 			fake := gcptest.NewFakeSecretManager()
 			stores := newTestStores(t)
 			gcptest.UseFake(t, &stores.gcp, fake)
-			holdScratchTest(fake)
-			startMetadataServer(t, "machine@example.iam.gserviceaccount.com")
-			useGcloudConfigurations(t, &stores.gcp, "box", orderConfigurations)
+			gcptest.HoldScratchTest(fake)
+			gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
+			gcptest.UseGcloudConfigurations(t, &stores.gcp, "box", gcptest.VMConfigurations)
 			if !gcloud {
 				t.Setenv("PATH", t.TempDir())
 			}
@@ -497,9 +497,9 @@ func TestARefusedGcloudSelectorIsNotPrinted(t *testing.T) {
 		fake := gcptest.NewFakeSecretManager()
 		stores := newTestStores(t)
 		gcptest.UseFake(t, &stores.gcp, fake)
-		holdScratchTest(fake)
-		startMetadataServer(t, "machine@example.iam.gserviceaccount.com")
-		useGcloudConfigurations(t, &stores.gcp, "box", orderConfigurations)
+		gcptest.HoldScratchTest(fake)
+		gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
+		gcptest.UseGcloudConfigurations(t, &stores.gcp, "box", gcptest.VMConfigurations)
 		t.Setenv("CLOUDSDK_ACTIVE_CONFIG_NAME", "person")
 		startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 		if _, stderr, code := runSecretOn(t, stores, "show", "SCRATCH_TEST"); code != 0 {
@@ -589,7 +589,7 @@ func TestTheWellKnownCredentialsFileIsNamedByItsSettingNeverItsPath(t *testing.T
 		}, 1, "read " + named + ": open: not a directory"},
 		{"control: CLOUDSDK_CONFIG names a directory that holds a key file", func(t *testing.T) string {
 			dir := filepath.Join(t.TempDir(), secret[:40])
-			writeServiceAccountFile(t, filepath.Join(dir, "application_default_credentials.json"), "gac@example.iam.gserviceaccount.com", startGoogleTokenServer(t))
+			gcptest.WriteServiceAccountFile(t, filepath.Join(dir, "application_default_credentials.json"), "gac@example.iam.gserviceaccount.com", gcptest.StartGoogleTokenServer(t))
 			return dir
 		}, 0, "using " + named + ": gac@example.iam.gserviceaccount.com"},
 	} {
@@ -598,9 +598,9 @@ func TestTheWellKnownCredentialsFileIsNamedByItsSettingNeverItsPath(t *testing.T
 			stores := newTestStores(t)
 			gcptest.UseCredentialsFileLoading(&stores.gcp)
 			gcptest.UseFake(t, &stores.gcp, fake)
-			holdScratchTest(fake)
-			startMetadataServer(t, "machine@example.iam.gserviceaccount.com")
-			useGcloudConfigurations(t, &stores.gcp, "box", orderConfigurations)
+			gcptest.HoldScratchTest(fake)
+			gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
+			gcptest.UseGcloudConfigurations(t, &stores.gcp, "box", gcptest.VMConfigurations)
 			t.Setenv("CLOUDSDK_CONFIG", row.dir(t))
 			startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 			_, stderr, code := runSecretOn(t, stores, "show", "SCRATCH_TEST")

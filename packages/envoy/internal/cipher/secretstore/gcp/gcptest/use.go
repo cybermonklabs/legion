@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -415,3 +416,57 @@ func (g GcloudStub) Lent(t *testing.T) []string {
 
 // Dir is the directory the stub gcloud is in, alone, which PATH names.
 func (g GcloudStub) Dir() string { return g.dir }
+
+// RequireRunUnder fails t unless every Secret Manager call fake took so far, and at least one,
+// carried the token the stub gcloud lends account, and gcloud lent tokens for account alone.
+func RequireRunUnder(t *testing.T, fake *FakeSecretManager, gcloud GcloudStub, account string) {
+	t.Helper()
+	if got, calls := fake.CalledUnder(); got != "Bearer "+StubTokenPrefix+account || calls == 0 {
+		t.Fatalf("Secret Manager calls ran under %q (%d calls), want only %s's gcloud token", got, calls, account)
+	}
+	lent := gcloud.Lent(t)
+	if len(lent) == 0 || slices.ContainsFunc(lent, func(a string) bool { return a != account }) {
+		t.Fatalf("gcloud lent tokens for %v, want %s's alone", lent, account)
+	}
+}
+
+// UseGcloudThatAnswers puts a stub gcloud alone on PATH for the rest of t that holds one login,
+// account, answers `auth print-access-token` with StubTokenPrefix + account, and answers `auth
+// list` (account, active) and `config list` (no auth property) as authList and configList say: ""
+// answers, "fail" fails as gcloud does, naming the failure on its standard error, and "hang"
+// answers nothing for 30 s. It first clears every other source (UseNoADC), and o finds gcloud on
+// PATH (UsePathGcloud).
+func UseGcloudThatAnswers(t *testing.T, o *gcp.Options, account, authList, configList string) {
+	t.Helper()
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	UseNoADC(t, o)
+	behave := func(command, answer, mode string) string {
+		switch mode {
+		case "fail":
+			return `echo 'ERROR: (gcloud.` + command + `) the test fails it' >&2; exit 1`
+		case "hang":
+			return "exec " + shellword.Word(sleep) + " 30"
+		}
+		return "printf '%s\\n' " + shellword.Word(answer)
+	}
+	script := strings.Join([]string{
+		"#!/bin/sh",
+		`case "$1 $2" in`,
+		`"auth list") ` + behave("auth.list", `[{"account":"`+account+`","status":"ACTIVE"}]`, authList) + ` ;;`,
+		`"config list") ` + behave("config.list", `{"auth":{}}`, configList) + ` ;;`,
+		`"auth print-access-token") printf '%s\n' ` + shellword.Word(StubTokenPrefix+account) + ` ;;`,
+		`*) printf 'stub gcloud: unexpected command: %s\n' "$*" >&2; exit 2 ;;`,
+		"esac",
+		"",
+	}, "\n")
+	dir := t.TempDir()
+	if err := testexec.WriteFile(filepath.Join(dir, "gcloud"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	UsePathGcloud(o)
+	t.Setenv("CLOUDSDK_CORE_ACCOUNT", "")
+}

@@ -31,8 +31,8 @@ import (
 // (gcptest.GcloudChild.CallEnds), by firing the call's context as a deadline (firedDeadline), the
 // way a timer's expiry ends it. So the child is always seen before the kill, whatever the machine's
 // load. That the timer itself ends the call at the deadline, naming it, is
-// TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline's and the CLI's
-// TestGCPSecretGcloudLoginListThatNeverAnswersEndsAtTheStoreDeadline's.
+// TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline's and
+// TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline's.
 const gcloudHeldDeadline = time.Hour
 
 // runWaitDelay is how long gcptest.Run waits for a gcloud's output once gcloud has exited (its
@@ -139,7 +139,7 @@ func TestGcloudThatExitsLeavingAChildTakesTheChildWithIt(t *testing.T) {
 // (readGcloudSettings) runs under its own deadline (gcp.Options.GcloudSettingsDeadline), so a gcloud that never answers ends
 // at that deadline as a failed read, and the child that held gcloud's output is gone with it, not
 // left running. The test fires the deadline once it has seen the child running (CallEnds); the
-// timer's own expiry is the CLI's TestGCPSecretGcloudSettingsReadIsBestEffort's.
+// timer's own expiry is TestGcloudSettingsReadIsBestEffort's.
 func TestGcloudSettingsReadAtItsDeadlineKillsGcloudsChild(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.GcloudStubIn's t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (gcptest.GcloudChild.CallEnds).
 	gcloud, child := gcptest.UseGcloudWhoseChildHoldsItsOutput(t)
