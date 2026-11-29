@@ -766,19 +766,19 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 }
 
 // descendant is one process of a microVM role-init's subtree as one listing of /proc read it: its
-// pid, its parent's, and whether it is live, which a zombie (state Z, or X as it goes) is not.
+// pid, its parent's, how many steps its parent chain takes to reach role-init (1 for a child of
+// role-init's), and whether it is live, which a zombie (state Z, or X as it goes) is not.
 type descendant struct {
-	pid, parent int
-	live        bool
+	pid, parent, depth int
+	live               bool
 }
 
 // roleDescendants is every process of the container's /proc whose parent chain reaches self, a
 // microVM role-init: the role's processes while role-init lives, since as their child subreaper it
 // is handed every orphan of theirs and none can leave its subtree (roleInit). It is one listing,
 // each process's stat read once (statStateParentAndGroup), and a process whose stat cannot be
-// read, gone between the listing and the read, is in no answer. A chain is followed for at most as
-// many steps as the listing holds processes, so no reading of a parent in between can make it
-// loop.
+// read, gone between the listing and the read, is in no answer. The answer is in the order
+// descendantsIn gives it, every process after its ancestors.
 func roleDescendants(self int) ([]descendant, error) {
 	pids, err := procPIDs("/proc")
 	if err != nil {
@@ -790,17 +790,40 @@ func roleDescendants(self int) ([]descendant, error) {
 			read[pid] = descendant{pid: pid, parent: ppid, live: state != "Z" && state != "X"}
 		}
 	}
+	return descendantsIn(read, self), nil
+}
+
+// descendantsIn is every process of read, one listing by pid, whose parent chain reaches self,
+// each with its depth below self, ordered by depth and then by pid, so every process comes after
+// all of its ancestors. A chain is followed for at most as many steps as the listing holds
+// processes, so no reading of a parent in between can make it loop.
+//
+// The order is what a stop sent process by process needs (signalDescendants): each process's
+// SIGTERM is pending before any of its children's is sent, so a process that starts a child again
+// when one ends — a shell's loop that traps SIGTERM — has its own signal in hand before it can see
+// that child end, and starts no child the stop never reaches. Sent the other way round, the child
+// ended first and the shell started another before its own SIGTERM came, which ran a drain to its
+// bound in CI's daemon-go-race (job 141287875903) and in one run of twelve in an issue pod on
+// 2026-11-29, and none of twenty-four once sent in this order. kill(-1), a gVisor role's stop,
+// holds every fork back until it has signalled every process. A process the role starts after the
+// listing for any other reason is not signalled, and the kill at role-init's end ends it
+// (killDescendants).
+func descendantsIn(read map[int]descendant, self int) []descendant {
 	var found []descendant
 	for _, process := range read {
-		at := process.parent
-		for steps := 0; at > 1 && at != self && steps < len(read); steps++ {
+		at, depth := process.parent, 1
+		for ; at > 1 && at != self && depth <= len(read); depth++ {
 			at = read[at].parent
 		}
 		if at == self && process.pid != self {
+			process.depth = depth
 			found = append(found, process)
 		}
 	}
-	return found, nil
+	slices.SortFunc(found, func(a, b descendant) int {
+		return cmp.Or(cmp.Compare(a.depth, b.depth), cmp.Compare(a.pid, b.pid))
+	})
+	return found
 }
 
 // descends reads pid's parent chain afresh, a stat at a time, and reports whether it reaches
@@ -847,8 +870,8 @@ func signalDescendant(self, pid, steps int, sig syscall.Signal) error {
 }
 
 // signalDescendants sends sig to every live descendant of self's, a microVM role-init, once, each
-// through its own pidfd (signalDescendant). Every process is tried: the first failure is answered
-// once the rest have had their signal.
+// through its own pidfd (signalDescendant), every process after its ancestors (descendantsIn).
+// Every process is tried: the first failure is answered once the rest have had their signal.
 func signalDescendants(self int, sig syscall.Signal) error {
 	listed, err := roleDescendants(self)
 	if err != nil {

@@ -441,6 +441,45 @@ func roleInitByHand(t *testing.T, self string, cfg RoleInitConfig, attr *syscall
 	return 0, output.String(), err
 }
 
+// A microVM role-init's descendants are listed every process after its ancestors, by depth and then
+// by pid, which is the order its stop signals them in (descendantsIn): a process of role-init's own
+// subtree whose parent is a zombie still counts, each one's depth is its parent chain's length, and
+// neither a process outside the subtree nor a chain that loops without reaching role-init is in it.
+func TestARoleInitsDescendantsAreListedEveryProcessAfterItsAncestors(t *testing.T) {
+	t.Parallel()
+	const self = 10
+	read := map[int]descendant{}
+	for _, process := range []descendant{
+		{pid: self, parent: 1, live: true},
+		// A shell's loop: the shell, its sleep, and a sleep of the sleep's.
+		{pid: 40, parent: self, live: true},
+		{pid: 12, parent: 40, live: true},
+		{pid: 11, parent: 12, live: true},
+		{pid: 50, parent: self, live: true},
+		// A zombie child of role-init's and a live child of a zombie's.
+		{pid: 60, parent: self},
+		{pid: 61, parent: 60, live: true},
+		// Outside the subtree: the container's other processes and a chain that loops.
+		{pid: 20, parent: 1, live: true},
+		{pid: 21, parent: 20, live: true},
+		{pid: 30, parent: 31, live: true},
+		{pid: 31, parent: 30, live: true},
+	} {
+		read[process.pid] = process
+	}
+	want := []descendant{
+		{pid: 40, parent: self, depth: 1, live: true},
+		{pid: 50, parent: self, depth: 1, live: true},
+		{pid: 60, parent: self, depth: 1},
+		{pid: 12, parent: 40, depth: 2, live: true},
+		{pid: 61, parent: 60, depth: 2, live: true},
+		{pid: 11, parent: 12, depth: 3, live: true},
+	}
+	if got := descendantsIn(read, self); !slices.Equal(got, want) {
+		t.Errorf("descendantsIn = %+v, want %+v", got, want)
+	}
+}
+
 // launcherUIDMap admits exactly one line `0 <id> 1`, its columns padded as the kernel writes them,
 // and nothing else: the machine's own map, a role shim's, two lines and an empty map are refused.
 func TestLauncherUIDMapAdmitsTheOneUIDMapOfTheLaunchersCloneAlone(t *testing.T) {
@@ -2170,7 +2209,10 @@ func (s *microVMStage) startShim(role string, generation uint64, argv, env []str
 // leftoverScript is each process role A's shim leaves (leaveRoleProcesses), run as `sh -c
 // leftoverScript sh <name> <stays>`: it records every SIGTERM it gets in its own /tmp and leaves
 // on it, or stays where stays is yes, says its pid once its trap is set, and waits on a sleep of
-// its own, so a trapped signal ends the wait at once.
+// its own, so a trapped signal ends the wait at once. Its loop starts a new sleep whenever its
+// sleep ends, so it leaves on the stop only where its own SIGTERM is pending before its sleep's
+// can end it, the order role-init's stop sends them in (descendantsIn): sent the sleep first, the
+// shell started a sleep the stop never reached, and S2's drain ran to its bound.
 const leftoverScript = `name=$1 stays=$2
 trap 'echo TERM >>"/tmp/$name.terms"; [ "$stays" = yes ] || exit 0' TERM
 echo $$ >"/tmp/$name.pid.new" && mv "/tmp/$name.pid.new" "/tmp/$name.pid"
