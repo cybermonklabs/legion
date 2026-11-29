@@ -5709,7 +5709,7 @@ describe("separate-pod", () => {
     );
     expect({ code: tree.code, stderr: tree.stderr }).toEqual({ code: 0, stderr: "" });
     expect(tree.stdout).toBe(
-      "the label tree ctl-4611 differs from its commit in the lines of separate-pod.patch alone: 22 52 packages/daemon/internal/prompts/go/architect-common.md\n14 25 packages/daemon/internal/prompts/go/worker-common.md\n"
+      "the label tree ctl-4611 differs from its commit in the lines of separate-pod.patch alone: 23 53 packages/daemon/internal/prompts/go/architect-common.md\n14 25 packages/daemon/internal/prompts/go/worker-common.md\n"
     );
     const made = path.join(work, "label-trees/ctl-4611/tree/packages/daemon/internal/prompts/go");
     // The blobs' sha256 at 5dfd9cdbb0a^ (controls/patches/README.md).
