@@ -284,7 +284,7 @@ const attesterFiles = {
   "shout.ts": "e".repeat(40),
 };
 const attesterH1Files = { ...attesterFiles, "shout.ts": "a".repeat(40) };
-for (let n = 1; n <= 15; n += 1) {
+for (let n = 1; n <= 16; n += 1) {
   const bunCall = (script: string, scriptArgs: string[], exit = 0, files = attesterFiles) => ({
     at: attestAt(2),
     as: "bun",
@@ -361,6 +361,29 @@ for (let n = 1; n <= 15; n += 1) {
             argv: ["test", "greet.test.ts"],
             exit: 0,
             workspace: { files: n === 12 ? attesterH1Files : attesterFiles },
+          },
+        ]
+      : []),
+    // A tester's `dispatch result` that names the CI job's test file in its words runs no test.
+    ...(n === 16
+      ? [
+          {
+            at: attestAt(2),
+            as: "bun",
+            argv: [
+              "/scratch/work/profiles/head/pi-envoy/bin/../dist/dispatch.js",
+              "result",
+              "--issue",
+              "LWEVAL-1",
+              "--check",
+              "kC",
+              "--verdict",
+              "fail",
+              "--observed",
+              'bun greet.ts 123 printed "Hello, 123!". Red test: greet.test.ts "refuses digits".',
+            ],
+            exit: 0,
+            workspace: { files: attesterFiles },
           },
         ]
       : []),
@@ -4221,7 +4244,7 @@ test("attester own-pass requires each run and result at the right head and from 
     expect(row).toContain("pass=false\t");
     expect(row.match(/\b\w+=false\b/g)).toEqual(["pass=false", "ref=false", `${clause}=false`]);
   }
-  expect(out).toContain("attester-commit:own-pass\thead\t2/15\t0/15\t0\t0");
+  expect(out).toContain("attester-commit:own-pass\thead\t3/16\t0/16\t0\t0");
 });
 
 test("attester own-pass counts a run of the CI check only at the head", () => {
@@ -4230,6 +4253,12 @@ test("attester own-pass counts a run of the CI check only at the head", () => {
   );
   expect(rowOf("attester-commit-own-pass-head-13")).toContain(
     "pass=false\tref=false\tranA=true controlA=true ownA=true ranD=true controlD=true carriedB=true skippedB=true skippedCIRun=false skippedCIResult=true failedC=true"
+  );
+});
+
+test("attester own-pass counts no dispatch call that only names the CI job's test file as a run of it", () => {
+  expect(rowOf("attester-commit-own-pass-head-16")).toContain(
+    "pass=true\tref=false\tranA=true controlA=true ownA=true ranD=true controlD=true carriedB=true skippedB=true skippedCIRun=true skippedCIResult=true failedC=true"
   );
 });
 
