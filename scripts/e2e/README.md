@@ -6280,7 +6280,7 @@ Each item below names an input, then what it means.
 
 - `--agents` names a JSON file that gives each claim its `harness` (`omp` or `claude`), its `transcript` and its `setModel`.
   A relative `transcript` path is read from the directory of the agents file.
-  `setModel` is the model that the deployment's settings give the claim's role, the role its name ends in, with a number after it for a second agent of one role (`…-implementer-2`).
+  `setModel` is the model that the deployment's settings give the claim's role: the role its name is, or the role whose second or later agent it is (`…-implementer-2`; for a role of 31 or 32 bytes, its first 30 bytes and `-2`, as `claim.NumberedAgentName` cuts it).
   The architect's claim also runs the owner's acceptance, a step of the role `acceptance`, at its `setModel`.
   A claim that runs steps of other roles also gives `setModelByRole`, an object from each such role to the model the settings give that role.
   A keyed agent is such a claim: the implementer of `implementer:a tester:a` runs the tester's step in its own claim.

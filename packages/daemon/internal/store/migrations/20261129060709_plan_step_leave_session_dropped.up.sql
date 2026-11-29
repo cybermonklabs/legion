@@ -1,0 +1,47 @@
+-- 20261129060709_plan_step_leave_session_dropped.up.sql — the session a step's agent leaves, which
+-- nothing writes now (record's plan.go and outbox.go).
+--
+-- plan_steps.leave_session (20261128145833_plan_step_agent) was the session the claim of a step's
+-- agent must not resume, where that agent took a name a key's agent held in an earlier generation,
+-- and each start of that agent carried it as the key `leaveSession` of its supervise row. Its one
+-- writer is gone: record.NameAgents gives no agent a name a key held, and a new agent on a name
+-- whose claim holds another agent's session starts in a session of its own by the claim's record of
+-- its session's agent (claims.session_agent, 20261128190001_claim_session_agent, and
+-- supervise.Claim.SessionOfAnotherAgent). So this release neither reads nor writes the column or
+-- the key, and the drop below takes the column away. A database that ran 20261128145833 in its
+-- first form, which added plan_steps.agent alone, holds no such column, so the drop names it
+-- `if exists`, and that database ends with the columns every other one does.
+--
+-- The update takes the key `leaveSession` off each queued supervise row that carries it and leaves
+-- every other key. The release before writes the key only on a start whose step row holds a session
+-- (omitempty), which no writer of that release sets, but a row an earlier build wrote can hold one,
+-- and a start an earlier build queued can carry the key. This release decodes an outbox payload
+-- strictly (record.DecodeOutboxPayload, DisallowUnknownFields), so such a start would fail its
+-- decode at every attempt, and so would every read of its role's runs (record.Store.RoleRuns
+-- decodes the queued supervise rows of each run it reads). The update is owed to this release.
+--
+-- The release before this one names leave_session in each read and write of plan_steps (record's
+-- PutPlan, Plan, PlanStepsOf and CarryPlan), so after the drop a daemon of that release fails each
+-- of them. So every project's daemon on the database moves past this file together, and a rollback
+-- runs the way back below before the earlier image starts.
+--
+-- There is no down file. This directory keeps none, so the way back is the one transaction that
+-- closes this header, its last paragraph (migrations.WayBack), run with every project's daemon on
+-- the database stopped, before the earlier image is pinned and before the way back of
+-- 20261128190001_claim_session_agent. It adds the column again, at the empty string on every row,
+-- which the release before reads as no session to leave, and deletes this migration's version row.
+-- The column is owed to the release before, whose plan reads and writes name it, and the deleted
+-- row to the roll forward, which then runs this file again. A rollback past
+-- 20261128145833_plan_step_agent, whose way back drops the column again, runs this way back first:
+-- left recorded, this version would keep the roll forward from dropping the column that migration
+-- adds again. The update needs no way back, since the release before knows the key and reads a start
+-- without it as one that leaves no session. What the drop costs is a session that a row an earlier
+-- build wrote still held: the start of that step's agent resumes the session its claim holds unless
+-- the claim records another agent's.
+--
+-- begin;
+-- alter table plan_steps add column leave_session text not null default '';
+-- delete from schema_version where version = 20261129060709;
+-- commit;
+update outbox set payload = payload - 'leaveSession' where kind = 'supervise' and payload ? 'leaveSession';
+alter table plan_steps drop column if exists leave_session;

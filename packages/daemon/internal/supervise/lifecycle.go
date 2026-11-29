@@ -42,33 +42,11 @@ import (
 // plan.Agent.ID), "" for a start of no step's agent. The admission that brings the claim back
 // leaves the claim's session behind first where it is another agent's, and records Agent as the
 // agent of the session it begins or takes (Claim.SessionAgent, revive).
-//
-// LeaveSession is the session the start's claim must not resume (record.SuperviseRequest's
-// LeaveSession): the session the stored step of the start names (record.PlanStep.LeaveSession),
-// which no writer sets now, since record.NameAgents gives no agent a name a key held. The claim
-// leaves it where it still records it, so the step's agent starts in a session of its own
-// (revive); a claim that records another session has left it already, and resumes that one.
 type StartWork struct {
-	Phase        phase.Phase
-	Generation   uint64
-	BringsBack   bool
-	Agent        plan.AgentID
-	LeaveSession string
-}
-
-// Leaves is whether start asks the claim to leave the session it records now (StartWork's
-// LeaveSession): the one test of it, which the machine's own resume and retry ask before they
-// refuse a session the claim does not hold (resumeByRule, retry) and the outbox's start asks
-// before it suspends a claim that still runs that session (internal/daemon's suspendToLeave).
-func (m *Machine) Leaves(start StartWork) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.leaves(start)
-}
-
-// leaves is Leaves under the machine's lock, which every caller inside the machine already holds.
-func (m *Machine) leaves(start StartWork) bool {
-	return start.LeaveSession != "" && m.claim.Session == start.LeaveSession
+	Phase      phase.Phase
+	Generation uint64
+	BringsBack bool
+	Agent      plan.AgentID
 }
 
 // ErrStartLeft is a start the machine judged no longer the work of its claim's issue
@@ -102,14 +80,6 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 // which its caller has judged already (startHolds) and the launch judges again where a park it
 // waits in ends (startLeftWhileParked).
 //
-// A start that leaves the session the claim records (leaves, StartWork's LeaveSession) forgets it
-// once the admission has bound the claim, so the launch spawns a fresh agent, as retry's fresh
-// session does: no agent but the key whose session it is resumes it. Whether the claim may clear
-// it is asked first (mayForget), and a refusal there, as a refused admission, leaves the claim
-// exactly as it was. Every caller reaches it with a claim that runs nothing — queued, suspended,
-// failed or retired — since the outbox suspends a running claim first (internal/daemon's
-// suspendToLeave), so the forget writes no record of a process that still runs.
-//
 // admitted, where a caller gives one, runs once the admission has bound the claim and before
 // anything else of the start: it is where a caller puts what it may change only for a claim
 // that is being run again, since an admission the lifecycle refuses leaves the claim exactly as
@@ -131,8 +101,7 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 // (launchAfter's requested, podQueue.next).
 func (m *Machine) revive(ctx context.Context, request string, exempt bool, place *wakepace.Place, start StartWork, admitted func()) error {
 	another := m.claim.SessionOfAnotherAgent(start.Agent)
-	leave := !another && m.leaves(start)
-	if another || leave {
+	if another {
 		if err := m.mayForget(ctx, request); err != nil {
 			return err
 		}
@@ -165,12 +134,6 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 	}
 	if admitted != nil {
 		admitted()
-	}
-	// A retry in a new session has forgotten the session in admitted already (retry), so the start
-	// has nothing left to leave.
-	if leave && m.leaves(start) {
-		m.log.Info("supervise: the start leaves the session a key's agent ran in, so it spawns a fresh agent", "session", m.claim.Session)
-		m.forgetSession("its step's agent took a name a key's agent held in an earlier generation, so it starts in a session of its own: this session was that key's")
 	}
 	return m.launchAfter(ctx, false, exempt, true, place, noEnd, start)
 }
@@ -552,13 +515,13 @@ func (m *Machine) Rerole(ctx context.Context, role claim.Role) error {
 		return nil
 	}
 	if !m.claim.RunsNothing() {
-		return fmt.Errorf("give claim %s the role %s for its agent's next step: it is %s as %s: %w",
+		return fmt.Errorf("give claim %s the role %s for its agent's next work: it is %s as %s: %w",
 			m.claim.Token, role, m.claim.State, m.claim.Role, ErrRunsAProcess)
 	}
 	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
-		return fmt.Errorf("give claim %s the role %s for its agent's next step: %w", m.claim.Token, role, err)
+		return fmt.Errorf("give claim %s the role %s for its agent's next work: %w", m.claim.Token, role, err)
 	}
-	m.log.Info("supervise: the claim takes the role of its agent's next step", "claim", m.claim.Token, "from", m.claim.Role, "to", role)
+	m.log.Info("supervise: the claim takes the role of its agent's next work", "claim", m.claim.Token, "from", m.claim.Role, "to", role)
 	if !m.claim.RoleChange.Tells() {
 		m.claim.RoleChange = RoleChange{From: m.claim.Role}
 	}

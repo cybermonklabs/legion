@@ -1,4 +1,4 @@
--- 20261128210003_claim_launched_definition.up.sql — the definition of a plan's role that the
+-- 20261129080003_claim_launched_definition.up.sql — the definition of a plan's role that the
 -- process a claim records was launched with, and the generation that launch ran at.
 --
 -- claims.launched_definition is supervise.Claim.LaunchedDefinition: the fingerprint of the
@@ -31,7 +31,7 @@
 --
 -- begin;
 -- alter table claims drop column if exists launched_definition, drop column if exists launched_generation;
--- delete from schema_version where version = 20261128210003;
+-- delete from schema_version where version = 20261129080003;
 -- commit;
 alter table claims add column launched_definition text not null default '',
 	add column launched_generation bigint not null default 0;

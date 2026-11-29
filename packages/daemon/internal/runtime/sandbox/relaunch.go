@@ -353,16 +353,16 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// round's reading that keeps the pod, and tells the issue it stays, would be followed at once
 	// by this launch's replacement of it (the Legion reviewer's point 10).
 	//
-	// A pod this launch would keep that was built before the deployment defined or the issue's plan
-	// named the slot the launching claim runs in or the role of its step (lacks, runtime.PodLacks
-	// over templateLacks) has no launcher, Secret or volume of that slot, or none of that role's own
-	// resources, so its bindings are not read for a replacement: replacing it would end every role
-	// in it and delete the issue's disk with whatever they did not push. An update round that is over
-	// still replaces it below, and otherwise the launch waits for the pod's round or its release
-	// (runtime.ErrAwaitsPodUpdate). A role the issue's plan defines has no resources of its own (it
-	// names none of the deployment's overlays, launch.overlays, and acts as the App of its type in
-	// the slot it runs in), so its launch asks the slot alone: no pod has a slot named for such a
-	// role that a keyed agent runs in the slot of another, and no drift gives it one.
+	// A pod this launch would keep that was built without the slot the launching claim runs in or
+	// the role of its step (lacks, runtime.PodLacks over templateLacks) has no launcher, Secret or
+	// volume of that slot, or none of that role's own resources, so its bindings are not read for a
+	// replacement: replacing it would end every role in it and delete the issue's disk with
+	// whatever they did not push. An update round that is over still replaces it below, and
+	// otherwise the launch waits for the pod's round or its release (runtime.ErrAwaitsPodUpdate). A
+	// role the issue's plan defines has no resources of its own (it names none of the deployment's
+	// overlays, launch.overlays, and acts as the App of its type in the slot it runs in), so its
+	// launch asks the slot alone: no pod has a slot named for such a role that a keyed agent runs in
+	// the slot of another, and no drift gives it one.
 	held := templateRoles(s)
 	lacks := ""
 	if !replace {
@@ -417,13 +417,12 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	if !replace {
-		// A pod it would keep that was built before the deployment defined or the issue's plan
-		// named the slot this claim runs in (claim.Token.Slot, its agent's name) or the role of its
-		// step has no launcher, Secret or volume of that slot, or none of that role's own resources
-		// (its role_config_files overlays; lacks, above), so the launch writes nothing and waits for
-		// the pod's update round or its release (runtime.ErrAwaitsPodUpdate, PodLacksRole,
-		// rolesDrift, slotsDrift), naming what the pod lacks. A launch whose slot and role the
-		// template holds goes on.
+		// A pod it would keep that was built without the slot this claim runs in (claim.Token.Slot,
+		// its agent's name) or the role of its step has no launcher, Secret or volume of that slot,
+		// or none of that role's own resources (its role_config_files overlays; lacks, above), so
+		// the launch writes nothing and waits for the pod's update round or its release
+		// (runtime.ErrAwaitsPodUpdate, PodLacksRole, rolesDrift, slotsDrift), naming what the pod
+		// lacks. A launch whose slot and role the template holds goes on.
 		if lacks != "" {
 			return runtime.Locator{}, runtime.AwaitsPodUpdate{Pod: string(pod.UID), Reason: fmt.Sprintf("launch %s: the pod %s of %s was built without %s",
 				spec.Claim, pod.UID, spec.Issue, lacks)}

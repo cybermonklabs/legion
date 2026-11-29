@@ -900,8 +900,8 @@ func (r *Runtime) slotsDrift(ctx context.Context, issue string, agents map[claim
 // asks name both as the slot of a claim (claim.Token.Slot, the agent its token ends in, which can
 // be a name no role has, such as the second implementer of a plan, `implementer-2`) and as the role
 // of a start's step, whose own resources (its role_config_files overlays among them) a pod built
-// before the deployment defined it lacks as it lacks a slot of that name: a slot is named by its
-// agent, not by its step's role, and the claim's token names the slot alone.
+// without it lacks as it lacks a slot of that name: a slot is named by its agent, not by its
+// step's role, and the claim's token names the slot alone.
 func (r *Runtime) PodLacksRole(issue string, name claim.Role) (string, bool) {
 	sandbox, err := issueSandboxName(r.project, issue)
 	if err != nil {

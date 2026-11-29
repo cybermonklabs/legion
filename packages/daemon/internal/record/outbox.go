@@ -1199,13 +1199,12 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // architect is the role that would be, and each arm is a reading that it did not take, cannot be
 // reached, or has not moved (dispatch://INFRA-2614).
 //
-// A pod-wait-held notice names an issue whose pod a start waits for: one that lacks the slot of
-// the start's claim or the role of its step, built before the deployment defined or the issue's
-// plan named that name (the outbox's roleWaitsForItsPod), or one whose launcher of a re-roled
-// claim's slot starts a child before its gh files hold the new role's credential
-// (reroleWaitsForCredential). The workflow also tells it of a claim whose launch that pod refused,
-// at the first refusal and hourly while the pod stands (podRefusedLaunch), which the pod's
-// replacement ends. Otherwise nothing ends that wait until
+// A pod-wait-held notice names an issue whose pod a start waits for: one built without the slot
+// of the start's claim or the role of its step (the outbox's roleWaitsForItsPod), or one whose
+// launcher of a re-roled claim's slot starts a child before its gh files hold the new role's
+// credential (reroleWaitsForCredential). The workflow also tells it of a claim whose launch that
+// pod refused, at the first refusal and hourly while the pod stands (podRefusedLaunch), which the
+// pod's replacement ends. Otherwise nothing ends that wait until
 // an operator acts: the idle rule keeps the pod because an operator's suspension holds a claim of
 // it (the daemon's releaseUnownedPod, told once per streak of that hold), or the deployment's idle
 // release is off and no claim records a process in the pod, so no update round opens over it
@@ -1670,15 +1669,6 @@ type SuperviseRequest struct {
 	// none. The release before decodes strictly (DisallowUnknownFields), so the way back of
 	// 20261128145833_plan_step_agent deletes the key from each queued row before that release boots.
 	RefusedPod string `json:"refusedPod,omitempty"`
-	// LeaveSession is the session a start's claim must not resume: the session the claim recorded
-	// when the step was written whose agent took a name a key's agent held in an earlier generation
-	// (PlanStep.LeaveSession), which every start of that agent carries. The claim leaves it where it
-	// still records it, so the agent starts in a session of its own, and a claim that runs it is
-	// suspended first (the daemon outbox's start, supervise's revive); a claim that records another
-	// session has left it already, and the start resumes that one. Every other start carries none.
-	// The release before decodes strictly, so the way back of 20261128145833_plan_step_agent deletes
-	// the key from each queued row before that release boots.
-	LeaveSession string `json:"leaveSession,omitempty"`
 }
 
 func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
@@ -3629,9 +3619,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.RefusedPod != "" && value.Op != "start" {
 			return fmt.Errorf("a supervise %s names the refused pod %q; only a start a refused launch queued names one", value.Op, value.RefusedPod)
-		}
-		if value.LeaveSession != "" && value.Op != "start" {
-			return fmt.Errorf("a supervise %s names the session %q to leave; only a start names one", value.Op, value.LeaveSession)
 		}
 		if value.TurnStart != nil && value.Op != "suspend" {
 			return fmt.Errorf("a supervise %s names a turn start; only a left pod's close's suspend names one", value.Op)

@@ -14,8 +14,9 @@ import { heldModels, transcriptResponses } from "./step-models-check";
 // testdata/step-models/printed-steps-16.txt, printed-steps-16-b.txt and printed-steps-16-c.txt, or
 // of the whole-chain test's printed-steps-16-captured-A.txt and -B.txt. The daemon's logs, the
 // transcripts and the agents files are the other files of testdata/step-models. Its README names
-// each record (A0 to A8, C1 to C3, C1b, C3b, D1 to D10, T1, S1, K1 and K2), and which fixtures are
-// made. The keyed agent's records K1 and K2 are written below, with its session and read lines.
+// each record (A0 to A8, C1 to C3, C1b, C3b, D1 to D10, T1, S1, K1, K2 and N1), and which fixtures
+// are made. The keyed agent's records K1 and K2, and N1 of the second agent of a role of 32 bytes,
+// are written below, with their session and read lines.
 const script = join(import.meta.dir, "..", "step-models-check.sh");
 const data = join(import.meta.dir, "testdata", "step-models");
 const dir = temporaryDirectory("step-models-check-test");
@@ -80,6 +81,15 @@ const keyedSession = join(dir, "omp-session-keyed.jsonl");
 const keyedLog = join(dir, "daemon-log-keyed.jsonl");
 const K1 = `default 2 step implementer implementation attempt 1 ${keyed} ${omp} 2026-11-22T10:00:00.081234Z 2026-11-22T10:00:10.104521337Z passed set ${omp} answered ${omp}=3(100%)`;
 const K2 = `default 3 step tester testing attempt 1 ${keyed} ${sonnet} 2026-11-22T10:01:00.081234Z 2026-11-22T10:01:10.104521337Z stopped set ${sonnet} answered ${sonnet}=2(100%)`;
+// The second agent of a role of 32 bytes, the longest name a role takes, on LEGION-3554. The daemon
+// cuts the role so that the agent's name holds 32 bytes: the role's first 30 bytes and `-2`
+// (claim.NumberedAgentName), which is no role. N1 is that agent's step at omp, with K1's times and
+// counts in the keyed agent's session, which its agent ended with handoff_complete.
+const N = "LEGION-3554";
+const longRole = "r".repeat(32);
+const numbered = `legion-legion-legion-3554-${"r".repeat(30)}-2`;
+const numberedLog = join(dir, "daemon-log-numbered.jsonl");
+const N1 = `default 2 step ${longRole} implementation attempt 1 ${numbered} ${omp} 2026-11-22T10:00:00.081234Z 2026-11-22T10:00:10.104521337Z passed set ${omp} answered ${omp}=3(100%)`;
 beforeAll(() => {
   const one = (claim: string, harness: string, transcript: string, setModel: string) =>
     JSON.stringify({ [claim]: { harness, transcript: join(data, transcript), setModel } });
@@ -148,21 +158,24 @@ beforeAll(() => {
   ];
   writeFileSync(keyedSession, `${session.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
   // Its read lines hold the keys the check reads. Both steps are of one launch of the claim.
-  const read = (place: number, startedAt: string, side: string, readAt: string, endedBy?: string) =>
-    JSON.stringify({
-      msg: "workflow: a step used a read of its agent's calls",
-      issue: K,
-      task: "default",
-      kind: "step",
-      place,
-      startedAt,
-      side,
-      claim: keyed,
-      generation: 1,
-      final: false,
-      readAt,
-      endedBy,
-    });
+  const readsOf =
+    (issue: string, claim: string) =>
+    (place: number, startedAt: string, side: string, readAt: string, endedBy?: string) =>
+      JSON.stringify({
+        msg: "workflow: a step used a read of its agent's calls",
+        issue,
+        task: "default",
+        kind: "step",
+        place,
+        startedAt,
+        side,
+        claim,
+        generation: 1,
+        final: false,
+        readAt,
+        endedBy,
+      });
+  const read = readsOf(K, keyed);
   const reads = [
     read(2, "2026-11-22T10:00:00.081234Z", "start", "2026-11-22T10:00:00.000318273Z"),
     read(2, "2026-11-22T10:00:00.081234Z", "end", "2026-11-22T10:00:10.000216347Z", "agent"),
@@ -170,6 +183,18 @@ beforeAll(() => {
     read(3, "2026-11-22T10:01:00.081234Z", "end", "2026-11-22T10:01:10.000216347Z", "TaskStopped"),
   ];
   writeFileSync(keyedLog, `${reads.join("\n")}\n`);
+  // N1's two reads, at K1's, name the second agent's claim on LEGION-3554.
+  const readN = readsOf(N, numbered);
+  const numberedReads = [
+    readN(2, "2026-11-22T10:00:00.081234Z", "start", "2026-11-22T10:00:00.000318273Z"),
+    readN(2, "2026-11-22T10:00:00.081234Z", "end", "2026-11-22T10:00:10.000216347Z", "agent"),
+  ];
+  writeFileSync(numberedLog, `${numberedReads.join("\n")}\n`);
+  // The settings give the second agent's role omp, as its claim's setModel.
+  writeFileSync(
+    agentsFile("numbered-long"),
+    JSON.stringify({ [numbered]: { harness: "omp", transcript: keyedSession, setModel: omp } })
+  );
   // The settings give the keyed agent's own role, the implementer, omp, and the tester sonnet. A
   // second file gives the tester another model, and a third gives the agent its own role's model
   // alone, as a file that forgot the tester's would.
@@ -915,6 +940,19 @@ describe("step-models-check.sh", () => {
     );
     expect(run.stdout).not.toContain("FAIL");
     expect(run.stdout).not.toContain(`PASS: live-at-both-reads`);
+    expect(run.verdicts).toEqual(["c-real: PASS", "live-at-both-reads: UNKNOWN"]);
+    expect(run.code).toBe(0);
+  });
+
+  test("a step of the second agent of a role of 32 bytes is held to that role's model", () => {
+    // N1's claim is named for the role's first 30 bytes and `-2`, so the name before the number is
+    // no role. The fault: that cut name was read as the claim's role, so N1, a step of the role of
+    // 32 bytes, was held to no model.
+    const run = check({ [N]: [N1] }, agentsFile("numbered-long"), { log: numberedLog });
+    expect(run.stdout).toContain(
+      `PASS: c-real: harness omp: ${N} default 2 step attempt 1: ${omp}=3`
+    );
+    expect(run.stdout).not.toContain("FAIL");
     expect(run.verdicts).toEqual(["c-real: PASS", "live-at-both-reads: UNKNOWN"]);
     expect(run.code).toBe(0);
   });

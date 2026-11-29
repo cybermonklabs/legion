@@ -1617,7 +1617,7 @@ func TestARowsBackoffDoublesFromOneSecondUpToSixtyFourSeconds(t *testing.T) {
 // the tester and the reviewer there too (workflow's holdStartedWorker), while an ask made in
 // implementing covers implementing alone and holds them nowhere. Implementing is the implementation
 // step of today's steps, so an ask made there is recorded as made at that step (MergeForward.Own),
-// as the workflow writes it and migration 20261128210002 marks it on an ask an earlier release
+// as the workflow writes it and migration 20261129080002 marks it on an ask an earlier release
 // recorded; the fixtures record it so.
 //
 // In merging the merger is held exactly where the move into merging holds it rather than asking

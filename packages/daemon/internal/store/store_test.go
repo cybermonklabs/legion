@@ -1097,31 +1097,31 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // that check, which do not name the later kind, so the row seeded of that kind fails the upgrade.
 // So does one that reads a column a version of the list adds, as t-e-54's 20261116144907 reads
 // claims.abandoned_session (20261029121200), dispatch://INFRA-5463's 20261123212127 reads
-// claims.last_start_failure (20261029121000) and 20261128210002 writes pull_requests.merge_forward
+// claims.last_start_failure (20261029121000) and 20261129080002 writes pull_requests.merge_forward
 // (20261119003157): applied before that version, it fails on the missing column. So does a
-// migration that builds on a table only a version of the list creates, as 20261128210001's foreign
+// migration that builds on a table only a version of the list creates, as 20261129080001's foreign
 // key on issue_plans does: the case of a database main migrated would apply it before
 // 20261117034837 creates that table. So does one that changes a table a version of the list
 // creates, as the givers of a plan version (20261124033010) and the parent of a plan task
 // (20261124022547) add a column to 20261117034837's issue_plans and plan_tasks, 20261128145833 adds
-// a column to its plan_steps and 20261128180707 writes the key of phases over the two columns
-// 20261117034837 adds, or reads one, as the observed step role (20261127224354) fills
-// issues.observed_step_role from plan_tasks and plan_steps and 20261128190001 reads the keys of
-// plan_steps' rows (20261117034837, 20261128145833) to record on each claim the key its name
-// belongs to: applied as main's, before that table or those columns exist, each fails on the
-// missing table or column; and one that replaces an index a version of the list creates, as
-// 20261128145834 replaces 20261105183200's pod_resumes_one_open_per_role. So does the launch
-// totals' 20261125171320, which alters step_starts (20261117004117), and so do 20261125115100 and
-// 20261125115200, which add the owner's restarts and its told mark to step_starts.
-// 20261126163320 is the last migration that writes outbox_kind_check: it stands above main's
-// 20261126110259, 20261122154643, 20261119203047 and 20261119003157, which write it too, and main's
-// 20261111090000, 20261111091500, 20261116144907 and 20261123212127 write none. The cache trimmer's
-// two, 20261111090000 and 20261111091500, read no column a version of the list adds either, so
-// neither is in the list. The project pause's 20261115194357 is in it as well, though it rewrites
-// no kind list: a database migrated before the pause takes it in the upgrade, over a row of every
-// kind the schema admits, and its held_by_pause column on the outbox must take them all. Any other
-// version left out makes the cases below weaker, never red, which is why the comment says where
-// the list comes from.
+// a column to its plan_steps, 20261129060709 drops that column from it and 20261128180707 writes
+// the key of phases over the two columns 20261117034837 adds, or reads one, as the observed step
+// role (20261127224354) fills issues.observed_step_role from plan_tasks and plan_steps and
+// 20261128190001 reads the keys of plan_steps' rows (20261117034837, 20261128145833) to record on
+// each claim the key its name belongs to: applied as main's, before that table or those columns
+// exist, each fails on the missing table or column; and one that replaces an index a version of the
+// list creates, as 20261128145834 replaces 20261105183200's pod_resumes_one_open_per_role. So does
+// the launch totals' 20261125171320, which alters step_starts (20261117004117), and so do
+// 20261125115100 and 20261125115200, which add the owner's restarts and its told mark to
+// step_starts. 20261126163320 is the last migration that writes outbox_kind_check: it stands above
+// main's 20261126110259, 20261122154643, 20261119203047 and 20261119003157, which write it too, and
+// main's 20261111090000, 20261111091500, 20261116144907 and 20261123212127 write none. The cache
+// trimmer's two, 20261111090000 and 20261111091500, read no column a version of the list adds
+// either, so neither is in the list. The project pause's 20261115194357 is in it as well, though it
+// rewrites no kind list: a database migrated before the pause takes it in the upgrade, over a row
+// of every kind the schema admits, and its held_by_pause column on the outbox must take them all.
+// Any other version left out makes the cases below weaker, never red, which is why the comment says
+// where the list comes from.
 var thisRelease = map[int]bool{
 	20261029120000: true, 20261029120100: true, 20261029120200: true, 20261029120300: true,
 	20261029120400: true, 20261029120600: true, 20261029120700: true, 20261029120800: true,
@@ -1135,8 +1135,8 @@ var thisRelease = map[int]bool{
 	20261119203047: true, 20261122154643: true, 20261123212127: true, 20261124022547: true,
 	20261124033010: true, 20261125115100: true, 20261125115200: true, 20261125171320: true,
 	20261126110259: true, 20261126163320: true, 20261127224354: true, 20261128145833: true,
-	20261128145834: true, 20261128180707: true, 20261128190001: true, 20261128210001: true,
-	20261128210002: true, 20261128210003: true,
+	20261128145834: true, 20261128180707: true, 20261128190001: true, 20261129060709: true,
+	20261129080001: true, 20261129080002: true, 20261129080003: true,
 }
 
 const idleRelease = 20261101222956

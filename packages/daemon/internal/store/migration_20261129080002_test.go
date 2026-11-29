@@ -8,13 +8,13 @@ import (
 
 // mergeForwardOwnVersion is the version of the migration this file tests, so the test can migrate
 // through everything before it whatever lands beside it.
-const mergeForwardOwnVersion = 20261128210002
+const mergeForwardOwnVersion = 20261129080002
 
 // mergeForwardOwnRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
 const mergeForwardOwnRelease = "the release that marks an ask made at the task's implementation step"
 
-// 20261128210002 marks each ask to merge forward that the release before recorded in implementing
+// 20261129080002 marks each ask to merge forward that the release before recorded in implementing
 // as made at the task's implementation step (record.MergeForward.Own): that release asked the
 // implementer alone, and in implementing it asked it at its own step, so the ask covers that step
 // alone, and the move on from it asks again. An ask it recorded in another phase stays unmarked, as
@@ -61,7 +61,7 @@ func TestAnAskTheReleaseBeforeMadeInImplementingIsMarkedAsMadeAtTheImplementatio
 	}
 
 	exec(wayBackOf(t, mergeForwardOwnVersion, mergeForwardOwnRelease))
-	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = 20261128210002`); !reflect.DeepEqual(got, []string{"0"}) {
+	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = 20261129080002`); !reflect.DeepEqual(got, []string{"0"}) {
 		t.Fatalf("the version rows of the migration after the way back = %v, want none", got)
 	}
 	// The release before's next write of the ask, which names no mark.

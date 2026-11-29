@@ -1,4 +1,4 @@
--- 20261128210001_plan_roles.up.sql — the roles an owner's plan defines (record's plan.go).
+-- 20261129080001_plan_roles.up.sql — the roles an owner's plan defines (record's plan.go).
 --
 -- plan_roles holds each role a plan defines with a role block, for an issue at a generation: its
 -- name (the block's id), the version of the plan that wrote it, its type, its model ('' for the
@@ -23,16 +23,17 @@
 -- of its plan. Legion takes only a version later than the one in force. The same version given
 -- again is dropped as a duplicate, and the task stays stopped.
 --
--- There is no down file. This directory keeps none, so the way back is the transaction below, run
--- with the daemon stopped, before the earlier image is pinned. A rollback that also goes past the
--- issue plans' tables runs it first, since this table's foreign key stands on issue_plans:
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its last
+-- paragraph (migrations.WayBack), run with the daemon stopped and before the earlier image is
+-- pinned, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1. A rollback
+-- that also goes past the issue plans' tables runs it first, since this table's foreign key stands
+-- on issue_plans.
 --
---   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
---   begin;
---   drop table if exists plan_roles;
---   delete from schema_version where version = 20261128210001;
---   commit;
---   SQL
+-- begin;
+-- drop table if exists plan_roles;
+-- delete from schema_version where version = 20261129080001;
+-- commit;
 create table plan_roles (
   issue text not null,
   generation bigint not null,
