@@ -15,6 +15,10 @@ const (
 	ConnectRetryWait = connectRetryWait
 )
 
+// PublishAcknowledgementTimeout is the window's wait for a stream acknowledgement. A test can
+// use it to wait for the deadline to arm before moving the client's acknowledgement clock.
+const PublishAcknowledgementTimeout = publishAcknowledgementTimeout
+
 // WithReconnectWaitTick runs tick at each pass of the client's wait for a reconnect
 // (ensureConnWithContext), before the pass blocks, and reads a connection event tick causes before
 // the wait looks at its context, so a test outside the package can tell a publish is inside that
