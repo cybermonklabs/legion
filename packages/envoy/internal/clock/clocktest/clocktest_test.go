@@ -416,6 +416,45 @@ func TestADeadlineContextEndsAtTheFakesDeadline(t *testing.T) {
 	}
 }
 
+// A deadline WithDeadline takes is a moment as Now reads it, every step of StepWall in it, so on a
+// fake whose wall was stepped, forward or back, a deadline a minute past Now is armed a minute past
+// the fake's own moment and ends once the fake has moved a minute, as context.WithDeadline's ends
+// once the monotonic clock has, whatever the wall clock did. A deadline of the moment Now reads has
+// passed, and its context is ended before it is returned, as context.WithDeadline's is.
+func TestADeadlineContextOnASteppedFakeEndsAsTheRealClocksWould(t *testing.T) {
+	for _, step := range []time.Duration{time.Hour, -2 * time.Hour} {
+		c := clocktest.New(epoch)
+		c.StepWall(step)
+		ctx, cancel := c.WithDeadline(context.Background(), c.Now().Add(time.Minute))
+		defer cancel()
+		if armed := c.Armed(); !slices.Equal(armed, []time.Time{epoch.Add(time.Minute)}) {
+			t.Errorf("after a step of %v, armed for a deadline a minute past Now: %v, want a minute past the fake's own moment, %s", step, armed, epoch.Add(time.Minute))
+		}
+		c.Advance(time.Minute - time.Nanosecond)
+		if err := ctx.Err(); err != nil {
+			t.Errorf("after a step of %v the context ended with %v before the fake had moved a minute", step, err)
+		}
+		c.Advance(time.Nanosecond)
+		select {
+		case <-ctx.Done():
+		default:
+			t.Errorf("after a step of %v the context was not done once the fake had moved a minute", step)
+		}
+		if err, cause := ctx.Err(), context.Cause(ctx); err != context.DeadlineExceeded || cause != context.DeadlineExceeded {
+			t.Errorf("after a step of %v the context ended with %v (cause %v), want context.DeadlineExceeded for both", step, err, cause)
+		}
+
+		now, cancelNow := c.WithDeadline(context.Background(), c.Now())
+		defer cancelNow()
+		if err, cause := now.Err(), context.Cause(now); err != context.DeadlineExceeded || cause != context.DeadlineExceeded {
+			t.Errorf("after a step of %v a deadline of the moment Now reads gave a context ended with %v (cause %v), want context.DeadlineExceeded for both", step, err, cause)
+		}
+		if armed := c.Armed(); len(armed) != 0 {
+			t.Errorf("after a step of %v armed once every deadline context ended: %v, want nothing", step, armed)
+		}
+	}
+}
+
 // A deadline context whose parent has already ended is ended at once, with the parent's error.
 func TestADeadlineContextUnderAnEndedParentIsEnded(t *testing.T) {
 	c := clocktest.New(epoch)
