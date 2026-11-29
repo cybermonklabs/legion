@@ -3398,10 +3398,10 @@ function retypedIn(transaction: Transaction): boolean {
   return found;
 }
 
-// R5 and decision 359: Retype's submenu lists the kinds the editor's schema for the issue lets it
-// make, as Graph's read answers `view_of`: on the issue, a statement serving the criterion among
-// them; on a child that is a view of its ancestor's spec, whose editor's schema makes no
-// requirement, no statement, and a criterion grey, since that child's agent writes its spec.
+// R5: Retype's submenu lists the kinds the editor's schema for the issue lets it make, as Graph's
+// read answers `view_of`: on the issue, a statement serving the criterion among them; on a child
+// that is a view of its ancestor's spec, whose editor's schema makes no requirement, no statement,
+// and a criterion grey, since that child's agent writes its spec.
 test("retype offers the kinds the editor's schema lets it make, so a view offers no statement", async () => {
   const user = userEvent.setup();
   holdTreeReads();

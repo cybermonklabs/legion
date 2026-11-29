@@ -219,10 +219,9 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // `#b-` fragment names a block no read holds, where the outline would say in its place that no
   // row stands for it, sends one `reference-targets` read of the block in each document of the
   // issue, and opens the one version its answer names, else the same address without the
-  // fragment, with no line (R9 and R12 of Graph editing, the architect's decision on plan task t12,
-  // `useUnqualifiedLastHeld`). The outline stays drawn while that read is out, and its landing
-  // waits on it; where it is refused, the line is drawn as before. The Decisions filter's address
-  // and every other address keep the line.
+  // fragment, with no line (R9 and R12 of Graph editing, `useUnqualifiedLastHeld`). The outline
+  // stays drawn while that read is out, and its landing waits on it; where it is refused, the line
+  // is drawn as before. The Decisions filter's address and every other address keep the line.
   const unqualified = useUnqualifiedLastHeld({
     absent:
       undrawn === undefined && fallback?.kind === "absent" && fallback.target.kind === "block",

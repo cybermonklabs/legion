@@ -49,7 +49,8 @@ import { retypeKinds } from "./room-writes";
  *   - `input.placeUnread: boolean`, whether a taken move left the node right after a sibling past
  *     the loaded pages: Indent, Move up and Move down are then `read_next`; false here;
  *   - `input.unshown: ReadonlySet<string>`, the nodes drawn at a place the server's read does not
- *     show: a move that names or passes one as a sibling is `read_next`; none here.
+ *     show: a move that names or passes one as a sibling is `read_next`; empty here but where a
+ *     case gives it.
  *   A node id the held read lacks is a bug of the caller: `placementOf` throws.
  * - A verdict is one of these, each entry's typed by the ones it can be: a move's grey, `move` or
  *   `read_next`, a new row's grey, `new` or `read_next`, Retype's grey or `retype`, and Delete's
@@ -463,6 +464,50 @@ test("a move past the loaded page reads the next page first", () => {
   expect(place("<prose-under-criterion>").move_down).toEqual(grey("grey_last"));
 });
 
+// `unshown` holds the nodes the held read draws at a place the server's read does not show
+// (`node-writes.ts`' `Reading.unshown`); these cases give it directly. The table's Indent names
+// the bullet list above it as parent and the list's last item as after.
+test("an indent under a sibling above that the server's read does not show reads the next page first", () => {
+  expect(place("<tree/table>", { unshown: new Set(["<tree/bullet_list>"]) }).indent).toEqual({
+    kind: "read_next",
+  });
+});
+
+test("an indent after a last child that the server's read does not show reads the next page first", () => {
+  expect(
+    place("<tree/table>", { unshown: new Set(["<tree/bullet_list/list_item>"]) }).indent
+  ).toEqual({ kind: "read_next" });
+});
+
+// The third statement's Move up passes the second and names the first as after.
+test("a move up past a sibling that the server's read does not show reads the next page first", () => {
+  expect(place("<statement-3>", { unshown: new Set(["<statement-2>"]) }).move_up).toEqual({
+    kind: "read_next",
+  });
+});
+
+test("a move up after a sibling that the server's read does not show reads the next page first", () => {
+  expect(place("<statement-3>", { unshown: new Set(["<statement-1>"]) }).move_up).toEqual({
+    kind: "read_next",
+  });
+});
+
+test("a move down after a sibling that the server's read does not show reads the next page first", () => {
+  expect(place("<statement-1>", { unshown: new Set(["<statement-2>"]) }).move_down).toEqual({
+    kind: "read_next",
+  });
+});
+
+// Outdent names no sibling (`placement.ts`' `outdent`), so the places of the second statement's
+// siblings above and below do not change it.
+test("an outdent between siblings the server's read does not show moves as ever", () => {
+  const unshown = new Set(["<statement-1>", "<statement-3>"]);
+  expect(place("<statement-2>", { unshown }).outdent).toStrictEqual({
+    body: { after: "<criterion>", parent: "ask/<question>" },
+    kind: "move",
+  });
+});
+
 test("indent, outdent and the two moves are grey at their edges, each with its reason", () => {
   const first = place("<statement-1>");
   expect(first.indent).toEqual(grey("grey_no_sibling_above"));
@@ -803,7 +848,7 @@ test("retype under the question names the ask as the parent, whether the paragra
 
 test("retype offers the kinds the editor's schema lets it make, so a view offers no statement", () => {
   // The kinds the editor of a child that is a view of its ancestor's spec lets it make: the
-  // schema in which `requirement` may not be made (`viewBlockSchema`, decision 359).
+  // schema in which `requirement` may not be made (`viewBlockSchema`).
   expect(child.view_of, "the fixture's child is a view").toBe("<issue>");
   const onView = retypeKinds(editorBlockSchema(child.view_of));
   expect(onView).toEqual(RETYPE_KINDS.filter((kind) => kind !== "statement"));
