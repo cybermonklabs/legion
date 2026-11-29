@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -58,16 +59,24 @@ var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
 // written is refused inside the statement that writes it, the real write paths leave every row
 // they insert with its node and its tuples from the transaction that inserted the row, and an
 // update of a column a tuple projects carries the transaction of the tuple it appended.
+//
+// The source scan reads no database and the database run reads no source, so the scan, most of
+// what the test computes itself, runs on a goroutine of its own from the test's start, beside the
+// run and its rows. The scan's row and the migrations', which need no database, run once it has
+// answered.
 func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	sources := readProjectionWriters(t)
-	t.Run("every write of a projected row or a projected column sits on the store writer's call path", func(t *testing.T) {
-		requireEveryWriteIsOnTheStorePath(t, sources)
-	})
-	t.Run("no migration writes a projected table", func(t *testing.T) {
-		requireNoMigrationWritesAProjection(t)
-	})
+	type scan struct {
+		sources *projectionSources
+		err     error
+	}
+	scanned := make(chan scan, 1)
+	root, scanContext := repositoryRoot(t), t.Context()
+	go func() {
+		sources, err := readProjectionWriters(scanContext, root)
+		scanned <- scan{sources, err}
+	}()
 
 	run := newProjectionRun(t)
 	t.Run("no stored function or trigger writes a projected table", func(t *testing.T) {
@@ -98,6 +107,17 @@ func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
 	})
 	t.Run("two writers over one node commit one after the other", func(t *testing.T) {
 		requireTwoWritersOverOneNodeCommitInTurn(t, ctx, run)
+	})
+
+	read := testwait.Receive(t, "the scan of the repository's Go sources", scanned)
+	if read.err != nil {
+		t.Fatal(read.err)
+	}
+	t.Run("every write of a projected row or a projected column sits on the store writer's call path", func(t *testing.T) {
+		requireEveryWriteIsOnTheStorePath(t, read.sources)
+	})
+	t.Run("no migration writes a projected table", func(t *testing.T) {
+		requireNoMigrationWritesAProjection(t)
 	})
 }
 
@@ -197,14 +217,21 @@ type projectionSources struct {
 	files   int
 }
 
-// readProjectionWriters parses every non-test Go source of the repository and answers its call
-// graph with the projection writes in it.
-func readProjectionWriters(t *testing.T) *projectionSources {
-	t.Helper()
-	root := repositoryRoot(t)
-	sources := &projectionSources{functions: map[string]*sourceFunction{}, byCall: map[string][]string{}}
-	fset := token.NewFileSet()
+// readProjectionWriters parses every non-test Go source under root, the repository's
+// (repositoryRoot), and answers its call graph with the projection writes in it. It fails no test,
+// since the test runs it on a goroutine of its own, and it stops once ctx ends.
+//
+// The walk lists the files in its lexical order, and a pool of runtime.GOMAXPROCS(0) workers
+// parses them, each file on its own and without the object resolution nothing of the scan reads
+// (parser.SkipObjectResolution: read takes every name from the syntax itself). The files are
+// recorded one after another in the walk's order, so what the scan records - which of two
+// functions declared under one name takes the suffixed key, the order of its writes - does not
+// depend on the order the pool parsed them in. A file is handed to the pool at most twice the
+// pool's size ahead of the one being recorded, so the scan holds a few syntax trees at a time
+// rather than the repository's.
+func readProjectionWriters(ctx context.Context, root string) (*projectionSources, error) {
 	skipped := map[string]struct{}{"node_modules": {}, "vendor": {}, "testdata": {}, ".git": {}, ".jj": {}, "dist": {}, "build": {}}
+	var paths []string
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -218,21 +245,84 @@ func readProjectionWriters(t *testing.T) *projectionSources {
 		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
-		file, err := parser.ParseFile(fset, path, nil, 0)
-		if err != nil {
-			return fmt.Errorf("parse %s: %w", path, err)
-		}
-		sources.files++
-		sources.read(fset, file, mustRelative(t, root, path))
+		paths = append(paths, path)
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("read the repository's Go sources: %v", err)
+		return nil, fmt.Errorf("read the repository's Go sources: %w", err)
+	}
+
+	type parsedFile struct {
+		path string
+		file *ast.File
+		err  error
+	}
+	type parse struct {
+		path   string
+		parsed chan<- parsedFile
+	}
+	ctx, stop := context.WithCancel(ctx)
+	var group sync.WaitGroup
+	// The pool is stopped, and then waited for, however the scan returns.
+	defer group.Wait()
+	defer stop()
+	workers := runtime.GOMAXPROCS(0)
+	parses := make(chan parse)
+	// queued holds the answer of each file handed to the pool, in the walk's order; its capacity
+	// is how far ahead of the file being recorded the pool may parse.
+	queued := make(chan (<-chan parsedFile), 2*workers)
+	group.Go(func() {
+		defer close(queued)
+		defer close(parses)
+		for _, path := range paths {
+			answer := make(chan parsedFile, 1)
+			select {
+			case queued <- answer:
+			case <-ctx.Done():
+				return
+			}
+			select {
+			case parses <- parse{path, answer}:
+			case <-ctx.Done():
+				return
+			}
+		}
+	})
+	fset := token.NewFileSet()
+	for range workers {
+		group.Go(func() {
+			for next := range parses {
+				file, err := parser.ParseFile(fset, next.path, nil, parser.SkipObjectResolution)
+				next.parsed <- parsedFile{next.path, file, err}
+			}
+		})
+	}
+
+	sources := &projectionSources{functions: map[string]*sourceFunction{}, byCall: map[string][]string{}}
+	for answer := range queued {
+		var parsed parsedFile
+		select {
+		case parsed = <-answer:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if parsed.err != nil {
+			return nil, fmt.Errorf("read the repository's Go sources: parse %s: %w", parsed.path, parsed.err)
+		}
+		name, err := filepath.Rel(root, parsed.path)
+		if err != nil {
+			return nil, fmt.Errorf("read the repository's Go sources: name %s under %s: %w", parsed.path, root, err)
+		}
+		sources.files++
+		sources.read(fset, parsed.file, name)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if sources.files < 100 {
-		t.Fatalf("the scan read %d Go source, which is no repository: it is looking in the wrong place", sources.files)
+		return nil, fmt.Errorf("the scan read %d Go source, which is no repository: it is looking in the wrong place", sources.files)
 	}
-	return sources
+	return sources, nil
 }
 
 // read records one parsed file: the functions it declares, the calls each makes, the projection
@@ -2072,13 +2162,4 @@ func repositoryRoot(t *testing.T) string {
 		}
 		directory = parent
 	}
-}
-
-func mustRelative(t *testing.T, root, path string) string {
-	t.Helper()
-	relative, err := filepath.Rel(root, path)
-	if err != nil {
-		t.Fatalf("name %s under %s: %v", path, root, err)
-	}
-	return relative
 }

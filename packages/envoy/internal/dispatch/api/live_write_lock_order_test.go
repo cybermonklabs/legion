@@ -25,7 +25,9 @@ import (
 // finish. The upload is held inside its transactional append, holding whatever it took before
 // it, until the second request has either entered its document operation (it holds the owner
 // row by then) or queued behind a lock. A write that waits for the in-memory writer slot while
-// holding a lock the slot's holder needs is a cycle Postgres cannot see, so both would hang.
+// holding a lock the slot's holder needs is a cycle Postgres cannot see, so both would hang. Each
+// row's fixture - its server, database, document service, gates and probe - is its own, and the
+// probe counts lock waits in that database alone, so the rows run beside one another.
 func TestProjectDocumentUploadAndAConcurrentWriteBothFinish(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -65,6 +67,7 @@ func TestProjectDocumentUploadAndAConcurrentWriteBothFinish(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			f := newUploadRaceFixture(t)
 			token := readDocumentPrecondition(t, f.handler, f.document.ID).Token
 			ctx, cancel := context.WithCancel(context.Background())

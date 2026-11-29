@@ -140,7 +140,9 @@ func readVersions(t *testing.T, handler http.Handler, artifactID string) []model
 // forEachFileUpload runs check for each of uploadedFiles and each of uploadOwners, each on a
 // server of its own, twice: once keeping the bytes in the version's row, and once beside a file
 // store, whose objects check counts, since a file store is written before the upload's
-// transaction opens (putUploadedFile).
+// transaction opens (putUploadedFile). Each case shares nothing with another - its server, its
+// database and its file store are its own, and no check captures anything a case writes - so the
+// cases run beside one another (t.Parallel) rather than one after another.
 func forEachFileUpload(t *testing.T, check func(t *testing.T, c fileUpload)) {
 	for _, file := range uploadedFiles {
 		for _, owner := range uploadOwners {
@@ -150,6 +152,7 @@ func forEachFileUpload(t *testing.T, check func(t *testing.T, c fileUpload)) {
 					name = file.name + "/" + owner.name + "/in a file store"
 				}
 				t.Run(name, func(t *testing.T) {
+					t.Parallel()
 					options := testServerOptions{settle: time.Hour}
 					var memory *filestest.Memory
 					if withStore {

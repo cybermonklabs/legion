@@ -400,7 +400,8 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 	t.Parallel()
 	// Each row's document service runs its timers on a fake clock nothing moves, so no settlement
 	// runs by itself: one would write a version and an event between the fingerprints a row
-	// compares.
+	// compares. Each row builds a server, a database and a document service of its own, and the
+	// helpers below keep nothing between calls, so the rows run beside one another.
 	suggest := func(t *testing.T, handler http.Handler) (issueKey, artifactID, commentID string) {
 		t.Helper()
 		issue := createInteractionIssue(t, handler, "TEST", "Failed write phase", "foo")
@@ -435,6 +436,7 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 	// read it undecided and before its write phase: the queued update's guard finds it decided and
 	// refuses with the 409 a decided suggestion answers.
 	t.Run("a refused guard", func(t *testing.T) {
+		t.Parallel()
 		var service *docs.Service
 		var gate *firstReplaceGate
 		handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
@@ -497,6 +499,7 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 	// a 500, after the replacement, the comment's update and the named version were already
 	// written in the transaction.
 	t.Run("a unique violation", func(t *testing.T) {
+		t.Parallel()
 		var service *docs.Service
 		handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 			service = docs.New(docs.Deps{Store: database, Clock: clocktest.Held()})
@@ -540,6 +543,7 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 	// references, then comment.created and its stamp. The event's insert collides, after every
 	// other statement of the batch ran on the server, and the whole transaction goes.
 	t.Run("a comment whose event collides", func(t *testing.T) {
+		t.Parallel()
 		var service *docs.Service
 		handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 			service = docs.New(docs.Deps{Store: database, Clock: clocktest.Held()})
@@ -569,6 +573,7 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 	// A message writes without a document ledger, its insert, references, event and stamp one batch
 	// of their own (store.RunWrite): the event's collision takes the message's row with it.
 	t.Run("a message whose event collides", func(t *testing.T) {
+		t.Parallel()
 		handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 			service := docs.New(docs.Deps{Store: database, Clock: clocktest.Held()})
 			t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), service) })

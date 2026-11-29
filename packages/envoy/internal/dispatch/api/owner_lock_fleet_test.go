@@ -26,7 +26,10 @@ import (
 // the issue's row on the test's own connection as that build's writer holds it, sends a request of
 // this build, lets that writer's write land and commits it: the request must decide on what it
 // wrote. The control registers nothing: the request then reads in its read phase without waiting,
-// and meets the row only in its write phase.
+// and meets the row only in its write phase. Each row stands up a server and a database of its own:
+// what it plants there - the earlier build's process, a trigger, the registration function's
+// lock_timeout - is that database's alone, and each lock it reads is held or waited for by a
+// backend of its own or in its own database, so the rows run beside one another.
 
 // registerEarlierBuildProcess writes a server_processes row as a process of a build before the
 // owner lock protocol leaves it: no owner_lock_protocol, so the column's default 0, which keeps
@@ -147,6 +150,7 @@ func TestACommentResolveIsRefusedOnAnIssueAnEarlierBuildClosesWhileItIsUnderWay(
 	t.Parallel()
 	for _, fleet := range fleetRaceCases {
 		t.Run(fleet.name, func(t *testing.T) {
+			t.Parallel()
 			fixture := newFleetRaceFixture(t, fleet, "Closed meanwhile")
 			comment := createThreadComment(t, fixture.handler, fixture.issueKey, map[string]any{"body": "Resolve this."}, "alice")
 			outcome := runEarlierBuildRace(t, fixture, earlierBuildRace{
@@ -192,6 +196,7 @@ func TestALabelAddedBesideAnEarlierBuildsLabelKeepsBoth(t *testing.T) {
 	t.Parallel()
 	for _, fleet := range fleetRaceCases {
 		t.Run(fleet.name, func(t *testing.T) {
+			t.Parallel()
 			fixture := newFleetRaceFixture(t, fleet, "Labelled meanwhile")
 			outcome := runEarlierBuildRace(t, fixture, earlierBuildRace{
 				send: func(handler http.Handler) *httptest.ResponseRecorder {
@@ -312,6 +317,7 @@ func TestAnEarlierBuildsWriteAfterItArrivesBesideAWriteInFlightIsKept(t *testing
 	t.Parallel()
 	for _, arrival := range earlierBuildArrivals {
 		t.Run(arrival.name, func(t *testing.T) {
+			t.Parallel()
 			fixture := newItemRowFixture(t, testServerOptions{}, "Arrived meanwhile", "A spec.\n")
 			awaitTheGateFree(t, fixture.database, fixture.artifactID)
 			ctx := context.Background()

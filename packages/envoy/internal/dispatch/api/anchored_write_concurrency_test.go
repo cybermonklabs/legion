@@ -42,8 +42,10 @@ func TestConcurrentAnchoredWritesDoNotWedgeTheirPool(t *testing.T) {
 	const maxConns = 4
 	for _, writers := range []int{maxConns, maxConns * 2} {
 		t.Run(fmt.Sprintf("writers=%d", writers), func(t *testing.T) {
+			t.Parallel()
 			// The service's timers run on a fake clock nothing moves, so no settlement runs by
-			// itself and takes a connection of the pool beside the writes.
+			// itself and takes a connection of the pool beside the writes. The pool, its database
+			// and the service are this row's own, so the two rows run beside each other.
 			handler, _, _ := pooledDocumentHandlerWith(t, maxConns, docs.Deps{Clock: clocktest.Held()}, nil)
 			handler = withDeadline(t, handler)
 			issue := createInteractionIssue(t, handler, "TEST", "Anchored concurrency",
