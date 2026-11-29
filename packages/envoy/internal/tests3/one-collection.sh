@@ -70,11 +70,14 @@ fail() {
 # at the shard job's timeout-minutes or go test's -timeout. It is ended by KILL: weed shell catches
 # TERM and exits 0, and busybox's timeout answers its program's own exit, so a shell ended by TERM
 # read as one that succeeded in the SeaweedFS image.
-shell() {
+run_shell() {
   shell_seconds=$1 out=$2
   shift 2
-  printf '%s\n' "$@" | timeout -s KILL "$shell_seconds" weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 > "$out" 2>&1 ||
-    fail "weed shell could not run" "$out"
+  printf '%s\n' "$@" | timeout -s KILL "$shell_seconds" weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 > "$out" 2>&1
+}
+
+shell() {
+  run_shell "$@" || fail "weed shell could not run" "$2"
 }
 
 # master <path> <file>: one request to the master's HTTP port, its answer and any error into file.
@@ -166,9 +169,9 @@ read_back() {
 # 0.2 s after a readiness write that had started at once, so the write grew a collection of its
 # bucket's name. Once the marker's line is logged, the rule before it is in force.
 # SeaweedFS 3.97 can append an event between the subscription's empty read and its wait, missing
-# the reader's wakeup. Issue the same mkdir again if needed: updating the directory also emits an
-# event, which wakes the reader to process buffered changes. Do not grow volumes or rewrite the
-# rule. Limit the retry to the time remaining in within, so it cannot add a separate shell wait.
+# the reader's wakeup. Reissue mkdir each poll while the marker is absent: updating the same
+# directory emits another event without growing volumes or rewriting the rule. Cap the command
+# at the remaining wait. If it fails or is killed, let the marker wait report its own failure.
 marker_logged() {
   grep -q "procesing.*name:\"$marker\"" "$log"
 }
@@ -176,7 +179,7 @@ marker_in_force() {
   marker_logged && return 0
   remaining=$(( deadline - $(date +%s) ))
   [ "$remaining" -gt 0 ] || return 1
-  shell "$remaining" "$work/marker.txt" "fs.mkdir /etc/seaweedfs/$marker"
+  run_shell "$remaining" "$work/marker.txt" "fs.mkdir /etc/seaweedfs/$marker" || :
   marker_logged
 }
 

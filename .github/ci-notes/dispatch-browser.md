@@ -630,7 +630,7 @@ runs too. The wait script (.github/scripts/dispatch-browser-wait-for-store.sh) r
 `prepare` once the S3 port answers and before the first write, and its `check` after the
 readiness object; the step after the browser step runs `check` again over the whole run.
 If the filer does not log the marker that follows its configuration change, `prepare`
-reissues that directory update within the same wait.
+reissues that directory update at each poll within the same wait.
 This wakes a SeaweedFS 3.97 metadata reader that missed the first notification.
 `prepare` still waits for the filer to process the marker before any object is written.
 
