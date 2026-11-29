@@ -1567,7 +1567,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
 
     const fresh = await readSessionAnswers(options);
     expect(fresh.source).toBe("fresh");
-    expect(fresh.text).toContain(`Question: left out at ${CUT}`);
+    expect(fresh.text).toContain(`\nquestion: left out at ${CUT}\n`);
     expect(fresh.text).not.toContain("undefined");
     // The read sent no cut: the token's cut is Dispatch's to apply. It asked by this host's clock,
     // not knowing the cut yet; the answer named it, and the read asked once more, at once, with no
@@ -1581,7 +1581,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     fail = true;
     const carried = await readSessionAnswers(options);
     expect(carried.source).toBe("cache");
-    expect(carried.text).toContain(`Question: left out at ${CUT}`);
+    expect(carried.text).toContain(`\nquestion: left out at ${CUT}\n`);
 
     // A process with no list in memory carries the list answers.json kept, its cut with it.
     const restarted = newSession();
@@ -1589,7 +1589,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     writeFileSync(cacheFile(root, restarted), readFileSync(cacheFile(root, session)));
     const reloaded = await readSessionAnswers({ ...options, session: restarted });
     expect(reloaded.source).toBe("cache");
-    expect(reloaded.text).toContain(`Question: left out at ${CUT}`);
+    expect(reloaded.text).toContain(`\nquestion: left out at ${CUT}\n`);
   });
 
   test("a named omission neither shows another cut's list nor overwrites its cache", async () => {
@@ -1695,7 +1695,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
       now: () => NOW,
     });
     expect(read.source).toBe("cache");
-    expect(read.text).toContain("Question: left out by Dispatch");
+    expect(read.text).toContain("\nquestion: left out by Dispatch\n");
   });
 
   // A replay reader (R10 of dispatch://INFRA-3786) runs an agent under such a token on a host

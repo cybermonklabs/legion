@@ -25,6 +25,9 @@ body: |-
   close their block or stand as one of the list's own lines, and each block's tag also steps past
   the tags in everything before it in the list. An issue's title or a token's name stays on its
   line, because each run of white space in it, a new line included, prints as one space.
+  The list prints an ask's question that Dispatch left out as the field line
+  `question: left out at <cut>` (or `question: left out by Dispatch`, for a list that names no cut),
+  in place of the `Question:` line that it printed before.
   The open-asks list (`formatOpenAsksSummary`, which claude-envoy's SessionStart hooks print into
   the session's context) keeps each ask on its row: each run of white space in an issue's title, a
   document's name or a question prints as one space. So does each run in a picture's name and in

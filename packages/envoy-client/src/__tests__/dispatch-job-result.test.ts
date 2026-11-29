@@ -1526,12 +1526,14 @@ describe("dispatch result --project, as a CI job writes it", () => {
         '"p\\r::warning::cr"',
         "p ::warning::cr",
       ],
+      // The excerpt puts the text on one line (`oneLine`), which makes U+0085, a line break, one
+      // space with the white space around it.
       [
         "control characters",
         "p\u001b[2K\u000b\u0085::error::c",
         "p\\x1b[2K\\v\\u0085::error::c",
         '"p\\u001b[2K\\u000b\\u0085::error::c"',
-        "p\\x1b[2K \\u0085::error::c",
+        "p\\x1b[2K ::error::c",
       ],
       ["an error command", "::error::x", "::error::x", '"::error::x"', "::error::x"],
       [

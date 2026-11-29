@@ -20,7 +20,7 @@ const (
 	projectPauseWayBackSection = "Rolling back the project pause"
 	// projectPauseWayBackMark is the line that deletes each pause's stop, which no other rollback's
 	// block carries.
-	projectPauseWayBackMark = "delete from outbox where kind = 'supervise' and payload->>'op' = 'pause_stop';"
+	projectPauseWayBackMark = "delete from outbox where kind = 'supervise' and payload->>'op' = 'pause_stop' and split_part(issue, '-', 1) = '<KEY>';"
 )
 
 // The guide's way back of the release that pauses a project is the block the migration's header
