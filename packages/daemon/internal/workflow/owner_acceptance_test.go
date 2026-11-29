@@ -346,6 +346,43 @@ func TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T)
 	}
 }
 
+// A root's own architect is the owner of the root's acceptance, as a child's own architect is of
+// the child's, and nothing else starts it while the root waits in accepting. So each failure of its
+// claim while the root stands at its own acceptance:owner queues, in the fact's one transaction,
+// the plain start of that same claim and one worker-died, with its copy to the controller, whose
+// reason says the daemon starts it again now. The fourth failure does the same as the first.
+//
+// The control: the notice-only branch of claimFailed for a tree's architect, as at ed23d08a, queues
+// no start.
+func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := acceptingRoot(t, pool)
+	engine := stepEngine(nil)
+	for n := 1; n <= 4; n++ {
+		applyOwned(t, pool, engine, "root-owner-failed:"+string(rune('0'+n)),
+			intake.ClaimFailed{Issue: root.Key, Role: claim.RoleArchitect, Reason: "the launch failed", Cause: supervise.CauseDied})
+		starts := roleStartsOf(t, pool, root.Key, claim.RoleArchitect)
+		if len(starts) != 1 || starts[0].Op != "start" || starts[0].Tree != root.Key || starts[0].Generation != root.Generation ||
+			starts[0].Phase != "" || starts[0].Task != "" || starts[0].FreshSession {
+			t.Fatalf("failure %d queued the architect starts %+v, want the one plain start of %s's architect", n, starts, root.Key)
+		}
+		died := noticesOf(t, pool, root.Key, "worker-died")
+		if len(died) != 1 || !strings.Contains(died[0].Reason, "the daemon starts it again now") {
+			t.Fatalf("failure %d told the worker-died notices %+v, want one that says the daemon starts it again now", n, died)
+		}
+		var controller int
+		if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'controller_notice'
+			and payload->>'kind' = 'worker-died'`, root.Key).Scan(&controller); err != nil || controller != 1 {
+			t.Fatalf("failure %d told the controller %d worker-died notices (%v), want one", n, controller, err)
+		}
+		execSQL(t, pool, `delete from outbox where issue = $1 and kind in ('supervise', 'notice', 'controller_notice')`, root.Key)
+	}
+	if got := issueAt(t, pool, root.Key); got != phase.Accepting {
+		t.Fatalf("%s stands at %s after four failures of its architect, want accepting", root.Key, got)
+	}
+}
+
 // The architect above stops a child's own architect that fails at each start of its acceptance.
 // After the fourth failure, its stop_task of the child's task at acceptance:owner is taken and the
 // task is held task-stopped, and the next failure of the owner's claim queues no start and no

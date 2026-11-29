@@ -10,14 +10,20 @@ body: |-
     `worker_silence_minutes`, and at the fire of the backstop that the release of the architect's
     pod now arms at its acceptance; the first wake tick after the boot arms that backstop for an
     architect an earlier release released with none. An architect whose last report explains its
-    wait is told only after that report's next reminder. A child's own architect that fails at its
-    acceptance is started again at once, each time, until the architect above stops the task.
+    wait is told only after that report's next reminder. The owner's silence runs from the later of
+    its last step and the end of the run's last `owner-step`, told or finished undelivered, so a
+    notice that reached no turn, or that the listener refused, is told once more after the bound.
+    A child's or a root's own architect that fails at its acceptance is started again at once,
+    each time, until the architect above or the controller stops the task. The first wake tick
+    after the boot also repairs an acceptance that an earlier release left with no owner at work:
+    a run it started under the architect above ends `stopped` and starts again under the owner,
+    and an owner it left failed is started again; each repair is told to the owner.
     Each telling again logs `workflow: the owner of an acceptance that no turn heard is told it
     again`. Every publish of the daemon sends `"handoff": false`, so the Envoy listener hands no
     notice to a stopped agent's daemon, whose 200 would read as a notice its owner heard.
-    Migration `20261128211638_step_owner_told` adds `step_starts.owner_told_launch` and
-    `step_starts.owner_told_session`; a rollback runs the steps of "Rolling back below the release
-    whose owner does a step" in docs/kubernetes.md.
+    Migration `20261128211638_step_owner_told` adds `step_starts.owner_told_launch`,
+    `step_starts.owner_told_session` and `step_starts.owner_notice_ended_at`; a rollback runs the
+    steps of "Rolling back below the release whose owner does a step" in docs/kubernetes.md.
 time: 2026-11-28T22:45:00Z
 custom:
     Issue: INFRA-4382
