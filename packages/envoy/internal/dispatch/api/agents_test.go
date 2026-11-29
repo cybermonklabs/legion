@@ -304,6 +304,7 @@ func TestAgentsReportsListenerUnavailable(t *testing.T) {
 		"unconfigured": func(*testing.T) string { return "" },
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			response := dispatchRequest(t, agentsHandler(t, envoyURL(t)), http.MethodGet, "/api/v1/agents", nil, "alice")
 			if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
 				t.Fatalf("status %d: %s", response.Code, response.Body.String())

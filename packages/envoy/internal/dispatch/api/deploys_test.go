@@ -86,34 +86,26 @@ func TestADeployRouteRefusesBadFieldsBeforeWriting(t *testing.T) {
 	rig := newAfterMergeRig(t)
 	for _, test := range []struct {
 		// name is the subtest's name where it cannot be the field and its value, for a value that
-		// at reads off the clock.
+		// is read off the clock.
 		name  string
 		field string
 		value any
-		// at builds the value in the subtest, at its request, in place of value.
-		at func(t *testing.T) any
 	}{
 		{field: "repo", value: "not-a-repository"}, {field: "program", value: "legion-ACME"}, {field: "program", value: ""},
 		{field: "program", value: strings.Repeat("a", 65)}, {field: "commit", value: "not-a-commit"},
 		{field: "commit", value: strings.Repeat("A", 40)},
 		// The route refuses a deployed_at more than five minutes past its own clock
-		// (results_deploys.go); this one is past that allowance by what is left of the run, so it
-		// stays past it however late the request reaches the route.
-		{name: "deployed_at more than five minutes in the future", field: "deployed_at", at: func(t *testing.T) any {
-			return time.Now().UTC().Add(5*time.Minute + runLeft(t))
-		}},
+		// (results_deploys.go); this one, built with the table, is past that allowance by what is
+		// left of the run, so it stays past it however late the request reaches the route.
+		{name: "deployed_at more than five minutes in the future", field: "deployed_at", value: time.Now().UTC().Add(5*time.Minute + runLeft(t))},
 	} {
 		name := test.name
 		if name == "" {
 			name = test.field + fmt.Sprint(test.value)
 		}
 		t.Run(name, func(t *testing.T) {
-			value := test.value
-			if test.at != nil {
-				value = test.at(t)
-			}
 			body := deployBody("renderer", afterMergeC1)
-			body[test.field] = value
+			body[test.field] = test.value
 			response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/deploys", body, "alice")
 			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "DEPLOY_INPUT") {
 				t.Fatalf("bad %s answered %d: %s, want DEPLOY_INPUT", test.field, response.Code, response.Body)

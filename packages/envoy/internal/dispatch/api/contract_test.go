@@ -178,7 +178,11 @@ func newContractRig(t *testing.T) *contractRig {
 	documentService := docs.New(docs.Deps{
 		Store: dispatchDB, Events: events.NewBroker(), Origins: testOrigins, Clock: clocktest.Held(),
 	})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+	t.Cleanup(func() {
+		if err := docstest.Shutdown(t, context.Background(), documentService); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
 	seedPeople(t, dispatchDB, contractApprover, contractOther)
 	deps, err := NewDeps(DepsInput{
 		Store: dispatchDB, Identity: headerIdentity(dispatchDB),

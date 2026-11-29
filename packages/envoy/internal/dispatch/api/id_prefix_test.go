@@ -800,20 +800,12 @@ func TestTheQuestionMapRouteAnswersEverySourceKind(t *testing.T) {
 	// The create path seeds the spec through the document service and queues that document's
 	// settlement once its transaction commits, after the response (issue_create.go,
 	// Docs.ScheduleSettlement); a settlement writes a version of its own wherever the document
-	// reads differently from the newest one. Wait for it here, because without this wait it can
-	// commit after the version seeded below, which the document does not hold: it then writes
-	// the create path's spec over that version, and the newest version is a spec with no
-	// `:::ask{#q1}` block: the question map is empty and every read in this test answers 200
-	// with no questions. The settlement runs on a timer of the document service's clock, a fake
-	// here, and that timer is the one the create arms on it (scheduleSettleAfterLocked): the test
-	// waits until it is armed, moves the fake to the deadline that wait answers to run it, and then
-	// waits until the document owes no settlement. The move is to the timer's own deadline, not by
-	// the settle delay the server was built with; it is never back, since a held fake's Now follows
-	// the wall clock, which may already be past that deadline, and Advance refuses a negative span.
-	due := settle.AwaitArmed(t, fmt.Sprintf("the settlement timer of spec %s that the create path arms (Docs.ScheduleSettlement), "+
-		"the one timer the create arms on the document service's clock", issue.PrimaryArtifactID), 1)[0]
-	settle.Advance(max(0, due.Sub(settle.Now())))
-	awaitSettled(t, database, issue.PrimaryArtifactID)
+	// reads differently from the newest one. Run it and wait for it here, because without this
+	// wait it can commit after the version seeded below, which the document does not hold: it
+	// then writes the create path's spec over that version, and the newest version is a spec with
+	// no `:::ask{#q1}` block: the question map is empty and every read in this test answers 200
+	// with no questions.
+	runCreatedSpecSettlement(t, settle, database, issue.PrimaryArtifactID)
 	seedExec(t, database, "a version declaring a question block", `
 		insert into artifact_versions (artifact_id, number, markdown)
 		values ($1::uuid, (select coalesce(max(number), 0) + 1 from artifact_versions where artifact_id = $1::uuid), $2)
@@ -901,14 +893,10 @@ func TestTheQuestionMapRouteReadsEveryUuidSpellingAsTheCanonicalID(t *testing.T)
 	settle := clocktest.Held()
 	handler, database, _ := newTestServer(t, testServerOptions{documentClock: settle})
 	issue := createInteractionIssue(t, handler, "QMU", "A spec with a question", "# Spec\n\nA passage.")
-	// Wait for the settlement the create path queues for this spec, as the seed below writes a
-	// version over it; TestTheQuestionMapRouteAnswersEverySourceKind's comment above says why a
-	// settlement that commits later empties the question map this test reads, and why the test
-	// runs it by moving the document service's fake clock to the deadline the create armed.
-	due := settle.AwaitArmed(t, fmt.Sprintf("the settlement timer of spec %s that the create path arms (Docs.ScheduleSettlement), "+
-		"the one timer the create arms on the document service's clock", issue.PrimaryArtifactID), 1)[0]
-	settle.Advance(max(0, due.Sub(settle.Now())))
-	awaitSettled(t, database, issue.PrimaryArtifactID)
+	// Run and wait for the settlement the create path queues for this spec, as the seed below
+	// writes a version over it; TestTheQuestionMapRouteAnswersEverySourceKind's comment above says
+	// why a settlement that commits later empties the question map this test reads.
+	runCreatedSpecSettlement(t, settle, database, issue.PrimaryArtifactID)
 	seedExec(t, database, "a version declaring a question block", `
 		insert into artifact_versions (artifact_id, number, markdown)
 		values ($1::uuid, (select coalesce(max(number), 0) + 1 from artifact_versions where artifact_id = $1::uuid), $2)
@@ -962,6 +950,22 @@ func TestTheQuestionMapRouteReadsEveryUuidSpellingAsTheCanonicalID(t *testing.T)
 				written, missing.Code, missing.Body.String())
 		}
 	}
+}
+
+// runCreatedSpecSettlement runs the settlement the create path queued for spec and waits until
+// the spec owes no settlement. The settlement runs on a timer of the document service's clock,
+// the fake settle, and that timer is the one the create arms on it (Docs.ScheduleSettlement,
+// scheduleSettleAfterLocked): the helper waits until it is armed, moves the fake to the deadline
+// that wait answers to run it, and then waits until the document owes no settlement. The move is
+// to the timer's own deadline, not by the settle delay the server was built with; it is never
+// back, since a held fake's Now follows the wall clock, which may already be past that deadline,
+// and Advance refuses a negative span.
+func runCreatedSpecSettlement(t *testing.T, settle *clocktest.Fake, database *store.Store, spec string) {
+	t.Helper()
+	due := settle.AwaitArmed(t, fmt.Sprintf("the settlement timer of spec %s that the create path arms (Docs.ScheduleSettlement), "+
+		"the one timer the create arms on the document service's clock", spec), 1)[0]
+	settle.Advance(max(0, due.Sub(settle.Now())))
+	awaitSettled(t, database, spec)
 }
 
 // `?to=` and `?from=` carry the other query-string id of these two routes, an item id inside a
