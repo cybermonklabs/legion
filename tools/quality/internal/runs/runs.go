@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
+	"github.com/sjawhar/legion/tools/quality/internal/textout"
 )
 
 // Floor is the count of the hour's API calls the command leaves to other sessions: it fetches
@@ -189,6 +190,7 @@ func Run(ctx context.Context, opts Options) error {
 			}
 		}
 	})
+	p := textout.Printer{W: opts.Out}
 	for _, tool := range census.ToolNames {
 		var selected, failedPRs, skippedPRs []string
 		var newCount, fixedCount int
@@ -213,11 +215,14 @@ func Run(ctx context.Context, opts Options) error {
 			}
 		}
 		median, largest := spread(times)
-		fmt.Fprintf(opts.Out, "%s: selected in %d pull requests%s, FAILED in %d%s, skipped in %d%s, new %d, fixed %d, time median %s largest %s\n",
+		p.Printf("%s: selected in %d pull requests%s, FAILED in %d%s, skipped in %d%s, new %d, fixed %d, time median %s largest %s\n",
 			tool, len(selected), names(selected), len(failedPRs), names(failedPRs), len(skippedPRs), names(skippedPRs),
 			newCount, fixedCount, median, largest)
 	}
-	fmt.Fprintf(opts.Out, "fetched %d, stored %d, not fetched %d\n", fetched, storedCount, notFetched)
+	p.Printf("fetched %d, stored %d, not fetched %d\n", fetched, storedCount, notFetched)
+	if p.Err != nil {
+		return fmt.Errorf("write runs: %w", p.Err)
+	}
 	return nil
 }
 
@@ -276,7 +281,9 @@ func fetchOne(ctx context.Context, opts Options, b *budget, a listed) error {
 			return err
 		}
 		data, err := io.ReadAll(rc)
-		rc.Close()
+		if closeErr := rc.Close(); err == nil {
+			err = closeErr
+		}
 		if err != nil {
 			return err
 		}

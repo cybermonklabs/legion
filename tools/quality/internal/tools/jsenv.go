@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,7 +51,11 @@ func NpmTools(ctx context.Context, env run.Env) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(staging)
+	defer func() {
+		if err := os.RemoveAll(staging); err != nil {
+			log.Printf("quality: remove npm staging directory %s: %v", staging, err)
+		}
+	}()
 	if err := os.WriteFile(filepath.Join(staging, "package.json"), manifest, 0o644); err != nil {
 		return "", err
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,26 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 	"github.com/sjawhar/legion/tools/quality/internal/tools"
 )
+
+type failingOutput struct{ err error }
+
+func (w failingOutput) Write([]byte) (int, error) { return 0, w.err }
+
+func TestCensusCommandExitsOneWhenStdoutFails(t *testing.T) {
+	repo := testgit.Init(t, map[string]string{
+		".gitattributes": ".gitattributes quality-class=config\n*.sh quality-class=shell\n",
+		"x.sh":           "echo\n",
+	})
+	writeErr := errors.New("stdout write failed")
+	var stderr bytes.Buffer
+	code := execute([]string{"census", "--repo", repo}, failingOutput{err: writeErr}, &stderr)
+	if code != 1 {
+		t.Fatalf("exit %d, want 1; stderr %q", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), writeErr.Error()) {
+		t.Errorf("stderr %q does not name the write error %v", stderr.String(), writeErr)
+	}
+}
 
 // fakeTool is a tool of the report whose Run a test decides. With no run set, it finds one
 // finding on each file of the side.
@@ -264,8 +285,10 @@ func waitAPI(t *testing.T, wait time.Duration, status int) (func(string) string,
 			return
 		}
 		created := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
-		fmt.Fprintf(w, `{"jobs":[{"runner_name":"runner-9","created_at":%q,"started_at":%q}]}`,
-			created.Format(time.RFC3339), created.Add(wait).Format(time.RFC3339))
+		if _, err := fmt.Fprintf(w, `{"jobs":[{"runner_name":"runner-9","created_at":%q,"started_at":%q}]}`,
+			created.Format(time.RFC3339), created.Add(wait).Format(time.RFC3339)); err != nil {
+			t.Errorf("write jobs response: %v", err)
+		}
 	}))
 	t.Cleanup(srv.Close)
 	env := map[string]string{

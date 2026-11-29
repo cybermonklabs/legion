@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 	"github.com/sjawhar/legion/tools/quality/internal/report"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
+	"github.com/sjawhar/legion/tools/quality/internal/textout"
 	"github.com/sjawhar/legion/tools/quality/internal/tools"
 )
 
@@ -132,7 +134,11 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	if err != nil {
 		return false, err
 	}
-	defer os.RemoveAll(temp)
+	defer func() {
+		if err := os.RemoveAll(temp); err != nil {
+			log.Printf("quality: remove report directory %s: %v", temp, err)
+		}
+	}()
 
 	// The head side is the work tree when it is checked out at the head, as in CI; else a
 	// worktree of its own.
@@ -142,7 +148,11 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 		if err := gitx.AddWorktree(repo, head, headRoot); err != nil {
 			return false, err
 		}
-		defer gitx.RemoveWorktree(repo, headRoot)
+		defer func() {
+			if err := gitx.RemoveWorktree(repo, headRoot); err != nil {
+				log.Printf("quality: remove head worktree %s: %v", headRoot, err)
+			}
+		}()
 	}
 	c, err := census.Check(headRoot)
 	if err != nil {
@@ -203,7 +213,11 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 			if err := gitx.AddWorktree(repo, base, env.BaseRoot); err != nil {
 				return false, err
 			}
-			defer gitx.RemoveWorktree(repo, env.BaseRoot)
+			defer func() {
+				if err := gitx.RemoveWorktree(repo, env.BaseRoot); err != nil {
+					log.Printf("quality: remove base worktree %s: %v", env.BaseRoot, err)
+				}
+			}()
 		}
 	}
 	passed := fmt.Sprintf("the report's %s deadline passed", shortDuration(f.deadline))
@@ -227,8 +241,9 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	if err := os.WriteFile(filepath.Join(out, "summary.md"), []byte(summary), 0o644); err != nil {
 		return false, err
 	}
+	p := textout.Printer{W: stdout}
 	if f.summary == "" {
-		fmt.Fprint(stdout, summary)
+		p.Printf("%s", summary)
 	} else {
 		file, err := os.OpenFile(f.summary, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 		if err != nil {
@@ -243,7 +258,10 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 		}
 	}
 	if f.out == "" {
-		fmt.Fprintf(stdout, "\nreport.json and summary.md are in %s\n", out)
+		p.Printf("\nreport.json and summary.md are in %s\n", out)
+	}
+	if p.Err != nil {
+		return false, fmt.Errorf("write report summary: %w", p.Err)
 	}
 	return report.Failed(r), nil
 }

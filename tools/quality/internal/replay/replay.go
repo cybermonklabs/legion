@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
+	"github.com/sjawhar/legion/tools/quality/internal/textout"
 )
 
 // emptyTree is Git's empty tree: check-attr with it as --source reads no .gitattributes of any
@@ -135,7 +136,8 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	res.AddedPaths = len(added)
-	fmt.Fprintf(opts.Out, "window %s to %s, start commit %s, %d commits read\n", opts.Since.Format(time.RFC3339), opts.Until.Format(time.RFC3339), res.Start, res.Commits)
+	p := textout.Printer{W: opts.Out}
+	p.Printf("window %s to %s, start commit %s, %d commits read\n", opts.Since.Format(time.RFC3339), opts.Until.Format(time.RFC3339), res.Start, res.Commits)
 	if slices.Contains(opts.Stops, "census") {
 		if res.AddedPaths == 0 {
 			return res, errors.New("UNKNOWN: the window's commits add no path, so the census stop read nothing")
@@ -151,15 +153,18 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 				res.CensusRefused = append(res.CensusRefused, Refusal{PullRequest: pr(c.subject), Commit: c.sha, Paths: unclassified})
 			}
 		}
-		fmt.Fprintf(opts.Out, "census stop: %d added or renamed paths classified, %d of %d pull requests refused\n", res.AddedPaths, len(res.CensusRefused), res.Commits)
+		p.Printf("census stop: %d added or renamed paths classified, %d of %d pull requests refused\n", res.AddedPaths, len(res.CensusRefused), res.Commits)
 		for _, r := range res.CensusRefused {
-			fmt.Fprintf(opts.Out, "  %s %s: %s\n", label(r), short(r.Commit), strings.Join(r.Paths, ", "))
+			p.Printf("  %s %s: %s\n", label(r), short(r.Commit), strings.Join(r.Paths, ", "))
 		}
 	}
 	if slices.Contains(opts.Stops, "shellcheck") {
-		if err := shellCheckStop(ctx, opts, commits, changes, classes, &res); err != nil {
+		if err := shellCheckStop(ctx, opts, commits, changes, classes, &res, &p); err != nil {
 			return res, err
 		}
+	}
+	if p.Err != nil {
+		return res, fmt.Errorf("write replay: %w", p.Err)
 	}
 	return res, nil
 }
@@ -186,7 +191,7 @@ func StartCensus(head []byte, exists func(path string) bool) []byte {
 	return out.Bytes()
 }
 
-func shellCheckStop(ctx context.Context, opts Options, commits []commit, changes [][]change, classes map[string]string, res *Result) error {
+func shellCheckStop(ctx context.Context, opts Options, commits []commit, changes [][]change, classes map[string]string, res *Result, p *textout.Printer) error {
 	// One tree holds every copy the stop reads: <i>/new/<path> is the commit's copy and
 	// <i>/old/<path> the parent's, so ShellCheck runs over all of them at once.
 	root := filepath.Join(opts.Temp, "shellcheck")
@@ -260,11 +265,11 @@ func shellCheckStop(ctx context.Context, opts Options, commits []commit, changes
 			res.ShellCheckRefused = append(res.ShellCheckRefused, r)
 		}
 	}
-	fmt.Fprintf(opts.Out, "ShellCheck stop: %d shell files checked, %d of %d pull requests refused\n", res.ShellFiles, len(res.ShellCheckRefused), res.Commits)
+	p.Printf("ShellCheck stop: %d shell files checked, %d of %d pull requests refused\n", res.ShellFiles, len(res.ShellCheckRefused), res.Commits)
 	for _, r := range res.ShellCheckRefused {
-		fmt.Fprintf(opts.Out, "  %s %s: %d new, %d already present\n", label(r), short(r.Commit), r.New, r.Present)
+		p.Printf("  %s %s: %d new, %d already present\n", label(r), short(r.Commit), r.New, r.Present)
 		for _, e := range r.Errors {
-			fmt.Fprintf(opts.Out, "    %s\n", e)
+			p.Printf("    %s\n", e)
 		}
 	}
 	return nil

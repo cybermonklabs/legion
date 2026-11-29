@@ -34,11 +34,19 @@ func fakeAPI(t *testing.T, pages [][]fakeJob, asked *[]string) *httptest.Server 
 			return
 		}
 		page := 1
-		fmt.Sscan(r.URL.Query().Get("page"), &page)
+		if value := r.URL.Query().Get("page"); value != "" {
+			if _, err := fmt.Sscan(value, &page); err != nil {
+				t.Errorf("read page %q: %v", value, err)
+				http.Error(w, "invalid page", http.StatusBadRequest)
+				return
+			}
+		}
 		if page < len(pages) {
 			w.Header().Set("Link", fmt.Sprintf(`<%s%s?per_page=100&page=%d>; rel="next"`, srv.URL, r.URL.Path, page+1))
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"jobs": pages[page-1]})
+		if err := json.NewEncoder(w).Encode(map[string]any{"jobs": pages[page-1]}); err != nil {
+			t.Errorf("write jobs response: %v", err)
+		}
 	}))
 	t.Cleanup(srv.Close)
 	return srv

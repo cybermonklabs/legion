@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
+	"github.com/sjawhar/legion/tools/quality/internal/textout"
 )
 
 func main() {
@@ -37,18 +38,21 @@ func execute(args []string, stdout, stderr io.Writer) int {
 	root.SetArgs(args)
 	err := root.Execute()
 	var usage usageError
+	code := 1
 	switch {
 	case err == nil:
 		return 0
 	case errors.As(err, &usage):
-		fmt.Fprintf(stderr, "quality: %v\n", err)
-		return 2
+		code = 2
 	case errors.Is(err, failed{}):
 		return 1
-	default:
-		fmt.Fprintf(stderr, "quality: %v\n", err)
+	}
+	p := textout.Printer{W: stderr}
+	p.Printf("quality: %v\n", err)
+	if p.Err != nil {
 		return 1
 	}
+	return code
 }
 
 func newRoot(stdout, stderr io.Writer) *cobra.Command {
@@ -95,26 +99,34 @@ func newCensus(stdout, stderr io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			p := textout.Printer{W: stdout}
 			for _, class := range census.Table() {
 				n := c.Counts[class.Name]
 				if n == 0 {
 					continue
 				}
 				if len(class.Tools) > 0 {
-					fmt.Fprintf(stdout, "%s\t%d\ttools: %s\n", class.Name, n, strings.Join(class.Tools, ", "))
+					p.Printf("%s\t%d\ttools: %s\n", class.Name, n, strings.Join(class.Tools, ", "))
 				} else {
-					fmt.Fprintf(stdout, "%s\t%d\treason: %s\n", class.Name, n, class.Reason)
+					p.Printf("%s\t%d\treason: %s\n", class.Name, n, class.Reason)
 				}
 			}
-			fmt.Fprintln(stdout, c.Line())
+			p.Printf("%s\n", c.Line())
+			if p.Err != nil {
+				return fmt.Errorf("write census: %w", p.Err)
+			}
 			if len(c.Unclassified) == 0 && len(c.Unknown) == 0 {
 				return nil
 			}
-			for _, p := range c.Unclassified {
-				fmt.Fprintf(stderr, "no quality-class: %s\n", p)
+			p.W = stderr
+			for _, path := range c.Unclassified {
+				p.Printf("no quality-class: %s\n", path)
 			}
 			for _, value := range sortedKeys(c.Unknown) {
-				fmt.Fprintf(stderr, "quality-class=%s, which no class of the table is, on: %s\n", value, strings.Join(c.Unknown[value], ", "))
+				p.Printf("quality-class=%s, which no class of the table is, on: %s\n", value, strings.Join(c.Unknown[value], ", "))
+			}
+			if p.Err != nil {
+				return fmt.Errorf("write census refusals: %w", p.Err)
 			}
 			return failed{}
 		},

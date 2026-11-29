@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/tools/quality/internal/plant"
+	"github.com/sjawhar/legion/tools/quality/internal/textout"
 )
 
 func newPlant(stdout io.Writer) *cobra.Command {
@@ -29,8 +30,12 @@ func newPlant(stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			printer := textout.Printer{W: stdout}
 			for _, p := range sortedKeys(files) {
-				fmt.Fprintf(stdout, "planted %s\n", p)
+				printer.Printf("planted %s\n", p)
+			}
+			if printer.Err != nil {
+				return fmt.Errorf("write planted paths: %w", printer.Err)
 			}
 			return nil
 		},

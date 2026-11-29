@@ -57,7 +57,9 @@ func Wait(ctx context.Context, client *http.Client, q Query) (time.Duration, err
 			return 0, err
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-		resp.Body.Close()
+		if closeErr := resp.Body.Close(); err == nil {
+			err = closeErr
+		}
 		if err != nil {
 			return 0, err
 		}

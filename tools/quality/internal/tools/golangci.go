@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"maps"
 	"os"
 	"path"
@@ -148,7 +149,11 @@ func golangciWorkUsesAt(ctx context.Context, env run.Env, rev, work string) ([]s
 	if err != nil {
 		return nil, err
 	}
-	defer os.Remove(copied.Name())
+	defer func() {
+		if err := os.Remove(copied.Name()); err != nil {
+			log.Printf("quality: remove temporary workspace %s: %v", copied.Name(), err)
+		}
+	}()
 	_, err = copied.Write(out.Stdout)
 	if closeErr := copied.Close(); err == nil {
 		err = closeErr
@@ -350,7 +355,11 @@ func golangciRunCall(ctx context.Context, env run.Env, bin, config, root string,
 	if err != nil {
 		return nil, err
 	}
-	defer os.Remove(report.Name())
+	defer func() {
+		if err := os.Remove(report.Name()); err != nil {
+			log.Printf("quality: remove temporary linter report %s: %v", report.Name(), err)
+		}
+	}()
 	if err := report.Close(); err != nil {
 		return nil, err
 	}
@@ -437,7 +446,11 @@ func golangciInstall(ctx context.Context, env run.Env) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(staging)
+	defer func() {
+		if err := os.RemoveAll(staging); err != nil {
+			log.Printf("quality: remove linter staging directory %s: %v", staging, err)
+		}
+	}()
 	out, err := command(ctx, staging, []string{"GOBIN=" + staging, "GOWORK=off", "GOFLAGS="}, "go", "install", golangciPackage+"@"+GolangciVersion)
 	if err != nil {
 		return "", err

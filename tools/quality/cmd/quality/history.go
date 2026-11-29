@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -95,7 +96,11 @@ func newReplay(stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			defer os.RemoveAll(temp)
+			defer func() {
+				if err := os.RemoveAll(temp); err != nil {
+					log.Printf("quality: remove replay directory %s: %v", temp, err)
+				}
+			}()
 			_, err = replay.Run(cmd.Context(), replay.Options{
 				Repo: dir, Ref: "origin/main", Since: from, Until: to, Stops: chosen, Census: censusFile,
 				ShellCheck: replay.DockerShellCheck(tools.ShellCheckImage), Temp: temp, Out: stdout,

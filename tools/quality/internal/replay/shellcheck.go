@@ -46,7 +46,7 @@ func DockerShellCheck(image string) ShellCheck {
 				cmd.Stderr = &stderr
 				err := cmd.Run()
 				var exitErr *exec.ExitError
-				if err != nil && !(errors.As(err, &exitErr) && exitErr.ExitCode() == 1) {
+				if err != nil && (!errors.As(err, &exitErr) || exitErr.ExitCode() != 1) {
 					mu.Lock()
 					errs = append(errs, fmt.Errorf("docker run %s shellcheck: %v: %s", image, err, strings.TrimSpace(stderr.String())))
 					mu.Unlock()

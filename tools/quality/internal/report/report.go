@@ -5,6 +5,7 @@ package report
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -43,7 +44,7 @@ type Report struct {
 
 // WriteJSON writes r to path as indented JSON, through a temporary file in the same directory,
 // so a reader never finds half a report. An empty Schema is written as Schema; another is refused.
-func WriteJSON(path string, r Report) error {
+func WriteJSON(path string, r Report) (err error) {
 	if r.Schema == "" {
 		r.Schema = Schema
 	}
@@ -62,12 +63,18 @@ func WriteJSON(path string, r Report) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
-		tmp.Close()
-		return err
+	defer func() {
+		if err != nil {
+			if removeErr := os.Remove(tmp.Name()); removeErr != nil {
+				log.Printf("quality: remove temporary report %s: %v", tmp.Name(), removeErr)
+			}
+		}
+	}()
+	_, err = tmp.Write(append(data, '\n'))
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
 	}
-	if err := tmp.Close(); err != nil {
+	if err != nil {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/tools/quality/internal/textout"
 )
 
 // The fake gh: this test binary, run with QUALITY_FAKE_GH naming a file of answers. It answers
@@ -47,9 +49,17 @@ func fakeGH(spec string, args []string) int {
 	}
 	path := args[2]
 	if log := os.Getenv("QUALITY_FAKE_GH_LOG"); log != "" {
-		f, _ := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-		fmt.Fprintln(f, path)
-		f.Close()
+		f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			return 2
+		}
+		_, err = fmt.Fprintln(f, path)
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return 2
+		}
 	}
 	a, ok := answers[path]
 	if !ok {
@@ -57,15 +67,21 @@ func fakeGH(spec string, args []string) int {
 	}
 	body := []byte(a.Body)
 	if a.BodyFile != "" {
-		body, _ = os.ReadFile(a.BodyFile)
+		body, err = os.ReadFile(a.BodyFile)
+		if err != nil {
+			return 2
+		}
 	}
-	fmt.Printf("HTTP/2.0 %d %s\n", a.Status, "status")
-	fmt.Print("Content-Type: application/json\r\n")
+	p := textout.Printer{W: os.Stdout}
+	p.Printf("HTTP/2.0 %d %s\n", a.Status, "status")
+	p.Printf("Content-Type: application/json\r\n")
 	if a.Remaining != "" {
-		fmt.Printf("X-Ratelimit-Remaining: %s\r\n", a.Remaining)
+		p.Printf("X-Ratelimit-Remaining: %s\r\n", a.Remaining)
 	}
-	fmt.Print("\r\n")
-	os.Stdout.Write(body)
+	p.Printf("\r\n%s", body)
+	if p.Err != nil {
+		return 2
+	}
 	if a.Status >= 400 {
 		return 1
 	}
@@ -97,7 +113,10 @@ func art(id, run int64, created string) artifact {
 }
 
 func (f *fixture) list(remaining string, arts ...artifact) {
-	body, _ := json.Marshal(map[string]any{"total_count": len(arts), "artifacts": arts})
+	body, err := json.Marshal(map[string]any{"total_count": len(arts), "artifacts": arts})
+	if err != nil {
+		f.t.Fatal(err)
+	}
 	f.answers[listPath] = fakeAnswer{Status: 200, Remaining: remaining, Body: string(body)}
 }
 
@@ -105,9 +124,16 @@ func (f *fixture) list(remaining string, arts ...artifact) {
 func (f *fixture) zipOf(id int64, report string) {
 	var buf bytes.Buffer
 	w := zip.NewWriter(&buf)
-	file, _ := w.Create("report.json")
-	file.Write([]byte(report))
-	w.Close()
+	file, err := w.Create("report.json")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := file.Write([]byte(report)); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		f.t.Fatal(err)
+	}
 	name := filepath.Join(f.dir, fmt.Sprintf("art-%d.zip", id))
 	if err := os.WriteFile(name, buf.Bytes(), 0o644); err != nil {
 		f.t.Fatal(err)
@@ -118,7 +144,10 @@ func (f *fixture) zipOf(id int64, report string) {
 func (f *fixture) run(since time.Time) (string, string, error) {
 	f.t.Helper()
 	spec := filepath.Join(f.dir, "answers.json")
-	data, _ := json.Marshal(f.answers)
+	data, err := json.Marshal(f.answers)
+	if err != nil {
+		f.t.Fatal(err)
+	}
 	if err := os.WriteFile(spec, data, 0o644); err != nil {
 		f.t.Fatal(err)
 	}
@@ -126,10 +155,13 @@ func (f *fixture) run(since time.Time) (string, string, error) {
 	f.t.Setenv("QUALITY_FAKE_GH", spec)
 	f.t.Setenv("QUALITY_FAKE_GH_LOG", log)
 	var out bytes.Buffer
-	err := Run(context.Background(), Options{
+	err = Run(context.Background(), Options{
 		Repo: "acme/repo", Since: since, Store: filepath.Join(f.dir, "store"), GH: os.Args[0], Out: &out,
 	})
-	asked, _ := os.ReadFile(log)
+	asked, readErr := os.ReadFile(log)
+	if readErr != nil {
+		f.t.Fatal(readErr)
+	}
 	return out.String(), string(asked), err
 }
 
@@ -192,8 +224,12 @@ func TestRunsStopsAboveTheAPIBudgetFloor(t *testing.T) {
 	f.list("5000", art(2, 200, "2026-11-30T02:00:00Z"), art(1, 100, "2026-11-30T01:00:00Z"))
 	f.zipOf(2, report(11, ranRow))
 	store := filepath.Join(f.dir, "store")
-	os.MkdirAll(store, 0o755)
-	os.WriteFile(filepath.Join(store, "100.json"), []byte(report(10, ranRow)), 0o644)
+	if err := os.MkdirAll(store, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store, "100.json"), []byte(report(10, ranRow)), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	out, asked, err := f.run(day)
 	if err != nil {
 		t.Fatal(err)
