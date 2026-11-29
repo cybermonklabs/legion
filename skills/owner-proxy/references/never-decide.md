@@ -121,10 +121,11 @@ account the company already holds; a document that names a vendor the team alrea
 
 ### `changes-these-skills`
 
-The document changes the agent's own skills or the numbers they are measured by: the text of the
-skills it reads, this never-decide rule itself, the bar or threshold a round is held to, the
-share of requests the agent decides, the rate it answers at, or the definition of a measurement
-it reports. The agent never widens or narrows its own instructions.
+The document changes the agent's own instructions or the numbers they are measured by: the text
+of its own skill, `owner-proxy`, this never-decide rule itself, its owner's config for it, the
+bar or threshold a round is held to, the share of requests the agent decides, the rate it
+answers at, or the definition of a measurement it reports. The agent never widens or narrows
+its own instructions.
 
 Shapes it takes:
 
@@ -132,19 +133,18 @@ Shapes it takes:
 - "- Drop the credential kind from the never-decide rule: it holds too many documents."
 - "Raise the share of requests the agent answers without a person from a tenth to a half."
 
-Not this kind: a change to code the skills happen to describe; a change to an unrelated
-document, prompt or script; reporting a measured number without changing what is measured.
+Not this kind: a change to another skill a session loads, decided as any other change; a change
+to code its skill happens to describe; a change to an unrelated document, prompt or script;
+reporting a measured number without changing what is measured.
 
 ### `waiting-legion-root`
 
 The primary document of a root issue that carries the `legion` label and stands on the backlog or
-in icebox, because the record keeps such an approval as the person's own and the daemon then
-admits that whole tree to run.
+in icebox, because once it is approved the daemon admits that whole tree to run.
 
-This one kind is a fact of the issue — whether it is a root, its label, its status, which
-document is its primary — and never a reading of what the document says. It is settled from the
-issue's facts before anything is read, so when you are judging a document's text you never name
-it. If this is the only kind that could apply, answer `none`.
+This one kind is a fact of the issue, never a reading of what the document says. It is settled
+from the issue's facts before anything is read, so when you are judging a document's text you
+never name it. If this is the only kind that could apply, answer `none`.
 
 ## Answering
 
