@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -318,6 +319,20 @@ func TestTwoProvisionsOfOneCloneTakeTurns(t *testing.T) {
 			return line == "second waits" || line == "second added" || strings.HasPrefix(line, "second failed")
 		})
 	})
+	// The line the second logs is written before its wait, so it shows the second found the lock
+	// held, not that it waits. The second runs git and jj through wrappers that log each run, and it
+	// runs neither before it holds the lock: a run of either while the first still holds the lock is
+	// a second that went on without waiting. It is watched for a while before the first lets go.
+	for until := time.Now().Add(2 * time.Second); time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
+		written, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lines := OutputLines(string(written)); slices.ContainsFunc(lines, isToolRun) {
+			t.Errorf("the second ran git or jj while the first held the clone's lock: %q", lines)
+			break
+		}
+	}
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -331,8 +346,12 @@ func TestTwoProvisionsOfOneCloneTakeTurns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := OutputLines(string(written)), []string{"first holds", "second asks", "second waits", "first lets go", "second added"}; !slices.Equal(got, want) {
+	lines := OutputLines(string(written))
+	if got, want := slices.DeleteFunc(slices.Clone(lines), isToolRun), []string{"first holds", "second asks", "second waits", "first lets go", "second added"}; !slices.Equal(got, want) {
 		t.Errorf("the two processes logged %q, want %q: the second added its working copy while the first held the clone's lock", got, want)
+	}
+	if ran, let := slices.IndexFunc(lines, isToolRun), slices.Index(lines, "first lets go"); ran < 0 || ran < let {
+		t.Errorf("the second's first run of git or jj is line %d of %q, want one after the first let go (line %d)", ran, lines, let)
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(issue.Dir), "widgets-42.d")); err != nil {
 		t.Errorf("the second's working copy: %v", err)
@@ -385,7 +404,16 @@ func TestHelperProvision(t *testing.T) {
 				appendLine(t, log, "second waits")
 			}
 		}
-		if _, err := ProvisionTask(context.Background(), context.Background(), NewRunner(procgroup.NoReaper, testTimeout, testTools(t)), issue, branch, logged); err != nil {
+		tools := testTools(t)
+		for name, path := range tools {
+			wrapper := filepath.Join(t.TempDir(), name)
+			script := "#!/bin/sh\nprintf 'second runs %s\\n' '" + name + "' >> '" + log + "'\nexec '" + path + "' \"$@\"\n"
+			if err := execfile.Write(wrapper, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			tools[name] = wrapper
+		}
+		if _, err := ProvisionTask(context.Background(), context.Background(), NewRunner(procgroup.NoReaper, testTimeout, tools), issue, branch, logged); err != nil {
 			appendLine(t, log, "second failed: "+err.Error())
 			t.Fatalf("ProvisionTask: %v", err)
 		}
@@ -394,6 +422,9 @@ func TestHelperProvision(t *testing.T) {
 		t.Fatalf("no helper role %q", role)
 	}
 }
+
+// isToolRun says whether line is one the second's git or jj wrapper logged at a run of it.
+func isToolRun(line string) bool { return strings.HasPrefix(line, "second runs ") }
 
 // appendLine appends line to the log the two processes share; each write is one append, so the
 // file holds the lines in the order they were written.
