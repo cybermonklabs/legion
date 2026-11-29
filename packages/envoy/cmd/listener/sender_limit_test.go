@@ -398,49 +398,6 @@ func (p pendingAnswer) requireUnanswered(t *testing.T, what string) {
 	}
 }
 
-// awaitNoWakeInFlight waits until reporter holds no wake report in flight. A route raises its
-// report (wakeReporter.report) before it answers, taking one of reporter's slots, and the report
-// gives the slot back once its publish has returned, so after this wait every report raised so
-// far has gone out, unless its publish gave up: on a bus that answers, none does.
-func awaitNoWakeInFlight(t *testing.T, reporter *wakeReporter) {
-	t.Helper()
-	testwait.Eventually(t, "the wake reporter to hold no report in flight", func() bool { return len(reporter.slots) == 0 })
-}
-
-// requireNoWakeBeforeMarker forbids a report of kind naming name on wakes for the rest of the
-// test (forbidWake), and proves that none was raised so far by a later action rather than by a
-// quiet window. Once reporter holds no report in flight (awaitNoWakeInFlight), it publishes an
-// agent wake report naming a session of its own on bus.LegionWakeTopic over reporter's own client,
-// and reads wakes up to that marker, failing on a forbidden report before it: every report reporter
-// published went out before the marker on the same connection, and the server hands a subscriber
-// one connection's messages in the order that connection sent them. It is requireNoWake
-// (send_state_test.go) with the marker in place of the half-second quiet.
-func requireNoWakeBeforeMarker(t *testing.T, reporter *wakeReporter, wakes *natsgo.Subscription, kind, name string) {
-	t.Helper()
-	forbidWake(t, wakes, kind, name)
-	awaitNoWakeInFlight(t, reporter)
-	marker, eventID := "ses_wake_marker_"+id.New(), id.New()
-	item, ok := wakeReportEnvelope(logging.NewWithWriter("test", io.Discard), wakeReport{Kind: wakeKindAgent, Session: marker, At: contracts.NowMillis()}, eventID, "legion.wake."+eventID)
-	if !ok {
-		t.Fatalf("build the marker wake report naming %s", marker)
-	}
-	ctx := testwait.Context(t)
-	if err := reporter.client.PublishWithin(ctx, item); err != nil {
-		t.Fatalf("publish the marker wake report naming %s: %v", marker, err)
-	}
-	for {
-		msg, err := wakes.NextMsgWithContext(ctx)
-		if err != nil {
-			t.Fatalf("read the wake reports up to the marker naming %s: %v", marker, err)
-		}
-		report := wakeReportIn(t, msg)
-		if wakeNamed(report, wakeKindAgent, marker) {
-			return
-		}
-		requireNotForbidden(t, wakes, report)
-	}
-}
-
 // spend takes n messages of sender's count, each a publish to a team topic of its own that the
 // route answers 200.
 func (rig *senderLimitRig) spend(t *testing.T, sender string, n int) {
@@ -745,7 +702,7 @@ func TestSenderLimitRoutes(t *testing.T) {
 		unkept := rig.publishFrom(t, other, contracts.RoleTopicPrefix+role, map[string]any{"keep": false})
 		unkept.requireStatus(t, "another sender's message with keep false", http.StatusNotFound)
 		awaitWake(t, rig.wakes, wakeKindRole, role)
-		requireNoWakeBeforeMarker(t, rig.deps.wakes, rig.wakes, wakeKindRole, role)
+		requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindRole, role)
 		assertNothingKept(t, rig.harness.client, role)
 
 		rig.register(t, claimant, nil)
@@ -783,7 +740,7 @@ func TestSenderLimitRoutes(t *testing.T) {
 		// rig is shown to read the session's wake reports, and that one is the only one.
 		rig.sendFrom(t, other, gone, nil).requireStatus(t, "another sender's send", http.StatusNotFound)
 		awaitWake(t, rig.wakes, wakeKindAgent, gone)
-		requireNoWakeBeforeMarker(t, rig.deps.wakes, rig.wakes, wakeKindAgent, gone)
+		requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, gone)
 		rig.requireCount(t, sender, false)
 	})
 
@@ -881,7 +838,7 @@ func TestSenderLimitCost(t *testing.T) {
 		down.requireStatus(t, "the send while the bus is down", http.StatusServiceUnavailable)
 		down.requireOutcome(t, "the send while the bus is down", outcomeBusUnavailable)
 		down.requireUnnamed(t, "the send while the bus is down")
-		requireNoWakeBeforeMarker(t, frozen.deps.wakes, frozen.wakes, wakeKindAgent, target)
+		requireNoWake(t, frozen.deps.wakes, frozen.wakes, wakeKindAgent, target)
 		frozen.requireCount(t, sender, true)
 	})
 
@@ -1034,7 +991,7 @@ func TestSenderLimitCost(t *testing.T) {
 		stopped.requireStatus(t, "the connected_only send to a stopped entry", http.StatusConflict)
 		stopped.requireOutcome(t, "the connected_only send to a stopped entry", outcomeSessionStopped)
 		stopped.requireUnnamed(t, "the connected_only send to a stopped entry")
-		requireNoWakeBeforeMarker(t, rig.deps.wakes, rig.wakes, wakeKindAgent, target)
+		requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, target)
 		rig.requireCount(t, sender, true)
 	})
 

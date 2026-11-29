@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -45,11 +47,7 @@ func readSuccessors(t *testing.T, handler http.Handler, session string) (listene
 func readSuccessorsAs(t *testing.T, handler http.Handler, session, identity string) (listenerwire.SessionSuccessors, *httptest.ResponseRecorder) {
 	t.Helper()
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/v1/sessions/"+session+"/successors", nil)
-	if identity != "" {
-		request = request.WithContext(withVerifiedPrincipal(request.Context(), identity))
-	}
-	handler.ServeHTTP(recorder, request)
+	handler.ServeHTTP(recorder, successorsRequest(context.Background(), session, identity))
 	var answer listenerwire.SessionSuccessors
 	if recorder.Code == http.StatusOK {
 		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
@@ -57,6 +55,15 @@ func readSuccessorsAs(t *testing.T, handler http.Handler, session, identity stri
 		}
 	}
 	return answer, recorder
+}
+
+// successorsRequest is GET /v1/sessions/<session>/successors on ctx, from a caller whose identity
+// token proved identity (withVerifiedPrincipal), or on no credential for "".
+func successorsRequest(ctx context.Context, session, identity string) *http.Request {
+	if identity != "" {
+		ctx = withVerifiedPrincipal(ctx, identity)
+	}
+	return httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/sessions/"+session+"/successors", nil)
 }
 
 // registerAs records each of sessionIDs as having last registered as principal, none for "", as
@@ -81,6 +88,7 @@ func registerAs(t *testing.T, known *session.KnownSessions, principal string, se
 // the empty list, never null. A session whose principal no registration recorded is named by
 // none, its records notwithstanding, since nothing says its successors are its principal's.
 func TestTheSuccessorsRouteNamesTheSessionsThatReplacedASession(t *testing.T) {
+	t.Parallel()
 	client := setupPublishTestClient(t)
 	known := openKnownSessionsOn(t, client.Conn, time.Now)
 	const replaced, unrecorded = "ses_successors_route_replaced", "ses_successors_route_unrecorded"
@@ -120,6 +128,7 @@ func TestTheSuccessorsRouteNamesTheSessionsThatReplacedASession(t *testing.T) {
 // session of another principal (stranger, beyond), or names another principal than theirs or
 // one beside no successor (beyond, whom nobody replaced).
 func TestTheSuccessorsRouteFollowsAChainOfOnePrincipal(t *testing.T) {
+	t.Parallel()
 	client := setupPublishTestClient(t)
 	known := openKnownSessionsOn(t, client.Conn, time.Now)
 	const (
@@ -160,6 +169,7 @@ func TestTheSuccessorsRouteFollowsAChainOfOnePrincipal(t *testing.T) {
 // case fails where the route stops after a fixed number of hops and answers the sessions it
 // reached as the whole list; the control is the session one before the end, which has one.
 func TestTheSuccessorsRouteFollowsAChainOfAnyLength(t *testing.T) {
+	t.Parallel()
 	client := setupPublishTestClient(t)
 	known := openKnownSessionsOn(t, client.Conn, time.Now)
 	chain := make([]string, 11)
@@ -200,6 +210,7 @@ func TestTheSuccessorsRouteFollowsAChainOfAnyLength(t *testing.T) {
 // names no Dispatch principal. Each case fails where the route names the principal to any caller;
 // the control is Dispatch's read, which names it.
 func TestTheSuccessorsRouteNamesThePrincipalToDispatchAlone(t *testing.T) {
+	t.Parallel()
 	client := setupPublishTestClient(t)
 	known := openKnownSessionsOn(t, client.Conn, time.Now)
 	const replaced, heir = "ses_successors_principal_replaced", "ses_successors_principal_heir"
@@ -240,6 +251,7 @@ func TestTheSuccessorsRouteNamesThePrincipalToDispatchAlone(t *testing.T) {
 // the route answers that read 503; the control is the same read through the store whose bucket is
 // open, which names the successor.
 func TestTheSuccessorsRouteNamesNoneWhileTheKnownSessionBucketIsNotOpen(t *testing.T) {
+	t.Parallel()
 	client := setupPublishTestClient(t)
 	known := openKnownSessionsOn(t, client.Conn, time.Now)
 	const replaced, heir = "ses_successors_shut_replaced", "ses_successors_shut_heir"
@@ -269,8 +281,10 @@ func TestTheSuccessorsRouteNamesNoneWhileTheKnownSessionBucketIsNotOpen(t *testi
 // A read of the records the bus does not answer is the bus-unavailable 503 with Retry-After: 1,
 // never a list: an empty one would read as a session nobody replaced. The bus here swallows the
 // stream read alone (the relay drops what follows the STREAM.INFO request), and the control is
-// the same read before that, which the same connection answers.
+// the same read before that, which the same connection answers. The read is ended once the relay
+// has swallowed the request, by the request's own end, which stands in for the route's budget.
 func TestTheSuccessorsRouteAnswersAnUnansweredReadWith503(t *testing.T) {
+	t.Parallel()
 	relay := startListenerRelay(t, testnats.URL(t))
 	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
 	if err != nil {
@@ -291,7 +305,19 @@ func TestTheSuccessorsRouteAnswersAnUnansweredReadWith503(t *testing.T) {
 	}
 
 	relay.arm("$JS.API.STREAM.INFO.", 1)
-	_, recorder = readSuccessors(t, mux, replaced)
+	// The request's end stands in for the route's budget (sendRequestBudget, on the wall clock):
+	// the same 503 wherever it lands (dispatch://INFRA-3149/comment/8670979e-7665-4a69-8550-45a86ff8653f).
+	ctx, end := endableRequest(t)
+	request := successorsRequest(ctx, replaced, testDispatchPrincipal)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		silent := httptest.NewRecorder()
+		mux.ServeHTTP(silent, request)
+		answered <- silent
+	}()
+	testwait.Receive(t, "the relay to swallow the STREAM.INFO request of the read", relay.swallowed)
+	end()
+	recorder = testwait.Receive(t, "the read of "+replaced+"'s successors to answer once its request ended", answered)
 	requireStatus(t, recorder, http.StatusServiceUnavailable, "the successors of "+replaced+" while the bus is silent")
 	if got := recorder.Header().Get("Retry-After"); got != "1" {
 		t.Errorf("Retry-After = %q, want 1", got)
@@ -306,6 +332,7 @@ func TestTheSuccessorsRouteAnswersAnUnansweredReadWith503(t *testing.T) {
 // PRIV reader is told of the PRIV session that replaced a session and not of the INFRA one. The
 // control is the same read through the routes with no edge hold, which names both.
 func TestAnEdgeNamesOnlyTheSuccessorsOfTheTokensProjects(t *testing.T) {
+	t.Parallel()
 	rig := newEdgeRig(t)
 	const reader, priv, infra, replaced = "ses_edge_successors_reader", "ses_edge_successors_priv", "ses_edge_successors_infra", "ses_edge_successors_replaced"
 	token := rig.personToken(reader, "PRIV")

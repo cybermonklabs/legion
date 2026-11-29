@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,7 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -133,9 +134,7 @@ func openKnownSessionsOn(t *testing.T, conn *natsgo.Conn, clock func() time.Time
 		t.Fatalf("open the known-session store: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := known.WaitForCacheReady(ctx); err != nil {
+	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("the known-session cache did not become ready: %v", err)
 	}
 	return known
@@ -336,28 +335,16 @@ func startSecondListener(t *testing.T, uri string, env ...string) {
 	second.waitHealthy(t)
 }
 
-// awaitNoRelaySubscriber waits until no subscription on the server uri names holds sessionID's
-// relay subject: a probe of its own, carrying the connection probe's header so no plugin would
-// read it as a frame, is answered no-responders. A closed client connection leaves its
-// subscriptions for the moment the server reads the close, so a test that closed one waits for
-// this rather than for a fixed time.
+// awaitNoRelaySubscriber waits until the server uri names holds no subscription on sessionID's
+// relay subject, read from the server's own list of subscriptions (testnats.AwaitNoSubscription),
+// so a probe of the subject is answered no-responders from then on. A closed client connection
+// leaves its subscriptions for the moment the server reads the close, so a test that closed one
+// waits for this rather than for a fixed time.
 func awaitNoRelaySubscriber(t *testing.T, uri, sessionID string) {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	defer conn.Close()
-	deadline := time.Now().Add(listenerWaitBound(t))
-	for {
-		msg := natsgo.NewMsg(bus.DeliverSubject(sessionID))
-		msg.Header.Set(bus.ConnectionProbeHeader, "1")
-		_, err := conn.RequestMsg(msg, 200*time.Millisecond)
-		if errors.Is(err, natsgo.ErrNoResponders) {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("something still subscribes %s's relay subject: the last probe answered %v", sessionID, err)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	testnats.AwaitNoSubscription(t, conn, bus.DeliverSubject(sessionID))
 }
 
 // Serial (listenerTestParallelism): it holds a wall-clock bound within a second or two of what it
@@ -475,7 +462,7 @@ func TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed(t *testing.T) {
 
 	const older = "ses_older_entry"
 	storeSessionHeartbeat(t, rig.harness.client, older, time.Now())
-	if entry, err := rig.harness.sessions.Refresh(context.Background(), older); err != nil || entry.Delivery != "" {
+	if entry, err := rig.harness.sessions.Refresh(testwait.Context(t), older); err != nil || entry.Delivery != "" {
 		t.Fatalf("the entry written straight into the bucket reads %+v (error %v), want one recording no delivery", entry, err)
 	}
 
@@ -511,11 +498,7 @@ func TestASilentRelaySubscriberReadsConnected(t *testing.T) {
 	conn := testnats.Connect(t, rig.url)
 	t.Cleanup(conn.Close)
 	heard := make(chan *natsgo.Msg, 4)
-	var count atomic.Int32
-	if _, err := conn.Subscribe(bus.DeliverSubject(quiet), func(msg *natsgo.Msg) {
-		count.Add(1)
-		heard <- msg
-	}); err != nil {
+	if _, err := conn.Subscribe(bus.DeliverSubject(quiet), func(msg *natsgo.Msg) { heard <- msg }); err != nil {
 		t.Fatalf("subscribe the silent subscriber: %v", err)
 	}
 	if err := conn.Flush(); err != nil {
@@ -529,30 +512,39 @@ func TestASilentRelaySubscriberReadsConnected(t *testing.T) {
 		t.Fatalf("the send answered after %s, want after the probe's %s of silence and inside the %s budget",
 			answer.elapsed, connectionProbeTimeout, sendRequestBudget)
 	}
-	select {
-	case msg := <-heard:
-		if got := msg.Header.Get(bus.ConnectionProbeHeader); got != "1" {
-			t.Fatalf("the probe carried %s: %q, want 1", bus.ConnectionProbeHeader, got)
-		}
-		if len(msg.Header) != 1 {
-			t.Fatalf("the probe carried the headers %v, want %s alone", msg.Header, bus.ConnectionProbeHeader)
-		}
-		for _, frameHeader := range []string{relayHeaderSubject, relayHeaderStreamSeq, relayHeaderStreamID, relayHeaderDelivered, relayHeaderStoredAt} {
-			if value := msg.Header.Get(frameHeader); value != "" {
-				t.Fatalf("the probe carried the relay frame header %s: %q", frameHeader, value)
-			}
-		}
-		if len(msg.Data) != 0 {
-			t.Fatalf("the probe carried a body of %d bytes, want none", len(msg.Data))
-		}
-		if msg.Reply == "" {
-			t.Fatal("the probe carried no reply subject, so nothing could answer it")
-		}
-	default:
-		t.Fatal("the silent subscriber heard nothing, so the send did not probe it")
+	// The send probed on the listener's connection before it answered, so a marker that
+	// connection publishes on the relay subject now reaches the subscriber after every probe the
+	// send made: one connection's messages reach a subscriber in the order it sent them. The
+	// subscriber hears the one probe, then the marker.
+	const markerHeader = "Envoy-Test-Marker"
+	marker := natsgo.NewMsg(bus.DeliverSubject(quiet))
+	marker.Header.Set(markerHeader, "1")
+	if err := rig.harness.client.Conn.PublishMsg(marker); err != nil {
+		t.Fatalf("publish the marker on %s's relay subject: %v", quiet, err)
 	}
-	if heardCount := count.Load(); heardCount != 1 {
-		t.Fatalf("the silent subscriber heard %d messages, want the one probe", heardCount)
+	msg := testwait.Receive(t, "the silent subscriber to hear the send's probe or the marker after it", heard)
+	if msg.Header.Get(markerHeader) != "" {
+		t.Fatal("the silent subscriber heard the marker first, so the send did not probe it")
+	}
+	if got := msg.Header.Get(bus.ConnectionProbeHeader); got != "1" {
+		t.Fatalf("the probe carried %s: %q, want 1", bus.ConnectionProbeHeader, got)
+	}
+	if len(msg.Header) != 1 {
+		t.Fatalf("the probe carried the headers %v, want %s alone", msg.Header, bus.ConnectionProbeHeader)
+	}
+	for _, frameHeader := range []string{relayHeaderSubject, relayHeaderStreamSeq, relayHeaderStreamID, relayHeaderDelivered, relayHeaderStoredAt} {
+		if value := msg.Header.Get(frameHeader); value != "" {
+			t.Fatalf("the probe carried the relay frame header %s: %q", frameHeader, value)
+		}
+	}
+	if len(msg.Data) != 0 {
+		t.Fatalf("the probe carried a body of %d bytes, want none", len(msg.Data))
+	}
+	if msg.Reply == "" {
+		t.Fatal("the probe carried no reply subject, so nothing could answer it")
+	}
+	if next := testwait.Receive(t, "the silent subscriber to hear the marker sent after the answer", heard); next.Header.Get(markerHeader) == "" {
+		t.Fatalf("the silent subscriber heard %v before the marker, after the probe: the send probed it more than once", next.Header)
 	}
 	t.Logf("the send to a silent relay subscriber answered connected after %s", answer.elapsed)
 }
@@ -696,12 +688,13 @@ func TestConnectedOnlyRefusesAStoppedTargetAndStoresNothing(t *testing.T) {
 
 // awaitWake waits on wakes for the wake report of kind naming name (wakeNamed), skipping every
 // other report but one a check of the running test forbade on wakes (forbidWake), on which it
-// fails, and fails the test when none arrives within the bound.
+// fails. It reads through the shared wait (testwait.Context), and fails naming the report it
+// waited for when none has arrived by the time that wait gives up.
 func awaitWake(t *testing.T, wakes *natsgo.Subscription, kind, name string) {
 	t.Helper()
-	deadline := time.Now().Add(listenerWaitBound(t))
+	ctx := testwait.Context(t)
 	for {
-		msg, err := wakes.NextMsg(time.Until(deadline))
+		msg, err := wakes.NextMsgWithContext(ctx)
 		if err != nil {
 			t.Fatalf("no %s wake report named %s: %v", kind, name, err)
 		}
@@ -713,24 +706,50 @@ func awaitWake(t *testing.T, wakes *natsgo.Subscription, kind, name string) {
 	}
 }
 
+// awaitNoWakeInFlight waits until reporter holds no wake report in flight. A route raises its
+// report (wakeReporter.report) before it answers, taking one of reporter's slots, and the report
+// gives the slot back once its publish has returned, so after this wait every report raised so
+// far has gone out, unless its publish gave up: on a bus that answers, none does.
+func awaitNoWakeInFlight(t *testing.T, reporter *wakeReporter) {
+	t.Helper()
+	testwait.Eventually(t, "the wake reporter to hold no report in flight", func() bool { return len(reporter.slots) == 0 })
+}
+
 // requireNoWake forbids a report of kind naming name on wakes for the rest of the test
-// (forbidWake), then reads wakes until no report has arrived for half a second, and fails on a
-// forbidden one. A report is published off the route's path, each on a goroutine of its own, so
-// the quiet alone does not tell a report that will never come from a late one: the forbiddance
-// makes every later read of wakes in the test, the awaitWake of a control's report among them,
-// fail on that report rather than skip it.
-func requireNoWake(t *testing.T, wakes *natsgo.Subscription, kind, name string) {
+// (forbidWake), and proves that none was raised so far by a later action rather than by a quiet
+// window. Once reporter holds no report in flight (awaitNoWakeInFlight), it publishes an agent
+// wake report naming a session of its own on bus.LegionWakeTopic over reporter's own client, and
+// reads wakes up to that marker, failing on a forbidden report before it: every report reporter
+// published went out before the marker on the same connection, and the server hands a subscriber
+// one connection's messages in the order that connection sent them. A report the code under test
+// stores inline on that client - an agent delivery's (storeAgentWake), stored before its handler
+// returns - went out before the marker too, so a row whose code raises its reports through no
+// wakeReporter passes one over the client they go out on, which holds none in flight. The
+// forbiddance makes every later read of wakes in the test, the awaitWake of a control's report
+// among them, fail on that report rather than skip it.
+func requireNoWake(t *testing.T, reporter *wakeReporter, wakes *natsgo.Subscription, kind, name string) {
 	t.Helper()
 	forbidWake(t, wakes, kind, name)
+	awaitNoWakeInFlight(t, reporter)
+	marker, eventID := "ses_wake_marker_"+id.New(), id.New()
+	item, ok := wakeReportEnvelope(logging.NewWithWriter("test", io.Discard), wakeReport{Kind: wakeKindAgent, Session: marker, At: contracts.NowMillis()}, eventID, "legion.wake."+eventID)
+	if !ok {
+		t.Fatalf("build the marker wake report naming %s", marker)
+	}
+	ctx := testwait.Context(t)
+	if err := reporter.client.PublishWithin(ctx, item); err != nil {
+		t.Fatalf("publish the marker wake report naming %s: %v", marker, err)
+	}
 	for {
-		msg, err := wakes.NextMsg(500 * time.Millisecond)
-		if errors.Is(err, natsgo.ErrTimeout) {
+		msg, err := wakes.NextMsgWithContext(ctx)
+		if err != nil {
+			t.Fatalf("read the wake reports up to the marker naming %s: %v", marker, err)
+		}
+		report := wakeReportIn(t, msg)
+		if wakeNamed(report, wakeKindAgent, marker) {
 			return
 		}
-		if err != nil {
-			t.Fatalf("read the wake reports: %v", err)
-		}
-		requireNotForbidden(t, wakes, wakeReportIn(t, msg))
+		requireNotForbidden(t, wakes, report)
 	}
 }
 
@@ -859,7 +878,7 @@ func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *tes
 
 	const pastHorizon = "ses_wake_past_horizon"
 	storeSessionHeartbeat(t, rig.harness.client, pastHorizon, time.Now().Add(-(session.GoneHorizon + time.Minute)))
-	if err := rig.known.RecordWithin(context.Background(), session.KnownSession{SessionID: pastHorizon, Title: "a session past its horizon"}); err != nil {
+	if err := rig.known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: pastHorizon, Title: "a session past its horizon"}); err != nil {
 		t.Fatalf("record %s: %v", pastHorizon, err)
 	}
 	horizonRecord := rig.record(t, pastHorizon)
@@ -871,14 +890,15 @@ func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *tes
 	awaitWake(t, wakes, wakeKindAgent, pastHorizon)
 
 	// The waits above fail on a report naming the probe-stopped session that came before the
-	// controls' reports; this read fails on one still on its way.
-	requireNoWake(t, wakes, wakeKindAgent, unheld)
+	// controls' reports; this proof reads the wake lane up to a marker published once no report
+	// is in flight, so it fails on one raised at any time before it.
+	requireNoWake(t, rig.deps.wakes, wakes, wakeKindAgent, unheld)
 }
 
 // A send to a session that stopped cleanly answers from the caches it already holds and the bucket
-// read a send to a missing entry makes. Over warm caches 100 of them send no JetStream API request
-// on the consumer or stream-info subjects, and the probe of the API shows it is watching by seeing
-// the one call the test makes itself (watchJetStreamAPI, which
+// read a send to a missing entry makes. Over warm caches 100 of them, sent at once, send no
+// JetStream API request on the consumer or stream-info subjects, and the probe of the API shows it
+// is watching by seeing the one call the test makes itself (watchJetStreamAPI, which
 // TestAHundredPublishesSendNoJetStreamAPIRequest uses too). The rig's connection sends nothing else
 // in the window (newQuietKnownSessionRig), so what the probe counts is the send route's, however
 // long the sends take.
@@ -896,9 +916,16 @@ func TestAHundredSendsToAStoppedSessionSendNoJetStreamAPIRequest(t *testing.T) {
 	}
 
 	watch := watchJetStreamAPI(t, rig.url, rig.harness.client.Conn, "$JS.API.CONSUMER.>", "$JS.API.STREAM.INFO.>")
-	for i := range 100 {
-		answer := rig.send(t, gone, map[string]any{"idempotency_key": "stopped-api-free-" + strconv.Itoa(i)})
-		if answer.status != http.StatusOK || answer.State != sessionStateStopped {
+	recorders := make([]*httptest.ResponseRecorder, 100)
+	var sent sync.WaitGroup
+	for i := range recorders {
+		request := sendRequest(t, gone, map[string]any{"idempotency_key": "stopped-api-free-" + strconv.Itoa(i)})
+		recorders[i] = httptest.NewRecorder()
+		sent.Go(func() { rig.mux.ServeHTTP(recorders[i], request) })
+	}
+	testwait.Returns(t, "the 100 sends to answer", sent.Wait)
+	for i, recorder := range recorders {
+		if answer := readSendAnswer(t, recorder); answer.status != http.StatusOK || answer.State != sessionStateStopped {
 			t.Fatalf("send %d: status %d, body %s; want 200 stopped", i, answer.status, answer.raw)
 		}
 	}

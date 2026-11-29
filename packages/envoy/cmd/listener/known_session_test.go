@@ -1,21 +1,24 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // knownRig is a listener's routes over one NATS server with the known-session store on a clock the
@@ -284,23 +287,36 @@ func TestTheRoutesServeAListenerWithNoKnownSessionStore(t *testing.T) {
 	stopSession(t, rig.mux, "ses_degraded", "")
 }
 
+// deniedBucketOpenWait is the wait the bucket-open row gives the store's one request for the
+// bucket in place of the 2 s production wait, nats.go's own MaxWait in the test's process, which
+// INFRA-3149 lets a test shorten as a per-client option (dispatch://INFRA-3149/comment/769de508-777d-4a13-99c6-e857f3c9c9f5,
+// item 2). The server drops that request, so it ends at whatever wait it is given, and the row
+// reads the server's refusal of it rather than the wait's end.
+const deniedBucketOpenWait = 50 * time.Millisecond
+
 // A listener whose NATS user may not open the bucket yet carries neither recipient count, as one
 // with no store at all does (TestAListenerWithNoKnownSessionStoreCarriesNeitherCount): the count
 // it could make is the live sessions alone, and the records that make it whole are the ones its
 // grant does not let it read. This is a listener whose hub's grant does not carry the bucket, and
-// the store it holds there is open for business in every way but the bucket.
+// the store it holds there is open for business in every way but the bucket. The store reports
+// the bucket not open, and the listener's connection reports the server's refusal of the store's
+// request for it, so the bucket is shut by the grant and not by the short wait the request is
+// given (deniedBucketOpenWait).
 func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing.T) {
-	// Not parallel: it sets an environment variable of the whole process (t.Setenv of
-	// NATS_NKEY_SEED).
+	t.Parallel()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, listenerGrantBeforeSessionConsumers()...)
-	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1))
+	connectionLog := &cmdtest.LockedBuffer{}
+	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1),
+		bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithLogger(slog.New(slog.NewJSONHandler(connectionLog, nil))))
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}
 	t.Cleanup(client.Close)
-	known, err := session.OpenKnownSessions(t.Context(), client.Conn, session.WithKnownSessionReplicas(1))
+	storeLog := &cmdtest.LockedBuffer{}
+	known, err := session.OpenKnownSessions(t.Context(), client.Conn, session.WithKnownSessionReplicas(1),
+		session.WithKnownSessionLogger(slog.New(slog.NewJSONHandler(storeLog, nil))),
+		session.WithKnownSessionOpenWait(deniedBucketOpenWait))
 	if err != nil {
 		t.Fatalf("open the known-session store over a bucket the grant does not carry: %v", err)
 	}
@@ -308,6 +324,19 @@ func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing
 	if known.Opened() {
 		t.Fatal("the bucket opened under a grant that does not carry it, so this test says nothing about a listener that cannot open it")
 	}
+	if logged := storeLog.String(); !strings.Contains(logged, "the known-session bucket is not open") {
+		t.Fatalf("the store did not report its bucket not open; its log:\n%s", logged)
+	}
+	lookup := "$JS.API.STREAM.INFO.KV_" + bus.KnownSessionBucket
+	testwait.Until(t, "the listener's connection to report the server's refusal of the store's request "+lookup, func() (string, bool) {
+		logged := connectionLog.String()
+		for line := range strings.Lines(logged) {
+			if strings.Contains(line, "envoy nats async error") && strings.Contains(line, "Permissions Violation for Publish") && strings.Contains(line, lookup) {
+				return logged, true
+			}
+		}
+		return logged, false
+	})
 
 	harness := newListenerDeliveryHarnessOn(t, client)
 	deps := harness.publishDeps(t)
@@ -319,7 +348,7 @@ func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing
 	if _, recorded := known.Get("ses_sender"); recorded {
 		t.Error("a store whose bucket is not open answered a record")
 	}
-	if err := known.RecordWithin(context.Background(), session.KnownSession{SessionID: "ses_sender"}); err != nil {
+	if err := known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: "ses_sender"}); err != nil {
 		t.Errorf("a write to a store whose bucket is not open answered %v, want nil: it writes nothing and fails nothing", err)
 	}
 }

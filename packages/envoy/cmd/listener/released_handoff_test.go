@@ -107,7 +107,7 @@ func TestReleasedAgentsSendIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 	if held := rig.storedOn(t, subject); held != 0 {
 		t.Fatalf("the stream holds %d messages on %s, want none: the send was handed off", held, subject)
 	}
-	requireNoWake(t, wakes, wakeKindAgent, released)
+	requireNoWake(t, rig.deps.wakes, wakes, wakeKindAgent, released)
 
 	stored := rig.send(t, unnamed, nil)
 	stored.requireAnswer(t, "control: a send to a stopped session the registry does not name", sessionStateStopped, session.Gone)
@@ -150,7 +150,7 @@ func TestReleasedRolesPublishIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 		t.Fatalf("the stored hand-off is %+v, want the publish to %s handed to %s", wire, role, released)
 	}
 	assertNothingKept(t, client, role)
-	requireNoWake(t, wakes, wakeKindRole, role)
+	requireNoWake(t, d.wakes, wakes, wakeKindRole, role)
 
 	unheld := legionagents.RoleToken("infra", "INFRA-208", "reviewer")
 	recorder, kept := publishToRole(t, d, unheld, publish(unheld))
@@ -199,7 +199,7 @@ func TestReleasedRolesMarkedSendIsHandedToItsDaemonAndRaisesNoWake(t *testing.T)
 	if held := rig.storedOn(t, contracts.LegacyAgentSubject(released)); held != 0 {
 		t.Fatalf("the stream holds %d messages on %s's subject, want none: the send was handed off", held, released)
 	}
-	requireNoWake(t, wakes, wakeKindRole, role)
+	requireNoWake(t, rig.deps.wakes, wakes, wakeKindRole, role)
 
 	unheld := legionagents.RoleToken("infra", "INFRA-210", "planner")
 	kept := sendMarkedByDispatch(t, rig.mux, principal, "ses_unheld_marked", unheld, "who plans this?")
@@ -279,7 +279,9 @@ func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.
 	if count := wakeLines(released); count != 0 {
 		t.Fatalf("%d lines report the wake of %s, want none: the reply was handed off:\n%s", count, released, harness.logs.String())
 	}
-	requireNoWake(t, wakes, wakeKindAgent, released)
+	// The delivery stores its wake inline on harness.client (storeAgentWake), before the handler
+	// returns, so a reporter over that client, which holds nothing in flight, carries the marker.
+	requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, released)
 
 	_, probe = reply(unnamed)
 	if exception, err := probe.NextMsg(500 * time.Millisecond); err == nil {
