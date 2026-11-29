@@ -23,4 +23,4 @@ body: |-
   `packages/envoy/internal/contracts/dispatch_tools_generated.go` carries the same text.
 time: 2026-11-16T20:55:00Z
 custom:
-    Issue: pr2697
+    Issue: pr6307

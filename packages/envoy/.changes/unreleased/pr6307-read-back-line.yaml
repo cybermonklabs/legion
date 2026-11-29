@@ -11,4 +11,4 @@ body: |-
   not shown either`, since the document holds no block the edit removed.
 time: 2026-11-20T07:00:00Z
 custom:
-    Issue: pr2697
+    Issue: pr6307
