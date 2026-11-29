@@ -13,4 +13,4 @@ body: |-
     label, so its approval queues nothing, as before.
 time: 2026-11-29T05:00:00Z
 custom:
-    Issue: approval-reads-parked-listing
+    Issue: pr6199
