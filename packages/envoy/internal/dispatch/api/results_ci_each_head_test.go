@@ -191,8 +191,7 @@ func ciEachHeadWants(t *testing.T, what string, subjects map[string]ciEachHeadSu
 // run at each open head, each in its own pull request's repository, and a read whose bound ends
 // before it does makes that head alone not known.
 func TestACheckCIProvesDerivesAResultAtEachOpenHead(t *testing.T) {
-	// Not parallel: it writes the package variables ciReadBound (holdCIReadBounds) and
-	// githubapp.RequestTimeout, which every results read of the test binary reads.
+	// Not parallel: it writes the package variable ciReadBound (holdCIReadBounds), which every server of the package reads.
 	github := newCIEachHeadGitHub()
 	handler, database, _ := resultsGitHubServed(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
@@ -233,6 +232,8 @@ func TestACheckCIProvesDerivesAResultAtEachOpenHead(t *testing.T) {
 	t.Run("a read that does not end", func(t *testing.T) {
 		bounds := holdCIReadBounds(t)
 		// GitHub's client timeout must outlast the row's wait, so only ciReadBound can end H2's read.
+		// githubapp.RequestTimeout is a package variable every results read of the test binary
+		// reads, which keeps this test serial too.
 		savedTimeout := githubapp.RequestTimeout
 		githubapp.RequestTimeout = 24 * time.Hour
 		t.Cleanup(func() { githubapp.RequestTimeout = savedTimeout })
