@@ -468,13 +468,13 @@ func (m *Machine) Rerole(ctx context.Context, role claim.Role) error {
 		return nil
 	}
 	if !m.claim.RunsNothing() {
-		return fmt.Errorf("give claim %s the role %s for its agent's next step: it is %s as %s: %w",
+		return fmt.Errorf("give claim %s the role %s for its agent's next work: it is %s as %s: %w",
 			m.claim.Token, role, m.claim.State, m.claim.Role, ErrRunsAProcess)
 	}
 	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
-		return fmt.Errorf("give claim %s the role %s for its agent's next step: %w", m.claim.Token, role, err)
+		return fmt.Errorf("give claim %s the role %s for its agent's next work: %w", m.claim.Token, role, err)
 	}
-	m.log.Info("supervise: the claim takes the role of its agent's next step", "claim", m.claim.Token, "from", m.claim.Role, "to", role)
+	m.log.Info("supervise: the claim takes the role of its agent's next work", "claim", m.claim.Token, "from", m.claim.Role, "to", role)
 	if !m.claim.RoleChange.Tells() {
 		m.claim.RoleChange = RoleChange{From: m.claim.Role}
 	}

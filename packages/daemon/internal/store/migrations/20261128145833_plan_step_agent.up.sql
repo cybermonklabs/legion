@@ -105,15 +105,16 @@
 -- with each claim back in the role its token names, that worker's claim is not the reviewer's.
 --
 -- The update of claims is owed to the release before too. This release moves a claim to the role of
--- the step its key works (supervise.Machine.Rerole writes claims.role), and the release before
--- finds a step's worker by the token it builds from the step's role but grants a claim the role
--- claims.role holds. A claim left in the role of its key's step would be read as that role's worker
--- beside the claim the release before makes for that role's token, and would be resumed in that
--- role on a step of its own token's role. The update puts each claim back in the role its token
--- names, the token's last part (claim.Token.Cut); the controller's token names no issue and matches
--- nothing, so its claim keeps its role. A claim moved while it works a step is suspended before the
--- rollback (docs/kubernetes.md), since the update moves no process: the release before then starts
--- that step's own worker, and resumes the moved claim only in its own role.
+-- the step its key works, or of the production check's look it is started for
+-- (supervise.Machine.Rerole writes claims.role), and the release before finds a step's worker by
+-- the token it builds from the step's role but grants a claim the role claims.role holds. A claim
+-- left in the role of its key's step would be read as that role's worker beside the claim the
+-- release before makes for that role's token, and would be resumed in that role on a step of its
+-- own token's role. The update puts each claim back in the role its token names, the token's last
+-- part (claim.Token.Cut); the controller's token names no issue and matches nothing, so its claim
+-- keeps its role. A claim moved while it works a step or a look is suspended before the rollback
+-- (docs/kubernetes.md), since the update moves no process: the release before then starts that
+-- step's own worker, and resumes the moved claim only in its own role.
 alter table plan_steps add column agent text not null default '';
 update plan_steps s set agent = case when s.agent_key = '' then s.role else
   (select k.role from plan_steps k where k.issue = s.issue and k.agent_key = s.agent_key
