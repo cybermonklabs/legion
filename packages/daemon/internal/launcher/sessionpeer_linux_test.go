@@ -3,7 +3,9 @@
 package launcher
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,11 +27,11 @@ func init() {
 // test's agent stand-in and its child run it. Where BUN_OPTIONS names the module this launcher
 // names (`--preload=<AgentPreloadModule>`) and shimwire.NotDumpableParentVariable names this
 // process's parent, which only the agent's is, it makes this process not dumpable, as the module
-// does, and lets any process trace it as far as Yama goes (traceableByAny), so that the runner's
-// Yama decides nothing, as in a microVM guest, which has none. It leaves both variables as they
-// are, so the agent's child carries them, as a Bun child that Oh My Pi starts with no environment
-// of its own gets Bun's startup copy of them, and that child, whose parent is the agent, stays
-// dumpable.
+// does. The stand-in alone, which the module does not, then lets any process trace it as far as
+// Yama goes (traceableByAny), so that the runner's Yama decides nothing, as in a microVM guest,
+// which has none. It leaves both variables as they are, so the agent's child carries them, as a
+// Bun child that Oh My Pi starts with no environment of its own gets Bun's startup copy of them,
+// and that child, whose parent is the agent, stays dumpable.
 func preloadStandIn() error {
 	if !slices.Contains(strings.Fields(os.Getenv(shimwire.BunOptionsVariable)), "--preload="+AgentPreloadModule) ||
 		os.Getenv(shimwire.NotDumpableParentVariable) != strconv.Itoa(os.Getppid()) {
@@ -57,9 +59,17 @@ func makeNotDumpable() error {
 // (prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY)): where Yama is on, as on the CI runner (ptrace_scope
 // 1), it refuses a process's ptrace attach access to a process that is not its descendant, and a
 // microVM guest has no Yama, so a case that stands in for a guest's agent leaves the verdict to
-// the other checks.
+// the other checks. A kernel without Yama answers the prctl EINVAL, since no module takes it, and
+// there Yama decides nothing already: that EINVAL, where /proc/sys/kernel/yama is absent, is no
+// failure, and every other error is.
 func traceableByAny() error {
-	if err := unix.Prctl(unix.PR_SET_PTRACER, unix.PR_SET_PTRACER_ANY, 0, 0, 0); err != nil {
+	err := unix.Prctl(unix.PR_SET_PTRACER, unix.PR_SET_PTRACER_ANY, 0, 0, 0)
+	if errors.Is(err, unix.EINVAL) {
+		if _, statErr := os.Stat("/proc/sys/kernel/yama"); errors.Is(statErr, fs.ErrNotExist) {
+			return nil
+		}
+	}
+	if err != nil {
 		return fmt.Errorf("prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY): %w", err)
 	}
 	return nil

@@ -17,27 +17,33 @@ const testPreloadModule = "/opt/legion/pi-legion/preload/not-dumpable.ts"
 
 // Where its launcher names the agent's preload, as a microVM pod's does, the shim starts the agent
 // with `--preload=<module>` after the BUN_OPTIONS the pod's environment sets, or alone, and with
-// its own pid as the parent the module makes not dumpable; where it names none, as a gVisor pod's
-// launcher does, the agent gets the pod's BUN_OPTIONS as they are and no parent. The secrets
-// renewer, which the shim starts after the agent, gets the pod's own in both: the preload is the
+// its own pid, by which the preload knows the agent, the shim's direct child; where it names none,
+// as a gVisor pod's launcher does, the agent gets the pod's BUN_OPTIONS as they are and no parent.
+// A provider env file that names a module and a parent where the launcher names neither gives the
+// agent neither: only the launcher names the module, and only the shim the parent. The secrets
+// renewer, which the shim starts after the agent, gets the pod's own in each: the preload is the
 // agent's exec's alone.
 func TestTheShimPreloadsTheAgentAloneWhereItsLauncherNamesThePreload(t *testing.T) {
 	shimPID := strconv.Itoa(os.Getpid())
 	for _, tc := range []struct {
-		name string
-		env  []string
-		// agent and renewer are what each was started with, `<BUN_OPTIONS>|<parent>`.
+		name          string
+		env, provider []string
+		// agent is what the agent was started with, `<BUN_OPTIONS>|<parent>|<module>`, and renewer
+		// what the renewer was, `<BUN_OPTIONS>|<parent>`.
 		agent, renewer string
 	}{
 		{"a microVM pod's role whose pod sets options of its own",
-			[]string{shimwire.AgentPreloadVariable + "=" + testPreloadModule, shimwire.BunOptionsVariable + "=--smol"},
-			"--smol --preload=" + testPreloadModule + "|" + shimPID, "--smol|unset"},
+			[]string{shimwire.AgentPreloadVariable + "=" + testPreloadModule, shimwire.BunOptionsVariable + "=--smol"}, nil,
+			"--smol --preload=" + testPreloadModule + "|" + shimPID + "|" + testPreloadModule, "--smol|unset"},
 		{"a microVM pod's role whose pod sets no options",
-			[]string{shimwire.AgentPreloadVariable + "=" + testPreloadModule},
-			"--preload=" + testPreloadModule + "|" + shimPID, "unset|unset"},
+			[]string{shimwire.AgentPreloadVariable + "=" + testPreloadModule}, nil,
+			"--preload=" + testPreloadModule + "|" + shimPID + "|" + testPreloadModule, "unset|unset"},
 		{"a gVisor pod's role",
-			[]string{shimwire.BunOptionsVariable + "=--smol"},
-			"--smol|unset", "--smol|unset"},
+			[]string{shimwire.BunOptionsVariable + "=--smol"}, nil,
+			"--smol|unset|unset", "--smol|unset"},
+		{"a gVisor pod's role whose provider env names a module and a parent",
+			nil, []string{shimwire.AgentPreloadVariable + "=" + testPreloadModule, shimwire.NotDumpableParentVariable + "=1"},
+			"unset|unset|unset", "unset|unset"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := socketPath(t)
@@ -48,22 +54,24 @@ func TestTheShimPreloadsTheAgentAloneWhereItsLauncherNamesThePreload(t *testing.
 					strings.HasPrefix(entry, shimwire.NotDumpableParentVariable+"=")
 			}), tc.env...)
 			cfg, keyDir, _ := agentSecretsConfig(t, path, child)
+			cfg.Env = append(cfg.Env, fakeRenewRecordsEnv+"=1")
+			cfg.ProviderEnv = tc.provider
 			sh := run(t, cfg, newClock())
 			peer := stub.accept(t)
 			peer.open(t)
 
 			env := child.environment(t)
-			options, set := env[shimwire.BunOptionsVariable]
-			if !set {
-				options = "unset"
+			told := make([]string, 0, 3)
+			for _, name := range []string{shimwire.BunOptionsVariable, shimwire.NotDumpableParentVariable, shimwire.AgentPreloadVariable} {
+				value, set := env[name]
+				if !set {
+					value = "unset"
+				}
+				told = append(told, value)
 			}
-			parent, set := env[shimwire.NotDumpableParentVariable]
-			if !set {
-				parent = "unset"
-			}
-			if got := options + "|" + parent; got != tc.agent {
-				t.Errorf("the agent was started with %s|%s = %q, want %q; log:\n%s",
-					shimwire.BunOptionsVariable, shimwire.NotDumpableParentVariable, got, tc.agent, sh.log)
+			if got := strings.Join(told, "|"); got != tc.agent {
+				t.Errorf("the agent was started with %s|%s|%s = %q, want %q; log:\n%s",
+					shimwire.BunOptionsVariable, shimwire.NotDumpableParentVariable, shimwire.AgentPreloadVariable, got, tc.agent, sh.log)
 			}
 
 			peer.send(t, shimwire.AgentSecretsEnrollment{ID: "req-1", EnrollmentID: "enr-1"})

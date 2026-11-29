@@ -68,7 +68,7 @@ const AgentPreloadModule = "/opt/legion/pi-legion/preload/not-dumpable.ts"
 // preloads nothing. shimwire.NotDumpableParentVariable is the shim's to set, and is taken out in
 // both.
 func agentPreloadEnv(env []string, preloads bool) []string {
-	env = withoutEnv(env, shimwire.AgentPreloadVariable, shimwire.NotDumpableParentVariable)
+	env = shimwire.WithoutEnv(env, shimwire.AgentPreloadVariable, shimwire.NotDumpableParentVariable)
 	if !preloads {
 		return env
 	}
@@ -108,9 +108,6 @@ type sessionPeer struct {
 	launcher int
 	// claude is whether the generation is a Claude Code one.
 	claude bool
-	// microVM is whether the generation runs in a microVM pod (Config.MicroVM), whose check
-	// refuses an agent that is still dumpable (requireNotDumpable).
-	microVM bool
 	// proc is the /proc the table is read from (peerProc). shim is the launcher's own executable,
 	// which a role's shim runs, and agent the agent's executable with its links resolved, as a
 	// process's exe link reads it.
@@ -131,8 +128,8 @@ type sessionPeer struct {
 // launcher's own executable must be readable: without either no process could be the agent, so the
 // start is refused rather than every connection of the generation.
 func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*sessionPeer, error) {
-	p := &sessionPeer{m: m, generation: command.Generation, launcher: os.Getpid(), microVM: m.cfg.MicroVM, proc: peerProc}
-	if envValue(env, claudelaunch.SessionVariable) != "" {
+	p := &sessionPeer{m: m, generation: command.Generation, launcher: os.Getpid(), proc: peerProc}
+	if shimwire.EnvValue(env, claudelaunch.SessionVariable) != "" {
 		p.claude = true
 		return p, nil
 	}
@@ -191,7 +188,7 @@ func (p *sessionPeer) admit(peer sessionproxy.Peer) error {
 		return fmt.Errorf("pid %d is another process now: it started at %d, and the agent of generation %d started at %d",
 			p.pid, start, p.generation, p.start)
 	}
-	if p.microVM {
+	if p.m.cfg.MicroVM {
 		return p.requireNotDumpable()
 	}
 	return nil
@@ -228,17 +225,17 @@ func (p *sessionPeer) requireNotDumpable() error {
 	return nil
 }
 
-// ownerOf is the uid that owns path, a link followed.
+// ownerOf is the uid that owns path, a link followed. On every Unix build os.Stat answers a
+// *syscall.Stat_t; anything else is refused, naming what it answered, rather than read as uid 0.
 func ownerOf(path string) (uint32, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return 0, err
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return 0, fmt.Errorf("%s has no owner this system reads", path)
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		return stat.Uid, nil
 	}
-	return stat.Uid, nil
+	return 0, fmt.Errorf("stat %s answered %T, not the *syscall.Stat_t of a Unix build", path, info.Sys())
 }
 
 // findAgent is the generation's agent in the process table: the oldest direct child of the shim

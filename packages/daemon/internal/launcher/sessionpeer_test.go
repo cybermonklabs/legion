@@ -778,7 +778,7 @@ func sessionPeerShim() int {
 	}
 	args := reentryUntil(plan.End, "TestSessionPeerStandInHelper")
 	agent := exec.Command(self, args...)
-	agent.Env = append(shimwire.PreloadedAgentEnv(os.Environ(), os.Getpid()), peerStandInEnv+"=agent")
+	agent.Env = append(shimwire.PreloadedAgentEnv(os.Environ(), nil, os.Getpid()), peerStandInEnv+"=agent")
 	agent.Stdout, agent.Stderr = os.Stdout, os.Stderr
 	if err := agent.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "shim stand-in:", err)
@@ -1021,10 +1021,11 @@ func TestARealRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
 // runs in a stage of its own (inMicroVMStage): the peer check finds the agent by its place under
 // the role-init and the shim in the launcher's process table (sessionPeer.findAgent), which no PID
 // namespace of the role's decides, and the role-init's subreaper keeps every orphan of the role
-// under it rather than under the launcher. v5 (2): the agent stand-in made itself not dumpable and
-// let any process trace it as far as Yama goes (PR_SET_PTRACER_ANY), as its preload has it
-// (actAsPreload), and the launcher, which owns the role's user namespaces, still reads every file
-// the check reads of it, its stat, exe, ns/pid and status, and admits its connection.
+// under it rather than under the launcher. v5 (2): the agent stand-in made itself not dumpable, as
+// pi-legion's preload makes the agent (actAsPreload), and, which the stand-in alone does and the
+// preload does not, let any process trace it as far as Yama goes (PR_SET_PTRACER_ANY), so the
+// runner's Yama decides nothing; the launcher, which owns the role's user namespaces, still reads
+// every file the check reads of it, its stat, exe, ns/pid and status, and admits its connection.
 func TestARealMicroVMRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
 	// Not parallel: it writes the package variable roleHome (useRoleLayout, through
 	// startPeerGeneration), which parallel tests read (roleCoverFlags); its other writes,

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // The pod's own PostgreSQL for tests, which an issue pod's launcher serves when the deployment
@@ -92,7 +94,7 @@ func testPGLog(rolesDir string) string { return filepath.Join(testPGDir(rolesDir
 // where to read why.
 func testPGEnv(env []string, serves bool) []string {
 	if !serves {
-		return withoutEnv(env, TestPGVariable, TestPGLogVariable)
+		return shimwire.WithoutEnv(env, TestPGVariable, TestPGLogVariable)
 	}
 	return mergeEnv(env, []string{
 		TestPGVariable + "=" + TestPGDSN,

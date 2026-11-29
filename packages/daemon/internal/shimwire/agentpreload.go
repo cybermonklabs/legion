@@ -1,6 +1,7 @@
 package shimwire
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -26,38 +27,28 @@ const (
 	BunOptionsVariable = "BUN_OPTIONS"
 )
 
-// PreloadedAgentEnv is env, the agent's environment as the shim builds it, with the preload
-// module that AgentPreloadVariable names added for the agent to load: `--preload=<module>` after
-// the options BUN_OPTIONS holds, joined by a space, or alone where it holds none, and
-// NotDumpableParentVariable set to shim, the shim's own pid. The option is written with `=`, the
-// one form under which `bun build`, `bun install` and `bun test` still read their own command.
-// Where env names no module (a gVisor pod's generation, the controller's single-role form, a
-// tmux pane) it answers env as it is. A name env holds more than once is read by its last value,
-// as exec reads it.
-func PreloadedAgentEnv(env []string, shim int) []string {
-	module := lastValue(env, AgentPreloadVariable)
+// PreloadedAgentEnv is the agent's environment as the shim starts it: own, the shim's own
+// environment, which its launcher built, with provider, the overlay of the provider env files
+// (internal/shim's Config.ProviderEnv), after it, so a provider's value of any name wins, BUN_OPTIONS
+// included, but for AgentPreloadVariable and NotDumpableParentVariable, which only the launcher and
+// the shim set and which are taken out of provider first. Where own names a module
+// (AgentPreloadVariable, which a microVM pod's launcher sets), the module is added for the agent to
+// load: `--preload=<module>` after the options BUN_OPTIONS then holds, joined by a space, or alone
+// where it holds none, and NotDumpableParentVariable set to shim, the shim's own pid, by which the
+// module knows the agent, the shim's direct child. The option is written with `=`, the one form
+// under which `bun build`, `bun install` and `bun test` still read their own command. Where own
+// names no module (a gVisor pod's generation, the controller's single-role form, a tmux pane),
+// nothing is added. A name held more than once is read by its last value, as exec reads it.
+func PreloadedAgentEnv(own, provider []string, shim int) []string {
+	env := append(slices.Clone(own), WithoutEnv(provider, AgentPreloadVariable, NotDumpableParentVariable)...)
+	module := EnvValue(own, AgentPreloadVariable)
 	if module == "" {
 		return env
 	}
 	options := "--preload=" + module
-	if kept := lastValue(env, BunOptionsVariable); strings.TrimSpace(kept) != "" {
+	if kept := EnvValue(env, BunOptionsVariable); strings.TrimSpace(kept) != "" {
 		options = kept + " " + options
 	}
-	out := make([]string, 0, len(env)+2)
-	for _, entry := range env {
-		if !strings.HasPrefix(entry, BunOptionsVariable+"=") && !strings.HasPrefix(entry, NotDumpableParentVariable+"=") {
-			out = append(out, entry)
-		}
-	}
-	return append(out, BunOptionsVariable+"="+options, NotDumpableParentVariable+"="+strconv.Itoa(shim))
-}
-
-// lastValue is name's value in env, the last entry naming it, "" where none does.
-func lastValue(env []string, name string) string {
-	for i := len(env) - 1; i >= 0; i-- {
-		if value, ok := strings.CutPrefix(env[i], name+"="); ok {
-			return value
-		}
-	}
-	return ""
+	return append(WithoutEnv(env, BunOptionsVariable, NotDumpableParentVariable),
+		BunOptionsVariable+"="+options, NotDumpableParentVariable+"="+strconv.Itoa(shim))
 }

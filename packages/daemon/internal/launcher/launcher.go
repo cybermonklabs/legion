@@ -1000,7 +1000,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart) shi
 	// that had none sweeps it here, before the role's child runs git and jj against that clone,
 	// where a stale lock would fail them (gitLockSweep.learn). A launcher that runs no sweep holds
 	// none here, and the role starts on the clone as it stands.
-	m.gitLocks.learn(ctx, envValue(env, "LEGION_WORKSPACE"))
+	m.gitLocks.learn(ctx, shimwire.EnvValue(env, "LEGION_WORKSPACE"))
 	env = mergeEnv(env, []string{WorkspaceRecreatedVariable + "=" + strconv.FormatBool(recreated)})
 	// The pod's own test database: the DSN this launcher serves, over whatever the daemon's start
 	// command carried, and no such variable at all when this launcher serves none (testPGEnv).
@@ -1470,12 +1470,12 @@ func (m *manager) startSession(ctx context.Context, command shimwire.LauncherSta
 		Instance: database.Instance, ImpersonateServiceAccount: database.ImpersonateServiceAccount, NewDialer: m.cfg.SessionDialer,
 		ProofTimeout: m.proofTimeout(), Drain: sessionDrain, Log: m.stderr,
 	}
-	if database.WriterAudience != "" {
-		if !m.cfg.MicroVM {
-			if err := requireTraceScope(); err != nil {
-				return nil, "", fmt.Errorf("generation %d: %v", generation, err)
-			}
+	if database.WriterAudience != "" && !m.cfg.MicroVM {
+		if err := requireTraceScope(); err != nil {
+			return nil, "", fmt.Errorf("generation %d: %v", generation, err)
 		}
+	}
+	if database.WriterAudience != "" {
 		peer, err := newSessionPeer(m, command, env)
 		if err != nil {
 			return nil, "", fmt.Errorf("generation %d: %v", generation, err)
@@ -1552,7 +1552,7 @@ func resumable(ctx context.Context, env []string, file, clientURL string, log io
 	if err != nil {
 		return false, nil, err
 	}
-	dir := envValue(env, "LEGION_WORKSPACE")
+	dir := shimwire.EnvValue(env, "LEGION_WORKSPACE")
 	if dir == "" {
 		return false, conn, nil
 	}
@@ -1628,16 +1628,6 @@ func resumeArgv(argv []string, id, file string) []string {
 	return resumed
 }
 
-// envValue is name's value in env, the last entry naming it, "" when none does.
-func envValue(env []string, name string) string {
-	for i := len(env) - 1; i >= 0; i-- {
-		if value, ok := strings.CutPrefix(env[i], name+"="); ok {
-			return value
-		}
-	}
-	return ""
-}
-
 func mergeEnv(base, updates []string) []string {
 	values := map[string]string{}
 	order := make([]string, 0, len(base)+len(updates))
@@ -1660,23 +1650,6 @@ func mergeEnv(base, updates []string) []string {
 	out := make([]string, 0, len(order))
 	for _, name := range order {
 		out = append(out, name+"="+values[name])
-	}
-	return out
-}
-
-// withoutEnv is env with every entry naming any of names dropped. mergeEnv can only give a name a
-// value, and a launcher that must tell a generation nothing about a name has to leave it unset: a
-// role that read an empty DSN would take it for a server at libpq's defaults rather than for none.
-func withoutEnv(env []string, names ...string) []string {
-	out := make([]string, 0, len(env))
-entries:
-	for _, entry := range env {
-		for _, name := range names {
-			if strings.HasPrefix(entry, name+"=") {
-				continue entries
-			}
-		}
-		out = append(out, entry)
 	}
 	return out
 }

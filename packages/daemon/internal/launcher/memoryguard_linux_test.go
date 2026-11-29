@@ -866,7 +866,9 @@ func TestTheGuestWatchKeepsANonDumpableAgentsScore(t *testing.T) {
 	if !inMicroVMStage(t) {
 		return
 	}
-	g := startPeerGeneration(t, true)
+	// The start command sets BUN_OPTIONS, over whatever the test process holds, so what the
+	// child carries is known: those options with the preload after them.
+	g := startPeerGeneration(t, true, shimwire.BunOptionsVariable+"=--smol")
 	defer g.release()
 	table, agent := g.requireAgentAdmittedAndChildRefused()
 	child := table.Children(agent.PID)[0]
@@ -880,7 +882,7 @@ func TestTheGuestWatchKeepsANonDumpableAgentsScore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if carried := shimwire.BunOptionsVariable + "=--preload=" + AgentPreloadModule; !slices.Contains(strings.Split(string(environ), "\x00"), carried) {
+	if carried := shimwire.BunOptionsVariable + "=--smol --preload=" + AgentPreloadModule; !slices.Contains(strings.Split(string(environ), "\x00"), carried) {
 		t.Fatalf("the agent's child does not carry %s", carried)
 	}
 	start := oomScoreAdj(t, "self")
