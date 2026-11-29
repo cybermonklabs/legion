@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"math"
 	"slices"
+	"strings"
 	"time"
 )
 
 // rules.go is the reading of R1 itself: every issue the project has Legion phase work for, open
 // or closed, with its hours by phase, its work time, its review rounds, whether it is its tree's
-// root and which tree it is in.
+// root and which tree it is in, and beside them the hours on the bar of each role the deployment
+// defines that it stood at a step of, which dispatch://INFRA-5577's R2 has this reading follow.
 //
 // The words each rule is read from are quoted above it. Where R1 names a thing the Legion
 // requirements define elsewhere — what a phase is, when an hour counts as waiting on a person,
@@ -56,12 +58,14 @@ const (
 	statusDone   = "done"
 )
 
-// The fields the sampler records that these rules read.
+// The fields the sampler records that these rules read. `step_role` is the role of the step an
+// issue at the phase `step` stands at.
 const (
 	fieldPhase     = "phase"
 	fieldSlot      = "slot"
 	fieldWaitingOn = "waiting_on"
 	fieldTree      = "tree"
+	fieldStepRole  = "step_role"
 )
 
 // parkedStatuses are the statuses an issue sits parked in, whose time the work time leaves out.
@@ -112,9 +116,11 @@ var childWorkingPhases = []string{
 	phaseRetro, phaseMerging, phaseAwaitingMerge, phaseAwaitingChildren,
 }
 
-// phaseSpan is one stretch of one phase.
+// phaseSpan is one stretch of one phase, and for a stretch of `step` the role the deployment
+// defines whose step it is: "" for every other phase, and for a step no word named a role of.
 type phaseSpan struct {
 	phase   string
+	role    string
 	stretch span
 }
 
@@ -160,7 +166,8 @@ func newReading(held *population) *reading {
 	return r
 }
 
-// factsOf is one issue's five facts.
+// factsOf is one issue's five facts, and its hours on the bar of each role the deployment defines
+// that it stood at a step of.
 func (r *reading) factsOf(key string) Facts {
 	// "Work time to merge: hours from the issue's first worker event to its close, minus any
 	// time in `backlog` or `icebox` and any time back in the queue after it", and since
@@ -174,6 +181,7 @@ func (r *reading) factsOf(key string) Facts {
 		ReviewRounds: r.reviewRounds(key),
 		Root:         r.rootOf(key) == key,
 		Tree:         r.rootOf(key),
+		StepBars:     r.stepBars(key, bars),
 	}
 }
 
@@ -204,6 +212,28 @@ func (r *reading) phaseHours(key string, bars []span) map[string]float64 {
 		}
 	}
 	return hours
+}
+
+// stepBars is the hours on the bar of each role the deployment defines that the issue stood at a
+// step of, by role: a step of such a role and its runs "give that role a bar of its own"
+// (dispatch://INFRA-5577's spec, R2). A bar holds every hour of the work time its phase holds,
+// whatever else held the issue through it, so the bar of such a role is the work time the issue
+// stood at that role's step, a person's turns and the children's work that phaseHours takes first
+// among it. A role whose bar holds no measured time is left out, as a part with none is.
+func (r *reading) stepBars(key string, worked []span) map[string]float64 {
+	stood := map[string][]span{}
+	for _, one := range r.timelineOf(key).spans {
+		if one.phase == phaseStep {
+			stood[one.role] = append(stood[one.role], one.stretch)
+		}
+	}
+	bars := map[string]float64{}
+	for role, stretches := range stood {
+		if measured := rounded(hoursOf(total(intersect(stretches, worked)))); measured > 0 {
+			bars[role] = measured
+		}
+	}
+	return bars
 }
 
 // personStretches is when the issue was waiting on a person: "the daemon recorded the root in
@@ -394,7 +424,8 @@ func (r *reading) timelineOf(key string) timeline {
 // observedPhases is the timeline the sampler's `phase` rows draw: each row that names a phase
 // holds until the next row that names one, and the last until the issue's end (phaseMarks). An
 // `admitted` stretch is split in two, because the daemon does not: the part the issue held a slot
-// through is its design, and the part it held none is the waiting line.
+// through is its design, and the part it held none is the waiting line. A `step` stretch is cut
+// where the role of its step changed (stepRoles).
 func (r *reading) observedPhases(key string) []phaseSpan {
 	held := r.population.issues[key]
 	marks := phaseMarks(held.observed[fieldPhase])
@@ -413,6 +444,10 @@ func (r *reading) observedPhases(key string) []phaseSpan {
 		if stretch.length() == 0 {
 			continue
 		}
+		if phase == phaseStep {
+			drawn = append(drawn, stepRoles(held.observed[fieldStepRole], stretch)...)
+			continue
+		}
 		if phase != phaseAdmitted {
 			drawn = append(drawn, phaseSpan{phase: phase, stretch: stretch})
 			continue
@@ -427,6 +462,37 @@ func (r *reading) observedPhases(key string) []phaseSpan {
 	}
 	slices.SortFunc(drawn, func(a, b phaseSpan) int { return a.stretch.from.Compare(b.stretch.from) })
 	return drawn
+}
+
+// stepRoles is an observed `step` stretch cut where the role of the issue's step changed, each part
+// a stretch of the role the sampler's `step_role` rows name through it, oldest first. The stretch
+// starts in the role of the newest row at or before its start, none where that row is the `null`
+// of a step the issue had left; where no row names a role from its start, the first role a row
+// names inside it names it from its start, since the read that named the role can land a moment
+// after the step began. Inside the stretch a `null` row ends no step, as a `null` phase row ends
+// no phase (phaseMarks): it is a read that no longer carried the issue.
+func stepRoles(marks []mark, stretch span) []phaseSpan {
+	role := ""
+	var cut []phaseSpan
+	for _, recorded := range marks {
+		named := jsonString(recorded.value)
+		switch {
+		case !recorded.at.After(stretch.from):
+			role = named
+			continue
+		case !recorded.at.Before(stretch.to):
+			return append(cut, phaseSpan{phase: phaseStep, role: role, stretch: stretch})
+		case named == "":
+			continue
+		case role == "" && len(cut) == 0:
+			role = named
+			continue
+		case named != role:
+			cut = append(cut, phaseSpan{phase: phaseStep, role: role, stretch: span{from: stretch.from, to: recorded.at}})
+			stretch.from, role = recorded.at, named
+		}
+	}
+	return append(cut, phaseSpan{phase: phaseStep, role: role, stretch: stretch})
 }
 
 // phaseMarks is the `phase` rows of an issue that name a phase, oldest first. A `null` row is a
@@ -516,28 +582,36 @@ func (r *reading) slotStretches(key string) []span {
 	return r.slots[key]
 }
 
-// The three things the event log says about an issue's phase, and the order two of them that
-// fall at one moment are read in: a role's first event is the earliest word on a change, the
-// handoff that starts the next phase is the next, and the status the workflow wrote with it is
-// the last word.
+// The things the event log says about an issue's phase, and the order those that fall at one
+// moment are read in: a role's first event is the earliest word on a change, the handoff that
+// starts the next phase is the next, the status the workflow wrote with it the next, and a run of
+// a step of a role the deployment defines, which Dispatch records itself, the last word: a run's
+// end before a run's start, so a run that starts where another ended is the phase from then.
 const (
 	fromRole = iota
 	fromHandoff
 	fromStatus
+	fromRunEnd
+	fromRunStart
 )
 
-// logMark is one moment the event log says the issue's phase changed, and what says so.
+// logMark is one moment the event log says the issue's phase changed, what says so, the role the
+// deployment defines whose step a `step` mark starts, and its rank: where the phase stands on the
+// issue's line at that moment (lineAt), -1 for a phase the line does not hold.
 type logMark struct {
 	at     time.Time
 	source int
 	phase  string
+	role   string
+	rank   int
 }
 
 // rolePhase is the phase each role's first event on the issue starts, until the issue is first
 // sent back (phaseSteps). The merger's first event starts merging: retro is the implementer's,
 // and the event log tells it from merging by the `retro` status the workflow writes as retro
 // starts (statusPhase; the base's rule since 8beac41a07). The architect is not here: its design
-// phase may open at the issue's first slot instead (logMarks).
+// phase may open at the issue's first slot instead (logMarks). Nor is a role the deployment
+// defines: the run of its step starts the step, and names the step's role (logMarks).
 var rolePhase = map[string]string{
 	"planner":     phasePlanning,
 	"implementer": phaseImplementing,
@@ -546,23 +620,125 @@ var rolePhase = map[string]string{
 	"merger":      phaseMerging,
 }
 
-// handoffStarts is the phase each handoff word starts: the planner's `plan` starts implementing,
-// the implementer's `implement` starts testing, the tester's `test` starts reviewing and the
-// reviewer's `review` starts accepting. "A handoff starts the next phase", so no hour falls
-// between two phases. A word Legion never writes starts none.
-var handoffStarts = map[string]string{
-	"plan":      phaseImplementing,
-	"implement": phaseTesting,
-	"test":      phaseReviewing,
-	"review":    phaseAccepting,
+// handoffEnds is the phase each handoff word ends: the planner's `plan` ends planning, the
+// implementer's `implement` implementing, the tester's `test` testing and the reviewer's `review`
+// reviewing. A word Legion never writes ends none.
+var handoffEnds = map[string]string{
+	"plan":      phasePlanning,
+	"implement": phaseImplementing,
+	"test":      phaseTesting,
+	"review":    phaseReviewing,
 }
 
-// phaseOrder is the order the workflow moves an issue through the phases the event log names.
-// One rule reads it: a role that speaks again after its phase has passed does not send the issue
-// back to it.
+// handoffStart is the phase a handoff of word starts on line, the issue's line at the handoff
+// (lineAt). "A handoff starts the next phase": the phase after the one the word ends, so no hour
+// falls between two phases. On the default steps' line `plan` starts implementing, `implement`
+// testing, `test` reviewing and `review` accepting, and the handoff of a plan's last step starts
+// retro. The handoff of a phase the line does not hold starts none, and so does a handoff whose
+// next step is a step of a role the deployment defines: the run of that step starts it
+// (logMarks), and the run names the step's role, which no handoff does.
+func handoffStart(line []string, word string) (string, bool) {
+	ends, known := handoffEnds[word]
+	at := slices.Index(line, ends)
+	if !known || at < 0 || at+1 >= len(line) || line[at+1] == phaseStep {
+		return "", false
+	}
+	return line[at+1], true
+}
+
+// phaseOrder is the order the default steps move an issue through the phases the event log
+// names, the line of an issue this reading reads by the default steps (lineAt). Two rules read an
+// issue's line: the phase a handoff starts (handoffStart), and the rank that keeps a role that
+// speaks again after its phase has passed from sending the issue back to it (phaseSteps). The
+// phase `needs_review` names reads it too (statusPhase).
 var phaseOrder = []string{
 	phaseDesign, phasePlanning, phaseImplementing, phaseTesting, phaseReviewing,
 	phaseAccepting, phaseRetro, phaseMerging,
+}
+
+// stepPhase is the phase each step of a plan is worked in, by the role the step names before its
+// key (`acceptance` of `acceptance:owner`): the planner's planning, the implementer's
+// implementing, the tester's testing, the reviewer's reviewing and the owner's acceptance,
+// accepting. Any other role a step names is the architect or the merger, which work no step of a
+// plan, or a role the deployment defines (legionRole), whose step is worked at `step` (planLine).
+var stepPhase = map[string]string{
+	"planner":     phasePlanning,
+	"implementer": phaseImplementing,
+	"tester":      phaseTesting,
+	"reviewer":    phaseReviewing,
+	"acceptance":  phaseAccepting,
+}
+
+// legionRoles are Legion's own roles: the architect, the planner, the implementer, the tester,
+// the reviewer and the merger, whose sessions work an issue, and the owner's `acceptance`, which a
+// plan names as a step. Any other role a plan's step or a run names is one the deployment defines
+// (`roles` in `legion.yaml`), whose step the issue stands at as `step`.
+var legionRoles = []string{"architect", "planner", "implementer", "tester", "reviewer", "merger", "acceptance"}
+
+// legionRole is whether role is one of Legion's own (legionRoles).
+func legionRole(role string) bool {
+	return slices.Contains(legionRoles, role)
+}
+
+// planLine is the line a plan whose one task holds these steps orders the issue's phases by:
+// "design, then the phase of each step of the plan's one task in the task's order, then retro and
+// merging", where "such a step", one of a role the deployment defines, "names the phase `step` in
+// the plan's order" (dispatch://INFRA-5577's spec, R2). It is nil, which reads the default steps'
+// line, where "a step that names no phase reads the default steps": a step of the architect or
+// the merger, Legion's own roles that work no step of a plan. It is nil too where the task holds no
+// step and so names no phase at all, and where the steps put the phases in the default steps' own
+// order.
+func planLine(steps []string) []string {
+	if len(steps) == 0 {
+		return nil
+	}
+	line := make([]string, 0, len(steps)+3)
+	line = append(line, phaseDesign)
+	for _, step := range steps {
+		role, _, _ := strings.Cut(step, ":")
+		phase, names := stepPhase[role]
+		switch {
+		case !names && legionRole(role):
+			return nil
+		case !names:
+			phase = phaseStep
+		}
+		line = append(line, phase)
+	}
+	line = append(line, phaseRetro, phaseMerging)
+	if slices.Equal(line, phaseOrder) {
+		return nil
+	}
+	return line
+}
+
+// lineAt is the issue's line at the moment at, the order its plan put the phases in then: "The
+// plan is that of the newest run whose plan was made at or before the moment, or the first run's
+// plan before every plan", since a run's design comes before its plan is written. The versions
+// are walked in their order (readPlans), the first run's first, and the walk stops at the first
+// version made after the moment. "An issue with no plan, a plan whose tasks are not exactly one,
+// or a step that names no phase reads the default steps" (readPlans, planLine).
+func (i *issue) lineAt(at time.Time) []string {
+	if len(i.plans) == 0 {
+		return phaseOrder
+	}
+	inForce := i.plans[0]
+	for _, later := range i.plans[1:] {
+		if later.made.After(at) {
+			break
+		}
+		inForce = later
+	}
+	if inForce.line == nil {
+		return phaseOrder
+	}
+	return inForce.line
+}
+
+// otherSteps is whether the reading reads the issue by a plan whose steps are not the default
+// steps: a version of its plan puts the phases on a line of its own (planLine).
+func (i *issue) otherSteps() bool {
+	return slices.ContainsFunc(i.plans, func(version plan) bool { return version.line != nil })
 }
 
 // loggedPhases is the timeline the event log's steps draw up to until: "Each phase ends, and the
@@ -579,19 +755,23 @@ func loggedPhases(steps []logMark, until time.Time) []phaseSpan {
 		if stretch.length() <= 0 {
 			continue
 		}
-		drawn = append(drawn, phaseSpan{phase: step.phase, stretch: stretch})
+		drawn = append(drawn, phaseSpan{phase: step.phase, role: step.role, stretch: stretch})
 	}
 	return drawn
 }
 
 // logMarks is every word the event log holds about an issue's phase, in time order: each role's
-// first event, each handoff, and each change of the issue's Dispatch status.
+// first event, each handoff, each change of the issue's Dispatch status, and each run of a step of
+// a role the deployment defines.
 func (r *reading) logMarks(key string) []logMark {
 	held := r.population.issues[key]
 	var marks []logMark
+	add := func(at time.Time, source int, line []string, phase, role string) {
+		marks = append(marks, logMark{at: at, source: source, phase: phase, role: role, rank: slices.Index(line, phase)})
+	}
 	for role, at := range held.firstRoleEvent {
 		if phase, works := rolePhase[role]; works {
-			marks = append(marks, logMark{at: at, source: fromRole, phase: phase})
+			add(at, fromRole, held.lineAt(at), phase, "")
 		}
 	}
 	// "An issue has a design phase when a session titled `Legion architect · <its own key>`
@@ -602,11 +782,12 @@ func (r *reading) logMarks(key string) []logMark {
 		if slots := r.slotStretches(key); len(slots) > 0 && slots[0].from.Before(at) {
 			at = slots[0].from
 		}
-		marks = append(marks, logMark{at: at, source: fromRole, phase: phaseDesign})
+		add(at, fromRole, held.lineAt(at), phaseDesign, "")
 	}
 	for _, handed := range held.handoffs {
-		if phase, starts := handoffStarts[handed.phase]; starts {
-			marks = append(marks, logMark{at: handed.at, source: fromHandoff, phase: phase})
+		line := held.lineAt(handed.at)
+		if phase, starts := handoffStart(line, handed.phase); starts {
+			add(handed.at, fromHandoff, line, phase, "")
 		}
 	}
 	previous := ""
@@ -614,10 +795,23 @@ func (r *reading) logMarks(key string) []logMark {
 		if recorded.value == previous {
 			continue
 		}
-		if phase, names := statusPhase(previous, recorded.value); names {
-			marks = append(marks, logMark{at: recorded.at, source: fromStatus, phase: phase})
+		line := held.lineAt(recorded.at)
+		if phase, names := statusPhase(previous, recorded.value, line); names && !held.stepStatus(recorded) {
+			add(recorded.at, fromStatus, line, phase, "")
 		}
 		previous = recorded.value
+	}
+	// A step of a role the deployment defines "names the phase `step` in the plan's order, and its
+	// runs ... mark the timeline, count as moments of work, make a send-back where a run returned"
+	// (dispatch://INFRA-5577's spec, R2): a run starts its role's step at its start, and a run that
+	// failed and returned its task sends the issue back to implementing at its end. No handoff says
+	// either, and no status does: the workflow writes `in_progress` as such a step starts, as it
+	// does for implementing, and the run's moments tell that status from a send-back (stepStatus).
+	for _, ran := range held.runs {
+		add(ran.start, fromRunStart, held.lineAt(ran.start), phaseStep, ran.role)
+		if ran.returned && ran.end != nil {
+			add(*ran.end, fromRunEnd, held.lineAt(*ran.end), phaseImplementing, "")
+		}
 	}
 	slices.SortFunc(marks, func(a, b logMark) int {
 		if at := a.at.Compare(b.at); at != 0 {
@@ -626,7 +820,7 @@ func (r *reading) logMarks(key string) []logMark {
 		if source := a.source - b.source; source != 0 {
 			return source
 		}
-		return phaseRank(a.phase) - phaseRank(b.phase)
+		return a.rank - b.rank
 	})
 	return marks
 }
@@ -638,29 +832,32 @@ func phaseSteps(marks []logMark) []logMark {
 	reached := -1
 	sentBack := false
 	for _, one := range marks {
-		rank := phaseRank(one.phase)
+		rank := one.rank
 		// A role's first event starts that role's phase only where the issue has not reached
-		// that phase already: a role that speaks again after its phase has passed does not send
-		// the issue back, while a handoff and a status do. And once the issue has been sent
-		// back no role's first event starts a phase at all: "After a send-back, the next phases
-		// come from status writes and handoffs" (the base's rule since 687c7048d5).
+		// that phase already, by the rank the issue's line gives it at that moment (lineAt): a
+		// role that speaks again after its phase has passed does not send the issue back, while a
+		// handoff and a status do, and a role whose phase the line does not hold starts none. And
+		// once the issue has been sent back no role's first event starts a phase at all: "After a
+		// send-back, the next phases come from status writes and handoffs" (the base's rule since
+		// 687c7048d5).
 		if one.source == fromRole && (sentBack || rank <= reached) {
 			continue
 		}
 		// The send-back is the `in_progress` written over `testing`, `needs_review` or `retro`,
-		// the one status change statusPhase names implementing for.
-		if one.source == fromStatus && one.phase == phaseImplementing {
+		// the one status change statusPhase names implementing for, and the end of a run that
+		// returned its task, the one run mark that names implementing.
+		if one.source == fromRunEnd || (one.source == fromStatus && one.phase == phaseImplementing) {
 			sentBack = true
 		}
 		reached = max(reached, rank)
 		last := len(steps) - 1
-		if last >= 0 && steps[last].phase == one.phase {
+		if last >= 0 && steps[last].phase == one.phase && steps[last].role == one.role {
 			continue
 		}
 		if last >= 0 && steps[last].at.Equal(one.at) {
 			// Two marks of one moment are one change, and the last word on it is the phase.
-			steps[last].phase = one.phase
-			if last > 0 && steps[last-1].phase == one.phase {
+			steps[last].phase, steps[last].role = one.phase, one.role
+			if last > 0 && steps[last-1].phase == one.phase && steps[last-1].role == one.role {
 				steps = steps[:last]
 			}
 			continue
@@ -670,25 +867,30 @@ func phaseSteps(marks []logMark) []logMark {
 	return steps
 }
 
-// phaseRank is where a phase stands in the workflow's order, and -1 for a phase the event log
-// never names.
-func phaseRank(phase string) int {
-	return slices.Index(phaseOrder, phase)
-}
-
-// statusPhase is the phase a status change sets for an issue the sampler never saw: "After a
-// send-back, the Dispatch status sets the phase: `in_progress` after `testing` or `needs_review`
-// is implementing, `testing` is testing, and `needs_review` is reviewing until the `review`
-// handoff of that round, then accepting until the status changes."
+// statusPhase is the phase a status change sets for an issue the sampler never saw, on the
+// issue's line at that moment (lineAt): "After a send-back, the Dispatch status sets the phase:
+// `in_progress` after `testing` or `needs_review` is implementing, `testing` is testing, and
+// `needs_review` is reviewing until the `review` handoff of that round, then accepting until the
+// status changes." The workflow writes `needs_review` for reviewing and for accepting alike, so it
+// names the first of the two the line holds, and reviewing where it holds neither: reviewing on
+// the default steps' line, and accepting on a plan whose owner's acceptance comes before its
+// reviewer or that has no reviewer.
 //
 // The statuses that name no phase — `todo`, `triage`, `backlog`, `icebox` and `done` — leave the
 // phase as it was, and so does the `in_progress` the workflow writes when it admits an issue:
-// "A status write such as the `in_progress` of admission starts no phase."
-func statusPhase(previous, status string) (string, bool) {
+// "A status write such as the `in_progress` of admission starts no phase." Nor does the
+// `in_progress` the workflow writes as a step of a role the deployment defines starts, which its
+// run tells from a send-back (stepStatus), and which logMarks asks of a status first.
+func statusPhase(previous, status string, line []string) (string, bool) {
 	switch status {
 	case "testing":
 		return phaseTesting, true
 	case "needs_review":
+		for _, phase := range line {
+			if phase == phaseReviewing || phase == phaseAccepting {
+				return phase, true
+			}
+		}
 		return phaseReviewing, true
 	case "retro":
 		return phaseRetro, true
@@ -699,6 +901,19 @@ func statusPhase(previous, status string) (string, bool) {
 		return "", false
 	}
 	return "", false
+}
+
+// stepStatus is whether a status is the `in_progress` the workflow writes as a step of a role the
+// deployment defines starts: one written while a run of such a step stands open, from its start to
+// its end. The run says whose time that is, so the status names no phase and is no send-back,
+// whatever status came before it; the status after it still moves from it.
+func (i *issue) stepStatus(recorded mark) bool {
+	if recorded.value != "in_progress" {
+		return false
+	}
+	return slices.ContainsFunc(i.runs, func(ran stepRun) bool {
+		return !recorded.at.Before(ran.start) && (ran.end == nil || !recorded.at.After(*ran.end))
+	})
 }
 
 // statusEntries counts how many times the issue's status became status.
