@@ -916,7 +916,7 @@ func TestCommentsSuggestionsAndArtifactFilter(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: pastTheRun, MarkWait: 50 * time.Millisecond})
+		documentService = docs.New(docs.Deps{Store: database, Settle: pastTheRun})
 		shutDownAtEnd(t, context.Background(), documentService)
 		return documentService
 	})
@@ -1003,12 +1003,19 @@ func TestCommentsSuggestionsAndArtifactFilter(t *testing.T) {
 	}
 }
 
+// Accepting a suggestion replaces its anchor text in the live document and removes its mark. The
+// document service runs on a fake clock (clocktest.New, since no moment it reads off its clock
+// reaches the database here) with production's settle and mark wait; VerifyMark answers the mark
+// missing only once its wait has run out, so the test moves the clock to that wait's end while
+// VerifyMark waits; the settlements stand further ahead and do not run.
 func TestSuggestionAcceptAppliesLiveDocument(t *testing.T) {
 	t.Parallel()
+	documentClock := clocktest.New(time.Now())
+	start := documentClock.Now()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: pastTheRun, MarkWait: 50 * time.Millisecond})
-		shutDownAtEnd(t, context.Background(), documentService)
+		documentService = docs.New(docs.Deps{Store: database, Clock: documentClock})
+		shutDownAtEnd(t, testwait.Context(t), documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Accept suggestion", "The quick brown fox")
@@ -1041,8 +1048,36 @@ func TestSuggestionAcceptAppliesLiveDocument(t *testing.T) {
 	if markdown != "The quick red fox\n" {
 		t.Fatalf("accepted document = %q; want replacement applied", markdown)
 	}
-	if _, err := documentService.VerifyMark(context.Background(), issue.PrimaryArtifactID, docs.MarkSuggestion, comment.Anchor.MarkID); !errors.Is(err, docs.ErrAnchorMissing) {
-		t.Fatalf("accepted suggestion mark = %v, want missing", err)
+	verified := make(chan error, 1)
+	go func() {
+		_, err := documentService.VerifyMark(context.Background(), issue.PrimaryArtifactID, docs.MarkSuggestion, comment.Anchor.MarkID)
+		verified <- err
+	}()
+	type markWaitReading struct {
+		Answered bool
+		Ahead    []time.Duration
+	}
+	var verifyErr error
+	testwait.Until(t, "VerifyMark to answer once its wait runs out", func() (markWaitReading, bool) {
+		select {
+		case verifyErr = <-verified:
+			return markWaitReading{Answered: true}, true
+		default:
+		}
+		var reading markWaitReading
+		documentClock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			for _, at := range armed {
+				reading.Ahead = append(reading.Ahead, at.Sub(start))
+			}
+			if len(armed) == 0 || armed[0].Sub(start) >= docs.DefaultSettle {
+				return time.Time{}, false
+			}
+			return armed[0], true
+		})
+		return reading, false
+	})
+	if !errors.Is(verifyErr, docs.ErrAnchorMissing) {
+		t.Fatalf("accepted suggestion mark = %v, want missing", verifyErr)
 	}
 	if projection := loadMarkProjection(t, database, issue.PrimaryArtifactID, comment.ID); projection["status"] != "accepted" {
 		t.Fatalf("accepted suggestion projection = %#v", projection)
@@ -1057,7 +1092,7 @@ func TestSuggestionAcceptEmitsAnchorRefreshEventsForChangedOpenRows(t *testing.T
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: pastTheRun, MarkWait: 50 * time.Millisecond})
+		documentService = docs.New(docs.Deps{Store: database, Settle: pastTheRun})
 		shutDownAtEnd(t, context.Background(), documentService)
 		return documentService
 	})
@@ -1417,8 +1452,8 @@ func awaitArtifactVersionOn(t *testing.T, handler http.Handler, artifactID strin
 // writes into the document, arms the next one as far again. The compaction queue's first check
 // of a room (compactTail, two minutes) stands further ahead and never fires here. A mark's wait
 // (MarkWait, a second where the service sets none) and a room query's wait for the other
-// processes' answers (roomQueryWait, 500 ms) stand within reach, but no test that moves a fake
-// arms either: none verifies a mark, and no other process holds its rooms.
+// processes' answers (roomQueryWait, 500 ms) stand within reach, but no test that calls
+// awaitSettledOn arms either: none verifies a mark, and no other process holds its rooms.
 const documentSettleReach = docs.DefaultSettle
 
 // settleReading is one reading of awaitSettledOn: what its read answered, and how far ahead of
