@@ -840,11 +840,11 @@ function asSubreaper(): string[] {
  *  the subreaper; `FDSize` and `Threads`, as a process opens files and starts threads, as Bun does;
  *  and `SigQ`, the count of signals queued for every process of the user, which on a busy runner
  *  can go from 10 to 9 between two reads. A process reads its own `State` as R, and `SigQ` moving
- *  is the explanation that reproduces harness lane job 140222405203 (run 45912026705), where the
- *  driver read `no ShdPnd: line` in its own status on a kernel whose status has that line; no
- *  record shows the runner's `SigQ` at that moment. `mapfile` returns 0 where a read fails part
- *  way, with the lines it read: a status that reads no line counts as one that could not be read,
- *  and one cut short reads as a status with no `ShdPnd:` line, which is unknown; both fail closed.
+ *  is the explanation that reproduces a harness lane run where the driver read `no ShdPnd: line`
+ *  in its own status on a kernel whose status has that line; no record shows the runner's `SigQ`
+ *  at that moment. `mapfile` returns 0 where a read fails part way, with the lines it read: a
+ *  status that reads no line counts as one that could not be read, and one cut short reads as a
+ *  status with no `ShdPnd:` line, which is unknown; both fail closed.
  *  A children list is read with `read`, which assigns nothing where its file does not open, where
  *  its `2>` does not open, or where its read fails, before or after a part of the list: `c` then
  *  keeps `unread`, a word no list holds, and the list counts as one that could not be read.
@@ -1803,11 +1803,11 @@ driverRow(
     // The lie: the kernel writes a status anew at each seek, and a read builtin per line seeks
     // back after each line, so where a line above `ShdPnd:` changes width between two reads, a
     // walk that reads line by line reads `hdPnd:`: a process left, or the driver itself, reads as
-    // unknown (harness lane job 140222405203). Here each of 50 rounds starts four children whose
-    // `State` flips between S and R all the time, as each waits 1 us at a time on a FIFO that
-    // never has data; `capable` reads each one as its root, and `count` must list all four. On
-    // a development box on 2026-11-27 a read per line missed the line in 102 and 160 of 1,000
-    // reads of four such children, and one `mapfile` in none.
+    // unknown. Here each of 50 rounds starts four children whose `State` flips between S and R
+    // all the time, as each waits 1 us at a time on a FIFO that never has data; `capable` reads
+    // each one as its root, and `count` must list all four. On a development box a read per line
+    // missed the line in 102 and 160 of 1,000 reads of four such children, and one `mapfile` in
+    // none.
     const directory = scratch();
     const { stdout } = await runBounded({
       argv: [
@@ -1849,14 +1849,13 @@ driverRow(
     // and end by themselves within 5 ms, while `count` reads the tree. `count` kills each
     // process it lists. Once the subshells are reaped, each sleep is a child of the driver, so a
     // sleep in the driver's own list that still runs, with no SIGKILL pending and not exiting, is
-    // one `count` missed. The check reads a sleep's status first: SIGKILL stands in it from the
-    // kill until the process is gone, so a status that reads nothing is a sleep that went. It
+    // one `count` missed. The check reads a sleep's status before its stat, since a stat read
+    // first can name a sleep that ends between the two reads: SIGKILL stands in the status from
+    // the kill until the process is gone, so a status that reads nothing is a sleep that went. It
     // reads that status with a `mapfile` of its own, and no function of the driver under test but
     // `capable` and `count`, so it holds whatever that driver is: put main's driver back, and it
-    // prints `missed:` lines. A status with no `ShdPnd:` line fails the row by name. An earlier
-    // check read the stat first, and so could name a sleep that ended between its two reads; CI
-    // run 45937283483 named one sleep that way, and did not keep whether `count` had listed it,
-    // which a miss now says. On a development box on 2026-11-27 main's one walk missed a sleep in
+    // prints `missed:` lines. A status with no `ShdPnd:` line, or a driver's children list that
+    // does not read, fails the row by name. On a development box main's one walk missed a sleep in
     // 146 of 300 such rounds, and this driver in none of 600.
     const directory = scratch();
     const check = `
@@ -1868,7 +1867,8 @@ for ((r = 0; r < 20; r++)); do
   done
   count >"$COUNTED"
   wait
-  c=""; read -r c 2>/dev/null <"/proc/$$/task/$$/children"
+  c=unread; read -r c 2>/dev/null <"/proc/$$/task/$$/children"
+  [ "$c" = unread ] && { echo "could not read /proc/$$/task/$$/children"; continue; }
   for p in $c; do
     s=(); mapfile -t s 2>/dev/null <"/proc/$p/status" || continue
     ((\${#s[@]})) || continue
@@ -1908,8 +1908,8 @@ driverRow(
     // exit, so a count that ends while one has not begun could miss a child it adopts. Here a
     // stand-in `kill` sends no SIGKILL, so a sleep `count` kills never begins to exit, and
     // `count` waits its 1 s and says so. Each sleep is counted from once its command line reads
-    // `sleep 3x`: CI run 45940711619 read one still as the forked `bash -c`, before its exec, and
-    // the exec sets `comm` before the command line, which reads empty between the two.
+    // `sleep 3x`, since a fork reads as `bash -c` before its exec, and the exec sets `comm` before
+    // the command line, which reads empty between the two.
     const run = async (script: string) => {
       const { stdout } = await runBounded({
         argv: [...asSubreaper(), "bash", "-c", leftBehind + script],
