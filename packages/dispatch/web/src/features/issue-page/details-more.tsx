@@ -12,22 +12,29 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, UserState } from "../../api/types";
-import { pageInkText, pageRowBorder } from "../../theme/classes";
+import { pageRowBorder } from "../../theme/classes";
+import { pageInkText } from "../../theme/shell-classes";
 import { stateForIssue } from "../issue/pins";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
-import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/routes";
+import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { useKeymap } from "../shell/keymap";
 import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../shell/ViewportAnchor";
 import { outlineItemRoute, useAddressFallback, useAddressTarget } from "./address-target";
-import { DetailsSteps } from "./DetailsSteps";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
 import { useListPages } from "./details-leaves";
 import { DETAILS_ROW_ATTRIBUTE, type DetailsRow, useOpenDetailsAt } from "./details-rows";
 import { FocusedNodeFacts } from "./FocusedNodeFacts";
 import { type FocusedNode, useFocusedNode } from "./focused-node";
+import { useHandoffFold } from "./HistoryHandoff";
+import {
+  type AddressedHistory,
+  type AddressedTurn,
+  HISTORY_HEADING_LANDED_EVENT,
+} from "./history-landing";
 import { IssueCollaboratorList } from "./IssueCollaboratorList";
-import { type AddressedTurn, HISTORY_HEADING_LANDED_EVENT, IssueHistory } from "./IssueHistory";
+import { IssueHistory } from "./IssueHistory";
 import { type IssueAddress, issueAddress } from "./issue-address";
+import { LegionBlock, LegionRunsFollower } from "./LegionBlock";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { useOutlineReads } from "./outline-reads";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
@@ -276,19 +283,28 @@ export function DetailsFocusedNode({ issue, state }: DetailsMoreProps): ReactNod
  *
  * `/issues/<key>/activity`, and the address of a turn of a thread the history holds, open
  * Details at the history - its heading brought into view, or that turn marked, drawn and brought
- * into view; `/issues/<key>/collaborators` opens Details at the collaborators' row of the People
- * section (`useOpenDetailsAt`), whose list `DetailsPeople` opens. Each address opens Details once
- * per following of it (`useFollowing`), and the reader's own Close is the later word for as long
- * as they stay there. This place is drawn outside every section Details can collapse, so it is
- * mounted for the life of the panel and keeps the following it last opened for, and the reader's
- * read mark for the visit, which the history is handed. `t v` and `t o` open those two addresses
- * and put the focus in what they open.
+ * into view; a handoff's page address, `/issues/<key>/handoffs/<id>`, opens it at the entry that
+ * holds that handoff, marked, with the handoff open (`useHandoffFold`), and `/issues/<key>/steps`
+ * at the newest run (`IssueHistory`'s `addressed`); `/issues/<key>/collaborators` opens Details
+ * at the collaborators' row of the People section (`useOpenDetailsAt`), whose list
+ * `DetailsPeople` opens. Each address opens Details once per following of it (`useFollowing`),
+ * and the reader's own Close is the later word for as long as they stay there. This place is
+ * drawn outside every section Details can collapse, so it is mounted for the life of the panel
+ * and keeps the following it last opened for, the reader's read mark for the visit, which the
+ * history is handed, and the handoffs they folded. `t v` and `t o` open `/activity` and
+ * `/collaborators` and put the focus in what they open.
  *
  * The history's log is read only while Details is open or an address opens it, so a load that
  * leaves Details shut costs no request for it. Whether an item's address names a turn of a
  * thread the history holds is the outline's own landing's answer (`AddressedHistoryTurn`), so
  * Details opens at that turn exactly when the outline lands on the turn's nearest drawn ancestor
  * and says there that the thread is in the history.
+ *
+ * Directly above the history, outside the three sections and with no fold control of its own,
+ * stands the Legion block (`LegionBlock`), drawn only while Details is open, beside the one part
+ * that reads the issue's runs again as their revision moves (`LegionRunsFollower`): the two
+ * observe one live view of the issue's Legion state, so Details open holds one subscription of
+ * it and Details shut holds none.
  */
 export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const { hash, pathname, search } = useLocation();
@@ -311,7 +327,13 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   // here.
   const [turn, setTurn] = useState<AddressedTurn | undefined>(undefined);
   const item = namesItem && turn?.following === following ? turn : undefined;
-  const opensHistory = route?.kind === "activity" || item !== undefined;
+  // A handoff's page address and `/steps` name a place in the history: the entry that holds the
+  // handoff, or the newest run, for the following of the address the reader is at.
+  const handoff: Extract<AddressedHistory, { kind: "handoff" }> | undefined =
+    route?.kind === "handoff" ? { following, id: route.handoffId, kind: "handoff" } : undefined;
+  const inHistory: AddressedHistory | undefined =
+    handoff ?? (route?.kind === "steps" ? { following, kind: "steps" } : undefined);
+  const opensHistory = route?.kind === "activity" || inHistory !== undefined || item !== undefined;
   const opensCollaborators = route?.kind === "collaborators";
   const opensPanel = opensCollaborators || opensHistory;
   const drawer = useMarginDrawer();
@@ -349,6 +371,8 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     }
   }, [following, holdLandedPlace, openDetails, openDetailsAt, opensCollaborators, opensPanel]);
   const drawsHistory = drawer?.open === true || opensHistory;
+  // Details is open: where it is a column of the page rather than a drawer, wherever it is drawn.
+  const open = drawer === undefined || drawer.open;
   // The reader's read mark for this visit, where the history draws the line that says what is
   // new: where it stood when the history first drew for this issue, and lower once it has
   // been moved back elsewhere, never higher. It is held here and not in the history, which is
@@ -360,6 +384,11 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   if (state !== undefined && (held === undefined ? drawsHistory : lastReadSeq < held.seq)) {
     visitMark.current = { issue: issue.key, seq: lastReadSeq };
   }
+  // The handoffs the reader folded on this issue's page, held beside the visit's read mark for
+  // the same reason: the history is not drawn while Details is shut, so a fold held there would
+  // not outlive a close and an open (the plan's D12). A handoff's page address opens its handoff
+  // once for each following.
+  const fold = useHandoffFold(issue.key, handoff);
   useKeymap("issue", [
     {
       id: "tab-activity",
@@ -396,18 +425,22 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       ) : null}
       {drawsHistory ? (
         <>
+          {open ? (
+            <>
+              <LegionBlock issueKey={issue.key} />
+              <LegionRunsFollower issueKey={issue.key} />
+            </>
+          ) : null}
           <IssueHistory
             activityFollowing={route?.kind === "activity" ? following : undefined}
+            addressed={inHistory}
+            fold={fold}
             issue={issue}
             item={item}
+            open={open}
             state={state}
             visitMark={visitMark.current?.issue === issue.key ? visitMark.current.seq : lastReadSeq}
           />
-          {/* The runs of the issue's steps, read only while Details is open: an address that
-              opens Details draws them a commit before the drawer opens, and they wait for it.
-              Where Details is a column of the page rather than a drawer, it is open wherever
-              it is drawn. */}
-          <DetailsSteps issueKey={issue.key} open={drawer === undefined || drawer.open} />
         </>
       ) : null}
     </>

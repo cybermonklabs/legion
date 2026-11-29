@@ -1,6 +1,6 @@
 import { type ReactNode, useRef } from "react";
 
-import { borderDefault, card, surfaceMutedBg, textSecondaryOnCanvas } from "../theme/classes";
+import { borderDefault, card, surfaceMutedBg, textSecondaryOnCanvas } from "../theme/shell-classes";
 import { AnchoredPanel } from "./AnchoredPanel";
 import { CONTROL, type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ARM_ON_PRESS, useFocusPlace } from "./focus-place";

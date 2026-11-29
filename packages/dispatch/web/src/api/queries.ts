@@ -1,4 +1,4 @@
-import { INBOX_THREAD_KINDS } from "@legion/contracts";
+import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import {
   infiniteQueryOptions,
@@ -12,10 +12,9 @@ import {
 import type { ComposerOwner } from "../features/conversation/composer-model";
 import { credentialPendingQuery } from "../features/credentials/pending";
 import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-freshness";
-import { projectIssuesQueryKey } from "../features/project/issue-filters";
 import type { AdvancesListing } from "../features/project/issues-table-data";
 import { agentsQuery } from "../features/refs/agent-registry";
-import { parseIssuePath, parseProjectPath } from "../features/refs/routes";
+import { parseIssuePath, parseProjectPath } from "../features/refs/page-routes";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import {
@@ -599,6 +598,19 @@ export const boardMoveMutationKey = (project: string): readonly unknown[] => [
   project,
 ];
 
+/** The one query key for a project's issue list: the plain list, or the server-filtered list
+ *  when labels are active. List and Board build their keys here, so one set of labels is one
+ *  key in both; `api/queries.ts` then forks on `open`, so the open-only read of a view that
+ *  hides closed issues is a key of its own under the same prefix. */
+export function projectIssuesQueryKey(
+  project: string,
+  labels: readonly string[]
+): readonly unknown[] {
+  return labels.length === 0
+    ? ["issues", "project", project]
+    : ["issues", "project", project, "labels", labels];
+}
+
 /**
  * A project's issue list - plain, or server-filtered by labels - shared by the Board, the List
  * and the issue header's label picker. Every observer sets the query's function,
@@ -843,7 +855,7 @@ export type LandingRead = Query<"/api/v1/landing", "get">;
  * Which page the entry asks the landing for, read from the address the browser is loading.
  *
  * The shapes are the router's own, parsed by the functions that already parse them
- * (`features/refs/routes.ts`), so this cannot drift from what `app.tsx` draws at that address:
+ * (`features/refs/page-routes.ts`), so this cannot drift from what `app.tsx` draws at that address:
  * `/issues/<key>` and every tab, document and item under it are one issue page; a project's
  * `/documents/<slug>` is a document page; every other `/projects/<key>` address - the board and
  * its Issues, Documents and Architecture tabs - is a board.

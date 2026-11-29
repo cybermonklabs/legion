@@ -15,7 +15,7 @@ import {
   PRESET_NAMES,
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
-import { buildIssuePath } from "../web/src/features/refs/routes";
+import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import {
   createComment,

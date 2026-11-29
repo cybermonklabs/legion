@@ -34,7 +34,7 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../api/queries";
-import { refreshQueries } from "../../api/query-refresh";
+import { isLiveQuery, refreshQueries } from "../../api/query-refresh";
 import type {
   Actor,
   ArchitectureSource,
@@ -50,7 +50,8 @@ import type {
   ReferenceTargets,
   UserState,
 } from "../../api/types";
-import { linkText, pageFailedText, pageHeaderControl, pageInkText } from "../../theme/classes";
+import { pageFailedText, pageHeaderControl } from "../../theme/classes";
+import { linkText, pageInkText } from "../../theme/shell-classes";
 import { assigneeControlName } from "../issue/AssigneeControl";
 import { COMPONENT_CHIP, componentsControlName } from "../issue/IssueComponentsLine";
 import { labelsControlName } from "../issue/IssueLabels";
@@ -64,9 +65,10 @@ import {
   priorityTriggerName,
 } from "../priorities/IssuePriorityLine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { buildIssuePath } from "../refs/page-routes";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { ReferenceNamesProvider } from "../refs/reference-names";
-import { buildDispatchReference, buildIssuePath } from "../refs/routes";
+import { buildDispatchReference } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { userPreferenceStorageKey } from "../shell/userPreference";
@@ -3505,7 +3507,8 @@ test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blo
       expect(titleReads(titles, waiter)).toBe(1);
       expect(listReads()).toBe(1);
       expect(api.listProjects).toHaveBeenCalledTimes(1);
-      expect(client.isFetching()).toBe(0);
+      // The live Legion query waits on /ws/live, which this setup never opens: reads alone settle.
+      expect(client.isFetching({ predicate: (query) => !isLiveQuery(query) })).toBe(0);
     });
     await focusPastStaleness(client);
     await waitFor(() => expect(getMyState).toHaveBeenCalledTimes(2));

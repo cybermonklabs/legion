@@ -16,7 +16,8 @@ import {
   useState,
 } from "react";
 
-import { inputClasses, textPrimaryOnSurface, textSecondaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
+import { inputClasses, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { draftParties } from "../refs/party-references";
 import { RefPickerList } from "../refs/RefPickerList";
 import {

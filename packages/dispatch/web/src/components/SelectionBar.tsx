@@ -14,7 +14,7 @@ import { focusOnDocument } from "../features/shell/roving";
 import { useMediaQuery } from "../features/shell/useDialog";
 import { afterFootPass, footPassNow, useFootInset } from "../hooks/useFootInset";
 import { inputMethodKey } from "../lib/input-method-key";
-import { card, dangerText, focusVisibleRing, textPrimaryOnCanvas } from "../theme/classes";
+import { card, dangerText, focusVisibleRing, textPrimaryOnCanvas } from "../theme/shell-classes";
 import { CONTROL, type ControlSize } from "./control-names";
 import {
   armHandOff,

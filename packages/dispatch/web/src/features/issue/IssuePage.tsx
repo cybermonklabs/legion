@@ -6,14 +6,14 @@ import { ApiError } from "../../api/client";
 import type { Artifact, IssuePriority } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
   linkHoverText,
   linkText,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ActivityTab } from "../activity/ActivityTab";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
@@ -22,13 +22,12 @@ import type { DocumentToolbar } from "../doc/ProofDocument";
 import { outsideAskCard } from "../inbox/ask-card";
 import { PlanTab } from "../plan/PlanTab";
 import {
-  buildReferencePath,
-  documentRoute,
   type IssueRoute,
   type IssueTab,
   parseIssuePath,
   unknownToShell,
-} from "../refs/routes";
+} from "../refs/page-routes";
+import { buildReferencePath, documentRoute } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -231,6 +230,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     askId,
     commentId,
     conversationFocusItemId,
+    conversationHandoffId,
     drawn,
     isPrimaryArtifactRoute,
     highlightTerm,
@@ -567,6 +567,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           <ConversationTab
             issueArtifacts={issueArtifacts}
             focusItemId={conversationFocusItemId}
+            {...(conversationHandoffId === undefined ? {} : { focusItemId: conversationHandoffId })}
             isClosed={isClosed}
             issueKey={issueKey}
             onFirstPlacement={forgetConversationScroll}

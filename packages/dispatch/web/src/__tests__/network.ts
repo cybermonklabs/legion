@@ -22,7 +22,8 @@
  * node build, which intercepts neither `fetch` nor `XMLHttpRequest` here.
  */
 
-import { NO_ROUTE_MESSAGE_PREFIX, type WhoamiUser } from "@legion/contracts";
+import type { WhoamiUser } from "@legion/contracts";
+import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-constants";
 import { FetchInterceptor } from "@mswjs/interceptors/fetch/web";
 import { XMLHttpRequestInterceptor } from "@mswjs/interceptors/XMLHttpRequest/web";
 import { http, type RequestHandler } from "msw";

@@ -20,7 +20,7 @@
  */
 
 import { expect, spyOn, test } from "bun:test";
-import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts";
+import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient } from "@tanstack/react-query";
 
 import { ApiError, api } from "../api/client";

@@ -1,4 +1,7 @@
-import { DISPATCH_SIGN_IN_SCOPES, type DispatchSignInScope } from "@legion/contracts";
+import {
+  DISPATCH_SIGN_IN_SCOPES,
+  type DispatchSignInScope,
+} from "@legion/contracts/dispatch-api-constants";
 
 import type { DispatchTokenScope } from "../../api/types";
 
