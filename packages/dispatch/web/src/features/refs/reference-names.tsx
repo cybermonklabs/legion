@@ -11,10 +11,11 @@ import {
   useState,
 } from "react";
 
-import type { DisplayTree } from "../../api/types";
+import type { Actor, DisplayTree } from "../../api/types";
+import { type AgentText, actorLabelText } from "./AgentName";
+import { itemOfBlock } from "./block-reference";
 import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
-import type { PostDeletion } from "./post-marks";
-import { linkTitleMax } from "./reference-target";
+import { deletedLineText, editedName, type PostDeletion } from "./post-marks";
 import { type DispatchReferenceRoute, parseNodeReference } from "./routes";
 import { referenceTargetKind } from "./target-id";
 import { firstWordedBlock } from "./tree-fragment";
@@ -36,13 +37,13 @@ import { firstWordedBlock } from "./tree-fragment";
  * (`useMarkdownHeadline`), so no page writes a target's words by a reader of its own. A name is a
  * title drawn over one record: the references inside it read as their short forms, as a link's
  * title reads them (`ReferenceNaming.readsNone`), since a name inside a name resolves nothing.
- * The store holds each name as a link to the target reads it (R8, `RefLink`): a target a link
- * titles by its own text - an ask, a comment, a message, a block's whole text - in the link's
- * first characters and an ellipsis, cut where the link cuts it (`linkTitleMax`), and any other by
- * its whole title. A chip names a block by its first block that holds words instead, and a whole
- * document by the page's word for it (`ReferenceNameReading.chipWord`), which the store projects
- * beside its name (`KnownReferences.lines`), and a chip cuts what it draws to its own room where
- * it draws it.
+ * The store holds each name as a link to the target reads it (R8, `RefLink`): a post - a comment,
+ * an ask, a part of an ask, a message, or a block of a comment or a message - by its citation
+ * (`postCitation`), a block of a document by its first characters and an ellipsis, cut where the
+ * link cuts it (`linkTitleMax`), and any other target by its whole title. A chip names a block by
+ * its first block that holds words instead, and a whole document by the page's word for it
+ * (`ReferenceNameReading.chipWord`), which the store projects beside its name
+ * (`KnownReferences.lines`), and a chip cuts what it draws to its own room where it draws it.
  *
  * The store sits above the router, beside the margin's slot (`issue-page/margin-slot.tsx`),
  * because the margin is mounted beside the router and its cards draw the same references as the
@@ -59,17 +60,203 @@ import { firstWordedBlock } from "./tree-fragment";
  * again.
  */
 
+/** How much of a target's own text titles it where a title is cut from that text: a block of a
+ *  document's name, and the title a card or a peek gives an ask, a comment or a message
+ *  (`reference-target.ts`'s `useReferenceTarget`). Long enough to recognise, short enough for a
+ *  link inside a sentence. */
+const TITLE_HEADLINE_MAX = 60;
+
+/** How many characters a title of the target `route` names holds where it is cut from the
+ *  target's own text: an ask's, a comment's, a message's or a block's, in the first
+ *  `TITLE_HEADLINE_MAX` of it and an ellipsis, as `useMarkdownHeadline` cuts a headline; any
+ *  other target - an issue, a document, a component, a party - by its whole title. A link names a
+ *  block of a document by such a title, and the store cuts the name it publishes for one by this
+ *  too (`NameProjection`), so a name reads as a link to its target reads it (R8). A post's name is
+ *  its citation (`postCitation`), which no cut takes: what is cut by this for a post is the title
+ *  of its card and its peek. */
+export function linkTitleMax(route: DispatchReferenceRoute | undefined): number {
+  switch (route === undefined ? undefined : referenceTargetKind(route)) {
+    case "ask":
+    case "block":
+    case "comment":
+    case "message":
+      return TITLE_HEADLINE_MAX;
+    default:
+      return Number.POSITIVE_INFINITY;
+  }
+}
+
+/** The type of a part of an ask (`AskParts`, `packages/envoy/internal/dispatch/refs/ask_blocks.go`):
+ *  its question, one of its options, or its answer. A part's address does not say it: the batched
+ *  read answers it (`ReferenceTarget.ask_part`), and a surface that reads its own target reads it
+ *  off the ask (`reference-target.ts`'s `askPartType`). */
+export type AskPartType = "question" | "option" | "answer";
+
+/** What a read answered of the post a reference cites, beside the address it is cited by (R2 of
+ *  dispatch://INFRA-6289): who made it, the type of the part of an ask it is, and the name of
+ *  the project document an item of one is on. Each is absent until read, and where the read
+ *  names none: an older server's answer names none of them. */
+export interface CitedPost {
+  /** The post's maker: a comment's or a message's author, an ask's asker, a part of an ask's
+   *  maker - the answerer for its answer, the asker for its question and each option - and the
+   *  maker of a block of a comment or a message, which is the post's author. */
+  readonly author?: Actor;
+  /** The type of the part of an ask the reference cites; absent for every other post. */
+  readonly askPart?: AskPartType;
+  /** The name of the project document the cited ask or comment is on, a part or a block of one
+   *  included (`document.md`); absent for an item of an issue. */
+  readonly documentName?: string;
+}
+
+/** The words a citation names a post's kind and its author by (spec R2 of dispatch://INFRA-6289),
+ *  by the kind of post: a whole ask, its question part and each option part are a "question",
+ *  since an option is a part of the question as it was asked, and its answer part an "answer".
+ *  One list, so every surface says them alike. */
+export const CITATION_WORDS = Object.freeze({
+  answer: "answer",
+  ask: "question",
+  by: "by",
+  comment: "comment",
+  comment_block: "block of a comment",
+  message: "message",
+  message_block: "block of a message",
+} as const);
+
+/** What a citation says beside its address, each read by the surface that draws it
+ *  (`postCitation`). */
+export interface CitationFacts {
+  /** The author's name as the surface names the actor (`AgentText.author`), or undefined while
+   *  the post's maker is unread, or where its read names none. */
+  readonly author?: string | undefined;
+  /** The type of the cited part of an ask; while it is unread, the part is a "question". */
+  readonly askPart?: AskPartType | undefined;
+  /** The deleted line's words (`deletedLineText`) where the cited comment or message is deleted. */
+  readonly deletedLine?: string | undefined;
+  /** The project document's name, which stands in place of an issue's key for an item of one;
+   *  while it is unread, the project's key stands there. */
+  readonly documentName?: string | undefined;
+  /** Whether the post's author edited it, which a citation marks ` · edited` (`editedName`). */
+  readonly edited?: boolean | undefined;
+}
+
+/** The word a citation names the post `route` cites by, the type of the part of an ask it names
+ *  where `askPart` says it; undefined for a route that cites no post: an issue, a document, a
+ *  block of a document, a component and a party. */
+function citedKind(
+  route: DispatchReferenceRoute,
+  askPart: AskPartType | undefined
+): string | undefined {
+  const kind = referenceTargetKind(route);
+  if (kind === "ask") return CITATION_WORDS.ask;
+  if (kind === "comment" || kind === "message") return CITATION_WORDS[kind];
+  if (kind !== "block") return undefined;
+  switch (itemOfBlock(route)?.kind) {
+    case "ask":
+      return askPart === "answer" ? CITATION_WORDS.answer : CITATION_WORDS.ask;
+    case "comment":
+      return CITATION_WORDS.comment_block;
+    case "message":
+      return CITATION_WORDS.message_block;
+    default:
+      return undefined;
+  }
+}
+
+/** Whether `route` cites a post, which a reference standing as its own address reads as a
+ *  citation of (`postCitation`): a comment, an ask, a part of an ask, a message, or a block of a
+ *  comment or a message, an issue's or a project document's. */
+export function citesPost(route: DispatchReferenceRoute | undefined): boolean {
+  return route !== undefined && citedKind(route, undefined) !== undefined;
+}
+
+/**
+ * The one rule a reference to a post is named by where it stands as its own address (R2 of
+ * dispatch://INFRA-6289): a citation, `<KEY> · <kind> by <author>`, as `BET-83 · comment by
+ * Legion controller · INFRA`, never the post's own first characters, which read as a cut quote.
+ * Every surface names one by it: a link (`RefLink`, through `reference-target.ts`'s
+ * `useReferenceLabel`), the document editor's titles, a plain line, and the names a page
+ * publishes from its batched read (`NameProjection`, and the issue page's rows by
+ * `citedPostName`). The post's opening words are its peek's (`RefPreview`).
+ *
+ * - `<KEY>` is the issue key the address holds; for an item of a project document, the
+ *   document's name (`documentName`), and the project's key while that is unread.
+ * - `<kind>` is `CITATION_WORDS`': "comment", "message", "question" for an ask, "question" for
+ *   its question or an option part and "answer" for its answer part (`askPart`), and "block of a
+ *   comment" or "block of a message".
+ * - ` by <author>` follows where the author is read (`author`), so a target that loads, or whose
+ *   read failed for any reason but that it does not exist, reads `<KEY> · <kind>`.
+ * - An edited post's citation ends ` · edited` (`editedName`), and a deleted one's ` · ` and the
+ *   deleted line (`deletedLine`), which a surface draws in the deleted line's italic, the
+ *   citation with it.
+ *
+ * Undefined for a route that cites no post (`citesPost`): every other kind reads by its own rule.
+ */
+export function postCitation(
+  route: DispatchReferenceRoute,
+  facts: CitationFacts
+): string | undefined {
+  const kind = citedKind(route, facts.askPart);
+  if (kind === undefined) return undefined;
+  const owner =
+    route.kind === "document"
+      ? facts.documentName === undefined || facts.documentName === ""
+        ? route.project
+        : facts.documentName
+      : "key" in route
+        ? route.key
+        : undefined;
+  if (owner === undefined) return undefined;
+  const author = facts.author?.trim() ?? "";
+  const citation = `${owner} · ${kind}${author === "" ? "" : ` ${CITATION_WORDS.by} ${author}`}`;
+  return facts.deletedLine === undefined
+    ? editedName(citation, facts.edited === true)
+    : `${citation} · ${facts.deletedLine}`;
+}
+
+/** `postCitation` of a post a read answered `cited` for, its author and the actor of its delete
+ *  (`deleted`) named by `text`: a surface's own rule for an author (`AgentText.author`), or the
+ *  store's, which reads no agent registry (`NAMES_TEXT`). */
+export function citedPostName(
+  route: DispatchReferenceRoute,
+  cited: CitedPost | undefined,
+  text: Pick<AgentText, "author" | "label">,
+  { deleted, edited = false }: { deleted?: PostDeletion | null; edited?: boolean } = {}
+): string | undefined {
+  return postCitation(route, {
+    askPart: cited?.askPart,
+    author: cited?.author === undefined ? undefined : text.author(cited.author),
+    deletedLine:
+      deleted === undefined || deleted === null ? undefined : deletedLineText(deleted, text),
+    documentName: cited?.documentName,
+    edited,
+  });
+}
+
+/** How the store names an actor in the names it publishes: as `AgentName` names one before the
+ *  agent registry answers (`actorLabelText`), as it names a deleted post's actor, since the store
+ *  sits above every page and reads no registry. The issue page's rows name a post's author and
+ *  the actor of its delete by the page's own rule instead (`issue-page/row-references.ts`'s
+ *  `rowReferenceNames`), from the facts the store hands on beside each name
+ *  (`KnownReferences.cited`). */
+const NAMES_TEXT: Pick<AgentText, "author" | "label"> = {
+  author: (actor) => (actor === undefined ? "" : actorLabelText(actor)),
+  label: actorLabelText,
+};
+
 /** How a page names one target it read, which the store projects into the name readers see: the
  *  reading of the name's words - a block's own, or a title's as one text run, which nothing
  *  parses - with the page's own word for the target, which names it where those words project
  *  to none (`fallback`); or words that are no writer's text - the page's own word for a target -
  *  drawn as they stand. A whole document's reading carries the page's word for it as well
  *  (`chipWord`), which a chip draws in place of the name, since a chip never draws a document's
- *  name (decision 39). */
+ *  name (decision 39). A post - a comment, an ask, a part of an ask, a message, or a block of a
+ *  comment or a message (`citesPost`) - is named by its citation whatever its words
+ *  (`postCitation`), and its reading carries what the read answered of it for that (`cited`):
+ *  its words stay the reading a chip names a block of one by (`chipLineReading`). */
 export type ReferenceNameReading = (
   | { readonly tree: DisplayTree; readonly fallback?: string }
   | { readonly words: string }
-) & { readonly chipWord?: string };
+) & { readonly chipWord?: string; readonly cited?: CitedPost };
 
 /** What a page publishes from its one batched read, as one value per publisher, so its parts
  *  always come from one read and change together. */
@@ -107,6 +294,12 @@ export interface PublishedReferences {
 export interface KnownReferences {
   readonly ambiguous: ReadonlySet<string>;
   readonly asked: ReadonlySet<string>;
+  /** What the read answered of each post among the names, by its reference
+   *  (`ReferenceNameReading.cited`): a surface that names a post's author by a rule of its own
+   *  names it from these, as the issue page's rows do (`issue-page/row-references.ts`'s
+   *  `rowReferenceNames`), where the name the store projected names the author as no registry
+   *  knows them (`NAMES_TEXT`). */
+  readonly cited: ReadonlyMap<string, CitedPost>;
   readonly deleted: ReadonlyMap<string, PostDeletion>;
   readonly edited: ReadonlySet<string>;
   readonly gone: ReadonlySet<string>;
@@ -129,6 +322,7 @@ const NO_REFERENCES: ReadonlySet<string> = new Set();
 const NO_READINGS: ReadonlyMap<string, ReferenceNameReading> = new Map();
 const NO_NAMES: ReadonlyMap<string, string> = new Map();
 const NO_DELETED: ReadonlyMap<string, PostDeletion> = new Map();
+const NO_CITED: ReadonlyMap<string, CitedPost> = new Map();
 
 /** What the store holds while no page publishes, and what a surface that publishes nothing hands
  *  what it draws: no reference at all. */
@@ -146,6 +340,7 @@ export const NOTHING_PUBLISHED: PublishedReferences = {
 const NOTHING_KNOWN: KnownReferences = {
   ambiguous: NO_REFERENCES,
   asked: NO_REFERENCES,
+  cited: NO_CITED,
   deleted: NO_DELETED,
   edited: NO_REFERENCES,
   gone: NO_REFERENCES,
@@ -397,20 +592,29 @@ interface Named {
 type NameReport = (reference: string, named: Named | undefined) => void;
 
 /** One target's name, projected from the reading the page published for it as a link to the
- *  target reads it: the whole of it, cut as the link cuts its title (`linkTitleMax`). For a block
- *  or a whole document, the line a chip names it by beside it (`chipLineReading`). It draws
- *  nothing. */
+ *  target reads it: a post by its citation (`postCitation`), its author and the actor of its
+ *  delete (`deletion`) named as the store names an actor (`NAMES_TEXT`), with no mark of an edit,
+ *  which a surface adds after any cut of its own (`KnownReferences.edited`); and any other target
+ *  by the whole of its reading, cut as the link cuts its title (`linkTitleMax`). For a block or a
+ *  whole document, the line a chip names it by beside it (`chipLineReading`). It draws nothing. */
 function NameProjection({
+  deletion,
   onName,
   reading,
   reference,
 }: {
+  deletion: PostDeletion | undefined;
   onName: NameReport;
   reading: ReferenceNameReading;
   reference: string;
 }): ReactNode {
-  const max = useMemo(() => linkTitleMax(parseNodeReference(reference)), [reference]);
-  const name = useReadingName(reading, max);
+  const route = useMemo(() => parseNodeReference(reference), [reference]);
+  const cited = citesPost(route);
+  const projected = useReadingName(cited ? undefined : reading, linkTitleMax(route));
+  const name =
+    route !== undefined && cited
+      ? citedPostName(route, reading.cited, NAMES_TEXT, { deleted: deletion })
+      : projected;
   const lineReading = useMemo(() => chipLineReading(reference, reading), [reading, reference]);
   const line = useReadingName(lineReading, Number.POSITIVE_INFINITY);
   // In the layout phase, so a name lands in the commit its projection answered in, before the
@@ -461,11 +665,21 @@ export function ReferenceNamesProvider({ children }: { children: ReactNode }): R
       names: names.size === 0 ? NO_NAMES : names,
     };
   }, [version]);
-  const { ambiguous, asked, deleted, edited, gone, unnamed } = value;
+  const { ambiguous, asked, deleted, edited, gone, readings, unnamed } = value;
+  // What the read answered of each post it names, handed on beside the names, so a surface that
+  // names a post's author by its own rule reads it from the same read (`KnownReferences.cited`).
+  const cited = useMemo(() => {
+    const posts = new Map<string, CitedPost>();
+    for (const [reference, reading] of readings) {
+      if (reading.cited !== undefined) posts.set(reference, reading.cited);
+    }
+    return posts.size === 0 ? NO_CITED : posts;
+  }, [readings]);
   const known = useMemo<KnownReferences>(
     () => ({
       ambiguous,
       asked,
+      cited,
       deleted,
       edited,
       gone,
@@ -473,16 +687,22 @@ export function ReferenceNamesProvider({ children }: { children: ReactNode }): R
       names: projected.names,
       unnamed: including(unnamed, projected.blank),
     }),
-    [ambiguous, asked, deleted, edited, gone, projected, unnamed]
+    [ambiguous, asked, cited, deleted, edited, gone, projected, unnamed]
   );
-  // Drawn again only where the readings do, so a publisher that publishes the same readings
-  // again projects none of them again.
+  // Drawn again only where the readings, or the deletes a post's citation ends on, do, so a
+  // publisher that publishes the same readings again projects none of them again.
   const projections = useMemo(
     () =>
-      [...value.readings].map(([reference, reading]) => (
-        <NameProjection key={reference} onName={onName} reading={reading} reference={reference} />
+      [...readings].map(([reference, reading]) => (
+        <NameProjection
+          deletion={deleted.get(reference)}
+          key={reference}
+          onName={onName}
+          reading={reading}
+          reference={reference}
+        />
       )),
-    [onName, value.readings]
+    [deleted, onName, readings]
   );
   return (
     <ReferenceNamesRegistry.Provider value={publish}>
@@ -543,6 +763,7 @@ export function PublishedReferenceNames({
     const value = {
       ambiguous: including(known.ambiguous, ambiguous),
       asked: including(known.asked, asked),
+      cited: known.cited,
       deleted: known.deleted,
       edited: known.edited,
       gone: including(known.gone, gone),

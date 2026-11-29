@@ -594,7 +594,8 @@ test("a row's deleted line and edited mark are the page's own words, and the act
       answered: true,
       editedAt: "2026-11-05T13:00:00Z",
       gone: false,
-      reading: { words: "Ship it." },
+      // A message is named by its citation (R2 of dispatch://INFRA-6289), its author alice.
+      reading: { cited: { author: alice }, words: "Ship it." },
       ref: "dispatch://CORE-1/message/m-edited",
     },
   ];
@@ -619,7 +620,7 @@ test("a row's deleted line and edited mark are the page's own words, and the act
     },
     deletedParent: deletedLine,
     edited: { author: [], chrome: ["edited"], undeclared: [], unmarked: [] },
-    editedChip: { author: ["ship", "it"], chrome: ["edited"], undeclared: [], unmarked: [] },
+    editedChip: { author: ["alice"], chrome: ["edited"], undeclared: [], unmarked: [] },
     editedParent: { author: ["ship", "it"], chrome: ["edited"], undeclared: [], unmarked: [] },
     folded: deletedLine,
     whole: deletedLine,
@@ -893,16 +894,19 @@ test("a numbered step keeps its number in a chip and in a folded line", async ()
 });
 
 // R8 over ruling 5: the page publishes a target's name as a link to the target reads it - a
-// comment's words within a link's 60 characters - as every surface reads the target by it, and
-// a chip cuts it to a chip's room where it draws it. So the plain line a row draws beside the
-// chip - here its parent's line - reads the target by that name, and only the chip by the cut.
+// comment's citation, its issue's key, its kind and its author (R2 of dispatch://INFRA-6289) - as
+// every surface reads the target by it, and a chip cuts it to a chip's room where it draws it.
+// So the plain line a row draws beside the chip - here its parent's line - reads the target by
+// that name, and only the chip by the cut.
 test("a plain line beside a chip reads the chip's target by the name a link reads, not the chip's cut", async () => {
   const target = "dispatch://CORE-1/comment/c9";
   const whole = "Hold the deploy until the plan lands and the gate is green";
+  const author: Actor = { id: "release-planner@example.test", kind: "user" };
+  const citation = `CORE-1 · comment by ${author.id}`;
   const chip: NodeChip = {
     answered: true,
     gone: false,
-    reading: { tree: readingOf(whole) },
+    reading: { cited: { author }, tree: readingOf(whole) },
     ref: target,
   };
   const words = `Wait on ${target} first.`;
@@ -925,12 +929,13 @@ test("a plain line beside a chip reads the chip's target by the name a link read
   try {
     await waitFor(() => {
       expect(view.container.querySelector("[data-node-parent-line] a")?.textContent).toBe(
-        `Wait on ${whole} first.`
+        `Wait on ${citation} first.`
       );
       expect(view.container.querySelector("[data-chip-name]")?.textContent).toBe(
-        "Hold the deploy until the plan…"
+        nodeRowChip.chipWords(citation)
       );
     });
+    expect(nodeRowChip.chipWords(citation)).not.toBe(citation);
   } finally {
     view.unmount();
   }
@@ -1889,9 +1894,10 @@ test("a chip of an ambiguous short reference draws the reference as written, not
 // R2 and R3 of dispatch://INFRA-1523 on a tie's chip, and INFRA-1196's decision 342: a chip
 // naming a comment its author deleted names it by the deleted line without its time, in the
 // deleted line's italic, its actor named as the page names an author and not as the published
-// name holds it; a chip naming a message its author edited names it by its words cut to the
-// chip's 32 characters, then ` · edited`, so no cut takes the mark.
-test("a chip names a deleted post by its deleted line, and an edited one by its cut words then edited", async () => {
+// name holds it; a chip naming a message its author edited names it by its name - its citation
+// (R2 of dispatch://INFRA-6289) - cut to the chip's 32 characters, then ` · edited`, so no cut
+// takes the mark.
+test("a chip names a deleted post by its deleted line, and an edited one by its citation then edited", async () => {
   await warmMarkdownRenderer();
   const words = "Hold the deploy until the plan lands and the reviewer signs off";
   const chips: NodeChip[] = [
@@ -1907,7 +1913,7 @@ test("a chip names a deleted post by its deleted line, and an edited one by its 
       answered: true,
       editedAt: "2026-11-05T13:00:00Z",
       gone: false,
-      reading: { words },
+      reading: { cited: { author: { id: "alice", kind: "user" } }, words },
       ref: "dispatch://CORE-1/message/m-edited",
     },
   ];
@@ -1921,7 +1927,7 @@ test("a chip names a deleted post by its deleted line, and an edited one by its 
     await waitFor(() =>
       expect(drawn()).toEqual([
         `Deleted by ${CONTROL_LABELS.unnamed_author}`,
-        `${nodeRowChip.chipWords(words)} · edited`,
+        "CORE-1 · message by alice · edited",
       ])
     );
     const drawnChips = [...view.container.querySelectorAll("[data-node-chip]")];
@@ -2215,10 +2221,11 @@ test("an ambiguous short reference in a node's words is drawn as written with no
 });
 
 // R2 and R3 of dispatch://INFRA-1523 in a node's words, and INFRA-1196's decision 342: a
-// reference to a post its author edited reads its words, cut, then ` · edited`; one to a post its
-// author deleted reads the deleted line without its time, in the deleted line's italic, its actor
-// named as the page names an author and not as the published name holds it. The words drawn from
-// their reading and the words drawn as stored are both read.
+// reference to a post its author edited reads its name then ` · edited`; one to a post its
+// author deleted reads its name and the deleted line without its time, in the deleted line's
+// italic, its actor named as the page names an author and not as the published name holds it. A
+// post's name is its citation (R2 of dispatch://INFRA-6289), its author named as the page names
+// one too. The words drawn from their reading and the words drawn as stored are both read.
 test("a node's words name an edited post with its mark, and a deleted one by its deleted line", async () => {
   const edited = "dispatch://CORE-1/comment/c-edited";
   const deleted = "dispatch://CORE-1/message/m-deleted";
@@ -2226,10 +2233,15 @@ test("a node's words name an edited post with its mark, and a deleted one by its
   const editedWords = "Hold the deploy until the plan lands and the reviewer signs off";
   const names = new Map([
     [edited, editedWords],
-    [deleted, `Deleted by ${actorLabelText(UNTITLED)}`],
+    [deleted, ""],
+  ]);
+  const cited = new Map([
+    [edited, { author: UNTITLED }],
+    [deleted, { author: UNTITLED }],
   ]);
   const deletions = new Map([[deleted, { at: DELETED_AT, by: UNTITLED }]]);
   const marked = new Set([edited]);
+  const unnamed = CONTROL_LABELS.unnamed_author;
   for (const tree of [displayTree(text), undefined]) {
     const drawn = tree === undefined ? "as stored" : "from their reading";
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -2238,7 +2250,9 @@ test("a node's words name an edited post with its mark, and a deleted one by its
         <MemoryRouter>
           <NoTooltips>
             <ReferenceNamesProvider>
-              <Named published={publishedNames(names, { deleted: deletions, edited: marked })}>
+              <Named
+                published={publishedNames(names, { cited, deleted: deletions, edited: marked })}
+              >
                 <RowText markdown={text} {...(tree === undefined ? {} : { tree })} />
               </Named>
             </ReferenceNamesProvider>
@@ -2250,12 +2264,12 @@ test("a node's words name an edited post with its mark, and a deleted one by its
       const link = (reference: string) =>
         view.container.querySelector(`a[data-row-reference="${reference}"]`);
       await waitFor(() =>
-        expect(link(edited)?.textContent, drawn).toBe(
-          `${nodeRowChip.chipWords(editedWords)} · edited`
-        )
+        expect(link(edited)?.textContent, drawn).toBe(`CORE-1 · comment by ${unnamed} · edited`)
       );
       const gone = link(deleted);
-      expect(gone?.textContent, drawn).toBe(`Deleted by ${CONTROL_LABELS.unnamed_author}`);
+      expect(gone?.textContent, drawn).toBe(
+        `CORE-1 · message by ${unnamed} · Deleted by ${unnamed}`
+      );
       expect(
         gone?.matches("[data-post-deleted]") === true ||
           gone?.querySelector("[data-post-deleted]") !== null,

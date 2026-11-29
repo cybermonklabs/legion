@@ -4,7 +4,12 @@ import { blockWords } from "../decision-card/adapters";
 import { storedReading } from "../decision-card/stored-reading";
 import { type AgentText, actorLabelText } from "../refs/AgentName";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
-import type { PublishedReferences, ReferenceNameReading } from "../refs/reference-names";
+import {
+  type CitedPost,
+  citesPost,
+  type PublishedReferences,
+  type ReferenceNameReading,
+} from "../refs/reference-names";
 import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from "../refs/routes";
 import { firstWordedBlock } from "../refs/tree-fragment";
 import type { IssueTreeReads, NodeChip } from "./issue-tree";
@@ -110,6 +115,14 @@ export interface TreeContext {
  *   line names the actor as `AgentName` does before the registry answers (`actorLabelText`),
  *   where a link names a listed session by its registry title. A component's name is a title,
  *   which is no markdown, and is drawn as the read gives it.
+ * - **A post** - a comment, an ask, a part of an ask, a message, or a block of a comment or a
+ *   message (`citesPost`) - is named by its citation wherever a name is drawn
+ *   (`refs/reference-names.tsx`'s `postCitation`), whatever its words above, so its reading
+ *   carries what the read answered for that (`ReferenceNameReading.cited`): the post's maker
+ *   (`ReferenceTarget.author`), the type of a part of an ask (`ask_part`) and the name of the
+ *   project document an item of one is on (`document_name`). Its words stay its reading, which
+ *   a chip names a block of one by (`chipLineReading`); a block of a post whose read sent no
+ *   words is named all the same, since its citation needs none.
  *
  * A chip carries the marks the read answers for a post (`NodeChip.deletedAt`, `deletedBy`,
  * `editedAt`), and its reading is of the words alone: a place that draws the name of an edited
@@ -220,7 +233,9 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
       // A deleted post's deleted line already says what became of its text, so it carries no
       // edit mark.
       const edited = deleted === null ? target?.edited_at : undefined;
-      const reading = gone ? undefined : readingOf(reference, target, deleted);
+      const reading = gone
+        ? undefined
+        : citing(reference, target, readingOf(reference, target, deleted));
       const chip: NodeChip = {
         ...(target?.ambiguous === true ? { ambiguous: true } : {}),
         answered: target !== undefined,
@@ -245,6 +260,23 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
     treeOf: (reference: string) => names.get(reference)?.text_tree,
     viewer: reads.viewer,
   };
+}
+
+/** `reading` with what the batched read answered of the post `reference` cites, which names it
+ *  by its citation (`ReferenceNameReading.cited`): no words of a block of one are needed for it.
+ *  `reading` as it is for every other target, and for one the read has not answered. */
+function citing(
+  reference: string,
+  target: ReferenceTarget | undefined,
+  reading: ReferenceNameReading | undefined
+): ReferenceNameReading | undefined {
+  if (target === undefined || !citesPost(parseNodeReference(reference))) return reading;
+  const cited: CitedPost = {
+    ...(target.author === undefined ? {} : { author: target.author }),
+    ...(target.ask_part === undefined ? {} : { askPart: target.ask_part }),
+    ...(target.document_name === undefined ? {} : { documentName: target.document_name }),
+  };
+  return { ...(reading ?? { words: "" }), cited };
 }
 
 /**

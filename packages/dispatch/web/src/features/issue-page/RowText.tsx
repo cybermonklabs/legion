@@ -63,11 +63,16 @@ import { titleReading } from "./statement-rules";
  * The row asks the server nothing for a reference the page reads (R21), so the body's own link
  * pass, which reads one target for each reference, is given nothing to link.
  *
- * A reference to a post its author corrected reads as the page published it (INFRA-1523, R2 and
- * R3): a post its author edited by its words, cut, then ` · edited` (`rowReferenceWords`,
- * `KnownReferences.edited`); one its author deleted by the deleted line without its time, in
- * the deleted line's italic as a link to it is (`RefLink`), its actor named as the page names an
- * author (`AgentText.author`), as the row's own deleted line names it (`node-line.tsx`'s
+ * A reference to a post - a comment, an ask, a part of an ask, a message, or a block of a comment
+ * or a message - reads as its citation, as a link to it does (R2 of dispatch://INFRA-6289,
+ * `refs/reference-names.tsx`'s `postCitation`): its issue's key or its project document's name,
+ * its kind, and its author, named as the page names an author (`AgentText.author`) from what
+ * the page's read answered of it (`KnownReferences.cited`), never as the published name holds
+ * them. One its author corrected reads as the page published it (INFRA-1523, R2 and R3): a post
+ * its author edited by its citation, then ` · edited` (`rowReferenceWords`,
+ * `KnownReferences.edited`); one its author deleted by its citation and the deleted line without
+ * its time, in the deleted line's italic as a link to it is (`RefLink`), its actor named as the
+ * page names an author, as the row's own deleted line names it (`node-line.tsx`'s
  * `DeletedLine`), by issue page decision 342, and not as the published name holds it
  * (`KnownReferences.deleted`).
  *
@@ -201,7 +206,14 @@ interface RowNames {
  * (`rowReferenceWords`).
  */
 function useRowNames(words: string, issue: string | undefined): RowNames {
-  const { ambiguous, deleted: deletions, edited, lines, names: known } = useKnownReferences();
+  const {
+    ambiguous,
+    cited,
+    deleted: deletions,
+    edited,
+    lines,
+    names: known,
+  } = useKnownReferences();
   const { author } = useAgentText();
   const issues = useMemo(() => knownIssueKeys(known), [known]);
   const found = useMemo(() => rowReferences(words, issues, ambiguous), [ambiguous, issues, words]);
@@ -217,19 +229,19 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
     [found, issue]
   );
   const { names: named, reads } = useReferenceNames(addresses, issue);
-  // A post the page read as deleted is named by its deleted line, the actor named by the page's
-  // rule for an author, in place of the published name, which names the actor as no registry
-  // knows it (`rowReferenceNames`).
+  // A post is named by its citation, its author and, where the page read it as deleted, the
+  // actor of its delete named by the page's rule for an author, in place of the published name,
+  // which names them as no registry knows them (`rowReferenceNames`).
   const names = useMemo(
     () =>
       rowReferenceNames(
         found,
-        { deleted: deletions, lines },
+        { cited, deleted: deletions, lines },
         (reference) => named.get(reference)?.name,
         issue,
         author
       ),
-    [author, deletions, found, issue, lines, named]
+    [author, cited, deletions, found, issue, lines, named]
   );
   const deleted = useMemo(
     () => new Set(found.map((one) => one.reference).filter((one) => deletions.has(one))),
