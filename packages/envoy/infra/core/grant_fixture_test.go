@@ -1,6 +1,6 @@
 package core_test
 
-//ci:reads packages/envoy/internal/testnats/testdata/** TestTheTestGrantFixturesAreTheRenderedGrants reads each grant fixture with os.ReadFile under grantFixtureDir, ../../internal/testnats/testdata
+//ci:reads packages/envoy/internal/testnats/testdata/*-permissions.json TestTheTestGrantFixturesAreTheRenderedGrants compares each grant fixture with the grant it renders
 
 import (
 	"flag"

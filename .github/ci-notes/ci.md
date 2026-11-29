@@ -800,7 +800,9 @@ envoy's script tests (envoy-go-checks): each step runs a bash harness under pack
 (scripts/, loadtest/ and deploy/scripts/) over fakes, and the harness runs, sources and reads
 the scripts, fixtures and compose files beside it, so the filter names that tree whole, with the
 workspace install the job's Bun step reads and .github/actions/install-helm, the helm the
-cluster suite's render of nats.yaml runs. No step's `run:` starts a go command, so the
+cluster suite's render of nats.yaml runs, and .github/actions/install-gotestsum with
+.github/scripts/go-test.sh and go-test.jq, which backend-count.test.sh's runs of
+backend-count.sh go through over its stub go. No step's `run:` starts a go command, so the
 workspace's module files are not on it.
 
 ## text_checks: The text checks of the three Go modules, the Dispatch

@@ -146,6 +146,9 @@ jobs:
       # --count-table, which counts the broker's skips, and the step skips the tests other steps run.
       # why: .github/ci-notes/ci-job-envoy-go.md#what-the-unit-step-counts-and-skips
       # why: .github/ci-notes/ci.md#what-envoy-gos-unit-legs-run-leave-out-and-count
+      # cmd/cipherd runs in legs 1 and 2, a group of its tests each, which go_legs.py pipes in as
+      # -run=^(...)$ beside the package: the script counts the skips of the tests that -run selects,
+      # so each of its tests is counted in the one leg that runs it.
       # The -timeout 20m bounds each package's test binary, and a leg's packages run several at a
       # time, so one that starts late ends up to 20 minutes after its own start: the step's own
       # limit of 30 leaves a package that starts within the first 10 minutes its whole -timeout,

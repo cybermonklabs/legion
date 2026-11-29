@@ -18,8 +18,8 @@
 #
 # Usage: packages/envoy/scripts/backend-count.test.sh
 #
-# Needs jq and gotestsum: backend-count.sh runs its go test under .github/scripts/go-test.sh, whose
-# gotestsum runs the stub go.
+# Needs jq, and gotestsum on PATH: backend-count.sh runs the stub go test under it, through
+# .github/scripts/go-test.sh.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -81,9 +81,9 @@ jobs:
       # 137388344183. It is a step before the pool's first start, since a harness started in the
       # background takes the PATH the steps before it left.
       - uses: ./.github/actions/install-helm
-      # backend-count.sh runs its go test under .github/scripts/go-test.sh, which runs it under
-      # gotestsum, so its count test's stub go answers gotestsum. Like helm, it is installed before
-      # the pool's first start.
+      # backend-count.test.sh's runs of scripts/backend-count.sh go through .github/scripts/go-test.sh,
+      # which runs the stub go test under the gotestsum .github/ci-tools.yaml pins. It is a step
+      # before the pool's first start for the same reason as the helm above.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
       # The script harnesses of the module, each a bash script of fakes that mostly waits on its

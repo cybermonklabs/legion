@@ -298,14 +298,21 @@ run_case dbcount-every merge_group env FIXTURE_DATABASE_URL=set \
 check "a copy of database-skips.sh that reads every attempt fails the step" "$(is "$status" 1)"
 
 echo "case: a test backend-count.sh runs that fails once on one store leaves its step passing"
-run_case stores merge_group env RUNNER_TEMP="$work/runner/stores" scripts/backend-count.sh ./stores/ -- TestCountsOnEachStore
+# The fixture module holds no store registry, so the case gives the script one naming the fixture's
+# two stores, aws and gcp (BACKEND_COUNT_REGISTRY, which backend-count.sh reads the stores from).
+mkdir -p "$work/registry"
+: >"$work/registry/aws.go"
+: >"$work/registry/gcp.go"
+run_case stores merge_group env RUNNER_TEMP="$work/runner/stores" BACKEND_COUNT_REGISTRY="$work/registry" \
+  scripts/backend-count.sh ./stores/ -- TestCountsOnEachStore
 check "exits 0" "$(is "$status" 0)"
 check "counts one pass on each store, the last attempt's" "$(contains "$out" '^TestCountsOnEachStore aws=1 gcp=1$')"
 check "ran the gcp subtest twice" "$(is "$(attempts stores gcp)" 2)"
 check "keeps its jsonfile in the runner's go-test-events" \
   "$(compgen -G "$work/runner/stores/go-test-events/backend-count-*.jsonl" >/dev/null && echo true || echo false)"
 counter_variant backend-count-every-attempt.sh backend-count.sh
-run_case stores-every merge_group scripts/backend-count-every-attempt.sh ./stores/ -- TestCountsOnEachStore
+run_case stores-every merge_group env BACKEND_COUNT_REGISTRY="$work/registry" \
+  scripts/backend-count-every-attempt.sh ./stores/ -- TestCountsOnEachStore
 check "a copy of backend-count.sh that fails on any fail event fails the step" "$(is "$status" 1)"
 
 echo "case: a TestMain that fails after its tests ran fails its step, though its rerun runs no test"

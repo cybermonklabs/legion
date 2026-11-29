@@ -424,16 +424,18 @@ It runs only the named tests in only the named packages, `go test -count=1 -time
 `./` path under `packages/envoy`, and in a merge group a failed test runs once more (go-test.sh's
 header says when). It reads each subtest's result in the last attempt
 that ran it, so a test that failed once and passed on its rerun counts by its rerun, and prints
-`TEST aws=N gcp=M memory=K` for each, then `go_test_exit=E`, go-test.sh's exit status. It exits 1
-when no package or no test is named, when a package is not a `./` path, when a name is not a Go
+`TEST aws=N gcp=M memory=K` for each, then `go_test_exit=E`, go-test.sh's exit status. It exits
+1 when no package or no test is named, when a package is not a `./` path, when a name is not a Go
 test name, when a named test has no passing run on some store (a test in none of the named
 packages included), when a test failed in its last attempt, or when go-test.sh failed. It counts
 only the tests it names, so another test's store subtests cannot stand in for a new test's.
 `GO_TEST_SKIP` is go test's `-skip` pattern: the negative control
 `GO_TEST_SKIP='^(TestA|TestB)$/^memory$'` makes both lines read `memory=0` and the run exit 1.
-`backend-count.test.sh` holds it to that behind a stub `go` on `PATH`, which `envoy-go-checks`
-runs as "Count test for backend-count.sh": a named test with no memory pass fails naming memory,
-and a registry directory with no store file (`BACKEND_COUNT_REGISTRY`) is `UNKNOWN`.
+`backend-count.test.sh` holds it to that behind a stub `go` on `PATH`, which go-test.sh's
+gotestsum runs (gotestsum must be on `PATH` too), and `envoy-go-checks`, which installs
+gotestsum, runs it as "Count test for backend-count.sh": a named test with no memory pass fails
+naming memory, and a registry directory with no store file (`BACKEND_COUNT_REGISTRY`) is
+`UNKNOWN`.
 `GO_TEST_TIMEOUT` replaces the 5-minute `-timeout`, which `ci.yaml`'s `envoy-go` job counts
 in its time budget; the job runs it as "Count the store-form rows on each backend", over
 `./cmd/cipher/` and `./internal/cipher/api/`, as those tests' one run: the job's unit
