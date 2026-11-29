@@ -123,7 +123,7 @@ func requireDigestAfterVersion(t *testing.T, database *store.Store, what, artifa
 
 // approvalStandStatement reads the newest review of the document $1 and what a gate compares of
 // it, as docs' newestReviewStand reads them for the fill's verdict (readDigestVerdict).
-const approvalStandStatement = `select ` + docs.ReviewReadColumns + `, ` + docs.ReviewStandColumns + `
+var approvalStandStatement = `select ` + docs.ReviewReadColumns + `, ` + docs.ReviewStandColumns + `
 	from artifact_reviews` + docs.ReviewStandJoin + `
 	where artifact_reviews.artifact_id = $1
 	order by ` + model.ReviewOrder + ` limit 1`

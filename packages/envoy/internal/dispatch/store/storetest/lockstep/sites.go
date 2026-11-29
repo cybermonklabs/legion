@@ -501,7 +501,7 @@ var storeWriteCallSites = map[string]string{
 	// store write of its own, after the rows its path already holds: it stamps only the ask's node the
 	// answer's write took and appends the tuples last, so the site names the test that proves Caused's
 	// order.
-	"docs/version_render.go#closeSatisfiedApprovalRequests": "refs#TestCausedTakesTheStoreLockOrder",
+	"docs/digest_fill.go#closeSatisfiedApprovalRequests": "refs#TestCausedTakesTheStoreLockOrder",
 	// The publisher's record of a batch, which splices the store's arms into its statement, and
 	// its record of a fallback pass, which splices in what each published copy delivered.
 	"outbox/mentions.go#recordFallbackCopies": "outbox#TestAFallbackCopyThePassPublishedIsADelivery",

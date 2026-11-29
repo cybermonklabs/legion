@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -346,14 +347,11 @@ func drainLogLevel(err error) slog.Level {
 //
 // It is set above the hold of the owner lock a settlement makes, the holder an edit's drain meets
 // most, so a drain behind a settlement waits it out and writes its versions before the answer, as
-// R7 has it. Measured on INFRA-1253's test Job (4 CPUs, no race detector), from the settlement's
-// hold of the lock to the moment a transaction queued on it took it, with an ask block written and
-// settled: a spec of 8 bytes, 20 runs, median 39 ms and max 157 ms; of 42 KB, 10 runs, median 99 ms
-// and max 128 ms; of 213 KB, 5 runs, median 197 ms and max 214 ms. A 1 MiB document's settlement
-// took 4.5 s at load 90 (TestShutdownThatCutsASettlementShortLeavesItToTheNextLoad). Five seconds
-// is past all of these, and is the bound the store already gives a statement that waits on a lock
-// a request holds (artifactRemovalLockTimeout, pgmigrate.LockTimeout). Past it, a holder is no
-// settlement of a document of that size, and the tick takes the work.
+// R7 has it: above the hold of a settlement of a document of any size a room holds, a 1 MiB
+// document's under load among them (TestShutdownThatCutsASettlementShortLeavesItToTheNextLoad). It
+// is the bound the store already gives a statement that waits on a lock a request holds
+// (artifactRemovalLockTimeout, pgmigrate.LockTimeout). Past it, the holder is no settlement, and
+// the tick takes the work.
 const afterCommitLockWait = 5 * time.Second
 
 // afterCommitWait is the bound of each lock wait of the fill and the drain a write's caller runs
@@ -542,6 +540,374 @@ func (s *Service) finishRevision(ctx context.Context, tx pgx.Tx, issueKey string
 		return err
 	}
 	return s.queueDigestEvent(ctx, tx, issueKey, id, revised.document.name, version.Number, revised.record.Digest, nil)
+}
+
+// revisedDocumentsStatement is each query document of the issue $1 - each document of the issue
+// whose node is a query node (graphstore.QueryNode): its spec, Verification document and plan,
+// which its room's fragments hold, and its decisions query node, which no room holds - where the
+// issue has converted, an issue_trees row holding its tree, and nothing for any other issue: each
+// one's id, the query of its node, its name, its newest version's number and markdown with the
+// digest and render time that version's version_renders row records, null where it holds no row or
+// holds none yet, whether that row owes its digest, whether the document's block index stands at
+// that version: its document_block_versions row at that number, holding no mark of this build's
+// (store_owed_at), which of its two rows of the whole-grammar re-index queue stand
+// (refs_grammar_owed, by their primary key): its own text's, kind artifact, and its scope's, and
+// whether its artifact rows of the live reference forms queues stand. They come in id order.
+var revisedDocumentsStatement = `
+	select d.id::text, n.attributes->>'` + graphstore.AttributeQuery + `', d.name, v.number, coalesce(v.markdown, ''), r.record_sha256, r.at,
+	       coalesce(r.digest_owed, false), coalesce(b.version = v.number and b.store_owed_at is null, false),
+	       exists (select 1 from refs_grammar_owed o where o.kind = 'artifact' and o.id = d.id),
+	       exists (select 1 from refs_grammar_owed o where o.kind = 'scope' and o.id = d.id),
+	       exists (select 1 from refs_forms_owed o where o.kind = 'artifact' and o.id = d.id),
+	       exists (select 1 from refs_decisions_forms_owed o where o.kind = 'artifact' and o.id = d.id)
+	from issue_trees t
+	join artifacts d on d.issue_key = t.issue_key and d.kind = 'doc' and d.retired_at is null
+	join graph_nodes n on ` + refs.QueryNodeSQL("n", "d") + `
+	join lateral (
+		select number, markdown from artifact_versions where artifact_id = d.id order by number desc limit 1
+	) v on true
+	left join version_renders r on r.artifact_id = d.id and r.number = v.number
+	left join document_block_versions b on b.artifact_id = d.id
+	where t.issue_key = $1
+	order by d.id`
+
+// errQueryDigestOwed refuses the drain of an issue one of whose query versions still owes its
+// record digest (R7): the drain's fill runs first and did not fill it, and a drain past it would
+// clear the mark over a version whose record no row holds yet. The mark stays for the tick, whose
+// repair of lost fills runs before its drain (drainOwedQueryMarks).
+var errQueryDigestOwed = errors.New("docs: a query version of the issue still owes its record digest, so its query mark stays")
+
+// lockQueryRoomsStatement takes the lock of the room of the issue $1, its tree's (issue_trees),
+// as lockDocumentRoom takes it, and takes nothing for an issue with no tree.
+const lockQueryRoomsStatement = `select pg_advisory_xact_lock(hashtext(t.artifact_id::text)) from issue_trees t where t.issue_key = $1`
+
+// LockQueryRooms takes, in tx, the lock of every room a version of issueKey's query documents is
+// written in (writeRevisions): the issue's own room, its tree's, whose stored history's head each
+// version records (versionRoomHead), and nothing for an issue that has not converted. The drain
+// takes it right after the issue's owner lock and before its first write (drainQueryMark), the
+// order docs/persistence.go sets for a transaction that takes both an owner's lock and a room's:
+// the owner's advisory lock, then the room's, then the owner row its writes take (an event's).
+func LockQueryRooms(ctx context.Context, tx pgx.Tx, issueKey string) error {
+	if _, err := tx.Exec(ctx, lockQueryRoomsStatement, issueKey); err != nil {
+		return fmt.Errorf("lock the room of %s: %w", issueKey, err)
+	}
+	return nil
+}
+
+// queryDocument is one query document of a converted issue as revisedDocumentsStatement reads it:
+// its id, the query whose record covers it, its name, its newest version's number and markdown
+// with the digest and render time that version's version_renders row records, whether that row
+// owes it, whether its block index stands at that version, and whether the re-index queues hold
+// its own text's row (textQueued), its scope's (scopeQueued), and each live forms row before the
+// drain writes anything.
+type queryDocument struct {
+	id, query, name, markdown            string
+	number                               int
+	digest                               *string
+	renderedAt                           *time.Time
+	owed                                 bool
+	indexed                              bool
+	textQueued, scopeQueued, formsQueued bool
+	decisionsFormsQueued                 bool
+}
+
+// queryRevision is a version a query document is owed (planRevisions): the document as its newest
+// version leaves it, the markdown the new version stores - the document's render at the cut, which
+// for a record moved alone is the bytes of the version before it - and the query's record read at
+// that cut; and, once the version is written (writeRevisions), its row and its node's facts.
+type queryRevision struct {
+	document queryDocument
+	markdown string
+	record   QueryRecord
+	version  model.Version
+	node     graphstore.Uncaused
+}
+
+// planRevisions reads, through tx, the version each query document of the converted issue
+// issueKey is owed, and nothing for an issue that has not converted: the drain's read
+// (drainMark), for a write that moved a query's record and wrote no version of it - a recorded
+// result, its retraction, a move or a delete of a node, an issue room's settlement that moved a
+// query whose document's fragment it did not change. It refuses while a query version of the issue
+// owes its record digest (errQueryDigestOwed). It reads the store as the transaction holds it, at
+// one cut of tx (refs.HeadCut): each query document's record (IssueTree.QueryRecord, the issue's
+// tree walked once) and its render as of the cut's time (RenderAt; for the decisions query, the
+// rendering of its answer, renderDecisions). A document whose newest version holds no
+// version_renders row is left as it is: either no pass has stated that version yet, so the tree
+// may not hold it (a deferred pass), and the pass that states it records its digest, or it is no
+// query version this build's version write made (madeQueryVersion), which no row ever covers and
+// which answers its stored bytes for good. A document whose record digests to its newest version's
+// digest and whose rendering did not move since that version is left too: where the cut's render
+// differs from that version's stored markdown, it compares the cut's render with the render as of
+// that version's own row's time (document.renderedAt), so a version whose render already differed
+// from its stored bytes - a document holding a top-level block whose id is past
+// text.MaxBlockIDBytes, which is no node of the store and prints in no member's text (R1, R15) -
+// is not rewritten as a lossy version when nothing in the tree moved; and when its record alone
+// moved, the version the drain writes of a room document keeps the stored bytes of the version
+// before it so its block index stands. Each other one is owed a version whose markdown is the
+// render. It writes nothing.
+func planRevisions(ctx context.Context, tx pgx.Tx, issueKey string) ([]queryRevision, error) {
+	rows, err := tx.Query(ctx, revisedDocumentsStatement, issueKey)
+	if err != nil {
+		return nil, fmt.Errorf("read the query documents of %s: %w", issueKey, err)
+	}
+	var documents []queryDocument
+	owed := false
+	for rows.Next() {
+		var document queryDocument
+		if err := rows.Scan(&document.id, &document.query, &document.name, &document.number, &document.markdown, &document.digest, &document.renderedAt, &document.owed, &document.indexed,
+			&document.textQueued, &document.scopeQueued, &document.formsQueued, &document.decisionsFormsQueued); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("read the query documents of %s: %w", issueKey, err)
+		}
+		owed = owed || document.owed
+		if document.digest != nil {
+			documents = append(documents, document)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the query documents of %s: %w", issueKey, err)
+	}
+	if owed {
+		return nil, fmt.Errorf("drain the queries of %s: %w", issueKey, errQueryDigestOwed)
+	}
+	if len(documents) == 0 {
+		return nil, nil
+	}
+	cut, err := refs.HeadCut(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	records := cutRecords{cut: cut, head: true}
+	var revisions []queryRevision
+	for _, document := range documents {
+		record, err := records.record(ctx, tx, queryOf{issue: issueKey, query: document.query})
+		if err != nil {
+			return nil, err
+		}
+		rendering, err := RenderAt(ctx, tx, model.ServerReader, document.id, cut.At)
+		if err != nil {
+			return nil, err
+		}
+		recordMoved := record.Digest != *document.digest
+		renderMoved := rendering.Markdown != document.markdown
+		if renderMoved && document.renderedAt != nil {
+			previous, err := RenderAt(ctx, tx, model.ServerReader, document.id, *document.renderedAt)
+			if err != nil {
+				return nil, err
+			}
+			renderMoved = rendering.Markdown != previous.Markdown
+		}
+		if !recordMoved && !renderMoved {
+			continue
+		}
+		markdown := rendering.Markdown
+		if !renderMoved && document.query != graphstore.QueryDecisions {
+			markdown = document.markdown
+		}
+		revisions = append(revisions, queryRevision{document: document, markdown: markdown, record: record})
+	}
+	return revisions, nil
+}
+
+// writeRevisions writes, in tx, each of revisions (planRevisions) as a version by writer: its row,
+// whose markdown is the render (queueVersionInsert), its version node (WriteVersionNode, whose owner
+// names the query and its definition_version, ReadVersionOwner) and its version_renders row holding
+// the record's digest and the cut's time and seq, as a pass records them (QueueVersionRender), so
+// the census reads it as every rendered version, and never as deferred. A version no block pass is
+// owed stands the index at the new version in the same write (queueRevisionStand): a version of the
+// issue's decisions query node, whatever its bytes, and a version of any other query document that
+// stores the bytes of the version before it, where the document's block index stood at that
+// version. The same write puts the document's rows of the re-index queue back as they stood before
+// the version's insert (restoreReindexQueue). Each write is queued on the drain's ledger
+// (drainQueryMark, write), which sends them all in its write phase. It records each version's row
+// and its node's facts on its revision, for the drain to cause.
+func (s *Service) writeRevisions(ctx context.Context, tx pgx.Tx, revisions []queryRevision, writer model.Actor) error {
+	for index := range revisions {
+		revised := &revisions[index]
+		id := revised.document.id
+		version, err := queueVersionInsert(ctx, tx, id, revised.markdown, []model.Actor{writer}, false, nil, nil, RenderStamp{})
+		if err != nil {
+			return err
+		}
+		owner, err := ReadVersionOwner(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		node, err := WriteVersionNode(ctx, tx, owner, version.Number, writer, version.CreatedAt)
+		if err != nil {
+			return err
+		}
+		record := revised.record
+		stands := revised.document.query == graphstore.QueryDecisions ||
+			revised.document.indexed && revised.markdown == revised.document.markdown
+		if err := write(ctx, tx, func(b *store.WriteBatch) error {
+			if err := QueueVersionRender(b, id, version.Number, record); err != nil {
+				return err
+			}
+			if stands {
+				queueRevisionStand(b, id, version.Number, s.markingRule)
+				restoreReindexQueue(b, revised.document)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		revised.version, revised.node = version, node
+	}
+	return nil
+}
+
+// queueRevisionStand queues on b the stand of the block index of the document artifactID at
+// version number, a version the drain wrote that no block pass is owed (writeRevisions): the
+// revision fence's own statement (refs.RevisionFenceStatement) at the marking rule rule, as the
+// index pass of one document stands its row (refs' BlockIndexing.queueStand). The version's insert,
+// queued before it, owes the document its index (document_block_versions_owe, migration 0122), and
+// the fence admits a stand over that owed row. Two kinds of version are owed no pass. One stores
+// the bytes of the version before it, whose block index stood at that version: its blocks are that
+// version's, byte for byte. The other is any version of an issue's decisions query node: the node
+// holds no fragment of a room and no block, no block pass states its versions and the tree holds no
+// member of it (R15), and its version 1 is indexed as the empty document in the create's own write
+// (api's queueDecisionsFirstVersion). Its bytes move with every ask, decision and reading the query
+// takes, and a write that moves them and marks no query owed, as an ask's create does, leaves them
+// to the issue's next drain, a recorded result's say, whose version of the query then stores other
+// bytes than the version before it, which may itself still owe its index. Either way the coverage
+// read lists no document owed for it (api's owedDocumentsStatement) and still draws each missing
+// check, and, once the re-index queue stands as it did before the insert (restoreReindexQueue), the
+// block-index tick has nothing of it to do. A version of a document of an issue room whose
+// rendering moved, or whose block index did not stand at the version before, stays owed for the
+// reconciliation, which indexes the room. A stand the fence refuses fails the write, as the pass's
+// does.
+func queueRevisionStand(b *store.WriteBatch, artifactID string, number, rule int) {
+	b.Queue(fmt.Sprintf("stand the blocks of %s indexed at version %d", artifactID, number),
+		refs.RevisionFenceStatement, artifactID, number, rule).QueryRow(func(row pgx.Row) error {
+		// The one column says the row was written; nothing reads its value.
+		if err := row.Scan(nil); !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		return fmt.Errorf("the revision fence refused the stand of the blocks of %s at version %d, which the drain wrote and no block pass is owed",
+			artifactID, number)
+	})
+}
+
+// restoreReindexQueue queues on b, after the stand of a version the drain wrote that no block pass
+// is owed (queueRevisionStand), the delete of the re-index queue rows that the version's insert
+// made for document.
+//
+// A decisions query node holds no fragment of a room and no block, and no source's text belongs
+// to it (R15). queueSettleDecisionsQueryQueues clears all its re-index debt, even if it stood
+// before the version insert.
+//
+// For every other query document, only the rows of refs_grammar_owed and refs_forms_owed that the
+// version's insert made and that did not stand before it are deleted: of the two rows every
+// version insert owes refs_grammar_owed (trigger artifact_versions_refs_grammar_owed, function
+// refs_grammar_owe_version, migrations 20261103205037 and 20261103205041), its own text's, kind
+// artifact, and its scope's, and the one row it owes refs_forms_owed (trigger
+// artifact_versions_refs_forms_owed, function refs_forms_owe_version, migrations 20261117025900
+// and 20261117025904), kind artifact. revisedDocumentsStatement read which of them stood, in the
+// drain's read phase (queryDocument's textQueued, scopeQueued and formsQueued). A row that stood
+// is left: the insert's trigger only moved its enqueued_at, and it is still owed for the reason it
+// was owed (for refs_forms_owed, a real debt of an older build's write).
+// Deleting an insert-only forms row fires the Decisions relay (migration 20261126040100).
+// In a separate statement, remove the live row it made only if no live row already stood. The
+// relay does not update a standing row. Nothing here owes or settles the Decisions seed queue.
+//
+// Left in either queue, a row the insert made owes the document its block index again at the next
+// tick, after the stand: the block-index tick's text pass drains refs_grammar_owed's artifact row
+// by owing the document an index (reindexOwedText, drainOwedDocument, oweDocumentIndex), and the
+// scope row does the same where the document's own text writes a `#id` (reindexScope); the forms
+// drain (RunRefsFormsReconciliation, drainFormsRoomDocument) drains refs_forms_owed's artifact row
+// by owing the document a block index (oweDocumentIndex) and running its room's pass. The coverage
+// read then lists the document owed and draws no gap until that pass commits. None of those rows is
+// owed any work here. A version that stores the bytes of the version before it, whose index stood,
+// holds the text this build already read with the whole grammar and its reference forms at that
+// version - or, where an older build wrote that version, still holds its own standing row in the
+// queue - and the same question blocks, so its scope's `#id`s resolve as they did. A version of
+// the decisions query holds no block, no member and no reference the index reads (R15; api's
+// queueDecisionsFirstVersion indexes its version 1 handed no text), and no source's text belongs
+// to it; left in refs_forms_owed, its artifact row would likewise draw a forms pass that reads no
+// text of it.
+//
+// The read is still true when the batch runs, because every writer that can add a row of one of
+// these documents holds the issue's owner lock, which the drain holds from its read phase to its
+// COMMIT (drainMark). The rows of a document are inserted by four trigger families alone. The two
+// version-insert triggers (refs_grammar_owe_version and refs_forms_owe_version) fire in a version
+// write, and every version write of an issue's document holds that issue's owner lock first
+// (lockArtifactOwner; the conversion takes it with store.LockOwner, and so does the drain). The
+// delete triggers on refs and block_refs that owe refs_forms_owed (migrations 20261117025906 and
+// 20261117025907) fire only in an index pass or document removal under the document owner's lock
+// (or in refs.RebuildAll's orphan sweep, which deletes only rows of gone documents). The asks'
+// scope triggers (refs_grammar_owe_ask_scope, migration 20261103205039) name the document an ask's
+// block is on, new or old: an ask block of a converted issue names the issue's room, its tree
+// artifact (createAskBlock, the conversion's moveAsks), which is no query document, so no new block
+// names one of these documents; the old block names one in the conversion's moveAsks, under the
+// issue's owner lock, and the decisions step points an ask at the spec (issueRestore.moveRows)
+// under the spec's owner lock, which is the issue's. No ask names the decisions query, which holds
+// no block. The ticks' passes and refs.RebuildAll delete rows with no owner lock; a row one of them
+// deletes between the read and the batch is inserted again by the version's own trigger and left
+// standing, which costs the document one pass and loses nothing, and a settle of theirs guarded by
+// the enqueued_at it listed finds the time the trigger moved and deletes nothing.
+func restoreReindexQueue(b *store.WriteBatch, document queryDocument) {
+	if document.query == graphstore.QueryDecisions {
+		queueSettleDecisionsQueryQueues(b, document.id)
+		return
+	}
+	kinds := make([]string, 0, 2)
+	if !document.textQueued {
+		kinds = append(kinds, "artifact")
+	}
+	if !document.scopeQueued {
+		kinds = append(kinds, "scope")
+	}
+	switch {
+	case len(kinds) > 0 && !document.formsQueued:
+		b.Queue(fmt.Sprintf("put the re-index queues of %s back as they stood before its version", document.id), `
+			with grammar as (delete from refs_grammar_owed where id = $1::uuid and kind = any($2::text[]))
+			delete from refs_forms_owed where id = $1::uuid and kind = 'artifact'`, document.id, kinds)
+	case len(kinds) > 0:
+		b.Queue(fmt.Sprintf("put the re-index queue of %s back as it stood before its version", document.id),
+			`delete from refs_grammar_owed where id = $1::uuid and kind = any($2::text[])`, document.id, kinds)
+	case !document.formsQueued:
+		b.Queue(fmt.Sprintf("put the forms re-index queue of %s back as it stood before its version", document.id),
+			`delete from refs_forms_owed where id = $1::uuid and kind = 'artifact'`, document.id)
+	}
+	if !document.formsQueued && !document.decisionsFormsQueued {
+		b.Queue(fmt.Sprintf("clear the Decisions forms debt relayed by restoring %s's queue", document.id),
+			`delete from refs_decisions_forms_owed where id = $1::uuid and kind = 'artifact'`, document.id)
+	}
+}
+
+// settleDecisionsQueryQueuesStatement clears the grammar and older forms queue rows of a
+// Decisions query node: its refs_grammar_owed rows and its refs_forms_owed row. The query node
+// holds no indexable text.
+const settleDecisionsQueryQueuesStatement = `
+	with grammar as (delete from refs_grammar_owed where id = $1::uuid and kind in ('artifact', 'scope'))
+	delete from refs_forms_owed where id = $1::uuid and kind = 'artifact'`
+
+// settleDecisionsQueryFormsStatement removes the live and seed Decisions forms rows of a Decisions
+// query node. It runs after settleDecisionsQueryQueuesStatement, so it removes any row that
+// statement relayed too.
+const settleDecisionsQueryFormsStatement = `
+	with seed as (delete from refs_decisions_forms_seed_owed where id = $1::uuid and kind = 'artifact')
+	delete from refs_decisions_forms_owed where id = $1::uuid and kind = 'artifact'`
+
+// queueSettleDecisionsQueryQueues queues on b the delete of every re-index queue row naming the
+// decisions query node artifactID (settleDecisionsQueryQueuesStatement), after its version insert
+// (restoreReindexQueue, SettleDecisionsQueryQueues).
+func queueSettleDecisionsQueryQueues(b *store.WriteBatch, artifactID string) {
+	b.Queue(fmt.Sprintf("clear the re-index queues of the decisions query %s", artifactID),
+		settleDecisionsQueryQueuesStatement, artifactID)
+	b.Queue(fmt.Sprintf("clear the Decisions forms queues of the decisions query %s", artifactID),
+		settleDecisionsQueryFormsStatement, artifactID)
+}
+
+// SettleDecisionsQueryQueues clears all re-index rows naming the Decisions query node. Its first
+// version's writers (queueDecisionsFirstVersion and writeDecisionsQuery) call it after indexing
+// version 1, which leaves the scope row the version insert's trigger made.
+func SettleDecisionsQueryQueues(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	return write(ctx, tx, func(b *store.WriteBatch) error {
+		queueSettleDecisionsQueryQueues(b, artifactID)
+		return nil
+	})
 }
 
 // drainOwedQueryMarks is the block-index tick's pass over what requests left owed: first the fills

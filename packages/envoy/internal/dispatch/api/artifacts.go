@@ -3039,10 +3039,10 @@ const versionDigest = `artifact_version_text_sha256(v.artifact_id, v.number)`
 
 // versionDigestOwed reads the render row's flag for a converted query document. Absent on other
 // documents, it tells clients there to keep the version-number rule even on a newer Dispatch.
-const versionDigestOwed = `(select coalesce(r.digest_owed, false)
+var versionDigestOwed = `(select coalesce(r.digest_owed, false)
 	from artifacts a
 	join issue_trees t on t.issue_key = a.issue_key
-	join graph_nodes n on n.kind = 'artifact' and n.id = a.ref_key and n.supertag = 'query'
+	join graph_nodes n on ` + refs.QueryNodeSQL(`n`, `a`) + `
 	left join version_renders r on r.artifact_id = v.artifact_id and r.number = v.number
 	where a.id = v.artifact_id)`
 

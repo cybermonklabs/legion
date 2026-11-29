@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -158,7 +159,9 @@ func (node TreeNode) target() refs.Target { return refs.Target{Kind: node.Kind, 
 // skeleton walk (WalkIssueSkeleton) also names, for each comment it hangs under the issue because
 // it does not take the comment's parent, that parent (Named); and Hidden is each document it does
 // not enter, and each block of one, that a node it does not leave out stands under, whose rows are
-// in Children, in address order.
+// in Children, in address order. chain is the issues from this one up, as the walk read them at its
+// cut (readChainAt), which ViewOf and Ancestors are judged from and which the record of a version
+// keeps beside the version's cut (QueryRecord, QueueVersionRender).
 type IssueTree struct {
 	Issue        string
 	Cut          refs.TreeCut
@@ -171,6 +174,7 @@ type IssueTree struct {
 	Named        map[refs.Target]refs.Target
 	Hidden       []refs.Target
 	index        map[refs.Target]int
+	chain        []chainIssue
 }
 
 // WalkIssueTree walks the tree of the issue issueKey at cut, the head's where cut is zero
@@ -205,6 +209,15 @@ type IssueTree struct {
 // address, each with its subtree walked as the first part walks it. The walk of the issue above
 // passes over such a node.
 //
+// Whether the issue is a view (ViewOf) and which issues stand above it are no facts of the tuple
+// log: the walk judges both from the issues' rows, their rows of issue_views and their requirement
+// nodes (viewChainStatement), as ViewOf does. At the cut a version's version_renders row records,
+// it judges them from the chain that row recorded with its cut (view_chain, readChainAt), so the
+// tree read of a version, a version's record read again at its cut and the fill of the digest a
+// version owes each answer the record the version was written with, whatever was written after it
+// - the close of an ancestor among them. At the head, and at a cut no version's row records, it
+// reads them as they stand.
+//
 // The walk binds no reader's visibility: it is what the record a person approves is built from,
 // and what every gate compares a review's digest with, so it is the store as the server holds it,
 // one answer for every reader. Were it a reader's, two readers of one version would read two
@@ -216,9 +229,9 @@ func WalkIssueTree(ctx context.Context, q Queryer, issueKey string, cut refs.Tre
 		if err != nil {
 			return IssueTree{}, err
 		}
-		cut = head
+		return walkIssueTree(ctx, q, issueKey, head, nil, nil, false)
 	}
-	return walkIssueTree(ctx, q, issueKey, cut, nil, nil)
+	return walkIssueTree(ctx, q, issueKey, cut, nil, nil, true)
 }
 
 // Skeleton is what the walk of the skeleton of an issue's tree takes, which the tree read with no
@@ -242,7 +255,7 @@ type Skeleton struct {
 // conversation, or the typed block of another document that the comment's anchor lies in - names
 // that parent in Named. The tree read with no view walks so.
 func WalkIssueSkeleton(ctx context.Context, q Queryer, issueKey string, cut refs.TreeCut, heads *refs.HeadTree, skeleton Skeleton) (IssueTree, error) {
-	return walkIssueTree(ctx, q, issueKey, cut, heads, &skeleton)
+	return walkIssueTree(ctx, q, issueKey, cut, heads, &skeleton, false)
 }
 
 // WalkIssueView is the walk of the rows a view of the issue issueKey's tree reads at the head cut
@@ -254,12 +267,13 @@ func WalkIssueSkeleton(ctx context.Context, q Queryer, issueKey string, cut refs
 // (refs.ConversationPageNodesOfHeads). The head read of each view of the tree walks so; the record
 // of every query, and every read at a version, walks the tuples.
 func WalkIssueView(ctx context.Context, q Queryer, issueKey string, cut refs.TreeCut, heads *refs.HeadTree, comments []string) (IssueTree, error) {
-	return walkIssueTree(ctx, q, issueKey, cut, heads, &Skeleton{Comments: refs.CommentPage{IDs: comments}, whole: true})
+	return walkIssueTree(ctx, q, issueKey, cut, heads, &Skeleton{Comments: refs.CommentPage{IDs: comments}, whole: true}, false)
 }
 
 // walkIssueTree is the walk of the issue issueKey's tree at cut, read from heads where it is set
-// and from the tuples otherwise, the walk of its skeleton where skeleton is set.
-func walkIssueTree(ctx context.Context, q Queryer, issueKey string, cut refs.TreeCut, heads *refs.HeadTree, skeleton *Skeleton) (IssueTree, error) {
+// and from the tuples otherwise, the walk of its skeleton where skeleton is set. recorded says
+// whether cut may be one a version's row records, whose chain the walk then reads (readChainAt).
+func walkIssueTree(ctx context.Context, q Queryer, issueKey string, cut refs.TreeCut, heads *refs.HeadTree, skeleton *Skeleton, recorded bool) (IssueTree, error) {
 	walk := treeWalk{
 		issue:    refs.Target{Kind: graphstore.KindIssue, ID: issueKey},
 		owner:    issueKey,
@@ -280,9 +294,10 @@ func walkIssueTree(ctx context.Context, q Queryer, issueKey string, cut refs.Tre
 	}
 	lifted := walk.liftHidden()
 	// The issues above it, parent first, and whether it is a view are read in one statement
-	// (viewChainStatement, as ViewOf reads it): the chain from the issue up, whose rows past the
-	// issue's own are refs.IssueAncestors' issues, in its order and to its depth.
-	chain, err := readViewChain(ctx, q, issueKey, 1)
+	// (viewChainStatement, as ViewOf reads it, or the chain a version's row recorded with the cut:
+	// readChainAt): the chain from the issue up, whose rows past the issue's own are
+	// refs.IssueAncestors' issues, in its order and to its depth.
+	chain, err := readChainAt(ctx, q, issueKey, cut, recorded)
 	if err != nil {
 		return IssueTree{}, fmt.Errorf("read the issues above %s: %w", issueKey, err)
 	}
@@ -307,9 +322,9 @@ func walkIssueTree(ctx context.Context, q Queryer, issueKey string, cut refs.Tre
 	}
 
 	tree := IssueTree{Issue: issueKey, Cut: cut, Memo: -1, Ancestors: ancestors, Children: walk.under, Conversation: walk.excerpts, Named: walk.named,
-		Hidden: walk.hidden, index: map[refs.Target]int{}}
-	// Whether the issue is a view is no fact of the tree: it is read from the issue's record as it
-	// stands (ViewOf), as every reader of it reads it, whatever the cut.
+		Hidden: walk.hidden, index: map[refs.Target]int{}, chain: chain}
+	// Whether the issue is a view is no fact of the tree: it is judged from the chain read at the
+	// cut, by the rule ViewOf judges it by.
 	tree.ViewOf = viewOfIssue(chain)
 	walk.nodes[walk.issue] = TreeNode{Kind: walk.issue.Kind, ID: walk.issue.ID, Type: graphstore.SupertagIssue}
 	walk.take(&tree, walk.issue)
@@ -320,6 +335,74 @@ func walkIssueTree(ctx context.Context, q Queryer, issueKey string, cut refs.Tre
 		walk.take(&tree, root)
 	}
 	return tree, nil
+}
+
+// chainRecord is one issue of a chain (chainIssue) as a version_renders row records it
+// (view_chain) and viewChainJSON answers it.
+type chainRecord struct {
+	Key         string `json:"key"`
+	Done        bool   `json:"done"`
+	Viewable    bool   `json:"viewable"`
+	Requirement bool   `json:"requirement"`
+}
+
+// encodeChain is chain as a version_renders row records it (view_chain): a JSON array of
+// chainRecord objects, the issue first, and the empty array, never null, for the chain of an issue
+// the store holds no row of.
+func encodeChain(chain []chainIssue) ([]byte, error) {
+	records := make([]chainRecord, len(chain))
+	for index, issue := range chain {
+		records[index] = chainRecord{Key: issue.key, Done: issue.done, Viewable: issue.viewable, Requirement: issue.requirement}
+	}
+	encoded, err := json.Marshal(records)
+	if err != nil {
+		return nil, fmt.Errorf("encode the issues above a version's issue: %w", err)
+	}
+	return encoded, nil
+}
+
+// viewChainJSON is the chain viewChainStatement reads, with its three parameters, as one jsonb
+// array in the shape a version_renders row records (encodeChain), the issue first, and the empty
+// array for an issue the store holds no row of. The array takes the rows in the order
+// viewChainStatement sorts them: that sort is the last step under the aggregate, with no join
+// between them to reorder its rows.
+var viewChainJSON = `(select coalesce(jsonb_agg(jsonb_build_object('key', climbed.key, 'done', climbed.done,
+		'viewable', climbed.viewable, 'requirement', climbed.requirement)), '[]'::jsonb)
+	from (` + viewChainStatement + `) as climbed (key, done, viewable, requirement))`
+
+// recordedChainStatement is the chain of the issue $1 at the cut whose time is $4 and whose seq is
+// $5, read as viewChainStatement reads it with $2 and $3: the chain a version_renders row of a
+// document of the issue recorded with that cut (view_chain), where one did - every row a write
+// dated with one cut records the one chain the write read - and else the chain as it stands
+// (viewChainJSON).
+var recordedChainStatement = `select coalesce(
+	(select r.view_chain from artifacts a join version_renders r on r.artifact_id = a.id
+	 where a.issue_key = $1 and r.at = $4 and r.read_seq = $5 and r.view_chain is not null
+	 order by r.artifact_id, r.number limit 1),
+	` + viewChainJSON + `)`
+
+// readChainAt is the chain of the issue issueKey from it up at cut, read through q, with none of
+// the issue's own requirement nodes (readViewChain at depth 1). Where recorded is set and cut is a
+// record's cut, it is the chain a version's row recorded with cut, and where none recorded one, the
+// chain as it stands, both in one statement (recordedChainStatement); where recorded is unset, or
+// cut is a render's (Dated), which no row records, it is the chain as it stands.
+func readChainAt(ctx context.Context, q Queryer, issueKey string, cut refs.TreeCut, recorded bool) ([]chainIssue, error) {
+	if !recorded || cut.Dated {
+		return readViewChain(ctx, q, issueKey, 1)
+	}
+	var encoded []byte
+	if err := q.QueryRow(ctx, recordedChainStatement, issueKey, refs.IssueDepthCap, 1, cut.At, cut.ReadSeq).Scan(&encoded); err != nil {
+		return nil, fmt.Errorf("read the issues from %s up at the cut of seq %d: %w", issueKey, cut.ReadSeq, err)
+	}
+	var records []chainRecord
+	if err := json.Unmarshal(encoded, &records); err != nil {
+		return nil, fmt.Errorf("decode the issues from %s up at the cut of seq %d: %w", issueKey, cut.ReadSeq, err)
+	}
+	chain := make([]chainIssue, len(records))
+	for index, record := range records {
+		chain[index] = chainIssue{key: record.Key, done: record.Done, viewable: record.Viewable, requirement: record.Requirement}
+	}
+	return chain, nil
 }
 
 // treeWalk is what a walk has read of the issue's tree: its root, the issue's node, and the owner
@@ -865,19 +948,23 @@ func (w *treeWalk) take(tree *IssueTree, node refs.Target) {
 
 // QueryRecord is the record of one query of an issue at one cut: the query, the nodes it takes in
 // the walk's order, the record's bytes, its digest - the lower-case hex sha256 of the bytes - and
-// the cut it was read at, whose ReadSeq is the highest graph_tuples.seq it read.
+// the cut it was read at, whose ReadSeq is the highest graph_tuples.seq it read; and the chain the
+// walk judged the view and the issues above by at that cut (IssueTree's chain), which the version
+// written with the record keeps beside its cut (QueueVersionRender).
 type QueryRecord struct {
 	Query  string
 	Nodes  []TreeNode
 	Record []byte
 	Digest string
 	Cut    refs.TreeCut
+	chain  []chainIssue
 }
 
 // ReadQueryRecord is the record of query of the issue issueKey at cut, the head's where cut is
 // zero: the walk of the issue's tree (WalkIssueTree) and the one builder of its record
 // (IssueTree.QueryRecord), with JIT off for the rest of the transaction q reads in
-// (refs.TurnJITOff).
+// (refs.TurnJITOff). At a version's cut it is that version's record, whatever was written after it
+// (WalkIssueTree).
 func ReadQueryRecord(ctx context.Context, q Queryer, issueKey, query string, cut refs.TreeCut) (QueryRecord, error) {
 	if _, defined := queryDefinitions[query]; !defined {
 		return QueryRecord{}, fmt.Errorf("the query %q has no record", query)
@@ -991,7 +1078,7 @@ func (tree IssueTree) QueryRecord(ctx context.Context, q Queryer, query string) 
 		writeRecordField(&record, scratch.String())
 	}
 	sum := sha256.Sum256(record.Bytes())
-	return QueryRecord{Query: query, Nodes: taken, Record: record.Bytes(), Digest: hex.EncodeToString(sum[:]), Cut: tree.Cut}, nil
+	return QueryRecord{Query: query, Nodes: taken, Record: record.Bytes(), Digest: hex.EncodeToString(sum[:]), Cut: tree.Cut, chain: tree.chain}, nil
 }
 
 // writeRecordField writes field to record as its byte length, one space, then its bytes.

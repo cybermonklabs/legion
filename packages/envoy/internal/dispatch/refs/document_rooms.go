@@ -198,8 +198,7 @@ func DocumentRoomSQL(document string) string {
 // (TestBacklinkCountStatementReadsEveryArmThroughAnIndex).
 func DecisionsQuerySQL(alias string) string {
 	return `(` + alias + `.kind = 'doc' and not exists (select 1 from document_rooms moved where moved.artifact_id = ` + alias + `.id offset 0)
-		and exists (select 1 from graph_nodes node where node.kind = '` + graphstore.KindArtifact + `' and node.id = ` + alias + `.ref_key
-		            and node.supertag = '` + graphstore.SupertagQuery + `'
+		and exists (select 1 from graph_nodes node where ` + QueryNodeSQL(`node`, alias) + `
 		            and node.attributes->>'` + graphstore.AttributeQuery + `' = '` + graphstore.QueryDecisions + `'))`
 }
 

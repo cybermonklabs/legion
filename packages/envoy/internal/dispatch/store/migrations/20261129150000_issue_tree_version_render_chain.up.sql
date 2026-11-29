@@ -1,0 +1,27 @@
+-- 20261129150000_issue_tree_version_render_chain.up.sql — the issues above a version's issue, as
+-- the version's record read them at its cut.
+--
+-- A version's record (docs.IssueTree.QueryRecord) is built from the walk of its issue's tree at
+-- the cut its version_renders row records, and two parts of that walk are no facts of the tuple
+-- log: whether the issue is a view, and of which issue (docs.ViewOf, R23), which decides what the
+-- spec query takes, and the issues above it, whose nodes the walk's second part reads. Both are
+-- judged from the issues' rows, their rows of issue_views and their requirement nodes (docs'
+-- viewChainStatement), which hold no history: once an ancestor closes, a read of the version would
+-- judge another chain and answer another record than the one its digest was taken of. The row
+-- records the chain beside the cut:
+--
+--   view_chain  the chain from the version's issue up, as the version's record read it: one object
+--               per issue, the issue first, with its key, whether it was done, whether its row of
+--               issue_views let it be a view and whether it held a requirement node. The writer
+--               that gives the row its cut writes it in the same statement (docs.QueueVersionRender
+--               from the record's walk, docs' versionRenderCutStatement in SQL), and a walk at the
+--               row's cut judges the view and the issues above from it (docs' readChainAt): the
+--               tree read of a version, a version's record read again, and the fill of an owed
+--               digest. Null on a row that holds no cut.
+--
+-- Rolling deploy. The column is additive and nullable with no default, so the ALTER is a catalog
+-- change that rewrites no row. version_renders is created by a migration of this same release
+-- (20261120220000), and the release before names it nowhere, so no row holds a cut taken without
+-- this column. Rolling back past this migration is an image rollback alone; the column left behind
+-- is read by nothing that release runs.
+alter table version_renders add column view_chain jsonb;

@@ -1306,7 +1306,7 @@ func TestCarriedFromVersionReadsTheVersionEachCarrysReasonNames(t *testing.T) {
 		{name: "the restore of a carried version's sentence", reason: fmt.Sprintf(restoreCarriedReason, 3, 7), version: 3, carried: true},
 		{name: "a reviewer's own reason", reason: "The rollback path is named."},
 		{name: "no reason at all", reason: ""},
-		{name: "the prefix with no version after it", reason: CarriedReviewReasonPrefix + ": unchanged."},
+		{name: "the prefix with no version after it", reason: model.CarriedReviewReasonPrefix + ": unchanged."},
 		{name: "the prefix later in the reason", reason: "Not " + carry(2)},
 	} {
 		t.Run(test.name, func(t *testing.T) {

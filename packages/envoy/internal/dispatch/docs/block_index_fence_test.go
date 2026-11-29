@@ -1314,7 +1314,7 @@ var fencedWriters = []struct{ file, function string }{
 	{"refs/block_stand.go", "func (b BlockIndexing) queueStand("},
 	{"docs/block_index.go", "func (s *Service) stateRoom("},
 	{"docs/block_index.go", "func (s *Service) indexOwedDocument("},
-	{"docs/version_render.go", "func queueRevisionStand("},
+	{"docs/query_marks.go", "func queueRevisionStand("},
 }
 
 // owedRowWrite matches one statement of a Go source file that writes document_block_versions,

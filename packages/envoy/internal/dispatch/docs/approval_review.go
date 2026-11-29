@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -47,7 +48,7 @@ const ReviewReadColumns = ReviewColumns + `, (select carried_from_version from a
 // of a converted issue - its issue holds an issue_trees row and its node carries the supertag query
 // - stand.retired whether it is retired, and stand.latest its newest version. A caller joins it
 // after it has picked the review it reads, so it runs once per document and not once per review.
-const ReviewStandJoin = `
+var ReviewStandJoin = `
 	left join lateral (
 		select t.issue_key is not null and n.id is not null as query,
 		       a.retired_at is not null as retired,
@@ -55,8 +56,7 @@ const ReviewStandJoin = `
 		       (select max(v.number) from artifact_versions v where v.artifact_id = a.id) as latest
 		from artifacts a
 		left join issue_trees t on t.issue_key = a.issue_key
-		left join graph_nodes n on n.kind = '` + graphstore.KindArtifact + `' and n.id = a.ref_key
-		  and n.supertag = '` + graphstore.SupertagQuery + `'
+		left join graph_nodes n on ` + refs.QueryNodeSQL("n", "a") + `
 		where a.id = artifact_reviews.artifact_id
 	) stand on true`
 
@@ -67,15 +67,23 @@ const ReviewStandJoin = `
 // current query's digest reads that column where it holds a digest, and the review's
 // content_sha256 elsewhere"). A carry whose row holds no record's digest - a carry the release
 // before wrote, which names no row or one the backfill wrote, and a carry of this build before its
-// version's fill - stands on the digest its own version answers (artifact_version_text_sha256): a
-// version the release before wrote answers its stored markdown for good (madeQueryVersion), which
-// is the digest such a carry pinned, and a carry of this build pinned what its version answered at
-// the insert, which the fill moves onto its row (queueFilledDigest) as it moves the version's.
+// version's fill - stands on the digest its own version answers (carriedReasonPin).
 const reviewPin = `coalesce(
 		(select c.record_sha256 from artifact_review_carries c where c.review_id = artifact_reviews.id),
-		case when starts_with(artifact_reviews.reason, '` + CarriedReviewReasonPrefix + `')
-		then artifact_version_text_sha256(artifact_reviews.artifact_id, artifact_reviews.version) end,
+		` + carriedReasonPin + `,
 		artifact_reviews.content_sha256)`
+
+// carriedReasonPin is reviewPin's arm for a review whose reason opens as a carry's
+// (model.CarriedReviewReasonPrefix): the digest its own version answers
+// (artifact_version_text_sha256). A version the release before wrote answers its stored markdown
+// for good (madeQueryVersion), which is the digest such a carry pinned, and a carry of this build
+// pinned what its version answered at the insert, which the fill moves onto its row
+// (queueFilledDigest) as it moves the version's. It serves the carries a writer of the release
+// before leaves with no row of artifact_review_carries while builds roll, until the backfill writes
+// their rows.
+// kept for one release: carried-reason-fallback
+const carriedReasonPin = `case when starts_with(artifact_reviews.reason, '` + model.CarriedReviewReasonPrefix + `')
+		then artifact_version_text_sha256(artifact_reviews.artifact_id, artifact_reviews.version) end`
 
 // sameStandingDefinition compares the reviewed and latest version nodes, never the mutable query
 // node. A missing definition cannot match a different, recorded definition.
@@ -179,6 +187,9 @@ func scanReview(row pgx.Row, withCarry bool, extra ...any) (model.ArtifactReview
 	if err := json.Unmarshal(actor, &review.Actor); err != nil {
 		return model.ArtifactReview{}, fmt.Errorf("decode review actor: %w", err)
 	}
+	// A review a writer of the release before carried names its source in its reason alone, until
+	// the backfill writes its row of artifact_review_carries.
+	// kept for one release: carried-reason-fallback
 	if withCarry && review.CarriedFromVersion == nil && review.Reason != nil {
 		if version, carried := model.CarriedFromVersion(*review.Reason); carried {
 			review.CarriedFromVersion = &version
@@ -438,7 +449,7 @@ const newestReviewQuery = `
 // newestReviewStandQuery is newestReviewQuery with what a gate compares of the review
 // (ReviewStandJoin, ReviewStandColumns), read off the same index in the same order: the join runs
 // for the one row the limit keeps.
-const newestReviewStandQuery = `
+var newestReviewStandQuery = `
 	select ` + ReviewReadColumns + `, ` + ReviewStandColumns + `
 	from artifact_reviews` + ReviewStandJoin + `
 	where artifact_reviews.artifact_id = $1
