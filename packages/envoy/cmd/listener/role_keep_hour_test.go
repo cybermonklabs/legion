@@ -2400,12 +2400,12 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		// the claim route weighs that renewal against the live window on it
 		// (roleOwnSessionVerdict, store.Registry.ClaimRenewedWithin), so the claim stays renewed
 		// however long the row takes. On the real clock the route would read the claim's renewal
-		// lapsed once five minutes had passed, and answer a grant or the grant guard's refusal
-		// rather than the 409 (INFRA-3149's R4; heldSessionHarness names the ruling). Every reader
-		// of the first listener's store this row reaches is given it: the claim route's reads of
-		// the claim and its renewal check (route.registry), the handovers the route starts
-		// (cfg.registry, wired again) and the row's own writes and reads (harness.registry). No
-		// other part of the first listener judges the claim.
+		// lapsed once five minutes had passed, which a run's deadline leaves room for, and answer a
+		// grant or the grant guard's refusal rather than the 409. Every reader of the first
+		// listener's store this row reaches is given it: the claim route's reads of the claim and
+		// its renewal check (route.registry), the handovers the route starts (cfg.registry, wired
+		// again) and the row's own writes and reads (harness.registry). No other part of the first
+		// listener judges the claim.
 		claims := clocktest.New(time.Now())
 		registry, err := store.Open(t.Context(), first.harness.client.Conn, store.WithReplicas(1), store.WithClock(claims.Now))
 		if err != nil {

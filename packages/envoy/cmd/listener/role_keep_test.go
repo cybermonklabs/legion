@@ -129,13 +129,10 @@ func keptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client) {
 // clock the row holds (session.WithSessionClock over a clocktest fake), returned with the fake. The
 // registry stamps a registration with its clock and judges it with the same clock, live for
 // session.LiveWindow (5 minutes): on the real clock a holder a row registered live reads
-// unresponsive once the row has run that long, and a row slowed past it changes verdict. That is a
-// real-clock read INFRA-3149's R4 allows only with a margin past 30 minutes
-// (dispatch://INFRA-3149/comment/9139a80e-84a3-4833-87f7-79cb10a3f55f, routed to these rows by
-// dispatch://INFRA-3149/comment/b37f1c6d-7b0a-46a5-bf22-d686a59758f2). The fake reads the moment
-// the harness was built until the row moves it, so a holder registered live stays live however
-// long the row takes; a heartbeat the row writes itself (storeSessionHeartbeat) is stamped from the
-// fake.
+// unresponsive once the row has run that long, which a run's deadline leaves room for, so a row
+// slowed past it changes verdict. The fake reads the moment the harness was built until the row
+// moves it, so a holder registered live stays live however long the row takes; a heartbeat the row
+// writes itself (storeSessionHeartbeat) is stamped from the fake.
 func heldSessionHarness(t *testing.T, client *bus.Client) (listenerDeliveryHarness, *clocktest.Fake) {
 	t.Helper()
 	held := clocktest.New(time.Now())
