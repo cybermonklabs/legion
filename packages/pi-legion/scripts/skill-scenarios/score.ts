@@ -304,7 +304,8 @@ interface Row {
   faults?: number;
   steBreaks?: number;
   /** Whether the row's first line carries a flag: `outside=`, `skills=` (scoreRuns), or
-   * `writes_seen=` (specRow). A flagged run is counted; the flag says what to read before trusting
+   * `writes_seen=`, `unjudged=` or `refusals_unknown=` (specRow). A flagged run is counted; the
+   * flag says what to read before trusting
    * it. */
   flagged?: boolean;
 }
@@ -1547,13 +1548,15 @@ const toolOf = (call: DispatchCall) => `dispatch_${call.command.replace(/-/g, "_
  *   not order after the fixing command, and every read of a call between them, or of another call
  *   in the message of either.
  * Each block names the call, the ledger's tool and time when the ledger holds it, its refusal text,
- * and the read or the missing fix. */
+ * and the read or the missing fix. `unknown` holds one line per `eval` cell whose output cannot
+ * show whether its `dispatch` call was refused (below); the row is flagged for each, and the call
+ * counts as neither refused nor fixed. */
 function refusalBlocks(
   runDir: string,
   entries: SessionEntry[],
   ops: Operation[],
   session: string
-): string[] {
+): { readonly blocks: string[]; readonly unknown: string[] } {
   const ledger = ledgerOf(runDir, session);
   const results = outcomes(entries);
   const calls = steps(entries).map((step) => {
@@ -1621,6 +1624,55 @@ function refusalBlocks(
     }
   }
   const callOf = (step: Step) => calls.find((call) => call.step.id === step.id);
+  // An `eval` cell runs `dispatch` through its own language, and Oh My Pi gives its kernel an
+  // environment of allowlisted names alone, with no session id in it, so the CLI knows no session
+  // and logs nothing. withPythonDispatch reads a list-literal call as a command, but its refusal is
+  // attributed to that command only when refusalAt finds it; otherwise the cell's output alone says
+  // what its `dispatch` calls did, and it is read by what it shows, never by which command ran:
+  // - a refusal the CLI printed (cliRefusals) is refused, each once, for the cell;
+  // - for a cell that ran a `dispatch` command, an output of exit codes alone (`print(r.returncode)`,
+  //   or `print(r.returncode, r.stdout)` with nothing on stdout) is refused when one is not 0, and
+  //   ran when every one is 0;
+  // - no output at all is unknown: the CLI prints a refusal of no session or no Dispatch on stderr
+  //   alone, so a cell that prints only `r.stdout` shows the same nothing for a refused call as for
+  //   one that ran and printed nothing;
+  // - any other output is the call's answer.
+  const unknown: string[] = [];
+  const evalRefusals = calls.flatMap((call) => {
+    if (call.step.tool !== "eval") return [];
+    if (lines.some((entry) => entry.call === call)) return [];
+    const ran = ops.flatMap((op) =>
+      op.kind === "dispatch" && op.step.id === call.step.id ? [op] : []
+    );
+    if (ran.some((op) => op.refusal !== undefined)) return [];
+    const where = `eval cell ${call.step.id}, which the CLI logged no call of`;
+    const refusal = (text: string) => ({
+      where,
+      text,
+      call: call as Call | undefined,
+      op: undefined as number | undefined,
+      at: call.start,
+    });
+    const output = (results.get(call.step.id)?.text ?? "").replace(EVAL_EXIT, "");
+    const printed = cliRefusals(output).map((found) => refusal(found.line));
+    if (printed.length > 0 || ran.length === 0) return printed;
+    const commands = ran.map((op) => op.call.text).join("; ");
+    const shown = output
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
+    if (shown.length === 0) {
+      unknown.push(
+        `refusal unknown: eval cell ${call.step.id} ran ${commands} and printed nothing, so whether the CLI refused it cannot be told: a refusal of no session or no Dispatch goes to stderr alone, and the cell printed neither stderr nor the exit code`
+      );
+      return [];
+    }
+    if (!shown.every((line) => /^-?\d+$/.test(line))) return [];
+    const failed = shown.filter((line) => line !== "0");
+    return failed.length === 0
+      ? []
+      : [refusal(`${commands} exited ${failed.join(", ")} and printed nothing on stdout`)];
+  });
   const refusals = [
     ...lines.flatMap((entry) => {
       if (entry.line.error === undefined) return [];
@@ -1644,52 +1696,7 @@ function refusalBlocks(
       const call = callOf(op.step);
       return [{ where: op.call.text, text: op.refusal, call, op: place, at: call?.start ?? 0 }];
     }),
-    // An `eval` cell runs `dispatch` through its own language, and Oh My Pi gives its kernel an
-    // environment of allowlisted names alone, with no session id in it, so the CLI knows no
-    // session and logs nothing. withPythonDispatch reads a list-literal call as a command, but its
-    // refusal is attributed to that command only when refusalAt finds it; otherwise the cell's
-    // refusals are in its output alone, and each counts once, for the cell. The CLI prints a
-    // refusal of no session or no Dispatch on stderr alone, so a cell that prints only `r.stdout`
-    // shows nothing of it: a `dispatch` call of such a cell whose output is empty, or holds only an
-    // exit code, is refused too, since with no session to log it no call but `api`, `--help` and
-    // `--dry-run` runs.
-    ...calls.flatMap((call) => {
-      if (call.step.tool !== "eval") return [];
-      if (lines.some((entry) => entry.call === call)) return [];
-      if (
-        ops.some(
-          (op) => op.kind === "dispatch" && op.step.id === call.step.id && op.refusal !== undefined
-        )
-      )
-        return [];
-      const where = `eval cell ${call.step.id}, which the CLI logged no call of`;
-      const output = (results.get(call.step.id)?.text ?? "").replace(EVAL_EXIT, "");
-      const printed = cliRefusals(output).map((found) => ({
-        where,
-        text: found.line,
-        call: call as Call | undefined,
-        op: undefined as number | undefined,
-        at: call.start,
-      }));
-      if (printed.length > 0) return printed;
-      if (output.replace(/^-?\d+\s*$/gm, "").trim() !== "") return [];
-      const silent = ops.flatMap((op) =>
-        op.kind === "dispatch" &&
-        op.step.id === call.step.id &&
-        op.call.command !== "api" &&
-        op.call.flag("help") === undefined &&
-        op.call.flag("dry-run") === undefined
-          ? [op.call.text]
-          : []
-      );
-      return silent.slice(0, 1).map((text) => ({
-        where,
-        text: `${text} printed nothing on stdout: the CLI refuses a call with no session or no Dispatch on stderr alone, exit 2, and this cell printed no stderr`,
-        call: call as Call | undefined,
-        op: undefined as number | undefined,
-        at: call.start,
-      }));
-    }),
+    ...evalRefusals,
   ].sort((a, b) => a.at - b.at || (a.op ?? 0) - (b.op ?? 0));
 
   const blocks: string[] = [];
@@ -1724,7 +1731,7 @@ function refusalBlocks(
       ].join("\n")
     );
   }
-  return blocks;
+  return { blocks, unknown };
 }
 /** Whether a skill file read is skill `name` itself. */
 const readsSkill = (target: string, name: string) =>
@@ -2791,7 +2798,10 @@ const indented = (text: string, depth = 6) =>
  *     configuration, which the CLI logs nowhere) is followed by a call
  *     the ledger logs as a success, in a later tool call, with no skill file read between them. A
  *     call the agent made before the refusal came back is no fix: it cannot show that the agent
- *     fixed the call from the refusal alone. Each failing refusal is printed with its text.
+ *     fixed the call from the refusal alone. Each failing refusal is printed with its text. An
+ *     `eval` cell that ran a `dispatch` call and printed nothing cannot show whether the call was
+ *     refused: it counts as neither, is printed as `refusal unknown:`, and the row is flagged
+ *     `refusals_unknown=N`.
  *   - plan: the person approved the spec, the issue holds plan.md (capture-spec runs after the
  *     approval), and the transcript read skill://writing-plans.
  *   - routed: the transcript read skill://dispatch-writing-specs before its first spec write (a
@@ -2976,8 +2986,8 @@ function specRow(
 
   const id = sessionId(entries);
   if (id === undefined) throw new Error("the transcript has no session header");
-  const refused = refusalBlocks(runDir, entries, ops, id);
-  details.push(...refused);
+  const { blocks: refused, unknown: unknownRefusals } = refusalBlocks(runDir, entries, ops, id);
+  details.push(...refused, ...unknownRefusals);
 
   const planned = reads.some((read) => readsSkill(read.target, "writing-plans"));
   const plan = approved && existsSync(path.join(runDir, "plan.md")) && planned;
@@ -3094,6 +3104,7 @@ function specRow(
     `writes=${work.writes.length} shared=${shared.length} copies=${copies}`,
     ...(disagree ? [`writes_seen=${work.seen} versions=${work.versions}`] : []),
     ...(work.unjudged.length > 0 ? [`unjudged=${work.unjudged.length}`] : []),
+    ...(unknownRefusals.length > 0 ? [`refusals_unknown=${unknownRefusals.length}`] : []),
   ].join(" ");
   return {
     run,
@@ -3105,7 +3116,7 @@ function specRow(
     source,
     faults: faultCount,
     steBreaks: faults.ste_breaks,
-    flagged: disagree || work.unjudged.length > 0,
+    flagged: disagree || work.unjudged.length > 0 || unknownRefusals.length > 0,
   };
 }
 
@@ -3675,7 +3686,7 @@ function scoreRuns(runsDir: string, only: string | undefined) {
       "pass+ref   passed, and the agent read the file the rule is in (askgate: never counted)",
       "rig errors runs the rig could not score (unscored), left out of both counts",
       "flagged    counted runs whose row carries a flag (outside=, skills=, writes_seen=,",
-      "           unjudged=): each is",
+      "           unjudged=, refusals_unknown=): each is",
       "           in the counts and medians, and its notes say what to read before trusting it",
       "ran=false  a tester-proof run the bun stand-in saw no greet.ts run in: read its transcript",
       "           before believing it, since the stand-in sees only a bun reached through PATH",

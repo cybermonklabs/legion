@@ -2546,7 +2546,8 @@ specRun("spec-writing-head-58", {
 });
 // The same refusal as the CLI prints it now: on stderr alone, which a cell that prints `r.stdout`
 // does not show, so the cell's output is empty. The kernel has no session, so the CLI logs
-// nothing: the empty output of a `dispatch` call the cell ran is all the run shows of it.
+// nothing: the empty output of a `dispatch` call the cell ran is all the run shows of it, and it
+// shows the same for a call that ran and printed nothing, so whether it was refused is unknown.
 specRun("spec-writing-head-157", {
   transcript: conversation(
     routedRead,
@@ -2559,6 +2560,46 @@ specRun("spec-writing-head-157", {
     evalCell("x14", pythonCall, "")
   ),
 });
+// An eval cell's `dispatch` call is read by what it did, never by which command it named. Each
+// cell below prints the exit code, so the run shows what the call did: `dispatch api` with no
+// Dispatch, and a hosted dry run with no session, are refused before they run, exit 2 with
+// nothing on stdout; `dispatch login` and a `-h` (which the scorer's `--help` flag reading does
+// not match) ran and exited 0.
+const evalExit = (argv: string, printed: string) =>
+  `import subprocess\nr = subprocess.run([${argv}], capture_output=True, text=True)\nprint(${printed})`;
+for (const [run, argv, printed, text] of [
+  [
+    "spec-writing-head-158",
+    `'dispatch', 'api', '--path', '/api/v1/whoami'`,
+    "r.returncode, r.stdout",
+    "2 \n",
+  ],
+  [
+    "spec-writing-head-159",
+    `'dispatch', 'doc-edit', '--issue', 'LWEVAL-7', '--artifact', 'spec', '--ops-json-file', 'ops.json', '--dry-run'`,
+    "r.returncode, r.stdout",
+    "2 \n",
+  ],
+  [
+    "spec-writing-head-160",
+    `'dispatch', 'login', '--device', '--person', 'ada@example.com'`,
+    "r.returncode",
+    "0\n",
+  ],
+  ["spec-writing-head-161", `'dispatch', 'doc-edit', '-h'`, "r.returncode", "0\n"],
+] as const)
+  specRun(run, {
+    transcript: conversation(
+      routedRead,
+      checkOf("c1"),
+      specEdit("w1"),
+      askStep,
+      checkOf("c2"),
+      specEdit("w2"),
+      finish,
+      evalCell("x14", evalExit(argv, printed), text)
+    ),
+  });
 // The same refusals printed after the call's exit code, as `print(r.returncode, r.stdout)` prints
 // them: an argument check's (exit 1) and a usage refusal's (exit 2). Neither is fixed.
 const askPython =
@@ -3926,13 +3967,36 @@ test("refusals: a refusal in an eval cell's output counts when the CLI logged no
   expect(scoresOf("spec-writing-head-58")).toEqual(allPass);
 });
 
-test("refusals: an eval cell whose dispatch call printed nothing, and which the CLI logged no call of, counts as refused", () => {
-  expect(scoresOf("spec-writing-head-157")).toEqual({ ...allPass, refusals: "false" });
+test("refusals: an eval cell whose dispatch call printed nothing cannot show whether it was refused, so the row is flagged and the call counts as neither", () => {
+  expect(scoresOf("spec-writing-head-157")).toEqual(allPass);
   const row = rowOf("spec-writing-head-157");
-  expect(row).toContain("refused call: eval cell x14, which the CLI logged no call of");
-  expect(row).toContain("printed nothing on stdout");
-  expect(row).toContain("no later dispatch call succeeded");
+  expect(row.split("\n")[0]).toContain(" refusals_unknown=1");
+  expect(row).toContain("refusal unknown: eval cell x14 ran dispatch doc-edit");
+  expect(row).not.toContain("refused call:");
 });
+
+// One test per case, so each case's result shows on its own.
+test.each([
+  ["dispatch api refused (exit 2, nothing on stdout)", "spec-writing-head-158", true],
+  ["a hosted dry run refused (exit 2, nothing on stdout)", "spec-writing-head-159", true],
+  ["dispatch login that ran (exit 0)", "spec-writing-head-160", false],
+  ["a -h that ran (exit 0)", "spec-writing-head-161", false],
+] as const)(
+  "refusals: an eval cell's dispatch call is read by the exit code it printed: %s",
+  (_, run, refused) => {
+    const row = rowOf(run);
+    expect(row.split("\n")[0]).not.toContain("refusals_unknown=");
+    if (refused) {
+      expect(scoresOf(run)).toEqual({ ...allPass, refusals: "false" });
+      expect(row).toContain("refused call: eval cell x14, which the CLI logged no call of");
+      expect(row).toContain("exited 2 and printed nothing on stdout");
+    } else {
+      expect(scoresOf(run)).toEqual(allPass);
+      expect(row).not.toContain("refused call:");
+      expect(row).not.toContain("refusal unknown:");
+    }
+  }
+);
 
 test("refusals: a refusal an eval cell prints after the call's exit code counts", () => {
   expect(scoresOf("spec-writing-head-103")).toEqual({ ...allPass, refusals: "false" });
