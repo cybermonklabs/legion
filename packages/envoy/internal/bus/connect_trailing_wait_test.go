@@ -17,60 +17,79 @@ import (
 // start as it was before the listener's credential wait came in. The server here accepts each dial,
 // records it and closes it at once, so each dial fails as soon as it is made.
 //
-// The connect is Dial's (connectWithContext), here given a fake as its clock (WithClock) and an
-// environment that names nothing, so it dials directly with no credential. After each failed dial,
-// the last one included, the connect arms a wait of exactly connectRetryWait on that fake, and while
-// the fake stands just before that wait's end the wait is still pending, no further dial has been
-// recorded and Dial has not returned; the next dial, or after the last one Dial's error, comes only
-// once the fake reaches it. A connect that dropped the wait after its last dial returns while the
-// fake stands before that wait, and the row fails.
+// The connect is Dial's, and the constructor's start (Connect, startClient), each given a fake as
+// its clock (WithClock) and an environment that names nothing, so it dials directly with no
+// credential. After each failed dial, the last one included, the connect arms a wait of exactly
+// connectRetryWait on that fake, and while the fake stands just before that wait's end the wait is
+// still pending, no further dial has been recorded and the call has not returned; the next dial, or
+// after the last one the call's error, comes only once the fake reaches it. A connect that dropped
+// the wait after its last dial returns while the fake stands before that wait, and one that waited on
+// the wall clock never arms the wait on the fake, and the row fails.
 func TestAConnectThatFailsEveryTryWaitsAfterItsLastAsBefore(t *testing.T) {
 	t.Parallel()
-	listener, err := testport.ListenLoopback()
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	// Each dial is recorded before its connection is closed, so before the connect sees that dial
-	// fail and arms the wait after it. The buffer holds one dial more than the connect may make, so
-	// an extra one is recorded rather than held at the accept.
-	dials := make(chan struct{}, connectTries+1)
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
+	for _, row := range []struct {
+		name    string
+		connect func(t *testing.T, url string, fake *clocktest.Fake) error
+	}{
+		{"Dial", func(t *testing.T, url string, fake *clocktest.Fake) error {
+			conn, err := Dial(t.Name(), []string{url}, lookupOf(nil), WithClock(fake))
+			if err == nil {
+				conn.Close()
 			}
-			dials <- struct{}{}
-			_ = conn.Close()
-		}
-	}()
-	url := "nats://" + listener.Addr().(*net.TCPAddr).String()
+			return err
+		}},
+		{"Connect", func(t *testing.T, url string, fake *clocktest.Fake) error {
+			client, err := Connect([]string{url}, WithName(t.Name()), WithEnvironment(lookupOf(nil)), WithClock(fake))
+			if err == nil {
+				client.Close()
+			}
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			listener, err := testport.ListenLoopback()
+			if err != nil {
+				t.Fatalf("listen: %v", err)
+			}
+			t.Cleanup(func() { _ = listener.Close() })
+			// Each dial is recorded before its connection is closed, so before the connect sees that
+			// dial fail and arms the wait after it. The buffer holds one dial more than the connect
+			// may make, so an extra one is recorded rather than held at the accept.
+			dials := make(chan struct{}, connectTries+1)
+			go func() {
+				for {
+					conn, err := listener.Accept()
+					if err != nil {
+						return
+					}
+					dials <- struct{}{}
+					_ = conn.Close()
+				}
+			}()
+			url := "nats://" + listener.Addr().(*net.TCPAddr).String()
 
-	start := time.Now()
-	fake := clocktest.New(start)
-	returned := runCall(func() (struct{}, error) {
-		conn, err := Dial(t.Name(), []string{url}, lookupOf(nil), WithClock(fake))
-		if err == nil {
-			conn.Close()
-		}
-		return struct{}{}, err
-	})
-	for try := 1; try <= connectTries; try++ {
-		testwait.Receive(t, fmt.Sprintf("dial %d of the connect", try), dials)
-		end := start.Add(time.Duration(try) * connectRetryWait)
-		standJustBefore(t, fake, end, fmt.Sprintf("the wait after dial %d", try))
-		requireNothingYet(t, dials, fmt.Sprintf("dial %d", try+1))
-		requireNothingYet(t, returned.done, fmt.Sprintf("Dial's return after dial %d", try))
-		fake.Set(end)
-	}
-	if _, err := returned.await(t, "Dial to return once the wait after its last dial ended"); err == nil {
-		t.Fatal("a Dial of a server that closes every dial connected")
-	}
-	// Every dial was recorded before the connect returned, so a dial past connectTries is here now.
-	select {
-	case <-dials:
-		t.Fatalf("the connect dialled more than %d times", connectTries)
-	default:
+			start := time.Now()
+			fake := clocktest.New(start)
+			returned := runCall(func() (struct{}, error) { return struct{}{}, row.connect(t, url, fake) })
+			for try := 1; try <= connectTries; try++ {
+				testwait.Receive(t, fmt.Sprintf("dial %d of the connect", try), dials)
+				end := start.Add(time.Duration(try) * connectRetryWait)
+				standJustBefore(t, fake, end, fmt.Sprintf("the wait after dial %d", try))
+				requireNothingYet(t, dials, fmt.Sprintf("dial %d", try+1))
+				requireNothingYet(t, returned.done, fmt.Sprintf("%s's return after dial %d", row.name, try))
+				fake.Set(end)
+			}
+			if _, err := returned.await(t, row.name+" to return once the wait after its last dial ended"); err == nil {
+				t.Fatalf("a %s of a server that closes every dial connected", row.name)
+			}
+			// Every dial was recorded before the connect returned, so a dial past connectTries is
+			// here now.
+			select {
+			case <-dials:
+				t.Fatalf("the connect dialled more than %d times", connectTries)
+			default:
+			}
+		})
 	}
 }
