@@ -1479,7 +1479,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, err
 	}
 	if mismatched {
-		slog.Warn("dispatch: block index stated a document whose live tree does not render as its latest version's stored markdown; the version's row is marked tree_mismatch and keeps its stored bytes until a repair",
+		slog.Warn("dispatch: block index stated a document whose live tree does not render as its latest version's stored markdown; the version keeps its stored bytes, and its version_renders row, where it holds no time, is marked tree_mismatch until a repair",
 			"artifact", document.id, "version", version)
 		recordTreeMismatch(queued, tx, refs.OneVersion(document.id, version, versionAt))
 	}
@@ -1836,7 +1836,7 @@ func (s *Service) indexOwedRoom(ctx context.Context, document owedDocument, sett
 		return false, false, false, err
 	}
 	if len(mismatched) > 0 {
-		slog.Warn("dispatch: block index stated an issue room a fragment of which does not render as its document's latest version's stored markdown; that version's row is marked tree_mismatch and keeps its stored bytes until a repair",
+		slog.Warn("dispatch: block index stated an issue room a fragment of which does not render as its document's latest version's stored markdown; each such version keeps its stored bytes, and its version_renders row, where it holds no time, is marked tree_mismatch until a repair",
 			"room", room, "documents", slices.Sorted(maps.Keys(mismatched)))
 		recordTreeMismatch(queued, tx, mismatched)
 	}
