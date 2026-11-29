@@ -109,8 +109,7 @@ func TestTheCompactionQueueFoldsTheOldRowsOfADocumentItsWritesNoted(t *testing.T
 func TestTheCompactionQueueCompactsALoadedDocumentOnlyWhenItIsDue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: stagedAhead, RoomIdleTimeout: stagedAhead})
-	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
+	service := newQueueTestService(t, database, nil)
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
 	loads := map[string]func(t *testing.T, artifactID string){
 		"a room load": func(t *testing.T, artifactID string) { liveTree(t, service, artifactID) },

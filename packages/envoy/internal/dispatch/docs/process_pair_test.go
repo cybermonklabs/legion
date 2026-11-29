@@ -81,8 +81,9 @@ func newSeededProcessPairTo(t *testing.T, markdown string, logger *slog.Logger) 
 // newSeededProcessPairOnClock is newSeededProcessPair with both processes, and task B's gated
 // store, writing their lines to logger (Deps.Logger) and running on serviceClock (Deps.Clock): a
 // nil logger writes them where the default logger points as each is written, and a nil clock is
-// the real clock. Each process's socket writes end at the test's give-up (Deps.PeerWriteDeadline),
-// and each process shuts down through docstest.Shutdown
+// the real clock. Each process's socket writes end at the test's give-up: the pair sets each
+// service's srv.PeerWriteTimeout after New to the span New gives for Deps.PeerWriteDeadline
+// (socketWriteTimeout). Each process shuts down through docstest.Shutdown
 // (newTestServiceInstanceOnClock, newGatedServiceInstanceOnClock).
 func newSeededProcessPairOnClock(t *testing.T, markdown string, logger *slog.Logger, serviceClock clock.Clock) processPair {
 	t.Helper()
@@ -92,9 +93,12 @@ func newSeededProcessPairOnClock(t *testing.T, markdown string, logger *slog.Log
 	taskB, gateB := newGatedServiceInstanceOnClock(t, storetest.SecondProcess(t, database), logger, serviceClock)
 	taskA.roomQueries.wait, taskB.roomQueries.wait = roomWait(t), roomWait(t)
 	// Each socket write of the pair's services ends at the test's give-up and not at ygo's ten
-	// seconds of the wall clock (Deps.PeerWriteDeadline), so a reader a loaded machine is slow to
-	// write to keeps its socket (dispatch://INFRA-3149/comment/2776650a-e552-42ee-bdd1-d8541530eaaa).
-	// ygo reads the bound at each write, and no socket has connected yet.
+	// seconds of the wall clock, so a reader a loaded machine is slow to write to keeps its socket
+	// (dispatch://INFRA-3149/comment/2776650a-e552-42ee-bdd1-d8541530eaaa). The bound is
+	// srv.PeerWriteTimeout, the span New gives for Deps.PeerWriteDeadline (socketWriteTimeout),
+	// set here after New. Task A's server already serves, but no socket has connected yet: ygo
+	// reads the bound at each write, on a peer's writer goroutine, which starts only once a socket
+	// upgrades.
 	writes := socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)))
 	taskA.srv.PeerWriteTimeout, taskB.srv.PeerWriteTimeout = writes, writes
 	serverB := newTestServer(t, taskB)
