@@ -987,8 +987,7 @@ func goWorkRoot(t *testing.T) string {
 	}
 }
 
-// repositoryPath is path from root, with forward slashes, as a failure names it: from the
-// repository's root for the removal scan, from the module's root for the store writers' walk.
+// repositoryPath is path from root, with forward slashes, as a failure names it.
 func repositoryPath(root, path string) (string, error) {
 	relative, err := filepath.Rel(root, path)
 	if err != nil {

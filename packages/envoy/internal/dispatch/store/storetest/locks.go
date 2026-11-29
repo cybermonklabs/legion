@@ -171,9 +171,7 @@ func WaitForQueuedBehind[T any](t testing.TB, holder pgx.Tx, pid uint32, answere
 
 // LockWaitsOf names each lock the backend pid waits for, by its type and mode, and the backends
 // that block it (pg_blocking_pids), or answers "no lock". It reads pg_locks through holder's own
-// connection, as WaitForLockWaiters does and for the reason it gives. It is the last reading
-// WaitForQueuedBehind gives when it gives up, and the one a test of another package gives when
-// its own wait on one backend gives up.
+// connection, as WaitForLockWaiters does and for the reason it gives.
 func LockWaitsOf(ctx context.Context, holder pgx.Tx, pid uint32) (string, error) {
 	var waits string
 	if err := holder.QueryRow(ctx, `

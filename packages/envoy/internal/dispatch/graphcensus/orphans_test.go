@@ -309,10 +309,10 @@ func TestRowsNoPassCanWriteNeitherSpendTheBudgetNorKeepMore(t *testing.T) {
 // held, so the test reads that absence from the lock state, and not from a span of time.
 //
 // Its control is writableRows without its check of the project the store holds a node in, so
-// ORPH-1/a-md is written through writeObjectBatch as before writableRows left it: its batch
-// queues behind the held owner lock, and the test fails at once, naming that lock. Every row
-// written through writeObjectBatch is no control: the first conversation file's refused party
-// fails the batch before it takes a lock.
+// ORPH-1/a-md is written through writeObjectBatch: its batch queues behind the held owner lock,
+// and the test fails at once, naming that lock. Writing every row through writeObjectBatch is no
+// control, because the first conversation file's refused party fails the batch before it takes a
+// lock.
 func TestABacklogOfRowsNoPassCanWriteTakesNoOwnerLock(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
