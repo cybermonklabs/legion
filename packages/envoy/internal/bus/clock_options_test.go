@@ -23,14 +23,15 @@ import (
 )
 
 // The rows of this file hold the per-client options a test sets on a client of this package
-// (WithClock, WithReconnectWait, WithRequestWait, withConnectedVersion) to what each option says:
-// a client built without the option, or with its zero value, reads the bus's own clock, duration or
-// read, and one built with it reads what it set. Then, for each timer WithClock moves, a client
-// given a clocktest.Fake arms that timer on the fake, and the wait the timer ends is still pending,
-// read off the fake (requireArmed) and off what the wait would do next, while the fake stands just
-// before the timer's deadline; it ends once the fake reaches it. Each wait for a fact is testwait's
-// or the fake's (AwaitArmedAt), so a timer that is not on the fake fails its row naming the deadline
-// the row waited to see armed.
+// (WithClock, WithDialClock, WithReconnectWait, WithRequestWait, withConnectedVersion) to what each
+// option says: a client built without the option, or with its zero value, reads the bus's own
+// clock, duration or read, and one built with it reads what it set. Then, for each timer WithClock
+// moves, a client given a clocktest.Fake arms that timer on the fake, and the wait the timer ends is
+// still pending, read off the fake (requireArmed) and off what the wait would do next, while the
+// fake stands just before the timer's deadline; it ends once the fake reaches it. Each wait for a
+// fact is testwait's or the fake's (AwaitArmedAt), so a timer that is not on the fake fails its row
+// naming the deadline the row waited to see armed. WithDialClock's one timer, the wait between a
+// connect's tries, is held so in connect_trailing_wait_test.go.
 
 // WithClock sets the clock a client's own timers run on: a client built without it, or with nil,
 // runs them on the real clock, and one built with a fake on that fake. The row reads the clock the
@@ -65,6 +66,51 @@ func TestWithClockSetsTheClockOfAClientsTimers(t *testing.T) {
 	}
 	if got := clientOwning(nil).ownClock(); got != clock.Real() {
 		t.Fatalf("the clock of a connection no client owns = %T, want the real clock", got)
+	}
+}
+
+// WithDialClock sets the clock the wait between a connect's tries runs on: a client built without
+// it, or with nil, waits on the real clock, and one built with a fake on that fake. The row reads
+// the dial clock the constructor left on the client and its nil-safe read (ownDialClock), and the
+// dial clock Dial reads from the same options (parseConnectOptions). A zero-value client and a nil
+// one read the real clock.
+func TestWithDialClockSetsTheClockOfAConnectsTries(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	fake := clocktest.New(time.Now())
+	for _, row := range []struct {
+		name    string
+		options []DialOption
+		want    clock.Clock
+	}{
+		{name: "without the option", want: clock.Real()},
+		{name: "with nil", options: []DialOption{WithDialClock(nil)}, want: clock.Real()},
+		{name: "with a fake", options: []DialOption{WithDialClock(fake)}, want: fake},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			options := []ConnectOption{WithName(t.Name())}
+			for _, option := range row.options {
+				options = append(options, option)
+			}
+			client, err := Connect([]string{uri}, options...)
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(func() { closeClient(t, client) })
+			if client.dialClock != row.want || client.ownDialClock() != row.want {
+				t.Fatalf("the client's dial clock = %T %v (ownDialClock %T), want %T %v", client.dialClock, client.dialClock, client.ownDialClock(), row.want, row.want)
+			}
+			if got := parseConnectOptions(row.options).dialClock; got != row.want {
+				t.Fatalf("Dial's dial clock = %T %v, want %T %v", got, got, row.want, row.want)
+			}
+		})
+	}
+	if got := (&Client{}).ownDialClock(); got != clock.Real() {
+		t.Fatalf("a zero-value client's dial clock = %T, want the real clock", got)
+	}
+	if got := (*Client)(nil).ownDialClock(); got != clock.Real() {
+		t.Fatalf("a nil client's dial clock = %T, want the real clock", got)
 	}
 }
 

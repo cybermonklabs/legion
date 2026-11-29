@@ -104,15 +104,16 @@ func TestAClientWithItsSeedConnectsToAServerThatRequiresIt(t *testing.T) {
 }
 
 // With no seed configured, the server that requires one refuses the client, and the error says so.
-// The connect makes the bus's ten tries, its wait after each refused one on the client's clock
-// (WithClock), which the row moves past each wait once the connect has armed it (connectOnClock).
+// The connect makes the bus's ten tries, its wait after each refused one on the client's dial
+// clock (WithDialClock), which the row moves past each wait once the connect has armed it
+// (connectOnClock).
 func TestAClientWithNoSeedIsRefusedByAServerThatRequiresOne(t *testing.T) {
 	t.Parallel()
 	_, public := testnats.User(t)
 	uri := testnats.StartNkeyAuthorized(t, public)
 	clock := clocktest.New(time.Now())
 	err := connectOnClock(t, clock, "the connect with no seed", func() error {
-		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(lookupOf(nil)), bus.WithClock(clock))
+		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(lookupOf(nil)), bus.WithDialClock(clock))
 		if err == nil {
 			client.Close()
 		}
@@ -187,15 +188,15 @@ func TestAnUnusableSeedIsAnErrorNamingItsVariable(t *testing.T) {
 // its server has nkey users) and catches a change that falls back to connecting without it. The
 // shared server has users, so the test starts one of its own. The connect reads the seed from an
 // environment of its own (WithEnvironment) and makes the bus's ten tries, its wait after each
-// refused one on the client's clock (WithClock), which the row moves past each wait once the
-// connect has armed it (connectOnClock).
+// refused one on the client's dial clock (WithDialClock), which the row moves past each wait once
+// the connect has armed it (connectOnClock).
 func TestASeedAgainstAServerWithoutUsersIsRefused(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	seed, _ := testnats.User(t)
 	clock := clocktest.New(time.Now())
 	err := connectOnClock(t, clock, "the connect with a seed", func() error {
-		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithClock(clock))
+		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithDialClock(clock))
 		if err == nil {
 			client.Close()
 		}
