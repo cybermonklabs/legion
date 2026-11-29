@@ -438,9 +438,11 @@ A service whose verifier does not set that switch, the Envoy listener among them
 An approve-only token is the token the secrets broker mints for a person's approve grant: a session on a box where the person signed in trades that sign-in for the grant, holds only a placeholder, and sends each approval through the broker's proxy, which puts in the token, bound to the broker pod's own key, and never releases it.
 It holds the OAuth scope `approve` alone and the project scope `person`, and names a person and a session and no service and no project.
 `brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesApproveOnly` set, so Dispatch accepts such a token as its person with the scopes `person` and `approve`, never `p0`, and marks its credential approve-only (`model.Credential.ApproveOnly`).
-Dispatch serves it on the routes its approve list names. That list comes from `routeDecl.ApproveOnly` in each route's file under `internal/dispatch/api` (`approveList` in `approve_policy.go`).
+Dispatch serves it on the routes its approve list names.
+That list comes from `routeDecl.ApproveOnly` in each route's file under `internal/dispatch/api` (`approveList` in `approve_policy.go`).
 It names the answer of an approval request, a document's review and Keep, a credential request's approve, deny and machine lookup, and the revoke of a credential grant, a sign-in, a machine login or a personal token.
-The other routes that need `approve` do not accept this token. These are the mint and change of a personal token, the member list, and writes to a project's access, access groups, a member's kind and a project's tokens.
+The other routes that need `approve` do not accept this token.
+These are the mint and change of a personal token, the member list, and writes to a project's access, access groups, a member's kind and a project's tokens.
 Each route on the list is an `/api/v1` route.
 The token may call, on `/api/v2`, the route each of them has as its successor in the route table and no other, so the list is written once and the two versions cannot drift.
 A successor that takes several operations by the body's `state` takes the token for the states the list's entries name: `PUT /api/v2/credential-requests/{id}/state` for `approved` and `denied` and not `dismissed`, `PUT /api/v2/asks/{id}/state` for `answered` and not `resolved`, `retracted` or `declined`, and `PUT /api/v2/issues/{key}/decisions/{block_id}/state` for `kept`.
@@ -8226,7 +8228,8 @@ Each item below names a status and code, then its meaning.
 
 - `409 MEMBER_OWNS`
 
-  The member cannot become limited while they own projects or groups. The `projects` and `groups` fields list only the names the caller may see.
+  The member cannot become limited while they own projects or groups.
+  The `projects` and `groups` fields list only the names the caller may see.
 
 - `400 QUERY_KEY_UNKNOWN`
 
