@@ -87,7 +87,9 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 		}
 	}
 	slices.Sort(lanes)
-	if admitted := admittedOutboxKinds(t, store); !slices.Equal(admitted, lanes) {
+	admitted := admittedOutboxKinds(t, store)
+	slices.Sort(admitted)
+	if !slices.Equal(admitted, lanes) {
 		t.Fatalf("after the migration the kind check admits %v, want the kinds the outbox's lanes run, %v", admitted, lanes)
 	}
 
@@ -107,7 +109,7 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	refused("after the roll-forward")
 }
 
-// admittedOutboxKinds is each kind the outbox's kind check names, sorted, as
+// admittedOutboxKinds is each kind the outbox's kind check names, in the order
 // pg_get_constraintdef renders the check.
 func admittedOutboxKinds(t *testing.T, store *Store) []string {
 	t.Helper()
@@ -123,6 +125,5 @@ func admittedOutboxKinds(t *testing.T, store *Store) []string {
 	if len(kinds) == 0 {
 		t.Fatalf("the outbox's kind check names no kind: %s", check)
 	}
-	slices.Sort(kinds)
 	return kinds
 }

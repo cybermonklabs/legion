@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"regexp"
 	"slices"
 	"strconv"
 	"testing"
@@ -461,18 +460,10 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 	// queueMainsKinds writes a row of each kind main's kind check admits, and queueBasisSeeds a row
 	// of each basis seed after the upgrade: the seed and the check of a database main migrated.
 	queueMainsKinds := func(t *testing.T, store *Store) {
-		var check string
-		if err := store.pool.QueryRow(ctx, `select pg_get_constraintdef(oid) from pg_constraint
-			where conrelid = 'outbox'::regclass and conname = 'outbox_kind_check'`).Scan(&check); err != nil {
-			t.Fatalf("read the kind check main's database stands on: %v", err)
-		}
-		kinds := regexp.MustCompile(`'([a-z_]+)'::`).FindAllStringSubmatch(check, -1)
-		if len(kinds) == 0 {
-			t.Fatalf("the kind check main's database stands on names no kind: %s", check)
-		}
+		kinds := admittedOutboxKinds(t, store)
 		for _, kind := range kinds {
-			if err := queueRowOfKind(store, kind[1]); err != nil {
-				t.Fatalf("queue the %s row main's kind check admits: %v", kind[1], err)
+			if err := queueRowOfKind(store, kind); err != nil {
+				t.Fatalf("queue the %s row main's kind check admits: %v", kind, err)
 			}
 		}
 		t.Logf("main's database holds a row of each of the %d kinds its kind check admits", len(kinds))
