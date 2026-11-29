@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"io"
 	"net"
@@ -59,9 +60,11 @@ func TestTheListenerServesWhileItsIssuersCannotBeDiscovered(t *testing.T) {
 	awaitReads(t, "the listener's third discovery attempt at the cluster's issuer", cluster.DiscoveryRequests, 3)
 	awaitReads(t, "the listener's third discovery attempt at Google's issuer, through its proxy", googleAttempts, 3)
 	base := "http://127.0.0.1:" + strconv.Itoa(listener.port)
+	// ctx is every request's here: a call the listener never answers ends where the waits give up.
+	ctx := testwait.Context(t)
 	call := func(bearer string) *http.Response {
 		t.Helper()
-		request := mustRequest(t, http.MethodGet, base+"/v1/sessions").WithContext(testwait.Context(t))
+		request := mustRequest(t, http.MethodGet, base+"/v1/sessions").WithContext(ctx)
 		request.Header.Set("Authorization", "Bearer "+bearer)
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
@@ -80,8 +83,8 @@ func TestTheListenerServesWhileItsIssuersCannotBeDiscovered(t *testing.T) {
 				name, response.StatusCode, response.Header.Get("Retry-After"), listener.Output.String())
 		}
 	}
-	wantIssuerGauge(t, base, map[string]int{issuerCluster: 0, issuerGoogle: 0})
-	wantIssuerHealth(t, base, false, false)
+	wantIssuerGauge(t, ctx, base, map[string]int{issuerCluster: 0, issuerGoogle: 0})
+	wantIssuerHealth(t, ctx, base, false, false)
 
 	cluster.FailDiscovery(0)
 	testwait.Until(t, "a projected token admitted at the listener's next discovery of its issuer, with no restart", func() (string, bool) {
@@ -94,8 +97,8 @@ func TestTheListenerServesWhileItsIssuersCannotBeDiscovered(t *testing.T) {
 	if response := call(google); response.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("a Google identity token while Google's issuer still cannot be read: status %d, want 503", response.StatusCode)
 	}
-	wantIssuerGauge(t, base, map[string]int{issuerCluster: 1, issuerGoogle: 0})
-	wantIssuerHealth(t, base, true, false)
+	wantIssuerGauge(t, ctx, base, map[string]int{issuerCluster: 1, issuerGoogle: 0})
+	wantIssuerHealth(t, ctx, base, true, false)
 
 	// Google's issuer never answers here, so its failure is logged again each minute the listener
 	// runs; a listener that logged every failed round would write several lines within seconds.
@@ -116,10 +119,10 @@ func TestTheListenerServesWhileItsIssuersCannotBeDiscovered(t *testing.T) {
 }
 
 // wantIssuerHealth fails t unless the listener at base's /healthz answers "oidc" and "google" as
-// the booleans named.
-func wantIssuerHealth(t *testing.T, base string, oidcRead, googleRead bool) {
+// the booleans named. The request carries ctx, the caller's testwait.Context.
+func wantIssuerHealth(t *testing.T, ctx context.Context, base string, oidcRead, googleRead bool) {
 	t.Helper()
-	_, answered := do(t, mustRequest(t, http.MethodGet, base+"/healthz").WithContext(testwait.Context(t)))
+	_, answered := do(t, mustRequest(t, http.MethodGet, base+"/healthz").WithContext(ctx))
 	var body map[string]any
 	if err := json.Unmarshal([]byte(answered), &body); err != nil {
 		t.Fatalf("/healthz answered %q: %v", answered, err)
@@ -130,10 +133,11 @@ func wantIssuerHealth(t *testing.T, base string, oidcRead, googleRead bool) {
 }
 
 // wantIssuerGauge fails t unless the listener at base's /metrics carries
-// envoy_listener_oidc_issuer_discovered with exactly the value want names for each issuer.
-func wantIssuerGauge(t *testing.T, base string, want map[string]int) {
+// envoy_listener_oidc_issuer_discovered with exactly the value want names for each issuer. The
+// request carries ctx, the caller's testwait.Context.
+func wantIssuerGauge(t *testing.T, ctx context.Context, base string, want map[string]int) {
 	t.Helper()
-	_, scraped := do(t, mustRequest(t, http.MethodGet, base+"/metrics").WithContext(testwait.Context(t)))
+	_, scraped := do(t, mustRequest(t, http.MethodGet, base+"/metrics").WithContext(ctx))
 	for issuer, value := range want {
 		line := `envoy_listener_oidc_issuer_discovered{issuer="` + issuer + `"} ` + strconv.Itoa(value)
 		if !strings.Contains(scraped, line+"\n") {

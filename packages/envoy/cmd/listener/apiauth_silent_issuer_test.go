@@ -263,7 +263,7 @@ func TestANewKeyIDDuringASlowReadIsAnswered503(t *testing.T) {
 // once the fake reaches arrival + identityBudget the budget has ended and the answer is a 503 with
 // Retry-After: 1. A budget armed later than that, or never ended, fails it naming the missing 503;
 // one armed sooner fails it naming the early end. what names the request in a failure.
-func requireABudget503(t *testing.T, fake *clocktest.Fake, arrival time.Time, answered <-chan answer, what string) {
+func requireABudget503(t *testing.T, fake *clocktest.Fake, arrival time.Time, answered <-chan serverAnswer, what string) {
 	t.Helper()
 	end := arrival.Add(identityBudget)
 	fake.AwaitArmed(t, what+": the identity budget its check arms as it arrives", 1)
@@ -296,9 +296,9 @@ func awaitReads(t *testing.T, what string, count func() int, n int) {
 	})
 }
 
-// answer is what a request sent through the listener's server got: its status and Retry-After,
-// or the error of a request that got no answer.
-type answer struct {
+// serverAnswer is what a request sent through the listener's server got: its status and
+// Retry-After, or the error of a request that got no answer.
+type serverAnswer struct {
 	status     int
 	retryAfter string
 	err        error
@@ -328,22 +328,22 @@ func serveThroughTheServer(t *testing.T, auth listenerAPIAuth) *throughTheServer
 
 // send sends GET /v1/sessions with bearer on a goroutine of its own, on the test's context
 // (testwait.Context), and answers the channel its answer comes on.
-func (s *throughTheServer) send(t *testing.T, bearer string) <-chan answer {
+func (s *throughTheServer) send(t *testing.T, bearer string) <-chan serverAnswer {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, s.url, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer "+bearer)
-	answered := make(chan answer, 1)
+	answered := make(chan serverAnswer, 1)
 	go func() {
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
-			answered <- answer{err: err}
+			answered <- serverAnswer{err: err}
 			return
 		}
 		_ = response.Body.Close()
-		answered <- answer{status: response.StatusCode, retryAfter: response.Header.Get("Retry-After")}
+		answered <- serverAnswer{status: response.StatusCode, retryAfter: response.Header.Get("Retry-After")}
 	}()
 	return answered
 }

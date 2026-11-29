@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -220,19 +221,23 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 		return item
 	}
 	tasks := []*listenerProcess{old, replacement}
+	// ofEvents accepts a record of one of ids' events.
+	ofEvents := func(ids map[string]bool) func(map[string]any) bool {
+		return func(record map[string]any) bool {
+			id, _ := record["event_id"].(string)
+			return ids[id]
+		}
+	}
 	// forwardsOf counts p's records of a delivered forward of one of events, and fails the test at
 	// once on a record of a forward of one of them that failed: its frame may have reached the
 	// holder with no delivered record of it.
 	forwardsOf := func(p *listenerProcess, events map[string]bool) int {
 		t.Helper()
-		ofEvents := func(record map[string]any) bool {
-			id, _ := record["event_id"].(string)
-			return events[id]
-		}
-		if failed := countRecords(p, "listener role forward failed", ofEvents); failed > 0 {
+		match := ofEvents(events)
+		if failed := countRecords(p, "listener role forward failed", match); failed > 0 {
 			t.Fatalf("a task logged %d failed role forwards of the messages it counts", failed)
 		}
-		return countRecords(p, "listener role forwarded", ofEvents)
+		return countRecords(p, "listener role forwarded", match)
 	}
 	// settled proves from the tasks' own state, rather than a quiet window, that neither task will
 	// forward anything more of what was published before it, and that this test reads each task's
@@ -252,10 +257,7 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 	echoEach := func() {
 		t.Helper()
 		sent := map[string]bool{}
-		ofSent := func(record map[string]any) bool {
-			id, _ := record["event_id"].(string)
-			return sent[id]
-		}
+		ofSent := ofEvents(sent)
 		echoed := map[*listenerProcess]bool{}
 		for len(echoed) < len(tasks) {
 			echo := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "two-tasks-echo-"+strconv.Itoa(echoes))
@@ -265,12 +267,15 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 				t.Fatalf("publish the holder's own %s onto the role lane: %v", echo.DedupeKey, err)
 			}
 			sent[echo.EventID] = true
-			ofEcho := func(record map[string]any) bool { return record["event_id"] == echo.EventID }
 			testwait.Until(t, "a task to skip "+echo.DedupeKey+" as the holder's own echo", func() (int, bool) {
 				took := false
 				for _, p := range tasks {
-					took = took || countRecords(p, "listener skip role echo", ofEcho) > 0
-					if countRecords(p, "listener skip role echo", ofSent) > 0 {
+					// One scan of p's echo records reads both: whether one is this echo's, and
+					// whether one is of any echo sent, this one among them.
+					if countRecords(p, "listener skip role echo", func(record map[string]any) bool {
+						took = took || record["event_id"] == echo.EventID
+						return ofSent(record)
+					}) > 0 {
 						echoed[p] = true
 					}
 				}
@@ -278,13 +283,15 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 			})
 		}
 	}
+	// ctx is the /metrics scrapes': a scrape the listener never answers ends where the waits give up.
+	ctx := testwait.Context(t)
 	settled := func() {
 		t.Helper()
 		echoEach()
 		for _, p := range tasks {
 			url := "http://127.0.0.1:" + strconv.Itoa(p.port) + "/metrics"
 			testwait.Until(t, "the task on port "+strconv.Itoa(p.port)+" to hold no role forward without its outcome", func() (string, bool) {
-				status, scrape := do(t, mustRequest(t, http.MethodGet, url))
+				status, scrape := do(t, mustRequest(t, http.MethodGet, url).WithContext(ctx))
 				for line := range strings.SplitSeq(scrape, "\n") {
 					if strings.HasPrefix(line, "envoy_role_forwards_outstanding ") {
 						return line, status == http.StatusOK && line == "envoy_role_forwards_outstanding 0"
@@ -330,7 +337,7 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 		events[publish(repeatKey).EventID] = true
 	}
 	settled()
-	ofRepeat := func(record map[string]any) bool { return events[record["event_id"].(string)] }
+	ofRepeat := ofEvents(events)
 	repeats := forwardsOf(old, events) + forwardsOf(replacement, events)
 	skipped := countRecords(old, "listener role dedupe skip", ofRepeat) + countRecords(replacement, "listener role dedupe skip", ofRepeat)
 	if repeats+skipped != 2 {
@@ -374,19 +381,24 @@ func receiveAsSession(t *testing.T, client *bus.Client, sessionID string) <-chan
 }
 
 // callListener calls a listener /v1 route as the test's shared-token caller and returns its status
-// and body. The request carries the shared wait's context (testwait.Context), so a call the
-// listener never answers ends where every wait gives up, and it has no bound of its own.
+// and body (callListenerWithinTest), on a context of the call's own (callContext).
 func callListener(t *testing.T, port int, method, path, body string) (int, string) {
 	t.Helper()
-	request, err := http.NewRequestWithContext(testwait.Context(t), method, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
-	if err != nil {
-		t.Fatalf("%s %s: %v", method, path, err)
+	ctx, cancel := callContext(t)
+	defer cancel()
+	return callListenerWithinTest(t, ctx, port, method, path, body)
+}
+
+// callContext is the context one request of a test is sent on: it ends where every wait gives up
+// (testwait.GiveUpAt), and its caller cancels it as the request returns, so a request the listener
+// never answers ends there, it has no bound of its own, and a request in a polling wait leaves no
+// timer armed and registers no cleanup that outlives it, as testwait.Context's would.
+func callContext(t testing.TB) (context.Context, context.CancelFunc) {
+	t.Helper()
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		return context.WithDeadline(context.Background(), end)
 	}
-	request.Header.Set("Authorization", "Bearer "+listenerTestToken)
-	if body != "" {
-		request.Header.Set("Content-Type", "application/json")
-	}
-	return do(t, request)
+	return context.WithCancel(context.Background())
 }
 
 // countRecords counts the JSON records in the listener's output whose msg is name and that match
@@ -502,17 +514,17 @@ func seedDueCIRecord(t *testing.T, client *bus.Client, owner, repo, number, sha 
 // ciChecksSubject is the settlement topic of seedDueCIRecord's commit.
 var ciChecksSubject = contracts.GithubSubject("acme", "widgets", "pr.7.checks")
 
-// ciSettled reports whether the stream holds a settlement of seedDueCIRecord's commit.
-func ciSettled(t *testing.T, client *bus.Client) bool {
+// ciSettlement is the stream's settlement of seedDueCIRecord's commit, and whether it holds one.
+func ciSettlement(t *testing.T, client *bus.Client) (*natsgo.RawStreamMsg, bool) {
 	t.Helper()
-	_, err := client.JS().GetLastMsg(bus.Stream, ciChecksSubject)
+	message, err := client.JS().GetLastMsg(bus.Stream, ciChecksSubject)
 	if errors.Is(err, natsgo.ErrMsgNotFound) {
-		return false
+		return nil, false
 	}
 	if err != nil {
 		t.Fatalf("read the stream's last %s: %v", ciChecksSubject, err)
 	}
-	return true
+	return message, true
 }
 
 // A listener that mounts no GitHub webhook route receives no check webhook, so it has nothing to
@@ -547,7 +559,7 @@ func TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone(t *testing.T) {
 	if consumers != 0 {
 		t.Fatalf("the CI bucket's stream has %d consumers under a listener with no GitHub route, want 0: it watches the bucket\n%s", consumers, listener.Output.String())
 	}
-	if ciSettled(t, client) {
+	if _, settled := ciSettlement(t, client); settled {
 		t.Fatalf("a listener with no GitHub route published a settlement on %s: it runs the CI summary loop\n%s", ciChecksSubject, listener.Output.String())
 	}
 	entry, err := kv.Get(key)
@@ -578,14 +590,7 @@ func TestAListenerWithAGitHubRouteSettlesTheCIBucket(t *testing.T) {
 	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), "github-route", githubWebhookEnv...)
 	listener.waitHealthy(t)
 	settlement := testwait.Until(t, "a listener with the GitHub route to publish a settlement on "+ciChecksSubject, func() (*natsgo.RawStreamMsg, bool) {
-		message, err := client.JS().GetLastMsg(bus.Stream, ciChecksSubject)
-		if errors.Is(err, natsgo.ErrMsgNotFound) {
-			return nil, false
-		}
-		if err != nil {
-			t.Fatalf("read the stream's last %s: %v", ciChecksSubject, err)
-		}
-		return message, true
+		return ciSettlement(t, client)
 	})
 	// It settles within 15 s of turning healthy, read on the listener's own clock: from its record
 	// of the durable's bind, which /healthz waits for, to its settlement's issued_at.

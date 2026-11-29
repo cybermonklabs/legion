@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -20,12 +19,12 @@ import (
 // config.Load reads, as main's do, on an in-process three-server cluster (testnats.StartCluster),
 // one per test, unless a test says single server: the drifts of one test take its cluster in turn.
 
-// listenerSettings is the configuration config.Load reads with NATS_URLS urls and ENVOY_NATS_REPLICAS
-// and ENVOY_STREAM_MAX_BYTES as values names them, a setting values lacks unset. It reads each
-// setting as config.Load does (the URL list split at its commas, bus.ParseNATSReplicas,
+// listenerSettings is the configuration config.Load reads with NATS_URLS naming urls, the
+// cluster's own list, and ENVOY_NATS_REPLICAS and ENVOY_STREAM_MAX_BYTES as values names them, a
+// setting values lacks unset. It reads those two as config.Load does (bus.ParseNATSReplicas,
 // bus.ParseStreamMaxBytes), from values rather than from the process's environment, so the tests
 // that build one run beside the others.
-func listenerSettings(t *testing.T, urls string, values map[string]string) config.Service {
+func listenerSettings(t *testing.T, urls []string, values map[string]string) config.Service {
 	t.Helper()
 	replicas, err := bus.ParseNATSReplicas(values[bus.ReplicasEnvVar])
 	if err != nil {
@@ -35,11 +34,7 @@ func listenerSettings(t *testing.T, urls string, values map[string]string) confi
 	if err != nil {
 		t.Fatalf("read the listener's stream byte limit: %v", err)
 	}
-	natsURLs := strings.Split(urls, ",")
-	for i, url := range natsURLs {
-		natsURLs[i] = strings.TrimSpace(url)
-	}
-	return config.Service{MachineID: "replicas-test", NATSURLs: natsURLs, NATSReplicas: replicas, StreamMaxBytes: maxBytes}
+	return config.Service{MachineID: "replicas-test", NATSURLs: urls, NATSReplicas: replicas, StreamMaxBytes: maxBytes}
 }
 
 // startListenerStream is a listener start's connect, which reconciles the stream as main's does.
@@ -72,7 +67,7 @@ func TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsThe
 			cluster.CreateStream(t, deployed)
 			before := testnats.AwaitSettledStream(t, js, bus.Stream).Config
 
-			startListenerStream(t, listenerSettings(t, cluster.URL(), map[string]string{
+			startListenerStream(t, listenerSettings(t, cluster.URLs(), map[string]string{
 				bus.ReplicasEnvVar:       "3",
 				bus.StreamMaxBytesEnvVar: strconv.Itoa(bustest.StreamMaxBytes),
 			}))
@@ -89,7 +84,7 @@ func TestRaisingTheStreamMovesTheListenersDurableToThreeCopies(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	js := cluster.JetStream(t)
-	first := listenerSettings(t, cluster.URL(), nil)
+	first := listenerSettings(t, cluster.URLs(), nil)
 	client := startListenerStream(t, first)
 	durable := bus.ListenerDurable(first.MachineID)
 	// The bind is the listener's own (bindListenerDurable, main.go), at its deadline and at an
@@ -107,7 +102,7 @@ func TestRaisingTheStreamMovesTheListenersDurableToThreeCopies(t *testing.T) {
 		t.Fatalf("the default start's stream has replicas %d with %d copies, want 1", info.Config.Replicas, testnats.Copies(info.Cluster))
 	}
 
-	startListenerStream(t, listenerSettings(t, cluster.URL(), map[string]string{bus.ReplicasEnvVar: "3"}))
+	startListenerStream(t, listenerSettings(t, cluster.URLs(), map[string]string{bus.ReplicasEnvVar: "3"}))
 
 	if info := testnats.AwaitSettledStream(t, js, bus.Stream); info.Config.Replicas != 3 || testnats.Copies(info.Cluster) != 3 {
 		t.Fatalf("stream replicas = %d with %d copies after the raise, want 3", info.Config.Replicas, testnats.Copies(info.Cluster))

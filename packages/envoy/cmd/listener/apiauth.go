@@ -130,16 +130,16 @@ type googleIdentities struct {
 	accounts []string
 }
 
-// admits judges raw as a Google identity token of a listed account, with identityBudget armed on
-// clk (identityCheck), and answers that account, in lower case, the principal the request is
-// admitted as (withVerifiedPrincipal), with a nil error. It logs the one line that says why when
-// it is not: the class, the account when the token names one, and the path, never the token. The
-// classes are oidc.Reason's for a token that does not verify, no_email for one minted without
-// format=full (it names no account), email_not_verified, and not_listed. Its error is the
-// verifier's own, which matches oidc.ErrIssuerUnavailable when no verdict was reached
-// (refuseIdentityToken).
-func (g *googleIdentities) admits(r *http.Request, raw string, logger *logging.Logger, clk clock.Clock) (string, error) {
-	claims, err := identityCheck(r, clk, g.verifier, g.verifier.VerifyGoogleIdentity, raw)
+// admitsGoogle judges raw as a Google identity token of an account google lists, with
+// identityBudget armed on the auth's clock (clk, identityCheck), and answers that account, in lower
+// case, the principal the request is admitted as (withVerifiedPrincipal), with a nil error. It
+// logs the one line that says why when it is not: the class, the account when the token names
+// one, and the path, never the token. The classes are oidc.Reason's for a token that does not
+// verify, no_email for one minted without format=full (it names no account), email_not_verified,
+// and not_listed. Its error is the verifier's own, which matches oidc.ErrIssuerUnavailable when no
+// verdict was reached (refuseIdentityToken).
+func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (string, error) {
+	claims, err := identityCheck(r, a.clk(), a.google.verifier, a.google.verifier.VerifyGoogleIdentity, raw)
 	account := fold.ASCII(claims.Email)
 	var reason string
 	switch {
@@ -149,7 +149,7 @@ func (g *googleIdentities) admits(r *http.Request, raw string, logger *logging.L
 		reason = "no_email"
 	case !claims.EmailVerified:
 		reason = "email_not_verified"
-	case !slices.Contains(g.accounts, account):
+	case !slices.Contains(a.google.accounts, account):
 		reason = "not_listed"
 	default:
 		return account, nil
@@ -158,7 +158,7 @@ func (g *googleIdentities) admits(r *http.Request, raw string, logger *logging.L
 	if account != "" {
 		attrs = append(attrs, slog.String("account", account))
 	}
-	logger.Warn("listener: Google identity token rejected", attrs...)
+	a.logger.Warn("listener: Google identity token rejected", attrs...)
 	return "", identityRefusal(err, reason)
 }
 
@@ -526,7 +526,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		if raw, ok := strings.CutPrefix(authorization, bearerPrefix); ok && oidc.LooksLikeJWT(raw) {
 			switch {
 			case auth.google != nil && (auth.verifier == nil || auth.google.verifier.Issues(raw)):
-				account, err := auth.google.admits(r, raw, auth.logger, auth.clk())
+				account, err := auth.admitsGoogle(r, raw)
 				if err == nil {
 					admit(w, r.WithContext(withVerifiedPrincipal(r.Context(), account)), credentialGoogle)
 					return

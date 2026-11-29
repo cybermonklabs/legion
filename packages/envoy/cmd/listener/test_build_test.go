@@ -24,23 +24,23 @@ func listenerTestBinary(t testing.TB, extraFlags string) string {
 	})
 }
 
-// promptListenerBinary builds the listener with promptListenerBuildFlags: promptReconnectBuild=1,
-// durableBindIntervalBuild=100ms, discoveryRetrySpacingBuild=10ms, discoveryRetryFirstBuild=20ms
-// and ciSummaryTickBuild=10ms. Tests must not decide their verdict by any of these values.
+// promptListenerBinary builds the listener with promptListenerBuildFlags. Tests must not decide
+// their verdict by any of their values.
 func promptListenerBinary(t testing.TB) string {
 	t.Helper()
 	return listenerTestBinary(t, "")
 }
 
 // jetStreamWaitListenerBinary builds the listener with promptListenerBuildFlags and
-// jetStreamWaitBuild=650ms. Tests must not decide their verdict by these values.
+// jetStreamWaitBuild=650ms. Tests must not decide their verdict by any of their values.
 func jetStreamWaitListenerBinary(t testing.TB) string {
 	t.Helper()
 	return listenerTestBinary(t, " -X main.jetStreamWaitBuild=650ms")
 }
 
-// shortBudgetListenerBinary is only for rows whose request must run out of route budget.
-// Its reconnect is also prompt; no verdict depends on either shortened duration.
+// shortBudgetListenerBinary builds the listener with promptListenerBuildFlags and
+// sendRequestBudgetBuild=350ms, for rows whose request must run out of route budget. Tests must
+// not decide their verdict by any of their values.
 func shortBudgetListenerBinary(t testing.TB) string {
 	t.Helper()
 	return listenerTestBinary(t, " -X main.sendRequestBudgetBuild=350ms")

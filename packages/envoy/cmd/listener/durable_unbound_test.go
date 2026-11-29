@@ -238,8 +238,7 @@ func TestTheSelfHealthMonitorRebindsARecreatedDurable(t *testing.T) {
 	monitor.stop()
 }
 
-// boundProbes is how many probes TestABoundDurableNeverFailsItsProbe reads the monitor's log
-// over: the fifteen its span of fifteen 50 ms intervals covered when it waited on the wall clock.
+// boundProbes is how many probes TestABoundDurableNeverFailsItsProbe reads the monitor's log over.
 const boundProbes = 15
 
 // A durable that is bound never fails its own probe: the unbound check compares the consumer's

@@ -99,7 +99,7 @@ func bearerRequest(path, authorize string) *http.Request {
 
 var served = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 
-// googleRejectedMessage is the one line a refused Google identity token logs (googleIdentities.admits).
+// googleRejectedMessage is the one line a refused Google identity token logs (listenerAPIAuth.admitsGoogle).
 const googleRejectedMessage = "listener: Google identity token rejected"
 
 // ENVOY_OIDC_ACCOUNTS holds the projected-token branch to the subjects it lists: any pod of the

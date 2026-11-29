@@ -46,8 +46,9 @@ func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 			t.Fatalf("restart %d: subscribe through another listener: %v", round, err)
 		}
 		writer.Close()
-		testwait.Eventually(t, "restart "+strconv.Itoa(round)+": the listener's interest cache to list the subscription another listener wrote", func() bool {
-			return listsInterest(t, ctx, listener.port, sessionID)
+		testwait.Until(t, "restart "+strconv.Itoa(round)+": the listener's interest cache to list the subscription another listener wrote", func() (bool, bool) {
+			listed := listsInterest(t, ctx, listener.port, sessionID)
+			return listed, listed
 		})
 	}
 	// One interest before the first restart, so the read after the reconnect has a row to keep: an
