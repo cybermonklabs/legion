@@ -4,6 +4,7 @@ import { type ReactNode, useCallback, useLayoutEffect, useMemo, useState } from 
 import type { DisplayTree } from "../../api/types";
 import {
   citedReferences,
+  headlineNow,
   type MarkdownHeadline,
   type ReferenceName,
   type ReferenceNameLookup,
@@ -320,6 +321,40 @@ export function usePlainHeadline(
   }, [holdsQuestions]);
   const reads = useOwnNameReads(text?.addresses ?? NO_ADDRESSES, source?.issue ?? issue, lookup);
   return { reads, text };
+}
+
+/**
+ * `usePlainHeadline` for a line that must hold its place in the commit that first draws it: a
+ * block chip held invisible until the names read names its target (`NodeRow.tsx`'s
+ * `HeldChipName`, `held-chip-lines.tsx`). Where the engine has loaded, the line is read in the
+ * render, by the projection and the naming `usePlainHeadline`'s first pass reads it by
+ * (`headlineNow`), so the commit that draws it holds its words already, and a layout effect of
+ * that commit - the landing on the row an address names (`IssueTree.tsx`'s `landOnRow`) - reads
+ * the box the page paints. `usePlainHeadline`'s own line, which lands one pre-paint commit later,
+ * stands over it from then on. While the engine loads it is undefined, as `usePlainHeadline`'s
+ * is.
+ */
+export function usePlainHeadlineNow(
+  tree: DisplayTree,
+  options: PlainHeadlineOptions = {}
+): { reads: ReactNode; text: MarkdownHeadline | undefined } {
+  const landed = usePlainHeadline(tree, undefined, options);
+  const { names } = useNameLookup();
+  const projects = useProjectKeys();
+  const { firstLine = false, max = Number.POSITIVE_INFINITY } = options;
+  const now = useMemo(
+    () =>
+      landed.text === undefined
+        ? headlineNow(
+            tree,
+            max,
+            { cited: undefined, names, projects, questions: questionReferences(undefined) },
+            firstLine
+          )
+        : undefined,
+    [firstLine, landed.text, max, names, projects, tree]
+  );
+  return { reads: landed.reads, text: landed.text ?? now };
 }
 
 /**

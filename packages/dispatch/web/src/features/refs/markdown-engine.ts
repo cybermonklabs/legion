@@ -1029,6 +1029,20 @@ export function useMarkdownHeadline(
   return headline;
 }
 
+/** The headline `useMarkdownHeadline` lands for `tree` in its layout effect, read now: undefined
+ *  while the engine loads, and for a tree the schema refuses. It is for a line that must hold its
+ *  place in the commit that first draws it, before a layout effect of that commit reads its box
+ *  (`plain-text.tsx`'s `usePlainHeadlineNow`). */
+export function headlineNow(
+  tree: DisplayTree,
+  max: number,
+  naming: ReferenceNaming,
+  firstLine = false
+): MarkdownHeadline | undefined {
+  const document = readyEngine?.draw(tree);
+  return document === undefined ? undefined : headlineOf(document, max, naming, firstLine);
+}
+
 /** Whether two lists of references are the same, in the same order. */
 function sameReferences(one: readonly string[], other: readonly string[]): boolean {
   return one.length === other.length && one.every((reference, at) => other[at] === reference);

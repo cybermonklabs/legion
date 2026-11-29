@@ -1622,14 +1622,15 @@ export function holdOnScreen(row: HTMLElement): AbortController {
  * calls back: the outline's address waits so for every row up to its row to be drawn
  * (`RowSlices.whenDrawnUpTo`), which answers how to stop waiting.
  *
- * The second look is for a commit made after the row's own in the same task, before the browser
- * paints: a held chip's line (`held-chip-lines.tsx`), which its projection draws in its own layout
- * effect, and so in a commit after the one whose layout effect lands. At 390 px the chips of a
- * check above the row an address named took two more lines there, the page was painted with the
- * row 48 px lower than the landing had put it, and the frame that focused it scrolled it back.
- * The look comes as a microtask, which runs once React's synchronous commits of the task are
- * done and before any frame, and it moves the page only where the row's top changed since the
- * landing placed it.
+ * The second look is a guard for a commit made after the row's own in the same task, before the
+ * browser paints, that grows a row above it after the landing has read it. A held chip's line was
+ * one: its projection drew it in its own layout effect, so in such a commit, and at 390 px the
+ * chips of a check above the row an address named took two more lines there, the page was
+ * painted with the row 48 px lower than the landing had put it, and the frame that focused it
+ * scrolled it back. That line is drawn in the render now (`NodeRow.tsx`'s `HeldChipName`). The
+ * look comes as a microtask, which runs once React's synchronous commits of the task are done and
+ * before any frame, and it moves the page only where the row's top changed since the landing
+ * placed it.
  *
  * Until the frame the landing is what `held` holds, so a later landing, the hold of another row
  * or the tree leaving the page ends it, and so does the reader's own act (`READER_ACTS`): the

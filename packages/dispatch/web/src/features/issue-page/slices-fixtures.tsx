@@ -1,7 +1,7 @@
 import { spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render } from "@testing-library/react";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useLayoutEffect, useMemo, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { MarginProvider } from "../margin/margin-context";
@@ -308,21 +308,36 @@ function OutlineAt({
   );
 }
 
+/** How `drawOutline` holds the block chips' lines (`held-chip-lines.tsx`): not at all, as a slot
+ *  drawn with no owner above it; from the first drawing, as the page's tree owner does; or
+ *  `late`, handed over only in the commit after the one that first draws the rows, as a line a
+ *  later commit of the same task draws, after that commit's layout effects have read the rows. */
+export type HeldChips = boolean | "late";
+
 /** `children` under the lines the page's tree owner holds for the chips of `root`
- *  (`HeldChipLinesProvider`, `issue-tree-owner.tsx`) where `held`, as the page draws its outline;
- *  else bare, as a slot drawn with no owner above it is. */
+ *  (`HeldChipLinesProvider`, `issue-tree-owner.tsx`) as `held` says (`HeldChips`). The provider
+ *  stands from the first render either way, so handing the lines over late redraws the chips and
+ *  mounts nothing again; until then it holds none, as while the names read stands refused. The
+ *  lines are handed over in the layout effect of the commit in which the reads that place the
+ *  rows have answered, which runs after the rows' own (`settled`). */
 function HeldLines({
   children,
   held,
   root,
+  settled,
 }: {
   readonly children: ReactNode;
-  readonly held: boolean;
+  readonly held: HeldChips;
   readonly root: TreeNode;
+  readonly settled: boolean;
 }): ReactNode {
-  if (!held) return children;
+  const [waiting, setWaiting] = useState(held === "late");
+  useLayoutEffect(() => {
+    if (settled) setWaiting(false);
+  }, [settled]);
+  if (held === false) return children;
   return (
-    <HeldChipLinesProvider namesFailed={false} root={root}>
+    <HeldChipLinesProvider namesFailed={waiting} root={root}>
       {children}
     </HeldChipLinesProvider>
   );
@@ -334,13 +349,13 @@ function HeldLines({
  *  does. `stage` draws it in the stage, as Graph's slot draws it (`slots/view-graph.tsx`), whose
  *  stage gives the focus to its tab-stop row (`ViewStage`). `heldChips` holds each block chip's
  *  line from the tree as the page's tree owner does (`held-chip-lines.tsx`), so a chip the names
- *  read has not named draws that line, invisible, in its place. */
+ *  read has not named draws that line, invisible, in its place (`HeldChips`). */
 export function drawOutline(
   first: OutlineDrawn,
   {
     heldChips = false,
     stage = false,
-  }: { readonly heldChips?: boolean; readonly stage?: boolean } = {}
+  }: { readonly heldChips?: HeldChips; readonly stage?: boolean } = {}
 ): {
   readonly ask: (id: string) => Promise<void>;
   readonly redraw: (next: Partial<OutlineDrawn>) => void;
@@ -360,7 +375,7 @@ export function drawOutline(
             <FocusedNodeProvider>
               <OutlineRequestProvider>
                 <IssueScope />
-                <HeldLines held={heldChips} root={drawn.root}>
+                <HeldLines held={heldChips} root={drawn.root} settled={drawn.placesSettled ?? true}>
                   {stage ? (
                     <ViewStage>
                       <OutlineAt drawn={drawn} held={held} />

@@ -249,17 +249,71 @@ function chipLineDrawn(row: Element): boolean {
   );
 }
 
-// Row 3, a row above the addressed node grown in the task that draws it. A chip the names read has
-// not named holds its place with the line the tree holds for its block (`held-chip-lines.tsx`),
-// which its projection draws in its own layout effect, so in a commit made after the one that
-// draws the rows and in the same task, before any frame: after the layout effect in which the
-// landing brought the node on screen. At 390 px a check's chips took two more lines there, the
-// row an address named stood 48 px lower than the landing put it when the page was painted, and
-// the frame that focused it, once every row above it was drawn, scrolled it back. The node stands
-// where the landing's rule puts it (`bringOnScreen`) once the task's commits are done, before any
-// frame, and nothing moves it after. The control leaves the landing to the commit that draws the
-// row alone (`landOnRow`'s second look, once the task's commits are done, taken out): the node
-// stands 48 px lower before the first frame, and the case fails.
+// Row 3, a held chip above the addressed node. A chip the names read has not named holds its place
+// with the line the tree holds for its block (`held-chip-lines.tsx`), and draws that line in the
+// commit that first draws its row, where the engine has loaded (`plain-text.tsx`'s
+// `usePlainHeadlineNow`): the landing reads the row above the node as the page paints it, and its
+// second look (`landOnRow`) finds nothing to do. Its projection drew the line in its own layout
+// effect, so in a commit after the one that drew the rows, after the landing had read them: at
+// 390 px a check's chips took two more lines there, and the page was painted with the row an
+// address named 48 px lower than the landing put it. The control draws the line from that layout
+// effect again (`HeldChipName` reading `usePlainHeadline`): the landing's first read finds the
+// chip with no line, and the case fails.
+test("row 3, a held chip above the addressed node: its line is drawn in the commit that first draws its row, so the landing reads the row as it is painted", async () => {
+  // Whether `c29` held its chip's line at the first read of the addressed node's box, which is in
+  // a layout effect of the commit that first draws the rows.
+  const lineAtFirstRead: boolean[] = [];
+  layout.restore();
+  layout = layoutByHand({
+    band: true,
+    height: (row) => {
+      if (row.getAttribute("data-node-id") === "c30" && lineAtFirstRead.length === 0) {
+        const above = document.querySelector('[data-node-row][data-node-id="c29"]');
+        lineAtFirstRead.push(above !== null && chipLineDrawn(above));
+      }
+      return ROW_PX + (chipLineDrawn(row) ? CHIP_LINES_PX : 0);
+    },
+  });
+  restores.push(layout.restore);
+  const root = issueWithAChipAbove();
+  const named = root.children[30];
+  if (named === undefined) throw new Error("the tree holds no 31st comment");
+  const outline = drawOutline(
+    { placesSettled: false, reveal: [root, named], root },
+    { heldChips: true }
+  );
+  const { container } = outline.view;
+  try {
+    const scrolled = layout.scrolls.length;
+    await act(async () => outline.redraw({ placesSettled: true }));
+    expect(
+      lineAtFirstRead,
+      "the commit that first drew the rows drew the held chip above the addressed node with no line"
+    ).toEqual([true]);
+    expect(
+      layout.topOf(outlineRow(container, "c30")),
+      "before any frame, the addressed node does not stand whole on screen, its foot 8 px above the window's"
+    ).toBe(SCREEN_PX - CLEARANCE - ROW_PX);
+    expect(
+      layout.scrolls.slice(scrolled),
+      "the landing scrolled more than once before any frame"
+    ).toHaveLength(1);
+  } finally {
+    outline.view.unmount();
+  }
+});
+
+// Row 3, a row above the addressed node grown in a later commit of the task that draws it, before
+// any frame: here the held chips' lines handed over only in the commit after the one that first
+// draws the rows (`drawOutline`'s `heldChips: "late"`), after the landing's layout effect has
+// brought the node on screen, as the chip's own projection once drew its line. At 390 px a
+// check's chips took two more lines there, the row an address named stood 48 px lower than the
+// landing put it when the page was painted, and the frame that focused it, once every row above it
+// was drawn, scrolled it back. The node stands where the landing's rule puts it (`bringOnScreen`)
+// once the task's commits are done, before any frame, and nothing moves it after. The control
+// leaves the landing to the commit that draws the row alone (`landOnRow`'s second look, once the
+// task's commits are done, taken out): the node stands 48 px lower before the first frame, and the
+// case fails.
 test("row 3, a row above the addressed node grown in the task that draws it: the node stands where the landing puts it before any frame, and nothing moves it after", async () => {
   layout.restore();
   layout = layoutByHand({
@@ -272,7 +326,7 @@ test("row 3, a row above the addressed node grown in the task that draws it: the
   if (named === undefined) throw new Error("the tree holds no 31st comment");
   const outline = drawOutline(
     { placesSettled: false, reveal: [root, named], root },
-    { heldChips: true }
+    { heldChips: "late" }
   );
   const { container } = outline.view;
   try {
