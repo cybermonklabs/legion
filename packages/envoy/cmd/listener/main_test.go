@@ -1821,7 +1821,7 @@ func setupSessionsTest(t *testing.T, interests map[string][]string, live []strin
 func claimRoles(t *testing.T, registry *store.Registry, sessionID string, roles ...string) {
 	t.Helper()
 	for _, role := range roles {
-		if _, err := registry.SetRole(sessionID, "test-machine", role, false); err != nil {
+		if _, err := registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", Role: role}); err != nil {
 			t.Fatalf("claim %s for %s: %v", role, sessionID, err)
 		}
 	}

@@ -162,7 +162,7 @@ func (rig *sessionConsumerRig) streamID(t *testing.T) string {
 // filters is the filter set of sessionID's consumer, sorted.
 func (rig *sessionConsumerRig) filters(t *testing.T, sessionID string) []string {
 	t.Helper()
-	info, err := rig.consumers.Info(context.Background(), sessionID)
+	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
 	if err != nil {
 		t.Fatalf("read the consumer of %s: %v", sessionID, err)
 	}

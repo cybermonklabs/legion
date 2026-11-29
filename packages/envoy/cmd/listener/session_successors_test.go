@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -65,11 +66,11 @@ func readSuccessorsAs(t *testing.T, handler http.Handler, session, identity stri
 func registerAs(t *testing.T, known *session.KnownSessions, principal string, sessionIDs ...string) {
 	t.Helper()
 	for _, sessionID := range sessionIDs {
-		admission, err := known.AdmitRegistration(t.Context(), sessionID, principal)
+		admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, principal)
 		if err != nil {
 			t.Fatalf("admit %s's registration as %q: %v", sessionID, principal, err)
 		}
-		if err := known.RecordRegistrationWithin(t.Context(), admission, session.KnownSession{SessionID: sessionID, Principal: principal}); err != nil {
+		if err := known.RecordRegistrationWithin(testwait.Context(t), admission, session.KnownSession{SessionID: sessionID, Principal: principal}); err != nil {
 			t.Fatalf("record %s's registration as %q: %v", sessionID, principal, err)
 		}
 	}
