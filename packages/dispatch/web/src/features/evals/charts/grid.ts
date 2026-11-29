@@ -21,6 +21,8 @@ import {
   type ChartSeries,
   type ChartStatistic,
   type ChartValue,
+  highestOf,
+  lowestOf,
   NO_DATA,
   NO_WINDOW_FIGURES,
   writerOf,
@@ -422,8 +424,8 @@ export function gridModel(spec: DeclaredSpec, input: DeclaredInput): GridModel {
   const mixedUnits = units.length > 1 ? units.sort() : [];
   const shading = shadingOf(entries.length > 0, of, mixedUnits.length > 0);
   const values = valued.map((reading) => reading.value as number);
-  const low = Math.min(...values);
-  const high = Math.max(...values);
+  const low = lowestOf(values);
+  const high = highestOf(values);
   const shadeOf = (reading: DeclaredReading | undefined, total: { value: number } | null) => {
     if (reading === undefined || reading.value === null) return null;
     if (shading === "share") {

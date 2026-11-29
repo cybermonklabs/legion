@@ -2,7 +2,14 @@ import { expect, test } from "bun:test";
 
 import { COMPARE, evalItem, evalSeries, WINDOW } from "../../__tests__/evals-fixture";
 import type { EvalListItem } from "../../api/types";
-import { type ChartModel, dayChartModel, type EvalRange, everyEvalModel } from "./chart-model";
+import {
+  type ChartModel,
+  dayChartModel,
+  type EvalRange,
+  everyEvalModel,
+  highestOf,
+  lowestOf,
+} from "./chart-model";
 
 // A chart's series read without its days (`chartSeries`'s `days` off), as a section's box draws
 // it before the section's code has loaded (dispatch://INFRA-2918): everything a chart
@@ -111,4 +118,58 @@ test("an eval no section draws by name reads its series without their days as wi
   expect(without?.series.map((series) => series.window)).toEqual(
     withDays?.series.map((series) => series.window)
   );
+});
+
+// `lowestOf` and `highestOf` answer what `Math.min(...values)` and `Math.max(...values)` answer,
+// a value at a time: each case names that answer, and the spread is asserted to give it too.
+const EXTENT_CASES: [string, number[], number, number][] = [
+  ["no value", [], Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY],
+  ["one value", [3], 3, 3],
+  ["values out of order", [2, -5, 9, 0.5], -5, 9],
+  ["NaN first", [Number.NaN, 1, 2], Number.NaN, Number.NaN],
+  ["NaN between", [1, Number.NaN, 2], Number.NaN, Number.NaN],
+  ["NaN last", [1, 2, Number.NaN], Number.NaN, Number.NaN],
+  ["NaN beside -0 and 0", [0, Number.NaN, -0], Number.NaN, Number.NaN],
+  ["0 then -0", [0, -0], -0, 0],
+  ["-0 then 0", [-0, 0], -0, 0],
+  ["-0 alone", [-0], -0, -0],
+  ["Infinity among values", [4, Number.POSITIVE_INFINITY, -2], -2, Number.POSITIVE_INFINITY],
+  ["-Infinity among values", [4, Number.NEGATIVE_INFINITY, -2], Number.NEGATIVE_INFINITY, 4],
+  [
+    "Infinity alone",
+    [Number.POSITIVE_INFINITY],
+    Number.POSITIVE_INFINITY,
+    Number.POSITIVE_INFINITY,
+  ],
+  [
+    "-Infinity alone",
+    [Number.NEGATIVE_INFINITY],
+    Number.NEGATIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+  ],
+];
+
+test.each(EXTENT_CASES)(
+  "lowestOf and highestOf answer as Math.min and Math.max do: %s",
+  (_name, values, lowest, highest) => {
+    // `toBe` compares with `Object.is`, so it tells -0 from 0 and holds NaN equal to NaN.
+    expect(Math.min(...values)).toBe(lowest);
+    expect(Math.max(...values)).toBe(highest);
+    expect(lowestOf(values)).toBe(lowest);
+    expect(highestOf(values)).toBe(highest);
+  }
+);
+
+test("lowestOf and highestOf answer over more values than a call takes as arguments", () => {
+  // A spread passes each value as an argument, and an engine refuses a call of more arguments than
+  // its stack holds: Bun 1.4.4 refuses `Math.min(...values)` past about 640,000 numbers and V8
+  // (Node 24) past about 125,000, so a chart that spread a busy series' values into it threw
+  // instead of drawing. Two million numbers, each of -1,000,000 to 999,999 once (7919 shares no
+  // factor with 2,000,000), the lowest and the highest near the middle rather than at an end.
+  const values = Array.from(
+    { length: 2_000_000 },
+    (_unused, index) => ((index * 7919 + 1_000_000) % 2_000_000) - 1_000_000
+  );
+  expect(lowestOf(values)).toBe(-1_000_000);
+  expect(highestOf(values)).toBe(999_999);
 });

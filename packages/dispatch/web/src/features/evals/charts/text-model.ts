@@ -19,6 +19,7 @@ import {
   type ChartSeries,
   type ChartStatistic,
   type ChartValue,
+  highestOf,
   NO_WINDOW_FIGURES,
 } from "../chart-model";
 import {
@@ -308,7 +309,7 @@ export function textModel(spec: DeclaredSpec, input: DeclaredInput): TextModel {
         ? { bare: false, header: column.label }
         : headerOf(column.label, units);
     const [unit = ""] = units.size === 1 ? units : [];
-    const largest = Math.max(0, ...drawn.map((reading) => reading.value as number));
+    const largest = Math.max(0, highestOf(drawn.map((reading) => reading.value as number)));
     // A spark column's window readings of each row, in their order, grouped in one pass.
     const sparkOf = new Map<string, { at: number; value: number }[]>();
     if (spark) {

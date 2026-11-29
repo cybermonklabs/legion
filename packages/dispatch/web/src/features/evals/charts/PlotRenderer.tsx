@@ -21,7 +21,7 @@ import {
   textSecondaryOnCanvas,
 } from "../../../theme/classes";
 import { DAY_MS } from "../../delivery/lib/window";
-import type { ChartRendererProps, ChartValue } from "../chart-model";
+import { type ChartRendererProps, type ChartValue, highestOf, lowestOf } from "../chart-model";
 import {
   Hatch,
   KeyDot,
@@ -69,8 +69,8 @@ function linearScale(
   range: [number, number],
   whole: boolean
 ): Scale {
-  let low = Math.min(...values, ...(ends.min === null ? [] : [ends.min]));
-  let high = Math.max(...values, ...(ends.max === null ? [] : [ends.max]));
+  let low = Math.min(lowestOf(values), ends.min ?? Number.POSITIVE_INFINITY);
+  let high = Math.max(highestOf(values), ends.max ?? Number.NEGATIVE_INFINITY);
   if (!Number.isFinite(low) || !Number.isFinite(high)) [low, high] = [0, 1];
   if (low === high)
     [low, high] = low === 0 ? [0, 1] : [low - Math.abs(low) / 2, high + Math.abs(high) / 2];
@@ -98,8 +98,8 @@ function logScale(
   range: [number, number]
 ): Scale {
   const positive = values.filter((value) => value > 0);
-  const lowest = positive.length === 0 ? 1 : Math.min(...positive);
-  const highest = positive.length === 0 ? 10 : Math.max(...positive);
+  const lowest = positive.length === 0 ? 1 : lowestOf(positive);
+  const highest = positive.length === 0 ? 10 : highestOf(positive);
   const low = ends.min ?? 10 ** Math.floor(Math.log10(lowest));
   const high = ends.max ?? 10 ** Math.ceil(Math.log10(highest));
   const top = high > low ? high : low * 10;
@@ -133,8 +133,8 @@ function timeScale(
   range: [number, number],
   weekly: boolean
 ): Scale {
-  let low = ends.min ?? Math.min(...values);
-  let high = ends.max ?? Math.max(...values);
+  let low = ends.min ?? lowestOf(values);
+  let high = ends.max ?? highestOf(values);
   if (!Number.isFinite(low) || !Number.isFinite(high)) [low, high] = [0, DAY_MS];
   if (low === high) [low, high] = [low - DAY_MS / 2, high + DAY_MS / 2];
   const from = ends.min ?? low - (high - low) * 0.03;
@@ -396,7 +396,7 @@ function ZoomBrush(props: {
   };
   const release = () => {
     if (brush === null) return;
-    const [a, b] = [Math.min(...brush), Math.max(...brush)];
+    const [a, b] = [lowestOf(brush), highestOf(brush)];
     setBrush(null);
     if (b - a >= 4) props.onZoom([props.toValue(a), props.toValue(b)]);
   };
@@ -419,7 +419,7 @@ function ZoomBrush(props: {
           className={chartPlot.brush}
           height={bottom - top}
           width={Math.abs(brush[1] - brush[0])}
-          x={Math.min(...brush)}
+          x={lowestOf(brush)}
           y={top}
         />
       )}
@@ -666,8 +666,8 @@ function ViewPlot(props: {
     const drawnHere = one.points.filter((point) =>
       range === "window" ? point.held : point.compareHeld
     );
-    const lastAt = Math.max(
-      ...drawnHere.map(
+    const lastAt = highestOf(
+      drawnHere.map(
         (point) => (range === "window" ? point.at : point.compareAt) ?? Number.NEGATIVE_INFINITY
       )
     );

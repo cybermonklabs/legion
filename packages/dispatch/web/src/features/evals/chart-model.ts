@@ -215,6 +215,24 @@ export function timeLabel(ms: number): string {
   return `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 
+/** The lowest of `values`, as `Math.min(...values)` answers it: `Infinity` where there is none,
+ *  `NaN` where one is `NaN`, and `-0` below `0`. A spread passes each value as an argument, and an
+ *  engine refuses a call of more arguments than its stack holds, so a spread of a busy series'
+ *  values throws where this loop answers. */
+export function lowestOf(values: readonly number[]): number {
+  let lowest = Number.POSITIVE_INFINITY;
+  for (const value of values) lowest = Math.min(lowest, value);
+  return lowest;
+}
+
+/** The highest of `values`, as `Math.max(...values)` answers it: `-Infinity` where there is none,
+ *  `NaN` where one is `NaN`, and `0` above `-0`; a loop for the reason `lowestOf` is one. */
+export function highestOf(values: readonly number[]): number {
+  let highest = Number.NEGATIVE_INFINITY;
+  for (const value of values) highest = Math.max(highest, value);
+  return highest;
+}
+
 /** A value whose label is written the first time it is read (by a chart's table, its figures or a
  *  title), not as its chart is built: a chart of 84 days builds three values a day of each of its
  *  statistics, and its graph reads none of their labels (dispatch://INFRA-2918). */

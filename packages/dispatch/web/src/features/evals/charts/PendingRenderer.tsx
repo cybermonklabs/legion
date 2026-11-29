@@ -7,7 +7,7 @@
 import { type ReactNode, useId } from "react";
 
 import { chartPlot, textMutedOnSurface } from "../../../theme/classes";
-import type { ChartModel, ChartRendererProps } from "../chart-model";
+import { type ChartModel, type ChartRendererProps, highestOf, lowestOf } from "../chart-model";
 import { Hatch, KeyDot, KeyList, MockupCover, MockupLine } from "./chart-parts";
 import { toneClasses } from "./kind";
 import type { PendingModel, PendingSeries, Sketch } from "./pending";
@@ -60,7 +60,7 @@ function Marks({
   });
   if (sketch.shape === "bar") {
     // Bars stand on 0, so 0 is on the axis whatever the points' signs.
-    const yOf = linear(Math.min(0, ...ys), Math.max(0, ...ys), bottom, top);
+    const yOf = linear(Math.min(0, lowestOf(ys)), Math.max(0, highestOf(ys)), bottom, top);
     const slot = (right - left) / Math.max(1, sketch.places.length);
     const width = (slot * 0.8) / Math.max(1, series.length);
     return (
@@ -90,8 +90,8 @@ function Marks({
     );
   }
   const ats = sketch.places.map((place) => place.at);
-  const xOf = linear(Math.min(...ats), Math.max(...ats), left, right);
-  const yOf = linear(Math.min(...ys), Math.max(...ys), bottom, top);
+  const xOf = linear(lowestOf(ats), highestOf(ats), left, right);
+  const yOf = linear(lowestOf(ys), highestOf(ys), bottom, top);
   return (
     <g>
       {series.map((one) => {

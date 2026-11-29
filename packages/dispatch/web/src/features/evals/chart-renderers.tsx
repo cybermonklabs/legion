@@ -27,6 +27,7 @@ import {
   type ChartRendererProps,
   type ChartSeries,
   type ChartStatistic,
+  highestOf,
   judgeOf,
   NO_DATA,
   writerOf,
@@ -297,7 +298,7 @@ export function CategoryBars({ model, compare, drawn = true }: ChartRendererProp
     const compared = compare ? valuesOf(series, statistic, "compare") : [];
     const longest = Math.max(
       0,
-      ...[...values, ...compared].filter((value): value is number => value !== null)
+      highestOf([...values, ...compared].filter((value): value is number => value !== null))
     );
     const length = (value: number) => (longest > 0 ? (value / longest) * 100 : 0);
     const write = writerOf(series.unit, statistic);

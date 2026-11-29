@@ -17,7 +17,7 @@ import {
   textPrimaryOnSurface,
   textSecondaryOnCanvas,
 } from "../../../theme/classes";
-import type { ChartRendererProps, ChartValue } from "../chart-model";
+import { type ChartRendererProps, type ChartValue, highestOf, lowestOf } from "../chart-model";
 import { EvalTable } from "../EvalTable";
 import { KeyDot, KeyList, niceStep } from "./chart-parts";
 import { toneClasses } from "./kind";
@@ -74,9 +74,11 @@ function ticksOf(low: number, high: number): number[] {
 /** A linear map of `values`' span onto [from, to], and the round ticks `ticksOf` gives inside that
  *  span, which widen it by no more than a rounding error. */
 function scaleOf(values: readonly number[], from: number, to: number) {
-  const ticks = ticksOf(Math.min(...values), Math.max(...values));
-  const low = Math.min(...values, ...ticks);
-  const high = Math.max(...values, ...ticks);
+  const lowest = lowestOf(values);
+  const highest = highestOf(values);
+  const ticks = ticksOf(lowest, highest);
+  const low = Math.min(lowest, lowestOf(ticks));
+  const high = Math.max(highest, highestOf(ticks));
   const span = high - low;
   return {
     at: (value: number) =>
@@ -384,7 +386,7 @@ function RunView({ compare, model }: { compare: boolean; model: RunsModel }): Re
   // The series the picked runs hold numbers of at steps, those of more than one step first; the
   // spec's `name` at first, where a picked run holds it.
   const steps = (series: string) =>
-    Math.max(0, ...pickedRuns.map((run) => run.steps[series]?.length ?? 0));
+    Math.max(0, highestOf(pickedRuns.map((run) => run.steps[series]?.length ?? 0)));
   const held = names.filter(({ name: series }) => steps(series) > 0);
   const listed = [
     ...held.filter(({ name: series }) => steps(series) > 1),

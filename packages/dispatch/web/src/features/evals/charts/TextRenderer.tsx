@@ -20,7 +20,7 @@ import {
   textMutedOnSurface,
   textPrimaryOnSurface,
 } from "../../../theme/classes";
-import type { ChartRendererProps } from "../chart-model";
+import { type ChartRendererProps, highestOf, lowestOf } from "../chart-model";
 import { PlainEvalTable } from "../EvalTable";
 import { ComparedText, type FigurePlace, FigureText } from "./FigureText";
 import { toneClasses } from "./kind";
@@ -105,9 +105,12 @@ function Dots({ dots }: { dots: { filled: number; total: number } }): ReactNode 
 function Spark({ cell, done }: { cell: TextCell; done: number | null }): ReactNode {
   if (cell.spark.length === 0) return null;
   const ats = cell.spark.map((point) => point.at);
-  const values = [...cell.spark.map((point) => point.value), ...(done === null ? [] : [done])];
-  const [first, last] = [Math.min(...ats), Math.max(...ats)];
-  const [low, high] = [Math.min(0, ...values), Math.max(...values)];
+  const values = cell.spark.map((point) => point.value);
+  const [first, last] = [lowestOf(ats), highestOf(ats)];
+  const [low, high] = [
+    Math.min(0, lowestOf(values), done ?? Number.POSITIVE_INFINITY),
+    Math.max(highestOf(values), done ?? Number.NEGATIVE_INFINITY),
+  ];
   const x = (at: number) =>
     last === first ? SPARK_WIDTH / 2 : 1 + ((at - first) / (last - first)) * (SPARK_WIDTH - 2);
   const y = (value: number) =>

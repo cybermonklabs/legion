@@ -17,6 +17,8 @@ import {
   type ChartModel,
   type ChartSeries,
   type ChartValue,
+  highestOf,
+  lowestOf,
   NO_DATA,
   NO_WINDOW_FIGURES,
 } from "../chart-model";
@@ -279,9 +281,9 @@ export function architectureModel(spec: DeclaredSpec, input: DeclaredInput): Arc
       span:
         kind === "place"
           ? {
-              column: Math.min(cell.column, ...heldCells.map((one) => one.column)),
-              lastColumn: Math.max(cell.column, ...heldCells.map((one) => one.column)),
-              lastRow: Math.max(cell.row, ...heldCells.map((one) => one.row)),
+              column: Math.min(cell.column, lowestOf(heldCells.map((one) => one.column))),
+              lastColumn: Math.max(cell.column, highestOf(heldCells.map((one) => one.column))),
+              lastRow: Math.max(cell.row, highestOf(heldCells.map((one) => one.row))),
               row: cell.row,
             }
           : { column: cell.column, lastColumn: cell.column, lastRow: cell.row, row: cell.row },
@@ -290,13 +292,16 @@ export function architectureModel(spec: DeclaredSpec, input: DeclaredInput): Arc
   });
   parts.sort((a, b) => a.column - b.column || a.row - b.row);
 
-  const rows = Math.max(0, ...parts.map((part) => part.span.lastRow + 1));
+  const rows = Math.max(0, highestOf(parts.map((part) => part.span.lastRow + 1)));
   const titles = specList(spec.columns).map((title) => specText(title) ?? "");
-  const columnCount = Math.max(titles.length, ...parts.map((part) => part.span.lastColumn + 1));
+  const columnCount = Math.max(
+    titles.length,
+    highestOf(parts.map((part) => part.span.lastColumn + 1))
+  );
   const places = parts.filter((part) => part.kind === "place");
   const bands = specObject(spec.bands);
-  const firstPlace = Math.min(...places.map((place) => place.row));
-  const lastPlace = Math.max(...places.map((place) => place.span.lastRow));
+  const firstPlace = lowestOf(places.map((place) => place.row));
+  const lastPlace = highestOf(places.map((place) => place.span.lastRow));
   const key = specObject(spec.key);
 
   const drawnValue = (

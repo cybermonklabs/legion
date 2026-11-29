@@ -15,6 +15,7 @@ import {
   type ChartModel,
   type ChartSeries,
   type ChartValue,
+  highestOf,
   NO_WINDOW_FIGURES,
 } from "../chart-model";
 import {
@@ -278,7 +279,7 @@ function layout(
       const column = columnOf.get(from);
       return column === undefined ? [] : [column + 1];
     });
-    columnOf.set(id, Math.max(0, ...after));
+    columnOf.set(id, Math.max(0, highestOf(after)));
   }
   const places = new Map<string, { column: number; row: number }>();
   const taken: number[] = [];
@@ -289,7 +290,7 @@ function layout(
     taken[column] = row + 1;
     places.set(id, { column, row });
   }
-  const linkedRows = Math.max(0, ...taken);
+  const linkedRows = Math.max(0, highestOf(taken));
   const loose = ids.filter((id) => !columnOf.has(id));
   const width = Math.max(taken.length, Math.min(loose.length, LOOSE_PER_ROW), 1);
   loose.forEach((id, index) => {
@@ -349,7 +350,9 @@ export function networkModel(spec: DeclaredSpec, input: DeclaredInput): NetworkM
   };
   const largest = Math.max(
     0,
-    ...ids.flatMap((id) => [sizeOf(window.get(id)), sizeOf(compare.get(id))]).map((v) => v ?? 0)
+    highestOf(
+      ids.flatMap((id) => [sizeOf(window.get(id)), sizeOf(compare.get(id))]).map((v) => v ?? 0)
+    )
   );
   const radiusOf = (value: number | null): number =>
     value === null || largest === 0

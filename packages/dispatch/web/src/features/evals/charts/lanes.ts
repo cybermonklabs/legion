@@ -20,6 +20,8 @@ import {
   type ChartSeries,
   type ChartStatistic,
   type ChartValue,
+  highestOf,
+  lowestOf,
   NO_DATA,
   NO_WINDOW_FIGURES,
   plural,
@@ -517,8 +519,8 @@ export function lanesModel(spec: DeclaredSpec, input: DeclaredInput): LanesModel
 
   // The time axis: the window, or a mock-up's own times.
   const times = readings.map((reading) => reading.measuredMs);
-  const from = mocked ? Math.min(...times) : Date.parse(input.window.from);
-  const to = mocked ? Math.max(...times) : Date.parse(input.window.to);
+  const from = mocked ? lowestOf(times) : Date.parse(input.window.from);
+  const to = mocked ? highestOf(times) : Date.parse(input.window.to);
   const [low, high] =
     Number.isFinite(from) && Number.isFinite(to) && to > from
       ? [from, to]

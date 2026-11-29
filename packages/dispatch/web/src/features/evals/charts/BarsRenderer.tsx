@@ -21,7 +21,7 @@ import {
   textSecondaryOnCanvas,
 } from "../../../theme/classes";
 import { DAY_MS } from "../../delivery/lib/window";
-import type { ChartRendererProps } from "../chart-model";
+import { type ChartRendererProps, highestOf, lowestOf } from "../chart-model";
 import { EVAL_ROW, PlainEvalTable } from "../EvalTable";
 import {
   type BarsAnnotation,
@@ -65,8 +65,8 @@ function linearScale(
   range: readonly [number, number],
   whole: boolean
 ): Scale {
-  let low = Math.min(...values, ...(ends.min === null ? [] : [ends.min]));
-  let high = Math.max(...values, ...(ends.max === null ? [] : [ends.max]));
+  let low = Math.min(lowestOf(values), ends.min ?? Number.POSITIVE_INFINITY);
+  let high = Math.max(highestOf(values), ends.max ?? Number.NEGATIVE_INFINITY);
   if (!Number.isFinite(low) || !Number.isFinite(high)) [low, high] = [0, 1];
   if (low === high)
     [low, high] = low === 0 ? [0, 1] : [low - Math.abs(low) / 2, high + Math.abs(high) / 2];
@@ -93,8 +93,8 @@ function logScale(
   range: readonly [number, number]
 ): Scale {
   const positive = values.filter((value) => value > 0);
-  const lowest = positive.length === 0 ? 1 : Math.min(...positive);
-  const highest = positive.length === 0 ? 10 : Math.max(...positive);
+  const lowest = positive.length === 0 ? 1 : lowestOf(positive);
+  const highest = positive.length === 0 ? 10 : highestOf(positive);
   const low = ends.min ?? 10 ** Math.floor(Math.log10(lowest));
   const high = ends.max ?? 10 ** Math.ceil(Math.log10(highest));
   const top = high > low ? high : low * 10;
@@ -247,8 +247,8 @@ function ColumnsPlot(props: {
         ...bars.annotations.flatMap((note) => (note.at === null ? [] : [note.at])),
       ]
     : [];
-  const timeLow = Math.min(...times);
-  const timeHigh = Math.max(...times);
+  const timeLow = lowestOf(times);
+  const timeHigh = highestOf(times);
   const xOfTime = (at: number) =>
     left + ((at - timeLow) / (timeHigh - timeLow || 1)) * (plotRight - left);
   const slot = bars.overTime
@@ -1557,7 +1557,7 @@ function FacetTable(props: {
           compare ? valueAt(point, "value", "compare") : null,
         ].filter((value): value is number => value !== null && value > 0);
       });
-      const largest = Math.max(0, ...lengths);
+      const largest = Math.max(0, highestOf(lengths));
       return (
         <tr
           className={`align-top text-xs ${textPrimaryOnSurface}`}
