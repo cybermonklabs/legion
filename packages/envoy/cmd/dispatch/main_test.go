@@ -1639,6 +1639,15 @@ func TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering(t *testing.T) 
 // long as the test runs and hands each connection to proxyPostgresConnection.
 func blackholePostgres(t *testing.T, upstream string, blackholed *atomic.Bool) string {
 	t.Helper()
+	return listenPostgresProxy(t, func(client net.Conn) {
+		proxyPostgresConnection(client, upstream, blackholed)
+	})
+}
+
+// listenPostgresProxy listens on a loopback TCP port and returns its address. It serves each
+// accepted connection in its own goroutine and closes the listener when the test ends.
+func listenPostgresProxy(t *testing.T, serve func(client net.Conn)) string {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen for the Postgres proxy: %v", err)
@@ -1650,7 +1659,7 @@ func blackholePostgres(t *testing.T, upstream string, blackholed *atomic.Bool) s
 			if err != nil {
 				return
 			}
-			go proxyPostgresConnection(client, upstream, blackholed)
+			go serve(client)
 		}
 	}()
 	return listener.Addr().String()
@@ -1672,33 +1681,22 @@ type slowPostgresDials struct {
 // database charges for one.
 func slowPostgres(t *testing.T, upstream string, dialDelay time.Duration, delayEveryDial bool) (string, *slowPostgresDials) {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen for the slow Postgres proxy: %v", err)
-	}
-	t.Cleanup(func() { listener.Close() })
 	dials := new(slowPostgresDials)
-	go func() {
-		for {
-			client, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			go slowPostgresConnection(client, upstream, dialDelay, delayEveryDial, dials)
-		}
-	}()
-	return listener.Addr().String(), dials
+	address := listenPostgresProxy(t, func(client net.Conn) {
+		slowPostgresConnection(client, upstream, dialDelay, delayEveryDial, dials)
+	})
+	return address, dials
 }
 
 // maxPostgresFirstMessage is the longest first message the proxy reads: Postgres refuses a startup
 // packet over 10,000 bytes past its four-byte length field.
 const maxPostgresFirstMessage = 4 + 10_000
 
-// slowPostgresConnection reads client's first message whole, with no deadline of its own, and acts
-// on slowPostgresFirstMessage's answer: it holds a dispatch-health connection, or with
-// delayEveryDial any connection it forwards, dialDelay (a stand-in that answers late on purpose,
-// testwait.Pause) before it dials upstream, records an SSLRequest and closes the connection, and
-// then forwards the bytes it read and pumps both ways.
+// slowPostgresConnection reads the client's first message whole, with no deadline of its own,
+// and acts on slowPostgresFirstMessage's answer. It holds a delayed dial with testwait.Pause
+// before dialing upstream, so the proxy answers late on purpose. It records an SSLRequest and
+// closes that connection. When it forwards a connection, it sends the bytes it read upstream
+// and pumps both ways.
 func slowPostgresConnection(client net.Conn, upstream string, dialDelay time.Duration, delayEveryDial bool, dials *slowPostgresDials) {
 	defer client.Close()
 	var length [4]byte
@@ -2621,6 +2619,19 @@ func runBackfillFilesWithS3(database *store.Store, fake *filestest.S3, bucket st
 	var out bytes.Buffer
 	code := backfillFiles(context.Background(), args, database.Pool.Config().ConnString(), bucket, openStore, &out)
 	return code, out.String()
+}
+
+// The backfill-files row passes its arguments to backfillFiles. Without them, this call exits 1
+// with "DISPATCH_FILE_STORE_BUCKET is required" rather than refusing the two flags.
+func TestTheBackfillFilesSubcommandPassesItsFlagsOn(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	var stdout, stderr bytes.Buffer
+	code := runSubcommand(ctx, []string{"backfill-files", "--verify-only", "--restore"}, envGetter(nil), &stdout, &stderr)
+	const want = "backfill-files: --verify-only and --restore cannot both be set\n"
+	if code != 2 || stdout.String() != want {
+		t.Fatalf("backfill-files --verify-only --restore: exit %d, stdout %q, stderr %q; want exit 2 and stdout %q", code, stdout.String(), stderr.String(), want)
+	}
 }
 
 // envoy-dispatch backfill-files moves every file row's bytes into the bucket and exits 0, and
