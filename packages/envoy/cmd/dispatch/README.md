@@ -701,6 +701,46 @@ Run inside the Dispatch container it reaches that deployment's NATS with `ENVOY_
 It connects as the nkey user `NATS_NKEY_SEED_FILE` (or `NATS_NKEY_SEED`) names and runs no `!` command, so it never reads `envoy.natsSeed`:
 a run against a NATS that requires a user needs `NATS_NKEY_SEED_FILE`.
 
+## Merge window
+
+`DISPATCH_MERGE_WINDOW_REPOS` is a comma-separated list of `owner/name` repositories whose merge window facts Dispatch records and reads again (dispatch://INFRA-6534).
+Empty turns the window off; a name that is not `owner/name`, or a list beside `DISPATCH_NATS_DISABLED=1`, refuses the start, since the facts come through NATS.
+No project setting adds a repository.
+
+Roll the listener before Dispatch.
+The listener's pull request payload carries `draft`, `stack_read` and the pull request's stack (`stack_number`, `stack_base_ref`, `stack_position`, `stack_size`), its review payload `author_association`, and it publishes each merge group GitHub asks checks of or destroys on `notifications.github.<owner>.<repo>.merge_group`.
+A payload of an older listener carries no `draft` and no `stack_read`: Dispatch then keeps the pull request's state unread and its stack as it was until the reconcile reads them.
+
+Four tables hold the facts, beside `pull_request_heads`, which stays the one record of a pull request's head and branches and which the window only reads:
+`pull_request_reviews` (each reviewer's latest opinion, by submission time and then review id), `pull_request_window_facts` (draft, queue, failed checks at a head, stack at a head and base, and the facts whose last read failed, `unread`), `merge_window_repositories` (the default branch, its head, the required check names and when the last complete read began) and `merge_window_merge_groups` (the merge groups GitHub holds open).
+Each write to one of them notifies `dispatch_merge_window` (`delivery.MergeWindowChannel`).
+The intake records reviews, checks settlements, queue moves, draft flags, stacks, merge groups and pushes to the default branch as they come (`delivery.RecordWindowEnvelope`); a settlement of an older head never replaces the checks of the head the row is at.
+
+The merge window reconcile (lease `merge-window-reconcile`, `delivery.WindowReconcile`) reads each repository from GitHub at start and every five minutes, so an event that never arrived is repaired at the next pass:
+the merge queue, every page of the default branch's rules (each `required_status_checks` context and each `code_scanning` tool), a search of the approved open pull requests with their opinionated reviews and their stacks, and a direct read, twenty to a query, of each pull request Dispatch holds as approved or queued that the search did not return and whose head row is not closed.
+The search index can trail an approval, so only a direct read changes such a row, and one that finds the pull request closed removes its reviews, so it is read once.
+The stack comes from GraphQL's own `stack` and `stackEntry` fields in the same reads, so no pull request is read over REST for it; a stack field GitHub refuses marks the stack unread, never no stack.
+No write of the reconcile replaces a fact an event wrote after its read began, on the database's clock.
+Failed checks come from the listener's CI record (`envoy_ci_state`, `cistore.Reader`), read for each open pull request approved at any commit or queued; no query asks GitHub for a check rollup.
+An absent record, one past its 7 days, or a read that failed writes no checks fact and marks checks unread, since an absent record is no proof that nothing failed.
+
+A read that fails as a whole marks nothing unread: the facts the events wrote stand, and `merge_window_repositories.read_at` stays where the last complete read put it, from which the window says how long GitHub has not been read.
+A read GitHub answers but refuses for one pull request marks that pull request's facts unread and leaves the rest.
+One repository's failed read does not stop the next one's; a rate limit ends the pass.
+
+Each window query is followed by a wait of twice its duration, so the reconcile takes 20 seconds of GraphQL time a minute (`delivery.WindowGraphQLTimePerMinute`), the CI reconcile 30, and 10 are left for delivery's search and other reads, inside GitHub's 60 seconds a minute for the App ([GitHub's GraphQL limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)).
+A query without a mutation costs one point of GitHub's secondary limit of 2,000 a minute, and a pass's queries cost one primary point each, of an installation's 5,000 an hour (more as the organization grows, up to 12,500, or 10,000 on Enterprise Cloud).
+Each pass logs its queries, points, GitHub time, waits and wall time (`dispatch: merge window reconcile pass`).
+A complete pass measured on 2026-11-29 with `TestWindowReconcileLive` (`DISPATCH_WINDOW_LIVE=1`), which runs the production pass and its waits through `gh` and a user token, so each time includes `gh`'s start:
+
+| Repository | Approved open pull requests | Queries | Points | GitHub time | Waits | Complete pass |
+| --- | --- | --- | --- | --- | --- | --- |
+| cybermonklabs/legion | 170 | 10 | 10 | 13.9 s | 27.8 s | 42.9 s |
+| The deployment repository | 99 | 6 | 6 | 9.2 s | 18.4 s | 28.8 s |
+
+A pass of both takes about 72 seconds, inside the 4 minutes a complete pass must stay within; `TestWindowReconcilePacesWithinThePassBound` holds a pass of 55 queries, at 11.1 seconds per 9 queries, to 204 seconds.
+The measurement with the deployment repository's name is dispatch://INFRA-6534/comment/5bc08fdd-3a0e-4ad8-91b2-d686ad10c964.
+
 ## CI reconcile
 
 The Envoy listener records a check run and a check suite from the webhook GitHub sends it, and the Legion daemon reads the settlement those records produce.
@@ -807,7 +847,8 @@ It runs under the lease `ci-reconcile` with that 5 minutes as its period, so one
   A head is forgotten only when a whole cycle no longer lists it.
 
 - Requests are serial, as GitHub asks a poller for, and queries and REST reads are paced apart by the two budgets GitHub keeps them under.
-  After each query the pass waits a third of what that query took, so its queries never take more than 45 seconds of a minute, inside GitHub's secondary limit of 60 seconds of GraphQL processing a minute for the whole App.
+  After each query the pass waits as long as that query took, so its queries never take more than 30 seconds of a minute (`cireconcile.GraphQLTimePerMinute`); the merge window reconcile takes 20 more (Merge window, above), and the 10 left serve delivery's search, inside GitHub's secondary limit of 60 seconds of GraphQL processing a minute for the whole App.
+  A pass of 16 repositories measured 53 queries and 178 seconds of GitHub's own time, so its waits come to about as much again, and a pass that reaches its bound leaves the rest of its cycle to the next.
   Before each REST request it leaves the gap it set itself: the requests the last pass learned this one will take — the pages of each listing of each head a query could not answer, and one identity read for each repository the pass covers — divided into nine tenths of its own deadline.
   The Dispatch executable sets the ceiling to `cireconcile.RequestPace` (500ms), with a normal floor of `cireconcile.FastestRequestPace` (100ms, ten requests a second, inside GitHub's secondary limit of 900 points a minute).
   A caller that sets a positive `Reconciler.Pace` below the normal floor reads at that `Pace` on every pass.
@@ -1439,7 +1480,7 @@ What the two processes share, and what each keeps to itself:
 
 - The embeddings `project_key` fill (lease `embeddings-project-key-fill`, `api.RunEmbeddingProjectKeyFill`) is leased and is no loop of a cadence: it is one pass of one to two hours that labels the rows stored before migration `20261109120000`, started once at boot, and it takes its lease with no period because the cursor row of `20261109120100` says when there is nothing left to do, so the process of a roll that finds the lease held logs the skip and fills nothing.
   That process then tries for the lease again every five minutes until that cursor row reads done, so a holder killed mid-pass costs the labelling one wait rather than lasting until something next boots, and each process's goroutine and its lease-pool connection go back for good once the rows are labelled.
-  Twenty-one names are leased in all: the fifteen leased loops of the two items above, the CI reconcile among them, the CI verify loop (`ci-verify`, taken only by a verify pass that lists a request to answer), one per durable for its intake's take-over (the two delivery durables and the Legion state intake's `legion-state-events`), the fill, and the boot's one-time parent status fix (lease `parent-status-fix`, `api.RunParentStatusFixAtBoot`), and the lease pool holds a connection for each of those callers, for each of the six callers of the three intakes' holds and for each of the two callers of the keyword fill's hold, twenty-nine (`store.LeasePoolSize`'s comment in `internal/dispatch/store/pool.go` lists the names; every caller reserves its connection by name at boot and `store.LeaseCallers.Complete` refuses to serve unless the reservations are exactly the pool's size).
+  Twenty-two names are leased in all: the fifteen leased loops of the two items above, the CI reconcile among them, the CI verify loop (`ci-verify`, taken only by a verify pass that lists a request to answer), one per durable for its intake's take-over (the two delivery durables and the Legion state intake's `legion-state-events`), the fill, the boot's one-time parent status fix (lease `parent-status-fix`, `api.RunParentStatusFixAtBoot`) and the merge window reconcile (lease `merge-window-reconcile`, Merge window, above), and the lease pool holds a connection for each of those callers, for each of the six callers of the three intakes' holds and for each of the two callers of the keyword fill's hold, thirty (`store.LeasePoolSize`'s comment in `internal/dispatch/store/pool.go` lists the names; every caller reserves its connection by name at boot and `store.LeaseCallers.Complete` refuses to serve unless the reservations are exactly the pool's size).
   The delivery live hub, the event-stream relay, the process's shared listener connection, with the document rooms' room sync and the woken loops' wakes on it, the document rooms' timers and the GitHub rate reading stay per-process by design (below), the embedding queue and the task progress reconciliation claim their own work, the outbox publishes under its hold (above), and the keyword fill writes under a hold of its own (Background loops, below);
   the embedding queue's coverage pass runs in every process with no lease, each of its steps safe beside another process's, and only the processes whose embedder has the one active identity embed or drop a vector (Search, below);
   `cmd/dispatch/main.go` says at the call site which loop is which and why.
@@ -1642,12 +1683,12 @@ During the roll that releases this behaviour, processes of the earlier build beh
 Every change this build writes still notifies `dispatch_doc_changed`, which the earlier build reads, and an issue that the earlier build closes still closes this build's rooms through the trigger.
 
 **Each process holds its own connections, so a second process doubles them.**
-Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a serving process opens at most 64 + 29 + 8 + 4 + 2 + 2 + 1 + 2 + 2 + 1 + 5 = 120 connections to Postgres (`store.ConnectionsPerProcess`):
+Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a serving process opens at most 64 + 30 + 8 + 4 + 2 + 2 + 1 + 2 + 2 + 1 + 5 = 121 connections to Postgres (`store.ConnectionsPerProcess`):
 
 | Pool | Connections | What takes them |
 | --- | --- | --- |
 | Shared (`sharedPoolSize`) | 64 | Requests, settlements, and the document writers that hold a room's lock on a connection of their own (`lockRoom` through `withRoomLock`: snapshots, prunes, deletions). |
-| Leases (`store.LeasePoolSize`) | 29 | The periodic maintenance loops' once-overall leases (`duty.Exclusive`), the CI verify loop's lease, the embeddings `project_key` fill, the display tree fill and the boot's one-time parent status fix among them, the intakes' holds (`duty.Hold`), the two delivery intakes' and the Legion state intake's, and the keyword fill's hold with the fill's batches, one per caller that can be inside a lease or a hold statement at once (`store.LeaseCallers`). |
+| Leases (`store.LeasePoolSize`) | 30 | The periodic maintenance loops' once-overall leases (`duty.Exclusive`), the CI verify loop's lease, the merge window reconcile's lease, the embeddings `project_key` fill, the display tree fill and the boot's one-time parent status fix among them, the intakes' holds (`duty.Hold`), the two delivery intakes' and the Legion state intake's, and the keyword fill's hold with the fill's batches, one per caller that can be inside a lease or a hold statement at once (`store.LeaseCallers`). |
 | Room appends (`roomAppendsPoolSize`) | 8 | The document rooms' batches of browser updates; `application_name=dispatch-room-appends`. |
 | Rooms (`RoomsPoolSize`) | 4 | Document loads; `application_name=dispatch-rooms`. |
 | Compaction (`compactionPoolSize`) | 2 | A document's compaction: the read transaction of the rows it folds, and its write back under the document's lock (`Pool.Compaction`); `application_name=dispatch-compaction`. |
@@ -1658,7 +1699,7 @@ Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a se
 | Registry (`registryPoolSize`) | 1 | Held for the life of the process: the heartbeat that stamps its row in the registry of live server processes every 5 seconds (`processes.Register`). |
 | Listeners (`listenerConnections`) | 5 | What the process may hold at once, each on a connection of its own: the events outbox's `LISTEN` on `dispatch_events` and `dispatch_duty_holds`, the shared listener hub the document rooms' room sync and the woken background loops wait on, and the document rooms' NOTIFY sender, each held for the life of the process, and the delivery hub's and the event stream relay's, each held only while something subscribes to them. |
 
-Two processes at their ceiling hold 240, past a default Postgres's `max_connections` of 100, so size the database's limit for both, with whatever else uses that database counted in, before the second process starts.
+Two processes at their ceiling hold 242, past a default Postgres's `max_connections` of 100, so size the database's limit for both, with whatever else uses that database counted in, before the second process starts.
 
 **A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
 the server stamps each connection's accept time and answers the first request it reads at that age or later with `Connection: close`, and a request carrying an `Upgrade` header, a websocket handshake, keeps its connection.

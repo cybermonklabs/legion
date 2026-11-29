@@ -57,6 +57,10 @@ type Intake struct {
 	pool   *store.Pool
 	github *githubapp.Client
 	events *events.Broker
+	// windowRepos is the merge window's repositories, which route also records each pull request,
+	// push, review, settlement and merge group envelope for (RecordWindowEnvelope); StartIntakes
+	// sets it, and empty records none.
+	windowRepos []string
 	// pushes is what a push of a branch is handed to (handlePushEnvelope): the architecture
 	// importer in the server, which StartIntakes sets. nil hands pushes nowhere. A field, and not
 	// a parameter of newIntake, so a test that needs pushes sets it on the intake it builds.
@@ -161,6 +165,13 @@ func (in *Intake) Run(ctx context.Context) {
 // records no issue.deployed and does not move the Delivery page's event freshness. A payload that
 // is not a JSON object, and a kind that is not a string, are errMalformedPayload.
 //
+// Every pull request, push, review, checks settlement and merge group envelope is also handed to
+// the merge window (RecordWindowEnvelope), which records nothing outside its repositories
+// (windowRepos): a pull request's and a push's after their own handler, and the rest alone.
+// None of these is a delivery fact, so a review, a settlement and a merge group are answered not
+// handled; a window write that fails is joined to the route's error, which deliver logs, and the
+// window's reconcile repairs it within five minutes.
+//
 // An envelope whose handler stored a fact the issue.deployed rule reads (a pull request's row, a
 // run, its jobs) ends with recordDeployed, whether or not the handler then failed: a run written
 // before its jobs fetch failed may still be the run that shipped a pull request stored earlier.
@@ -186,13 +197,23 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, raw str
 	case "workflow":
 		handle = in.routeWorkflowEnvelope
 	case "push":
-		return false, in.handlePushEnvelope(ctx, flatPayload(fields))
+		pushErr := in.handlePushEnvelope(ctx, flatPayload(fields))
+		_, windowErr := RecordWindowEnvelope(ctx, in.pool, in.windowRepos, raw)
+		return false, errors.Join(pushErr, windowErr)
+	case "review", "checks", "merge_group":
+		_, err := RecordWindowEnvelope(ctx, in.pool, in.windowRepos, raw)
+		return false, err
 	default:
 		return false, nil
 	}
 	wrote, err := handle(ctx, settings, flatPayload(fields))
 	if wrote {
 		in.recordDeployed(ctx, *settings)
+	}
+	if kind == "pr" {
+		// After the head write, so the head row the window reads is this event's.
+		_, windowErr := RecordWindowEnvelope(ctx, in.pool, in.windowRepos, raw)
+		err = errors.Join(err, windowErr)
 	}
 	return settings != nil, err
 }

@@ -192,3 +192,29 @@ func group(names []string) StatusGroup {
 	sort.Strings(names)
 	return StatusGroup{Count: len(names), Checks: names}
 }
+
+// FailedChecks names every failed or cancelled run and failed commit status, sorted.
+// It shares the settlement's classification, including future unknown conclusions.
+func FailedChecks(s State) []string {
+	names := make(map[string]struct{})
+	for key, check := range s.Checks {
+		if category := classify(check); category == catFailed || category == catCancelled {
+			name := check.Name
+			if name == "" {
+				name = key
+			}
+			names[name] = struct{}{}
+		}
+	}
+	for name, status := range s.Statuses {
+		if statusFailed(status.State) {
+			names[name] = struct{}{}
+		}
+	}
+	failed := make([]string, 0, len(names))
+	for name := range names {
+		failed = append(failed, name)
+	}
+	sort.Strings(failed)
+	return failed
+}

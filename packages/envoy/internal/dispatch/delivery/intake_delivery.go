@@ -705,13 +705,15 @@ func (d *intakeDelivery) mayAnswer() bool {
 }
 
 // intakeKey reads from a message's subject, notifications.github.<owner>.<repo>.<kind>..., and
-// from its envelope, whether the intake wants it and the key its handler runs under. Only three
-// shapes can carry a kind route handles: a pull request's own subject, pr.<n> and nothing after
-// it (pr.<n>.review and pr.<n>.comment carry other kinds, contracts' githubTopic), a workflow
-// run's, workflow.<file>.<action>, and a push of a branch's, push.branch.<branch>, whose branch is
-// one segment however many dots or slashes it holds (contracts.GithubPushSubject). Every other
-// subject -- checks, comments, issues, a push of a tag (push.tag.<tag>), job events -- is not
-// wanted, and is decided with no decode at all.
+// from its envelope, whether the intake wants it and the key its handler runs under. Only these
+// shapes can carry a kind route handles: a pull request's own subject, pr.<n>, and its review and
+// checks settlement, pr.<n>.review and pr.<n>.checks, which the merge window records and which
+// are keyed with the pull request, so one pull request's events are handled in order
+// (pr.<n>.comment and pr.<n>.mention carry other kinds, contracts' githubTopic); a merge group's,
+// merge_group, keyed by its repository; a workflow run's, workflow.<file>.<action>; and a push of
+// a branch's, push.branch.<branch>, whose branch is one segment however many dots or slashes it
+// holds (contracts.GithubPushSubject). Every other subject -- comments, issues, a push of a tag
+// (push.tag.<tag>), job events -- is not wanted, and is decided with no decode at all.
 //
 // Every wanted message is decoded, and one whose subject names a repository other than the one
 // its payload names is not wanted. That message is the second copy the listener publishes of a
@@ -749,10 +751,11 @@ func intakeKey(msg *natsgo.Msg) (key string, envelope *contracts.Envelope, wante
 	if len(tokens) < 5 || tokens[0] != "notifications" || tokens[1] != "github" {
 		return "", nil, false
 	}
-	pullRequest := tokens[4] == "pr" && len(tokens) == 6
+	pullRequest := tokens[4] == "pr" && (len(tokens) == 6 || len(tokens) == 7 && (tokens[6] == "review" || tokens[6] == "checks"))
+	mergeGroup := tokens[4] == "merge_group" && len(tokens) == 5
 	workflow := tokens[4] == "workflow" && len(tokens) == 7
 	branchPush := tokens[4] == "push" && len(tokens) == 7 && tokens[5] == "branch"
-	if !pullRequest && !workflow && !branchPush {
+	if !pullRequest && !mergeGroup && !workflow && !branchPush {
 		return "", nil, false
 	}
 	decoded, err := decodeEnvelope(msg.Data)
@@ -785,6 +788,8 @@ func subjectKey(subject string, tokens []string) string {
 		return "pr " + tokens[2] + "/" + tokens[3] + "#" + tokens[5]
 	case "push":
 		return "push " + tokens[2] + "/" + tokens[3]
+	case "merge_group":
+		return "merge_group " + tokens[2] + "/" + tokens[3]
 	}
 	return "workflow " + subject
 }
