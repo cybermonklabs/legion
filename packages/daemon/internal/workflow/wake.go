@@ -361,12 +361,13 @@ func PausedWakeTask(kind, detail, task string) string {
 }
 
 // ReleasedWakeTask is the task of a wake that a release's record retells (store.RecordPodRelease,
-// store.PodRelease.WakeTask): kind and detail are the wake's, as its start records them, and task
-// is the task its start carries. A wake of a role that a project's pause stopped, taken while a
-// release that recorded the role still stood, is told the pause's words (WakeTask,
-// StoppedByPause), which say that the pod was kept. The release's record is the moment that
-// release takes the pod: the role comes back in a new pod, with a workspace made again from what
-// was pushed (WorkspaceAfterRelease).
+// store.PodRelease.WakeTask), and that the finish of a replacement that took a pod a pause held
+// retells (store.Store.FinishPodReplacement): kind and detail are the wake's, as its start records
+// them, and task is the task its start carries. A wake of a role that a project's pause stopped,
+// taken while a release that recorded the role still stood, or before such a replacement ended the
+// pause's hold, is told the pause's words (WakeTask, StoppedByPause), which say that the pod was
+// kept. That record, or that finish, is the moment the pod goes: the role comes back in a new pod,
+// with a workspace made again from what was pushed (WorkspaceAfterRelease).
 // So the answer is the task WakeTask writes for a session an idle release stopped
 // (StoppedByRelease): the same wake and detail, under the release's words. The review round's
 // sentences that the queue appended stay. A task that does not begin with WakeTask of the wake for

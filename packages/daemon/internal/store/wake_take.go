@@ -398,7 +398,11 @@ func lockReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string) (boo
 // and never the mark. It then writes the starts the pause holds and the project's open resumes. A
 // take, a cancel or a record that waits for that row has written no resume and no start yet. The
 // teardown's delete of the mark (ClearIssueRelease) waits for a take's share lock, as every delete
-// of a locked row does.
+// of a locked row does. Every wake but the stop's owed launch then locks the issue's standing pause
+// hold `for share` (StoppingPauseTx, through PauseOfWake). Each writer of a hold takes the issue's
+// pause lock before it writes the hold's row, and no wake that locks the row holds that lock, so
+// the row adds no cycle; a replacement's finish that ends the hold waits for such a wake and then
+// retells its start (Store.FinishPodReplacement).
 //
 // Every wake runs through here — the four the workflow applies inside a fact's transaction, the
 // delivery wake the outbox takes in one of its own (Store.TakeDeliveryWake) and the stop
@@ -455,7 +459,9 @@ func (p *PodRecords) TakePodWake(ctx context.Context, tx pgx.Tx, issue string, r
 // reads the pause as what stopped the role, and its task says that its pod was kept. The
 // release's record then takes that pod, and it retells that wake's start in the release's words
 // (Store.RecordPodRelease, PodRelease.WakeTask). The record reads that start because it waits for
-// the wake to commit.
+// the wake to commit. The finish of a replacement that takes a pod a pause held orders against the
+// wake the same way: StoppingPauseTx locks the hold `for share`, the finish's end of the hold waits
+// for the wake, and the finish retells its start (Store.FinishPodReplacement).
 func (p *PodRecords) PauseOfWake(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, mark int64) (held, stopping int64, err error) {
 	if _, err := lockReleaseMark(ctx, tx, p.project, issue); err != nil {
 		return 0, 0, err

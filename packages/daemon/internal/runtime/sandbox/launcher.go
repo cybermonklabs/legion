@@ -354,7 +354,7 @@ func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, 
 		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher refused: %s", issue, session.token, refused)
 	}
 	if allHeads && !result.AllHeads {
-		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher cannot prove every jj head and Git ref: its reply did not affirm all-head scope (older launchers read only working copies and bookmarks)", issue, session.token)
+		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher did not make the all-head read a disk a pause holds needs: its reply did not affirm it (a launcher older than that read reads only the work under working copies and bookmarks)", issue, session.token)
 	}
 	work.PodUID = pod
 	return work, nil
