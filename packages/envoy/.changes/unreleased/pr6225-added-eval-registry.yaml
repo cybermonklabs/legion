@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Dispatch's database holds the eval registry, which no route, boot step or background loop
+  writes or reads yet, so its tables stay empty. Migration `20261117100005` stores each eval's
+  versions, its series' versions and its logged readings; `20261117100006` its per-day
+  aggregates, the items each day counted and the owner keys of what a project counts only through
+  a repository; `20261117100012` to `20261117100014` record each write of readings, versions and
+  day rows as a pending change in the change log's outbox; and `20261117100021` the state tables
+  of a day-row refresher and of its rebuilds. The package `internal/dispatch/evals` that
+  registers evals, writes readings, builds day rows and reads windows lands with them, and the
+  server does not import it. The Delivery page's live hub ignores the three eval change kinds, so
+  no live view wakes on an eval row. The browser suite's reset empties every table it does not
+  name as kept. The Legion history writer moves from `legiontest` to `legionseed`.
