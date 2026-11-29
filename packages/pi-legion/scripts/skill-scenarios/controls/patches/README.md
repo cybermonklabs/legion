@@ -18,26 +18,30 @@ It names no read of earlier plans, and it holds the base's paragraph on the choi
 The change was #4902's. Since #4902 closed, the pull request of branch `legion/INFRA-4115` carries
 it, and the patch and the fixtures below were read at the change's head there:
 
-- The change's head: `f96bc2eccdcbd64778f5a9cc23b7d7e50facac0c`, the commit of branch
-  `legion/INFRA-4115` that merges `main` `5e2a1c5622fa` into it. `main`'s #5630 changed a sentence
-  of the base's paragraph on the choice of an agent, and the merge takes its words into the
-  change's paragraph (line 6 of `architect-common.md`) and into form E's drop text of that
-  paragraph. Commit `bda048a7780f` last changed `plan.md` (the `plan_task` example, lines 16-22),
-  and the merge leaves it as it was.
-- The base: `main` `5e2a1c5622fa1cebeab1e38f5fe7780fd3af515b`, which
-  `f96bc2eccdcbd64778f5a9cc23b7d7e50facac0c` merged into the branch, so the merge base of the two
-  is `main` itself. Its `architect-common.md` is blob `8a67f50221fa92b7159c58a8b73c4437620d1457`.
+- The change's head: `c1dc35d990d1079684e674f1355ba32db227d074`, the commit of branch
+  `legion/INFRA-4115` that adds three sentences to the owner's paragraph on the choice of an agent
+  (line 6 of `architect-common.md`) and to form E's drop text of that paragraph. `main`'s #5630
+  changed a sentence of the base's paragraph on the choice of an agent, and the merge
+  `f96bc2eccdcb` before it takes its words into the change's paragraph and into E's drop text.
+  Commit `bda048a7780f` last changed `plan.md` (the `plan_task` example, lines 16-22), and the
+  head leaves it as it was.
+- The base: `main` `7ee66be15a9b87c0dd08fcb2927920e64028ff8a`, which
+  `71073f8fc33903d6274e55309dd9fe751a00bb22` merged into the branch, so the merge base of the two
+  is `main` itself. Its `architect-common.md` is the one at
+  `5e2a1c5622fa1cebeab1e38f5fe7780fd3af515b`, the `main` that
+  `f96bc2eccdcbd64778f5a9cc23b7d7e50facac0c` merged before: blob
+  `8a67f50221fa92b7159c58a8b73c4437620d1457` at both.
 - The command, from the root of a checkout that holds both commits:
 
   ```bash
   git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --abbrev=11 \
-    5e2a1c5622fa1cebeab1e38f5fe7780fd3af515b f96bc2eccdcbd64778f5a9cc23b7d7e50facac0c \
+    7ee66be15a9b87c0dd08fcb2927920e64028ff8a c1dc35d990d1079684e674f1355ba32db227d074 \
     -- packages/daemon/internal/prompts/go/architect-common.md
   ```
 
 - `git apply --numstat` of the patch reads `3 1`, the same as `git diff --numstat` of the two
   commits. Its `index` line names the file's blob at the base and at the head. Its sha256 is
-  `f2159dbf1c4887f045af4a92a71534ab11895675fb9544a067dccda9328ad5af`.
+  `48ad6835670102a0562878cc9dd3b163ceff9da597861502593fb251f6243d40`.
 - `git apply --cached -R --check` of the patch passes on an index of the change's head, where the
   reverse leaves the base's file byte for byte, and fails on an index of the base (`patch does not
   apply`), which holds the base's file already.
@@ -53,9 +57,9 @@ D's tree differs from its commit in those lines too.
 
 `architect-common.md` and `plan.md` are `packages/daemon/internal/prompts/go/architect-common.md`
 and `skills/legion-architect/references/plan.md` at the change's head
-`f96bc2eccdcbd64778f5a9cc23b7d7e50facac0c`, byte for byte: their blobs there are
-`8fd0e8509674128a8cd9b38871e7202394684591` and `ad404ad4518604d99c0f0fe21cb3a6c88b2bc017`, and
-their sha256 are `cb2a370524d1563336d2dbed361c85b9de88fa36ab8e481b709ca109f9e43b86` and
+`c1dc35d990d1079684e674f1355ba32db227d074`, byte for byte: their blobs there are
+`c4eceb4384d712cb88f5e1728a3d314123509fbf` and `ad404ad4518604d99c0f0fe21cb3a6c88b2bc017`, and
+their sha256 are `d86f9584b4ec5f86d8ff359dca8fc965cb28bbc54032c5ed336e1f32df85f13a` and
 `78e2664625ed76ebe4637db7925983c6766dd47a94df56123326b48922c185cb`. The directory keeps the name
 of #4902, whose change the files hold. They are the only files the three manifests
 (`owner-walk-head.txt`, `owner-walk-D.txt` and `owner-walk-E.txt`) change, and no manifest names a
@@ -66,7 +70,7 @@ commit from them and hold each to its blob (`PR_4902_FILES`): the rows read no n
 that moves. The command, in a checkout that holds the commit:
 
 ```bash
-git archive --format=tar f96bc2eccdcbd64778f5a9cc23b7d7e50facac0c \
+git archive --format=tar c1dc35d990d1079684e674f1355ba32db227d074 \
   packages/daemon/internal/prompts/go/architect-common.md \
   skills/legion-architect/references/plan.md | tar -x -C <dir>
 ```
@@ -77,10 +81,10 @@ Each file holds the exact bytes a `drop` line takes out, with no final newline. 
 starts with one or two newlines, those are the end of the line before it and the blank line after
 the paragraph above it, so the file keeps one blank line between the paragraphs that stay. Each
 text was read with `git show <commit>:<path>` and occurs once in its file at the change's head
-`f96bc2eccdcbd64778f5a9cc23b7d7e50facac0c`. Each count below was read there and at `main`
-`5e2a1c5622fa1cebeab1e38f5fe7780fd3af515b`, and each line number is the text's line at the head.
+`c1dc35d990d1079684e674f1355ba32db227d074`. Each count below was read there and at `main`
+`7ee66be15a9b87c0dd08fcb2927920e64028ff8a`, and each line number is the text's line at the head.
 
-| Drop text | Its file | What it takes out | Forms that take it | Count at the change's head `f96bc2eccdcb` | Count at `main` `5e2a1c5622fa` |
+| Drop text | Its file | What it takes out | Forms that take it | Count at the change's head `c1dc35d990d1` | Count at `main` `7ee66be15a9b` |
 | --- | --- | --- | --- | --- | --- |
 | `owner-walk-E-choice-paragraph.txt` | `packages/daemon/internal/prompts/go/architect-common.md` | the paragraph "For every step of every task, your own `acceptance:owner` step included, write in the task's text which agent works it, and why. …" (line 6) | E | 1 | 0 |
 | `owner-walk-E-choice-sentence.txt` | `skills/legion-architect/references/plan.md` | the sentences "For every step, `acceptance:owner` included where the task has it, the agent the work needs …" and "Where this release cannot start that agent, …" of the task block's example (lines 18-22) | E | 1 | 0 |
@@ -95,9 +99,10 @@ earlier|fresh or an earlier|earlier agent'` over `packages/daemon/internal/promp
 then dropped, and no other: `architect-common.md:4`, "For each step, decide whether a fresh agent
 works it or the agent of an earlier step, …", and `plan.md:11`, "For each step, a fresh agent or
 the agent of an earlier step, and why.". Commit `16eba363aa98` rewrote both texts in place, commit
-`25463ff115d3` rewrote them again, and E's two drop texts with them, and commit `bda048a7780f`
-added a sentence to each, and to E's two drop texts. At the change's head `f96bc2eccdcb` the same
-grep over the same paths finds five lines, of `architect-common.md` and of three files in
+`25463ff115d3` rewrote them again, and E's two drop texts with them, commit `bda048a7780f` added a
+sentence to each, and to E's two drop texts, and the change's head `c1dc35d990d1` added three
+sentences to the paragraph of `architect-common.md` and to E's drop text of it. At the head the
+same grep over the same paths finds five lines, of `architect-common.md` and of three files in
 `skills/legion-architect/references/`:
 
 - `architect-common.md:6`, the paragraph E drops ("That agent is a fresh agent, or the agent of an
@@ -116,7 +121,7 @@ No unit test holds E to the texts a label of this checkout carries: a change tha
 E's two texts stops the Job's build of E's tree, since `label_tree` refuses a drop it finds other
 than once.
 
-| Drop text | Its file | What it takes out | Forms that take it | Count at the change's head `f96bc2eccdcb` | Count at `main` `5e2a1c5622fa` |
+| Drop text | Its file | What it takes out | Forms that take it | Count at the change's head `c1dc35d990d1` | Count at `main` `7ee66be15a9b` |
 | --- | --- | --- | --- | --- | --- |
 | `owner-walk-plans-read.txt` | `skills/legion-architect/references/plan.md` | the three lines of "Reading how plans went" that name `dispatch plans --project` and ask for its read (lines 84-86) | every form: A, B and C (`owner-walk-head.txt`), D and E | 1 | 0 |
 
