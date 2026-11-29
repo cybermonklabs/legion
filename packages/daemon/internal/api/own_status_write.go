@@ -105,7 +105,8 @@ func callerOf(grant credential.Grant) statusWriteCaller {
 // DISPATCH_FAILED with the error, each naming the issue and the status. Every write leaves one line
 // in the log, naming the route, the issue, the status, the caller and the sequence it was fenced
 // on: statusWriteLanded for a write Dispatch took, statusWriteNotLanded with the code and the error
-// for one it did not.
+// for one it did not. A test's seam (Options.StatusWriteRead) is told of the write between the
+// reading and the write.
 func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route statusWriteRoute, caller statusWriteCaller, reading dispatch.Issue, status string) (dispatch.Issue, bool) {
 	named := []any{"route", route.name, "issue", reading.Key, "status", status, "caller", caller.name, "sequence", reading.LastSeq}
 	notWritten := func(httpStatus int, code, message string) (dispatch.Issue, bool) {
@@ -120,6 +121,9 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 	if s.dispatch == nil {
 		s.logFailure(statusWriteNotLanded, append(named, "code", "DISPATCH_UNAVAILABLE", "error", "Dispatch is unavailable")...)
 		return notWritten(http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
+	}
+	if s.statusWriteRead != nil {
+		s.statusWriteRead(r.Context(), route.name, reading.Key)
 	}
 	written, err := s.dispatch.SetStatusAt(r.Context(), reading, status)
 	var refusal *dispatch.Error
