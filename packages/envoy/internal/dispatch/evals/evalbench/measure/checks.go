@@ -32,9 +32,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// headChecks is this head's checks after the first paint: k13's named-jobs read and P0 list,
+// headChecks is this head's checks after the first paint: k13's named-jobs read and open-P0 read,
 // k16's day rows by repository, hand folds, fallback, move of the default repository and held
-// writes, and k2's statements, index list, refusals and controls.
+// writes, and k2's statements, index list, refusals and controls; in head mode's main arm, k13's
+// open-P0 read of the base's database alone (openP0Record).
 type headChecks struct {
 	r       *report
 	o       options
@@ -100,10 +101,8 @@ func (c *headChecks) captured(ctx context.Context, name, marker string, fn func(
 }
 
 // k13 reads the named-jobs statement through delivery.ListRunJobsForRuns over the deploy runs of
-// the 84-day window and the production jobs the settings judge a deploy by, and the list of P0
-// issues with no owner through delivery.ListUnownedP0, the read the unowned-p0 eval's day rows are
-// written from (Store.WriteUnownedP0Day cuts that list by repository): the first must carry the
-// job names in its index condition, the second read issues_open_p0 and scan no table of issues.
+// the 84-day window and the production jobs the settings judge a deploy by, which must carry the
+// job names in its index condition, and then prints the open-P0 read as a record (openP0Record).
 func (c *headChecks) k13() {
 	ctx := context.Background()
 	settings, err := delivery.GetSettings(ctx, c.pool)
@@ -138,17 +137,40 @@ func (c *headChecks) k13() {
 			c.r.fail("k13 the named-jobs read carries no job name in its index condition")
 		}
 	}
+	c.openP0Record()
+}
+
+// openP0Record prints k13's open-P0 read as a record (INFRA-6238 Verification v14 k3): the list of
+// P0 issues with no owner through delivery.ListUnownedP0, the read the unowned-p0 eval's day rows
+// are written from (Store.WriteUnownedP0Day cuts that list by repository), captured with its
+// statement and its plan, and after each plan a RECORD line of what it shows (recordOpenP0). k13
+// held that read to issues_open_p0 with no other scan of issues; at this slice the record fails
+// nothing on its plan, since INFRA-2916's k13 moved that rule to dispatch://INFRA-5573's own tests
+// (its k1 and k6), and main's #5854 (c9af8be14) made the read seed from issues_open_p0 and
+// issues_done_p0 and descend the issue tree. This head prints it after run 1's paint (k13), and
+// head mode's main arm after its run 1 of main at the base (paint, mode base-delivery): the
+// instrument is this head's in every arm (job.sh), so the main arm explains the same statement,
+// which main's delivery/unowned.go holds at this slice too, over main's schema and data, and the
+// two arms' plans of it stand side by side. A capture that finds no statement, or a plan the
+// instrument cannot explain, still fails (captured), since the record would then hold no plan.
+func (c *headChecks) openP0Record() {
+	ctx := context.Background()
 	var unowned []delivery.UnownedIssue
 	for _, plan := range c.captured(ctx, "k13-unowned-p0", "claimed_by is null and route is null", func() (err error) {
 		unowned, err = delivery.ListUnownedP0(ctx, c.pool, c.o.project)
 		return err
 	}) {
-		index, scans := usesIndex(plan, "issues_open_p0"), seqScanned(plan, "issues")
-		c.r.result("k13 unowned_p0 project=%s count=%d uses_issues_open_p0=%t seq_scan_of_issues=%t", c.o.project, len(unowned), index, scans)
-		if !index || scans {
-			c.r.fail("k13 the unowned-P0 list reads issues otherwise than through issues_open_p0")
-		}
+		recordOpenP0(c.r, c.o.project, len(unowned), plan)
 	}
+}
+
+// recordOpenP0 prints one plan of the open-P0 read of project, which listed count issues, as a
+// RECORD line, which no verdict counts: whether the plan reads issues through issues_open_p0 and
+// through issues_done_p0, and whether it reads issues by a sequential scan. It fails nothing,
+// whatever the plan shows (openP0Record).
+func recordOpenP0(r *report, project string, count int, plan string) {
+	r.record("k13 unowned_p0 project=%s count=%d uses_issues_open_p0=%t uses_issues_done_p0=%t seq_scan_of_issues=%t",
+		project, count, usesIndex(plan, "issues_open_p0"), usesIndex(plan, "issues_done_p0"), seqScanned(plan, "issues"))
 }
 
 // k16 prints the project's day rows by repository, and for one count, one share, one quantile and
@@ -636,15 +658,20 @@ const (
 //
 // A reader meets a mark whose first paint is owed after every move of a default repository and
 // every rewrite of a settings change: the fold of each marked cut's first paint runs after the
-// commit that marks the cut and its drain, one transaction a cut (evals' foldMarkedFirstPaints),
-// and a boot folds the first paint of every marked cut, those of its rename pass among them,
-// before it serves. The revised ruling
-// (dispatch://INFRA-2916/comment/9453df11-fa88-4ddf-a284-3940ca9d12b1) therefore gates a read made
-// before the first paint is folded by the budgets of a read after it, with the evals a move names
-// marked and with every eval marked, at the stated rate and at ten times it, and both kinds of
-// read must answer the stored read's items (judgeStaleReads). The marks a real write makes are the
-// held writes' (heldWrites); the mark naming every eval, which no write the bench can make writes
-// (the boot's rename pass alone does), is the fallback's.
+// commit that marks the cut and its drain, one transaction a cut (evals' foldMarkedFirstPaints).
+// It meets one after a boot too: the boot folds the first paint of every marked cut, those of its
+// rename pass among them, but gives up after cmd/dispatch's firstPaintBootTimeout (30 s) and serves
+// anyway, leaving the rest to the refresher's next pass. The revised ruling
+// (dispatch://INFRA-2916/comment/9453df11-fa88-4ddf-a284-3940ca9d12b1), as
+// dispatch://INFRA-6238/comment/2ce75dbb-212c-4b4a-a238-3010911e9eb7 corrects it (INFRA-6238
+// Verification v15 k3), therefore gates a read made before the first paint is folded by the
+// budgets of a read after it, with the evals a move names marked and with every eval marked, and a
+// served read that meets a mark the boot left by the same budgets: only a read made before Serve is
+// not timed, and the bench makes none, each of its reads being a request to the serving server.
+// Both kinds of read must answer the stored read's items (judgeStaleReads). The marks a real write
+// makes are the held writes' (heldWrites); the mark naming every eval, which no write the bench can
+// make writes (a boot's rename pass does, and a boot that gave up its fold serves it), is the
+// fallback's.
 //
 // A running server's refresher folds a marked cut again in any pass (evals.refoldStaleCuts): its
 // first batch folds the first paint, the next records where the refold stands (next_day) and its
@@ -687,8 +714,9 @@ func (c *headChecks) fallback(measured []measuredCase, catalog map[int64]bool) {
 // move marks for the evals of the owner keys it moves, naming every eval, its worst case, its reads
 // (list-84d-compare, list-28d and the first one window back) named with -stale-all. The reads made
 // after the first paint is folded, named with -ready, are what a reader meets once the fold after a
-// move's or a rewrite's commit has committed, or after a boot, which folds it before it serves; the
-// reads made before it, what a reader meets between that commit and that fold (fallback). Each read
+// move's or a rewrite's commit, or a boot's fold, has committed; the reads made before it, what a
+// reader meets between that commit and that fold, and, under the mark naming every eval, what a
+// served read meets after a boot that gave up its fold (fallback). Each read
 // of the paint is compared with the paint's own read of the stored figures; each read one window
 // back (pastCase) with the same read made first, with no mark, from the stored figures, its line
 // named with -past. The first paint is folded as the server's build (serverBuild), as the server's
@@ -928,15 +956,20 @@ type staleRead struct {
 }
 
 // judgeStaleReads prints each read's line with its budgets and judges it by the revised ruling
-// (dispatch://INFRA-2916/comment/9453df11-fa88-4ddf-a284-3940ca9d12b1): a read of a marked cut's
-// first paint, made before the fold of that first paint or after it, is held to the budgets of a
-// read after the fold, its database time to the paint's budget of the read it repeats and its
-// server time to the first paint's 0.4 s, unless info; and a read whose items differ from those of
-// the read it is set beside fails, made before the fold or after it, since the day rows and the
-// stored figures answer the same values (sameItems). Each budget fails at ten times the stated run
-// rate too, which the first paint's database-time budgets do not (report.overStated): the ruling
-// gates the reads of a marked cut at both rates. Each FAIL names the read, whether it was made
-// before or after the fold, its time, its bound and the node.
+// (dispatch://INFRA-2916/comment/9453df11-fa88-4ddf-a284-3940ca9d12b1) as
+// dispatch://INFRA-6238/comment/2ce75dbb-212c-4b4a-a238-3010911e9eb7 corrects it (INFRA-6238
+// Verification v15 k3): a read of a marked cut's first paint, made before the fold of that first
+// paint or after it, is held to the budgets of a read after the fold, unless info. Its server time
+// is held to the first paint's 0.4 s at the stated rate and at ten times it. Its database time is
+// held to the paint's budget of the read it repeats (150 ms at 84 days with a compare range, 60 ms
+// at 28 days) at the stated rate; at ten times that rate it counts inside the 0.4 s, so a time over
+// that budget prints a RECORD line there, which fails nothing (report.overStated), as the first
+// paint's own do. The same bounds hold a served read that meets a mark the boot left, which the
+// fallback's mark naming every eval stands for: only a read made before Serve is not timed, and
+// the bench makes none. A read whose items differ from those of the read it is set beside fails at
+// either rate, made before the fold or after it, since the day rows and the stored figures answer
+// the same values (sameItems). Each FAIL or RECORD line names the read, whether it was made before
+// or after the fold, its time, its bound and the node.
 func judgeStaleReads(r *report, info bool, reads []staleRead) {
 	for _, read := range reads {
 		when := "before its cut's first paint was folded"
@@ -951,7 +984,8 @@ func judgeStaleReads(r *report, info bool, reads []staleRead) {
 			continue
 		}
 		if read.budgetMs > 0 && read.dbMs > read.budgetMs {
-			r.fail("%s: %s, made %s, costs %.2f ms of database time, over its bound of %.0f ms, on node %s", read.check, read.name, when, read.dbMs, read.budgetMs, read.node)
+			r.overStated(false, "%s: %s, made %s, costs %.2f ms of database time, over its bound of %.0f ms at the stated run rate, on node %s",
+				read.check, read.name, when, read.dbMs, read.budgetMs, read.node)
 		}
 		if read.serverBudgetMs > 0 && (read.serverMs < 0 || read.serverMs > read.serverBudgetMs) {
 			r.fail("%s: %s, made %s, took %.0f ms of server time, over its bound of %.0f ms, or the server logged none, on node %s",
@@ -1117,7 +1151,8 @@ type heldMark struct {
 // heldWrites measures, for k16, the reads of the first paint of each cut a write marks made
 // between the write's publishing commit and the commit of the fold of that first paint, with the
 // fold held, as the revised ruling (dispatch://INFRA-2916/comment/9453df11-fa88-4ddf-a284-3940ca9d12b1)
-// gates them, at the stated rate and at ten times it: three writes, one after the other
+// gates them, at the stated rate and at ten times it, by the bounds of each rate (judgeStaleReads):
+// three writes, one after the other
 // (holdWrite). The first moves the project's default repository from legionbench.Repos[0] to
 // legionbench.Repos[1] as a person does (putDefault), the second moves it back, and the third saves
 // the delivery settings with another production job (heldProductionJob) through

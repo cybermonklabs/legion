@@ -18,15 +18,16 @@
 # default (k8), each run a fresh start of the server, with each run's RESULT and FAIL lines tagged
 # run=<n>, and then prints one line per read and per group of reads with the median and the
 # maximum of the runs, failing any read over its budget in any run (`measure runs`). The rest is
-# measured once. Run 1's paint is followed by k2, k13's named-jobs read and P0 list, k16's day
-# rows and folds, the probe, k16's fallback, whose reads before and after a stale cut's first
-# paint is folded are held to the budgets of a read after it, k16's move of the default repository
-# away and back, timed to the end of each refold, and k16's held writes, whose reads of each cut a
-# write marks, made while the fold of its first paint is held, are held to the same budgets
-# (measure's own checks); after the runs this script greps the read path for a read of events
-# (k13) and judges the query keys of the list route at /api/v1 and /api/v2 (k16). failure-day is
-# this head over the fixture with a failure day added to it (evalbench's -failure-day), whose
-# paint is the Delivery timeline's alone; base is the base's paint, whose bodies k8's size control
+# measured once. Run 1's paint is followed by k2, k13's named-jobs read and its open-P0 read, a
+# record with its plan, k16's day rows and folds, the probe, k16's fallback, whose reads before and
+# after a stale cut's first paint is folded are held to the budgets of a read after it, k16's move
+# of the default repository away and back, timed to the end of each refold, and k16's held writes,
+# whose reads of each cut a write marks, made while the fold of its first paint is held, are held
+# to the same budgets (measure's own checks); after the runs this script greps the read path for a
+# read of events (k13) and judges the query keys of the list route at /api/v1 and /api/v2 (k16).
+# failure-day is this head over the fixture with a failure day added to it (evalbench's
+# -failure-day), whose paint is the Delivery timeline's alone; base is the base's paint, whose
+# bodies k8's size control
 # holds to the first paint's 300 KB, and base-failure-day the base's over the same
 # history with the failure day added, whose reads are the Delivery page's the head's timeline reads
 # are set beside. Each is measured once unless EVALBENCH_PAINT_RUNS names more, in which case the
@@ -34,9 +35,10 @@
 # the base's server over the base's load of the fixture, whose paint is this head's Delivery group
 # of reads made of it (measure's mainCases), measured EVALBENCH_PAINT_RUNS times, 8 by default, as
 # the head's is, each run a fresh start of the server, with its runs tagged, recorded in its
-# paint-runs.jsonl for `measure compare` and summarised. With EVALBENCH_PG_RESTART set it
-# measures the first paint once more after a Postgres restart, for information: it judges no
-# budget, and what it misses prints as INFO-FAIL lines, which fail no step.
+# paint-runs.jsonl for `measure compare` and summarised, its first run's paint followed by k13's
+# open-P0 read of the base's database, the same record as the head's. With EVALBENCH_PG_RESTART
+# set it measures the first paint once more after a Postgres restart, for information: it judges
+# no budget, and what it misses prints as INFO-FAIL lines, which fail no step.
 #
 # The server runs with no NATS (DISPATCH_NATS_DISABLED=1), no GitHub App and the header identity
 # the Go tests use, and is reached with its agent token. It runs under the server's supervisor
@@ -79,7 +81,8 @@
 #
 # Every measurement prints a RESULT line, and every one that misses its budget or its rule a FAIL
 # line, or a RECORD line for a budget no check gates at the run's rate or, at this slice, on the
-# Delivery group; the script exits 1 when any step failed.
+# Delivery group; k13's open-P0 read prints a RECORD line, whatever its plan shows, at this slice.
+# The script exits 1 when any step failed.
 set -euo pipefail
 
 usage() {

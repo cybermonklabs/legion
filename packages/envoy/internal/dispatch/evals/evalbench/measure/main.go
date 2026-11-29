@@ -39,10 +39,11 @@
 // Delivery timeline's first paint (GET /api/v1/delivery/timeline at 84 days with the compare
 // range's GET /api/v1/delivery/measures beside it, and at 28 days), followed by k2's six
 // statements and its refusals and controls, k13's run-jobs rule over every read of the paint, its
-// named-jobs read and P0 list, k16's hand folds, and the probe of the 84-day compare read's
-// stored-figures statements (probe.go). In mode failure-day they are the Delivery timeline's reads
-// alone, over the same windows, one of which holds the failure day, with k13's run-jobs rule and
-// the failure day the database holds. At the base (-mode base) they are the base Delivery page's
+// named-jobs read and its open-P0 read, a record at this slice (openP0Record), k16's hand folds,
+// and the probe of the 84-day compare read's stored-figures statements (probe.go). In mode
+// failure-day they are the Delivery timeline's reads alone, over the same windows, one of which
+// holds the failure day, with k13's run-jobs rule and the failure day the database holds. At the
+// base (-mode base) they are the base Delivery page's
 // first paint at 84 days with a compare range, the timeline view of the window and the measures
 // view of the compare range, and the timeline view of the 28-day window, which no database or
 // server budget judges (baseCases) and whose bodies are held to the first paint's 300 KB (k8's
@@ -51,7 +52,9 @@
 // the failure day added, their bodies judged by no budget, with the failure day the database holds.
 // In mode base-delivery they are this head's Delivery timeline reads, the same routes and windows,
 // made of the base's server under no budget (mainCases), judged by their answer, their own
-// statements and their plans alone, and recorded for compare; that mode's lines carry arm=main.
+// statements and their plans alone, and recorded for compare, and after the first run's paint
+// k13's open-P0 read of the base's database, printed as the same record with its plan as this
+// head prints its own (openP0Record); that mode's lines carry arm=main.
 // Every Delivery read's answer is printed as the history it shows: its pull requests, those
 // attributed to an issue, by the issue's project, and the measures' per-PR total and deploys; the
 // base's control fails on a page that shows no pull request attributed to an issue, or none in its
@@ -62,21 +65,24 @@
 // with a compare range, 60 ms at 28 days, a read's, a group's or a run's), which the root's R14
 // and k8 state at the stated rate, prints a RECORD line, which no verdict counts, with the budget
 // beside the time: at ten times the database time is judged by the head's reads set beside the
-// base's. The first paint's limit (the server time of 0.4 s and the body of 300 KB compressed),
-// which R14 holds at ten times too, the reads of a marked cut's first paint, made before its fold
-// or after it, which the architect's ruling gates at ten times (judgeStaleReads), and every rule
-// that is not a budget still fail. The Delivery group (timelineCases: the 84-day timeline with its
-// compare range's measures, against 150 ms together, and the 28-day timeline, against 60 ms)
+// base's, and that of a read of a marked cut's first paint, made before its fold or after it,
+// counts inside its 0.4 s of server time (judgeStaleReads). The first paint's limit (the server
+// time of 0.4 s and the body of 300 KB compressed), which R14 holds at ten times too, the 0.4 s of
+// the reads of a marked cut's first paint, and every rule that is not a budget still fail. The
+// Delivery group (timelineCases: the 84-day timeline with its compare range's measures, against
+// 150 ms together, and the 28-day timeline, against 60 ms)
 // prints a RECORD line over its budget at either rate and in every mode a head runs: at this slice
 // it times main's /api/v1/delivery reads that Slice 9 (#3976) replaces, which no bound of the
 // evals' first paint bounds, so it is a record judged beside main at the base (compare), and Slice
-// 9 makes it a gate again (INFRA-6238 Verification v13 k3).
+// 9 makes it a gate again (INFRA-6238 Verification v13 k3). k13's open-P0 read (the unowned-P0
+// list, which k13 held to issues_open_p0 alone) prints a RECORD line after its plan in both arms
+// and fails nothing at this slice (openP0Record, INFRA-6238 Verification v14 k3).
 //
 // -run n tags each RESULT and FAIL line of the paint with run=n, one of the first paint's runs
 // (k8: run.sh paints this head's first paint EVALBENCH_PAINT_RUNS times, 8 by default, each as the
 // first requests after a fresh start of the server, and the base's as many times as it is asked
 // for, once by default), and -runs-file appends the run's reads to a
-// file. k2's statements and controls, k13's named-jobs read and P0 list, k16's day rows by
+// file. k2's statements and controls, k13's named-jobs read and open-P0 read, k16's day rows by
 // repository and hand folds, the probe, k16's fallback, its move of the default repository and its
 // held writes are measured in run 1 alone, after its paint; the reads of every run are judged by
 // their budgets, and by k8's and k13's rules over their plans. runs then prints, for each read and
@@ -148,10 +154,11 @@ func (r *report) fail(format string, args ...any) {
 }
 
 // overStated prints one database time over its budget, which the root's R14 and k8 state at the
-// stated run rate, the line naming the budget beside the time: a FAIL line, or a RECORD line, which
-// no verdict counts and which leaves the run passed, where no check gates the budget. At ten times
-// the stated run rate (tenTimes) none does, since there the head's database time is judged beside
-// the base's, not by the budget. On the Delivery group (delivery: a read of timelineCases or their
+// stated run rate, the line naming the budget beside the time: a FAIL line, or a RECORD line
+// (record) where no check gates the budget. At ten times the stated run rate (tenTimes) none does:
+// there the first paint's database time is judged by the head's reads set beside the base's, and
+// that of a read of a marked cut's first paint counts inside its 0.4 s of server time
+// (judgeStaleReads). On the Delivery group (delivery: a read of timelineCases or their
 // group), in every mode and at either rate, none does at this slice: the group times main's
 // /api/v1/delivery/timeline and /api/v1/delivery/measures reads that Slice 9 (#3976) replaces, and
 // k3 judges the head's median of them beside main's largest at the merge base instead
@@ -161,6 +168,12 @@ func (r *report) overStated(delivery bool, format string, args ...any) {
 		r.fail(format, args...)
 		return
 	}
+	r.record(format, args...)
+}
+
+// record prints one measurement on a RECORD line, which no verdict counts (job.yaml's verdict
+// reads `^FAIL`) and which leaves the run passed, and keeps its text among the records.
+func (r *report) record(format string, args ...any) {
 	line := fmt.Sprintf(format, args...)
 	r.records = append(r.records, line)
 	fmt.Printf("RECORD%s %s\n", r.tag, line)
@@ -297,7 +310,7 @@ func main() {
 	}
 	recorded := ""
 	if len(r.records) > 0 {
-		recorded = fmt.Sprintf(", %d RECORD lines of budgets no check gates (at ten times the stated run rate, or the Delivery group's at this slice)", len(r.records))
+		recorded = fmt.Sprintf(", %d RECORD lines, which no verdict counts (budgets no check gates at ten times the stated run rate, and at this slice the Delivery group's and k13's open-P0 read)", len(r.records))
 	}
 	if len(r.fails) > 0 {
 		if o.info {

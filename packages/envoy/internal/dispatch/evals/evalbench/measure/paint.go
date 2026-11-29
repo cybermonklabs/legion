@@ -241,10 +241,11 @@ func baseCases(prefix string, today time.Time) []paintCase {
 // database holds; in mode base-failure-day the base's Delivery page over the same history, with
 // the failure day the database holds; and in mode base-delivery, head mode's main arm, the
 // Delivery group's reads of main at the base (mainCases), recorded for `measure compare` and judged
-// by no rule after the paint's own. Its windows end at the day of -now, where the history the
-// generator wrote ends (job.sh's EVALBENCH_NOW), whatever day the clock has reached since: a run
-// that crosses a midnight reads the windows of the history it loaded, and its paint line names
-// both days.
+// by no rule after the paint's own, and after its first run's paint k13's open-P0 read of main's
+// database as a record with its plan (openP0Record). Its windows end at the day of -now, where the
+// history the generator wrote ends (job.sh's EVALBENCH_NOW), whatever day the clock has reached
+// since: a run that crosses a midnight reads the windows of the history it loaded, and its paint
+// line names both days.
 func paint(ctx context.Context, r *report, o options) error {
 	database, err := store.Open(ctx, o.database)
 	if err != nil {
@@ -333,7 +334,13 @@ func paint(ctx context.Context, r *report, o options) error {
 			r.fail("k8 record run %d in %s: %v", o.run, o.runsFile, err)
 		}
 	}
-	if o.info || o.mode == "base-delivery" {
+	if o.info {
+		return nil
+	}
+	if o.mode == "base-delivery" {
+		if o.run <= 1 {
+			(&headChecks{r: r, o: o, pool: pool, explain: explain, client: client, today: today}).openP0Record()
+		}
 		return nil
 	}
 	indexes, err := failureIndexes(ctx, pool)
@@ -811,9 +818,9 @@ var populationTables = []string{"issues", "events", "delivery_pull_requests", "d
 
 // openP0Scans are the two scans of issues a read of the evals' first paint may make: through
 // issues_open_p0, the partial index of the open P0 issues alone, which the list the unowned-p0
-// rows are written from reads (k13's P0 list holds it to that index) and the live hub reads to
-// keep that eval current. It holds a few hundred issues of every project, not one project's
-// population.
+// rows are written from reads (k13's open-P0 read, a record at this slice, prints the plan of that
+// list: openP0Record) and the live hub reads to keep that eval current. It holds a few hundred
+// issues of every project, not one project's population.
 var openP0Scans = []string{"Index Scan issues_open_p0", "Index Only Scan issues_open_p0"}
 
 // checkFirstPaintReads is k8's population clause ("no read of the page reads a project's

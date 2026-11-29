@@ -99,11 +99,12 @@ func TestEachBudgetOfTheFirstPaintFailsItsRead(t *testing.T) {
 // database budget and a read over its budget in one of the runs each print a RECORD line, which
 // names the budget, and fail nothing, where at the stated rate each fails; the Delivery group over
 // its budget prints a RECORD line at either rate at this slice. A base within this head's budget
-// (k8's control) is recorded at either rate and fails neither. What ten times changes nothing of
-// still fails there: the first paint's limit, which R14 holds at ten times too (a server time over
-// 0.4 s, a body over 300 KB compressed), a read that answered 500, a read whose server time the
-// server did not log, and a stale cut's read over its budget after its first paint, which the
-// architect's ruling gates on the run at ten times the rate.
+// (k8's control) is recorded at either rate and fails neither. A stale cut's read over its
+// database budget after its first paint prints a RECORD line at ten times too, its database time
+// counted inside its 0.4 s of server time (INFRA-6238 Verification v15 k3). What ten times changes
+// nothing of still fails there: the first paint's limit, which R14 holds at ten times too (a server
+// time over 0.4 s, a body over 300 KB compressed), a stale cut's read over that 0.4 s, a read that
+// answered 500, and a read whose server time the server did not log.
 func TestATenTimesRunRecordsTheBudgetsNoCheckGatesThere(t *testing.T) {
 	t.Parallel()
 	over := withinEveryBudget()
@@ -186,9 +187,16 @@ func TestATenTimesRunRecordsTheBudgetsNoCheckGatesThere(t *testing.T) {
 	}
 	judged = &report{prefix: "RESULT", tenTimes: true}
 	judgeStaleReads(judged, false, []staleRead{{name: "list-84d-compare-repo-stale-ready", line: "k16 fallback case=list-84d-compare-repo-stale-ready",
-		dbMs: 150.01, budgetMs: budget84Ms, painted: true, equal: true}})
-	if len(judged.fails) != 1 || len(judged.records) != 0 {
-		t.Errorf("at ten times a stale cut's read of 150.01 ms after its first paint was judged %q and recorded %q; want one failure", judged.fails, judged.records)
+		dbMs: 150.01, budgetMs: budget84Ms, serverMs: 300, serverBudgetMs: budgetServerMs, painted: true, equal: true}})
+	if len(judged.fails) != 0 || len(judged.records) != 1 || !strings.Contains(judged.records[0], "150.01 ms of database time") {
+		t.Errorf("at ten times a stale cut's read of 150.01 ms and 300 ms of server time after its first paint was judged %q and recorded %q; want one record and no failure",
+			judged.fails, judged.records)
+	}
+	judged = &report{prefix: "RESULT", tenTimes: true}
+	judgeStaleReads(judged, false, []staleRead{{name: "list-84d-compare-repo-stale-ready", line: "k16 fallback case=list-84d-compare-repo-stale-ready",
+		dbMs: 40, budgetMs: budget84Ms, serverMs: 401, serverBudgetMs: budgetServerMs, painted: true, equal: true}})
+	if len(judged.fails) != 1 || !strings.Contains(judged.fails[0], "401 ms of server time") || len(judged.records) != 0 {
+		t.Errorf("at ten times a stale cut's read of 401 ms of server time after its first paint was judged %q and recorded %q; want one failure", judged.fails, judged.records)
 	}
 }
 

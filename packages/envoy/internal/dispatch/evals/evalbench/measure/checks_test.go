@@ -111,36 +111,55 @@ func TestAReadThroughTheRowIndexAloneIsToldFromOneThatReadsAnother(t *testing.T)
 }
 
 // TestAReadBeforeAMarkedCutsFirstPaintIsHeldToTheBudgetsOfAReadAfterIt: by the revised ruling
-// (dispatch://INFRA-2916/comment/9453df11-fa88-4ddf-a284-3940ca9d12b1) a read made before a marked
-// cut's first paint is folded is held to the budgets of a read after the fold: its database time
-// to 150 ms for an 84-day read with a compare range and to 60 ms for the 28-day read, and its
-// server time to the first paint's 400 ms, at the stated rate and at ten times it. Each read over
-// a bound is judged one FAIL line, which names the read, that it was made before the fold, its
-// time, its bound and the node; a read within every bound is judged none, and one whose items
-// differ from the read it is set beside fails. Its RESULT line states the budgets.
+// (dispatch://INFRA-2916/comment/9453df11-fa88-4ddf-a284-3940ca9d12b1), as
+// dispatch://INFRA-6238/comment/2ce75dbb-212c-4b4a-a238-3010911e9eb7 corrects it (INFRA-6238
+// Verification v15 k3), a read made before a marked cut's first paint is folded is held to the
+// budgets of a read after the fold. At the stated rate its database time is held to 150 ms for an
+// 84-day read with a compare range and to 60 ms for the 28-day read, and its server time to the
+// first paint's 400 ms; at ten times the stated rate its server time is held to the 400 ms, with
+// its database time counted inside it, so a database time over 150 ms or 60 ms prints a RECORD
+// line there and fails nothing. Each read over a bound is judged one FAIL line, or one RECORD line,
+// which names the read, that it was made before the fold, its time, its bound and the node; a read
+// within every bound is judged none, and one whose items differ from the read it is set beside
+// fails at either rate. k16's pg_sleep(0.2) control, 200 ms more database time on a read, fails
+// at the stated rate. Its RESULT line states the budgets.
 func TestAReadBeforeAMarkedCutsFirstPaintIsHeldToTheBudgetsOfAReadAfterIt(t *testing.T) {
 	before := func(name string, ms, budget, serverMs float64, equal bool) staleRead {
 		return staleRead{check: "k16 held", name: name, line: "k16 held case=" + name, node: "node-7", against: name + "-ready",
 			dbMs: ms, budgetMs: budget, serverMs: serverMs, serverBudgetMs: budgetServerMs, equal: equal}
 	}
 	for _, row := range []struct {
-		name  string
-		read  staleRead
-		fails []string
+		name string
+		read staleRead
+		// fails and tenTimes are the words of its one FAIL line at the stated rate and at ten times
+		// it, and recorded those of its one RECORD line at ten times; none where nil.
+		fails, tenTimes, recorded []string
 	}{
 		{"an 84-day read at 151 ms of database time", before("list-84d-compare-held", 151, budget84Ms, 120, true),
+			[]string{"list-84d-compare-held", "before its cut's first paint was folded", "151.00 ms", "150 ms", "node-7"}, nil,
 			[]string{"list-84d-compare-held", "before its cut's first paint was folded", "151.00 ms", "150 ms", "node-7"}},
 		{"an 84-day read one window back at 151 ms of database time", before("list-84d-compare-repo-past-held", 151, budget84Ms, 120, true),
-			[]string{"list-84d-compare-repo-past-held", "before its cut's first paint was folded", "151.00 ms", "150 ms", "node-7"}},
+			[]string{"list-84d-compare-repo-past-held", "before its cut's first paint was folded", "151.00 ms", "150 ms", "node-7"}, nil,
+			[]string{"list-84d-compare-repo-past-held", "151.00 ms", "150 ms"}},
 		{"a 28-day read at 61 ms of database time", before("list-28d-repo-held", 61, budget28Ms, 120, true),
-			[]string{"list-28d-repo-held", "before its cut's first paint was folded", "61.00 ms", "60 ms", "node-7"}},
+			[]string{"list-28d-repo-held", "before its cut's first paint was folded", "61.00 ms", "60 ms", "node-7"}, nil,
+			[]string{"list-28d-repo-held", "61.00 ms", "60 ms"}},
+		{"an 84-day read at 20 ms with 200 ms more database time, k16's pg_sleep(0.2) control", before("list-84d-compare-repo-held", 220, budget84Ms, 260, true),
+			[]string{"list-84d-compare-repo-held", "before its cut's first paint was folded", "220.00 ms", "150 ms", "node-7"}, nil,
+			[]string{"list-84d-compare-repo-held", "220.00 ms", "150 ms"}},
+		{"a 28-day read at 15 ms with 200 ms more database time, k16's pg_sleep(0.2) control", before("list-28d-held", 215, budget28Ms, 250, true),
+			[]string{"list-28d-held", "before its cut's first paint was folded", "215.00 ms", "60 ms", "node-7"}, nil,
+			[]string{"list-28d-held", "215.00 ms", "60 ms"}},
 		{"a read at 401 ms of server time", before("list-84d-compare-repo-held", 20, budget84Ms, 401, true),
-			[]string{"list-84d-compare-repo-held", "before its cut's first paint was folded", "401 ms", "400 ms", "node-7"}},
+			[]string{"list-84d-compare-repo-held", "before its cut's first paint was folded", "401 ms", "400 ms", "node-7"},
+			[]string{"list-84d-compare-repo-held", "before its cut's first paint was folded", "401 ms", "400 ms", "node-7"}, nil},
 		{"a read whose server time the server did not log", before("list-28d-held", 20, budget28Ms, -1, true),
-			[]string{"list-28d-held", "before its cut's first paint was folded", "-1 ms", "400 ms", "node-7"}},
-		{"an 84-day read at 149 ms of database time and 399 ms of server time", before("list-84d-compare-held", 149, budget84Ms, 399, true), nil},
+			[]string{"list-28d-held", "before its cut's first paint was folded", "-1 ms", "400 ms", "node-7"},
+			[]string{"list-28d-held", "before its cut's first paint was folded", "-1 ms", "400 ms", "node-7"}, nil},
+		{"an 84-day read at 149 ms of database time and 399 ms of server time", before("list-84d-compare-held", 149, budget84Ms, 399, true), nil, nil, nil},
 		{"a read whose items differ", before("list-28d-held", 10, budget28Ms, 50, false),
-			[]string{"list-28d-held", "before its cut's first paint was folded", "other items", "list-28d-held-ready"}},
+			[]string{"list-28d-held", "before its cut's first paint was folded", "other items", "list-28d-held-ready"},
+			[]string{"list-28d-held", "before its cut's first paint was folded", "other items", "list-28d-held-ready"}, nil},
 	} {
 		for _, tenTimes := range []bool{false, true} {
 			judged := &report{prefix: "RESULT", tenTimes: tenTimes}
@@ -149,24 +168,155 @@ func TestAReadBeforeAMarkedCutsFirstPaintIsHeldToTheBudgetsOfAReadAfterIt(t *tes
 			if !strings.Contains(lines, want) {
 				t.Errorf("%s (ten times %t) printed %q; want its RESULT line with its budgets, %q", row.name, tenTimes, lines, want)
 			}
-			if len(judged.records) != 0 {
-				t.Errorf("%s (ten times %t) was recorded %q; want no record, since the ruling gates it at both rates", row.name, tenTimes, judged.records)
+			fails, recorded := row.fails, []string(nil)
+			if tenTimes {
+				fails, recorded = row.tenTimes, row.recorded
 			}
-			if row.fails == nil {
-				if len(judged.fails) != 0 {
-					t.Errorf("%s (ten times %t) was judged %q; want no failure", row.name, tenTimes, judged.fails)
-				}
-				continue
-			}
-			if len(judged.fails) != 1 {
-				t.Errorf("%s (ten times %t) was judged %q; want one failure", row.name, tenTimes, judged.fails)
-				continue
-			}
-			for _, word := range row.fails {
-				if !strings.Contains(judged.fails[0], word) {
-					t.Errorf("%s (ten times %t) was judged %q, which does not name %q", row.name, tenTimes, judged.fails[0], word)
-				}
-			}
+			judgedOne(t, fmt.Sprintf("%s (ten times %t)", row.name, tenTimes), "judged", judged.fails, fails)
+			judgedOne(t, fmt.Sprintf("%s (ten times %t)", row.name, tenTimes), "recorded", judged.records, recorded)
+		}
+	}
+}
+
+// judgedOne fails t unless lines, what a read was judged or recorded, is one line naming each of
+// words, or none where words is nil.
+func judgedOne(t *testing.T, read, how string, lines, words []string) {
+	t.Helper()
+	if words == nil {
+		if len(lines) != 0 {
+			t.Errorf("%s was %s %q; want none", read, how, lines)
+		}
+		return
+	}
+	if len(lines) != 1 {
+		t.Errorf("%s was %s %q; want one line", read, how, lines)
+		return
+	}
+	for _, word := range words {
+		if !strings.Contains(lines[0], word) {
+			t.Errorf("%s was %s %q, which does not name %q", read, how, lines[0], word)
+		}
+	}
+}
+
+// TestAtTenTimesAReadOfAMarkedCutHoldsItsServerTimeWithItsDatabaseTimeInside: at ten times the
+// stated rate a read of a marked cut's first paint, made before the fold or after it, holds the
+// first paint's 0.4 s of server time, with its database time counted inside it, and no bound of
+// its own on its database time (INFRA-6238 Verification v15 k3). So t2's fallback read with every
+// eval marked, at 166.51 ms of database time and 334 ms of server time, passes there, its database
+// time printed on a RECORD line beside the 150 ms the stated rate holds it to, and the same read
+// at 401 ms of server time fails; at the stated rate the same read fails on its 150 ms.
+func TestAtTenTimesAReadOfAMarkedCutHoldsItsServerTimeWithItsDatabaseTimeInside(t *testing.T) {
+	t.Parallel()
+	read := func(serverMs float64, painted bool) staleRead {
+		name := "list-84d-compare-stale-all"
+		if painted {
+			name += "-ready"
+		}
+		return staleRead{check: "k16 fallback", name: name, node: "node-2", against: "the read of the stored figures with no mark",
+			line: "k16 fallback case=" + name + " marked_evals=all", dbMs: 166.51, budgetMs: budget84Ms,
+			serverMs: serverMs, serverBudgetMs: budgetServerMs, painted: painted, equal: true}
+	}
+	for _, painted := range []bool{false, true} {
+		when := "a read made before the fold"
+		if painted {
+			when = "a read made after the fold"
+		}
+		judged := &report{prefix: "RESULT", tenTimes: true}
+		judgeStaleReads(judged, false, []staleRead{read(334, painted)})
+		judgedOne(t, when+" at ten times, at 166.51 ms of database time and 334 ms of server time", "judged", judged.fails, nil)
+		judgedOne(t, when+" at ten times, at 166.51 ms of database time and 334 ms of server time", "recorded", judged.records,
+			[]string{"166.51 ms of database time", "150 ms at the stated run rate", "node-2"})
+
+		judged = &report{prefix: "RESULT", tenTimes: true}
+		judgeStaleReads(judged, false, []staleRead{read(401, painted)})
+		judgedOne(t, when+" at ten times, at 401 ms of server time", "judged", judged.fails, []string{"401 ms of server time", "400 ms", "node-2"})
+
+		judged = &report{prefix: "RESULT"}
+		judgeStaleReads(judged, false, []staleRead{read(334, painted)})
+		judgedOne(t, when+" at the stated rate, at 166.51 ms of database time", "judged", judged.fails, []string{"166.51 ms of database time", "150 ms", "node-2"})
+		judgedOne(t, when+" at the stated rate, at 166.51 ms of database time", "recorded", judged.records, nil)
+	}
+}
+
+// TestAServedReadThatMeetsAMarkTheBootLeftIsJudgedByTheSameBounds: the boot folds the first paint
+// of every marked cut, those its rename pass marks naming every eval among them, but gives up after
+// cmd/dispatch's firstPaintBootTimeout and serves anyway, so a served read can meet a mark the
+// boot left. That read holds the bounds of any read before a first paint (INFRA-6238 Verification
+// v15 k3): only a read made before Serve is not timed. The fallback's read under its mark naming
+// every eval, made before the fold, stands for it: at the stated rate g1's 170.64 ms of database
+// time fails its 150 ms; at ten times the stated rate it passes within 0.4 s of server time, its
+// database time a RECORD line, and fails over it.
+func TestAServedReadThatMeetsAMarkTheBootLeftIsJudgedByTheSameBounds(t *testing.T) {
+	t.Parallel()
+	bootLeft := func(dbMs, serverMs float64) staleRead {
+		return staleRead{check: "k16 fallback", name: "list-84d-compare-stale-all", node: "node-1", against: "the read of the stored figures with no mark",
+			line: "k16 fallback case=list-84d-compare-stale-all marked_evals=all", dbMs: dbMs, budgetMs: budget84Ms,
+			serverMs: serverMs, serverBudgetMs: budgetServerMs, equal: true}
+	}
+	for _, row := range []struct {
+		name            string
+		tenTimes        bool
+		read            staleRead
+		fails, recorded []string
+	}{
+		{"at the stated rate, at 170.64 ms of database time", false, bootLeft(170.64, 334),
+			[]string{"list-84d-compare-stale-all", "before its cut's first paint was folded", "170.64 ms", "150 ms", "node-1"}, nil},
+		{"at the stated rate, within every bound", false, bootLeft(120, 300), nil, nil},
+		{"at ten times the stated rate, at 170.64 ms of database time and 334 ms of server time", true, bootLeft(170.64, 334), nil,
+			[]string{"list-84d-compare-stale-all", "before its cut's first paint was folded", "170.64 ms", "150 ms"}},
+		{"at ten times the stated rate, at 410 ms of server time", true, bootLeft(120, 410),
+			[]string{"list-84d-compare-stale-all", "before its cut's first paint was folded", "410 ms", "400 ms", "node-1"}, nil},
+	} {
+		judged := &report{prefix: "RESULT", tenTimes: row.tenTimes}
+		judgeStaleReads(judged, false, []staleRead{row.read})
+		judgedOne(t, "a served read that meets the boot's mark of every eval "+row.name, "judged", judged.fails, row.fails)
+		judgedOne(t, "a served read that meets the boot's mark of every eval "+row.name, "recorded", judged.records, row.recorded)
+	}
+}
+
+// TestTheOpenP0ReadIsARecordAtThisSlice: k13's open-P0 read, the unowned-P0 list that k13 held to
+// issues_open_p0 alone, prints as a RECORD line after its plan and fails nothing at this slice
+// (INFRA-6238 Verification v14 k3), in this head's arm and in head mode's main arm, whatever its
+// plan shows. g1's plan of main's read since #5854, which seeds from issues_open_p0 and
+// issues_done_p0 and descends the issue tree by a hash join over a sequential scan of issues, is
+// recorded with what it shows, in both arms; so is a plan through issues_open_p0 alone.
+func TestTheOpenP0ReadIsARecordAtThisSlice(t *testing.T) {
+	descent := `Sort  (cost=27811.67..27811.67 rows=1 width=68) (actual time=9.201..9.207 rows=20.00 loops=1)
+  Sort Key: p0.number
+  CTE p0
+    ->  Recursive Union  (cost=0.14..27694.53 rows=4685 width=250) (actual time=0.020..8.745 rows=687.00 loops=1)
+          ->  Append  (cost=0.14..711.73 rows=655 width=200) (actual time=0.018..1.038 rows=655.00 loops=1)
+                ->  Index Scan using issues_open_p0 on issues c  (cost=0.14..132.88 rows=175 width=250) (actual time=0.018..0.403 rows=210.00 loops=1)
+                ->  Index Scan using issues_done_p0 on issues c_1  (cost=0.27..575.58 rows=480 width=250) (actual time=0.016..0.580 rows=445.00 loops=1)
+          ->  Hash Join  (cost=2502.98..2693.60 rows=403 width=250) (actual time=3.619..3.705 rows=16.00 loops=2)
+                Hash Cond: (d.key = c_2.parent_key)
+                ->  WorkTable Scan on p0 d  (cost=0.00..147.38 rows=2183 width=36) (actual time=0.001..0.051 rows=343.50 loops=2)
+                ->  Hash  (cost=2478.63..2478.63 rows=1948 width=256) (actual time=7.200..7.201 rows=683.00 loops=1)
+                      ->  Seq Scan on issues c_2  (cost=0.00..2478.63 rows=1948 width=256) (actual time=0.012..6.818 rows=1948.00 loops=1)
+                            Filter: (priority IS NULL)
+  ->  CTE Scan on p0  (cost=0.00..117.12 rows=1 width=68) (actual time=0.040..9.187 rows=20.00 loops=1)
+        Filter: ((claimed_by IS NULL) AND (route IS NULL) AND (status <> 'done'::text) AND (project_key = 'INFRA'::text))`
+	openAlone := `Sort  (cost=8.17..8.18 rows=1 width=68)
+  Sort Key: number
+  ->  Index Scan using issues_open_p0 on issues  (cost=0.14..8.16 rows=1 width=68)
+        Filter: ((claimed_by IS NULL) AND (route IS NULL) AND (project_key = 'INFRA'::text))`
+	for _, row := range []struct {
+		name, tag, plan string
+		count           int
+		want            string
+	}{
+		{"this head's plan of the descent, which reads issues by a sequential scan", " run=1", descent, 20,
+			"RECORD run=1 k13 unowned_p0 project=INFRA count=20 uses_issues_open_p0=true uses_issues_done_p0=true seq_scan_of_issues=true\n"},
+		{"the main arm's plan of the descent", " arm=main run=1", descent, 20,
+			"RECORD arm=main run=1 k13 unowned_p0 project=INFRA count=20 uses_issues_open_p0=true uses_issues_done_p0=true seq_scan_of_issues=true\n"},
+		{"a plan through issues_open_p0 alone", " run=1", openAlone, 3,
+			"RECORD run=1 k13 unowned_p0 project=INFRA count=3 uses_issues_open_p0=true uses_issues_done_p0=false seq_scan_of_issues=false\n"},
+	} {
+		judged := &report{prefix: "RESULT", tag: row.tag}
+		lines := printed(t, func() { recordOpenP0(judged, "INFRA", row.count, row.plan) })
+		if lines != row.want || len(judged.fails) != 0 || len(judged.records) != 1 {
+			t.Errorf("%s printed %q, judged %q and recorded %q; want the one line %q and no failure", row.name, lines, judged.fails, judged.records, row.want)
 		}
 	}
 }

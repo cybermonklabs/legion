@@ -35,8 +35,9 @@
 #                  failure day added to the history, the Delivery timeline's first paint once more,
 #                  as many times as EVALBENCH_PAINT_RUNS names, once where it names none
 #                  (run.sh's failure-day); then the main arm, last (below): the Delivery group
-#                  as many times as the head's paint, of main at EVALBENCH_BASE, and k3's
-#                  judgement of the head's Delivery reads beside main's
+#                  as many times as the head's paint, of main at EVALBENCH_BASE, k13's open-P0
+#                  read of main's database as a record, and k3's judgement of the head's Delivery
+#                  reads beside main's
 #   job.sh base    the base's first paint (k8's size control and its record of the base's database
 #                  time, and k13's negative control), the base being main at
 #                  the commit this head merges: envoy-dispatch built at EVALBENCH_BASE, its
@@ -72,10 +73,14 @@
 # it lacks, so the main arm fails before it measures. `measure compare` then fails a Delivery read,
 # or the group's sum, whose median database time over the head's runs is above the largest of
 # main's runs, naming the read, both times, the base and the node, and prints both arms' times on a
-# RESULT line beside them. Slice 9 makes the group a gate again. The main arm runs after the failure
-# day, last, so every measurement of the head is made, as the first requests after its restart,
-# before the main arm starts, on a Postgres that holds the head's database alone: the head's
-# database is dropped once the head's measurements end, and main's is created and loaded only then.
+# RESULT line beside them. Slice 9 makes the group a gate again. After its first paint the main arm
+# also prints k13's open-P0 read (measure's openP0Record) of main's database, its plan and a RECORD
+# line, as the head's first run prints its own, so the two arms' plans stand side by side; what a
+# plan shows fails no run at this slice (INFRA-6238 Verification v14 k3). The main arm runs after
+# the failure day, last, so every measurement of the head is made, as the first requests after its
+# restart, before the main arm starts, on a Postgres that holds the head's database alone: the
+# head's database is dropped once the head's measurements end, and main's is created and loaded
+# only then.
 #
 # Environment:
 #   EVALBENCH_WORK         scratch for everything the run writes (required)

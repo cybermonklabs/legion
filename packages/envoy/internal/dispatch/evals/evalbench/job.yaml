@@ -11,10 +11,11 @@
 # holds their lock for as long as it runs. MODE is head (this commit's first paint, 8 times, each
 # after a fresh start of the server, k2, k13, k16 with its held writes, and the Delivery timeline's
 # first paint over the history and again over it with INFRA's worst day of deploy failures added,
-# then the Delivery group 8 times of main at BASE, k3's main arm, below) or base (the base's
-# Delivery page over the same two histories, k8's size control and its record of the base's
-# database time, and k13's negative control). BASE is the base: main at the commit COMMIT merges,
-# `git merge-base <COMMIT> origin/main`, which both modes build and load (job.sh).
+# then the Delivery group 8 times of main at BASE and k13's open-P0 read of main's database, k3's
+# main arm, below) or base (the base's Delivery page over the same two histories, k8's size control
+# and its record of the base's database time, and k13's negative control). BASE is the base: main
+# at the commit COMMIT merges, `git merge-base <COMMIT> origin/main`, which both modes build and
+# load (job.sh).
 #
 # The Delivery group (the Delivery timeline's reads of GET /api/v1/delivery/timeline and GET
 # /api/v1/delivery/measures, which Slice 9 of #3976 replaces) is a record at this slice that fails
@@ -27,6 +28,12 @@
 # or the group's sum, whose median database time at the head is above the largest of main's 8
 # runs; the RESULT line prints both arms' times, BASE and the node, whose machine type the launcher
 # records beside the log (below). Slice 9 makes the group a gate again.
+#
+# k13's open-P0 read (the unowned-P0 list, which k13 held to issues_open_p0 alone) prints its plan
+# and a RECORD line of what the plan shows, in head mode and in its main arm, and fails no run at
+# this slice (INFRA-6238 Verification v14 k3): INFRA-2916's k13 moved that rule to INFRA-5573's own
+# tests, and main's #5854 changed the read to seed from issues_open_p0 and issues_done_p0 and
+# descend the issue tree.
 #
 # The log of the `driver` container is the evidence: judge it by its RESULT and FAIL lines and its
 # closing SHAPE and VERDICT lines, never by the Job's phase. The bench rule
@@ -47,7 +54,8 @@
 # other shape it reads record, and at any other scale smoke, which shows the script and its rules
 # work and judges no budget. At TEN_TIMES=1 a database time over a budget stated at the stated rate
 # prints a RECORD line, which no verdict counts, while the first paint's server time and body, the
-# reads of a marked cut's first paint and k3's judgement of the Delivery group beside main still
+# server time of the reads of a marked cut's first paint, which counts their database time inside
+# it (INFRA-6238 Verification v15 k3), and k3's judgement of the Delivery group beside main still
 # fail (measure's -ten-times). The container exits 0 once it has printed that verdict, FAIL lines
 # or not, so a failed check never runs the hour-long measurement again; only a pod that ends before
 # its verdict (a lost machine, an eviction, a failed clone) is retried.
