@@ -15,9 +15,11 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -481,7 +483,8 @@ func settleReturnedAskBlockWhileClosed(t *testing.T) (*Service, string, model.Ac
 
 // newClosedAskServiceOnFake is a document service on a new database and document whose clock is a
 // clocktest fake with an hour's settle delay, so a settlement timer fires only when the test moves
-// the fake past the deadline it was armed for.
+// the fake past the deadline it was armed for. Cleanup shuts the service down through
+// docstest.Shutdown, so a shutdown that never returns fails the test by name.
 func newClosedAskServiceOnFake(t *testing.T) (*Service, string, *clocktest.Fake) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -489,7 +492,12 @@ func newClosedAskServiceOnFake(t *testing.T) (*Service, string, *clocktest.Fake)
 	fake := clocktest.New(time.Now())
 	deps := testServiceDeps(database)
 	deps.Clock, deps.Settle = fake, time.Hour
-	service := newSeamService(t, deps)
+	service := New(deps)
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
 	service.SetFormGate(formKept)
 	return service, artifactID, fake
 }
