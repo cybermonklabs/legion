@@ -497,6 +497,62 @@ test("a priority pick from the column head that Dispatch refuses after the reade
   }
 });
 
+// The same pick, refused while its question is still in the column: the head shows the refusal,
+// and the reader then selects the next row. The control goes with its question, so the refusal
+// must stay where the reader can see it after the control closes, as it does for a refusal that
+// lands after the selection moved.
+// SLOW(>=2s): two questions seeded, a refusal shown in the head, a selection change and a retry read back.
+test("a priority pick from the column head that Dispatch refuses before the reader selects the next row still shows its refusal after the selection moves", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const nextIssue = await createIssue({ project: "CORE", title: "Flag default" });
+  const nextAsk = await createAsk(
+    nextIssue.key,
+    { question: "Should the flag default to off?" },
+    session
+  );
+  const issue = await createIssue({ project: "CORE", title: "Flag rollout" });
+  await patchIssue(issue.key, { priority: 3 });
+  // The newer question comes first, irrespective of the priority the reader picks.
+  const ask = await createAsk(issue.key, { question: "Should we roll out the flag?" }, session);
+  const reason = "The rollout priority could not be saved.";
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const path = `/api/v1/issues/${issue.key}`;
+    let refused = false;
+    await page.route(`**${path}`, (route) => {
+      if (route.request().method() !== "PATCH" || refused) return route.fallback();
+      refused = true;
+      return route.fulfill({ json: { code: "ISSUE_INPUT", error: reason }, status: 422 });
+    });
+
+    await page.goto(`${INBOX}&group=none&sort=newest`);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", ask.id);
+    const head = await headControls(page);
+    const refusal = answerTo(page, "PATCH", path);
+    await head.getByRole("combobox", { name: `Priority of ${issue.key}` }).selectOption("1");
+    expect((await refusal).status()).toBe(422);
+    await expect(head.getByText(`Could not update the priority of ${issue.key}.`)).toBeVisible();
+
+    await page.keyboard.press("j");
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", nextAsk.id);
+    await expect(head.getByRole("combobox", { name: `Priority of ${issue.key}` })).toHaveCount(0);
+    expect((await getIssue(issue.key)).priority).toBe(3);
+
+    // The refused pick is still on the page once its control has left the head.
+    const failed = pendingWrites(page).getByRole("listitem").filter({ hasText: reason });
+    await expect(failed).toContainText(`${issue.key} set to P1`);
+    await failed.getByRole("button", { exact: true, name: "Retry" }).click();
+    await expect.poll(async () => (await getIssue(issue.key)).priority).toBe(1);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", nextAsk.id);
+  } finally {
+    await alice.close();
+  }
+});
+
 // The head's Open page opens the document a question is about, at the section the column is
 // opened at: a decision block's document at the heading above the block, or at the block where no
 // heading stands above it; an approval request's document at its top; the quoted document at the
