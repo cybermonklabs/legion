@@ -69,17 +69,18 @@ import { useShortcutHelpOpener } from "./shortcut-help-opener";
  * as the row does; More is drawn as the active control is where that control is in it, and where
  * every control fits no More is drawn. The open words box, and the version control while its
  * panel is open, stay on the row, at its end before More, and the controls before them that then
- * do not fit move into More. Which controls move is `row-fit.ts`'s, from the widths they measure,
- * so the row never wraps, never runs past its end, and no control is drawn over another. Below
- * 1280 px - R2's 1024 px and every width between, where the row of five, before Dashboard and
- * Documents, and the small controls measured up to 47 px wider than the row at 1025 px with a
- * view on - and at any width where not even the row's first control fits beside More, it is one
- * control naming the one on, with its signal if drawn, which opens a menu of the eight, each a
- * `menuitemradio` that says whether it is the one on; below 1024 px the Outline control stands
- * beside it (R2, R14). The one control and More are WAI-ARIA menu buttons: Enter, Space, Down and
- * Up open the menu, the one control's with the focus on the view that is on and More's on its
- * first item; Up and Down move in it, wrapping, and Home and End go to its ends; Escape closes it
- * and gives the focus back to its control, and Tab closes it.
+ * do not fit move into More. Which controls move is `row-fit.ts`'s, from the widths they measure
+ * and the room the row has left of Details' drawer while it is open, which is drawn over the
+ * row's end, so the row never wraps, never runs past its end or under the drawer, and no control
+ * is drawn over another. Below 1280 px - R2's 1024 px and every width between, where the row of
+ * five, before Dashboard and Documents, and the small controls measured up to 47 px wider than
+ * the row at 1025 px with a view on - and at any width where not even the row's first control
+ * fits beside More, it is one control naming the one on, with its signal if drawn, which opens a
+ * menu of the eight, each a `menuitemradio` that says whether it is the one on; below 1024 px the
+ * Outline control stands beside it (R2, R14). The one control and More are WAI-ARIA menu
+ * buttons: Enter, Space, Down and Up open the menu, the one control's with the focus on the view
+ * that is on and More's on its first item; Up and Down move in it, wrapping, and Home and End go
+ * to its ends; Escape closes it and gives the focus back to its control, and Tab closes it.
  */
 export function IssuePresets({
   active,
@@ -174,6 +175,9 @@ export function IssuePresets({
     ...(wordsCaret || (filter ?? "") !== "" ? ["filter"] : []),
   ]);
   const drawsRow = row && !fit.one;
+  // From 1280 px the row keeps clear the end Details' drawer stands over, so More, or the one
+  // control's small controls, stand left of it.
+  const clearOfDetails = row && fit.covered > 0 ? { paddingRight: fit.covered } : undefined;
   const inMore = (name: RowName) => drawsRow && fit.moved.includes(name);
   // More, the row's menu button at its very end, which takes the focus back as the one control
   // does.
@@ -462,7 +466,12 @@ export function IssuePresets({
     return (
       // The prototype's `#viewbar`: the one control and Outline on one line, 8 px above and
       // below, and from 761 px the small controls at its right end.
-      <div className="flex min-w-0 items-center gap-2 py-2" ref={wrapper} {...filterRow}>
+      <div
+        className="flex min-w-0 items-center gap-2 py-2"
+        ref={wrapper}
+        style={clearOfDetails}
+        {...filterRow}
+      >
         {/* Named by what it draws - "Spec 21" - since the signal is inside this control and
             nothing holds it to a name of its own (WCAG 2.5.3). */}
         <div
@@ -552,7 +561,12 @@ export function IssuePresets({
   }
 
   return (
-    <div className="relative flex min-w-0 items-end gap-x-2" ref={wrapper} {...filterRow}>
+    <div
+      className="relative flex min-w-0 items-end gap-x-2"
+      ref={wrapper}
+      style={clearOfDetails}
+      {...filterRow}
+    >
       <div
         aria-label={CONTROL_LABELS.presets}
         className="flex min-w-0 flex-1 items-end gap-0.5"

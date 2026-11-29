@@ -17,6 +17,7 @@ import { artifact, issueDetails } from "./decisions-filter/decisions-fixtures";
 import { IssuePresets, WORDS_BOX, WORDS_FILTER_ATTRIBUTE } from "./IssuePresets";
 import { FILTER_ROW_ATTRIBUTE } from "./identity-block";
 import { presetPath } from "./issue-address";
+import { DETAILS_ATTRIBUTE, MarginSlotProvider } from "./margin-slot";
 import { CONTROL_LABELS, PRESET_NAMES, PRESET_ORDER, type Preset } from "./page-words";
 import { type Filter, isFilter, type PresetSignal } from "./presets";
 import { IN_MORE, ROW_CONTROL_ATTRIBUTE, ROW_MORE_ATTRIBUTE } from "./row-fit";
@@ -1150,12 +1151,19 @@ const MORE_WIDTH = 60;
 /** Has `getBoundingClientRect` answer the view row `room` px across, its controls and More at
  *  `ROW_WIDTHS`' widths, each read at its call, and every other element with the empty box the
  *  DOM gives it, as `IssueHeader.test.tsx`'s `layOutLabels` lays out the header's labels, which
- *  the unit DOM does not. Stubbed on Element, the prototype that owns the method. Answers the
- *  restore. */
-function layOutRow(room: number): () => void {
+ *  the unit DOM does not. Details' drawer, where one is drawn, stands `details` px wide at the
+ *  row's right end, the window's whole height, while it is shown, and is 0 by 0 while it is
+ *  `hidden`, as a browser lays it out (`margin/Margin.tsx`). Stubbed on Element, the prototype
+ *  that owns the method. Answers the restore. */
+function layOutRow(room: number, details = 0): () => void {
   const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
+    if (this.matches(`aside[${DETAILS_ATTRIBUTE}]`)) {
+      return this instanceof HTMLElement && this.hidden
+        ? new DOMRect()
+        : new DOMRect(room - details, 0, details, 900);
+    }
     if (this.matches(`[${FILTER_ROW_ATTRIBUTE}]`)) return new DOMRect(0, 0, room, 35);
     if (this.matches(`[${ROW_MORE_ATTRIBUTE}]`)) return new DOMRect(0, 0, MORE_WIDTH, 35);
     const name = this.getAttribute(ROW_CONTROL_ATTRIBUTE);
@@ -1167,14 +1175,17 @@ function layOutRow(room: number): () => void {
 }
 
 /** Where the view row draws its controls from 1280 px, by the name each carries for the fit: the
- *  controls on the row and those in More, each in the row's order, and More itself. The unit DOM
- *  applies no class, so a control in More, which `IN_MORE`'s classes hide in a browser, and More
- *  where nothing is in it, are read by those classes. */
-function rowPlaces(container: HTMLElement): {
+ *  controls on the row and those in More, each in the row's order, and More itself. */
+interface RowPlaces {
   readonly inMore: readonly string[];
   readonly more: "drawn" | "mounted, not drawn" | "missing";
   readonly onRow: readonly string[];
-} {
+}
+
+/** `RowPlaces` of the row `container` draws. The unit DOM applies no class, so a control in More,
+ *  which `IN_MORE`'s classes hide in a browser, and More where nothing is in it, are read by those
+ *  classes. */
+function rowPlaces(container: HTMLElement): RowPlaces {
   const hidden = (element: Element) =>
     IN_MORE.split(" ").every((name) => element.classList.contains(name));
   const named = (element: Element) => element.getAttribute(ROW_CONTROL_ATTRIBUTE) ?? "";
@@ -1191,6 +1202,67 @@ function rowPlaces(container: HTMLElement): {
 function moreControl(): HTMLElement {
   return screen.getByRole("button", { name: CONTROL_LABELS.more });
 }
+
+/** Details' drawer as the shell draws it on the new page (`margin/Margin.tsx`): an `aside` drawn
+ *  over the page at the window's right edge, `hidden` while it is shut, under the drawer the shell
+ *  holds open or shut (`margin-slot.tsx`), around `children`. */
+function DetailsOver({ children, open }: { children: ReactNode; open: boolean }): ReactNode {
+  return (
+    <MarginSlotProvider drawer={{ open, setOpen: () => undefined, setPage: () => undefined }}>
+      {children}
+      <aside aria-label="Details" hidden={!open} {...{ [DETAILS_ATTRIBUTE]: "" }} />
+    </MarginSlotProvider>
+  );
+}
+
+// Part N's R4: "a press lands on the control under it". Details is drawn over the page at its
+// right edge, not beside it, so the row is as wide with it open as shut: while it is open the
+// row's room ends where Details begins, the controls that would stand under it move into More,
+// and the row keeps its end clear, so More stands left of the drawer. Shut, they come back. The
+// row is laid out 900 px across, where the eight toggles fit beside More and the version control
+// and Filter do not; Details, 200 px wide, leaves it 700 px.
+test("with Details open over the row's end, the controls under it move into More, and come back as it shuts", () => {
+  const restoreLayout = layOutRow(900, 200);
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const drawn = (open: boolean): ReactNode => (
+    <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
+      <DetailsOver open={open}>
+        <IssuePresets
+          active="spec"
+          filter=""
+          issueKey="CORE-1"
+          onFilterChange={() => undefined}
+          signals={SIGNALS}
+          toolbar={<span>the version control</span>}
+        />
+      </DetailsOver>
+    </MemoryRouter>
+  );
+  const view = render(drawn(false));
+  const row = () => view.container.querySelector<HTMLElement>(`[${FILTER_ROW_ATTRIBUTE}]`);
+  try {
+    const shut: RowPlaces = {
+      inMore: ["version", "filter"],
+      more: "drawn",
+      onRow: [...PRESET_ORDER],
+    };
+    expect(rowPlaces(view.container), "with Details shut").toEqual(shut);
+    view.rerender(drawn(true));
+    expect(rowPlaces(view.container), "with Details open over the row's end").toEqual({
+      inMore: ["threads", "documents", "version", "filter"],
+      more: "drawn",
+      onRow: PRESET_ORDER.slice(0, -2),
+    });
+    expect(row()?.style.paddingRight, "the row draws its end under Details").toBe("200px");
+    view.rerender(drawn(false));
+    expect(rowPlaces(view.container), "with Details shut again").toEqual(shut);
+    expect(row()?.style.paddingRight, "the row keeps an end clear with Details shut").toBe("");
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+    restoreLayout();
+  }
+});
 
 // Part N's R4 under root R2's rule: from 1280 px the controls that do not fit move into More, and
 // each opens from More's menu as it does from the row - the version control its picker. Its item
