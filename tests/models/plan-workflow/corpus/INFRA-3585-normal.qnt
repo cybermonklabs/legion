@@ -9,7 +9,7 @@ module corpus_INFRA_3585_normal {
   import plan_form.shape from "../plan_form"
 
   pure val PLAN: Plan = {
-    name: "INFRA-3585-normal", ntasks: 4, nsteps: 6,
+    name: "INFRA-3585-normal",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #worker-binding
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #database-reader

@@ -5,7 +5,7 @@ module plan_form {
     parent: int, sub: bool, subAgent: int, needs: Set[int], merges: bool,
     attests: Set[int], hasAttests: bool, added: bool
   }
-  type Plan = { name: str, ntasks: int, nsteps: int, tasks: int -> TaskDef, steps: int -> StepDef }
+  type Plan = { name: str, tasks: int -> TaskDef, steps: int -> StepDef }
   type Shape = {
     tasks: int, parts: int, depth: int, steps: int, sharedKeys: int,
     separateMerges: int, longestChain: int

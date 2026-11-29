@@ -9,7 +9,7 @@ module corpus_INFRA_4681_speed {
   import plan_form.shape from "../plan_form"
 
   pure val PLAN: Plan = {
-    name: "INFRA-4681-speed", ntasks: 8, nsteps: 14,
+    name: "INFRA-4681-speed",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #env
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #membership

@@ -6,7 +6,7 @@ module plans_sim12 {
   import plan_form.* from "../plan_form"
 
   pure val p0: Plan = {
-    name: "p0", ntasks: 19, nsteps: 28,
+    name: "p0",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -60,7 +60,7 @@ module plans_sim12 {
     )
   }
   pure val p1: Plan = {
-    name: "p1", ntasks: 17, nsteps: 28,
+    name: "p1",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: true, subAgent: 1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -112,7 +112,7 @@ module plans_sim12 {
     )
   }
   pure val p2: Plan = {
-    name: "p2", ntasks: 17, nsteps: 26,
+    name: "p2",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -162,7 +162,7 @@ module plans_sim12 {
     )
   }
   pure val p3: Plan = {
-    name: "p3", ntasks: 16, nsteps: 26,
+    name: "p3",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(3), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -211,7 +211,7 @@ module plans_sim12 {
     )
   }
   pure val p4: Plan = {
-    name: "p4", ntasks: 19, nsteps: 26,
+    name: "p4",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -263,7 +263,7 @@ module plans_sim12 {
     )
   }
   pure val p5: Plan = {
-    name: "p5", ntasks: 18, nsteps: 28,
+    name: "p5",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(0), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -316,7 +316,7 @@ module plans_sim12 {
     )
   }
   pure val p6: Plan = {
-    name: "p6", ntasks: 16, nsteps: 26,
+    name: "p6",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: true, subAgent: 1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -365,7 +365,7 @@ module plans_sim12 {
     )
   }
   pure val p7: Plan = {
-    name: "p7", ntasks: 19, nsteps: 26,
+    name: "p7",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: true, subAgent: 1, needs: Set(), merges: true, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -417,7 +417,7 @@ module plans_sim12 {
     )
   }
   pure val p8: Plan = {
-    name: "p8", ntasks: 21, nsteps: 32,
+    name: "p8",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: 16, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -477,7 +477,7 @@ module plans_sim12 {
     )
   }
   pure val p9: Plan = {
-    name: "p9", ntasks: 16, nsteps: 26,
+    name: "p9",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -526,7 +526,7 @@ module plans_sim12 {
     )
   }
   pure val p10: Plan = {
-    name: "p10", ntasks: 18, nsteps: 24,
+    name: "p10",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: true, subAgent: 1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -575,7 +575,7 @@ module plans_sim12 {
     )
   }
   pure val p11: Plan = {
-    name: "p11", ntasks: 19, nsteps: 28,
+    name: "p11",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -629,7 +629,7 @@ module plans_sim12 {
     )
   }
   pure val p12: Plan = {
-    name: "p12", ntasks: 18, nsteps: 28,
+    name: "p12",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: 11, sub: false, subAgent: -1, needs: Set(3), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -682,7 +682,7 @@ module plans_sim12 {
     )
   }
   pure val p13: Plan = {
-    name: "p13", ntasks: 17, nsteps: 26,
+    name: "p13",
     tasks: Map(
       0 -> { parent: -1, sub: true, subAgent: 1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: 0, sub: false, subAgent: -1, needs: Set(), merges: true, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -732,7 +732,7 @@ module plans_sim12 {
     )
   }
   pure val p14: Plan = {
-    name: "p14", ntasks: 16, nsteps: 26,
+    name: "p14",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -781,7 +781,7 @@ module plans_sim12 {
     )
   }
   pure val p15: Plan = {
-    name: "p15", ntasks: 19, nsteps: 28,
+    name: "p15",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: 13, sub: false, subAgent: -1, needs: Set(5), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -835,7 +835,7 @@ module plans_sim12 {
     )
   }
   pure val p16: Plan = {
-    name: "p16", ntasks: 16, nsteps: 26,
+    name: "p16",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -884,7 +884,7 @@ module plans_sim12 {
     )
   }
   pure val p17: Plan = {
-    name: "p17", ntasks: 18, nsteps: 28,
+    name: "p17",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: true, subAgent: 1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -937,7 +937,7 @@ module plans_sim12 {
     )
   }
   pure val p18: Plan = {
-    name: "p18", ntasks: 19, nsteps: 30,
+    name: "p18",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -993,7 +993,7 @@ module plans_sim12 {
     )
   }
   pure val p19: Plan = {
-    name: "p19", ntasks: 19, nsteps: 26,
+    name: "p19",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: 16, sub: true, subAgent: 1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1

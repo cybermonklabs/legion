@@ -7,7 +7,7 @@ module examples {
   }
   pure def sd(t: int, g: int, role: Role, a: int): StepDef = { task: t, pos: g, role: role, agent: a }
   pure def example(name: str, tasks: int -> TaskDef, steps: int -> StepDef): Plan = {
-    name: name, ntasks: tasks.keys().size(), nsteps: steps.keys().size(), tasks: tasks, steps: steps
+    name: name, tasks: tasks, steps: steps
   }
 
   // Root Design, "An example with five tasks": A, B, C, D, E.
@@ -124,7 +124,7 @@ module examples {
   // A fixture: Legion's own actions run to quiescence before an agent, the environment or the owner
   // acts (workflow.qnt, `othersMayAct`), as in the reduced half of faults_test.qnt, which runs each
   // fault test reduced and unreduced; `stopped-by-owner` runs every interleaving. Its name is what a
-  // fault's patch sets FOCUS to (drop.qnt; gen/faults.ts `FIXTURE_OF`).
+  // fault's patch sets FOCUS to (drop.qnt; the fault's `fixture` in gen/faults.ts).
   pure def fixture(name: str, p: Plan, text: str, bounds: Bounds, twins: Set[str]): Setup =
     { name: name, plan: p, text: text, bounds: bounds, reduce: true, twins: twins }
 

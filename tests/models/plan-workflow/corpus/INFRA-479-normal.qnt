@@ -14,7 +14,7 @@ module corpus_INFRA_479_normal {
   // Added part: task 23 under task 12 (#l-cutover), because it merges by itself.
   // Added part: task 24 under task 17 (#a-cutover), because it merges by itself.
   pure val PLAN: Plan = {
-    name: "INFRA-479-normal", ntasks: 25, nsteps: 46,
+    name: "INFRA-479-normal",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #owner-settings
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: true, attests: Set(), hasAttests: false, added: false }, // #l-workflows

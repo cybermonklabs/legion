@@ -1,4 +1,4 @@
-# refuse-unattested (R14): a plan with an implementation task that no step attests is refused. Dropping it breaks attestedDone. Its runs start from the fixture no-attester.
+# refuse-unattested (R14, R24): a plan with an implementation task that no step attests is refused. Dropping it breaks attestedDone. Its runs start from the fixture no-attester.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
 @@ -6,4 +6,4 @@

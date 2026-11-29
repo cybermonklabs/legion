@@ -1,9 +1,9 @@
-import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { expect, test } from "bun:test";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   allowedGroupMasks,
+  allPermutations,
   canonicalise,
   countByBurnside,
   countFamily,
@@ -20,56 +20,15 @@ import {
   permuteBasePlan,
   samplePlans,
   shapeEquals,
+  writeCommand,
   writeFamily,
 } from "./families";
-import {
-  CORPUS_DIR,
-  firstDifference,
-  type Plan,
-  planOf,
-  type StepDef,
-  shape,
-  type TaskDef,
-} from "./plans";
+import { CORPUS_DIR, type Plan, planOf, type StepDef, shape, type TaskDef } from "./plans";
+import { expectCommitted, scratchDirectories } from "./testing";
 
-const scratchDirectories: string[] = [];
+const scratch = scratchDirectories("plan-families-");
 
-afterEach(async () => {
-  await Promise.all(
-    scratchDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true }))
-  );
-});
-
-async function scratch() {
-  const directory = await mkdtemp(join(tmpdir(), "plan-families-"));
-  scratchDirectories.push(directory);
-  return directory;
-}
-
-function allPerms(n: number): number[][] {
-  const out: number[][] = [];
-  const a = Array.from({ length: n }, (_, i) => i);
-  const c = new Array<number>(n).fill(0);
-  out.push([...a]);
-  let i = 0;
-  while (i < n) {
-    if (c[i] < i) {
-      const s = i % 2 === 0 ? 0 : c[i];
-      const tmp = a[s];
-      a[s] = a[i];
-      a[i] = tmp;
-      out.push([...a]);
-      c[i]++;
-      i = 0;
-    } else {
-      c[i] = 0;
-      i++;
-    }
-  }
-  return out;
-}
-
-test("full-bound counter reproduces the first model's numbers and count_plans.py exactly", () => {
+test("full-bound counter reproduces the first model's numbers", () => {
   const flat = (tasks: number, steps: number, roles: string): FamilySpec => ({
     tasks,
     steps,
@@ -93,7 +52,7 @@ test("full-bound counter reproduces the first model's numbers and count_plans.py
   expect(countLabelledExact({ ...flat(3, 5, "ITRA"), keys: "fresh" })).toBe(992_438_017n);
 
   // Full CI bound with up to 1 sub-owner
-  expect(countLabelledExact(fullBoundSpec(FAMILIES.ci_struct.spec))).toBe(508_184_755_073n);
+  expect(countLabelledExact(fullBoundSpec(FAMILIES.ci_struct))).toBe(508_184_755_073n);
 });
 
 test("Burnside counter matches exact enumeration across options, sub-owners, and shape filters", () => {
@@ -240,7 +199,7 @@ test("canonical form maps every renaming of the tasks of a flat or nested plan t
   ];
 
   const baseCanon = canonicalise(finalizePlan("base", tasks, steps));
-  for (const perm of allPerms(tasks.length)) {
+  for (const perm of allPermutations(tasks.length)) {
     const renamed = permuteBasePlan(tasks, steps, perm);
     const permutedPlan: Plan = finalizePlan("renamed", renamed.tasks, renamed.steps);
     const c = canonicalise(permutedPlan);
@@ -252,20 +211,20 @@ test("canonical form maps every renaming of the tasks of a flat or nested plan t
 });
 
 test("sampled families are deterministic for the same seed and differ for another", () => {
-  const s1a = samplePlans({ ...FAMILIES.ci_sample.spec, sample: 40, seed: 6542 });
-  const s1b = samplePlans({ ...FAMILIES.ci_sample.spec, sample: 40, seed: 6542 });
-  const s2 = samplePlans({ ...FAMILIES.ci_sample.spec, sample: 40, seed: 9999 });
+  const s1a = samplePlans({ ...FAMILIES.ci_sample, sample: 40, seed: 6542 });
+  const s1b = samplePlans({ ...FAMILIES.ci_sample, sample: 40, seed: 6542 });
+  const s2 = samplePlans({ ...FAMILIES.ci_sample, sample: 40, seed: 9999 });
   expect(s1a).toEqual(s1b);
   expect(s1a).not.toEqual(s2);
 
-  const sh1a = samplePlans(FAMILIES.ci_shape_1232_sample.spec);
-  const sh1b = samplePlans(FAMILIES.ci_shape_1232_sample.spec);
-  const sh2 = samplePlans({ ...FAMILIES.ci_shape_1232_sample.spec, seed: 7777 });
+  const sh1a = samplePlans(FAMILIES.ci_shape_1232_sample);
+  const sh1b = samplePlans(FAMILIES.ci_shape_1232_sample);
+  const sh2 = samplePlans({ ...FAMILIES.ci_shape_1232_sample, seed: 7777 });
   expect(sh1a).toEqual(sh1b);
   expect(sh1a).not.toEqual(sh2);
   expect(sh1a.length).toBeGreaterThan(0);
   expect(sh1a.length).toBeLessThanOrEqual(40);
-  const wantSampleShape = FAMILIES.ci_shape_1232_sample.spec.shape;
+  const wantSampleShape = FAMILIES.ci_shape_1232_sample.shape;
   expect(wantSampleShape).toBeDefined();
   if (wantSampleShape !== undefined) {
     for (const p of sh1a) {
@@ -273,9 +232,9 @@ test("sampled families are deterministic for the same seed and differ for anothe
     }
   }
 
-  const l1a = samplePlans({ ...FAMILIES.sim12.spec, sample: 25, seed: 6542 });
-  const l1b = samplePlans({ ...FAMILIES.sim12.spec, sample: 25, seed: 6542 });
-  const l2 = samplePlans({ ...FAMILIES.sim12.spec, sample: 25, seed: 1234 });
+  const l1a = samplePlans({ ...FAMILIES.sim12, sample: 25, seed: 6542 });
+  const l1b = samplePlans({ ...FAMILIES.sim12, sample: 25, seed: 6542 });
+  const l2 = samplePlans({ ...FAMILIES.sim12, sample: 25, seed: 1234 });
   expect(l1a).toEqual(l1b);
   expect(l1a).not.toEqual(l2);
 });
@@ -336,20 +295,38 @@ test("keys=patterns generates fresh plus each single-rule key sharing pattern", 
 
 test("write refuses families exceeding 2,000 plans with their exact count", async () => {
   const out = await scratch();
-  expect(countFamily(FAMILIES.ci_small.spec).familyCount).toBe(100_321n);
-  expect(countFamily(FAMILIES.ci_struct.spec).familyCount).toBe(4_398_490n);
-  expect(countFamily(FAMILIES.ci_shape_1232.spec).familyCount).toBe(16_377n);
+  expect(countFamily(FAMILIES.ci_small).familyCount).toBe(100_321n);
+  expect(countFamily(FAMILIES.ci_struct).familyCount).toBe(4_398_490n);
+  expect(countFamily(FAMILIES.ci_shape_1232).familyCount).toBe(16_377n);
   expect(MAX_WRITE_PLANS).toBe(2_000);
 
-  await expect(writeFamily("ci_small", FAMILIES.ci_small.spec, out, "test")).rejects.toThrow(
-    "100,321"
-  );
-  await expect(writeFamily("ci_struct", FAMILIES.ci_struct.spec, out, "test")).rejects.toThrow(
+  await expect(writeFamily("ci_small", FAMILIES.ci_small, out, "test")).rejects.toThrow("100,321");
+  await expect(writeFamily("ci_struct", FAMILIES.ci_struct, out, "test")).rejects.toThrow(
     "4,398,490"
   );
-  await expect(
-    writeFamily("ci_shape_1232", FAMILIES.ci_shape_1232.spec, out, "test")
-  ).rejects.toThrow("16,377");
+  await expect(writeFamily("ci_shape_1232", FAMILIES.ci_shape_1232, out, "test")).rejects.toThrow(
+    "16,377"
+  );
+});
+
+test("the counters refuse a sibling group whose needs take more bits than a mask holds", () => {
+  const sixFlat = {
+    ...FAMILIES.ci_small,
+    tasks: 6,
+    steps: 6,
+    shape: {
+      tasks: 6,
+      parts: 0,
+      depth: 1,
+      steps: 6,
+      sharedKeys: 0,
+      separateMerges: 6,
+      longestChain: 1,
+    },
+  };
+  expect(() => countFamily(sixFlat)).toThrow(
+    "the needs of 6 tasks under one parent take 36 bits, more than the 30 of a needs mask"
+  );
 });
 
 test("ci_shape_1232 contains canonicalised INFRA-1232-normal and every plan matches (3,0,1,5,0,1,2)", async () => {
@@ -357,23 +334,23 @@ test("ci_shape_1232 contains canonicalised INFRA-1232-normal and every plan matc
   const corpusPlan = planOf("INFRA-1232-normal", corpusText);
   const corpusKey = canonicalise(corpusPlan).key;
 
-  const { plans } = enumeratePlans(FAMILIES.ci_shape_1232.spec);
+  const { plans } = enumeratePlans(FAMILIES.ci_shape_1232);
   expect(plans.length).toBe(16_377);
-  const want = FAMILIES.ci_shape_1232.spec.shape;
+  const want = FAMILIES.ci_shape_1232.shape;
   expect(want).toBeDefined();
   let foundCorpus = false;
   if (want !== undefined) {
     for (const p of plans) {
       expect(shapeEquals(shape(p), want)).toBe(true);
-      if (canonicalise(p).key === corpusKey) foundCorpus = true;
+      if (!foundCorpus && canonicalise(p).key === corpusKey) foundCorpus = true;
     }
   }
   expect(foundCorpus).toBe(true);
 });
 
 test("sim12 generates plans with at least 12 tasks, 24 steps, and 3 levels of parts (depth 4)", () => {
-  const plans = samplePlans(FAMILIES.sim12.spec);
-  expect(plans.length).toBe(FAMILIES.sim12.spec.sample);
+  const plans = samplePlans(FAMILIES.sim12);
+  expect(plans.length).toBe(FAMILIES.sim12.sample);
   for (const p of plans) {
     const s = shape(p);
     expect(s.tasks).toBeGreaterThanOrEqual(12);
@@ -445,23 +422,14 @@ test("CLI parseArgs accepts named families and every flag", () => {
 
 test("every committed plans/*.qnt equals the writer's output", async () => {
   const committed = (await readdir(PLANS_DIR)).filter((f) => f.endsWith(".qnt")).sort();
-  expect(committed).toEqual(["ci_sample.qnt", "ci_shape_1232_sample.qnt", "sim12.qnt"]);
+  expect(committed).toEqual(["ci_shape_1232_sample.qnt", "sim12.qnt"]);
   const out = await scratch();
   for (const file of committed) {
     const familyName = file.slice(0, -".qnt".length);
-    const named = FAMILIES[familyName];
-    expect(named).toBeDefined();
-    const cmdLine = `bun tests/models/plan-workflow/gen/families.ts write ${familyName}`;
-    await writeFamily(familyName, named.spec, out, cmdLine);
-    const d = firstDifference(
-      await readFile(join(out, file), "utf8"),
-      await readFile(join(PLANS_DIR, file), "utf8")
-    );
-    if (d !== undefined) {
-      throw new Error(
-        `plans/${file}:${d.line} differs from the writer's output; run ${cmdLine}\n` +
-          `  committed: ${JSON.stringify(d.have)}\n  script:    ${JSON.stringify(d.want)}`
-      );
-    }
+    const spec = FAMILIES[familyName];
+    expect(spec).toBeDefined();
+    const command = writeCommand(["write", familyName]);
+    await writeFamily(familyName, spec, out, command);
+    await expectCommitted(out, PLANS_DIR, [file], command);
   }
 }, 60_000);

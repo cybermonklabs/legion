@@ -13,7 +13,7 @@ module corpus_INFRA_1702_speed {
   // model brings one in when its sub-owner gets a return (workflow.qnt, `resetTarget`).
   // Added part: task 21 under task 14 (#render), because it merges by itself.
   pure val PLAN: Plan = {
-    name: "INFRA-1702-speed", ntasks: 22, nsteps: 57,
+    name: "INFRA-1702-speed",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #addr
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(0), merges: true, attests: Set(), hasAttests: false, added: false }, // #addr-att

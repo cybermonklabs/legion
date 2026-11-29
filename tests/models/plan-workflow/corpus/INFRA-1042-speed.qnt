@@ -16,7 +16,7 @@ module corpus_INFRA_1042_speed {
   // Added part: task 32 under task 16 (#model-table), because it merges by itself.
   // Added part: task 33 under task 21 (#answer), because it merges by itself.
   pure val PLAN: Plan = {
-    name: "INFRA-1042-speed", ntasks: 34, nsteps: 47,
+    name: "INFRA-1042-speed",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: true, attests: Set(), hasAttests: false, added: false }, // #model-route
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: true, attests: Set(), hasAttests: false, added: false }, // #catalogue

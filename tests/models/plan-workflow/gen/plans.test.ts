@@ -1,54 +1,33 @@
-import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { expect, test } from "bun:test";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   CORPUS_DIR,
   checkPlans,
   extractPlans,
-  firstDifference,
-  planNames,
   planOf,
   readPlans,
   type Shape,
   shape,
   writeCorpus,
 } from "./plans";
+import { expectCommitted, scratchDirectories } from "./testing";
 
-const scratchDirectories: string[] = [];
-
-afterEach(async () => {
-  await Promise.all(
-    scratchDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true }))
-  );
-});
+const scratch = scratchDirectories("plan-corpus-");
 
 const ref = (id: string) => `dispatch://ACME-1/artifact/plan-md#b-${id}`;
-
-async function scratch() {
-  const directory = await mkdtemp(join(tmpdir(), "plan-corpus-"));
-  scratchDirectories.push(directory);
-  return directory;
-}
 
 test("every committed corpus/*.qnt is the output of gen/plans.ts", async () => {
   const out = await scratch();
   const written = (await writeCorpus(CORPUS_DIR, out)).sort();
   const committed = (await readdir(CORPUS_DIR)).filter((f) => f.endsWith(".qnt")).sort();
   expect(committed).toEqual(written);
-  for (const file of written) {
-    const d = firstDifference(
-      await readFile(join(out, file), "utf8"),
-      await readFile(join(CORPUS_DIR, file), "utf8")
-    );
-    if (d !== undefined) {
-      throw new Error(
-        `corpus/${file}:${d.line} differs from the script's output; run ` +
-          `bun tests/models/plan-workflow/gen/plans.ts write\n` +
-          `  committed: ${JSON.stringify(d.have)}\n  script:    ${JSON.stringify(d.want)}`
-      );
-    }
-  }
+  await expectCommitted(
+    out,
+    CORPUS_DIR,
+    written,
+    "bun tests/models/plan-workflow/gen/plans.ts write"
+  );
 });
 
 test("the shape of INFRA-1232 normal is its hand count by the README's rule", async () => {
@@ -78,7 +57,6 @@ const FIELDS: Record<string, keyof Shape> = {
 test("corpus/README.md has each plan's source row and its shape by the script in the Model column", async () => {
   const readme = (await readFile(join(CORPUS_DIR, "README.md"), "utf8")).split("\n");
   const plans = await readPlans(CORPUS_DIR);
-  expect(plans.map((p) => p.name)).toEqual(await planNames(CORPUS_DIR));
   for (const p of plans) {
     const [, issue, variant] = /^(INFRA-\d+)-(normal|speed)$/.exec(p.name) ?? [];
     const source =
@@ -319,17 +297,23 @@ test("extract --check names each plan file that differs from the document, and w
   const match = ':::plan_task{#a steps="implementer reviewer"}\n:::\n';
   await writeFile(join(corpus, "INFRA-1-normal.md"), match);
   await writeFile(join(corpus, "INFRA-2-speed.md"), ':::plan_task{#b steps="implementer"}\n:::\n');
-  expect(await checkPlans(doc, corpus)).toEqual([
-    'corpus/INFRA-2-speed.md:1: committed ":::plan_task{#b steps=\\"implementer\\"}", ' +
-      'extract writes ":::plan_task{#b steps=\\"implementer tester\\"}"',
-  ]);
+  expect(await checkPlans(doc, corpus)).toEqual({
+    compared: 2,
+    differences: [
+      'corpus/INFRA-2-speed.md:1: committed ":::plan_task{#b steps=\\"implementer\\"}", ' +
+        'extract writes ":::plan_task{#b steps=\\"implementer tester\\"}"',
+    ],
+  });
   expect(await readFile(join(corpus, "INFRA-1-normal.md"), "utf8")).toBe(match);
   expect((await readdir(corpus)).sort()).toEqual(["INFRA-1-normal.md", "INFRA-2-speed.md"]);
   const other = await scratch();
   await writeFile(join(other, "INFRA-3-normal.md"), match);
-  expect(await checkPlans(doc, other)).toEqual([
-    "corpus/INFRA-1-normal.md: no committed file",
-    "corpus/INFRA-2-speed.md: no committed file",
-    "corpus/INFRA-3-normal.md: no section of the document",
-  ]);
+  expect(await checkPlans(doc, other)).toEqual({
+    compared: 0,
+    differences: [
+      "corpus/INFRA-1-normal.md: no committed file",
+      "corpus/INFRA-2-speed.md: no committed file",
+      "corpus/INFRA-3-normal.md: no section of the document",
+    ],
+  });
 });

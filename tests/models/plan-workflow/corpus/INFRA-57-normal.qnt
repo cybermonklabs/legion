@@ -14,7 +14,7 @@ module corpus_INFRA_57_normal {
   // Added part: task 25 under task 3 (#r-server), because it merges by itself.
   // Added part: task 26 under task 9 (#s-twobuilds), because a step outside it attests it.
   pure val PLAN: Plan = {
-    name: "INFRA-57-normal", ntasks: 27, nsteps: 58,
+    name: "INFRA-57-normal",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: true, attests: Set(), hasAttests: false, added: false }, // #rule
       1 -> { parent: -1, sub: true, subAgent: 1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #release

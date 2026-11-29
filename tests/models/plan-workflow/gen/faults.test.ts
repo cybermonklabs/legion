@@ -1,17 +1,10 @@
-import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { expect, test } from "bun:test";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { FAULTS, FAULTS_DIR, FIXTURE_OF, MODEL_DIR, writeFaults } from "./faults";
-import { firstDifference } from "./plans";
+import { FAULTS, FAULTS_DIR, MODEL_DIR, writeFaults } from "./faults";
+import { expectCommitted, scratchDirectories } from "./testing";
 
-const scratchDirectories: string[] = [];
-
-afterEach(async () => {
-  await Promise.all(
-    scratchDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true }))
-  );
-});
+const scratch = scratchDirectories("plan-faults-");
 
 /** The quoted names in the value of `pure val <name> ... = Set(...)`, `Map(...)` or `[...]`, in order. */
 function quotedNames(source: string, name: string, item: RegExp): string[] {
@@ -28,23 +21,15 @@ function quotedNames(source: string, name: string, item: RegExp): string[] {
 }
 
 test("every committed faults/*.patch is the output of gen/faults.ts", async () => {
-  const out = await mkdtemp(join(tmpdir(), "plan-faults-"));
-  scratchDirectories.push(out);
+  const out = await scratch();
   const written = (await writeFaults(out)).sort();
   expect((await readdir(FAULTS_DIR)).sort()).toEqual(written);
-  for (const file of written) {
-    const d = firstDifference(
-      await readFile(join(out, file), "utf8"),
-      await readFile(join(FAULTS_DIR, file), "utf8")
-    );
-    if (d !== undefined) {
-      throw new Error(
-        `faults/${file}:${d.line} differs from the script's output; run ` +
-          `bun tests/models/plan-workflow/gen/faults.ts write\n` +
-          `  committed: ${JSON.stringify(d.have)}\n  script:    ${JSON.stringify(d.want)}`
-      );
-    }
-  }
+  await expectCommitted(
+    out,
+    FAULTS_DIR,
+    written,
+    "bun tests/models/plan-workflow/gen/faults.ts write"
+  );
 });
 
 test("FAULTS has each rule of RULES, each refusal fault and only actions that workflow.qnt drops", async () => {
@@ -65,17 +50,18 @@ test("each fault either breaks a property or says why none breaks", () => {
     expect({ name: f.name, one: !f.breaks !== !f.why }).toEqual({ name: f.name, one: true });
 });
 
-test("FIXTURE_OF names faults of FAULTS and fixtures of examples.qnt FIXTURES", async () => {
+test("each fault's fixture is a fixture of examples.qnt FIXTURES", async () => {
   const examples = await readFile(join(MODEL_DIR, "examples.qnt"), "utf8");
   const fixtures = quotedNames(examples, "FIXTURES", /fixture\("([a-z-]+)"/g);
   expect(new Set(fixtures).size).toBe(fixtures.length);
-  const faults = new Set(FAULTS.map((f) => f.name));
-  for (const [fault, fixture] of Object.entries(FIXTURE_OF)) {
-    expect({ fault, known: faults.has(fault), fixture: fixtures.includes(fixture) }).toEqual({
-      fault,
-      known: true,
-      fixture: true,
-    });
+  for (const { name, fixture } of FAULTS) {
+    if (fixture !== undefined) {
+      expect({ name, fixture, known: fixtures.includes(fixture) }).toEqual({
+        name,
+        fixture,
+        known: true,
+      });
+    }
   }
 });
 

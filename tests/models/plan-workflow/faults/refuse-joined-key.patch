@@ -1,4 +1,4 @@
-# refuse-joined-key (R14): a plan with two steps of one key in one group is refused. Dropping it breaks no property, because the agent rule still runs the joined steps one at a time.
+# refuse-joined-key (R14, R25): a plan with two steps of one key in one group is refused. Dropping it breaks no property, because the agent rule still runs the joined steps one at a time.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
 @@ -6,4 +6,4 @@

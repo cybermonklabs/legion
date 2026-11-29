@@ -9,7 +9,7 @@ module corpus_INFRA_1042_normal {
   import plan_form.shape from "../plan_form"
 
   pure val PLAN: Plan = {
-    name: "INFRA-1042-normal", ntasks: 15, nsteps: 35,
+    name: "INFRA-1042-normal",
     tasks: Map(
       0 -> { parent: -1, sub: true, subAgent: 1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #retrieval
       1 -> { parent: 0, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #cases

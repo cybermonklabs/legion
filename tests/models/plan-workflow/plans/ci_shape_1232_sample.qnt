@@ -6,7 +6,7 @@ module plans_ci_shape_1232_sample {
   import plan_form.* from "../plan_form"
 
   pure val p0: Plan = {
-    name: "p0", ntasks: 3, nsteps: 5,
+    name: "p0",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -21,7 +21,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p1: Plan = {
-    name: "p1", ntasks: 3, nsteps: 5,
+    name: "p1",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -36,7 +36,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p2: Plan = {
-    name: "p2", ntasks: 3, nsteps: 5,
+    name: "p2",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -51,7 +51,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p3: Plan = {
-    name: "p3", ntasks: 3, nsteps: 5,
+    name: "p3",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -66,7 +66,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p4: Plan = {
-    name: "p4", ntasks: 3, nsteps: 5,
+    name: "p4",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -81,7 +81,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p5: Plan = {
-    name: "p5", ntasks: 3, nsteps: 5,
+    name: "p5",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -96,7 +96,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p6: Plan = {
-    name: "p6", ntasks: 3, nsteps: 5,
+    name: "p6",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -111,7 +111,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p7: Plan = {
-    name: "p7", ntasks: 3, nsteps: 5,
+    name: "p7",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -126,7 +126,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p8: Plan = {
-    name: "p8", ntasks: 3, nsteps: 5,
+    name: "p8",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -141,7 +141,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p9: Plan = {
-    name: "p9", ntasks: 3, nsteps: 5,
+    name: "p9",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -156,7 +156,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p10: Plan = {
-    name: "p10", ntasks: 3, nsteps: 5,
+    name: "p10",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -171,7 +171,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p11: Plan = {
-    name: "p11", ntasks: 3, nsteps: 5,
+    name: "p11",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -186,7 +186,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p12: Plan = {
-    name: "p12", ntasks: 3, nsteps: 5,
+    name: "p12",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -201,7 +201,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p13: Plan = {
-    name: "p13", ntasks: 3, nsteps: 5,
+    name: "p13",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -216,7 +216,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p14: Plan = {
-    name: "p14", ntasks: 3, nsteps: 5,
+    name: "p14",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -231,7 +231,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p15: Plan = {
-    name: "p15", ntasks: 3, nsteps: 5,
+    name: "p15",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -246,7 +246,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p16: Plan = {
-    name: "p16", ntasks: 3, nsteps: 5,
+    name: "p16",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -261,7 +261,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p17: Plan = {
-    name: "p17", ntasks: 3, nsteps: 5,
+    name: "p17",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -276,7 +276,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p18: Plan = {
-    name: "p18", ntasks: 3, nsteps: 5,
+    name: "p18",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -291,7 +291,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p19: Plan = {
-    name: "p19", ntasks: 3, nsteps: 5,
+    name: "p19",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -306,7 +306,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p20: Plan = {
-    name: "p20", ntasks: 3, nsteps: 5,
+    name: "p20",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -321,7 +321,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p21: Plan = {
-    name: "p21", ntasks: 3, nsteps: 5,
+    name: "p21",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -336,7 +336,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p22: Plan = {
-    name: "p22", ntasks: 3, nsteps: 5,
+    name: "p22",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -351,7 +351,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p23: Plan = {
-    name: "p23", ntasks: 3, nsteps: 5,
+    name: "p23",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -366,7 +366,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p24: Plan = {
-    name: "p24", ntasks: 3, nsteps: 5,
+    name: "p24",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -381,7 +381,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p25: Plan = {
-    name: "p25", ntasks: 3, nsteps: 5,
+    name: "p25",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -396,7 +396,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p26: Plan = {
-    name: "p26", ntasks: 3, nsteps: 5,
+    name: "p26",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -411,7 +411,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p27: Plan = {
-    name: "p27", ntasks: 3, nsteps: 5,
+    name: "p27",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -426,7 +426,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p28: Plan = {
-    name: "p28", ntasks: 3, nsteps: 5,
+    name: "p28",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -441,7 +441,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p29: Plan = {
-    name: "p29", ntasks: 3, nsteps: 5,
+    name: "p29",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -456,7 +456,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p30: Plan = {
-    name: "p30", ntasks: 3, nsteps: 5,
+    name: "p30",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -471,7 +471,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p31: Plan = {
-    name: "p31", ntasks: 3, nsteps: 5,
+    name: "p31",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -486,7 +486,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p32: Plan = {
-    name: "p32", ntasks: 3, nsteps: 5,
+    name: "p32",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -501,7 +501,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p33: Plan = {
-    name: "p33", ntasks: 3, nsteps: 5,
+    name: "p33",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -516,7 +516,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p34: Plan = {
-    name: "p34", ntasks: 3, nsteps: 5,
+    name: "p34",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -531,7 +531,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p35: Plan = {
-    name: "p35", ntasks: 3, nsteps: 5,
+    name: "p35",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -546,7 +546,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p36: Plan = {
-    name: "p36", ntasks: 3, nsteps: 5,
+    name: "p36",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -561,7 +561,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p37: Plan = {
-    name: "p37", ntasks: 3, nsteps: 5,
+    name: "p37",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -576,7 +576,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p38: Plan = {
-    name: "p38", ntasks: 3, nsteps: 5,
+    name: "p38",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1
@@ -591,7 +591,7 @@ module plans_ci_shape_1232_sample {
     )
   }
   pure val p39: Plan = {
-    name: "p39", ntasks: 3, nsteps: 5,
+    name: "p39",
     tasks: Map(
       0 -> { parent: -1, sub: false, subAgent: -1, needs: Set(1, 2), merges: false, attests: Set(), hasAttests: false, added: false }, // #t0
       1 -> { parent: -1, sub: false, subAgent: -1, needs: Set(), merges: false, attests: Set(), hasAttests: false, added: false }, // #t1

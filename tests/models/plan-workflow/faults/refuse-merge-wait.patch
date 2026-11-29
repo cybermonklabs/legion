@@ -1,4 +1,4 @@
-# refuse-merge-wait (R14, R12): a plan where a step that attests a task that merges by itself needs a task that waits for that merge is refused. Dropping it breaks completionOnFixtures. Its runs start from the fixture refused-merge.
+# refuse-merge-wait (R12, R14): a plan where a step that attests a task that merges by itself needs a task that waits for that merge is refused. Dropping it breaks completionOnFixtures. Its runs start from the fixture refused-merge.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
 @@ -6,4 +6,4 @@
