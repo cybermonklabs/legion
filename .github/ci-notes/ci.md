@@ -2355,7 +2355,8 @@ Two workflows make it:
     the head from the run's first seconds, then concludes as `approval / ci-ok` concluded, or as
     the ci-ok of the run it follows (`.github/scripts/large-pr-lanes.sh hold`). A run that ends
     with no verdict fails it, and so does a caller that never starts, five minutes after `lead`
-    ended, so a broken or cancelled run never holds the head pending until the job's timeout.
+    ended, so a broken or cancelled run never holds the head pending until the hold step's limit
+    (.github/ci-notes/ci.md#the-limits-of-the-large-pull-requests-label-lead-and-hold-steps).
 
 What an approval's run runs beside a merge group's. The jobs and steps of ci.yaml's tree that
 test the event, read at this head: dispatch-two-builds-same runs on both
@@ -2448,6 +2449,60 @@ What it leaves as it was:
   Re-run that run's failed jobs, and then each run that followed it.
 - `full-ci` and the lane labels decide nothing here: the approval's run selects by paths alone,
   as the queue does.
+
+## The limits of the large pull request's label, lead and hold steps
+
+Every gh call of .github/scripts/large-pr-lanes.sh is one ladder of .github/scripts/ci-retry.sh
+at 30 s an attempt, run through gh-read.sh's gh_wait_reset: 5 x 30 + 150 = 300 s a call at most
+(dispatch://INFRA-1545, R1 and R2). Main's #5935 wrote those calls through a loop of three
+attempts in gh-read.sh, with no bound on an attempt, and this branch had removed that loop: R2
+leaves one file holding the attempts of all of CI. So each step that runs the script carries a
+limit of its own and passes it as STEP_TIMEOUT_MINUTES, and each job carries the limit the
+Budgets note of .github/ci-budgets.md gives it.
+
+On a paginated read the 30 s bound every page together. The four pages of a run of 115 jobs, 30
+jobs to a page, read in 4.7 to 5.9 s over nine reads (runs 46244050636, 46235315624 and
+46232854393), and the runs at the head that holds the most, 33, in 1.2 s over three reads, each
+on 2026-11-29 from a Legion pod, not from a runner. The bound is five times the slowest.
+
+The label step makes two calls at most: the pull request's size, read only where the event's
+payload leaves it out, and one write, the label put on or taken off. 2 x 300 = 600 s, a whole
+number of minutes, so the step's limit is the minute above, 11. The job's is the 600 s, the 10
+minutes main's #5935 gave it, plus that step's limit: 600 + 660 = 1260 s, a whole number of
+minutes, so 22. The Budgets note's other sum is smaller: over the job's 42 successful runs of
+2026-11-29, created from 09:37Z to 10:53Z, the job took 4 to 7 s and the steps before the label
+step 3 s at most, and 3 + 660 = 663 s.
+
+The lead step makes one call for the runs at the head and one for each earlier run of the
+workflow there (`.github/scripts/large-pr-lanes.sh#earlier_runs`), and stops at the first call
+GitHub refuses at every attempt. Nothing bounds that count: every submitted review of the pull
+request at that head started a run, an approval or not and whoever sent it, and the script
+reads the jobs of each. The step is priced at 32 earlier runs, the most a `lead` job has read.
+Over the 68 `lead` jobs that ran from 2026-11-24 to 2026-11-29 the heads held 0 to 32 earlier
+runs, 1 at the median and 8 at the most but one, and of the 660 heads of the workflow's 2,943
+runs in those days none held more than 33 runs. 300 + 32 x 300 = 9900 s, a whole number of
+minutes, so the step's limit is 166. The `lead` that read 32 (run 46203717517) took 12 s in the
+step, and the job took 5 to 18 s over the 68. A head that holds more earlier runs is read too:
+the limit ends its step only where its reads together take longer than 33 whole ladders. The
+job's limit is the 600 s main's #5935 gave it plus the step's limit: 600 + 9960 = 10560 s, a
+whole number of minutes, so 177; the steps before the lead step took 4 s at most, so the other
+sum, 4 + 9960 = 9964 s, is smaller. A `lead` its limit ends has failed, so GitHub skips
+`approval`, and the hold then follows a run that is open or passed, or fails with the remedy.
+
+The hold step is a wait, and the script ends none: where no verdict comes, the step's limit is
+the wait's only end. So no sum of calls gives that limit. It is the 180 minutes main's #5935
+gave the job, whose limit was the wait's only end there too. Each read of the wait is one
+ladder, and a read GitHub refuses at every attempt is read again after the poll. A failing
+verdict reads the earlier runs once more after the wait, for the remedy. No time is added for
+that read: the wait would last as much longer, so a failing verdict read in the limit's last
+minutes could still reach the limit before its remedy is printed, and it fails either way.
+Over the 75 hold jobs that concluded in those days, one that passed took 15 to 5,203 s and one
+that failed 7 to 5,908 s. Three were cancelled, one of them by the job's 180 minutes: attempt 3
+of run 46186952855, whose annotations hold "The job has exceeded the maximum execution time of
+3h0m0s" and warnings of reads of its jobs refused at every attempt. The job's limit is the
+steps before the hold, 4 s at most, and the step's limit: 4 + 10800 = 10804 s -> 181 min. A
+step that reaches its limit fails its job, where the job's limit cancelled it; the script reads
+either as a ci-ok that did not pass.
 
 ## Why envoy-go's build and checks come back on every push
 

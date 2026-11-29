@@ -19,7 +19,13 @@
 #
 # Each case runs the real script with a stand-in `gh` first on PATH, which answers each read of
 # the jobs and runs routes from a JSON answer through the script's own `--jq`, as gh does, the
-# jobs a page at a time, and records each write it is sent.
+# jobs a page at a time, and records each call and each write it is sent. Every call of the script
+# is retry_fetch's ladder (.github/scripts/ci-retry.sh) run through gh-read.sh's gh_wait_reset,
+# so a `sleep` and a `timeout` stand beside that gh: the sleep returns at once and records the
+# seconds it was asked for, and the timeout records the bound of each gh attempt and runs the
+# real one. A case reads the ladder off the three: five calls, each bounded at 30 s, with waits
+# of 10, 20, 40 and 80 s between them. The waits themselves are ci-retry.test.sh's to prove, by
+# measuring them; here they would add 150 s to each case whose read or write GitHub refuses.
 #
 # Run from anywhere: .github/scripts/large-pr-lanes.test.sh
 # CI runs it in ci.yaml's test job.
@@ -35,8 +41,8 @@ source "$script_dir/test-lib.sh"
 
 mkdir "$work/bin"
 # In the stand-in below, the rate_limit arm: `.github/scripts/gh-read.sh#gh_wait_reset` asks the
-# rate_limit route whether a command that failed with 1 spent the budget: both budgets have calls
-# left, so a refusal there is the command's own.
+# rate_limit route whether a ladder whose last attempt failed with 1 spent the budget: both
+# budgets have calls left, so a refusal there is the call's own.
 cat > "$work/bin/gh" <<GH
 #!/usr/bin/env bash
 set -euo pipefail
@@ -52,9 +58,17 @@ case "\$*" in
     if [ -e "$work/write-fails" ]; then echo "HTTP 403: Resource not accessible by integration" >&2; exit 1; fi
     echo removed >> "$work/writes" ;;
   "api repos/o/r/pulls/7 "*)
+    if [ ! -e "$work/pull-size" ]; then echo "HTTP 502" >&2; exit 1; fi
     cat "$work/pull-size" ;;
   *"repos/o/r/actions/runs?event=pull_request_review&head_sha=abc&per_page=100"*)
-    if [ -e "$work/runs-fail" ]; then echo "HTTP 502" >&2; exit 1; fi
+    # runs-fail refuses this read: every call when it is empty, and when it holds a number that
+    # many calls, the next being answered.
+    n=\$(( \$(cat "$work/runs-count" 2>/dev/null || echo 0) + 1 ))
+    echo "\$n" > "$work/runs-count"
+    if [ -e "$work/runs-fail" ] && { [ ! -s "$work/runs-fail" ] || [ "\$n" -le "\$(cat "$work/runs-fail")" ]; }; then
+      echo "HTTP 502" >&2
+      exit 1
+    fi
     jq -r "\$filter" "$work/head-runs.json" ;;
   *"repos/o/r/actions/runs/"*"/jobs?filter=latest&per_page="*)
     # One answer per read of each run, reads-<run>/1, /2, ...; past the last, the last again.
@@ -92,13 +106,54 @@ esac
 GH
 chmod +x "$work/bin/gh"
 
+# The stand-in `sleep`: returns at once, and records the seconds each call asked for. The hold's
+# own poll calls it too, with the 0 the cases set, so only a case of the label mode, which sleeps
+# nowhere else, reads the ladder's waits off it. `sleep` is no bash builtin, so this file on PATH
+# is the one retry_fetch runs.
+cat > "$work/bin/sleep" <<SLEEP
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$work/slept"
+SLEEP
+chmod +x "$work/bin/sleep"
+
+# The stand-in `timeout`: records the bound of each attempt, the first word of a call that bounds
+# gh, and runs the real timeout, so every attempt is bounded as the script asked. Two calls are
+# no attempt and are not recorded: gh-read.sh's own read of the rate_limit route, which it makes
+# once after a ladder whose last attempt failed with 1, and run_hold's bound on the whole script.
+real_timeout=$(command -v timeout)
+cat > "$work/bin/timeout" <<TIMEOUT
+#!/usr/bin/env bash
+if [ "\${2:-}" = gh ] && [ "\${3:-} \${4:-}" != "api rate_limit" ]; then
+  printf '%s\n' "\$1" >> "$work/bounds"
+fi
+exec "$real_timeout" "\$@"
+TIMEOUT
+chmod +x "$work/bin/timeout"
+
 reset() {
   rm -rf "$work/calls" "$work/writes" "$work/write-fails" "$work/pull-size" "$work"/reads-* \
-    "$work"/read-count-* "$work/runs-fail" "$work/output"
+    "$work"/read-count-* "$work/runs-fail" "$work/runs-count" "$work/output" "$work/slept" "$work/bounds"
   printf '{"workflow_runs": []}\n' > "$work/head-runs.json"
 }
 writes() { [ -e "$work/writes" ] && tr '\n' ' ' < "$work/writes" || echo ""; }
 call_count() { [ -e "$work/calls" ] && wc -l < "$work/calls" | tr -d ' ' || echo 0; }
+# calls_of <text>: how many calls the stand-in gh got whose arguments hold that text.
+calls_of() { grep -c -F -e "$1" "$work/calls" 2> /dev/null || true; }
+# slept: the seconds each `sleep` of the run was asked for, in order.
+slept() { [ -e "$work/slept" ] && tr '\n' ' ' < "$work/slept" || echo ""; }
+# bounded <n>: true when the run made <n> gh attempts in all and bounded each of them at 30 s.
+bounded() { is "$(sort "$work/bounds" 2> /dev/null | uniq -c | tr -s ' ' | tr -d '\n')" " $1 30"; }
+# warnings: how many `::warning::` lines the run wrote.
+warnings() { grep -c '^::warning::' <<<"$out" || true; }
+# streams: what each run_* ends with. `out` is both streams of the run, standard output first,
+# and each workflow command the run wrote on standard output is kept, with the mode that wrote
+# it, for the last case of this file: the script writes every one on standard error, where
+# retry_fetch's stop-commands blocks are.
+: > "$work/commands-on-stdout"
+streams() {
+  out=$(cat "$work/stdout" "$work/stderr")
+  { grep -E '^[[:space:]]*::' "$work/stdout" || true; } | sed "s/^/$1: /" >> "$work/commands-on-stdout"
+}
 
 # event <changed files> <additions> <deletions> [<label>...]: a pull_request payload of #7 from
 # o/r; a size given as `-` is left out of the payload, as GitHub can.
@@ -116,10 +171,11 @@ event() {
 
 run_label() {
   set +e
-  out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_EVENT_PATH="$work/event.json" \
-    GH_RETRY_SECONDS=0 "$script_dir/large-pr-lanes.sh" label 2>&1)
+  PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_EVENT_PATH="$work/event.json" \
+    "$script_dir/large-pr-lanes.sh" label > "$work/stdout" 2> "$work/stderr"
   status=$?
   set -e
+  streams label
 }
 
 echo "case: 100 changed files is large"
@@ -159,7 +215,25 @@ reset; event - - -
 printf '20000\t0\t4\n' > "$work/pull-size"
 run_label
 check "reads it from the pull request" "$(contains "$(cat "$work/calls")" '^api repos/o/r/pulls/7 ')"
+check "at the first attempt" "$(is "$(calls_of 'api repos/o/r/pulls/7 ')" 1)"
 check "and labels by it" "$(is "$(writes)" "added ")"
+
+echo "case: the payload leaves the size out, and GitHub refuses the pull request"
+reset; event - - -
+run_label
+check "fails the step" "$(is "$status" 1)"
+check "after the ladder's five attempts" "$(is "$(calls_of 'api repos/o/r/pulls/7 ')" 5)"
+check "each bounded at 30 s" "$(bounded 5)"
+check "writes no label" "$(is "$(writes)" "")"
+check "says what it cannot tell" "$(contains "$out" '^::error::the event left out the size of #7 and GitHub refused the pull request at every attempt retry_fetch made, so this step cannot tell whether an approval of it must run the slow suites$')"
+
+echo "case: the payload leaves the size out, and the pull request's size is no number"
+reset; event - - -
+printf 'null\t0\t4\n' > "$work/pull-size"
+run_label
+check "fails the step" "$(is "$status" 1)"
+check "writes no label" "$(is "$(writes)" "")"
+check "says what it read" "$(contains "$out" "^::error::the size of #7 reads 'null' additions, '0' deletions and '4' changed files, which are not all whole numbers$")"
 
 echo "case: a fork's pull request"
 reset; event 500 1 1
@@ -175,15 +249,19 @@ reset; event 150 1 1
 touch "$work/write-fails"
 run_label
 check "fails the step" "$(is "$status" 1)"
-check "tried the write three times" "$(is "$(grep -c -e '--method POST repos/o/r/issues/7/labels' "$work/calls")" 3)"
-check "says what that costs" "$(contains "$out" '::error::GitHub refused the label large-pr on #7 at every attempt gh-read.sh made, so an approval of it would run no slow suite before the merge queue')"
+check "tried the write at each of the ladder's five attempts" "$(is "$(calls_of '--method POST repos/o/r/issues/7/labels')" 5)"
+check "each bounded at 30 s" "$(bounded 5)"
+check "waiting the ladder's 10, 20, 40 and 80 s between them" "$(is "$(slept)" "10 20 40 80 ")"
+check "says what that costs" "$(contains "$out" '^::error::GitHub refused the label large-pr on #7 at every attempt retry_fetch made, so an approval of it would run no slow suite before the merge queue')"
 
 echo "case: GitHub refuses to take the label off"
 reset; event 2 1 1 large-pr
 touch "$work/write-fails"
 run_label
 check "only warns, since a label left on blocks nothing" "$(is "$status" 0)"
-check "names the cost" "$(contains "$out" '::warning::GitHub refused to take large-pr off #7')"
+check "after the ladder's five attempts" "$(is "$(calls_of '--method DELETE repos/o/r/issues/7/labels/large-pr')" 5)"
+check "each bounded at 30 s" "$(bounded 5)"
+check "names the cost" "$(contains "$out" '^::warning::GitHub refused to take large-pr off #7 at every attempt retry_fetch made')"
 
 echo "case: a payload with no pull request"
 reset; printf '{"review": {}}\n' > "$work/event.json"
@@ -231,19 +309,22 @@ head_runs() {
 
 run_hold() {
   set +e
-  out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 HEAD_SHA=abc \
-    GITHUB_RUN_ATTEMPT=${1:-1} CALLER=approval LARGE_PR_HOLD_POLL_SECONDS=0 GH_RETRY_SECONDS=0 \
-    LARGE_PR_HOLD_START_SECONDS=${START:-3600} timeout 30 "$script_dir/large-pr-lanes.sh" hold 2>&1)
+  PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 HEAD_SHA=abc \
+    GITHUB_RUN_ATTEMPT=${1:-1} CALLER=approval LARGE_PR_HOLD_POLL_SECONDS=0 \
+    LARGE_PR_HOLD_START_SECONDS=${START:-3600} timeout 30 "$script_dir/large-pr-lanes.sh" hold \
+    > "$work/stdout" 2> "$work/stderr"
   status=$?
   set -e
+  streams hold
 }
 run_lead() {
   set +e
   : > "$work/output"
-  out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 HEAD_SHA=abc \
-    GITHUB_OUTPUT="$work/output" GH_RETRY_SECONDS=0 "$script_dir/large-pr-lanes.sh" lead 2>&1)
+  PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 HEAD_SHA=abc \
+    GITHUB_OUTPUT="$work/output" "$script_dir/large-pr-lanes.sh" lead > "$work/stdout" 2> "$work/stderr"
   status=$?
   set -e
+  streams lead
 }
 reads_made() { cat "$work/read-count-${1:-41}"; }
 output() { tr '\n' ' ' < "$work/output"; }
@@ -305,9 +386,37 @@ reset
 touch "$work/runs-fail"
 run_lead
 check "runs the suites rather than follow nothing" "$(is "$(output)" "run=true ")"
-check "and warns" "$(contains "$out" '::warning::GitHub refused the approval-time runs at abc')"
+check "after the ladder's five attempts at the runs of the head" "$(is "$(calls_of 'actions/runs?event=pull_request_review&head_sha=abc')" 5)"
+check "each bounded at 30 s" "$(bounded 5)"
+check "and warns" "$(contains "$out" '^::warning::GitHub refused the approval-time runs at abc at every attempt retry_fetch made, so this approval runs the suites itself')"
 check "with the remedy, naming this run and that the earlier ones it could not read come first" \
   "$(contains "$out" 'first each earlier one whose ci-ok failed (GitHub refused the runs at this head, so they are not named here), then gh run rerun 41 --failed (this run), and then each later one')"
+
+echo "case: lead whose read of an earlier run's jobs GitHub refuses four times"
+# The fifth attempt of that read's ladder answers, so the run is read and followed: a read that
+# gave up sooner would run the suites beside a run that is testing this head.
+reset
+head_runs 40
+reads_of 40 "ci-ok|in_progress|-|1"
+touch "$work/reads-40/fail.1" "$work/reads-40/fail.2" "$work/reads-40/fail.3" "$work/reads-40/fail.4"
+run_lead
+check "follows the run, read at the ladder's fifth attempt" "$(is "$(output)" "run=false ")"
+check "having asked for its jobs five times" "$(is "$(reads_made 40)" 5)"
+check "each attempt bounded at 30 s, as the one read of the runs is" "$(bounded 6)"
+check "and warns of no refusal" "$(is "$(contains "$out" '::warning::')" false)"
+
+echo "case: lead whose read of an earlier run's jobs GitHub refuses at every attempt"
+reset
+head_runs 39 40
+reads_of 39 "ci-ok|completed|failure|1"
+reads_of 40 "ci-ok|in_progress|-|1"
+touch "$work/reads-39/fail.1" "$work/reads-39/fail.2" "$work/reads-39/fail.3" "$work/reads-39/fail.4" \
+  "$work/reads-39/fail.5"
+run_lead
+check "runs the suites rather than follow a run it could not read" "$(is "$(output)" "run=true ")"
+check "after the ladder's five attempts" "$(is "$(reads_made 39)" 5)"
+check "and reads no run after the one refused" "$(is "$(calls_of 'actions/runs/40/')" 0)"
+check "and warns" "$(contains "$out" '^::warning::GitHub refused the approval-time runs at abc at every attempt retry_fetch made')"
 
 self='ci-ok|in_progress|-|1'
 lead_done='lead|completed|success|1'
@@ -500,29 +609,69 @@ check "says what to re-run, one run to each command, oldest first, then this one
 check "and names no run that ran no ci-ok" "$(is "$(contains "$out" 'rerun 40')" false)"
 check "and no command of two runs, which gh refuses" "$(is "$(contains "$out" 'gh run rerun [0-9][0-9]* [0-9]')" false)"
 
-echo "case: GitHub refuses a read"
+echo "case: GitHub refuses a read at every attempt"
+# The first read's ladder is refused five times, so the hold warns, polls and reads again: the
+# sixth call is the second read's first attempt, which answers.
 reset
 reads "$self;approval / ci-ok|completed|success|1"
-touch "$work/reads-41/fail.1" "$work/reads-41/fail.2" "$work/reads-41/fail.3"
+touch "$work/reads-41/fail.1" "$work/reads-41/fail.2" "$work/reads-41/fail.3" "$work/reads-41/fail.4" \
+  "$work/reads-41/fail.5"
 run_hold
-check "warns and reads again" "$(contains "$out" "::warning::GitHub refused run 41's jobs at every attempt gh-read.sh made")"
+check "warns and reads again" "$(contains "$out" "^::warning::GitHub refused run 41's jobs at every attempt retry_fetch made; reading again in 0 s$")"
+check "once, for the ladder's five attempts" "$(is "$(warnings)" 1)"
+check "then reads once more" "$(is "$(reads_made)" 6)"
+check "each of the six attempts bounded at 30 s" "$(bounded 6)"
 check "then concludes" "$(is "$status" 0)"
+
+echo "case: GitHub refuses a read four times"
+reset
+reads "$self;approval / ci-ok|completed|success|1"
+touch "$work/reads-41/fail.1" "$work/reads-41/fail.2" "$work/reads-41/fail.3" "$work/reads-41/fail.4"
+run_hold
+check "concludes at the ladder's fifth attempt" "$(is "$status" 0)"
+check "in one read" "$(is "$(reads_made)" 5)"
+check "and warns of no refusal" "$(is "$(contains "$out" '::warning::')" false)"
+
+echo "case: the caller is skipped, and GitHub refuses the runs at the head at every attempt of one read"
+# A runs-fail that holds a number refuses that many calls and answers the next: the follower's
+# first read of the runs is refused at each of its ladder's five attempts, and its second answers.
+reset
+head_runs 40
+reads_of 40 "ci-ok|completed|success|1"
+reads "$follower"
+echo 5 > "$work/runs-fail"
+run_hold
+check "warns and reads again" "$(contains "$out" '^::warning::GitHub refused the approval-time runs at abc at every attempt retry_fetch made; reading again in 0 s$')"
+check "once, for the ladder's five attempts" "$(is "$(warnings)" 1)"
+check "then reads the runs once more" "$(is "$(calls_of 'actions/runs?event=pull_request_review&head_sha=abc')" 6)"
+check "then follows the run and concludes as its ci-ok" "$(contains "$out" '^the ci-ok of run 40 concluded success: ')"
+check "exits 0" "$(is "$status" 0)"
 
 echo "case: an input the step did not set"
 reset
 set +e
-out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GITHUB_RUN_ATTEMPT=1 HEAD_SHA=abc \
-  "$script_dir/large-pr-lanes.sh" hold 2>&1)
+PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GITHUB_RUN_ATTEMPT=1 HEAD_SHA=abc \
+  "$script_dir/large-pr-lanes.sh" hold > "$work/stdout" 2> "$work/stderr"
 status=$?
 set -e
+streams hold
 check "fails" "$(is "$status" 1)"
-check "names the input" "$(contains "$out" 'large-pr-lanes.sh hold needs CALLER in its environment')"
+check "names the input" "$(contains "$out" '^::error::large-pr-lanes.sh hold needs CALLER in its environment$')"
 
 echo "case: no mode"
 set +e
-out=$("$script_dir/large-pr-lanes.sh" 2>&1)
+"$script_dir/large-pr-lanes.sh" > "$work/stdout" 2> "$work/stderr"
 status=$?
 set -e
+streams usage
 check "exits 2" "$(is "$status" 2)"
+check "names the three modes" "$(contains "$out" '^::error::usage: large-pr-lanes.sh label|lead|hold$')"
+
+echo "case: every workflow command of every run above"
+# retry_fetch writes each attempt's stop-commands block on standard error, and the runner reads
+# the two streams on two threads, so it can drop a workflow command written on standard output
+# beside a call (ci-retry.sh's header). Every run above went through run_label, run_lead,
+# run_hold or the two cases just above, each of which kept what it found on standard output.
+check "went to standard error" "$(is "$(cat "$work/commands-on-stdout")" "")"
 
 summary "large-pr-lanes.sh labels a large pull request, runs or follows its approval-time run, and holds ci-ok to that run's verdict"

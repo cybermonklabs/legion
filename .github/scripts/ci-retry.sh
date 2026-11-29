@@ -174,6 +174,9 @@ fi
 # branch's commit) and `its base $BASE_SHA is not $tip` (the tip of the queue's branch, main's
 # #5186); dequeued.yaml's lines `left the queue at … for reason '$reason'` (the removal's createdAt
 # and reason) and `What that commit's runs are` (the group head's runs, as jq's compact JSON);
+# large-pr-lanes.sh's lines that print a pull request's size (`$size`, read from GitHub where the
+# event leaves it out) and the earlier approval-time runs it reads (`run $follow …` and the
+# re-run remedy's run ids);
 # mirror-ci-images.sh's check_go, in its refusal and its `go` notice (the GOLANG_VERSION an
 # image's config holds), and its refusal `landed at $have` (the digest crane read);
 # post-check-run.sh's notice `posted $CHECK_NAME …` (the check run's html_url);
