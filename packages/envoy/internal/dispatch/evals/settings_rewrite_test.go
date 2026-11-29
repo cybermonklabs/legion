@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The checks of the refresher's answer to a change of the delivery settings (settings_rewrite.go):
@@ -2361,6 +2362,222 @@ func TestADaysMembersPastTheBoundGoInSeveralStatements(t *testing.T) {
 	open(walk)
 	walk.settle(t)
 	live.expectSameAsWalk(t, "a day of "+strconv.Itoa(copies)+" pull requests written again", walk)
+}
+
+// stagedSends is a tracer that counts the rows the statements staging a rule's rows
+// (stageRowsStatement) and members (stageMembers) send on the pool it traces. A chunk staged twice
+// sends its rows twice, though its second staging leaves each of them standing once.
+type stagedSends struct {
+	mu            sync.Mutex
+	rows, members int
+}
+
+func (s *stagedSends) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case strings.Contains(data.SQL, "insert into eval_rebuild_days"):
+		// stageRowsStatement's first array is the rows' projects.
+		if projects, ok := data.Args[0].([]string); ok {
+			s.rows += len(projects)
+		}
+	case strings.Contains(data.SQL, "insert into eval_rebuild_members"):
+		// stageMembers' first array, after the rebuild's id, is the members' ops.
+		if ops, ok := data.Args[1].([]string); ok {
+			s.members += len(ops)
+		}
+	}
+	return ctx
+}
+
+func (s *stagedSends) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TestARulesStagingSideBySideStagesWhatOneAtATimeStages: over the settled history
+// (newSettingsHistory), built rows of 3*rewriteDays+2 days (the rows of the history's last day laid
+// on each, a third of each day's gone and the rest changed: four chunks of rewriteDays days, the
+// last of two) and members over the same days (of each day one that stands, one moved to the next
+// day under another shipping run, one new and one gone, every day written) are staged twice, each
+// time under a staging of its own (ruleStaging) on a context tracked as the refresher loop's is
+// (store.WithTransactionTracking), as rewriteSettings stages them: each chunk of rows handed on as
+// it is built (stageDayRowsBeside), then the members staged (stageMovedMembers) beside the last
+// rows' stagings; once with one stager of the rows and one of the members, and once with
+// ruleStagers of each. Each staging begins one rebuild, sends every row and member once, holds
+// every row and member it was handed, and answers a moment for every day, which is the updated_at
+// of each row it staged of that day; and the two hold the same rows of eval_rebuild_days and the
+// same members of eval_rebuild_members, every column alike but rebuild_id and updated_at. It is red
+// where side-by-side staging stages a chunk twice (its rows or members sent twice), loses one (a
+// row, a member or a day's moment missing) or stamps one with another chunk's moment, or where its
+// stagers share one hold mark (store.ErrNestedAcquire). Run it under -race, by name.
+func TestARulesStagingSideBySideStagesWhatOneAtATimeStages(t *testing.T) {
+	t.Parallel()
+	live, deliveries := newSettingsHistory(t, walkBatch)
+	live.settle(t)
+	ctx := store.WithTransactionTracking(t.Context())
+
+	last := measures.Midnight(deliveries.To.AddDate(0, 0, -1))
+	var template []DayRow
+	for _, row := range live.dayRows(t) {
+		if measures.Midnight(row.Day).Equal(last) {
+			template = append(template, row)
+		}
+	}
+	if len(template) < 3 {
+		t.Fatalf("the history's last day, %s, holds %d rows, and the check needs some changed and some gone on each day", last.Format(time.DateOnly), len(template))
+	}
+	slices.SortFunc(template, func(a, b DayRow) int { return compareDayRows(&a, &b) })
+	var days []time.Time
+	for day := refresherToday.AddDate(0, 0, -(3*rewriteDays + 1)); !day.After(refresherToday); day = day.AddDate(0, 0, 1) {
+		days = append(days, day)
+	}
+	type chunk struct{ changed, gone []DayRow }
+	var chunks []chunk
+	wantRows := 0
+	for start := 0; start < len(days); start += rewriteDays {
+		var one chunk
+		for _, day := range days[start:min(start+rewriteDays, len(days))] {
+			for i, row := range template {
+				row.Day = day
+				if i%3 == 0 {
+					one.gone = append(one.gone, row)
+				} else {
+					one.changed = append(one.changed, row)
+				}
+			}
+		}
+		wantRows += len(one.changed) + len(one.gone)
+		chunks = append(chunks, one)
+	}
+
+	stored, built := map[memberKey]memberAt{}, map[memberKey]memberAt{}
+	written := map[projectDay]bool{}
+	for d, day := range days {
+		key := func(n int) memberKey {
+			return memberKey{project: deliveries.Project, family: KindDelivery, rowKey: PullRequestMember(deliveries.DeployRepo, 100000+4*d+n)}
+		}
+		at := memberAt{day: day, repo: deliveries.DeployRepo, shippedBy: RunMember(deliveries.DeployRepo, int64(d))}
+		moved := memberAt{day: days[min(d+1, len(days)-1)], repo: at.repo, shippedBy: RunMember(deliveries.DeployRepo, int64(len(days)+d))}
+		stored[key(0)], built[key(0)] = at, at
+		stored[key(1)], built[key(1)] = at, moved
+		built[key(2)] = at
+		stored[key(3)] = at
+		written[projectDay{project: deliveries.Project, day: day}] = true
+	}
+	wantMembers := 3 * len(days)
+
+	// run is one staging of the rows and members: the staging, the moment it answered for each day,
+	// what its statements sent, and the rows and members it holds, by key, every column but
+	// rebuild_id and updated_at.
+	type run struct {
+		stagers       int
+		staging       *ruleStaging
+		at            map[time.Time]time.Time
+		sends         *stagedSends
+		rows, members map[string]string
+	}
+	rebuilds := live.count(t, `select coalesce(max(id), 0)::int from eval_rebuilds`)
+	stage := func(stagers int) run {
+		t.Helper()
+		staged := run{stagers: stagers, staging: &ruleStaging{build: live.build, stagers: stagers}, sends: &stagedSends{}}
+		registry := live.tracedStore(t, staged.sends)
+		sendRows, waitRows := staged.staging.stageDayRowsBeside(ctx, registry)
+		var sendErr, membersErr error
+		for _, one := range chunks {
+			if sendErr = sendRows(one.changed, one.gone); sendErr != nil {
+				break
+			}
+		}
+		var stagingMembers sync.WaitGroup
+		if sendErr == nil {
+			stagingMembers.Go(func() { membersErr = staged.staging.stageMovedMembers(ctx, registry, stored, built, written) })
+		}
+		at, _, rowsErr := waitRows()
+		stagingMembers.Wait()
+		if err := cmp.Or(rowsErr, sendErr, membersErr); err != nil {
+			t.Fatalf("stage the rows and members on %d stagers: %v", stagers, err)
+		}
+		if staged.staging.rb == nil {
+			t.Fatalf("the staging on %d stagers began no rebuild", stagers)
+		}
+		staged.at = at
+
+		rows, err := live.database.Pool.Query(t.Context(), `
+			select jsonb_build_array(s.project_key, s.eval_id, s.deploy_repo, s.series, s.repo, s.day)::text,
+				(to_jsonb(s) - 'rebuild_id' - 'updated_at')::text, s.day, s.updated_at
+			from eval_rebuild_days s where s.rebuild_id = $1
+		`, staged.staging.rb.id)
+		if err != nil {
+			t.Fatalf("read the rows staged on %d stagers: %v", stagers, err)
+		}
+		staged.rows = map[string]string{}
+		stamped, first := 0, ""
+		var key, values string
+		var day, updated time.Time
+		if _, err := pgx.ForEachRow(rows, []any{&key, &values, &day, &updated}, func() error {
+			staged.rows[key] = values
+			if moment, found := at[measures.Midnight(day)]; !found || !updated.Equal(moment) {
+				if stamped == 0 {
+					first = fmt.Sprintf("%s at %s, where its day's moment is %s", key, updated.Format(time.RFC3339Nano), moment.Format(time.RFC3339Nano))
+				}
+				stamped++
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("read the rows staged on %d stagers: %v", stagers, err)
+		}
+		if stamped > 0 {
+			t.Errorf("on %d stagers %d of the %d staged rows stand at another moment than the one the staging answered for their day, the first %s",
+				stagers, stamped, len(staged.rows), first)
+		}
+		members, err := live.database.Pool.Query(t.Context(), `
+			select jsonb_build_array(s.project_key, s.family, s.deploy_repo, s.row_key)::text, (to_jsonb(s) - 'rebuild_id')::text
+			from eval_rebuild_members s where s.rebuild_id = $1
+		`, staged.staging.rb.id)
+		if err != nil {
+			t.Fatalf("read the members staged on %d stagers: %v", stagers, err)
+		}
+		staged.members = map[string]string{}
+		if _, err := pgx.ForEachRow(members, []any{&key, &values}, func() error {
+			staged.members[key] = values
+			return nil
+		}); err != nil {
+			t.Fatalf("read the members staged on %d stagers: %v", stagers, err)
+		}
+		return staged
+	}
+	one, beside := stage(1), stage(ruleStagers)
+
+	if begun := live.count(t, `select count(*) from eval_rebuilds where id > $1`, rebuilds); begun != 2 {
+		t.Errorf("the two stagings began %d rebuilds, want one each", begun)
+	}
+	for _, staged := range []run{one, beside} {
+		staged.sends.mu.Lock()
+		sentRows, sentMembers := staged.sends.rows, staged.sends.members
+		staged.sends.mu.Unlock()
+		if len(staged.rows) != wantRows || sentRows != wantRows {
+			t.Errorf("on %d stagers the staging holds %d rows and its statements sent %d, want each of the %d it was handed once",
+				staged.stagers, len(staged.rows), sentRows, wantRows)
+		}
+		if len(staged.members) != wantMembers || sentMembers != wantMembers {
+			t.Errorf("on %d stagers the staging holds %d members and its statements sent %d, want each of the %d that moved once",
+				staged.stagers, len(staged.members), sentMembers, wantMembers)
+		}
+		for _, day := range days {
+			if _, found := staged.at[day]; !found {
+				t.Errorf("on %d stagers the staging answered no moment for %s, a day it staged rows of", staged.stagers, day.Format(time.DateOnly))
+			}
+		}
+		if len(staged.at) != len(days) {
+			t.Errorf("on %d stagers the staging answered moments for %d days, want the %d it staged rows of", staged.stagers, len(staged.at), len(days))
+		}
+	}
+	same := func(values string) string { return values }
+	if differ := sameValues(beside.rows, one.rows, same); len(differ) > 0 {
+		t.Errorf("on %d stagers the staging holds other rows than on one, first ones:\n\t%s", ruleStagers, strings.Join(differ, "\n\t"))
+	}
+	if differ := sameValues(beside.members, one.members, same); len(differ) > 0 {
+		t.Errorf("on %d stagers the staging holds other members than on one, first ones:\n\t%s", ruleStagers, strings.Join(differ, "\n\t"))
+	}
+	t.Logf("%d rows of %d chunks and %d members of %d days staged alike on one stager and on %d", wantRows, len(chunks), wantMembers, len(days), ruleStagers)
 }
 
 // spanSeriesChange is one kind of change of a seeded series (TestASeededSeriesOfSpanChanges...): it

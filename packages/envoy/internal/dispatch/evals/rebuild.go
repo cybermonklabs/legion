@@ -10,13 +10,16 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // rebuild.go is the verified rebuild (dispatch://INFRA-2916): how stored rows that serve readers
@@ -949,37 +952,79 @@ func memberAtBytes(at *memberAt) int {
 	return len(at.repo) + len(at.shippedBy)
 }
 
+// ruleStagers is how many transactions a rule's staging (ruleStaging) stages its rows in at once,
+// and how many its members in, each on a connection of its own (stageDayRowsBeside,
+// stageMovedMembers), where the staging names no other count (ruleStaging.stagers). Staging one
+// transaction at a time left Postgres with at most one active connection while a settings
+// rewrite spent ~520-625 ms staging ~6,400 day rows across 8 transactions and another ~160-245 ms
+// staging members after the build.
+//
+// A settings rewrite (rewriteSettings) stages its members beside its last rows' stagings, so its
+// staging holds at most ruleStagers (4) + ruleStagers (4) = 8 of the pool's connections at once,
+// each staging transaction one and no other part of the rewrite any then (the build and the keeps
+// read nothing). That is no more than its reads before it hold at once (store.ReadSideBySide):
+// memberParts (4) + rewriteHistoryReaders (4) + 1 (the runs' list) + 5 (the other reads, at least
+// one each) = 14. The reads end before the first staging begins, and the publication begins
+// once the last has ended.
+const ruleStagers = 4
+
 // ruleStaging is the rebuild that a rewrite of a repository's rule change (rewriteSettings), and a
 // page whose kept repositories moved (a repository's first rule, its first runs or a start that
 // moved: commitPage, stageKept), stage the rows and members they move under, aside from the rows
 // that serve: a row of eval_rebuilds of reason settings that the transaction staging its first
-// rows begins, and that is never the building rebuild (eval_rebuilds_building). Its row stands
-// abandoned from that transaction until the transaction that publishes what it staged, with the
-// rule recorded beside it, marks it flipped (flip) and writes its rows and members, set-based over
-// the staging (stagedRowWrites, stagedMemberWrites), in the pass that staged them. So no reader
-// reads what it stages, no pass walks, verifies or flips it but the one that staged it, the
+// rows or members begins, and that is never the building rebuild (eval_rebuilds_building). Its row
+// stands abandoned from that transaction until the transaction that publishes what it staged, with
+// the rule recorded beside it, marks it flipped (flip) and writes its rows and members, set-based
+// over the staging (stagedRowWrites, stagedMemberWrites), in the pass that staged them. So no
+// reader reads what it stages, no pass walks, verifies or flips it but the one that staged it, the
 // rebuild of every served family that may be building keeps its place, the triggers that queue
 // days for the building rebuild queue none for it, and a pass that fails between a staging and the
 // publication leaves staged rows the cleanup deletes (cleanRebuilds) and nothing a later pass
 // flips: the rule, or the kept repositories, stand unrecorded, so the next pass builds them again.
+//
+// Its stagings may run on several goroutines at once, up to stagers (ruleStagers where zero) of
+// its rows and as many of its members: mu guards rb, and the first staging holds it through the
+// transaction that begins the rebuild, so exactly one transaction begins it and every later
+// staging runs beside the others; flip, writeRows and writeMembers read rb once every staging has
+// ended.
 type ruleStaging struct {
-	build string
-	rb    *rebuildState
+	build   string
+	stagers int
+	mu      sync.Mutex
+	rb      *rebuildState
 }
 
-// stage runs write in a transaction of its own (Store.inTx) with s's rebuild, which the
-// transaction begins where s holds none yet; what names it in an error.
+// stagerLimit is how many transactions s stages its rows, and its members, in at once: stagers,
+// or ruleStagers where it names none.
+func (s *ruleStaging) stagerLimit() int {
+	if s.stagers > 0 {
+		return s.stagers
+	}
+	return ruleStagers
+}
+
+// stage runs write in a transaction of its own (Store.inTx) with s's rebuild, which the first
+// transaction begins where s holds none yet; what names it in an error. Safe to call from several
+// goroutines at once, each on a hold mark of its own (store.ForConcurrentRead): a call that finds
+// rb set releases mu at once and runs its own transaction beside any other; one that finds rb nil
+// holds mu through the transaction that begins the rebuild and stages its first rows or members,
+// records rb, and then releases mu. A call takes mu before its connection, so none waits on mu
+// holding one.
 func (s *ruleStaging) stage(ctx context.Context, store *Store, what string, write func(tx pgx.Tx, rb *rebuildState) error) error {
+	s.mu.Lock()
 	rb := s.rb
+	if rb != nil {
+		s.mu.Unlock()
+		return store.inTx(ctx, what, func(tx pgx.Tx) error { return write(tx, rb) })
+	}
+	defer s.mu.Unlock()
 	if err := store.inTx(ctx, what, func(tx pgx.Tx) error {
-		if rb == nil {
-			var id int64
-			if err := tx.QueryRow(ctx, `insert into eval_rebuilds (reason, built_by, state) values ($1, $2, 'abandoned') returning id`,
-				rebuildSettings, s.build).Scan(&id); err != nil {
-				return fmt.Errorf("begin the staging of a rule's rows: %w", err)
-			}
-			rb = &rebuildState{id: id, reason: rebuildSettings, build: s.build}
+		var id int64
+		if err := tx.QueryRow(ctx, `insert into eval_rebuilds (reason, built_by, state) values ($1, $2, 'abandoned') returning id`,
+			rebuildSettings, s.build).Scan(&id); err != nil {
+			return fmt.Errorf("begin the staging of a rule's rows: %w", err)
 		}
+		rb = &rebuildState{id: id, reason: rebuildSettings, build: s.build}
 		return write(tx, rb)
 	}); err != nil {
 		return err
@@ -990,11 +1035,12 @@ func (s *ruleStaging) stage(ctx context.Context, store *Store, what string, writ
 
 // stageDayRows stages changed, built rows whose stored row holds other values or is missing (op
 // `u`), and gone, stored rows no built day holds any more (op `d`), each transaction the rows of at
-// most rewriteDays days (stageRowsOf, which records no owner key). It answers the moment each day's
-// rows were staged at, by the day: their transaction's start (now()), which each `u` row it stages
-// takes as its updated_at (eval_rebuild_days' default) and the publication writes it with
-// (stagedRowWrites), so a settings rewrite's first paints stamp the rows they fold from memory as
-// a read of the written rows does (rewrittenRows).
+// most rewriteDays days (stageRowsOf, which records no owner key), one chunk after another
+// (stageDayRowsBeside stages several side by side; stageKept calls it once per span). It
+// answers the moment each day's rows were staged at, by the day: their transaction's start
+// (now()), which each `u` row it stages takes as its updated_at (eval_rebuild_days' default) and
+// the publication writes it with (stagedRowWrites), so a settings rewrite's first paints stamp the
+// rows they fold from memory as a read of the written rows does (rewrittenRows).
 func (s *ruleStaging) stageDayRows(ctx context.Context, store *Store, changed, gone []DayRow) (map[time.Time]time.Time, error) {
 	rows := make([]stagedRow, 0, len(changed)+len(gone))
 	for _, row := range changed {
@@ -1021,10 +1067,92 @@ func (s *ruleStaging) stageDayRows(ctx context.Context, store *Store, changed, g
 	return staged, nil
 }
 
+// stageDayRowsBeside stages the rows of each chunk send is handed (stageDayRows: changed and gone,
+// a transaction the rows of at most rewriteDays days) on one of s's stagers (stagerLimit)
+// goroutines, side by side, while its caller goes on building the next chunks (rewriteSettings).
+// Each goroutine stages one chunk at a time on a hold mark of its own (store.ForConcurrentRead):
+// the pool refuses a second connection on a mark that holds one, so stagers sharing their
+// caller's mark would refuse each other's transactions. send hands one chunk on, waiting while
+// every stager is busy and stagerLimit chunks wait, and answers ctx's error alone: once a staging
+// fails, each stager takes every later chunk and stages none, so send never waits on a stager that
+// has stopped. wait, called once after the last send, ends the sends and answers, once every
+// staging has ended, the moment each day's rows were staged at (stageDayRows), by the day, the
+// stagings' wall span (the earliest start to the latest end, none where nothing was staged) and
+// the first staging error.
+func (s *ruleStaging) stageDayRowsBeside(ctx context.Context, registry *Store) (send func(changed, gone []DayRow) error, wait func() (map[time.Time]time.Time, time.Duration, error)) {
+	type chunk struct{ changed, gone []DayRow }
+	chunks := make(chan chunk, s.stagerLimit())
+	// mu guards staged, first, last and failed, which every stager writes.
+	var mu sync.Mutex
+	staged := map[time.Time]time.Time{}
+	var first, last time.Time
+	var failed error
+	fail := func(err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if failed == nil {
+			failed = err
+		}
+	}
+	var stagers sync.WaitGroup
+	for range s.stagerLimit() {
+		stagers.Go(func() {
+			stagerCtx, err := store.ForConcurrentRead(ctx)
+			if err != nil {
+				fail(err)
+			}
+			for one := range chunks {
+				mu.Lock()
+				stopped := failed != nil
+				mu.Unlock()
+				if stopped {
+					continue
+				}
+				began := time.Now()
+				at, err := s.stageDayRows(stagerCtx, registry, one.changed, one.gone)
+				ended := time.Now()
+				if err != nil {
+					fail(err)
+				}
+				mu.Lock()
+				if first.IsZero() || began.Before(first) {
+					first = began
+				}
+				if ended.After(last) {
+					last = ended
+				}
+				maps.Copy(staged, at)
+				mu.Unlock()
+			}
+		})
+	}
+	send = func(changed, gone []DayRow) error {
+		select {
+		case chunks <- chunk{changed: changed, gone: gone}:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	wait = func() (map[time.Time]time.Time, time.Duration, error) {
+		close(chunks)
+		stagers.Wait()
+		var span time.Duration
+		if !first.IsZero() {
+			span = last.Sub(first)
+		}
+		return staged, span, failed
+	}
+	return send, wait
+}
+
 // stageMovedMembers stages the members built moves of stored over the days written (by project),
 // as writeMovedMembers would write them (stagedMembersOf), each transaction those of at most
-// rewriteDays days (stageMembers).
-func (s *ruleStaging) stageMovedMembers(ctx context.Context, store *Store, stored, built map[memberKey]memberAt, written map[projectDay]bool) error {
+// rewriteDays days (stageMembers), up to s's stagers (stagerLimit) chunks side by side, each on a
+// hold mark of its own (store.ForConcurrentRead), as stageDayRowsBeside's. stagedMembersOf yields
+// each member key at most once (either moved or gone, never both), and chunksOfDays puts each in
+// one chunk, so no two transactions write one key.
+func (s *ruleStaging) stageMovedMembers(ctx context.Context, registry *Store, stored, built map[memberKey]memberAt, written map[projectDay]bool) error {
 	members := stagedMembersOf(stored, built, written)
 	dayOf := func(one *stagedMember) time.Time {
 		if one.at != nil {
@@ -1032,14 +1160,20 @@ func (s *ruleStaging) stageMovedMembers(ctx context.Context, store *Store, store
 		}
 		return *one.from
 	}
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.SetLimit(s.stagerLimit())
 	for _, chunk := range chunksOfDays(members, dayOf) {
-		if err := s.stage(ctx, store, "a rule's staged members", func(tx pgx.Tx, rb *rebuildState) error {
-			return stageMembers(ctx, tx, rb.id, chunk)
-		}); err != nil {
-			return err
-		}
+		group.Go(func() error {
+			chunkCtx, err := store.ForConcurrentRead(groupCtx)
+			if err != nil {
+				return err
+			}
+			return s.stage(chunkCtx, registry, "a rule's staged members", func(tx pgx.Tx, rb *rebuildState) error {
+				return stageMembers(chunkCtx, tx, rb.id, chunk)
+			})
+		})
 	}
-	return nil
+	return group.Wait()
 }
 
 // flip marks s's rebuild flipped in tx, the transaction that publishes what it staged, before tx
